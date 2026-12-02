@@ -1,0 +1,420 @@
+// Package cluster talks to the Kubernetes cluster that bundles install into.
+// Kube implements bundles.Kube with client-go.
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/tools/clientcmd"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	"github.com/hatch-work/hatchyard/internal/bundles"
+)
+
+// fieldManager is the server-side apply field manager for everything
+// Hatchyard applies.
+const fieldManager = "hatchyard"
+
+// logTailLines is how many log lines of a failed setup job are shown.
+const logTailLines = 20
+
+// k3sKubeconfig is where k3s writes its kubeconfig.
+const k3sKubeconfig = "/etc/rancher/k3s/k3s.yaml"
+
+// probeTimeout bounds the API check Connect makes.
+const probeTimeout = 5 * time.Second
+
+var errNoCluster = errors.New("No Kubernetes cluster found. Run hatchyard up without --kubeconfig to install one, or pass --kubeconfig <file>.")
+
+var _ bundles.Kube = (*Kube)(nil)
+
+// Kube is a connection to one cluster.
+type Kube struct {
+	typed  kubernetes.Interface
+	dyn    dynamic.Interface
+	mapper meta.RESTMapper
+	// poll is how often RunJob checks on a Job.
+	poll time.Duration
+}
+
+func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
+	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second}
+}
+
+// Connect finds a kubeconfig, checks that its cluster answers, and returns
+// a client and the path of the kubeconfig it used. It looks at kubeconfig
+// (the --kubeconfig flag), then the first path in $KUBECONFIG, then the k3s
+// kubeconfig, then ~/.kube/config, and uses the first file that exists.
+func Connect(kubeconfig string) (*Kube, string, error) {
+	home, _ := os.UserHomeDir()
+	path, ok := pickKubeconfig(kubeconfigCandidates(kubeconfig, os.Getenv("KUBECONFIG"), home), fileExists)
+	if !ok {
+		return nil, "", errNoCluster
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", path)
+	if err != nil {
+		return nil, path, fmt.Errorf("Found %s, but Hatchyard could not read it as a kubeconfig file: %v", path, err)
+	}
+	typed, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, path, fmt.Errorf("Found %s, but Hatchyard could not use it to connect: %v", path, err)
+	}
+	if err := probe(cfg); err != nil {
+		return nil, path, fmt.Errorf("Found %s, but the Kubernetes API at %s does not answer. Is the cluster running?", path, cfg.Host)
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, path, fmt.Errorf("Found %s, but Hatchyard could not use it to connect: %v", path, err)
+	}
+	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(typed.Discovery()))
+	return newKube(typed, dyn, mapper), path, nil
+}
+
+// probe asks the API server for its version, with a short timeout.
+func probe(cfg *rest.Config) error {
+	c := rest.CopyConfig(cfg)
+	c.Timeout = probeTimeout
+	d, err := discovery.NewDiscoveryClientForConfig(c)
+	if err != nil {
+		return err
+	}
+	_, err = d.ServerVersion()
+	return err
+}
+
+// kubeconfigCandidates lists the kubeconfig paths to try, in order.
+func kubeconfigCandidates(flag, env, home string) []string {
+	var out []string
+	if flag != "" {
+		out = append(out, flag)
+	}
+	for _, p := range filepath.SplitList(env) {
+		if p != "" {
+			out = append(out, p)
+			break
+		}
+	}
+	out = append(out, k3sKubeconfig)
+	if home != "" {
+		out = append(out, filepath.Join(home, ".kube", "config"))
+	}
+	return out
+}
+
+// pickKubeconfig returns the first candidate that exists.
+func pickKubeconfig(candidates []string, exists func(string) bool) (string, bool) {
+	for _, c := range candidates {
+		if exists(c) {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+// EnsureNamespace creates ns if it does not exist.
+func (k *Kube) EnsureNamespace(ctx context.Context, ns string) error {
+	got, err := k.typed.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if err == nil {
+		if got.Status.Phase == corev1.NamespaceTerminating {
+			return fmt.Errorf("namespace %s is still being deleted. Wait a minute and try again", ns)
+		}
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("could not look up namespace %s: %w", ns, err)
+	}
+	_, err = k.typed.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("could not create namespace %s: %w", ns, err)
+	}
+	return nil
+}
+
+// planned is one checked document, ready to apply.
+type planned struct {
+	obj     *unstructured.Unstructured
+	mapping *meta.RESTMapping
+}
+
+// Apply applies every document in manifests into ns with server-side apply.
+// It checks all documents before applying any, so a refused document leaves
+// the cluster untouched.
+func (k *Kube) Apply(ctx context.Context, ns string, manifests []byte) error {
+	var plan []planned
+	dec := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifests), 4096)
+	for i := 1; ; i++ {
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return fmt.Errorf("document %d of the bundle's manifests is not valid YAML: %v", i, err)
+		}
+		if len(doc) == 0 {
+			continue
+		}
+		p, err := k.check(ns, &unstructured.Unstructured{Object: doc}, i)
+		if err != nil {
+			return err
+		}
+		plan = append(plan, p)
+	}
+	for _, p := range plan {
+		if err := k.applyOne(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// check maps a document to its resource and enforces the allow-list: any
+// namespaced kind in ns, plus the Namespace ns itself.
+func (k *Kube) check(ns string, obj *unstructured.Unstructured, i int) (planned, error) {
+	kind, name := obj.GetKind(), obj.GetName()
+	if obj.GetAPIVersion() == "" || kind == "" {
+		return planned{}, fmt.Errorf("document %d of the bundle's manifests has no apiVersion or kind", i)
+	}
+	if name == "" {
+		return planned{}, fmt.Errorf("the %s in document %d of the bundle's manifests has no name", kind, i)
+	}
+	gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
+	if err != nil {
+		return planned{}, fmt.Errorf("%s/%s has an apiVersion Hatchyard cannot read: %q", kind, name, obj.GetAPIVersion())
+	}
+	mapping, err := k.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: kind}, gv.Version)
+	if err != nil {
+		return planned{}, fmt.Errorf("this cluster does not know the kind %s (apiVersion %s), needed for %s", kind, obj.GetAPIVersion(), name)
+	}
+	if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+		if gv.Group == "" && kind == "Namespace" && name == ns {
+			obj.SetNamespace("")
+			return planned{obj: obj, mapping: mapping}, nil
+		}
+		return planned{}, fmt.Errorf("%s %s is cluster-wide, and bundles may only create things inside their own namespace", kind, name)
+	}
+	switch obj.GetNamespace() {
+	case "":
+		obj.SetNamespace(ns)
+	case ns:
+	default:
+		return planned{}, fmt.Errorf("%s/%s asks for namespace %s, but this bundle installs into %s", kind, name, obj.GetNamespace(), ns)
+	}
+	return planned{obj: obj, mapping: mapping}, nil
+}
+
+func (k *Kube) applyOne(ctx context.Context, p planned) error {
+	data, err := json.Marshal(p.obj.Object)
+	if err != nil {
+		return fmt.Errorf("could not encode %s/%s: %v", p.obj.GetKind(), p.obj.GetName(), err)
+	}
+	var ri dynamic.ResourceInterface = k.dyn.Resource(p.mapping.Resource)
+	if ns := p.obj.GetNamespace(); ns != "" {
+		ri = k.dyn.Resource(p.mapping.Resource).Namespace(ns)
+	}
+	force := true
+	_, err = ri.Patch(ctx, p.obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{FieldManager: fieldManager, Force: &force})
+	if err != nil {
+		return fmt.Errorf("could not apply %s/%s: %w", p.obj.GetKind(), p.obj.GetName(), err)
+	}
+	return nil
+}
+
+// RunJob replaces any Job of the same name with job, then waits up to
+// timeout for it to finish.
+func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.Duration) error {
+	var j batchv1.Job
+	if err := sigsyaml.Unmarshal(job, &j); err != nil {
+		return fmt.Errorf("the bundle's setup job is not valid YAML: %v", err)
+	}
+	if j.Kind != "Job" || (j.APIVersion != "batch/v1" && j.APIVersion != "") {
+		return fmt.Errorf("the bundle's setup job must be a batch/v1 Job, but it is a %s %s", j.APIVersion, j.Kind)
+	}
+	if j.Name == "" {
+		return errors.New("the bundle's setup job has no name")
+	}
+	name := j.Name
+	j.Namespace = ns
+	j.ResourceVersion = ""
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	timedOut := func(err error) error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("setup job %s did not finish within %s", name, timeout)
+		}
+		return err
+	}
+
+	jobs := k.typed.BatchV1().Jobs(ns)
+	bg := metav1.DeletePropagationBackground
+	err := jobs.Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &bg})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return timedOut(fmt.Errorf("could not remove the earlier setup job %s: %w", name, err))
+	}
+	if err == nil {
+		err = k.waitFor(ctx, func() (bool, error) {
+			_, err := jobs.Get(ctx, name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		})
+		if err != nil {
+			return timedOut(fmt.Errorf("could not remove the earlier setup job %s: %w", name, err))
+		}
+	}
+
+	if _, err := jobs.Create(ctx, &j, metav1.CreateOptions{FieldManager: fieldManager}); err != nil {
+		return timedOut(fmt.Errorf("could not start setup job %s: %w", name, err))
+	}
+
+	failed := false
+	err = k.waitFor(ctx, func() (bool, error) {
+		got, err := jobs.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		for _, c := range got.Status.Conditions {
+			if c.Status != corev1.ConditionTrue {
+				continue
+			}
+			switch c.Type {
+			case batchv1.JobComplete:
+				return true, nil
+			case batchv1.JobFailed:
+				failed = true
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return timedOut(fmt.Errorf("could not check on setup job %s: %w", name, err))
+	}
+	if failed {
+		return k.jobFailure(ctx, ns, name)
+	}
+	return nil
+}
+
+// waitFor calls done every k.poll until it reports true, returns an error,
+// or ctx ends.
+func (k *Kube) waitFor(ctx context.Context, done func() (bool, error)) error {
+	t := time.NewTicker(k.poll)
+	defer t.Stop()
+	for {
+		ok, err := done()
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// jobFailure builds the error for a failed setup job, with the last lines
+// of the newest pod's log.
+func (k *Kube) jobFailure(ctx context.Context, ns, name string) error {
+	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + name})
+	if err != nil {
+		return fmt.Errorf("setup job %s failed, and Hatchyard could not find its pod to show the log: %v", name, err)
+	}
+	if len(pods.Items) == 0 {
+		return fmt.Errorf("setup job %s failed, and it left no pod with a log to show", name)
+	}
+	items := pods.Items
+	sort.Slice(items, func(a, b int) bool {
+		return items[a].CreationTimestamp.After(items[b].CreationTimestamp.Time)
+	})
+	tail := int64(logTailLines)
+	raw, err := k.typed.CoreV1().Pods(ns).GetLogs(items[0].Name, &corev1.PodLogOptions{TailLines: &tail}).DoRaw(ctx)
+	if err != nil {
+		return fmt.Errorf("setup job %s failed, and Hatchyard could not read its log: %v", name, err)
+	}
+	return fmt.Errorf("setup job %s failed. Last lines of its log:\n%s", name, strings.TrimRight(string(raw), "\n"))
+}
+
+// TakeSecret reads keys from the Secret ns/name and deletes it. Values are
+// never put into errors.
+func (k *Kube) TakeSecret(ctx context.Context, ns, name string, keys []string) (map[string]string, error) {
+	secrets := k.typed.CoreV1().Secrets(ns)
+	s, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("the setup job did not create secret %s in namespace %s", name, ns)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not read secret %s in namespace %s: %w", name, ns, err)
+	}
+	out := make(map[string]string, len(keys))
+	for _, key := range keys {
+		v, ok := s.Data[key]
+		if !ok {
+			return nil, fmt.Errorf("the setup job did not write %s into secret %s", key, name)
+		}
+		out[key] = string(v)
+	}
+	if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("read secret %s but could not delete it afterwards: %w", name, err)
+	}
+	return out, nil
+}
+
+// DeleteNamespace deletes ns. A namespace that is already gone is fine.
+func (k *Kube) DeleteNamespace(ctx context.Context, ns string) error {
+	err := k.typed.CoreV1().Namespaces().Delete(ctx, ns, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("could not delete namespace %s: %w", ns, err)
+	}
+	return nil
+}
+
+// DeletePVCs deletes every PersistentVolumeClaim in ns.
+func (k *Kube) DeletePVCs(ctx context.Context, ns string) error {
+	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
+	list, err := pvcs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("could not list the storage volumes in namespace %s: %w", ns, err)
+	}
+	for _, p := range list.Items {
+		if err := pvcs.Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("could not delete storage volume %s in namespace %s: %w", p.Name, ns, err)
+		}
+	}
+	return nil
+}
