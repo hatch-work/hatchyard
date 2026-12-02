@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi2"
@@ -36,12 +38,22 @@ func Generate(doc []byte, include []string) ([]Operation, error) {
 		item         *openapi3.PathItem
 	}
 	index := map[string]found{}
+	dups := map[string]bool{}
 	if d.Paths != nil {
-		for path, item := range d.Paths.Map() {
-			for method, op := range item.Operations() {
-				if op.OperationID != "" {
-					index[op.OperationID] = found{method, path, op, item}
+		paths := d.Paths.Map()
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			item := paths[path]
+			ops := item.Operations()
+			for _, method := range slices.Sorted(maps.Keys(ops)) {
+				op := ops[method]
+				if op.OperationID == "" {
+					continue
 				}
+				if _, ok := index[op.OperationID]; ok {
+					dups[op.OperationID] = true
+					continue
+				}
+				index[op.OperationID] = found{method, path, op, item}
 			}
 		}
 	}
@@ -50,6 +62,9 @@ func Generate(doc []byte, include []string) ([]Operation, error) {
 		f, ok := index[id]
 		if !ok {
 			return nil, fmt.Errorf("operation %q is not in the OpenAPI document", id)
+		}
+		if dups[id] {
+			return nil, fmt.Errorf("operationId %q appears more than once in the OpenAPI document", id)
 		}
 		o, err := build(d, id, f.method, f.path, f.op, f.item)
 		if err != nil {
@@ -138,7 +153,7 @@ func build(d *openapi3.T, id, method, path string, op *openapi3.Operation, item 
 		if m := rb.Value.Content.Get("application/json"); m != nil {
 			mt = m
 		} else {
-			for _, ct := range sortedKeys(rb.Value.Content) {
+			for _, ct := range slices.Sorted(maps.Keys(rb.Value.Content)) {
 				if strings.Contains(ct, "json") {
 					mt = rb.Value.Content[ct]
 					break
@@ -146,7 +161,15 @@ func build(d *openapi3.T, id, method, path string, op *openapi3.Operation, item 
 			}
 		}
 		if mt == nil {
-			return Operation{}, fmt.Errorf("operation %q uses file upload, which is not supported; remove it from include", id)
+			for ct := range rb.Value.Content {
+				if strings.HasPrefix(ct, "multipart/") {
+					return Operation{}, fmt.Errorf("operation %q uses file upload, which is not supported; remove it from include", id)
+				}
+			}
+			return Operation{}, fmt.Errorf("operation %q does not accept a JSON body, which is not supported; remove it from include", id)
+		}
+		if _, clash := props["body"]; clash {
+			return Operation{}, fmt.Errorf("operation %q has a parameter named \"body\", which clashes with the request body", id)
 		}
 		body := map[string]any{}
 		if mt.Schema != nil {
@@ -192,19 +215,6 @@ func build(d *openapi3.T, id, method, path string, op *openapi3.Operation, item 
 	}, nil
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-		}
-	}
-	return keys
-}
-
 // schemaMap renders a schema as a generic map, rewriting component $refs to
 // #/$defs/ and collecting every referenced component (transitively) in defs.
 func schemaMap(d *openapi3.T, s *openapi3.SchemaRef, defs map[string]any) (map[string]any, error) {
@@ -241,7 +251,10 @@ func rewrite(d *openapi3.T, v any, defs map[string]any) (any, error) {
 				}
 				x[k] = "#/$defs/" + name
 				if _, seen := defs[name]; !seen {
-					comp := d.Components.Schemas[name]
+					var comp *openapi3.SchemaRef
+					if d.Components != nil {
+						comp = d.Components.Schemas[name]
+					}
 					if comp == nil {
 						return nil, fmt.Errorf("$ref %q not found", ref)
 					}

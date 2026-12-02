@@ -144,3 +144,43 @@ func TestGenerateOpenAPI3(t *testing.T) {
 		t.Errorf("Thing missing from $defs: %s", o.InputSchema)
 	}
 }
+
+func v3WithBody(id, params, content string) string {
+	return `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/x":{"post":{"operationId":"` + id + `","parameters":[` + params + `],"requestBody":{"content":` + content + `},"responses":{"200":{"description":"ok"}}}}}}`
+}
+
+func TestGenerateBodyKinds(t *testing.T) {
+	obj := `{"schema":{"type":"object"}}`
+	cases := []struct{ name, content, want string }{
+		{"multipart", `{"multipart/form-data":` + obj + `}`, `operation "op" uses file upload, which is not supported; remove it from include`},
+		{"urlencoded", `{"application/x-www-form-urlencoded":` + obj + `}`, `operation "op" does not accept a JSON body, which is not supported; remove it from include`},
+		{"text", `{"text/plain":` + obj + `}`, `operation "op" does not accept a JSON body, which is not supported; remove it from include`},
+	}
+	for _, c := range cases {
+		_, err := Generate([]byte(v3WithBody("op", "", c.content)), []string{"op"})
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s: err = %v, want %s", c.name, err, c.want)
+		}
+	}
+}
+
+func TestGenerateBodyNameClash(t *testing.T) {
+	doc := v3WithBody("op", `{"name":"body","in":"query","schema":{"type":"string"}}`, `{"application/json":{"schema":{"type":"object"}}}`)
+	_, err := Generate([]byte(doc), []string{"op"})
+	want := `operation "op" has a parameter named "body", which clashes with the request body`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+const dupDoc = `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/a":{"get":{"operationId":"dup","responses":{"200":{"description":"ok"}}},"post":{"operationId":"ok","responses":{"200":{"description":"ok"}}}},"/b":{"get":{"operationId":"dup","responses":{"200":{"description":"ok"}}}}}}`
+
+func TestGenerateDuplicateIDs(t *testing.T) {
+	_, err := Generate([]byte(dupDoc), []string{"dup"})
+	if err == nil || err.Error() != `operationId "dup" appears more than once in the OpenAPI document` {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := Generate([]byte(dupDoc), []string{"ok"}); err != nil {
+		t.Fatalf("unrelated duplicate broke generation: %v", err)
+	}
+}
