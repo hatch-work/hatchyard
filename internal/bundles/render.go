@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"text/template"
+	"text/template/parse"
 
 	"gopkg.in/yaml.v3"
 )
@@ -16,7 +17,10 @@ import (
 type Data struct {
 	Domain, Host, Email string
 	Set                 map[string]string
-	Secrets             func(name string) (string, error)
+	// Secrets looks up a generated secret by name. It must never put a
+	// secret value in the error it returns, because Render passes that
+	// error on to the caller.
+	Secrets func(name string) (string, error)
 }
 
 var setKeyRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]*$`)
@@ -57,6 +61,14 @@ func quote(s string) (string, error) {
 
 // Render fills in tmpl and checks that the result is still valid YAML.
 // name is used in error messages only.
+//
+// Quoting rule: every .Set, .Secret and .Email used in YAML must end with
+// "| quote", for example `title: {{ .Set "title" "" | quote }}`. Without it a
+// value such as "x\nevil: 1" adds keys to the YAML and still parses, so the
+// YAML check below cannot catch it. CheckTemplateQuoting enforces the rule.
+// .Domain and .Host are safe unquoted because config.ValidateDomain allows
+// only [A-Za-z0-9.-]. .Email must be quoted because mail addresses can start
+// with & or !, which YAML reads as an anchor or a tag.
 func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	for k := range d.Set {
 		if !setKeyRe.MatchString(k) {
@@ -85,4 +97,81 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+var quotedFields = map[string]bool{"Set": true, "Secret": true, "Email": true}
+
+// CheckTemplateQuoting reports every {{ }} action in tmpl that prints .Set,
+// .Secret or .Email without ending in "| quote". See the rule on Render.
+func CheckTemplateQuoting(name string, tmpl []byte) []Violation {
+	t, err := template.New(name).Funcs(template.FuncMap{"quote": quote}).Parse(string(tmpl))
+	if err != nil {
+		return []Violation{{File: name, Line: 1, Rule: "template-parse", Msg: fmt.Sprintf("%s: %v", name, err)}}
+	}
+	var out []Violation
+	var walk func(n parse.Node)
+	walk = func(n parse.Node) {
+		switch n := n.(type) {
+		case *parse.ListNode:
+			if n != nil {
+				for _, c := range n.Nodes {
+					walk(c)
+				}
+			}
+		case *parse.IfNode:
+			walk(n.List)
+			walk(n.ElseList)
+		case *parse.RangeNode:
+			walk(n.List)
+			walk(n.ElseList)
+		case *parse.WithNode:
+			walk(n.List)
+			walk(n.ElseList)
+		case *parse.ActionNode:
+			if len(n.Pipe.Decl) == 0 && usesQuotedField(n.Pipe) && !endsWithQuote(n.Pipe) {
+				out = append(out, Violation{File: name, Line: n.Line, Rule: "unquoted-template-value",
+					Msg: fmt.Sprintf("%s: %s must end with | quote so the value cannot change the YAML", name, n.String())})
+			}
+		}
+	}
+	for _, a := range t.Templates() {
+		if a.Tree != nil && a.Tree.Root != nil {
+			walk(a.Tree.Root)
+		}
+	}
+	return out
+}
+
+func endsWithQuote(p *parse.PipeNode) bool {
+	if len(p.Cmds) == 0 {
+		return false
+	}
+	last := p.Cmds[len(p.Cmds)-1]
+	if len(last.Args) != 1 {
+		return false
+	}
+	id, ok := last.Args[0].(*parse.IdentifierNode)
+	return ok && id.Ident == "quote"
+}
+
+func usesQuotedField(n parse.Node) bool {
+	switch n := n.(type) {
+	case *parse.PipeNode:
+		for _, c := range n.Cmds {
+			if usesQuotedField(c) {
+				return true
+			}
+		}
+	case *parse.CommandNode:
+		for _, a := range n.Args {
+			if usesQuotedField(a) {
+				return true
+			}
+		}
+	case *parse.FieldNode:
+		return len(n.Ident) > 0 && quotedFields[n.Ident[0]]
+	case *parse.ChainNode:
+		return usesQuotedField(n.Node)
+	}
+	return false
 }

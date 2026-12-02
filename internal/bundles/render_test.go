@@ -142,3 +142,65 @@ func TestRenderMultiDocument(t *testing.T) {
 		t.Fatalf("got %q", out)
 	}
 }
+
+// The quoting contract: user values only stay inside their YAML scalar when
+// they go through quote.
+func TestRenderQuoteContract(t *testing.T) {
+	in := "x\nevil: 1"
+	d := Data{Set: map[string]string{"v": in}}
+
+	out, err := Render("values.yaml", []byte(`k: {{ .Set "v" "" }}`), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["evil"]; !ok {
+		t.Fatalf("expected the unquoted value to inject a key, got %v", m)
+	}
+
+	out, err = Render("values.yaml", []byte(`k: {{ .Set "v" "" | quote }}`), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := yaml.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 1 || m["k"] != in {
+		t.Fatalf("got %v", m)
+	}
+}
+
+func TestCheckTemplateQuoting(t *testing.T) {
+	cases := []struct {
+		name, tmpl string
+		rules      int
+		line       int
+	}{
+		{"quoted set", `a: {{ .Set "k" "d" | quote }}`, 0, 0},
+		{"quoted secret and email", "a: {{ .Secret \"s\" | quote }}\nb: {{ .Email | quote }}", 0, 0},
+		{"unquoted set", "a: 1\nb: {{ .Set \"k\" \"d\" }}", 1, 2},
+		{"unquoted secret", `a: {{ .Secret "s" }}`, 1, 1},
+		{"unquoted email", `a: {{ .Email }}`, 1, 1},
+		{"host unquoted ok", "a: {{ .Host }}\nb: {{ .Domain }}", 0, 0},
+		{"inside if", "{{ if .Host }}\na: {{ .Secret \"s\" }}\n{{ end }}", 1, 2},
+		{"quote not last", `a: {{ .Secret "s" | quote | printf "%s" }}`, 1, 1},
+	}
+	for _, c := range cases {
+		vs := CheckTemplateQuoting("values.yaml", []byte(c.tmpl))
+		if len(vs) != c.rules {
+			t.Errorf("%s: got %v", c.name, vs)
+			continue
+		}
+		if c.rules == 1 {
+			v := vs[0]
+			if v.Rule != "unquoted-template-value" || v.Line != c.line || v.File != "values.yaml" ||
+				!strings.Contains(v.Msg, "must end with | quote so the value cannot change the YAML") {
+				t.Errorf("%s: bad violation %+v", c.name, v)
+			}
+		}
+	}
+}
