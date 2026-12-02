@@ -1,0 +1,35 @@
+{
+  "SchemaVersion": 2,
+  "Results": [
+    {
+      "Target": "api/go.mod",
+      "Class": "lang-pkgs",
+      "Type": "gomod",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-33815",
+          "PkgName": "github.com/jackc/pgx/v5",
+          "InstalledVersion": "v5.7.6",
+          "FixedVersion": "5.9.0",
+          "Severity": "CRITICAL",
+          "Title": "github.com/jackc/pgx: Memory-safety vulnerability"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-99999",
+          "PkgName": "example.com/nofix",
+          "InstalledVersion": "v1.0.0",
+          "Severity": "CRITICAL",
+          "Title": "no fix yet"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-56851",
+          "PkgName": "golang.org/x/text",
+          "InstalledVersion": "v0.29.0",
+          "FixedVersion": "0.41.0",
+          "Severity": "HIGH",
+          "Title": "golang.org/x/text: Denial of Service"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+// Hatchyard audit of one commit. Lives in the Jenkins image, not in the
+// customer's repository. Nothing from the repository is executed: the stages
+// fetch it, run scanners that read files, and report. The Gitea token is only
+// present in the stages that talk to Gitea; the gateway key only in notify.
+pipeline {
+    agent any
+    options {
+        timestamps()
+        skipDefaultCheckout()
+        buildDiscarder(logRotator(numToKeepStr: '500'))
+        timeout(time: 25, unit: 'MINUTES')
+    }
+    environment {
+        // The Gitea this image checks (a setting on the container; audit.sh refuses to run without it).
+        GITEA_URL = "${env.GITEA_URL ?: ''}"
+        AUDIT = '/opt/hatchyard-audit'
+        GIT_TERMINAL_PROMPT = '0'
+        // The gateway's scan results endpoint; empty means Gitea only.
+        HATCHYARD_SCANS_URL = "${env.HATCHYARD_SCANS_URL ?: ''}"
+        // The install's policy: critical (default), high or none.
+        POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'critical'}"
+        AUDIT_SKIP_ORGS = "${env.AUDIT_SKIP_ORGS ?: ''}"
+    }
+    stages {
+        stage('Request') {
+            steps {
+                sh 'bash "$AUDIT/audit.sh" validate'
+                script { currentBuild.displayName = "#${BUILD_NUMBER} ${params.REPO_FULL_NAME} ${params.SHA.take(8)}" }
+            }
+        }
+        stage('Fetch') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$AUDIT/audit.sh" pending fetch'
+                }
+            }
+        }
+        stage('Secrets')      { steps { sh 'bash "$AUDIT/audit.sh" secrets' } }
+        stage('Dependencies') { steps { sh 'bash "$AUDIT/audit.sh" deps' } }
+        stage('Code')         { steps { sh 'bash "$AUDIT/audit.sh" code' } }
+        stage('Report') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$AUDIT/audit.sh" report'
+                }
+            }
+        }
+    }
+    post {
+        always {
+            // A build that broke before Report leaves the commit "pending" forever
+            // without this: tell Gitea the check could not run.
+            withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                sh 'bash "$AUDIT/audit.sh" unposted-error || true'
+            }
+            archiveArtifacts artifacts: 'out/**', allowEmptyArchive: true
+            // The findings go to the gateway whatever the verdict. Best effort: a
+            // missing credential or a failed post never marks the build.
+            script {
+                if (env.HATCHYARD_SCANS_URL) {
+                    catchError(buildResult: null, stageResult: null) {
+                        withCredentials([string(credentialsId: 'hatchyard-scans', variable: 'HATCHYARD_SCANS_KEY')]) {
+                            sh 'bash "$AUDIT/audit.sh" notify || true'
+                        }
+                    }
+                } else {
+                    echo 'audit: HATCHYARD_SCANS_URL not set; findings stay in Gitea only'
+                }
+            }
+        }
+        cleanup { cleanWs() }
+    }
+}

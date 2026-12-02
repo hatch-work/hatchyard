@@ -1,0 +1,18 @@
+[
+  {
+    "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+    "StartLine": 14,
+    "EndLine": 14,
+    "File": "src/api/cmd/server/config.go",
+    "Match": "REDACTED",
+    "Secret": "REDACTED",
+    "RuleID": "generic-api-key"
+  },
+  {
+    "Description": "Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.",
+    "File": "src/web/src/pay.ts",
+    "Match": "REDACTED",
+    "Secret": "REDACTED",
+    "RuleID": "stripe-access-token"
+  }
+]

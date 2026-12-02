@@ -1,0 +1,16 @@
+# Hatchyard audit: gitleaks settings. The default rules, unchanged. The repo's
+# own .gitleaks.toml is removed before the scan and is never read.
+title = "Hatchyard audit"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Installed packages and lockfiles are not the repository's own code"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)pnpm-lock\.yaml$''',
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)yarn\.lock$''',
+  '''(^|/)go\.sum$''',
+]
