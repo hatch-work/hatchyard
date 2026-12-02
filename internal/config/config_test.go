@@ -1,0 +1,147 @@
+package config
+
+import (
+	"errors"
+	"go/build"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestDefaultPolicy(t *testing.T) {
+	p := DefaultPolicy("me@example.com")
+	if p.Scans.BlockOn != "critical" {
+		t.Errorf("block_on = %q", p.Scans.BlockOn)
+	}
+	if p.Audit.RetainDays != 90 {
+		t.Errorf("retain_days = %d", p.Audit.RetainDays)
+	}
+	if p.Limits.CallsPerMinute != 600 {
+		t.Errorf("calls_per_minute = %d", p.Limits.CallsPerMinute)
+	}
+	if !reflect.DeepEqual(p.Scans.Notify, []string{"me@example.com"}) {
+		t.Errorf("notify = %v", p.Scans.Notify)
+	}
+}
+
+func TestLoadPolicyFillsDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, []byte("scans: {block_on: none}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Scans.BlockOn != "none" {
+		t.Errorf("block_on = %q", p.Scans.BlockOn)
+	}
+	if p.Audit.RetainDays != 90 || p.Limits.CallsPerMinute != 600 {
+		t.Errorf("defaults not filled: %+v", p)
+	}
+}
+
+func TestLoadPolicyMissingFile(t *testing.T) {
+	p, err := LoadPolicy(filepath.Join(t.TempDir(), "nope.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p, DefaultPolicy("")) {
+		t.Errorf("got %+v", p)
+	}
+}
+
+func TestLoadPolicyRejectsBadBlockOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, []byte("scans: {block_on: x}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadPolicy(path)
+	want := `policy.yaml: scans.block_on must be critical, high or none (found "x")`
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+func TestConfigImportsOnlyStdlibAndYAML(t *testing.T) {
+	pkg, err := build.Import(".", ".", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, imp := range pkg.Imports {
+		first := strings.SplitN(imp, "/", 2)[0]
+		if strings.Contains(first, ".") && imp != "gopkg.in/yaml.v3" {
+			t.Errorf("disallowed import %q", imp)
+		}
+	}
+}
+
+func TestSaveLoadInstallRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	in := &Install{
+		Domain:     "yard.example.com",
+		Email:      "me@example.com",
+		Kubeconfig: "/etc/rancher/k3s/k3s.yaml",
+		Gateway:    GatewayConf{URL: "https://yard.yard.example.com", Namespace: "hatchyard"},
+		Bundles:    map[string]Installed{"gitea": {Version: "1.22.6", Revision: 1}},
+	}
+	if err := SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+	out, err := LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in, out) {
+		t.Errorf("round trip mismatch: %+v vs %+v", in, out)
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(filepath.Join(dir, "hatchyard.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode = %v", fi.Mode().Perm())
+		}
+	}
+}
+
+func TestLoadInstallMissing(t *testing.T) {
+	_, err := LoadInstall(t.TempDir())
+	if !errors.Is(err, ErrNotInstalled) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestValidateDomain(t *testing.T) {
+	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 62)
+	if len(long) != 254 {
+		t.Fatalf("test setup: len = %d", len(long))
+	}
+	ok := []string{"yard.example.com", "a-b.example.co.uk"}
+	bad := []string{"", "localhost", "exa mple.com", `ex"ample.com`, "example.com.", "-a.example.com", "a..b.com", "x{{.}}.com", long, "a.com\nb: c"}
+	for _, s := range ok {
+		if err := ValidateDomain(s); err != nil {
+			t.Errorf("%q: unexpected error %v", s, err)
+		}
+	}
+	for _, s := range bad {
+		if err := ValidateDomain(s); err == nil {
+			t.Errorf("%q: expected error", s)
+		}
+	}
+}
+
+func TestValidateEmail(t *testing.T) {
+	if err := ValidateEmail("me@example.com"); err != nil {
+		t.Error(err)
+	}
+	for _, s := range []string{"Me <me@example.com>", "me@", "a@b.com\nx"} {
+		if err := ValidateEmail(s); err == nil {
+			t.Errorf("%q: expected error", s)
+		}
+	}
+}
