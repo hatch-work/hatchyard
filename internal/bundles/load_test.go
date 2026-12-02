@@ -237,3 +237,25 @@ func TestViolationError(t *testing.T) {
 		t.Errorf("Violations.Error() = %q", got)
 	}
 }
+
+func TestParseBadTimeoutMessage(t *testing.T) {
+	src := replace(t, "  timeout: 10m", "  timeout: ten minutes")
+	vs := parseViolations(t, "gitea/hatchyard.yaml", src)
+	if len(vs) != 1 || vs[0].Rule != "schema" || vs[0].Line != 22 {
+		t.Fatalf("got %v, want one schema violation at line 22", vs)
+	}
+	if !strings.Contains(vs[0].Msg, "is not a duration such as 10m or 30s") {
+		t.Errorf("message %q does not explain the duration format", vs[0].Msg)
+	}
+	if strings.Contains(vs[0].Msg, "^(") {
+		t.Errorf("message %q shows a raw regexp", vs[0].Msg)
+	}
+}
+
+func TestParseNonStringTimeout(t *testing.T) {
+	src := replace(t, "  timeout: 10m", "  timeout: [1]")
+	vs := parseViolations(t, "gitea/hatchyard.yaml", src)
+	if len(vs) != 1 || vs[0].Rule != "schema" || vs[0].Line != 22 {
+		t.Fatalf("got %v, want one schema violation at line 22", vs)
+	}
+}

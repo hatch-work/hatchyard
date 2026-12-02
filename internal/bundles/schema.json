@@ -59,8 +59,8 @@
       "properties": {
         "http": { "type": "string", "minLength": 1 },
         "timeout": {
-          "type": "string",
-          "pattern": "^(0|([0-9]+(\\.[0-9]*)?(ns|us|µs|μs|ms|s|m|h))+)$"
+          "description": "A Go duration such as 10m or 30s; the loader checks the format.",
+          "type": "string"
         }
       }
     },
