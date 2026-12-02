@@ -40,6 +40,7 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 		opts.CallsPerMinute = 600
 	}
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
+	g.executors["http"] = HTTPExecutor{}
 	bundles, err := s.ListBundles()
 	if err != nil {
 		return nil, fmt.Errorf("load bundles: %w", err)
