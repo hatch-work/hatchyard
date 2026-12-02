@@ -14,7 +14,10 @@ import (
 )
 
 // Param names one input of an operation. In is path, query or body.
-type Param struct{ Name, In string }
+type Param struct {
+	Name string `json:"name"`
+	In   string `json:"in"`
+}
 
 // Operation is one generated tool definition.
 type Operation struct {

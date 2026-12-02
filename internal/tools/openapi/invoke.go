@@ -1,0 +1,220 @@
+package openapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+)
+
+// MaxResponse caps how much of an upstream answer is read back.
+const MaxResponse = 1 << 20
+
+const maxErrorBody = 500
+
+// Auth says which header carries the secret named Secret, and its prefix.
+type Auth struct {
+	Header string `json:"header"`
+	Prefix string `json:"prefix"`
+	Secret string `json:"secret"`
+}
+
+// Upstream is the description the gateway stores for a generated tool.
+type Upstream struct {
+	Kind    string  `json:"kind"`
+	BaseURL string  `json:"base_url"`
+	Method  string  `json:"method"`
+	Path    string  `json:"path"`
+	Params  []Param `json:"params"`
+	Auth    *Auth   `json:"auth,omitempty"`
+}
+
+// UpstreamFor describes op as an upstream of kind "openapi".
+func UpstreamFor(op Operation, baseURL string, auth *Auth) json.RawMessage {
+	b, _ := json.Marshal(Upstream{
+		Kind: "openapi", BaseURL: baseURL, Method: op.Method, Path: op.Path,
+		Params: op.Params, Auth: auth,
+	})
+	return b
+}
+
+// Executor runs generated tools. A nil HTTP uses http.DefaultClient.
+type Executor struct{ HTTP *http.Client }
+
+// Kind is "openapi".
+func (Executor) Kind() string { return "openapi" }
+
+// Invoke builds and sends the request. Non-2xx answers become
+// *model.UpstreamError with the secret removed; a deadline is returned
+// so that errors.Is(err, context.DeadlineExceeded) holds.
+func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret string, args json.RawMessage) (json.RawMessage, error) {
+	var up Upstream
+	if err := json.Unmarshal(upstream, &up); err != nil {
+		return nil, fmt.Errorf("upstream is not valid: %v", err)
+	}
+	var argMap map[string]json.RawMessage
+	if len(bytes.TrimSpace(args)) > 0 {
+		if err := json.Unmarshal(args, &argMap); err != nil {
+			return nil, fmt.Errorf("arguments must be a JSON object: %v", err)
+		}
+	}
+	known := map[string]string{}
+	for _, p := range up.Params {
+		known[p.Name] = p.In
+	}
+	for name := range argMap {
+		if _, ok := known[name]; !ok {
+			return nil, fmt.Errorf("unknown argument %q", name)
+		}
+	}
+
+	path := up.Path
+	query := url.Values{}
+	var body []byte
+	for _, p := range up.Params {
+		raw, present := argMap[p.Name]
+		if present && string(bytes.TrimSpace(raw)) == "null" {
+			present = false
+		}
+		switch p.In {
+		case "path":
+			if !present {
+				if strings.Contains(path, "{"+p.Name+"}") {
+					return nil, fmt.Errorf("argument %q is required", p.Name)
+				}
+				continue
+			}
+			path = strings.ReplaceAll(path, "{"+p.Name+"}", url.PathEscape(argText(raw)))
+		case "query":
+			if present {
+				query.Set(p.Name, argText(raw))
+			}
+		case "body":
+			if present {
+				body = raw
+			}
+		}
+	}
+	if i := strings.Index(path, "{"); i >= 0 {
+		if j := strings.Index(path[i:], "}"); j > 0 {
+			return nil, fmt.Errorf("argument %q is required", path[i+1:i+j])
+		}
+	}
+
+	u, err := url.Parse(strings.TrimRight(up.BaseURL, "/") + path)
+	if err != nil {
+		return nil, fmt.Errorf("the tool's URL is not valid: %v", scrub(err.Error(), secret))
+	}
+	u.RawQuery = query.Encode()
+
+	method := up.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	var rdr io.Reader
+	if body != nil {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
+	if err != nil {
+		return nil, fmt.Errorf("build the request: %v", scrub(err.Error(), secret))
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if up.Auth != nil && up.Auth.Header != "" && secret != "" {
+		req.Header.Set(up.Auth.Header, up.Auth.Prefix+secret)
+	}
+
+	client := e.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	// Never carry the auth header to another host, whatever its name.
+	c := *client
+	prev := client.CheckRedirect
+	origHost := u.Host
+	authHeader := ""
+	if up.Auth != nil {
+		authHeader = up.Auth.Header
+	}
+	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if authHeader != "" && r.URL.Host != origHost {
+			r.Header.Del(authHeader)
+		}
+		if prev != nil {
+			return prev(r, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+
+	resp, err := c.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("the tool timed out: %w", context.DeadlineExceeded)
+		}
+		return nil, fmt.Errorf("the tool could not be reached: %s", scrub(err.Error(), secret))
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("the tool timed out: %w", context.DeadlineExceeded)
+		}
+		return nil, fmt.Errorf("read the tool's answer: %s", scrub(err.Error(), secret))
+	}
+	truncated := len(data) > MaxResponse
+	if truncated {
+		data = data[:MaxResponse]
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		msg := scrub(strings.ToValidUTF8(string(data), ""), secret)
+		if r := []rune(msg); len(r) > maxErrorBody {
+			msg = string(r[:maxErrorBody])
+		}
+		return nil, &model.UpstreamError{Status: resp.StatusCode, Body: msg}
+	}
+	if truncated {
+		out, _ := json.Marshal(struct {
+			Truncated bool   `json:"truncated"`
+			Body      string `json:"body"`
+		}{true, string(data)})
+		return out, nil
+	}
+	if json.Valid(data) {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, data); err == nil {
+			return buf.Bytes(), nil
+		}
+	}
+	out, _ := json.Marshal(string(data))
+	return out, nil
+}
+
+// argText is a string argument unquoted, or any other value as its JSON text.
+func argText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(bytes.TrimSpace(raw))
+}
+
+func scrub(s, secret string) string {
+	if secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[redacted]")
+}
