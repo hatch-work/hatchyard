@@ -74,6 +74,9 @@ func LoadInstall(dir string) (*Install, error) {
 	if err := yaml.Unmarshal(b, &in); err != nil {
 		return nil, fmt.Errorf("%s is not valid: %w", path, err)
 	}
+	if in.Bundles == nil {
+		in.Bundles = map[string]Installed{}
+	}
 	return &in, nil
 }
 
@@ -138,6 +141,12 @@ func LoadPolicy(path string) (*Policy, error) {
 	case "critical", "high", "none":
 	default:
 		return nil, fmt.Errorf("policy.yaml: scans.block_on must be critical, high or none (found %q)", p.Scans.BlockOn)
+	}
+	if p.Audit.RetainDays < 1 {
+		return nil, fmt.Errorf("policy.yaml: audit.retain_days must be 1 or more (found %d)", p.Audit.RetainDays)
+	}
+	if p.Limits.CallsPerMinute < 1 {
+		return nil, fmt.Errorf("policy.yaml: limits.calls_per_minute must be 1 or more (found %d)", p.Limits.CallsPerMinute)
 	}
 	return p, nil
 }

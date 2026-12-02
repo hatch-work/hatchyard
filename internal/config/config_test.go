@@ -145,3 +145,36 @@ func TestValidateEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadInstallWithoutBundlesGivesEmptyMap(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hatchyard.yaml"), []byte("domain: yard.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Bundles == nil {
+		t.Fatal("Bundles is nil")
+	}
+	in.Bundles["gitea"] = Installed{Version: "1", Revision: 1}
+}
+
+func TestLoadPolicyRejectsNonPositiveLimits(t *testing.T) {
+	cases := map[string]string{
+		"audit: {retain_days: 0}\n":       `policy.yaml: audit.retain_days must be 1 or more (found 0)`,
+		"audit: {retain_days: -3}\n":      `policy.yaml: audit.retain_days must be 1 or more (found -3)`,
+		"limits: {calls_per_minute: 0}\n": `policy.yaml: limits.calls_per_minute must be 1 or more (found 0)`,
+	}
+	for body, want := range cases {
+		path := filepath.Join(t.TempDir(), "policy.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadPolicy(path)
+		if err == nil || err.Error() != want {
+			t.Errorf("%q: err = %v, want %q", body, err, want)
+		}
+	}
+}
