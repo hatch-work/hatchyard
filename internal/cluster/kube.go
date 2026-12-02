@@ -43,6 +43,13 @@ const fieldManager = "hatchyard"
 // logTailLines is how many log lines of a failed setup job are shown.
 const logTailLines = 20
 
+// logReadTimeout bounds reading a failed setup job's log.
+const logReadTimeout = 15 * time.Second
+
+// podSecurityPrefix starts the labels that set a namespace's pod security
+// level.
+const podSecurityPrefix = "pod-security.kubernetes.io/"
+
 // k3sKubeconfig is where k3s writes its kubeconfig.
 const k3sKubeconfig = "/etc/rancher/k3s/k3s.yaml"
 
@@ -72,9 +79,9 @@ func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.REST
 // kubeconfig, then ~/.kube/config, and uses the first file that exists.
 func Connect(kubeconfig string) (*Kube, string, error) {
 	home, _ := os.UserHomeDir()
-	path, ok := pickKubeconfig(kubeconfigCandidates(kubeconfig, os.Getenv("KUBECONFIG"), home), fileExists)
-	if !ok {
-		return nil, "", errNoCluster
+	path, err := resolveKubeconfig(kubeconfig, os.Getenv("KUBECONFIG"), home, fileExists)
+	if err != nil {
+		return nil, "", err
 	}
 	cfg, err := clientcmd.BuildConfigFromFlags("", path)
 	if err != nil {
@@ -105,6 +112,24 @@ func probe(cfg *rest.Config) error {
 	}
 	_, err = d.ServerVersion()
 	return err
+}
+
+// resolveKubeconfig picks the kubeconfig to use. A path given with
+// --kubeconfig must exist: Hatchyard never falls back to another cluster
+// when the user named one. The implicit candidates ($KUBECONFIG, k3s,
+// ~/.kube/config) are tried in order.
+func resolveKubeconfig(flag, env, home string, exists func(string) bool) (string, error) {
+	if flag != "" {
+		if !exists(flag) {
+			return "", fmt.Errorf("The kubeconfig file %s does not exist. Check the path you passed with --kubeconfig.", flag)
+		}
+		return flag, nil
+	}
+	path, ok := pickKubeconfig(kubeconfigCandidates("", env, home), exists)
+	if !ok {
+		return "", errNoCluster
+	}
+	return path, nil
 }
 
 // kubeconfigCandidates lists the kubeconfig paths to try, in order.
@@ -217,6 +242,11 @@ func (k *Kube) check(ns string, obj *unstructured.Unstructured, i int) (planned,
 	}
 	if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
 		if gv.Group == "" && kind == "Namespace" && name == ns {
+			for label := range obj.GetLabels() {
+				if strings.HasPrefix(label, podSecurityPrefix) {
+					return planned{}, errors.New("bundles may not change the pod security level of their namespace")
+				}
+			}
 			obj.SetNamespace("")
 			return planned{obj: obj, mapping: mapping}, nil
 		}
@@ -253,8 +283,8 @@ func (k *Kube) applyOne(ctx context.Context, p planned) error {
 // timeout for it to finish.
 func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.Duration) error {
 	var j batchv1.Job
-	if err := sigsyaml.Unmarshal(job, &j); err != nil {
-		return fmt.Errorf("the bundle's setup job is not valid YAML: %v", err)
+	if err := sigsyaml.UnmarshalStrict(job, &j); err != nil {
+		return fmt.Errorf("the bundle's setup job could not be read: %v", err)
 	}
 	if j.Kind != "Job" || (j.APIVersion != "batch/v1" && j.APIVersion != "") {
 		return fmt.Errorf("the bundle's setup job must be a batch/v1 Job, but it is a %s %s", j.APIVersion, j.Kind)
@@ -294,11 +324,12 @@ func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.D
 		}
 	}
 
-	if _, err := jobs.Create(ctx, &j, metav1.CreateOptions{FieldManager: fieldManager}); err != nil {
+	created, err := jobs.Create(ctx, &j, metav1.CreateOptions{FieldManager: fieldManager})
+	if err != nil {
 		return timedOut(fmt.Errorf("could not start setup job %s: %w", name, err))
 	}
 
-	failed := false
+	failed, reason := false, ""
 	err = k.waitFor(ctx, func() (bool, error) {
 		got, err := jobs.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -312,7 +343,7 @@ func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.D
 			case batchv1.JobComplete:
 				return true, nil
 			case batchv1.JobFailed:
-				failed = true
+				failed, reason = true, c.Message
 				return true, nil
 			}
 		}
@@ -322,7 +353,7 @@ func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.D
 		return timedOut(fmt.Errorf("could not check on setup job %s: %w", name, err))
 	}
 	if failed {
-		return k.jobFailure(ctx, ns, name)
+		return k.jobFailure(ctx, created, reason)
 	}
 	return nil
 }
@@ -349,14 +380,22 @@ func (k *Kube) waitFor(ctx context.Context, done func() (bool, error)) error {
 }
 
 // jobFailure builds the error for a failed setup job, with the last lines
-// of the newest pod's log.
-func (k *Kube) jobFailure(ctx context.Context, ns, name string) error {
-	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + name})
+// of the log of the newest pod that belongs to this run of the Job. Pods
+// are matched by the Job's UID, because pods of an earlier run with the
+// same name can outlive their Job. The log is read with a fresh context, so
+// a failure close to the deadline still shows it.
+func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logReadTimeout)
+	defer cancel()
+	name, ns := job.Name, job.Namespace
+	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
+		LabelSelector: "batch.kubernetes.io/controller-uid=" + string(job.UID),
+	})
 	if err != nil {
 		return fmt.Errorf("setup job %s failed, and Hatchyard could not find its pod to show the log: %v", name, err)
 	}
 	if len(pods.Items) == 0 {
-		return fmt.Errorf("setup job %s failed, and it left no pod with a log to show", name)
+		return fmt.Errorf("setup job %s failed before it started a pod: %s", name, reason)
 	}
 	items := pods.Items
 	sort.Slice(items, func(a, b int) bool {

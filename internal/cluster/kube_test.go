@@ -187,13 +187,17 @@ spec:
         command: ["true"]
 `
 
+// newJobUID is the UID the fake gives every Job it creates.
+const newJobUID = "uid-new"
+
 // finishJobsOnCreate makes every Job the fake creates finish with the given
-// condition.
-func finishJobsOnCreate(h *harness, cond batchv1.JobConditionType) {
+// condition, and gives it the UID newJobUID.
+func finishJobsOnCreate(h *harness, cond batchv1.JobConditionType, message string) {
 	h.typed.PrependReactor("create", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		j := a.(k8stesting.CreateAction).GetObject().(*batchv1.Job)
+		j.UID = newJobUID
 		j.Status.Conditions = append(j.Status.Conditions, batchv1.JobCondition{
-			Type: cond, Status: corev1.ConditionTrue,
+			Type: cond, Status: corev1.ConditionTrue, Message: message,
 		})
 		return false, nil, nil
 	})
@@ -201,7 +205,7 @@ func finishJobsOnCreate(h *harness, cond batchv1.JobConditionType) {
 
 func TestRunJobComplete(t *testing.T) {
 	h := newHarness(t)
-	finishJobsOnCreate(h, batchv1.JobComplete)
+	finishJobsOnCreate(h, batchv1.JobComplete, "")
 	ctx := context.Background()
 	if err := h.kube.RunJob(ctx, "gitea", []byte(setupJob), time.Second); err != nil {
 		t.Fatal(err)
@@ -220,7 +224,7 @@ func TestRunJobReplacesPriorJob(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "gitea", Name: "gitea-setup", Labels: map[string]string{"old": "yes"}},
 	}
 	h := newHarness(t, prior)
-	finishJobsOnCreate(h, batchv1.JobComplete)
+	finishJobsOnCreate(h, batchv1.JobComplete, "")
 	var deletes []metav1.DeleteOptions
 	h.typed.PrependReactor("delete", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		deletes = append(deletes, a.(k8stesting.DeleteActionImpl).DeleteOptions)
@@ -245,17 +249,30 @@ func TestRunJobReplacesPriorJob(t *testing.T) {
 	}
 }
 
+func jobPod(name, uid string, age time.Duration) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "gitea", Name: name,
+		Labels: map[string]string{
+			"job-name":                           "gitea-setup",
+			"batch.kubernetes.io/job-name":       "gitea-setup",
+			"batch.kubernetes.io/controller-uid": uid,
+		},
+		CreationTimestamp: metav1.NewTime(time.Now().Add(-age)),
+	}}
+}
+
 func TestRunJobFailedIncludesLogs(t *testing.T) {
-	older := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "gitea", Name: "gitea-setup-aaaaa", Labels: map[string]string{"job-name": "gitea-setup"},
-		CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Minute)),
-	}}
-	newer := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "gitea", Name: "gitea-setup-bbbbb", Labels: map[string]string{"job-name": "gitea-setup"},
-		CreationTimestamp: metav1.NewTime(time.Now()),
-	}}
-	h := newHarness(t, older, newer)
-	finishJobsOnCreate(h, batchv1.JobFailed)
+	// The stale pod is from an earlier run of the same Job. It is the
+	// newest pod, but it belongs to a different Job UID and must be ignored.
+	own := jobPod("gitea-setup-aaaaa", newJobUID, time.Minute)
+	stale := jobPod("gitea-setup-zzzzz", "uid-old", 0)
+	h := newHarness(t, own, stale)
+	finishJobsOnCreate(h, batchv1.JobFailed, "BackoffLimitExceeded")
+	var selectors []string
+	h.typed.PrependReactor("list", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		selectors = append(selectors, a.(k8stesting.ListAction).GetListRestrictions().Labels.String())
+		return false, nil, nil
+	})
 	var tail *int64
 	h.typed.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		if a.GetSubresource() != "log" {
@@ -278,6 +295,40 @@ func TestRunJobFailedIncludesLogs(t *testing.T) {
 	}
 	if tail == nil || *tail != 20 {
 		t.Fatalf("TailLines = %v, want 20", tail)
+	}
+	want := "batch.kubernetes.io/controller-uid=" + newJobUID
+	if len(selectors) != 1 || selectors[0] != want {
+		t.Fatalf("pod list selectors = %q, want [%q]", selectors, want)
+	}
+}
+
+func TestRunJobFailedIgnoresStalePods(t *testing.T) {
+	// Only a pod from an earlier run exists. Its log must not be shown.
+	h := newHarness(t, jobPod("gitea-setup-zzzzz", "uid-old", 0))
+	finishJobsOnCreate(h, batchv1.JobFailed, "Job has reached the specified backoff limit")
+	h.typed.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() == "log" {
+			t.Error("a stale pod's log was read")
+		}
+		return false, nil, nil
+	})
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	want := "setup job gitea-setup failed before it started a pod: Job has reached the specified backoff limit"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestRunJobRejectsMisspelledField(t *testing.T) {
+	h := newHarness(t)
+	job := strings.Replace(setupJob, "restartPolicy", "restartPolcy", 1)
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(job), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "restartPolcy") {
+		t.Fatalf("want an error naming restartPolcy, got %v", err)
+	}
+	list, _ := h.typed.BatchV1().Jobs("gitea").List(context.Background(), metav1.ListOptions{})
+	if len(list.Items) != 0 {
+		t.Fatal("a job was created from a misspelled manifest")
 	}
 }
 
@@ -405,6 +456,55 @@ func TestApplyRejectsOtherNamespaceObject(t *testing.T) {
 	}
 }
 
+func TestApplyRefusesPodSecurityLabels(t *testing.T) {
+	h := newHarness(t)
+	manifests := `apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitea
+  labels:
+    team: tools
+    pod-security.kubernetes.io/enforce: privileged
+`
+	err := h.kube.Apply(context.Background(), "gitea", []byte(manifests))
+	want := "bundles may not change the pod security level of their namespace"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+	if n := len(h.applies()); n != 0 {
+		t.Fatalf("%d applies, want 0", n)
+	}
+}
+
+func TestApplyAllowsOrdinaryNamespaceLabels(t *testing.T) {
+	h := newHarness(t)
+	manifests := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: gitea\n  labels:\n    team: tools\n"
+	if err := h.kube.Apply(context.Background(), "gitea", []byte(manifests)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyRefusesList(t *testing.T) {
+	h := newHarness(t)
+	manifests := `apiVersion: v1
+kind: List
+metadata:
+  name: sneaky
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata:
+    name: take-over
+`
+	err := h.kube.Apply(context.Background(), "gitea", []byte(manifests))
+	if err == nil || !strings.Contains(err.Error(), "List") {
+		t.Fatalf("want an error naming List, got %v", err)
+	}
+	if n := len(h.applies()); n != 0 {
+		t.Fatalf("%d applies, want 0", n)
+	}
+}
+
 func TestApplyUnknownKind(t *testing.T) {
 	h := newHarness(t)
 	err := h.kube.Apply(context.Background(), "gitea", []byte("apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: w\n"))
@@ -483,6 +583,53 @@ func TestPickKubeconfig(t *testing.T) {
 	}
 	if _, ok := pickKubeconfig(cands, func(string) bool { return false }); ok {
 		t.Error("nothing exists, but a path was picked")
+	}
+}
+
+func TestResolveKubeconfigMissingFlag(t *testing.T) {
+	exists := func(p string) bool { return p == "/env" || p == k3sKubeconfig }
+	_, err := resolveKubeconfig("/typo/config", "/env", "/home/me", exists)
+	want := "The kubeconfig file /typo/config does not exist. Check the path you passed with --kubeconfig."
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestResolveKubeconfigFallsThroughImplicit(t *testing.T) {
+	home := filepath.Join("/home", "me")
+	homeCfg := filepath.Join(home, ".kube", "config")
+	cases := []struct {
+		flag, env string
+		exist     []string
+		want      string
+	}{
+		{"/flag", "/env", []string{"/flag", "/env", k3sKubeconfig, homeCfg}, "/flag"},
+		{"", "/env", []string{"/env", k3sKubeconfig}, "/env"},
+		{"", "/env", []string{k3sKubeconfig, homeCfg}, k3sKubeconfig},
+		{"", "/env", []string{homeCfg}, homeCfg},
+	}
+	for _, c := range cases {
+		set := map[string]bool{}
+		for _, e := range c.exist {
+			set[e] = true
+		}
+		got, err := resolveKubeconfig(c.flag, c.env, home, func(p string) bool { return set[p] })
+		if err != nil || got != c.want {
+			t.Errorf("flag %q env %q exist %v: got %q %v, want %q", c.flag, c.env, c.exist, got, err, c.want)
+		}
+	}
+	_, err := resolveKubeconfig("", "/env", home, func(string) bool { return false })
+	if !errors.Is(err, errNoCluster) {
+		t.Errorf("nothing exists: got %v, want the no-cluster error", err)
+	}
+}
+
+func TestConnectMissingFlagFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nope")
+	_, _, err := Connect(path)
+	want := "The kubeconfig file " + path + " does not exist. Check the path you passed with --kubeconfig."
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
 	}
 }
 
