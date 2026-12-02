@@ -69,7 +69,7 @@ func TestHTTPExecutorTemplatesPathQueryBodyAndAuth(t *testing.T) {
 		Status int             `json:"status"`
 		Body   json.RawMessage `json:"body"`
 	}
-	if err := json.Unmarshal(out, &res); err != nil || res.Status != 200 || string(res.Body) != `{"id": 7}` {
+	if err := json.Unmarshal(out, &res); err != nil || res.Status != 200 || string(res.Body) != `{"id":7}` {
 		t.Fatalf("result = %s, %v", out, err)
 	}
 }
