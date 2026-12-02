@@ -1,0 +1,393 @@
+// Package store is the gateway's SQLite persistence: keys, bundles, tools,
+// scopes, secrets (ciphertext only) and the audit log. One file, pure Go driver.
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// ErrNotFound is returned when a row does not exist.
+var ErrNotFound = errors.New("not found")
+
+// Store is an open database.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (creating if needed) the database at path and applies migrations.
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// SchemaVersion returns the number of migrations applied.
+func (s *Store) SchemaVersion() (int, error) {
+	var v int
+	err := s.db.QueryRow(`SELECT version FROM schema_version`).Scan(&v)
+	return v, err
+}
+
+func (s *Store) migrate() error {
+	var exists int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_version'`).Scan(&exists); err != nil {
+		return fmt.Errorf("read schema: %w", err)
+	}
+	version := 0
+	if exists == 1 {
+		v, err := s.SchemaVersion()
+		if err != nil {
+			return fmt.Errorf("read schema version: %w", err)
+		}
+		version = v
+	}
+	for i := version; i < len(migrations); i++ {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[i]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(`UPDATE schema_version SET version = ?`, i+1); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("record migration %d: %w", i+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const timeLayout = time.RFC3339Nano
+
+func now() string { return time.Now().UTC().Format(timeLayout) }
+
+func parseTime(s sql.NullString) time.Time {
+	if !s.Valid || s.String == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(timeLayout, s.String)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// --- keys ---
+
+// InsertKey stores a key by its hash. Names are unique.
+func (s *Store) InsertKey(name, hash string, grants []string) (gateway.Key, error) {
+	if grants == nil {
+		grants = []string{}
+	}
+	g, _ := json.Marshal(grants)
+	created := now()
+	res, err := s.db.Exec(`INSERT INTO keys (name, hash, grants, created_at) VALUES (?, ?, ?, ?)`, name, hash, string(g), created)
+	if err != nil {
+		return gateway.Key{}, fmt.Errorf("insert key %q: %w", name, err)
+	}
+	id, _ := res.LastInsertId()
+	t, _ := time.Parse(timeLayout, created)
+	return gateway.Key{ID: id, Name: name, Grants: grants, CreatedAt: t}, nil
+}
+
+func scanKey(row interface{ Scan(...any) error }) (gateway.Key, error) {
+	var k gateway.Key
+	var grants, created string
+	var lastUsed sql.NullString
+	var revoked int
+	if err := row.Scan(&k.ID, &k.Name, &grants, &created, &lastUsed, &revoked); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return k, ErrNotFound
+		}
+		return k, err
+	}
+	if err := json.Unmarshal([]byte(grants), &k.Grants); err != nil {
+		return k, fmt.Errorf("key %q grants: %w", k.Name, err)
+	}
+	k.CreatedAt, _ = time.Parse(timeLayout, created)
+	k.LastUsedAt = parseTime(lastUsed)
+	k.Revoked = revoked == 1
+	return k, nil
+}
+
+const keyColumns = `id, name, grants, created_at, last_used_at, revoked`
+
+// KeyByHash finds a key by the hash of its plain value, revoked or not.
+func (s *Store) KeyByHash(hash string) (gateway.Key, error) {
+	return scanKey(s.db.QueryRow(`SELECT `+keyColumns+` FROM keys WHERE hash = ?`, hash))
+}
+
+// ListKeys returns every key, oldest first.
+func (s *Store) ListKeys() ([]gateway.Key, error) {
+	rows, err := s.db.Query(`SELECT ` + keyColumns + ` FROM keys ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []gateway.Key
+	for rows.Next() {
+		k, err := scanKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// HasOperatorKey reports whether any non-revoked key carries the operator grant.
+func (s *Store) HasOperatorKey() (bool, error) {
+	keys, err := s.ListKeys()
+	if err != nil {
+		return false, err
+	}
+	for _, k := range keys {
+		if k.Revoked {
+			continue
+		}
+		for _, g := range k.Grants {
+			if g == "operator" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// RevokeKey marks a key revoked. The row stays so the audit log can name it.
+func (s *Store) RevokeKey(name string) error {
+	res, err := s.db.Exec(`UPDATE keys SET revoked = 1 WHERE name = ?`, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// TouchKey records that the key was just used.
+func (s *Store) TouchKey(id int64) error {
+	_, err := s.db.Exec(`UPDATE keys SET last_used_at = ? WHERE id = ?`, now(), id)
+	return err
+}
+
+// --- bundles ---
+
+// PutBundle stores a bundle, replacing its tools and scopes atomically.
+func (s *Store) PutBundle(b gateway.Bundle) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO bundles (name, revision, registered_at) VALUES (?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET revision = excluded.revision, registered_at = excluded.registered_at`, b.Name, b.Revision, now()); err != nil {
+		return fmt.Errorf("bundle %q: %w", b.Name, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM tools WHERE bundle = ?`, b.Name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM scopes WHERE bundle = ?`, b.Name); err != nil {
+		return err
+	}
+	for _, t := range b.Tools {
+		var upstream any
+		if len(t.Upstream) > 0 {
+			upstream = string(t.Upstream)
+		}
+		schema := string(t.InputSchema)
+		if schema == "" {
+			schema = `{"type":"object"}`
+		}
+		if _, err := tx.Exec(`INSERT INTO tools (bundle, name, description, input_schema, upstream) VALUES (?, ?, ?, ?, ?)`,
+			b.Name, t.Name, t.Description, schema, upstream); err != nil {
+			return fmt.Errorf("tool %q: %w", t.Name, err)
+		}
+	}
+	for scope, tools := range b.Scopes {
+		for _, tool := range tools {
+			if _, err := tx.Exec(`INSERT INTO scopes (bundle, scope, tool) VALUES (?, ?, ?)`, b.Name, scope, tool); err != nil {
+				return fmt.Errorf("scope %q: %w", scope, err)
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteBundle removes a bundle with its tools and scopes.
+func (s *Store) DeleteBundle(name string) error {
+	res, err := s.db.Exec(`DELETE FROM bundles WHERE name = ?`, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListBundles returns every bundle with its tools (ordered by name) and scopes.
+func (s *Store) ListBundles() ([]gateway.Bundle, error) {
+	rows, err := s.db.Query(`SELECT name, revision FROM bundles ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []gateway.Bundle
+	for rows.Next() {
+		var b gateway.Bundle
+		if err := rows.Scan(&b.Name, &b.Revision); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		b.Scopes = map[string][]string{}
+		out = append(out, b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		b := &out[i]
+		trows, err := s.db.Query(`SELECT name, description, input_schema, upstream FROM tools WHERE bundle = ? ORDER BY name`, b.Name)
+		if err != nil {
+			return nil, err
+		}
+		for trows.Next() {
+			var t gateway.Tool
+			var schema string
+			var upstream sql.NullString
+			if err := trows.Scan(&t.Name, &t.Description, &schema, &upstream); err != nil {
+				trows.Close()
+				return nil, err
+			}
+			t.InputSchema = json.RawMessage(schema)
+			if upstream.Valid {
+				t.Upstream = json.RawMessage(upstream.String)
+			}
+			b.Tools = append(b.Tools, t)
+		}
+		trows.Close()
+		srows, err := s.db.Query(`SELECT scope, tool FROM scopes WHERE bundle = ? ORDER BY scope, tool`, b.Name)
+		if err != nil {
+			return nil, err
+		}
+		for srows.Next() {
+			var scope, tool string
+			if err := srows.Scan(&scope, &tool); err != nil {
+				srows.Close()
+				return nil, err
+			}
+			b.Scopes[scope] = append(b.Scopes[scope], tool)
+		}
+		srows.Close()
+	}
+	return out, nil
+}
+
+// --- secrets (ciphertext only; the gateway package encrypts) ---
+
+// PutSecret stores or replaces a secret's ciphertext.
+func (s *Store) PutSecret(bundle, name string, ciphertext []byte) error {
+	_, err := s.db.Exec(`INSERT INTO secrets (bundle, name, ciphertext, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(bundle, name) DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at`,
+		bundle, name, ciphertext, now())
+	return err
+}
+
+// GetSecret returns a secret's ciphertext.
+func (s *Store) GetSecret(bundle, name string) ([]byte, error) {
+	var ct []byte
+	err := s.db.QueryRow(`SELECT ciphertext FROM secrets WHERE bundle = ? AND name = ?`, bundle, name).Scan(&ct)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return ct, err
+}
+
+// DeleteSecret removes a secret. Deleting a missing secret is not an error.
+func (s *Store) DeleteSecret(bundle, name string) error {
+	_, err := s.db.Exec(`DELETE FROM secrets WHERE bundle = ? AND name = ?`, bundle, name)
+	return err
+}
+
+// --- audit log ---
+
+// InsertCall appends one audit row.
+func (s *Store) InsertCall(c gateway.Call) error {
+	at := c.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		at.UTC().Format(timeLayout), c.KeyName, c.Tool, c.ArgsSummary, string(c.Status), c.Error, c.DurationMS)
+	return err
+}
+
+// ListCalls returns audit rows matching the filter, newest first.
+func (s *Store) ListCalls(f gateway.CallFilter) ([]gateway.Call, error) {
+	q := `SELECT id, at, key_name, tool, args_summary, status, error, duration_ms FROM calls WHERE 1=1`
+	var args []any
+	if f.KeyName != "" {
+		q += ` AND key_name = ?`
+		args = append(args, f.KeyName)
+	}
+	if !f.Since.IsZero() {
+		q += ` AND at >= ?`
+		args = append(args, f.Since.UTC().Format(timeLayout))
+	}
+	q += ` ORDER BY at DESC, id DESC`
+	if f.Limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, f.Limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []gateway.Call
+	for rows.Next() {
+		var c gateway.Call
+		var at, status string
+		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.ArgsSummary, &status, &c.Error, &c.DurationMS); err != nil {
+			return nil, err
+		}
+		c.At, _ = time.Parse(timeLayout, at)
+		c.Status = gateway.Status(status)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DeleteCallsBefore prunes audit rows older than t and returns how many went.
+func (s *Store) DeleteCallsBefore(t time.Time) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM calls WHERE at < ?`, t.UTC().Format(timeLayout))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

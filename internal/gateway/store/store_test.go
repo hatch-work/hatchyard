@@ -1,0 +1,180 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestOpenCreatesSchemaAndIsIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gateway.db")
+	s1, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	defer s2.Close()
+	v, err := s2.SchemaVersion()
+	if err != nil || v != 1 {
+		t.Fatalf("schema version = %d, %v; want 1", v, err)
+	}
+}
+
+func TestKeysRoundTrip(t *testing.T) {
+	s := open(t)
+	k, err := s.InsertKey("claude", "hash-1", []string{"gitea:read", "gitea:write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.ID == 0 || k.Name != "claude" || k.CreatedAt.IsZero() {
+		t.Fatalf("inserted key = %+v", k)
+	}
+	got, err := s.KeyByHash("hash-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "claude" || len(got.Grants) != 2 || got.Grants[0] != "gitea:read" || got.Grants[1] != "gitea:write" || got.Revoked {
+		t.Fatalf("by hash = %+v", got)
+	}
+	if _, err := s.KeyByHash("nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown hash error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.InsertKey("claude", "hash-2", nil); err == nil {
+		t.Fatal("duplicate name was accepted")
+	}
+	list, err := s.ListKeys()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+	if err := s.TouchKey(k.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeKey("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeKey("ghost"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoking a missing key = %v, want ErrNotFound", err)
+	}
+	got, err = s.KeyByHash("hash-1")
+	if err != nil || !got.Revoked || got.LastUsedAt.IsZero() {
+		t.Fatalf("after revoke = %+v, %v", got, err)
+	}
+}
+
+func fakeBundle(tools ...string) gateway.Bundle {
+	b := gateway.Bundle{Name: "fake", Scopes: map[string][]string{"read": {}}}
+	for _, name := range tools {
+		b.Tools = append(b.Tools, gateway.Tool{
+			Name:        "fake." + name,
+			Description: "the " + name + " tool",
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+			Upstream:    json.RawMessage(`{"kind":"http","method":"GET","url":"https://fake.example/` + name + `"}`),
+		})
+		b.Scopes["read"] = append(b.Scopes["read"], "fake."+name)
+	}
+	return b
+}
+
+func TestPutBundleReplacesToolsAndScopes(t *testing.T) {
+	s := open(t)
+	if err := s.PutBundle(fakeBundle("echo", "upper")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutBundle(fakeBundle("echo")); err != nil {
+		t.Fatal(err)
+	}
+	bundles, err := s.ListBundles()
+	if err != nil || len(bundles) != 1 {
+		t.Fatalf("bundles = %v, %v", bundles, err)
+	}
+	b := bundles[0]
+	if len(b.Tools) != 1 || b.Tools[0].Name != "fake.echo" || !strings.Contains(string(b.Tools[0].Upstream), `"url":"https://fake.example/echo"`) {
+		t.Fatalf("tools = %+v", b.Tools)
+	}
+	if len(b.Scopes["read"]) != 1 || b.Scopes["read"][0] != "fake.echo" {
+		t.Fatalf("scopes = %v", b.Scopes)
+	}
+	if err := s.DeleteBundle("fake"); err != nil {
+		t.Fatal(err)
+	}
+	bundles, _ = s.ListBundles()
+	if len(bundles) != 0 {
+		t.Fatalf("after delete = %v", bundles)
+	}
+}
+
+func TestSecretsRoundTripAndDelete(t *testing.T) {
+	s := open(t)
+	if err := s.PutSecret("gitea", "api-token", []byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSecret("gitea", "api-token", []byte{4, 5}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetSecret("gitea", "api-token")
+	if err != nil || string(got) != string([]byte{4, 5}) {
+		t.Fatalf("get = %v, %v", got, err)
+	}
+	if _, err := s.GetSecret("gitea", "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing secret error = %v", err)
+	}
+	if err := s.DeleteSecret("gitea", "api-token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetSecret("gitea", "api-token"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after delete error = %v", err)
+	}
+}
+
+func TestCallsInsertListFilterAndPrune(t *testing.T) {
+	s := open(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	calls := []gateway.Call{
+		{At: now.Add(-2 * time.Hour), KeyName: "claude", Tool: "fake.echo", ArgsSummary: `{"a":1}`, Status: gateway.StatusOK, DurationMS: 12},
+		{At: now.Add(-1 * time.Hour), KeyName: "claude", Tool: "fake.upper", Status: gateway.StatusRefused},
+		{At: now, KeyName: "ci", Tool: "fake.echo", Status: gateway.StatusUpstreamError, Error: "status 500"},
+	}
+	for _, c := range calls {
+		if err := s.InsertCall(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ListCalls(gateway.CallFilter{KeyName: "claude"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("by client = %v, %v", got, err)
+	}
+	if got[0].Tool != "fake.upper" {
+		t.Fatalf("newest first expected, got %v", got[0])
+	}
+	got, _ = s.ListCalls(gateway.CallFilter{Since: now.Add(-90 * time.Minute)})
+	if len(got) != 2 {
+		t.Fatalf("since = %d rows, want 2", len(got))
+	}
+	got, _ = s.ListCalls(gateway.CallFilter{Limit: 1})
+	if len(got) != 1 || got[0].KeyName != "ci" || got[0].Error != "status 500" {
+		t.Fatalf("limit 1 = %v", got)
+	}
+	n, err := s.DeleteCallsBefore(now.Add(-30 * time.Minute))
+	if err != nil || n != 2 {
+		t.Fatalf("pruned %d, %v; want 2", n, err)
+	}
+}

@@ -1,0 +1,62 @@
+package store
+
+// migrations run in order inside one transaction each; schema_version records
+// the last one applied. Add a new entry, never edit an old one.
+var migrations = []string{
+	`
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+INSERT INTO schema_version (version) VALUES (0);
+
+CREATE TABLE keys (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT NOT NULL UNIQUE,
+  hash         TEXT NOT NULL UNIQUE,
+  grants       TEXT NOT NULL,            -- JSON array of "<bundle>:<scope>" or "operator"
+  created_at   TEXT NOT NULL,            -- RFC 3339 UTC
+  last_used_at TEXT,
+  revoked      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE bundles (
+  name          TEXT PRIMARY KEY,
+  revision      INTEGER NOT NULL DEFAULT 0,
+  registered_at TEXT NOT NULL
+);
+
+CREATE TABLE tools (
+  bundle       TEXT NOT NULL REFERENCES bundles(name) ON DELETE CASCADE,
+  name         TEXT PRIMARY KEY,         -- "<bundle>.<snake_case>", unique across bundles
+  description  TEXT NOT NULL,
+  input_schema TEXT NOT NULL,
+  upstream     TEXT                      -- raw JSON or NULL for in-process tools
+);
+
+CREATE TABLE scopes (
+  bundle TEXT NOT NULL REFERENCES bundles(name) ON DELETE CASCADE,
+  scope  TEXT NOT NULL,
+  tool   TEXT NOT NULL,
+  PRIMARY KEY (bundle, scope, tool)
+);
+
+CREATE TABLE secrets (
+  bundle     TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  ciphertext BLOB NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (bundle, name)
+);
+
+CREATE TABLE calls (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  at           TEXT NOT NULL,
+  key_name     TEXT NOT NULL,
+  tool         TEXT NOT NULL,
+  args_summary TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL,
+  error        TEXT NOT NULL DEFAULT '',
+  duration_ms  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX calls_at ON calls(at);
+CREATE INDEX calls_key_at ON calls(key_name, at);
+`,
+}
