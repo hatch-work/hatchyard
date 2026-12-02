@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 func open(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "gateway.db"))
+	s, err := Open(filepath.Join(t.TempDir(), "model.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func open(t *testing.T) *Store {
 }
 
 func TestOpenCreatesSchemaAndIsIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gateway.db")
+	path := filepath.Join(t.TempDir(), "model.db")
 	s1, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -80,10 +80,10 @@ func TestKeysRoundTrip(t *testing.T) {
 	}
 }
 
-func fakeBundle(tools ...string) gateway.Bundle {
-	b := gateway.Bundle{Name: "fake", Scopes: map[string][]string{"read": {}}}
+func fakeBundle(tools ...string) model.Bundle {
+	b := model.Bundle{Name: "fake", Scopes: map[string][]string{"read": {}}}
 	for _, name := range tools {
-		b.Tools = append(b.Tools, gateway.Tool{
+		b.Tools = append(b.Tools, model.Tool{
 			Name:        "fake." + name,
 			Description: "the " + name + " tool",
 			InputSchema: json.RawMessage(`{"type":"object"}`),
@@ -148,28 +148,28 @@ func TestSecretsRoundTripAndDelete(t *testing.T) {
 func TestCallsInsertListFilterAndPrune(t *testing.T) {
 	s := open(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	calls := []gateway.Call{
-		{At: now.Add(-2 * time.Hour), KeyName: "claude", Tool: "fake.echo", ArgsSummary: `{"a":1}`, Status: gateway.StatusOK, DurationMS: 12},
-		{At: now.Add(-1 * time.Hour), KeyName: "claude", Tool: "fake.upper", Status: gateway.StatusRefused},
-		{At: now, KeyName: "ci", Tool: "fake.echo", Status: gateway.StatusUpstreamError, Error: "status 500"},
+	calls := []model.Call{
+		{At: now.Add(-2 * time.Hour), KeyName: "claude", Tool: "fake.echo", ArgsSummary: `{"a":1}`, Status: model.StatusOK, DurationMS: 12},
+		{At: now.Add(-1 * time.Hour), KeyName: "claude", Tool: "fake.upper", Status: model.StatusRefused},
+		{At: now, KeyName: "ci", Tool: "fake.echo", Status: model.StatusUpstreamError, Error: "status 500"},
 	}
 	for _, c := range calls {
 		if err := s.InsertCall(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.ListCalls(gateway.CallFilter{KeyName: "claude"})
+	got, err := s.ListCalls(model.CallFilter{KeyName: "claude"})
 	if err != nil || len(got) != 2 {
 		t.Fatalf("by client = %v, %v", got, err)
 	}
 	if got[0].Tool != "fake.upper" {
 		t.Fatalf("newest first expected, got %v", got[0])
 	}
-	got, _ = s.ListCalls(gateway.CallFilter{Since: now.Add(-90 * time.Minute)})
+	got, _ = s.ListCalls(model.CallFilter{Since: now.Add(-90 * time.Minute)})
 	if len(got) != 2 {
 		t.Fatalf("since = %d rows, want 2", len(got))
 	}
-	got, _ = s.ListCalls(gateway.CallFilter{Limit: 1})
+	got, _ = s.ListCalls(model.CallFilter{Limit: 1})
 	if len(got) != 1 || got[0].KeyName != "ci" || got[0].Error != "status 500" {
 		t.Fatalf("limit 1 = %v", got)
 	}

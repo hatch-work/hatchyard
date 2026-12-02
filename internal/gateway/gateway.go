@@ -1,0 +1,137 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+// Options tunes a Gateway. Zero values are the defaults from the spec.
+type Options struct {
+	// Secrets encrypts bundle secrets. nil means secrets cannot be stored
+	// (tests that do not need them).
+	Secrets *Secrets
+	// CallsPerMinute per key; 0 means 600.
+	CallsPerMinute int
+}
+
+// Gateway is the in-process heart of the service: the registry, keys, grants,
+// secrets and audit, over one store.
+type Gateway struct {
+	store   *store.Store
+	secrets *Secrets
+	opts    Options
+
+	mu        sync.RWMutex
+	bundles   map[string]Bundle // by bundle name
+	tools     map[string]Tool   // by tool name, with Handler when registered in-process
+	executors map[string]Executor
+}
+
+// New builds a Gateway over an open store and loads the registered bundles.
+func New(s *store.Store, opts Options) (*Gateway, error) {
+	if opts.CallsPerMinute == 0 {
+		opts.CallsPerMinute = 600
+	}
+	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
+	bundles, err := s.ListBundles()
+	if err != nil {
+		return nil, fmt.Errorf("load bundles: %w", err)
+	}
+	for _, b := range bundles {
+		g.index(b)
+	}
+	return g, nil
+}
+
+// index puts a bundle into the in-memory maps. Caller holds mu.
+func (g *Gateway) index(b Bundle) {
+	if old, ok := g.bundles[b.Name]; ok {
+		for _, t := range old.Tools {
+			delete(g.tools, t.Name)
+		}
+	}
+	g.bundles[b.Name] = b
+	for _, t := range b.Tools {
+		g.tools[t.Name] = t
+	}
+}
+
+// RegisterBundle stores a bundle and makes its tools callable, replacing a prior
+// registration of the same name. Validation rules are in registry.go.
+func (g *Gateway) RegisterBundle(ctx context.Context, b Bundle) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.validateBundle(b); err != nil {
+		return err
+	}
+	if err := g.store.PutBundle(b); err != nil {
+		return err
+	}
+	g.index(b)
+	return nil
+}
+
+// UnregisterBundle removes a bundle and its tools.
+func (g *Gateway) UnregisterBundle(ctx context.Context, name string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.store.DeleteBundle(name); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("no bundle named %q", name)
+		}
+		return err
+	}
+	if old, ok := g.bundles[name]; ok {
+		for _, t := range old.Tools {
+			delete(g.tools, t.Name)
+		}
+		delete(g.bundles, name)
+	}
+	return nil
+}
+
+// Bundles returns the registered bundles, by name.
+func (g *Gateway) Bundles() []Bundle {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]Bundle, 0, len(g.bundles))
+	for _, b := range g.bundles {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Tool looks a tool up by its full name.
+func (g *Gateway) Tool(name string) (Tool, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	t, ok := g.tools[name]
+	return t, ok
+}
+
+// RegisterExecutor makes tools of the executor's kind runnable.
+func (g *Gateway) RegisterExecutor(e Executor) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.executors[e.Kind()] = e
+}
+
+// scopesOf returns a bundle's scope names, sorted, or false when unknown.
+func (g *Gateway) scopesOf(bundle string) ([]string, bool) {
+	b, ok := g.bundles[bundle]
+	if !ok {
+		return nil, false
+	}
+	names := make([]string, 0, len(b.Scopes))
+	for s := range b.Scopes {
+		names = append(names, s)
+	}
+	sort.Strings(names)
+	return names, true
+}

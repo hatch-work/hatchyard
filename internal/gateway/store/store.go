@@ -11,7 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // ErrNotFound is returned when a row does not exist.
@@ -98,7 +98,7 @@ func parseTime(s sql.NullString) time.Time {
 // --- keys ---
 
 // InsertKey stores a key by its hash. Names are unique.
-func (s *Store) InsertKey(name, hash string, grants []string) (gateway.Key, error) {
+func (s *Store) InsertKey(name, hash string, grants []string) (model.Key, error) {
 	if grants == nil {
 		grants = []string{}
 	}
@@ -106,15 +106,15 @@ func (s *Store) InsertKey(name, hash string, grants []string) (gateway.Key, erro
 	created := now()
 	res, err := s.db.Exec(`INSERT INTO keys (name, hash, grants, created_at) VALUES (?, ?, ?, ?)`, name, hash, string(g), created)
 	if err != nil {
-		return gateway.Key{}, fmt.Errorf("insert key %q: %w", name, err)
+		return model.Key{}, fmt.Errorf("insert key %q: %w", name, err)
 	}
 	id, _ := res.LastInsertId()
 	t, _ := time.Parse(timeLayout, created)
-	return gateway.Key{ID: id, Name: name, Grants: grants, CreatedAt: t}, nil
+	return model.Key{ID: id, Name: name, Grants: grants, CreatedAt: t}, nil
 }
 
-func scanKey(row interface{ Scan(...any) error }) (gateway.Key, error) {
-	var k gateway.Key
+func scanKey(row interface{ Scan(...any) error }) (model.Key, error) {
+	var k model.Key
 	var grants, created string
 	var lastUsed sql.NullString
 	var revoked int
@@ -136,18 +136,18 @@ func scanKey(row interface{ Scan(...any) error }) (gateway.Key, error) {
 const keyColumns = `id, name, grants, created_at, last_used_at, revoked`
 
 // KeyByHash finds a key by the hash of its plain value, revoked or not.
-func (s *Store) KeyByHash(hash string) (gateway.Key, error) {
+func (s *Store) KeyByHash(hash string) (model.Key, error) {
 	return scanKey(s.db.QueryRow(`SELECT `+keyColumns+` FROM keys WHERE hash = ?`, hash))
 }
 
 // ListKeys returns every key, oldest first.
-func (s *Store) ListKeys() ([]gateway.Key, error) {
+func (s *Store) ListKeys() ([]model.Key, error) {
 	rows, err := s.db.Query(`SELECT ` + keyColumns + ` FROM keys ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []gateway.Key
+	var out []model.Key
 	for rows.Next() {
 		k, err := scanKey(rows)
 		if err != nil {
@@ -198,7 +198,7 @@ func (s *Store) TouchKey(id int64) error {
 // --- bundles ---
 
 // PutBundle stores a bundle, replacing its tools and scopes atomically.
-func (s *Store) PutBundle(b gateway.Bundle) error {
+func (s *Store) PutBundle(b model.Bundle) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -251,14 +251,14 @@ func (s *Store) DeleteBundle(name string) error {
 }
 
 // ListBundles returns every bundle with its tools (ordered by name) and scopes.
-func (s *Store) ListBundles() ([]gateway.Bundle, error) {
+func (s *Store) ListBundles() ([]model.Bundle, error) {
 	rows, err := s.db.Query(`SELECT name, revision FROM bundles ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
-	var out []gateway.Bundle
+	var out []model.Bundle
 	for rows.Next() {
-		var b gateway.Bundle
+		var b model.Bundle
 		if err := rows.Scan(&b.Name, &b.Revision); err != nil {
 			rows.Close()
 			return nil, err
@@ -277,7 +277,7 @@ func (s *Store) ListBundles() ([]gateway.Bundle, error) {
 			return nil, err
 		}
 		for trows.Next() {
-			var t gateway.Tool
+			var t model.Tool
 			var schema string
 			var upstream sql.NullString
 			if err := trows.Scan(&t.Name, &t.Description, &schema, &upstream); err != nil {
@@ -337,7 +337,7 @@ func (s *Store) DeleteSecret(bundle, name string) error {
 // --- audit log ---
 
 // InsertCall appends one audit row.
-func (s *Store) InsertCall(c gateway.Call) error {
+func (s *Store) InsertCall(c model.Call) error {
 	at := c.At
 	if at.IsZero() {
 		at = time.Now()
@@ -348,7 +348,7 @@ func (s *Store) InsertCall(c gateway.Call) error {
 }
 
 // ListCalls returns audit rows matching the filter, newest first.
-func (s *Store) ListCalls(f gateway.CallFilter) ([]gateway.Call, error) {
+func (s *Store) ListCalls(f model.CallFilter) ([]model.Call, error) {
 	q := `SELECT id, at, key_name, tool, args_summary, status, error, duration_ms FROM calls WHERE 1=1`
 	var args []any
 	if f.KeyName != "" {
@@ -369,15 +369,15 @@ func (s *Store) ListCalls(f gateway.CallFilter) ([]gateway.Call, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []gateway.Call
+	var out []model.Call
 	for rows.Next() {
-		var c gateway.Call
+		var c model.Call
 		var at, status string
 		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.ArgsSummary, &status, &c.Error, &c.DurationMS); err != nil {
 			return nil, err
 		}
 		c.At, _ = time.Parse(timeLayout, at)
-		c.Status = gateway.Status(status)
+		c.Status = model.Status(status)
 		out = append(out, c)
 	}
 	return out, rows.Err()

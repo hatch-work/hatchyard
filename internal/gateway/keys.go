@@ -1,0 +1,170 @@
+package gateway
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+var (
+	// ErrUnauthenticated is a missing or unknown key.
+	ErrUnauthenticated = errors.New("unauthenticated")
+	// ErrRevoked is a key that existed and was revoked.
+	ErrRevoked = errors.New("this key was revoked")
+)
+
+// OperatorGrant is the grant that opens the operator API. It gives no tool access.
+const OperatorGrant = "operator"
+
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// NewKey makes a fresh client key: the plain value shown once to the person,
+// and the hash kept in the store.
+func NewKey() (plain, hash string) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		panic("random source unavailable: " + err.Error())
+	}
+	plain = "hy_" + base64.RawURLEncoding.EncodeToString(raw)
+	return plain, HashKey(plain)
+}
+
+// HashKey is the hex SHA-256 of a plain key.
+func HashKey(plain string) string {
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:])
+}
+
+// ParseGrant splits "<bundle>:<scope>" or "operator". Both parts are lower-case
+// names: letters, digits and dashes, starting with a letter.
+func ParseGrant(s string) (bundle, scope string, err error) {
+	if s == OperatorGrant {
+		return "", OperatorGrant, nil
+	}
+	bundle, scope, ok := strings.Cut(s, ":")
+	if !ok || !namePattern.MatchString(bundle) || !namePattern.MatchString(scope) {
+		return "", "", fmt.Errorf("grant %q must look like bundle:scope, lower-case letters, digits and dashes (or the word operator)", s)
+	}
+	return bundle, scope, nil
+}
+
+// CreateKey makes a key with the given grants and returns the plain value once.
+// Every grant must name a registered bundle and one of its scopes.
+func (g *Gateway) CreateKey(ctx context.Context, name string, grants []string) (string, Key, error) {
+	if !namePattern.MatchString(name) {
+		return "", Key{}, fmt.Errorf("the key name %q must be lower-case letters, digits and dashes, starting with a letter", name)
+	}
+	g.mu.RLock()
+	for _, gr := range grants {
+		bundle, scope, err := ParseGrant(gr)
+		if err != nil {
+			g.mu.RUnlock()
+			return "", Key{}, err
+		}
+		if scope == OperatorGrant {
+			continue
+		}
+		valid, ok := g.scopesOf(bundle)
+		if !ok {
+			g.mu.RUnlock()
+			return "", Key{}, fmt.Errorf("no bundle named %q is installed", bundle)
+		}
+		if sort.SearchStrings(valid, scope) >= len(valid) || valid[sort.SearchStrings(valid, scope)] != scope {
+			g.mu.RUnlock()
+			return "", Key{}, fmt.Errorf("bundle %s has no scope %q; valid scopes for %s: %s", bundle, scope, bundle, strings.Join(valid, ", "))
+		}
+	}
+	g.mu.RUnlock()
+	plain, hash := NewKey()
+	key, err := g.store.InsertKey(name, hash, grants)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return "", Key{}, fmt.Errorf("a key named %q already exists", name)
+		}
+		return "", Key{}, err
+	}
+	return plain, key, nil
+}
+
+// Authenticate resolves a bearer value to its key and records the use.
+func (g *Gateway) Authenticate(ctx context.Context, bearer string) (Key, error) {
+	bearer = strings.TrimSpace(bearer)
+	if bearer == "" {
+		return Key{}, ErrUnauthenticated
+	}
+	key, err := g.store.KeyByHash(HashKey(bearer))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return Key{}, ErrUnauthenticated
+		}
+		return Key{}, err
+	}
+	if key.Revoked {
+		return key, ErrRevoked
+	}
+	_ = g.store.TouchKey(key.ID)
+	return key, nil
+}
+
+// ListKeys returns every key, without plain values.
+func (g *Gateway) ListKeys(ctx context.Context) ([]Key, error) { return g.store.ListKeys() }
+
+// RevokeKey revokes a key by name.
+func (g *Gateway) RevokeKey(ctx context.Context, name string) error {
+	if err := g.store.RevokeKey(name); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("no key named %q", name)
+		}
+		return err
+	}
+	return nil
+}
+
+// Allowed reports whether the key may call the tool: some grant's scope lists it.
+func (g *Gateway) Allowed(key Key, tool string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.allowed(key, tool)
+}
+
+func (g *Gateway) allowed(key Key, tool string) bool {
+	for _, gr := range key.Grants {
+		bundle, scope, err := ParseGrant(gr)
+		if err != nil || scope == OperatorGrant {
+			continue
+		}
+		b, ok := g.bundles[bundle]
+		if !ok {
+			continue
+		}
+		for _, t := range b.Scopes[scope] {
+			if t == tool {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// VisibleTools lists the tools the key may call, sorted by name.
+func (g *Gateway) VisibleTools(key Key) []Tool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	var out []Tool
+	for name, t := range g.tools {
+		if g.allowed(key, name) {
+			out = append(out, t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
