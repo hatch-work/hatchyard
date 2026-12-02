@@ -27,3 +27,19 @@ type Kube interface {
 	// DeletePVCs deletes every PersistentVolumeClaim in ns.
 	DeletePVCs(ctx context.Context, ns string) error
 }
+
+// Helm is what the installer needs from Helm. The cluster package implements
+// it with the Helm SDK; no helm binary is used.
+type Helm interface {
+	// UpgradeInstall installs the chart as release in ns when no release of
+	// that name exists, and upgrades it otherwise. values is the rendered
+	// values.yaml. It waits up to timeout for the release's resources to be
+	// ready.
+	UpgradeInstall(ctx context.Context, release, ns string, spec HelmSpec, values []byte, timeout time.Duration) error
+	// Uninstall removes the release. A release that does not exist is not an
+	// error.
+	Uninstall(ctx context.Context, release, ns string) error
+	// Status reports the chart version of the release and whether it is
+	// deployed. A release that does not exist gives ("", false, nil).
+	Status(ctx context.Context, release, ns string) (version string, deployed bool, err error)
+}
