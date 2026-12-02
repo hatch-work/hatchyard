@@ -98,3 +98,75 @@ func TestIndexUpToDate(t *testing.T) {
 		t.Fatal("bundles/index.yaml is out of date; run: go run ./internal/bundles/genindex")
 	}
 }
+
+func onlyViolation(t *testing.T, err error, rule string) bundles.Violation {
+	t.Helper()
+	vs, ok := err.(bundles.Violations)
+	if !ok || len(vs) != 1 || vs[0].Rule != rule {
+		t.Fatalf("want one %s violation, got %v", rule, err)
+	}
+	return vs[0]
+}
+
+func TestCatalogManifestMissing(t *testing.T) {
+	fsys := fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", ""),
+		"b/hatchyard.yml":  manifest("b", ""),
+		"README.md":        {Data: []byte("hi")},
+	}
+	_, err := bundles.NewCatalog(fsys)
+	v := onlyViolation(t, err, bundles.RuleManifestMissing)
+	want := bundles.Violation{
+		File: "b/hatchyard.yaml", Line: 0, Rule: "manifest-missing",
+		Msg: "b has no hatchyard.yaml, so it is not a bundle; add one or remove the folder",
+	}
+	if v != want {
+		t.Errorf("got %+v", v)
+	}
+}
+
+func TestCatalogSelfRequire(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{"a/hatchyard.yaml": manifest("a", "a")})
+	v := onlyViolation(t, err, "requires-cycle")
+	if v.Msg != "a requires a" {
+		t.Errorf("msg = %q", v.Msg)
+	}
+}
+
+func TestCatalogThreeCycle(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", "b"),
+		"b/hatchyard.yaml": manifest("b", "c"),
+		"c/hatchyard.yaml": manifest("c", "a"),
+	})
+	v := onlyViolation(t, err, "requires-cycle")
+	if v.Msg != "a requires b, which requires c, which requires a" {
+		t.Errorf("msg = %q", v.Msg)
+	}
+}
+
+func TestCatalogNameMustMatchFolder(t *testing.T) {
+	fsys := fstest.MapFS{
+		"foo/hatchyard.yaml": manifest("bar", ""),
+		"ok/hatchyard.yaml":  manifest("ok", ""),
+	}
+	c, err := bundles.NewCatalog(fsys)
+	if err == nil {
+		t.Fatalf("want an error, got catalog %v", c.Names())
+	}
+	vs, _ := err.(bundles.Violations)
+	found := false
+	for _, v := range vs {
+		if v.Rule == "name-matches-folder" && v.File == "foo/hatchyard.yaml" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no name-matches-folder violation in %v", err)
+	}
+	// With only the good bundle the catalog builds, and bar is not in it.
+	c, err = bundles.NewCatalog(fstest.MapFS{"ok/hatchyard.yaml": manifest("ok", "")})
+	if err != nil || strings.Join(c.Names(), ",") != "ok" {
+		t.Fatalf("got %v %v", c, err)
+	}
+}

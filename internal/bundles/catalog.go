@@ -16,6 +16,7 @@ import (
 const (
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
+	RuleManifestMissing = "manifest-missing"
 )
 
 const manifestName = "hatchyard.yaml"
@@ -47,6 +48,10 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 		data, err := fs.ReadFile(fsys, file)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
+				vs = append(vs, Violation{
+					File: file, Rule: RuleManifestMissing,
+					Msg: fmt.Sprintf("%s has no hatchyard.yaml, so it is not a bundle; add one or remove the folder", d.Name()),
+				})
 				continue
 			}
 			return nil, fmt.Errorf("bundles: read %s: %w", file, err)
