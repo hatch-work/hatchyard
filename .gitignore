@@ -1,0 +1,22 @@
+# Build output
+bin/
+dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Working notes stay local: plans and specs drafts under the superpowers folders are not published.
+.superpowers/
+docs/superpowers/
+
+# Local settings and secrets
+.env
+.env.*
+*.local.yaml
+
+# Editors and systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
