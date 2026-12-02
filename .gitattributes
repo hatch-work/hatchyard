@@ -1,0 +1,4 @@
+# Everyone checks out LF: Go tooling and the gate expect it, whatever the OS.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

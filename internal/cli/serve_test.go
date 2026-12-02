@@ -72,9 +72,11 @@ func TestServeBootstrapsTheOperatorKeyFromTheHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("operator key from the hash was not accepted: %d", resp.StatusCode)
 	}
+	http.DefaultClient.CloseIdleConnections()
 	cancel()
 	select {
 	case code := <-done:
@@ -139,4 +141,31 @@ func waitForHealth(t *testing.T, base string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the gateway never answered /healthz")
+}
+
+func TestServeReadsThePolicyFileAndRefusesABadOne(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{8}, 32), 0o600)
+	policy := filepath.Join(dir, "policy.yaml")
+	os.WriteFile(policy, []byte("audit:\n  retain_days: 0\n"), 0o600)
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"serve", "--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--policy", policy, "--listen", "127.0.0.1:0"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "retain_days") {
+		t.Fatalf("bad policy: exit=%d stderr=%q", code, stderr.String())
+	}
+	// A policy that is absent is fine: defaults apply.
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex("hy_x"))
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g2.db"), "--policy", filepath.Join(dir, "absent.yaml"), "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr)
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("absent policy: exit=%d stderr=%q", code, stderr.String())
+	}
 }

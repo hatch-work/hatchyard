@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
@@ -33,10 +34,21 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	listen := fs.String("listen", envOr("HATCHYARD_LISTEN", ":8080"), "address to listen on (or HATCHYARD_LISTEN)")
 	dbPath := fs.String("db", envOr("HATCHYARD_DB", "/var/lib/hatchyard/gateway.db"), "SQLite file (or HATCHYARD_DB)")
 	keyFile := fs.String("master-key-file", envOr("HATCHYARD_MASTER_KEY_FILE", ""), "file holding the 32-byte master key (or HATCHYARD_MASTER_KEY_FILE)")
-	retain := fs.Int("retain-days", envInt("HATCHYARD_RETAIN_DAYS", 90), "days of audit log to keep")
-	perMinute := fs.Int("calls-per-minute", envInt("HATCHYARD_CALLS_PER_MINUTE", 600), "calls a minute each key may make")
+	policyPath := fs.String("policy", envOr("HATCHYARD_POLICY", filepath.Join(config.Dir(), "policy.yaml")), "policy file (or HATCHYARD_POLICY); absent means the defaults")
+	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
+	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	policy, err := config.LoadPolicy(*policyPath)
+	if err != nil {
+		return fail(io, fmt.Errorf("the policy file %s is not usable: %v", *policyPath, err))
+	}
+	if *retain == 0 {
+		*retain = policy.Audit.RetainDays
+	}
+	if *perMinute == 0 {
+		*perMinute = policy.Limits.CallsPerMinute
 	}
 	if *keyFile == "" {
 		return fail(io, errors.New("the gateway needs its master key: pass --master-key-file or set HATCHYARD_MASTER_KEY_FILE"))
