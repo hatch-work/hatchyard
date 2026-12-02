@@ -1,22 +1,82 @@
 package gateway
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 )
 
-// validateBundle checks the spec's rules (section 4). Caller holds mu.
-// Task 4 extends this; for now it checks what the keys and store need.
+// toolSuffixPattern is the part after "<bundle>.": snake_case.
+var toolSuffixPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// validateBundle checks the spec's rules (section 4) and reports the first
+// violation in one plain sentence. Caller holds mu.
 func (g *Gateway) validateBundle(b Bundle) error {
 	if !namePattern.MatchString(b.Name) {
 		return fmt.Errorf("bundle name %q must be lower-case letters, digits and dashes, starting with a letter", b.Name)
 	}
+	if len(b.Tools) == 0 {
+		return fmt.Errorf("bundle %s has no tools; a bundle needs at least one tool", b.Name)
+	}
+	tools := map[string]bool{}
 	for _, t := range b.Tools {
-		if !strings.HasPrefix(t.Name, b.Name+".") {
+		suffix, ok := strings.CutPrefix(t.Name, b.Name+".")
+		if !ok {
 			return fmt.Errorf("tool %q must be named %s.<name>", t.Name, b.Name)
+		}
+		if !toolSuffixPattern.MatchString(suffix) {
+			return fmt.Errorf("tool %q: the part after %s. must be snake_case (lower-case letters, digits and underscores)", t.Name, b.Name)
+		}
+		if tools[t.Name] {
+			return fmt.Errorf("tool %s is listed twice", t.Name)
+		}
+		tools[t.Name] = true
+		if strings.TrimSpace(t.Description) == "" {
+			return fmt.Errorf("tool %s has no description", t.Name)
+		}
+		if t.Handler == nil && len(t.Upstream) == 0 {
+			return fmt.Errorf("tool %s has neither a handler nor an upstream", t.Name)
+		}
+		if len(t.Upstream) > 0 {
+			var head struct {
+				Kind string `json:"kind"`
+			}
+			if err := json.Unmarshal(t.Upstream, &head); err != nil {
+				return fmt.Errorf("tool %s: upstream is not valid JSON: %v", t.Name, err)
+			}
+			if head.Kind == "" {
+				return fmt.Errorf("tool %s: upstream has no \"kind\"", t.Name)
+			}
 		}
 		if owner, taken := g.ownerOf(t.Name); taken && owner != b.Name {
 			return fmt.Errorf("tool %s is already registered by bundle %s", t.Name, owner)
+		}
+	}
+	scopes := make([]string, 0, len(b.Scopes))
+	for s := range b.Scopes {
+		scopes = append(scopes, s)
+	}
+	sort.Strings(scopes)
+	covered := map[string]bool{}
+	for _, scope := range scopes {
+		if scope == OperatorGrant {
+			return fmt.Errorf("bundle %s: the scope name %q is reserved", b.Name, OperatorGrant)
+		}
+		if !namePattern.MatchString(scope) {
+			return fmt.Errorf("bundle %s: scope name %q must be lower-case letters, digits and dashes, starting with a letter", b.Name, scope)
+		}
+		for _, tool := range b.Scopes[scope] {
+			if !tools[tool] {
+				return fmt.Errorf("bundle %s: scope %s names %s, which is not a tool of this bundle", b.Name, scope, tool)
+			}
+			covered[tool] = true
+		}
+	}
+	for _, t := range b.Tools {
+		if !covered[t.Name] {
+			return fmt.Errorf("bundle %s: tool %s is in no scope, so no key could ever call it", b.Name, t.Name)
 		}
 	}
 	return nil
