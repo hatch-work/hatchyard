@@ -17,6 +17,8 @@ type Options struct {
 	Secrets *Secrets
 	// CallsPerMinute per key; 0 means 600.
 	CallsPerMinute int
+	// OnAuditError is told when an audit row could not be written.
+	OnAuditError func(error)
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
