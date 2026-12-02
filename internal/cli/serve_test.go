@@ -169,3 +169,39 @@ func TestServeReadsThePolicyFileAndRefusesABadOne(t *testing.T) {
 		t.Fatalf("absent policy: exit=%d stderr=%q", code, stderr.String())
 	}
 }
+
+func TestServeRegistersTheKubeBundleWhenGivenAServiceAccount(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{4}, 32), 0o600)
+	saToken := filepath.Join(dir, "sa-token")
+	os.WriteFile(saToken, []byte("t"), 0o600)
+	plain := "hy_kube-test"
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex(plain))
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr,
+			"--kube-api", "https://127.0.0.1:1", "--kube-token-file", saToken}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr)
+	req, _ := http.NewRequest("GET", "http://"+addr+"/api/bundles", nil)
+	req.Header.Set("Authorization", "Bearer "+plain)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, 1<<16)
+	n, _ := resp.Body.Read(body)
+	resp.Body.Close()
+	http.DefaultClient.CloseIdleConnections()
+	cancel()
+	<-done
+	got := string(body[:n])
+	if !strings.Contains(got, `"kube.pod_logs"`) || !strings.Contains(got, `"scans.latest"`) {
+		t.Fatalf("bundles = %s", got)
+	}
+}

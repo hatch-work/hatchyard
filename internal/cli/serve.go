@@ -16,6 +16,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/tools/kube"
 )
 
 func init() {
@@ -34,6 +35,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	listen := fs.String("listen", envOr("HATCHYARD_LISTEN", ":8080"), "address to listen on (or HATCHYARD_LISTEN)")
 	dbPath := fs.String("db", envOr("HATCHYARD_DB", "/var/lib/hatchyard/gateway.db"), "SQLite file (or HATCHYARD_DB)")
 	keyFile := fs.String("master-key-file", envOr("HATCHYARD_MASTER_KEY_FILE", ""), "file holding the 32-byte master key (or HATCHYARD_MASTER_KEY_FILE)")
+	kubeAPI := fs.String("kube-api", envOr("HATCHYARD_KUBE_API", ""), "Kubernetes API address for the kube tools (default: in-cluster when a service account token is present)")
+	kubeToken := fs.String("kube-token-file", envOr("HATCHYARD_KUBE_TOKEN_FILE", kube.DefaultTokenFile), "service account token for the kube tools")
+	kubeCA := fs.String("kube-ca-file", envOr("HATCHYARD_KUBE_CA_FILE", kube.DefaultCAFile), "cluster certificate for the kube tools")
 	policyPath := fs.String("policy", envOr("HATCHYARD_POLICY", filepath.Join(config.Dir(), "policy.yaml")), "policy file (or HATCHYARD_POLICY); absent means the defaults")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
@@ -81,6 +85,22 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	// Built-in bundles: the gateway's own tools.
 	if err := g.RegisterBundle(ctx, gateway.ScansBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in scans bundle could not be registered: %v", err))
+	}
+	// The kube tools exist only where a service account token is present (inside
+	// the cluster, or when pointed at one with the flags).
+	if _, statErr := os.Stat(*kubeToken); statErr == nil {
+		caFile := *kubeCA
+		if _, err := os.Stat(caFile); err != nil {
+			caFile = ""
+		}
+		kx, err := kube.New(*kubeAPI, *kubeToken, caFile, nil)
+		if err != nil {
+			return fail(io, err)
+		}
+		g.RegisterExecutor(kx)
+		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
+			return fail(io, fmt.Errorf("the built-in kube bundle could not be registered: %v", err))
+		}
 	}
 
 	ln, err := net.Listen("tcp", *listen)
