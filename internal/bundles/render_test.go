@@ -1,0 +1,144 @@
+package bundles
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func fakeSecrets(name string) (string, error) {
+	if name == "admin" {
+		return "fake-secret-0000", nil
+	}
+	return "", errors.New("no such secret")
+}
+
+func TestRenderHostAndSecret(t *testing.T) {
+	d := Data{Domain: "example.test", Host: "git.example.test", Email: "a@example.test", Secrets: fakeSecrets}
+	out, err := Render("values.yaml", []byte("host: {{ .Host }}\ndomain: {{ .Domain }}\nemail: {{ .Email }}\npw: {{ .Secret \"admin\" }}\n"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "host: git.example.test\ndomain: example.test\nemail: a@example.test\npw: fake-secret-0000\n"
+	if string(out) != want {
+		t.Fatalf("got %q want %q", out, want)
+	}
+}
+
+func TestRenderURLString(t *testing.T) {
+	out, err := Render("health.http", []byte("https://{{ .Host }}/api/healthz"), Data{Host: "git.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "https://git.example.test/api/healthz" {
+		t.Fatalf("got %q", out)
+	}
+}
+
+func TestRenderUnknownSecret(t *testing.T) {
+	d := Data{Secrets: fakeSecrets}
+	_, err := Render("values.yaml", []byte(`pw: {{ .Secret "nope" }}`), d)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	for _, s := range []string{"nope", "values.yaml"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("error %q should mention %q", err, s)
+		}
+	}
+	if strings.Contains(err.Error(), "fake-secret-0000") {
+		t.Errorf("error leaked a secret")
+	}
+	if _, err := Render("values.yaml", []byte(`pw: {{ .Secret "x" }}`), Data{}); err == nil {
+		t.Error("nil Secrets should fail")
+	}
+}
+
+func TestRenderSetQuoted(t *testing.T) {
+	title := "a: \"b\"\n{{x}}"
+	d := Data{Set: map[string]string{"title": title}}
+	out, err := Render("values.yaml", []byte(`title: {{ .Set "title" "" | quote }}`+"\nother: 1\n"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Title string `yaml:"title"`
+		Other int    `yaml:"other"`
+	}
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != title || got.Other != 1 {
+		t.Fatalf("got %+v from %q", got, out)
+	}
+}
+
+func TestRenderSetDefault(t *testing.T) {
+	out, err := Render("values.yaml", []byte(`size: {{ .Set "size" "10Gi" | quote }}`), Data{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != `size: "10Gi"` {
+		t.Fatalf("got %q", out)
+	}
+}
+
+func TestRenderSetKeyValidation(t *testing.T) {
+	for _, k := range []string{"", "1a", "a b", "a:b", "a\nb", "-a", "a/b"} {
+		_, err := Render("values.yaml", []byte("a: 1\n"), Data{Set: map[string]string{k: "v"}})
+		if err == nil {
+			t.Errorf("key %q should be rejected", k)
+		} else if k != "" && !strings.Contains(err.Error(), "--set") {
+			t.Errorf("error %q should be about --set", err)
+		}
+	}
+	if _, err := Render("values.yaml", []byte("a: 1\n"), Data{Set: map[string]string{"a.b-c_d": "v"}}); err != nil {
+		t.Errorf("valid key rejected: %v", err)
+	}
+}
+
+func TestRenderValuesStayYAML(t *testing.T) {
+	d := Data{Set: map[string]string{"x": "a: b: c\n\t- ["}}
+	_, err := Render("values.yaml", []byte(`k: {{ .Set "x" "" }}`), d)
+	want := "values.yaml did not produce valid YAML after filling in your settings"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v want %q", err, want)
+	}
+	_, err = Render("setup.yaml", []byte("k: [\n"), Data{})
+	if err == nil || !strings.HasPrefix(err.Error(), "setup.yaml did not produce valid YAML") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRenderYAMLErrorHasNoSecret(t *testing.T) {
+	_, err := Render("values.yaml", []byte(`k: [{{ .Secret "admin" }}`), Data{Secrets: fakeSecrets})
+	if err == nil || strings.Contains(err.Error(), "fake-secret-0000") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRenderSecretErrorNotLeaked(t *testing.T) {
+	d := Data{Secrets: func(string) (string, error) { return "", errors.New("backend down") }}
+	_, err := Render("values.yaml", []byte(`k: {{ .Secret "admin" }}`), d)
+	if err == nil || !strings.Contains(err.Error(), "admin") || !strings.Contains(err.Error(), "values.yaml") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRenderMissingField(t *testing.T) {
+	if _, err := Render("values.yaml", []byte(`k: {{ .Nope }}`), Data{}); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestRenderMultiDocument(t *testing.T) {
+	out, err := Render("extra.yaml", []byte("a: 1\n---\nb: {{ .Host | quote }}\n"), Data{Host: "h.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `b: "h.test"`) {
+		t.Fatalf("got %q", out)
+	}
+}
