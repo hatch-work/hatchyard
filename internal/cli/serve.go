@@ -17,6 +17,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/tools/kube"
+	"github.com/hatch-work/hatchyard/internal/tools/openapi"
 )
 
 func init() {
@@ -83,6 +84,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err := bootstrapOperator(ctx, g, st, io, *devPrint); err != nil {
 		return fail(io, err)
 	}
+	// Executors for the upstream kinds bundles may use: http is built in;
+	// openapi runs the tools generated from a tool's OpenAPI document.
+	g.RegisterExecutor(openapi.Executor{})
 	// Built-in bundles: the gateway's own tools.
 	if err := g.RegisterBundle(ctx, gateway.ScansBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in scans bundle could not be registered: %v", err))
