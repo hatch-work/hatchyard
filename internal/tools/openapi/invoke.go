@@ -62,7 +62,7 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	var argMap map[string]json.RawMessage
 	if len(bytes.TrimSpace(args)) > 0 {
 		if err := json.Unmarshal(args, &argMap); err != nil {
-			return nil, fmt.Errorf("arguments must be a JSON object: %v", err)
+			return nil, errors.New("arguments must be a JSON object")
 		}
 	}
 	known := map[string]string{}
@@ -79,6 +79,16 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	query := url.Values{}
 	var body []byte
 	for _, p := range up.Params {
+		switch p.In {
+		case "path", "query", "body":
+		default:
+			return nil, fmt.Errorf("parameter %q is sent as %s, which is not supported", p.Name, p.In)
+		}
+		if p.In == "path" && !strings.Contains(up.Path, "{"+p.Name+"}") {
+			return nil, fmt.Errorf("path parameter %q has no {%s} in the path", p.Name, p.Name)
+		}
+	}
+	for _, p := range up.Params {
 		raw, present := argMap[p.Name]
 		if present && string(bytes.TrimSpace(raw)) == "null" {
 			present = false
@@ -86,12 +96,13 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 		switch p.In {
 		case "path":
 			if !present {
-				if strings.Contains(path, "{"+p.Name+"}") {
-					return nil, fmt.Errorf("argument %q is required", p.Name)
-				}
-				continue
+				return nil, fmt.Errorf("argument %q is required", p.Name)
 			}
-			path = strings.ReplaceAll(path, "{"+p.Name+"}", url.PathEscape(argText(raw)))
+			v := argText(raw)
+			if v == "" || v == "." || v == ".." {
+				return nil, fmt.Errorf("argument %q is not a valid path segment", p.Name)
+			}
+			path = strings.ReplaceAll(path, "{"+p.Name+"}", url.PathEscape(v))
 		case "query":
 			if present {
 				query.Set(p.Name, argText(raw))
@@ -141,13 +152,13 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	// Never carry the auth header to another host, whatever its name.
 	c := *client
 	prev := client.CheckRedirect
-	origHost := u.Host
+	origHost, origScheme := u.Host, u.Scheme
 	authHeader := ""
 	if up.Auth != nil {
 		authHeader = up.Auth.Header
 	}
 	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if authHeader != "" && r.URL.Host != origHost {
+		if authHeader != "" && (r.URL.Host != origHost || r.URL.Scheme != origScheme) {
 			r.Header.Del(authHeader)
 		}
 		if prev != nil {
@@ -167,7 +178,9 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 		return nil, fmt.Errorf("the tool could not be reached: %s", scrub(err.Error(), secret))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
+	// Read past the cap by the secret's length so a secret straddling the
+	// boundary is scrubbed whole before the cut.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(MaxResponse+len(secret)+1)))
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("the tool timed out: %w", context.DeadlineExceeded)
@@ -175,12 +188,16 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 		return nil, fmt.Errorf("read the tool's answer: %s", scrub(err.Error(), secret))
 	}
 	truncated := len(data) > MaxResponse
-	if truncated {
+	data = []byte(scrub(string(data), secret))
+	if len(data) > MaxResponse {
+		truncated = true
+	}
+	if truncated && len(data) > MaxResponse {
 		data = data[:MaxResponse]
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := scrub(strings.ToValidUTF8(string(data), ""), secret)
+		msg := strings.ToValidUTF8(string(data), "")
 		if r := []rune(msg); len(r) > maxErrorBody {
 			msg = string(r[:maxErrorBody])
 		}

@@ -245,3 +245,112 @@ func TestInvokeRedirectDropsAuthCrossHost(t *testing.T) {
 		}
 	}
 }
+
+func TestInvokeRejectsDotSegments(t *testing.T) {
+	for _, v := range []string{"..", ".", ""} {
+		u := up("http://127.0.0.1:1", "GET", "/repos/{owner}/{repo}/issues", []Param{{"owner", "path"}, {"repo", "path"}}, nil)
+		args, _ := json.Marshal(map[string]string{"owner": v, "repo": "ok"})
+		_, err := (Executor{}).Invoke(context.Background(), u, "", args)
+		if err == nil || !strings.Contains(err.Error(), `argument "owner" is not a valid path segment`) {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+}
+
+func echoServer(body string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, body)
+	}))
+}
+
+func TestInvokeScrubsSecretFromSuccess(t *testing.T) {
+	for name, body := range map[string]string{
+		"json":  `{"echo":"` + testSecret + `"}`,
+		"plain": "your token is " + testSecret,
+	} {
+		s := echoServer(body)
+		u := up(s.URL, "GET", "/", nil, &Auth{Header: "Authorization", Secret: "n"})
+		out, err := (Executor{}).Invoke(context.Background(), u, testSecret, nil)
+		s.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), testSecret) || !strings.Contains(string(out), "[redacted]") {
+			t.Fatalf("%s: %s", name, out)
+		}
+	}
+}
+
+func TestInvokeScrubsSecretAcrossTruncation(t *testing.T) {
+	for _, off := range []int{MaxResponse - 5, MaxResponse - 1, MaxResponse - len(testSecret), MaxResponse - 3} {
+		body := strings.Repeat("a", off) + testSecret + strings.Repeat("b", 2<<20)
+		s := echoServer(body)
+		u := up(s.URL, "GET", "/", nil, &Auth{Header: "Authorization", Secret: "n"})
+		out, err := (Executor{}).Invoke(context.Background(), u, testSecret, nil)
+		s.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ Body string }
+		if err := json.Unmarshal(out, &r); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Body) != MaxResponse || strings.Contains(r.Body, "s3c") || strings.Contains(r.Body, testSecret) {
+			t.Fatalf("off %d: len %d", off, len(r.Body))
+		}
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestInvokeRedirectDropsAuthOnSchemeChange(t *testing.T) {
+	got := "unset"
+	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		h := http.Header{}
+		if r.URL.Scheme == "https" {
+			h.Set("Location", "http://api.example.test/next")
+			return &http.Response{StatusCode: 302, Header: h, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}
+		got = r.Header.Get("X-Api-Key")
+		return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader("1")), Request: r}, nil
+	})}
+	u := up("https://api.example.test", "GET", "/", nil, &Auth{Header: "X-Api-Key", Secret: "n"})
+	if _, err := (Executor{HTTP: c}).Invoke(context.Background(), u, testSecret, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("key leaked on downgrade: %q", got)
+	}
+}
+
+func TestInvokeRejectsUnsupportedParamIn(t *testing.T) {
+	u := up("http://127.0.0.1:1", "GET", "/", []Param{{"h", "header"}}, nil)
+	_, err := (Executor{}).Invoke(context.Background(), u, "", nil)
+	if err == nil || !strings.Contains(err.Error(), `parameter "h" is sent as header, which is not supported`) {
+		t.Fatal(err)
+	}
+}
+
+func TestInvokeRejectsPathParamWithoutPlaceholder(t *testing.T) {
+	u := up("http://127.0.0.1:1", "GET", "/x", []Param{{"id", "path"}}, nil)
+	_, err := (Executor{}).Invoke(context.Background(), u, "", json.RawMessage(`{"id":"1"}`))
+	if err == nil || !strings.Contains(err.Error(), "id") {
+		t.Fatal(err)
+	}
+}
+
+func TestInvokeNonObjectArgs(t *testing.T) {
+	for _, a := range []string{`[1]`, `"s"`, `5`} {
+		_, err := (Executor{}).Invoke(context.Background(), up("http://127.0.0.1:1", "GET", "/", nil, nil), "", json.RawMessage(a))
+		if err == nil || err.Error() != "arguments must be a JSON object" {
+			t.Fatalf("%s: %v", a, err)
+		}
+	}
+	s := echoServer(`1`)
+	defer s.Close()
+	if _, err := (Executor{}).Invoke(context.Background(), up(s.URL, "GET", "/", nil, nil), "", json.RawMessage(`null`)); err != nil {
+		t.Fatal(err)
+	}
+}
