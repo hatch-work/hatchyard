@@ -50,7 +50,9 @@ func ParseTools(file string, data []byte) ([]CustomTool, error) {
 			InputSchema map[string]any `yaml:"input_schema"`
 			Upstream    map[string]any `yaml:"upstream"`
 		}
-		bad := func(msg string) { vs = append(vs, Violation{File: file, Line: item.Line, Rule: RuleToolsFile, Msg: msg}) }
+		bad := func(msg string) {
+			vs = append(vs, Violation{File: file, Line: item.Line, Rule: RuleToolsFile, Msg: msg})
+		}
 		if item.Kind != yaml.MappingNode {
 			bad("each tool must be a mapping with name, description, input_schema and upstream")
 			continue
