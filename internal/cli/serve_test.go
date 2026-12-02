@@ -102,7 +102,7 @@ func TestServePrintsAFreshOperatorKeyOnceWhenNothingIsBootstrapped(t *testing.T)
 	var stdout, stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr, "--dev-print-key"}, IO{Stdout: &stdout, Stderr: &stderr})
 	}()
 	waitForHealth(t, "http://"+addr)
 	cancel()
@@ -117,7 +117,7 @@ func TestServePrintsAFreshOperatorKeyOnceWhenNothingIsBootstrapped(t *testing.T)
 	stdout.Reset()
 	addr2 := freePort(t)
 	go func() {
-		done <- runServeContext(ctx2, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr2}, IO{Stdout: &stdout, Stderr: &stderr})
+		done <- runServeContext(ctx2, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr2, "--dev-print-key"}, IO{Stdout: &stdout, Stderr: &stderr})
 	}()
 	waitForHealth(t, "http://"+addr2)
 	cancel2()
@@ -204,4 +204,68 @@ func TestServeRegistersTheKubeBundleWhenGivenAServiceAccount(t *testing.T) {
 	if !strings.Contains(got, `"kube.pod_logs"`) || !strings.Contains(got, `"scans.latest"`) {
 		t.Fatalf("bundles = %s", got)
 	}
+}
+
+// Review finding 6: no key is ever printed unless asked for in development.
+func TestServeRefusesToInventAnOperatorKeyUnlessAsked(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{3}, 32), 0o600)
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", "")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"serve", "--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", "127.0.0.1:0"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_BOOTSTRAP_KEY_SHA256") || !strings.Contains(stderr.String(), "--dev-print-key") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "hy_") {
+		t.Fatal("a key was printed")
+	}
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", "NOTHEX"+strings.Repeat("0", 58))
+	code = Run([]string{"serve", "--master-key-file", keyFile, "--db", filepath.Join(dir, "g2.db"), "--listen", "127.0.0.1:0"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "64 lower-case hex") {
+		t.Fatalf("bad hash: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+// Review finding 5: after the only operator key is revoked, a restart with the
+// bootstrap hash makes a new one.
+func TestServeRecoversAnOperatorKeyAfterRevocation(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{2}, 32), 0o600)
+	db := filepath.Join(dir, "g.db")
+	first, second := "hy_first", "hy_second"
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex(first))
+	start := func(hashOf string) (cancel func(), base string) {
+		t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex(hashOf))
+		addr := freePort(t)
+		ctx, c := context.WithCancel(context.Background())
+		done := make(chan int, 1)
+		var stdout, stderr bytes.Buffer
+		go func() {
+			done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", db, "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
+		}()
+		waitForHealth(t, "http://"+addr)
+		return func() { c(); <-done }, "http://" + addr
+	}
+	stop, base := start(first)
+	req, _ := http.NewRequest("DELETE", base+"/api/keys/operator", nil)
+	req.Header.Set("Authorization", "Bearer "+first)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	http.DefaultClient.CloseIdleConnections()
+	stop()
+	stop2, base2 := start(second)
+	defer stop2()
+	req, _ = http.NewRequest("GET", base2+"/api/keys", nil)
+	req.Header.Set("Authorization", "Bearer "+second)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("new operator key after revocation: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	http.DefaultClient.CloseIdleConnections()
 }

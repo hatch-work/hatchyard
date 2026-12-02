@@ -76,4 +76,21 @@ CREATE TABLE scans (
 );
 CREATE INDEX scans_repo_received ON scans(repo, received_at DESC, id DESC);
 `,
+	`
+CREATE TABLE keys_v3 (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT NOT NULL,
+  hash         TEXT NOT NULL UNIQUE,
+  grants       TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked      INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO keys_v3 (id, name, hash, grants, created_at, last_used_at, revoked)
+  SELECT id, name, hash, grants, created_at, last_used_at, revoked FROM keys;
+DROP TABLE keys;
+ALTER TABLE keys_v3 RENAME TO keys;
+-- A name is unique among active keys only: a revoked key frees its name.
+CREATE UNIQUE INDEX keys_active_name ON keys(name) WHERE revoked = 0;
+`,
 }

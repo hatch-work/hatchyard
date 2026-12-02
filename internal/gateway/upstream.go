@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	// UpstreamTimeout bounds one tool call to a tool's API.
-	UpstreamTimeout = 60 * time.Second
-	// MaxUpstreamBody caps what the gateway reads back from a tool's API.
+	// DefaultUpstreamTimeout bounds one tool call to a tool's API.
+	DefaultUpstreamTimeout = 60 * time.Second
+	// MaxUpstreamBody caps what the gateway accepts back from a tool's API.
 	MaxUpstreamBody = 1 << 20
 	maxErrorBody    = 500
 )
@@ -34,9 +34,13 @@ type upstreamHead struct {
 
 // Execute runs a tool: its in-process handler when it has one, else the
 // executor registered for its upstream kind, with the named secret resolved.
-// The call is bounded by UpstreamTimeout unless ctx is shorter.
+// The call is bounded by Options.UpstreamTimeout unless ctx is shorter.
 func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, UpstreamTimeout)
+	timeout := g.opts.UpstreamTimeout
+	if timeout <= 0 {
+		timeout = DefaultUpstreamTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if tool.Handler != nil {
 		return tool.Handler(ctx, args)
@@ -67,8 +71,9 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 }
 
 // httpUpstream is the kind "http": one request described in the manifest's
-// tools.yaml. URL and query values may use {name} placeholders filled from the
-// arguments; those arguments are not repeated in the body.
+// tools.yaml. The URL's path and the query values may use {name} placeholders
+// filled from the arguments (path-escaped in the path, query-escaped in the
+// query); those arguments are not repeated in the body.
 type httpUpstream struct {
 	upstreamHead
 	Method  string            `json:"method"`
@@ -90,9 +95,40 @@ func (HTTPExecutor) Kind() string { return "http" }
 
 var placeholder = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
 
+// noRedirects never follows a redirect: a tool API that redirects would
+// otherwise carry the auth header to another host.
+var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// validateHTTPUpstream checks what can be checked at registration: a method,
+// a URL whose placeholders sit only in the path.
+func validateHTTPUpstream(toolName string, raw json.RawMessage) error {
+	var up httpUpstream
+	if err := json.Unmarshal(raw, &up); err != nil {
+		return fmt.Errorf("tool %s: upstream is not valid: %v", toolName, err)
+	}
+	if up.URL == "" {
+		return fmt.Errorf("tool %s: upstream has no url", toolName)
+	}
+	// Split off scheme://host, then the query and fragment.
+	scheme, rest, ok := strings.Cut(up.URL, "://")
+	if !ok || (scheme != "https" && scheme != "http") {
+		return fmt.Errorf("tool %s: the url must start with https:// or http://; placeholders are not allowed in the scheme", toolName)
+	}
+	host, path, _ := strings.Cut(rest, "/")
+	if strings.ContainsAny(host, "{}") {
+		return fmt.Errorf("tool %s: placeholders are not allowed in the host of the url", toolName)
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		if strings.ContainsAny(path[i:], "{}") {
+			return fmt.Errorf("tool %s: placeholders are allowed only in the path of the url; put query values under \"query\"", toolName)
+		}
+	}
+	return nil
+}
+
 // Invoke builds and sends the request. Non-2xx answers become *UpstreamError
-// with the body cut to 500 characters and the secret removed; a deadline is
-// returned as context.DeadlineExceeded.
+// with the body cut to 500 characters and the secret removed; an answer over
+// 1 MiB is an error too; a deadline is returned as context.DeadlineExceeded.
 func (e HTTPExecutor) Invoke(ctx context.Context, upstream json.RawMessage, secret string, args json.RawMessage) (json.RawMessage, error) {
 	var up httpUpstream
 	if err := json.Unmarshal(upstream, &up); err != nil {
@@ -130,17 +166,26 @@ func (e HTTPExecutor) Invoke(ctx context.Context, upstream json.RawMessage, secr
 		}
 		return out, nil
 	}
-	rawURL, err := fill(up.URL, url.PathEscape)
+	badSegment := false
+	rawURL, err := fill(up.URL, func(v string) string {
+		if v == "" || v == "." || v == ".." {
+			badSegment = true
+		}
+		return url.PathEscape(v)
+	})
 	if err != nil {
 		return nil, err
 	}
+	if badSegment {
+		return nil, fmt.Errorf("an argument used in the URL path is empty or a dot segment, which is not a valid path segment")
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("the tool's URL is not valid: %v", err)
+		return nil, fmt.Errorf("the tool's URL is not valid")
 	}
 	q := u.Query()
 	for k, tmpl := range up.Query {
-		v, err := fill(tmpl, func(s string) string { return s })
+		v, err := fill(tmpl, func(s string) string { return s }) // url.Values encodes it
 		if err != nil {
 			return nil, err
 		}
@@ -175,7 +220,7 @@ func (e HTTPExecutor) Invoke(ctx context.Context, upstream json.RawMessage, secr
 
 	req, err := http.NewRequestWithContext(ctx, up.Method, u.String(), body)
 	if err != nil {
-		return nil, fmt.Errorf("build the request: %v", err)
+		return nil, fmt.Errorf("the request could not be built")
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -189,22 +234,37 @@ func (e HTTPExecutor) Invoke(ctx context.Context, upstream json.RawMessage, secr
 	}
 	client := e.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = noRedirects
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 			return nil, context.DeadlineExceeded
 		}
+		// url.Error text carries the full URL with filled arguments; keep only
+		// the cause.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, fmt.Errorf("the tool could not be reached: %s", scrub(err.Error(), secret))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxUpstreamBody))
+	// Read a little past the cap so a secret straddling it cannot leave a
+	// prefix behind, scrub every answer (a tool that echoes headers would hand
+	// the token to the AI), then apply the cap.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(MaxUpstreamBody+len(secret)+1)))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, context.DeadlineExceeded
 		}
-		return nil, fmt.Errorf("read the tool's answer: %v", err)
+		return nil, fmt.Errorf("the tool's answer could not be read")
+	}
+	if secret != "" && bytes.Contains(data, []byte(secret)) {
+		data = bytes.ReplaceAll(data, []byte(secret), []byte("[redacted]"))
+	}
+	if len(data) > MaxUpstreamBody {
+		return nil, &UpstreamError{Status: resp.StatusCode, Body: "the tool's answer is over 1 MiB, which the gateway does not pass on; ask for less at a time"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := scrub(string(data), secret)

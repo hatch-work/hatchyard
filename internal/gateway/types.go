@@ -34,4 +34,5 @@ const (
 	StatusUpstreamTimeout = model.StatusUpstreamTimeout
 	StatusHandlerError    = model.StatusHandlerError
 	StatusNotFound        = model.StatusNotFound
+	StatusStarted         = model.StatusStarted
 )

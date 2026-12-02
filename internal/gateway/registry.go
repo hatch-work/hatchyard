@@ -39,6 +39,11 @@ func (g *Gateway) validateBundle(b Bundle) error {
 		if t.Handler == nil && len(t.Upstream) == 0 {
 			return fmt.Errorf("tool %s has neither a handler nor an upstream", t.Name)
 		}
+		if len(t.InputSchema) > 0 {
+			if err := validateInputSchema(t.InputSchema); err != nil {
+				return fmt.Errorf("tool %s: input_schema %s", t.Name, err)
+			}
+		}
 		if len(t.Upstream) > 0 {
 			var head struct {
 				Kind string `json:"kind"`
@@ -49,9 +54,11 @@ func (g *Gateway) validateBundle(b Bundle) error {
 			if head.Kind == "" {
 				return fmt.Errorf("tool %s: upstream has no \"kind\"", t.Name)
 			}
-		}
-		if owner, taken := g.ownerOf(t.Name); taken && owner != b.Name {
-			return fmt.Errorf("tool %s is already registered by bundle %s", t.Name, owner)
+			if head.Kind == "http" {
+				if err := validateHTTPUpstream(t.Name, t.Upstream); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	scopes := make([]string, 0, len(b.Scopes))
@@ -89,14 +96,15 @@ func (g *Gateway) validateBundle(b Bundle) error {
 	return nil
 }
 
-// ownerOf returns which bundle registered a tool name. Caller holds mu.
-func (g *Gateway) ownerOf(tool string) (string, bool) {
-	for name, b := range g.bundles {
-		for _, t := range b.Tools {
-			if t.Name == tool {
-				return name, true
-			}
-		}
+// validateInputSchema requires a JSON object schema of type object, which is
+// what the MCP SDK accepts; anything else would make every /mcp request fail.
+func validateInputSchema(raw json.RawMessage) error {
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return fmt.Errorf("must be a JSON object describing the arguments")
 	}
-	return "", false
+	if t, _ := schema["type"].(string); t != "object" {
+		return fmt.Errorf("must have \"type\": \"object\"")
+	}
+	return nil
 }

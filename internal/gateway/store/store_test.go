@@ -34,8 +34,8 @@ func TestOpenCreatesSchemaAndIsIdempotent(t *testing.T) {
 	}
 	defer s2.Close()
 	v, err := s2.SchemaVersion()
-	if err != nil || v != 2 {
-		t.Fatalf("schema version = %d, %v; want 2", v, err)
+	if err != nil || v != 3 {
+		t.Fatalf("schema version = %d, %v; want 3", v, err)
 	}
 }
 
@@ -58,8 +58,8 @@ func TestKeysRoundTrip(t *testing.T) {
 	if _, err := s.KeyByHash("nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown hash error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.InsertKey("claude", "hash-2", nil); err == nil {
-		t.Fatal("duplicate name was accepted")
+	if _, err := s.InsertKey("claude", "hash-2", nil); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("duplicate active name error = %v, want ErrNameTaken", err)
 	}
 	list, err := s.ListKeys()
 	if err != nil || len(list) != 1 {

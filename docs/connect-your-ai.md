@@ -14,8 +14,8 @@ hatchyard keys create --name claude --grant gitea:read,write --grant argocd:depl
 
 The key is printed once. Copy it somewhere safe; Hatchyard keeps only a hash of it.
 
-Grants are `bundle:scope`. Each bundle's page lists its scopes; `read` and
-`write` exist for every bundle. A key with no grant for a tool cannot see that
+Grants are `bundle:scope`. Each bundle's page lists its scopes; most bundles
+define `read` and `write`. A key with no grant for a tool cannot see that
 tool, let alone call it.
 
 ## 2. Add the gateway to your AI

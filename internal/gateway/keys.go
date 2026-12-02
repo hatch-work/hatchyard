@@ -87,10 +87,10 @@ func (g *Gateway) CreateKey(ctx context.Context, name string, grants []string) (
 	plain, hash := NewKey()
 	key, err := g.store.InsertKey(name, hash, grants)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return "", Key{}, fmt.Errorf("a key named %q already exists", name)
+		if errors.Is(err, store.ErrNameTaken) {
+			return "", Key{}, fmt.Errorf("a key named %q already exists; revoke it first or pick another name", name)
 		}
-		return "", Key{}, err
+		return "", Key{}, fmt.Errorf("the key could not be stored")
 	}
 	return plain, key, nil
 }

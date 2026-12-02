@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -105,5 +104,4 @@ func TestLogsShowsTheAuditTable(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "--since") {
 		t.Fatalf("bad since: exit %d, %q", code, errOut)
 	}
-	_ = bytes.MinRead
 }

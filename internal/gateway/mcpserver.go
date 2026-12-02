@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -15,6 +16,9 @@ import (
 
 // MaxRequestBody caps a request to /mcp or /api.
 const MaxRequestBody = 1 << 20
+
+// anonWindow is how often one address's unauthenticated requests get an audit row.
+const anonWindow = 10 * time.Second
 
 type ctxKey int
 
@@ -27,7 +31,7 @@ func keyFrom(ctx context.Context) (Key, bool) {
 }
 
 // Handler serves the gateway: /healthz (open), /mcp (bearer key, grants,
-// limits, audit) and /api/ (operator key; mounted when the API is built).
+// limits, audit), /api/scans (the scans:report grant) and /api/ (operator key).
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -45,28 +49,48 @@ func (g *Gateway) Handler() http.Handler {
 	return mux
 }
 
+// recordAnon audits an unauthenticated request at most once per address per
+// anonWindow, so anyone on the internet cannot fill the log.
+func (g *Gateway) recordAnon(r *http.Request, status Status, note string) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	now := time.Now()
+	if last, ok := g.anonSeen.Load(host); ok && now.Sub(last.(time.Time)) < anonWindow {
+		return
+	}
+	g.anonSeen.Store(host, now)
+	_ = g.Record(r.Context(), Call{Tool: r.URL.Path, Status: status, Error: note})
+}
+
 // authenticate checks the body size and the bearer key, audits refusals and
 // puts the key on the context.
 func (g *Gateway) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength > MaxRequestBody {
-			g.Record(r.Context(), Call{Tool: r.URL.Path, Status: StatusRefused, Error: "request body over 1 MiB"})
+			g.recordAnon(r, StatusRefused, "request body over 1 MiB")
 			http.Error(w, "the request body is over 1 MiB", http.StatusRequestEntityTooLarge)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
-		bearer := trimBearer(r.Header.Get("Authorization"))
-		key, err := g.Authenticate(r.Context(), bearer)
+		key, err := g.Authenticate(r.Context(), trimBearer(r.Header.Get("Authorization")))
 		switch {
 		case errors.Is(err, ErrRevoked):
-			g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRevoked, Error: "this key was revoked"})
+			_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRevoked, Error: "this key was revoked"})
 			w.Header().Set("WWW-Authenticate", `Bearer realm="hatchyard"`)
 			http.Error(w, "this key was revoked", http.StatusUnauthorized)
 			return
-		case err != nil:
-			g.Record(r.Context(), Call{Tool: r.URL.Path, Status: StatusUnauthenticated, Error: "no valid key"})
+		case errors.Is(err, ErrUnauthenticated):
+			g.recordAnon(r, StatusUnauthenticated, "no valid key")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="hatchyard"`)
 			http.Error(w, "a valid key is required", http.StatusUnauthorized)
+			return
+		case err != nil:
+			if g.opts.OnAuditError != nil {
+				g.opts.OnAuditError(err)
+			}
+			http.Error(w, "the gateway could not check the key; try again shortly", http.StatusInternalServerError)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyCtx, key)))
@@ -98,7 +122,7 @@ func (g *Gateway) limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, _ := keyFrom(r.Context())
 		if !g.limiters.get(key.Name, g.opts.CallsPerMinute).Allow() {
-			g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRateLimited, Error: fmt.Sprintf("over %d calls a minute", g.opts.CallsPerMinute)})
+			_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRateLimited, Error: fmt.Sprintf("over %d calls a minute", g.opts.CallsPerMinute)})
 			w.Header().Set("Retry-After", "10")
 			http.Error(w, fmt.Sprintf("this key is over its limit of %d calls a minute", g.opts.CallsPerMinute), http.StatusTooManyRequests)
 			return
@@ -131,17 +155,23 @@ func (g *Gateway) serverFor(r *http.Request) *mcp.Server {
 	return srv
 }
 
+// noGrant is the one message for a tool the key may not call, whether the
+// tool exists or not, so a key cannot learn the names of tools it cannot see.
+func noGrant(key Key, tool string) string {
+	return fmt.Sprintf("the key %s has no grant for %s", key.Name, tool)
+}
+
 // filterToolList keeps only the tools the key may call in tools/list answers,
-// and turns a tools/call for a tool that does not exist into a tool error with
-// an audit row instead of a bare protocol error.
+// and turns a tools/call for a tool that does not exist into the same tool
+// error a refused call gets, with an audit row.
 func (g *Gateway) filterToolList(key Key) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" {
 				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 					if _, found := g.Tool(params.Name); !found {
-						g.Record(ctx, Call{KeyName: key.Name, Tool: params.Name, ArgsSummary: Summarize(params.Arguments), Status: StatusNotFound, Error: "no such tool"})
-						return toolError(fmt.Sprintf("there is no tool named %s", params.Name)), nil
+						_ = g.Record(ctx, Call{KeyName: key.Name, Tool: params.Name, ArgsSummary: Summarize(params.Arguments), Status: StatusNotFound, Error: "no such tool"})
+						return toolError(noGrant(key, params.Name)), nil
 					}
 				}
 			}
@@ -165,45 +195,56 @@ func (g *Gateway) filterToolList(key Key) mcp.Middleware {
 	}
 }
 
-// callTool is the tools/call handler: grant check, execution, audit.
+// callTool is the tools/call handler: grant check, the audit row before the
+// call (a call that cannot be logged is not made), execution with panic
+// recovery, and the outcome written to the row.
 func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name := req.Params.Name
 		args := req.Params.Arguments
 		start := time.Now()
 		tool, found := g.Tool(name)
-		row := Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args)}
-		finish := func(status Status, errText string) {
-			row.Status, row.Error, row.DurationMS = status, errText, time.Since(start).Milliseconds()
-			g.Record(ctx, row)
+		if !found || !g.Allowed(key, name) {
+			status := StatusRefused
+			if !found {
+				status = StatusNotFound
+			}
+			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: status, Error: noGrant(key, name)})
+			return toolError(noGrant(key, name)), nil
 		}
-		if !found {
-			finish(StatusNotFound, "no such tool")
-			return toolError(fmt.Sprintf("there is no tool named %s", name)), nil
+		id, err := g.begin(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args)})
+		if err != nil {
+			return toolError(err.Error()), nil
 		}
-		if !g.Allowed(key, name) {
-			msg := fmt.Sprintf("the key %s has no grant for %s", key.Name, name)
-			finish(StatusRefused, msg)
-			return toolError(msg), nil
-		}
-		out, err := g.Execute(ctx, tool, args)
+		out, err := g.executeSafely(ctx, tool, args)
 		if err != nil {
 			var ue *UpstreamError
 			switch {
 			case errors.Is(err, context.DeadlineExceeded):
-				finish(StatusUpstreamTimeout, "the tool did not answer in time")
+				g.finish(ctx, id, StatusUpstreamTimeout, "the tool did not answer in time", time.Since(start))
 				return toolError("the tool did not answer in time"), nil
 			case errors.As(err, &ue):
-				finish(StatusUpstreamError, ue.Error())
-				return toolError(ue.Error()), nil
+				g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start))
+				return toolError(scrubError(ue.Error())), nil
 			default:
-				finish(StatusHandlerError, err.Error())
-				return toolError(err.Error()), nil
+				g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start))
+				return toolError(scrubError(err.Error())), nil
 			}
 		}
-		finish(StatusOK, "")
+		g.finish(ctx, id, StatusOK, "", time.Since(start))
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil
 	}
+}
+
+// executeSafely turns a panic in a tool into an error, so one bad tool is a
+// failed call and not an outage.
+func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMessage) (out json.RawMessage, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the tool failed unexpectedly (%v)", r)
+		}
+	}()
+	return g.Execute(ctx, tool, args)
 }
 
 func toolError(msg string) *mcp.CallToolResult {

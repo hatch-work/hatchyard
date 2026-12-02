@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
+	"regexp"
 	"syscall"
 	"time"
 
@@ -39,6 +39,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	kubeToken := fs.String("kube-token-file", envOr("HATCHYARD_KUBE_TOKEN_FILE", kube.DefaultTokenFile), "service account token for the kube tools")
 	kubeCA := fs.String("kube-ca-file", envOr("HATCHYARD_KUBE_CA_FILE", kube.DefaultCAFile), "cluster certificate for the kube tools")
 	policyPath := fs.String("policy", envOr("HATCHYARD_POLICY", filepath.Join(config.Dir(), "policy.yaml")), "policy file (or HATCHYARD_POLICY); absent means the defaults")
+	devPrint := fs.Bool("dev-print-key", false, "development only: with no bootstrap hash and an empty store, make an operator key and print it once")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
@@ -79,7 +80,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	if err := bootstrapOperator(ctx, g, st, io); err != nil {
+	if err := bootstrapOperator(ctx, g, st, io, *devPrint); err != nil {
 		return fail(io, err)
 	}
 	// Built-in bundles: the gateway's own tools.
@@ -126,11 +127,12 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 }
 
-// bootstrapOperator makes sure an operator key exists. With
-// HATCHYARD_BOOTSTRAP_KEY_SHA256 set (the installer's way), the key with that
-// hash is created silently. Otherwise, on an empty store, a key is generated
-// and printed once.
-func bootstrapOperator(ctx context.Context, g *gateway.Gateway, st *store.Store, io IO) error {
+// bootstrapOperator makes sure an active operator key exists. The installer's
+// way is HATCHYARD_BOOTSTRAP_KEY_SHA256: the key with that hash is created
+// silently, also after the previous operator key was revoked. Without it the
+// gateway refuses to start, unless --dev-print-key asks for a key to be made
+// and printed once (development on a laptop, never in a cluster).
+func bootstrapOperator(ctx context.Context, g *gateway.Gateway, st *store.Store, io IO, devPrint bool) error {
 	has, err := st.HasOperatorKey()
 	if err != nil {
 		return err
@@ -139,19 +141,16 @@ func bootstrapOperator(ctx context.Context, g *gateway.Gateway, st *store.Store,
 		return nil
 	}
 	if hash := os.Getenv("HATCHYARD_BOOTSTRAP_KEY_SHA256"); hash != "" {
-		if len(hash) != 64 {
-			return errors.New("HATCHYARD_BOOTSTRAP_KEY_SHA256 must be 64 hex characters")
+		if !bootstrapHashPattern.MatchString(hash) {
+			return errors.New("HATCHYARD_BOOTSTRAP_KEY_SHA256 must be the key's SHA-256 as 64 lower-case hex characters")
 		}
-		_, err := st.InsertKey("operator", hash, []string{gateway.OperatorGrant})
-		return err
+		if _, err := st.InsertKey("operator", hash, []string{gateway.OperatorGrant}); err != nil {
+			return fmt.Errorf("the operator key could not be created: %v", err)
+		}
+		return nil
 	}
-	keys, err := st.ListKeys()
-	if err != nil {
-		return err
-	}
-	if len(keys) > 0 {
-		// Keys exist but none is an operator: do not invent one silently.
-		return errors.New("this gateway has keys but no operator key; set HATCHYARD_BOOTSTRAP_KEY_SHA256 to create one")
+	if !devPrint {
+		return errors.New("this gateway has no operator key; set HATCHYARD_BOOTSTRAP_KEY_SHA256 (the installer does this), or pass --dev-print-key on a development machine to have one made and printed once")
 	}
 	plain, _, err := g.CreateKey(ctx, "operator", []string{gateway.OperatorGrant})
 	if err != nil {
@@ -160,6 +159,8 @@ func bootstrapOperator(ctx context.Context, g *gateway.Gateway, st *store.Store,
 	fmt.Fprintf(io.Stdout, "Your operator key (shown once, store it safely): %s\n", plain)
 	return nil
 }
+
+var bootstrapHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func prune(ctx context.Context, g *gateway.Gateway, retainDays int, io IO) {
 	t := time.NewTicker(time.Hour)
@@ -174,13 +175,4 @@ func prune(ctx context.Context, g *gateway.Gateway, retainDays int, io IO) {
 		case <-t.C:
 		}
 	}
-}
-
-func envInt(name string, fallback int) int {
-	if v := os.Getenv(name); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return fallback
 }

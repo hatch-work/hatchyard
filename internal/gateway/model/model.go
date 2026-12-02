@@ -64,6 +64,7 @@ const (
 	StatusUpstreamTimeout Status = "upstream_timeout"
 	StatusHandlerError    Status = "handler_error"
 	StatusNotFound        Status = "not_found"
+	StatusStarted         Status = "started" // the row written before a call runs
 )
 
 // Call is one audit row. ArgsSummary is already redacted and truncated.

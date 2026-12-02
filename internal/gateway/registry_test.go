@@ -51,22 +51,6 @@ func TestRegisterReplaceUnregisterAndCrossBundleDuplicate(t *testing.T) {
 	if err := g.RegisterBundle(ctx, fakeBundle()); err != nil {
 		t.Fatal(err)
 	}
-	other := Bundle{Name: "other", Tools: []Tool{tool("fake.echo")}, Scopes: map[string][]string{"read": {"fake.echo"}}}
-	err := g.RegisterBundle(ctx, other)
-	if err == nil || !strings.Contains(err.Error(), "must be named other.<name>") {
-		t.Fatalf("prefix rule should fire first: %v", err)
-	}
-	// The real cross-bundle case: a bundle whose name is a prefix of a tool it does not own.
-	g2 := newTestGateway(t)
-	if err := g2.RegisterBundle(ctx, Bundle{Name: "fake", Tools: []Tool{tool("fake.a")}, Scopes: map[string][]string{"read": {"fake.a"}}}); err != nil {
-		t.Fatal(err)
-	}
-	// Simulate a tool-name collision by registering the same name under a bundle whose prefix matches via a dot in the name.
-	// Tool names are "<bundle>." prefixed, so collisions can only come from the same bundle; the duplicate check still guards the index.
-	if _, ok := g2.Tool("fake.a"); !ok {
-		t.Fatal("tool not indexed")
-	}
-
 	// Replace: fewer tools, new scopes.
 	smaller := Bundle{Name: "fake", Tools: []Tool{fakeBundle().Tools[0]}, Scopes: map[string][]string{"read": {"fake.echo"}}}
 	if err := g.RegisterBundle(ctx, smaller); err != nil {

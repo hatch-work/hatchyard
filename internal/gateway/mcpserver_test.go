@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,8 +72,9 @@ func TestMCPRefusesWithoutAKeyAndAuditsIt(t *testing.T) {
 	if _, err := mcpSession(t, srv.URL, "hy_nope"); !isStatus(err, "Unauthorized") {
 		t.Fatalf("bad key: err = %v, want 401", err)
 	}
+	// Anonymous requests are sampled: one row per address per window.
 	calls, _ := g.Calls(context.Background(), CallFilter{})
-	if len(calls) < 2 || calls[0].Status != StatusUnauthenticated || calls[0].KeyName != "" {
+	if len(calls) != 1 || calls[0].Status != StatusUnauthenticated || calls[0].KeyName != "" {
 		t.Fatalf("audit rows = %+v", calls)
 	}
 }
@@ -203,8 +203,6 @@ func readAll(resp *http.Response) (string, error) {
 	_, err := buf.ReadFrom(resp.Body)
 	return buf.String(), err
 }
-
-var _ = json.Marshal
 
 // isStatus reports whether the SDK surfaced the given HTTP status text.
 func isStatus(err error, text string) bool {

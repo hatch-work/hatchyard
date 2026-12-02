@@ -30,7 +30,7 @@ func (g *Gateway) newAPI() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, ok := keyFrom(r.Context())
 		if !ok || !key.IsOperator() {
-			g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRefused, Error: "not an operator key"})
+			_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRefused, Error: "not an operator key"})
 			writeError(w, http.StatusForbidden, "this key is not an operator key")
 			return
 		}
@@ -165,7 +165,7 @@ func (g *Gateway) apiGetSecret(w http.ResponseWriter, r *http.Request) {
 	v, err := g.secrets.Get(r.Context(), bundle, name)
 	if err != nil {
 		row.Status, row.Error = StatusNotFound, "no such secret"
-		g.Record(r.Context(), row)
+		_ = g.Record(r.Context(), row)
 		if errors.Is(err, ErrSecretNotFound) {
 			writeError(w, http.StatusNotFound, fmt.Sprintf("bundle %s has no secret named %s", bundle, name))
 			return
@@ -174,7 +174,7 @@ func (g *Gateway) apiGetSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Status = StatusOK
-	g.Record(r.Context(), row)
+	_ = g.Record(r.Context(), row)
 	writeJSON(w, http.StatusOK, map[string]string{"value": string(v)})
 }
 
@@ -225,7 +225,12 @@ func (g *Gateway) apiCalls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, calls)
 }
 
-// trimBearer strips the scheme from an Authorization header value.
+// trimBearer returns the token of a "Bearer <token>" header (scheme
+// case-insensitive, a space required) or "" for anything else.
 func trimBearer(v string) string {
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "Bearer"))
+	scheme, token, ok := strings.Cut(strings.TrimSpace(v), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
 }

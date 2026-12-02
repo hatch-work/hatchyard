@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
@@ -20,6 +22,8 @@ type Options struct {
 	CallsPerMinute int
 	// OnAuditError is told when an audit row could not be written.
 	OnAuditError func(error)
+	// UpstreamTimeout bounds one tool call; 0 means 60 s.
+	UpstreamTimeout time.Duration
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
@@ -31,6 +35,12 @@ type Gateway struct {
 
 	api      http.Handler // the operator API, set by newAPI
 	limiters limiters
+	// anonSeen samples audit rows for unauthenticated requests: one per
+	// address per anonWindow, so the internet cannot fill the log.
+	anonSeen sync.Map // remote address -> time.Time
+	// auditBroken makes every audited call refuse (tests; a failing store does
+	// the same through Record's error).
+	auditBroken atomic.Bool
 
 	mu        sync.RWMutex
 	bundles   map[string]Bundle // by bundle name

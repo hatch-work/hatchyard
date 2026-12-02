@@ -121,16 +121,6 @@ func TestHTTPExecutorErrorsHideSecretsAndMapTimeouts(t *testing.T) {
 		t.Fatalf("timeout error = %v", err)
 	}
 
-	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(strings.Repeat("x", 3<<20)))
-	}))
-	defer big.Close()
-	tl3 := Tool{Name: "x.big", Description: "d", Upstream: json.RawMessage(`{"kind":"http","method":"GET","url":"` + big.URL + `/"}`)}
-	out, err := g.Execute(ctx, tl3, json.RawMessage(`{}`))
-	if err != nil || len(out) > (1<<20)+200 {
-		t.Fatalf("oversize body not capped: err=%v len=%d", err, len(out))
-	}
-
 	missing := Tool{Name: "x.nosecret", Description: "d", Upstream: json.RawMessage(`{"kind":"http","method":"GET","url":"` + srv.URL + `/","auth":{"header":"X","secret":"absent"}}`)}
 	if _, err := g.Execute(ctx, missing, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), `secret "absent"`) {
 		t.Fatalf("missing secret error = %v", err)

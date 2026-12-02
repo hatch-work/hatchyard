@@ -17,6 +17,9 @@ import (
 // ErrNotFound is returned when a row does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrNameTaken is an active key with that name already existing.
+var ErrNameTaken = errors.New("name taken")
+
 // Store is an open database.
 type Store struct {
 	db *sql.DB
@@ -104,6 +107,13 @@ func (s *Store) InsertKey(name, hash string, grants []string) (model.Key, error)
 	}
 	g, _ := json.Marshal(grants)
 	created := now()
+	var active int
+	if err := s.db.QueryRow(`SELECT count(*) FROM keys WHERE name = ? AND revoked = 0`, name).Scan(&active); err != nil {
+		return model.Key{}, err
+	}
+	if active > 0 {
+		return model.Key{}, ErrNameTaken
+	}
 	res, err := s.db.Exec(`INSERT INTO keys (name, hash, grants, created_at) VALUES (?, ?, ?, ?)`, name, hash, string(g), created)
 	if err != nil {
 		return model.Key{}, fmt.Errorf("insert key %q: %w", name, err)
@@ -338,12 +348,28 @@ func (s *Store) DeleteSecret(bundle, name string) error {
 
 // InsertCall appends one audit row.
 func (s *Store) InsertCall(c model.Call) error {
+	_, err := s.InsertCallID(c)
+	return err
+}
+
+// InsertCallID appends one audit row and returns its id, for a row that is
+// written before a call runs and finished afterwards.
+func (s *Store) InsertCallID(c model.Call) (int64, error) {
 	at := c.At
 	if at.IsZero() {
 		at = time.Now()
 	}
-	_, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	res, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		at.UTC().Format(timeLayout), c.KeyName, c.Tool, c.ArgsSummary, string(c.Status), c.Error, c.DurationMS)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// UpdateCall fills in the outcome of a row written by InsertCallID.
+func (s *Store) UpdateCall(id int64, status model.Status, errText string, durationMS int64) error {
+	_, err := s.db.Exec(`UPDATE calls SET status = ?, error = ?, duration_ms = ? WHERE id = ?`, string(status), errText, durationMS, id)
 	return err
 }
 

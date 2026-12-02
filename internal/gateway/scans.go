@@ -142,7 +142,7 @@ func scrubText(s string, max int) string {
 func (g *Gateway) apiPostScan(w http.ResponseWriter, r *http.Request) {
 	key, _ := keyFrom(r.Context())
 	if !g.hasGrant(key, ScansReportGrant) {
-		g.Record(r.Context(), Call{KeyName: key.Name, Tool: "scans.report", Status: StatusRefused, Error: "no scans:report grant"})
+		_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: "scans.report", Status: StatusRefused, Error: "no scans:report grant"})
 		writeError(w, http.StatusForbidden, "this key may not report scans")
 		return
 	}
@@ -156,12 +156,12 @@ func (g *Gateway) apiPostScan(w http.ResponseWriter, r *http.Request) {
 	row := Call{KeyName: key.Name, Tool: "scans.report", ArgsSummary: fmt.Sprintf(`{"repo":%q,"commit":%q,"verdict":%q}`, sc.Repo, sc.Commit, sc.Verdict), DurationMS: time.Since(start).Milliseconds()}
 	if err != nil {
 		row.Status, row.Error = StatusHandlerError, err.Error()
-		g.Record(r.Context(), row)
+		_ = g.Record(r.Context(), row)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	row.Status = StatusOK
-	g.Record(r.Context(), row)
+	_ = g.Record(r.Context(), row)
 	writeJSON(w, http.StatusCreated, map[string]any{"id": stored.ID, "received_at": stored.ReceivedAt})
 }
 
