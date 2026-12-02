@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hatchyard.dev/schema/hatchyard.yaml.json",
+  "title": "hatchyard.yaml",
+  "description": "A Hatchyard bundle manifest. See section 4 of docs/specs/2026-12-02-hatchyard-design.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "version", "revision", "summary", "install"],
+  "properties": {
+    "name": { "type": "string" },
+    "version": { "type": ["string", "number"] },
+    "revision": { "type": "integer", "minimum": 1 },
+    "summary": { "type": "string", "minLength": 1 },
+    "requires": { "$ref": "#/$defs/strings" },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "helm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repo", "chart", "version"],
+          "properties": {
+            "repo": { "type": "string", "minLength": 1 },
+            "chart": { "type": "string", "minLength": 1 },
+            "version": { "type": ["string", "number"] },
+            "values": { "type": "string" }
+          }
+        },
+        "manifests": { "$ref": "#/$defs/strings" },
+        "ingressClass": { "type": "string" }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "length"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "length": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job"],
+      "properties": {
+        "job": { "type": "string", "minLength": 1 },
+        "outputs": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["http"],
+      "properties": {
+        "http": { "type": "string", "minLength": 1 },
+        "timeout": {
+          "type": "string",
+          "pattern": "^(0|([0-9]+(\\.[0-9]*)?(ns|us|µs|μs|ms|s|m|h))+)$"
+        }
+      }
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "service", "port"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "service": { "type": "string", "minLength": 1 },
+          "port": { "type": "integer" }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "openapi": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["url", "include"],
+          "properties": {
+            "url": { "type": "string", "minLength": 1 },
+            "auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["header", "secret"],
+              "properties": {
+                "header": { "type": "string", "minLength": 1 },
+                "prefix": { "type": "string" },
+                "secret": { "type": "string", "minLength": 1 }
+              }
+            },
+            "include": { "$ref": "#/$defs/strings", "minItems": 1 }
+          }
+        },
+        "custom": { "type": "string", "minLength": 1 }
+      }
+    },
+    "scopes": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/strings" }
+    },
+    "policy": {
+      "description": "Defaults this bundle contributes to policy.yaml; checked against the policy format, not here.",
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "strings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

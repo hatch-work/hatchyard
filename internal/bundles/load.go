@@ -1,0 +1,375 @@
+package bundles
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+	"gopkg.in/yaml.v3"
+
+	"github.com/hatch-work/hatchyard/internal/tools/openapi"
+)
+
+// Rule ids. They are stable: tests and callers match on them.
+const (
+	RuleYAML              = "yaml"
+	RuleSchema            = "schema"
+	RuleNameFormat        = "name-format"
+	RuleNameMatchesFolder = "name-matches-folder"
+	RuleToolNameUnknown   = "tool-name-unknown"
+	RuleSecretUndeclared  = "secret-undeclared"
+	RuleDuplicateSecret   = "duplicate-secret"
+	RuleHostPortRange     = "host-port-range"
+)
+
+//go:embed schema.json
+var schemaJSON []byte
+
+var (
+	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	secretRefRe = regexp.MustCompile(`\{\{\s*\.Secret\s+"([^"]+)"\s*\}\}`)
+	lineRe      = regexp.MustCompile(`line (\d+)`)
+	printer     = message.NewPrinter(language.English)
+)
+
+var compiledSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaJSON))
+	if err != nil {
+		return nil, fmt.Errorf("bundles: read schema.json: %w", err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("schema.json", doc); err != nil {
+		return nil, fmt.Errorf("bundles: add schema.json: %w", err)
+	}
+	sch, err := c.Compile("schema.json")
+	if err != nil {
+		return nil, fmt.Errorf("bundles: compile schema.json: %w", err)
+	}
+	return sch, nil
+})
+
+// Parse decodes and validates one manifest. file is the manifest's path
+// relative to the bundles directory, such as "gitea/hatchyard.yaml"; it is
+// used in violations and for the name-matches-folder rule, which is skipped
+// when file has no directory. When any rule fails the error is Violations,
+// holding every violation found, and the manifest is nil.
+func Parse(file string, data []byte) (*Manifest, error) {
+	p := &parser{file: file}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		p.add(lineOf(err.Error(), 1), RuleYAML, strings.TrimPrefix(err.Error(), "yaml: "))
+		return nil, p.vs
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		p.add(1, RuleSchema, "the manifest is empty")
+		return nil, p.vs
+	}
+	p.root = doc.Content[0]
+
+	if err := p.validateSchema(); err != nil {
+		return nil, err
+	}
+
+	var m Manifest
+	if err := p.root.Decode(&m); err != nil {
+		var te *yaml.TypeError
+		if !errors.As(err, &te) {
+			p.add(lineOf(err.Error(), 1), RuleSchema, err.Error())
+			return nil, p.vs
+		}
+		// The schema reports most type mistakes already; keep only decode
+		// errors on lines it said nothing about.
+		schemaLines := map[int]bool{}
+		for _, v := range p.vs {
+			schemaLines[v.Line] = true
+		}
+		for _, e := range te.Errors {
+			line := lineOf(e, 1)
+			if !schemaLines[line] {
+				p.add(line, RuleSchema, strings.TrimPrefix(e, fmt.Sprintf("line %d: ", line)))
+			}
+		}
+	}
+
+	p.checkRules(&m)
+
+	if len(p.vs) > 0 {
+		sort.SliceStable(p.vs, func(i, j int) bool { return p.vs[i].Line < p.vs[j].Line })
+		return nil, p.vs
+	}
+	return &m, nil
+}
+
+type parser struct {
+	file string
+	root *yaml.Node
+	vs   Violations
+}
+
+func (p *parser) add(line int, rule, msg string) {
+	p.vs = append(p.vs, Violation{File: p.file, Line: line, Rule: rule, Msg: msg})
+}
+
+// validateSchema checks the document against schema.json and records one
+// violation per failing leaf. It returns an error only when the schema itself
+// cannot be used.
+func (p *parser) validateSchema() error {
+	sch, err := compiledSchema()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(toJSONValue(p.root))
+	if err != nil {
+		return fmt.Errorf("bundles: convert %s to JSON: %w", p.file, err)
+	}
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("bundles: convert %s to JSON: %w", p.file, err)
+	}
+	err = sch.Validate(inst)
+	if err == nil {
+		return nil
+	}
+	var ve *jsonschema.ValidationError
+	if !errors.As(err, &ve) {
+		return fmt.Errorf("bundles: validate %s: %w", p.file, err)
+	}
+	seen := map[string]bool{}
+	for _, leaf := range leaves(ve) {
+		if ap, ok := leaf.ErrorKind.(*kind.AdditionalProperties); ok {
+			// Point at each unknown key, not at the mapping holding it.
+			for _, prop := range ap.Properties {
+				loc := append(slices.Clone(leaf.InstanceLocation), prop)
+				p.addOnce(seen, lineAt(p.root, loc), fmt.Sprintf("%s: unknown field %q", where(leaf.InstanceLocation), prop))
+			}
+			continue
+		}
+		p.addOnce(seen, lineAt(p.root, leaf.InstanceLocation),
+			fmt.Sprintf("%s: %s", where(leaf.InstanceLocation), leaf.ErrorKind.LocalizedString(printer)))
+	}
+	return nil
+}
+
+func (p *parser) addOnce(seen map[string]bool, line int, msg string) {
+	key := strconv.Itoa(line) + "\x00" + msg
+	if seen[key] {
+		return
+	}
+	seen[key] = true
+	p.add(line, RuleSchema, msg)
+}
+
+func (p *parser) checkRules(m *Manifest) {
+	if _, _, ok := find(p.root, "name"); ok {
+		line := lineAt(p.root, []string{"name"})
+		if !nameRe.MatchString(m.Name) {
+			p.add(line, RuleNameFormat, fmt.Sprintf("name %q must be lowercase letters, digits and dashes, starting with a letter", m.Name))
+		}
+		if dir := path.Dir(filepath.ToSlash(p.file)); dir != "." && path.Base(dir) != m.Name {
+			p.add(line, RuleNameMatchesFolder, fmt.Sprintf("name %q does not match its folder %q", m.Name, path.Base(dir)))
+		}
+	}
+
+	// Secrets: duplicates, then references to undeclared ones.
+	declared := map[string]bool{}
+	for i, s := range m.Secrets {
+		if declared[s.Name] {
+			p.add(lineAt(p.root, []string{"secrets", strconv.Itoa(i), "name"}), RuleDuplicateSecret,
+				fmt.Sprintf("secret %q is declared more than once", s.Name))
+		}
+		declared[s.Name] = true
+	}
+	if m.Setup != nil {
+		for _, o := range m.Setup.Outputs {
+			declared[o] = true
+		}
+	}
+	checkRefs := func(loc []string, s string) {
+		for _, match := range secretRefRe.FindAllStringSubmatch(s, -1) {
+			if !declared[match[1]] {
+				p.add(lineAt(p.root, loc), RuleSecretUndeclared,
+					fmt.Sprintf("secret %q is used but not declared in secrets or setup.outputs", match[1]))
+			}
+		}
+	}
+	checkRefs([]string{"health", "http"}, m.Health.HTTP)
+	if o := m.Tools.OpenAPI; o != nil {
+		checkRefs([]string{"tools", "openapi", "url"}, o.URL)
+		if o.Auth.Secret != "" && !declared[o.Auth.Secret] {
+			p.add(lineAt(p.root, []string{"tools", "openapi", "auth", "secret"}), RuleSecretUndeclared,
+				fmt.Sprintf("auth secret %q is not declared in secrets or setup.outputs", o.Auth.Secret))
+		}
+	}
+
+	for i, h := range m.Hosts {
+		// A port that is not an integer is a schema violation already.
+		port, line, ok := find(p.root, "hosts", strconv.Itoa(i), "port")
+		if ok && port.ShortTag() == "!!int" && (h.Port < 1 || h.Port > 65535) {
+			p.add(line, RuleHostPortRange,
+				fmt.Sprintf("host %q port %d is outside 1-65535", h.Name, h.Port))
+		}
+	}
+
+	// Scope entries must name a tool. Custom tools are not loaded yet, so a
+	// bundle with tools.custom set skips this check for names that are not
+	// OpenAPI tools; narrowed until the tools.yaml format lands in plan 3.
+	known := map[string]bool{}
+	if m.Tools.OpenAPI != nil {
+		for _, op := range m.Tools.OpenAPI.Include {
+			known[openapi.SnakeCase(op)] = true
+		}
+	}
+	if m.Tools.Custom == "" {
+		scopes := make([]string, 0, len(m.Scopes))
+		for s := range m.Scopes {
+			scopes = append(scopes, s)
+		}
+		sort.Strings(scopes)
+		for _, s := range scopes {
+			for i, tool := range m.Scopes[s] {
+				if !known[tool] {
+					p.add(lineAt(p.root, []string{"scopes", s, strconv.Itoa(i)}), RuleToolNameUnknown,
+						fmt.Sprintf("scope %q lists %q, which is not a tool of this bundle", s, tool))
+				}
+			}
+		}
+	}
+}
+
+// leaves returns the innermost errors of a validation error tree.
+func leaves(e *jsonschema.ValidationError) []*jsonschema.ValidationError {
+	if len(e.Causes) == 0 {
+		return []*jsonschema.ValidationError{e}
+	}
+	var out []*jsonschema.ValidationError
+	for _, c := range e.Causes {
+		out = append(out, leaves(c)...)
+	}
+	return out
+}
+
+// where names an instance location for messages: "hosts.0.port", or
+// "manifest" for the top level.
+func where(loc []string) string {
+	if len(loc) == 0 {
+		return "manifest"
+	}
+	return strings.Join(loc, ".")
+}
+
+// lineOf pulls the first "line N" out of a message, or returns def.
+func lineOf(msg string, def int) int {
+	if m := lineRe.FindStringSubmatch(msg); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func deref(n *yaml.Node) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
+// find walks loc (mapping keys and sequence indexes) from n. It returns the
+// deepest node reached, its line (the key's line for a mapping entry) and
+// whether the whole path exists.
+func find(n *yaml.Node, loc ...string) (*yaml.Node, int, bool) {
+	cur := deref(n)
+	line := cur.Line
+	for _, tok := range loc {
+		switch cur.Kind {
+		case yaml.MappingNode:
+			found := false
+			for i := 0; i+1 < len(cur.Content); i += 2 {
+				if cur.Content[i].Value == tok {
+					line = cur.Content[i].Line
+					cur = deref(cur.Content[i+1])
+					found = true
+					break
+				}
+			}
+			if !found {
+				return cur, line, false
+			}
+		case yaml.SequenceNode:
+			idx, err := strconv.Atoi(tok)
+			if err != nil || idx < 0 || idx >= len(cur.Content) {
+				return cur, line, false
+			}
+			cur = deref(cur.Content[idx])
+			line = cur.Line
+		default:
+			return cur, line, false
+		}
+	}
+	return cur, line, true
+}
+
+// lineAt is the line of loc, or of its deepest existing ancestor.
+func lineAt(n *yaml.Node, loc []string) int {
+	_, line, _ := find(n, loc...)
+	return line
+}
+
+// toJSONValue converts a YAML node to the plain values encoding/json writes,
+// so the document can be checked against the JSON schema.
+func toJSONValue(n *yaml.Node) any {
+	n = deref(n)
+	if n == nil {
+		return nil
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if len(n.Content) == 0 {
+			return nil
+		}
+		return toJSONValue(n.Content[0])
+	case yaml.MappingNode:
+		out := make(map[string]any, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			out[n.Content[i].Value] = toJSONValue(n.Content[i+1])
+		}
+		return out
+	case yaml.SequenceNode:
+		out := make([]any, len(n.Content))
+		for i, c := range n.Content {
+			out[i] = toJSONValue(c)
+		}
+		return out
+	}
+	switch n.ShortTag() {
+	case "!!null":
+		return nil
+	case "!!bool", "!!int":
+		var v any
+		if err := n.Decode(&v); err == nil {
+			return v
+		}
+	case "!!float":
+		var f float64
+		if err := n.Decode(&f); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			return f
+		}
+	}
+	return n.Value
+}
