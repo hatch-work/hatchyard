@@ -1,0 +1,8 @@
+# Placeholder. The real gitea bundle replaces this file.
+name: gitea
+version: 1.22.6
+revision: 1
+summary: Git hosting with pull requests, issues and a package registry.
+install: {}
+health:
+  http: https://{{ .Host }}/api/healthz
