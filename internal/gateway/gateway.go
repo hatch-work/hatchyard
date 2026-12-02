@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"sync"
 
@@ -27,6 +28,9 @@ type Gateway struct {
 	store   *store.Store
 	secrets *Secrets
 	opts    Options
+
+	api      http.Handler // the operator API, set by newAPI
+	limiters limiters
 
 	mu        sync.RWMutex
 	bundles   map[string]Bundle // by bundle name
