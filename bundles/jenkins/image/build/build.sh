@@ -1,0 +1,132 @@
+#!/bin/bash
+# Hatchyard build of one commit, one step per argument. The build itself runs
+# in a kaniko pod (see Jenkinsfile and kaniko-pod.yaml); this script does the
+# parts around it, with the same rules as audit.sh: static tools only, tokens
+# only where they are needed, never in the output.
+#
+#   image-ref       print the image reference to build: <registry>/<org>/<repo>:<sha>
+#   docker-config   write the registry credential for kaniko to the given path
+#   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
+#   report          verdict under the policy; hatchyard/build commit status; fails when blocked
+#   deploy          set the image on the ArgoCD application and sync it (refuses a blocked image)
+#   notify          send out/summary.json to the gateway; best effort
+#   unposted-error  a build that broke before report: tell Gitea
+set -euo pipefail
+
+: "${GITEA_URL:?}"
+AUDIT=${AUDIT:-/opt/hatchyard-audit}
+BUILD=${BUILD:-/opt/hatchyard-build}
+PY=${PY:-/opt/semgrep/bin/python}
+OUT=out
+mkdir -p "$OUT"
+
+die() { echo "build: $*" >&2; exit 2; }
+
+image_ref() {
+  : "${REGISTRY:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
+  local lower
+  lower=$(printf '%s' "$REPO_FULL_NAME" | tr '[:upper:]' '[:lower:]')
+  echo "$REGISTRY/$lower:$SHA"
+}
+
+# docker-config <path>: kaniko reads /kaniko/.docker/config.json; the Gitea
+# credential also opens Gitea's registry.
+docker_config() {
+  : "${REGISTRY:?}" "${GITEA_USER:?}" "${GITEA_TOKEN:?}"
+  local path=${1:?path}
+  mkdir -p "$(dirname "$path")"
+  "$PY" -c 'import base64,json,sys; print(json.dumps({"auths": {sys.argv[1]: {"auth": base64.b64encode((sys.argv[2] + ":" + sys.argv[3]).encode()).decode()}}}))' \
+    "$REGISTRY" "$GITEA_USER" "$GITEA_TOKEN" > "$path"
+  chmod 0600 "$path"
+  echo "build: registry credential written"
+}
+
+# status <state> <description>: the hatchyard/build commit status on Gitea.
+status() {
+  : "${GITEA_TOKEN:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
+  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[1], "context": "hatchyard/build", "description": sys.argv[2][:250], "target_url": sys.argv[3]}))' \
+    "$1" "$2" "${BUILD_URL:-}" > "$OUT/status.json"
+  curl -fsS -o /dev/null -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @"$OUT/status.json" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/statuses/$SHA"
+  echo "$1" > "$OUT/status-posted"
+  echo "build: status $1: $2"
+}
+
+scan() {
+  : "${GITEA_USER:?}" "${GITEA_TOKEN:?}"
+  local ref
+  ref=$(cat "$OUT/image-ref.txt")
+  export TRIVY_CACHE_DIR=/var/jenkins_home/trivy-cache TRIVY_USERNAME=$GITEA_USER TRIVY_PASSWORD=$GITEA_TOKEN
+  trivy image --scanners vuln --severity HIGH,CRITICAL --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
+    --format json --output "$OUT/trivy-image.json" "$ref"
+  trivy convert --quiet --format table --output "$OUT/trivy-image.txt" "$OUT/trivy-image.json"
+  cat "$OUT/trivy-image.txt"
+}
+
+# report: the verdict under POLICY_BLOCK_ON for the image. The step fails
+# when the policy blocks, which keeps the pipeline from reaching deploy.
+report() {
+  local state desc ref=""
+  [ -f "$OUT/image-ref.txt" ] && ref=$(cat "$OUT/image-ref.txt")
+  SUMMARIZE_MODE=image IMAGE_REF="$ref" "$PY" "$AUDIT/summarize.py" "$OUT" > "$OUT/status.txt"
+  cat "$OUT/report.md"
+  state=$(cut -f1 "$OUT/status.txt")
+  desc=$(cut -f2- "$OUT/status.txt")
+  status "$state" "$desc"
+  [ "$state" = success ] || [ "$state" = warning ]
+}
+
+# deploy: ArgoCD gets the image by digest on the application's kustomize
+# source and is told to sync. Refuses unless report produced a non-blocking
+# verdict for this very image, so a skipped or failed report cannot deploy.
+deploy() {
+  : "${ARGOCD_URL:?}" "${ARGOCD_TOKEN:?}" "${REPO_FULL_NAME:?}"
+  local app=${APP:-${REPO_FULL_NAME##*/}} ref verdict blocking
+  [ -f "$OUT/summary.json" ] || die "deploy needs the report step first"
+  verdict=$("$PY" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["verdict"], "yes" if s.get("blocking") else "no")' "$OUT/summary.json")
+  blocking=${verdict##* }
+  verdict=${verdict%% *}
+  if [ "$blocking" = yes ] || [ "$verdict" = error ]; then
+    echo "build: not deployed: the scan verdict is $verdict"
+    exit 3
+  fi
+  ref=$(cat "$OUT/image-ref.txt")
+  local name=${ref%%:*}; name=${name%%@*}
+  # Merge-patch the kustomize image override: "<name>=<ref>" replaces any entry for the same name.
+  "$PY" - "$name" "$ref" > "$OUT/argocd-patch.json" <<'PYEOF'
+import json, sys
+name, ref = sys.argv[1], sys.argv[2]
+patch = {"spec": {"source": {"kustomize": {"images": [f"{name}={ref}"]}}}}
+print(json.dumps({"patch": json.dumps(patch), "patchType": "merge"}))
+PYEOF
+  curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @"$OUT/argocd-patch.json" "$ARGOCD_URL/api/v1/applications/$app" || die "ArgoCD did not accept the image for application $app"
+  curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \
+    --data '{"prune":false}' "$ARGOCD_URL/api/v1/applications/$app/sync" || die "ArgoCD did not start the sync of application $app"
+  echo "build: application $app is being updated to the new image"
+}
+
+notify() {
+  bash "$AUDIT/audit.sh" notify
+}
+
+unposted_error() {
+  if [ ! -f "$OUT/status-posted" ] || [ "$(cat "$OUT/status-posted")" = pending ]; then
+    status error "Hatchyard could not finish building this version; the build will be looked at"
+  fi
+}
+
+for step in "$@"; do
+  echo "### $step"
+  case "$step" in
+    image-ref) image_ref ;;
+    docker-config) shift; docker_config "${1:?path}"; break ;;
+    scan) scan ;;
+    report) report ;;
+    deploy) deploy ;;
+    notify) notify ;;
+    pending) status pending "Hatchyard is building this version" ;;
+    unposted-error) unposted_error ;;
+    *) die "unknown step: $step" ;;
+  esac
+done

@@ -1,0 +1,44 @@
+name: jenkins
+version: 2.504.3
+revision: 1
+summary: "Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to ArgoCD when the policy allows."
+requires: [gitea]
+
+install:
+  helm:
+    repo: https://charts.jenkins.io
+    chart: jenkins
+    version: 5.8.44
+    values: values.yaml
+  manifests: []
+  ingressClass: traefik
+
+secrets:
+  - name: admin-password
+    length: 32
+  - name: webhook-token
+    length: 32
+
+setup:
+  job: setup.yaml
+  outputs: [admin-basic]
+
+health:
+  http: https://{{ .Host }}/login
+  timeout: 15m
+
+hosts:
+  - name: jenkins
+    service: jenkins
+    port: 8080
+
+tools:
+  custom: tools.yaml
+
+scopes:
+  read: [jobs_list, builds_list, build_status, build_log]
+  build: [build_start]
+
+policy:
+  scans:
+    block_on: critical

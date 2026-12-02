@@ -1,0 +1,110 @@
+// Hatchyard build of one commit: kaniko builds the repository's Dockerfile in
+// its own pod and pushes to the registry; trivy scans the pushed image; the
+// install's policy decides; ArgoCD gets the image when it is allowed. Nothing
+// from the repository runs on the controller.
+pipeline {
+    agent any
+    options {
+        timestamps()
+        skipDefaultCheckout()
+        buildDiscarder(logRotator(numToKeepStr: '200'))
+        timeout(time: 45, unit: 'MINUTES')
+    }
+    environment {
+        GITEA_URL = "${env.GITEA_URL ?: ''}"
+        REGISTRY = "${env.REGISTRY ?: ''}"
+        ARGOCD_URL = "${env.ARGOCD_URL ?: ''}"
+        AUDIT = '/opt/hatchyard-audit'
+        BUILD = '/opt/hatchyard-build'
+        HATCHYARD_SCANS_URL = "${env.HATCHYARD_SCANS_URL ?: ''}"
+        POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'critical'}"
+        AUDIT_SKIP_ORGS = "${env.AUDIT_SKIP_ORGS ?: ''}"
+    }
+    stages {
+        stage('Request') {
+            steps {
+                sh 'bash "$AUDIT/audit.sh" validate'
+                sh 'mkdir -p out && bash "$BUILD/build.sh" image-ref | tail -1 > out/image-tag.txt'
+                script { currentBuild.displayName = "#${BUILD_NUMBER} ${params.REPO_FULL_NAME} ${params.SHA.take(8)}" }
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$BUILD/build.sh" pending'
+                }
+            }
+        }
+        stage('Build') {
+            steps {
+                script {
+                    def tag = readFile('out/image-tag.txt').trim()
+                    def giteaHost = env.GITEA_URL.replaceFirst('^https?://', '')
+                    podTemplate(yaml: readFile("${env.BUILD}/kaniko-pod.yaml")) {
+                        node(POD_LABEL) {
+                            container('kaniko') {
+                                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                                    // The credential reaches kaniko through its config file and the
+                                    // git context's environment, never through the command line.
+                                    sh """
+                                      printf '{"auths":{"%s":{"auth":"%s"}}}' "\$REGISTRY" "\$(printf '%s:%s' "\$GITEA_USER" "\$GITEA_TOKEN" | base64 -w0)" > /kaniko/.docker/config.json
+                                      GIT_USERNAME="\$GITEA_USER" GIT_PASSWORD="\$GITEA_TOKEN" /kaniko/executor \\
+                                        --context "git://${giteaHost}/${params.REPO_FULL_NAME}.git#${params.REF}#${params.SHA}" \\
+                                        --dockerfile "${params.DOCKERFILE}" \\
+                                        --destination "${tag}" \\
+                                        --digest-file /build-out/digest \\
+                                        --cache=false --snapshot-mode=redo --cleanup
+                                      rm -f /kaniko/.docker/config.json
+                                    """
+                                }
+                                script {
+                                    def digest = sh(script: 'cat /build-out/digest', returnStdout: true).trim()
+                                    writeFile file: 'digest.txt', text: digest
+                                    stash name: 'digest', includes: 'digest.txt'
+                                }
+                            }
+                        }
+                    }
+                    unstash 'digest'
+                    def digest = readFile('digest.txt').trim()
+                    writeFile file: 'out/image-ref.txt', text: tag.replaceFirst(/:[^:\/]+$/, '') + '@' + digest
+                }
+            }
+        }
+        stage('Scan') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$BUILD/build.sh" scan'
+                }
+            }
+        }
+        stage('Report') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$BUILD/build.sh" report'
+                }
+            }
+        }
+        stage('Deploy') {
+            steps {
+                withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN')]) {
+                    sh 'bash "$BUILD/build.sh" deploy'
+                }
+            }
+        }
+    }
+    post {
+        always {
+            withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                sh 'bash "$BUILD/build.sh" unposted-error || true'
+            }
+            archiveArtifacts artifacts: 'out/**', allowEmptyArchive: true
+            script {
+                if (env.HATCHYARD_SCANS_URL) {
+                    catchError(buildResult: null, stageResult: null) {
+                        withCredentials([string(credentialsId: 'hatchyard-scans', variable: 'HATCHYARD_SCANS_KEY')]) {
+                            sh 'bash "$BUILD/build.sh" notify || true'
+                        }
+                    }
+                }
+            }
+        }
+        cleanup { cleanWs() }
+    }
+}

@@ -1,0 +1,37 @@
+# The pod the build pipeline runs the image build in. Baseline pod security:
+# no privileged flag, no host paths, no added capabilities, no Docker socket.
+# kaniko runs as root inside its own container only. The context comes from
+# Gitea over https (kaniko's git context), the credential from the config.json
+# the pipeline writes into the shared volume before the build starts.
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    hatchyard.dev/role: image-build
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: kaniko
+      image: gcr.io/kaniko-project/executor:v1.23.2-debug
+      command: ["sleep"]
+      args: ["infinity"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: { cpu: "500m", memory: "1Gi" }
+        limits: { cpu: "2", memory: "3Gi" }
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+        - name: build-out
+          mountPath: /build-out
+  volumes:
+    - name: docker-config
+      emptyDir: { medium: Memory }
+    - name: build-out
+      emptyDir: {}

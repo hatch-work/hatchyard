@@ -1,0 +1,76 @@
+# The Jenkins tools an AI can call through the gateway. Jenkins has no OpenAPI
+# document, so these are written by hand. Authentication is the admin API token
+# the setup job made, as a basic header; it never leaves the gateway.
+- name: jobs_list
+  description: List the jobs Jenkins knows (audit, build) and whether their last run passed.
+  upstream:
+    kind: http
+    method: GET
+    url: "https://{{ .Host }}/api/json"
+    query: { tree: "jobs[name,color,lastBuild[number,result,timestamp]]" }
+    body: none
+    auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
+
+- name: builds_list
+  description: Recent runs of a job, newest first, with their result.
+  input_schema:
+    type: object
+    properties:
+      job: { type: string, description: "The job: audit or build" }
+    required: [job]
+  upstream:
+    kind: http
+    method: GET
+    url: "https://{{ .Host }}/job/{job}/api/json"
+    query: { tree: "builds[number,result,timestamp,duration,displayName]{0,20}" }
+    body: none
+    auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
+
+- name: build_status
+  description: One run of a job: result, how long it took, and what it was building.
+  input_schema:
+    type: object
+    properties:
+      job: { type: string, description: "The job: audit or build" }
+      number: { type: integer, description: "The run number" }
+    required: [job, number]
+  upstream:
+    kind: http
+    method: GET
+    url: "https://{{ .Host }}/job/{job}/{number}/api/json"
+    query: { tree: "number,result,building,timestamp,duration,displayName,description" }
+    body: none
+    auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
+
+- name: build_log
+  description: The console output of one run (the gateway returns at most 1 MiB).
+  input_schema:
+    type: object
+    properties:
+      job: { type: string, description: "The job: audit or build" }
+      number: { type: integer, description: "The run number" }
+    required: [job, number]
+  upstream:
+    kind: http
+    method: GET
+    url: "https://{{ .Host }}/job/{job}/{number}/consoleText"
+    body: none
+    auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
+
+- name: build_start
+  description: Start the build job for a commit. It builds the repository's Dockerfile in the cluster, scans the image, and hands it to the ArgoCD application when the policy allows.
+  input_schema:
+    type: object
+    properties:
+      REPO_FULL_NAME: { type: string, description: "org/repo on the Gitea" }
+      SHA: { type: string, description: "The commit, 40 hex characters" }
+      REF: { type: string, description: "refs/heads/<branch>" }
+      APP: { type: string, description: "The ArgoCD application to update (default: the repository name)" }
+    required: [REPO_FULL_NAME, SHA, REF]
+  upstream:
+    kind: http
+    method: POST
+    url: "https://{{ .Host }}/job/build/buildWithParameters"
+    query: { REPO_FULL_NAME: "{REPO_FULL_NAME}", SHA: "{SHA}", REF: "{REF}", APP: "{APP}" }
+    body: none
+    auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
