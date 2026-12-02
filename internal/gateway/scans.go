@@ -1,0 +1,176 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+// ScansReportGrant is what a pipeline needs to post results; it gives no tools.
+const ScansReportGrant = "scans:report"
+
+var (
+	repoPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// tokenWord catches a secret-looking token inside free text so a scanner's
+	// own wording can never hand a key to the AI.
+	tokenWord = regexp.MustCompile(`(hy_|ghp_|github_pat_|sk_live_|sk_test_|rk_live_|sk-|xox[abps]-|eyJ[A-Za-z0-9_-]{10,}\.)[A-Za-z0-9_.\-]*`)
+	verdicts  = map[string]bool{"clean": true, "findings": true, "blocked": true, "error": true}
+)
+
+// ScansBundle is the built-in bundle the gateway registers for itself:
+// scans.latest and scans.list (scope read) and the grant-only scope report.
+func ScansBundle(g *Gateway) Bundle {
+	repoSchema := json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string","description":"The repository as org/name"}},"required":["repo"]}`)
+	listSchema := json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string","description":"The repository as org/name"},"limit":{"type":"integer","description":"How many, newest first (at most 100)"}},"required":["repo"]}`)
+	return Bundle{
+		Name: "scans",
+		Tools: []Tool{
+			{Name: "scans.latest", Description: "The newest scan result for a repository: verdict, whether the policy blocked the deploy, counts and the findings with how to fix them.", InputSchema: repoSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Repo string `json:"repo"`
+					}
+					json.Unmarshal(args, &in)
+					sc, err := g.LatestScan(context.Background(), in.Repo)
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(sc)
+				}},
+			{Name: "scans.list", Description: "Recent scan results for a repository, newest first, without the findings.", InputSchema: listSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Repo  string `json:"repo"`
+						Limit int    `json:"limit"`
+					}
+					json.Unmarshal(args, &in)
+					if in.Limit <= 0 || in.Limit > 100 {
+						in.Limit = 20
+					}
+					list, err := g.ListScans(context.Background(), in.Repo, in.Limit)
+					if err != nil {
+						return nil, err
+					}
+					for i := range list {
+						list[i].Findings = nil
+					}
+					if list == nil {
+						list = []Scan{}
+					}
+					return json.Marshal(list)
+				}},
+		},
+		Scopes:    map[string][]string{"read": {"scans.latest", "scans.list"}, "report": {}},
+		GrantOnly: []string{"report"},
+	}
+}
+
+// LatestScan returns the newest scan for a repository.
+func (g *Gateway) LatestScan(ctx context.Context, repo string) (Scan, error) {
+	if !repoPattern.MatchString(repo) {
+		return Scan{}, fmt.Errorf("repo must look like org/name")
+	}
+	sc, err := g.store.LatestScan(repo)
+	if errors.Is(err, store.ErrNotFound) {
+		return Scan{}, fmt.Errorf("there is no scan for %s yet", repo)
+	}
+	return sc, err
+}
+
+// ListScans returns a repository's scans, newest first.
+func (g *Gateway) ListScans(ctx context.Context, repo string, limit int) ([]Scan, error) {
+	if !repoPattern.MatchString(repo) {
+		return nil, fmt.Errorf("repo must look like org/name")
+	}
+	return g.store.ListScans(repo, limit)
+}
+
+// RecordScan validates, scrubs and stores a scan result.
+func (g *Gateway) RecordScan(ctx context.Context, sc Scan) (Scan, error) {
+	if !repoPattern.MatchString(sc.Repo) {
+		return sc, fmt.Errorf("repo must look like org/name")
+	}
+	if !commitPattern.MatchString(sc.Commit) {
+		return sc, fmt.Errorf("commit must be the full 40-character commit id")
+	}
+	if !verdicts[sc.Verdict] {
+		return sc, fmt.Errorf("verdict must be one of clean, findings, blocked or error")
+	}
+	if len(sc.Image) > 500 || len(sc.ReportURL) > 2000 {
+		return sc, fmt.Errorf("image and report_url must be short references, not documents")
+	}
+	if len(sc.Findings) > model.MaxFindings {
+		sc.Findings = sc.Findings[:model.MaxFindings]
+		sc.Truncated = true
+	}
+	for i := range sc.Findings {
+		f := &sc.Findings[i]
+		f.Title = scrubText(f.Title, 300)
+		f.Location = scrubText(f.Location, 300)
+		f.Fix = scrubText(f.Fix, 1000)
+		f.Scanner = scrubText(f.Scanner, 40)
+		f.Severity = scrubText(f.Severity, 20)
+	}
+	sc.ReceivedAt = time.Now()
+	id, err := g.store.InsertScan(sc)
+	if err != nil {
+		return sc, fmt.Errorf("the scan could not be stored: %v", err)
+	}
+	sc.ID = id
+	return sc, nil
+}
+
+// scrubText removes secret-looking tokens and cuts the text to max runes.
+func scrubText(s string, max int) string {
+	s = tokenWord.ReplaceAllString(s, "[redacted]")
+	if r := []rune(s); len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return s
+}
+
+// apiPostScan is POST /api/scans: a pipeline with the scans:report grant
+// posts one result. It is audited as a call to scans.report.
+func (g *Gateway) apiPostScan(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	if !g.hasGrant(key, ScansReportGrant) {
+		g.Record(r.Context(), Call{KeyName: key.Name, Tool: "scans.report", Status: StatusRefused, Error: "no scans:report grant"})
+		writeError(w, http.StatusForbidden, "this key may not report scans")
+		return
+	}
+	var sc Scan
+	if !readJSON(w, r, &sc) {
+		return
+	}
+	sc.KeyName = key.Name
+	start := time.Now()
+	stored, err := g.RecordScan(r.Context(), sc)
+	row := Call{KeyName: key.Name, Tool: "scans.report", ArgsSummary: fmt.Sprintf(`{"repo":%q,"commit":%q,"verdict":%q}`, sc.Repo, sc.Commit, sc.Verdict), DurationMS: time.Since(start).Milliseconds()}
+	if err != nil {
+		row.Status, row.Error = StatusHandlerError, err.Error()
+		g.Record(r.Context(), row)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	row.Status = StatusOK
+	g.Record(r.Context(), row)
+	writeJSON(w, http.StatusCreated, map[string]any{"id": stored.ID, "received_at": stored.ReceivedAt})
+}
+
+// hasGrant reports whether a key carries an exact grant string.
+func (g *Gateway) hasGrant(key Key, grant string) bool {
+	for _, gr := range key.Grants {
+		if gr == grant {
+			return true
+		}
+	}
+	return false
+}

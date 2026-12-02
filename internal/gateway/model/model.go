@@ -36,6 +36,9 @@ type Bundle struct {
 	Revision int                 `json:"revision,omitempty"`
 	Tools    []Tool              `json:"tools"`
 	Scopes   map[string][]string `json:"scopes"`
+	// GrantOnly names scopes that carry no tools: they exist so a key can be
+	// granted a right the gateway checks itself (scans:report).
+	GrantOnly []string `json:"grant_only,omitempty"`
 }
 
 // Key is a client key as stored: never the plain key, only its hash.
@@ -115,3 +118,42 @@ func (k Key) IsOperator() bool {
 	}
 	return false
 }
+
+// Scan is one scan result posted by a pipeline (the Jenkins bundle) for a
+// commit, and optionally the image built from it.
+type Scan struct {
+	ID         int64       `json:"id,omitempty"`
+	Repo       string      `json:"repo"`            // org/name
+	Commit     string      `json:"commit"`          // 40 hex
+	Image      string      `json:"image,omitempty"` // registry reference, usually by digest
+	Verdict    string      `json:"verdict"`         // clean | findings | blocked | error
+	Blocking   bool        `json:"blocking"`        // the policy stopped the deploy
+	Summary    ScanSummary `json:"summary"`
+	ReportURL  string      `json:"report_url,omitempty"`
+	Findings   []Finding   `json:"findings,omitempty"` // at most MaxFindings; Truncated says if more were cut
+	Truncated  bool        `json:"truncated,omitempty"`
+	ReceivedAt time.Time   `json:"received_at"`
+	KeyName    string      `json:"key_name,omitempty"` // the key that reported it
+}
+
+// ScanSummary counts findings by kind.
+type ScanSummary struct {
+	Secrets       int `json:"secrets"`
+	CriticalFixed int `json:"critical_fixed"`
+	High          int `json:"high"`
+	Misconfig     int `json:"misconfig"`
+	CodeErrors    int `json:"code_errors"`
+	CodeWarnings  int `json:"code_warnings"`
+}
+
+// Finding is one line of a scan report, in words a person can act on.
+type Finding struct {
+	Scanner  string `json:"scanner"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Location string `json:"location,omitempty"`
+	Fix      string `json:"fix,omitempty"`
+}
+
+// MaxFindings is how many findings one scan row keeps.
+const MaxFindings = 200

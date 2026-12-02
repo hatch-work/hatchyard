@@ -36,6 +36,9 @@ func (g *Gateway) Handler() http.Handler {
 	})
 	mcpHandler := mcp.NewStreamableHTTPHandler(g.serverFor, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: MaxRequestBody})
 	mux.Handle("/mcp", g.authenticate(g.limit(mcpHandler)))
+	// /api/scans is open to the scans:report grant, not only operators; the
+	// more specific pattern wins over /api/.
+	mux.Handle("POST /api/scans", g.authenticate(http.HandlerFunc(g.apiPostScan)))
 	if g.api != nil {
 		mux.Handle("/api/", g.authenticate(g.api))
 	}

@@ -59,4 +59,21 @@ CREATE TABLE calls (
 CREATE INDEX calls_at ON calls(at);
 CREATE INDEX calls_key_at ON calls(key_name, at);
 `,
+	`
+CREATE TABLE scans (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo        TEXT NOT NULL,
+  commit_sha  TEXT NOT NULL,
+  image       TEXT NOT NULL DEFAULT '',
+  verdict     TEXT NOT NULL,
+  blocking    INTEGER NOT NULL DEFAULT 0,
+  summary     TEXT NOT NULL,            -- JSON ScanSummary
+  report_url  TEXT NOT NULL DEFAULT '',
+  findings    TEXT NOT NULL DEFAULT '[]',
+  truncated   INTEGER NOT NULL DEFAULT 0,
+  received_at TEXT NOT NULL,
+  key_name    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX scans_repo_received ON scans(repo, received_at DESC, id DESC);
+`,
 }

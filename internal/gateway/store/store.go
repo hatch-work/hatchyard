@@ -391,3 +391,77 @@ func (s *Store) DeleteCallsBefore(t time.Time) (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// --- scans ---
+
+// InsertScan appends a scan result.
+func (s *Store) InsertScan(sc model.Scan) (int64, error) {
+	summary, _ := json.Marshal(sc.Summary)
+	findings, _ := json.Marshal(sc.Findings)
+	if sc.Findings == nil {
+		findings = []byte("[]")
+	}
+	at := sc.ReceivedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	blocking, truncated := 0, 0
+	if sc.Blocking {
+		blocking = 1
+	}
+	if sc.Truncated {
+		truncated = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO scans (repo, commit_sha, image, verdict, blocking, summary, report_url, findings, truncated, received_at, key_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sc.Repo, sc.Commit, sc.Image, sc.Verdict, blocking, string(summary), sc.ReportURL, string(findings), truncated, at.UTC().Format(timeLayout), sc.KeyName)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+const scanColumns = `id, repo, commit_sha, image, verdict, blocking, summary, report_url, findings, truncated, received_at, key_name`
+
+func scanScan(row interface{ Scan(...any) error }) (model.Scan, error) {
+	var sc model.Scan
+	var blocking, truncated int
+	var summary, findings, at string
+	if err := row.Scan(&sc.ID, &sc.Repo, &sc.Commit, &sc.Image, &sc.Verdict, &blocking, &summary, &sc.ReportURL, &findings, &truncated, &at, &sc.KeyName); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sc, ErrNotFound
+		}
+		return sc, err
+	}
+	sc.Blocking, sc.Truncated = blocking == 1, truncated == 1
+	json.Unmarshal([]byte(summary), &sc.Summary)
+	json.Unmarshal([]byte(findings), &sc.Findings)
+	sc.ReceivedAt, _ = time.Parse(timeLayout, at)
+	return sc, nil
+}
+
+// LatestScan returns the newest scan for a repository.
+func (s *Store) LatestScan(repo string) (model.Scan, error) {
+	return scanScan(s.db.QueryRow(`SELECT `+scanColumns+` FROM scans WHERE repo = ? ORDER BY received_at DESC, id DESC LIMIT 1`, repo))
+}
+
+// ListScans returns a repository's scans, newest first.
+func (s *Store) ListScans(repo string, limit int) ([]model.Scan, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT `+scanColumns+` FROM scans WHERE repo = ? ORDER BY received_at DESC, id DESC LIMIT ?`, repo, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Scan
+	for rows.Next() {
+		sc, err := scanScan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}

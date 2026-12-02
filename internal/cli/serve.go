@@ -78,6 +78,10 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err := bootstrapOperator(ctx, g, st, io); err != nil {
 		return fail(io, err)
 	}
+	// Built-in bundles: the gateway's own tools.
+	if err := g.RegisterBundle(ctx, gateway.ScansBundle(g)); err != nil {
+		return fail(io, fmt.Errorf("the built-in scans bundle could not be registered: %v", err))
+	}
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

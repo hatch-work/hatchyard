@@ -19,6 +19,9 @@ type (
 	CallFilter     = model.CallFilter
 	Executor       = model.Executor
 	UpstreamError  = model.UpstreamError
+	Scan           = model.Scan
+	ScanSummary    = model.ScanSummary
+	Finding        = model.Finding
 )
 
 const (

@@ -59,8 +59,15 @@ func (g *Gateway) validateBundle(b Bundle) error {
 		scopes = append(scopes, s)
 	}
 	sort.Strings(scopes)
+	grantOnly := map[string]bool{}
+	for _, s := range b.GrantOnly {
+		grantOnly[s] = true
+	}
 	covered := map[string]bool{}
 	for _, scope := range scopes {
+		if len(b.Scopes[scope]) == 0 && !grantOnly[scope] {
+			return fmt.Errorf("bundle %s: scope %s lists no tools; a scope needs tools unless it is named in grant_only", b.Name, scope)
+		}
 		if scope == OperatorGrant {
 			return fmt.Errorf("bundle %s: the scope name %q is reserved", b.Name, OperatorGrant)
 		}
