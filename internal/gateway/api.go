@@ -1,0 +1,231 @@
+package gateway
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// newAPI builds the operator API. Every route needs a key with the operator
+// grant; the authenticate middleware (shared with /mcp) has already resolved the key.
+func (g *Gateway) newAPI() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/keys", g.apiCreateKey)
+	mux.HandleFunc("GET /api/keys", g.apiListKeys)
+	mux.HandleFunc("DELETE /api/keys/{name}", g.apiRevokeKey)
+	mux.HandleFunc("POST /api/bundles", g.apiRegisterBundle)
+	mux.HandleFunc("GET /api/bundles", g.apiListBundles)
+	mux.HandleFunc("DELETE /api/bundles/{name}", g.apiDeleteBundle)
+	mux.HandleFunc("PUT /api/secrets/{bundle}/{name}", g.apiPutSecret)
+	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", g.apiGetSecret)
+	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", g.apiDeleteSecret)
+	mux.HandleFunc("GET /api/calls", g.apiCalls)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "there is no such route")
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, ok := keyFrom(r.Context())
+		if !ok || !key.IsOperator() {
+			g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRefused, Error: "not an operator key"})
+			writeError(w, http.StatusForbidden, "this key is not an operator key")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, sentence string) {
+	writeJSON(w, status, map[string]string{"error": sentence})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "the request body is not valid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// --- keys ---
+
+type keyRequest struct {
+	Name   string   `json:"name"`
+	Grants []string `json:"grants"`
+}
+
+type keyCreated struct {
+	Key    string   `json:"key"`
+	Name   string   `json:"name"`
+	Grants []string `json:"grants"`
+}
+
+func (g *Gateway) apiCreateKey(w http.ResponseWriter, r *http.Request) {
+	var req keyRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	plain, key, err := g.CreateKey(r.Context(), req.Name, req.Grants)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, keyCreated{Key: plain, Name: key.Name, Grants: key.Grants})
+}
+
+func (g *Gateway) apiListKeys(w http.ResponseWriter, r *http.Request) {
+	keys, err := g.ListKeys(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the keys could not be read")
+		return
+	}
+	if keys == nil {
+		keys = []Key{}
+	}
+	writeJSON(w, http.StatusOK, keys)
+}
+
+func (g *Gateway) apiRevokeKey(w http.ResponseWriter, r *http.Request) {
+	if err := g.RevokeKey(r.Context(), r.PathValue("name")); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- bundles ---
+
+func (g *Gateway) apiRegisterBundle(w http.ResponseWriter, r *http.Request) {
+	var b Bundle
+	if !readJSON(w, r, &b) {
+		return
+	}
+	if err := g.RegisterBundle(r.Context(), b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (g *Gateway) apiListBundles(w http.ResponseWriter, r *http.Request) {
+	bs := g.Bundles()
+	if bs == nil {
+		bs = []Bundle{}
+	}
+	writeJSON(w, http.StatusOK, bs)
+}
+
+func (g *Gateway) apiDeleteBundle(w http.ResponseWriter, r *http.Request) {
+	if err := g.UnregisterBundle(r.Context(), r.PathValue("name")); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- secrets ---
+
+func (g *Gateway) apiPutSecret(w http.ResponseWriter, r *http.Request) {
+	if g.secrets == nil {
+		writeError(w, http.StatusServiceUnavailable, "this gateway has no secret store")
+		return
+	}
+	var body struct {
+		Value string `json:"value"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := g.secrets.Put(r.Context(), r.PathValue("bundle"), r.PathValue("name"), []byte(body.Value)); err != nil {
+		writeError(w, http.StatusInternalServerError, "the secret could not be stored")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// apiGetSecret is audited as a call to "secrets.get": an operator reading a
+// secret is an event worth a row, with the value never in it.
+func (g *Gateway) apiGetSecret(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	bundle, name := r.PathValue("bundle"), r.PathValue("name")
+	row := Call{KeyName: key.Name, Tool: "secrets.get", ArgsSummary: fmt.Sprintf(`{"bundle":%q,"name":%q}`, bundle, name)}
+	if g.secrets == nil {
+		writeError(w, http.StatusServiceUnavailable, "this gateway has no secret store")
+		return
+	}
+	v, err := g.secrets.Get(r.Context(), bundle, name)
+	if err != nil {
+		row.Status, row.Error = StatusNotFound, "no such secret"
+		g.Record(r.Context(), row)
+		if errors.Is(err, ErrSecretNotFound) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("bundle %s has no secret named %s", bundle, name))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "the secret could not be read")
+		return
+	}
+	row.Status = StatusOK
+	g.Record(r.Context(), row)
+	writeJSON(w, http.StatusOK, map[string]string{"value": string(v)})
+}
+
+func (g *Gateway) apiDeleteSecret(w http.ResponseWriter, r *http.Request) {
+	if g.secrets == nil {
+		writeError(w, http.StatusServiceUnavailable, "this gateway has no secret store")
+		return
+	}
+	if err := g.secrets.Delete(r.Context(), r.PathValue("bundle"), r.PathValue("name")); err != nil {
+		writeError(w, http.StatusInternalServerError, "the secret could not be deleted")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- calls ---
+
+func (g *Gateway) apiCalls(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := CallFilter{KeyName: q.Get("client")}
+	if s := q.Get("since"); s != "" {
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "since must be a time like 2026-01-31T12:00:00Z")
+			return
+		}
+		f.Since = t
+	}
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a whole number")
+			return
+		}
+		f.Limit = n
+	}
+	if f.Limit == 0 || f.Limit > 1000 {
+		f.Limit = 1000
+	}
+	calls, err := g.Calls(r.Context(), f)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the audit log could not be read")
+		return
+	}
+	if calls == nil {
+		calls = []Call{}
+	}
+	writeJSON(w, http.StatusOK, calls)
+}
+
+// trimBearer strips the scheme from an Authorization header value.
+func trimBearer(v string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "Bearer"))
+}

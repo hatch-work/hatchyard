@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -53,7 +52,7 @@ func (g *Gateway) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
-		bearer := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
+		bearer := trimBearer(r.Header.Get("Authorization"))
 		key, err := g.Authenticate(r.Context(), bearer)
 		switch {
 		case errors.Is(err, ErrRevoked):

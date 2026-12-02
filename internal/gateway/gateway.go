@@ -45,6 +45,7 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	}
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
 	g.executors["http"] = HTTPExecutor{}
+	g.api = g.newAPI()
 	bundles, err := s.ListBundles()
 	if err != nil {
 		return nil, fmt.Errorf("load bundles: %w", err)
