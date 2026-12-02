@@ -1,0 +1,142 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestServeRefusesABadMasterKeyBeforeTouchingTheDatabase(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, []byte("too short"), 0o600)
+	db := filepath.Join(dir, "gateway.db")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"serve", "--master-key-file", keyFile, "--db", db, "--listen", "127.0.0.1:0"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "must hold 32 bytes (64 hex characters)") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Fatal("the database was created although the key was bad")
+	}
+}
+
+func TestServeNeedsAMasterKeyPath(t *testing.T) {
+	t.Setenv("HATCHYARD_MASTER_KEY_FILE", "")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"serve", "--db", filepath.Join(t.TempDir(), "g.db")}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "--master-key-file") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return addr
+}
+
+func TestServeBootstrapsTheOperatorKeyFromTheHash(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, []byte(hex.EncodeToString(bytes.Repeat([]byte{5}, 32))), 0o600)
+	plain := "hy_bootstrap-test-key"
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex(plain))
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr)
+	req, _ := http.NewRequest("GET", "http://"+addr+"/api/keys", nil)
+	req.Header.Set("Authorization", "Bearer "+plain)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("operator key from the hash was not accepted: %d", resp.StatusCode)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("serve exit = %d stderr=%s", code, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+	if strings.Contains(stdout.String(), "hy_") {
+		t.Fatalf("a key was printed although one was bootstrapped: %s", stdout.String())
+	}
+}
+
+func TestServePrintsAFreshOperatorKeyOnceWhenNothingIsBootstrapped(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{6}, 32), 0o600)
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", "")
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr)
+	cancel()
+	<-done
+	out := stdout.String()
+	if !strings.Contains(out, "Your operator key (shown once, store it safely): hy_") {
+		t.Fatalf("stdout = %q", out)
+	}
+	// Second start on the same database: no new key, nothing printed.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	stdout.Reset()
+	addr2 := freePort(t)
+	go func() {
+		done <- runServeContext(ctx2, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr2}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr2)
+	cancel2()
+	<-done
+	if strings.Contains(stdout.String(), "hy_") {
+		t.Fatalf("second start printed a key: %s", stdout.String())
+	}
+}
+
+func waitForHealth(t *testing.T, base string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(base + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the gateway never answered /healthz")
+}
