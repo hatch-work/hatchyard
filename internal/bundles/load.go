@@ -45,6 +45,7 @@ const (
 	RulePathOutsideBundle = "path-outside-bundle"
 	RuleDuplicateShare    = "duplicate-share"
 	RuleTemplateParse     = "template-parse"
+	RuleSecretShape       = "secret-shape"
 )
 
 //go:embed schema.json
@@ -208,6 +209,10 @@ func (p *parser) checkRules(m *Manifest) {
 				fmt.Sprintf("secret %q is declared more than once", s.Name))
 		}
 		declared[s.Name] = true
+		if (s.Length > 0) == (len(s.Grants) > 0) {
+			p.add(lineAt(p.root, []string{"secrets", strconv.Itoa(i)}), RuleSecretShape,
+				fmt.Sprintf("secret %q needs either a length (a random value) or grants (a gateway key), and not both", s.Name))
+		}
 	}
 	if m.Setup != nil {
 		for _, o := range m.Setup.Outputs {

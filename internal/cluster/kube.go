@@ -323,6 +323,45 @@ func (k *Kube) check(ns string, obj *unstructured.Unstructured, i int) (planned,
 	return planned{obj: obj, mapping: mapping}, nil
 }
 
+// Delete deletes every object named in manifests from ns with background
+// propagation, so a Job takes its pods with it. It checks every document the
+// way Apply does before deleting any, and it never deletes the Namespace
+// itself: that happens only through DeleteNamespace. An object that is
+// already gone is fine. Errors name the object, never its contents.
+func (k *Kube) Delete(ctx context.Context, ns string, manifests []byte) error {
+	var plan []planned
+	dec := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifests), 4096)
+	for i := 1; ; i++ {
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return fmt.Errorf("document %d of the objects to delete is not valid YAML", i)
+		}
+		if len(doc) == 0 {
+			continue
+		}
+		p, err := k.check(ns, &unstructured.Unstructured{Object: doc}, i)
+		if err != nil {
+			return err
+		}
+		if p.obj.GetNamespace() == "" {
+			return fmt.Errorf("Namespace %s cannot be deleted this way; Hatchyard deletes a bundle's namespace only when it is removed with --purge", ns)
+		}
+		plan = append(plan, p)
+	}
+	bg := metav1.DeletePropagationBackground
+	for _, p := range plan {
+		err := k.dyn.Resource(p.mapping.Resource).Namespace(p.obj.GetNamespace()).
+			Delete(ctx, p.obj.GetName(), metav1.DeleteOptions{PropagationPolicy: &bg})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("could not delete %s/%s in namespace %s: %w", p.obj.GetKind(), p.obj.GetName(), ns, err)
+		}
+	}
+	return nil
+}
+
 // applySystem applies every document in manifests through
 // applySystemObject. Like it, it skips the bundle allow-list, so it must
 // only be given fixed objects that Hatchyard itself builds.

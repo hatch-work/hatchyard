@@ -34,12 +34,17 @@
     "secrets": {
       "type": "array",
       "items": {
+        "description": "Either length (a random value of letters and digits) or grants (a gateway client key with these grants), never both; the loader checks that.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "length"],
+        "required": ["name"],
         "properties": {
           "name": { "type": "string", "minLength": 1 },
-          "length": { "type": "integer", "minimum": 1 }
+          "length": { "type": "integer", "minimum": 1 },
+          "grants": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$" }
+          }
         }
       }
     },

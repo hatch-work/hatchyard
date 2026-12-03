@@ -336,10 +336,16 @@ func TestGiteaIngress(t *testing.T) {
 	if !strings.Contains(string(raw), "{{ .Host }}") {
 		t.Error("ingress.yaml does not take its host from {{ .Host }}")
 	}
+	if !strings.Contains(string(raw), "ingressClassName: {{ .IngressClass }}") {
+		t.Error("ingress.yaml does not take its class from {{ .IngressClass }}")
+	}
 	var ing networkingv1.Ingress
 	object(t, render(t, "ingress.yaml"), "Ingress", &ing)
 	if ing.APIVersion != "networking.k8s.io/v1" {
 		t.Errorf("apiVersion = %s", ing.APIVersion)
+	}
+	if ing.Spec.IngressClassName == nil || *ing.Spec.IngressClassName != "traefik" {
+		t.Errorf("ingressClassName = %v, want the default traefik", ing.Spec.IngressClassName)
 	}
 	for k, v := range map[string]string{
 		"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",

@@ -1,5 +1,6 @@
 # The route to Gitea at gitea.<domain>, with a Let's Encrypt certificate from
-# Traefik, the same way the gateway is published.
+# Traefik, the same way the gateway is published. The ingress class is the
+# install's (traefik unless set); the installer allows only a DNS label.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -8,7 +9,7 @@ metadata:
     traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
 spec:
-  ingressClassName: traefik
+  ingressClassName: {{ .IngressClass }}
   tls:
     - hosts:
         - {{ .Host }}

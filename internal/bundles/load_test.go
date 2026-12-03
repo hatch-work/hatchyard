@@ -371,3 +371,40 @@ func TestParseDuplicateShare(t *testing.T) {
 		t.Errorf("message %q does not name the entry", vs[0].Msg)
 	}
 }
+
+func TestParseSecretGrants(t *testing.T) {
+	ok := replace(t, "    length: 32\n", "    length: 32\n  - name: scans-key\n    grants: [gitea:read, scans:report]\n")
+	m, err := Parse("gitea/hatchyard.yaml", []byte(ok))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	want := []SecretSpec{{Name: "admin-password", Length: 32}, {Name: "scans-key", Grants: []string{"gitea:read", "scans:report"}}}
+	if !reflect.DeepEqual(m.Secrets, want) {
+		t.Errorf("Secrets = %+v, want %+v", m.Secrets, want)
+	}
+
+	cases := map[string]struct {
+		old, new string
+		rule     string
+		line     int
+	}{
+		"both":           {"    length: 32\n", "    length: 32\n    grants: [gitea:read]\n", RuleSecretShape, 15},
+		"neither":        {"    length: 32\n", "", RuleSecretShape, 15},
+		"empty grants":   {"    length: 32\n", "    grants: []\n", RuleSecretShape, 15},
+		"operator grant": {"    length: 32\n", "    grants: [operator]\n", RuleSchema, 16},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			vs := parseViolations(t, "gitea/hatchyard.yaml", replace(t, c.old, c.new))
+			if len(vs) != 1 {
+				t.Fatalf("got %v, want one violation", vs)
+			}
+			if vs[0].Rule != c.rule || vs[0].Line != c.line {
+				t.Errorf("got %s, want rule %s line %d", vs[0], c.rule, c.line)
+			}
+		})
+	}
+	if RuleSecretShape != "secret-shape" {
+		t.Errorf("RuleSecretShape = %q", RuleSecretShape)
+	}
+}

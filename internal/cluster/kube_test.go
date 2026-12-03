@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -60,6 +61,11 @@ func testMapper() meta.RESTMapper {
 	add("", "v1", "Namespace", meta.RESTScopeRoot)
 	add("rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", meta.RESTScopeRoot)
 	add("rbac.authorization.k8s.io", "v1", "ClusterRole", meta.RESTScopeRoot)
+	add("", "v1", "ServiceAccount", meta.RESTScopeNamespace)
+	add("", "v1", "Secret", meta.RESTScopeNamespace)
+	add("rbac.authorization.k8s.io", "v1", "Role", meta.RESTScopeNamespace)
+	add("rbac.authorization.k8s.io", "v1", "RoleBinding", meta.RESTScopeNamespace)
+	add("batch", "v1", "Job", meta.RESTScopeNamespace)
 	return m
 }
 
@@ -785,5 +791,161 @@ users:
 	}
 	if used != path {
 		t.Fatalf("path used = %q", used)
+	}
+}
+
+// setupObjects is the shape of a bundle's setup.yaml: everything the
+// installer deletes once the setup job has handed over its outputs.
+const setupObjects = `apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hatchyard-setup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hatchyard-setup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hatchyard-setup
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hatchyard-setup-admin
+stringData:
+  admin-password: "do-not-print-me"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hatchyard-setup
+`
+
+func seed(t *testing.T, h *harness, gvr schema.GroupVersionResource, kind, apiVersion, ns, name string) {
+	t.Helper()
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]any{"name": name, "namespace": ns},
+	}}
+	if _, err := h.dyn.Resource(gvr).Namespace(ns).Create(context.Background(), u, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteSetupObjects(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	sa := schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
+	job := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
+	secret := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	seed(t, h, sa, "ServiceAccount", "v1", "gitea", "hatchyard-setup")
+	seed(t, h, job, "Job", "batch/v1", "gitea", "hatchyard-setup")
+	seed(t, h, secret, "Secret", "v1", "gitea", "hatchyard-setup-admin")
+	seed(t, h, secret, "Secret", "v1", "other", "hatchyard-setup-admin")
+	h.dyn.ClearActions()
+
+	// The Role and RoleBinding do not exist: not found is fine.
+	if err := h.kube.Delete(ctx, "gitea", []byte(setupObjects)); err != nil {
+		t.Fatal(err)
+	}
+	type del struct{ resource, ns, name string }
+	var got []del
+	for _, a := range h.dyn.Actions() {
+		d, ok := a.(k8stesting.DeleteActionImpl)
+		if !ok {
+			continue
+		}
+		got = append(got, del{d.GetResource().Resource, d.GetNamespace(), d.GetName()})
+		if d.DeleteOptions.PropagationPolicy == nil || *d.DeleteOptions.PropagationPolicy != metav1.DeletePropagationBackground {
+			t.Errorf("%s/%s deleted without background propagation", d.GetResource().Resource, d.GetName())
+		}
+	}
+	want := []del{
+		{"serviceaccounts", "gitea", "hatchyard-setup"},
+		{"roles", "gitea", "hatchyard-setup"},
+		{"rolebindings", "gitea", "hatchyard-setup"},
+		{"secrets", "gitea", "hatchyard-setup-admin"},
+		{"jobs", "gitea", "hatchyard-setup"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("deletes = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("delete %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+	for _, c := range []struct {
+		gvr      schema.GroupVersionResource
+		ns, name string
+	}{{sa, "gitea", "hatchyard-setup"}, {job, "gitea", "hatchyard-setup"}, {secret, "gitea", "hatchyard-setup-admin"}} {
+		if _, err := h.dyn.Resource(c.gvr).Namespace(c.ns).Get(ctx, c.name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Errorf("%s %s/%s still there: %v", c.gvr.Resource, c.ns, c.name, err)
+		}
+	}
+	if _, err := h.dyn.Resource(secret).Namespace("other").Get(ctx, "hatchyard-setup-admin", metav1.GetOptions{}); err != nil {
+		t.Errorf("a Secret in another namespace was deleted: %v", err)
+	}
+}
+
+func TestDeleteRefusesClusterScopedAndOtherNamespaces(t *testing.T) {
+	cases := map[string]struct{ doc, want string }{
+		"cluster-wide": {`apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: admin
+`,
+			"ClusterRole admin is cluster-wide"},
+		"other namespace": {`apiVersion: v1
+kind: Secret
+metadata:
+  name: s
+  namespace: hatchyard
+`,
+			"asks for namespace hatchyard"},
+		"own namespace": {`apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitea
+`,
+			"Namespace gitea cannot be deleted this way"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			// A refused document stops the whole call before anything is deleted.
+			doc := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fine
+---
+` + c.doc
+			err := h.kube.Delete(context.Background(), "gitea", []byte(doc))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want an error containing %q", err, c.want)
+			}
+			for _, a := range h.dyn.Actions() {
+				if a.GetVerb() == "delete" {
+					t.Errorf("deleted %s although a document was refused", a.GetResource().Resource)
+				}
+			}
+		})
+	}
+}
+
+func TestDeleteErrorHasNoSecretValue(t *testing.T) {
+	h := newHarness(t)
+	h.dyn.PrependReactor("delete", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the API server is down")
+	})
+	err := h.kube.Delete(context.Background(), "gitea", []byte(setupObjects))
+	if err == nil || !strings.Contains(err.Error(), "hatchyard-setup-admin") {
+		t.Fatalf("got %v, want an error naming the Secret", err)
+	}
+	if strings.Contains(err.Error(), "do-not-print-me") {
+		t.Fatal("the error contains a secret value")
 	}
 }

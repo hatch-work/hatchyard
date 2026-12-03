@@ -28,17 +28,50 @@ type Data struct {
 	// it under shares), for {{ .Shared "<bundle>" "<name>" }}. The same
 	// rule applies: its error must never contain a secret value.
 	Shared func(bundle, name string) (string, error)
+	// IngressClass is the ingress class the bundle's routes use. Empty
+	// means "traefik". It must be a DNS label, so it is safe unquoted.
+	IngressClass string
+	// Policy reads one setting of the install's policy by its dotted path,
+	// for {{ .Policy "scans.block_on" | quote }}. An unknown path is an
+	// error that names it.
+	Policy func(path string) (string, error)
 }
 
-var setKeyRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]*$`)
+// DefaultIngressClass is the ingress class used when none is given: the
+// Traefik that k3s ships.
+const DefaultIngressClass = "traefik"
+
+var (
+	setKeyRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]*$`)
+	// dnsLabelRe is a DNS-1123 label: at most 63 characters, checked apart.
+	dnsLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+)
+
+// ValidIngressClass reports whether s is a DNS-1123 label, the only form
+// an ingress class may take here.
+func ValidIngressClass(s string) bool { return len(s) <= 63 && dnsLabelRe.MatchString(s) }
 
 // view is the value templates run against. It exposes Data through
-// .Domain, .Host, .Email, .Secret, .Shared and .Set.
+// .Domain, .Host, .Email, .IngressClass, .Secret, .Shared, .Policy and .Set.
 type view struct {
 	Domain, Host, Email string
+	IngressClass        string
 	set                 map[string]string
 	secrets             func(string) (string, error)
 	shared              func(string, string) (string, error)
+	policy              func(string) (string, error)
+}
+
+// Policy returns the policy setting at the dotted path.
+func (v view) Policy(path string) (string, error) {
+	if v.policy == nil {
+		return "", fmt.Errorf("policy setting %q is not available here", path)
+	}
+	s, err := v.policy(path)
+	if err != nil {
+		return "", fmt.Errorf("policy setting %q: %w", path, err)
+	}
+	return s, nil
 }
 
 // Secret returns the generated secret with the given name.
@@ -82,12 +115,13 @@ func quote(s string) (string, error) {
 // Render fills in tmpl and checks that the result is still valid YAML.
 // name is used in error messages only.
 //
-// Quoting rule: every .Set, .Secret, .Shared and .Email used in YAML must end with
+// Quoting rule: every .Set, .Secret, .Shared, .Policy and .Email used in YAML must end with
 // "| quote", for example `title: {{ .Set "title" "" | quote }}`. Without it a
 // value such as "x\nevil: 1" adds keys to the YAML and still parses, so the
 // YAML check below cannot catch it. CheckTemplateQuoting enforces the rule.
 // .Domain and .Host are safe unquoted because config.ValidateDomain allows
-// only [A-Za-z0-9.-]. .Email must be quoted because mail addresses can start
+// only [A-Za-z0-9.-], and .IngressClass because Render accepts only a DNS
+// label for it. .Email must be quoted because mail addresses can start
 // with & or !, which YAML reads as an anchor or a tag.
 func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	for k := range d.Set {
@@ -95,12 +129,20 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 			return nil, fmt.Errorf("invalid --set key %q: keys start with a letter and use only letters, digits, '.', '_' and '-'", k)
 		}
 	}
+	class := d.IngressClass
+	if class == "" {
+		class = DefaultIngressClass
+	}
+	if !ValidIngressClass(class) {
+		return nil, fmt.Errorf("invalid ingress class %q: use lowercase letters, digits and '-', at most 63 characters", class)
+	}
 	t, err := template.New(name).Funcs(template.FuncMap{"quote": quote}).Option("missingkey=error").Parse(string(tmpl))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	var buf bytes.Buffer
-	v := view{Domain: d.Domain, Host: d.Host, Email: d.Email, set: d.Set, secrets: d.Secrets, shared: d.Shared}
+	v := view{Domain: d.Domain, Host: d.Host, Email: d.Email, IngressClass: class,
+		set: d.Set, secrets: d.Secrets, shared: d.Shared, policy: d.Policy}
 	if err := t.Execute(&buf, v); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -119,10 +161,11 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Email": true}
+var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Policy": true, "Email": true}
 
 // CheckTemplateQuoting reports every {{ }} action in tmpl that prints .Set,
-// .Secret, .Shared or .Email without ending in "| quote". See the rule on Render.
+// .Secret, .Shared, .Policy or .Email without ending in "| quote". See the
+// rule on Render.
 func CheckTemplateQuoting(name string, tmpl []byte) []Violation {
 	t, err := template.New(name).Funcs(template.FuncMap{"quote": quote}).Parse(string(tmpl))
 	if err != nil {

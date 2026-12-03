@@ -40,10 +40,14 @@ type HelmSpec struct {
 	Values  string `yaml:"values"`
 }
 
-// SecretSpec is a secret generated at install time.
+// SecretSpec is a secret the installer makes and keeps in the gateway's
+// store. It has either a Length, for a random value of that many letters and
+// digits, or Grants, for a gateway client key named "<bundle>-<name>" with
+// those grants ("<bundle>:<scope>" or "scans:report"). Never both.
 type SecretSpec struct {
-	Name   string `yaml:"name"`
-	Length int    `yaml:"length"`
+	Name   string   `yaml:"name"`
+	Length int      `yaml:"length"`
+	Grants []string `yaml:"grants"`
 }
 
 // SetupSpec is the job that runs once the pods are ready, and the keys it

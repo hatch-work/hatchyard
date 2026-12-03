@@ -259,3 +259,52 @@ func TestCheckTemplateQuotingShared(t *testing.T) {
 		t.Fatalf("unquoted: got %v", vs)
 	}
 }
+
+func TestRenderPolicyAndIngressClass(t *testing.T) {
+	policy := func(p string) (string, error) {
+		if p == "scans.block_on" {
+			return "high", nil
+		}
+		return "", errors.New("unknown policy setting " + p)
+	}
+	tmpl := []byte("class: {{ .IngressClass }}\nblock: {{ .Policy \"scans.block_on\" | quote }}\n")
+	out, err := Render("values.yaml", tmpl, Data{IngressClass: "nginx-public", Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "class: nginx-public\nblock: \"high\"\n"; string(out) != want {
+		t.Errorf("got %q want %q", out, want)
+	}
+	// The class defaults to traefik.
+	out, err = Render("values.yaml", []byte("class: {{ .IngressClass }}\n"), Data{})
+	if err != nil || string(out) != "class: traefik\n" {
+		t.Errorf("default class: got %q, %v", out, err)
+	}
+	// It is printed unquoted, so anything but a DNS label is refused.
+	for _, bad := range []string{"Traefik", "a b", "x\ny: 1", "-a", strings.Repeat("a", 64), "a.b"} {
+		if _, err := Render("values.yaml", []byte("class: {{ .IngressClass }}\n"), Data{IngressClass: bad}); err == nil {
+			t.Errorf("ingress class %q was accepted", bad)
+		}
+	}
+	// An unknown path is an error that names it.
+	_, err = Render("values.yaml", []byte(`x: {{ .Policy "scans.nope" | quote }}`), Data{Policy: policy})
+	if err == nil || !strings.Contains(err.Error(), "scans.nope") {
+		t.Errorf("unknown path: got %v", err)
+	}
+	if _, err := Render("values.yaml", []byte(`x: {{ .Policy "scans.block_on" | quote }}`), Data{}); err == nil {
+		t.Error("a nil Policy should fail")
+	}
+}
+
+func TestCheckTemplateQuotingPolicy(t *testing.T) {
+	if vs := CheckTemplateQuoting("values.yaml", []byte(`a: {{ .Policy "scans.block_on" | quote }}`)); len(vs) != 0 {
+		t.Errorf("quoted Policy reported: %v", vs)
+	}
+	vs := CheckTemplateQuoting("values.yaml", []byte("a: 1\nb: {{ .Policy \"scans.block_on\" }}\n"))
+	if len(vs) != 1 || vs[0].Line != 2 {
+		t.Errorf("unquoted Policy: got %v, want one violation on line 2", vs)
+	}
+	if vs := CheckTemplateQuoting("ingress.yaml", []byte("c: {{ .IngressClass }}\n")); len(vs) != 0 {
+		t.Errorf("IngressClass is validated, so it needs no quote: %v", vs)
+	}
+}
