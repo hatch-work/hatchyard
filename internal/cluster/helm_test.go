@@ -233,9 +233,25 @@ func TestChartFetchErrorPlain(t *testing.T) {
 	}
 }
 
-// chartRepo serves a chart repository with one gitea chart. It
-// returns the repo URL. digest overrides the digest in index.yaml when set.
-func chartRepo(t *testing.T, digest string) string {
+// repoOpts shapes the chart repository chartRepo serves.
+type repoOpts struct {
+	digest   string // digest in index.yaml; "" means the real one
+	noDigest bool   // leave the digest out of index.yaml
+	chartURL string // absolute chart URL in index.yaml; "" means the served tgz
+	padIndex int    // bytes of padding added to index.yaml
+}
+
+// testRepo is a chart repository with one gitea chart, served over HTTPS.
+type testRepo struct {
+	url    string
+	client *http.Client
+	// tgzHits counts downloads of the chart archive.
+	tgzHits int
+	// tgzGone makes the chart archive 404.
+	tgzGone bool
+}
+
+func chartRepo(t *testing.T, o repoOpts) *testRepo {
 	t.Helper()
 	dir := t.TempDir()
 	tgz, err := chartutil.Save(testChart("10.6.0"), dir)
@@ -246,25 +262,36 @@ func chartRepo(t *testing.T, digest string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if digest == "" {
+	digest := o.digest
+	if digest == "" && !o.noDigest {
 		sum := sha256.Sum256(data)
 		digest = hex.EncodeToString(sum[:])
 	}
+	tr := &testRepo{}
 	var index []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/charts/index.yaml":
 			w.Write(index)
 		case "/charts/" + filepath.Base(tgz):
+			tr.tgzHits++
+			if tr.tgzGone {
+				http.NotFound(w, r)
+				return
+			}
 			w.Write(data)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
+	tr.url, tr.client = srv.URL+"/charts/", srv.Client()
 	idx := repo.NewIndexFile()
 	if err := idx.MustAdd(testChart("10.6.0").Metadata, filepath.Base(tgz), srv.URL+"/charts", digest); err != nil {
 		t.Fatal(err)
+	}
+	if o.chartURL != "" {
+		idx.Entries["gitea"][0].URLs = []string{o.chartURL}
 	}
 	out := filepath.Join(dir, "index.yaml")
 	if err := idx.WriteFile(out, 0o644); err != nil {
@@ -273,13 +300,21 @@ func chartRepo(t *testing.T, digest string) string {
 	if index, err = os.ReadFile(out); err != nil {
 		t.Fatal(err)
 	}
-	return srv.URL + "/charts/"
+	if o.padIndex > 0 {
+		index = append(index, []byte("\n#"+strings.Repeat("x", o.padIndex)+"\n")...)
+	}
+	return tr
+}
+
+// download runs the real chart download against tr.
+func download(hh *helmHarness, tr *testRepo, version string) (*chartv2.Chart, error) {
+	hh.helm.httpClient = tr.client
+	return hh.helm.downloadChart(context.Background(), bundles.HelmSpec{Repo: tr.url, Chart: "gitea", Version: version})
 }
 
 func TestDownloadChart(t *testing.T) {
 	hh := newHelmHarness(t)
-	url := chartRepo(t, "")
-	ch, err := hh.helm.downloadChart(context.Background(), bundles.HelmSpec{Repo: url, Chart: "gitea", Version: "10.6.0"})
+	ch, err := download(hh, chartRepo(t, repoOpts{}), "10.6.0")
 	if err != nil {
 		t.Fatalf("downloadChart: %v", err)
 	}
@@ -290,8 +325,7 @@ func TestDownloadChart(t *testing.T) {
 
 func TestDownloadChartMissingVersion(t *testing.T) {
 	hh := newHelmHarness(t)
-	url := chartRepo(t, "")
-	_, err := hh.helm.downloadChart(context.Background(), bundles.HelmSpec{Repo: url, Chart: "gitea", Version: "9.9.9"})
+	_, err := download(hh, chartRepo(t, repoOpts{}), "9.9.9")
 	if err == nil || !strings.Contains(err.Error(), "9.9.9") {
 		t.Fatalf("err = %v, want it to name the missing version", err)
 	}
@@ -299,10 +333,95 @@ func TestDownloadChartMissingVersion(t *testing.T) {
 
 func TestDownloadChartBadDigest(t *testing.T) {
 	hh := newHelmHarness(t)
-	url := chartRepo(t, strings.Repeat("0", 64))
-	_, err := hh.helm.downloadChart(context.Background(), bundles.HelmSpec{Repo: url, Chart: "gitea", Version: "10.6.0"})
+	_, err := download(hh, chartRepo(t, repoOpts{digest: strings.Repeat("0", 64)}), "10.6.0")
 	if err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("err = %v, want a checksum error", err)
+	}
+}
+
+func TestDownloadChartNoDigest(t *testing.T) {
+	hh := newHelmHarness(t)
+	_, err := download(hh, chartRepo(t, repoOpts{noDigest: true}), "10.6.0")
+	want := "The chart repository lists gitea 10.6.0 without a checksum, so it was not installed"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+func TestDownloadChartRepoNotHTTPS(t *testing.T) {
+	hh := newHelmHarness(t)
+	for _, r := range []string{"http://dl.gitea.com/charts/", "oci://registry.example/charts", "dl.gitea.com/charts"} {
+		_, err := hh.helm.downloadChart(context.Background(), bundles.HelmSpec{Repo: r, Chart: "gitea", Version: "10.6.0"})
+		want := "The gitea bundle names a chart repository that is not an https address: " + r
+		if err == nil || err.Error() != want {
+			t.Fatalf("repo %s: err = %v, want %q", r, err, want)
+		}
+	}
+}
+
+func TestDownloadChartURLNotHTTPS(t *testing.T) {
+	for _, u := range []string{"http://127.0.0.1:1/charts/gitea-10.6.0.tgz", "oci://registry.example/charts/gitea"} {
+		hh := newHelmHarness(t)
+		_, err := download(hh, chartRepo(t, repoOpts{chartURL: u}), "10.6.0")
+		want := "The chart repository lists gitea 10.6.0 at an address that is not https, so it was not downloaded"
+		if err == nil || err.Error() != want {
+			t.Fatalf("chart url %s: err = %v, want %q", u, err, want)
+		}
+	}
+}
+
+func TestDownloadIndexTooLarge(t *testing.T) {
+	hh := newHelmHarness(t)
+	tr := chartRepo(t, repoOpts{padIndex: 4096})
+	hh.helm.maxIndexBytes = 2048
+	_, err := download(hh, tr, "10.6.0")
+	if err == nil || !strings.Contains(err.Error(), "index") || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("err = %v, want an index too large error", err)
+	}
+}
+
+func TestDownloadChartTooLarge(t *testing.T) {
+	hh := newHelmHarness(t)
+	tr := chartRepo(t, repoOpts{})
+	hh.helm.maxChartBytes = 64
+	_, err := download(hh, tr, "10.6.0")
+	if err == nil || !strings.Contains(err.Error(), "chart") || !strings.Contains(err.Error(), "too large") || strings.Contains(err.Error(), "index") {
+		t.Fatalf("err = %v, want a chart archive too large error", err)
+	}
+}
+
+func TestReadCapped(t *testing.T) {
+	if b, err := readCapped(strings.NewReader("12345"), 5, "thing"); err != nil || string(b) != "12345" {
+		t.Fatalf("at the cap: %q, %v", b, err)
+	}
+	if _, err := readCapped(strings.NewReader("123456"), 5, "thing"); err == nil || !strings.Contains(err.Error(), "thing") {
+		t.Fatalf("one byte over: err = %v, want it to name the thing", err)
+	}
+}
+
+func TestDownloadChartUsesCache(t *testing.T) {
+	hh := newHelmHarness(t)
+	tr := chartRepo(t, repoOpts{})
+	if _, err := download(hh, tr, "10.6.0"); err != nil {
+		t.Fatal(err)
+	}
+	tr.tgzGone = true
+	if _, err := download(hh, tr, "10.6.0"); err != nil {
+		t.Fatalf("second download did not use the cache: %v", err)
+	}
+	if tr.tgzHits != 1 {
+		t.Fatalf("archive fetched %d times, want 1", tr.tgzHits)
+	}
+}
+
+func TestChartCacheName(t *testing.T) {
+	a := chartCacheName("https://a.example/charts/", "gitea", "1.0.0")
+	b := chartCacheName("https://b.example/charts/", "gitea", "1.0.0")
+	if a == b {
+		t.Fatalf("two repos share the cache name %s", a)
+	}
+	if !strings.Contains(a, "gitea") || !strings.Contains(a, "1.0.0") || strings.ContainsAny(a, "/:\\") {
+		t.Fatalf("cache name %q should name the chart and version and be a plain file name", a)
 	}
 }
 
@@ -313,5 +432,50 @@ func TestHelmCacheDir(t *testing.T) {
 	}
 	if filepath.Base(dir) != "helm" || filepath.Base(filepath.Dir(dir)) != "hatchyard" {
 		t.Fatalf("cache dir = %s, want .../hatchyard/helm", dir)
+	}
+}
+
+// seed stores a release record directly, as an interrupted helm run leaves it.
+func (hh *helmHarness) seed(t *testing.T, version int, status rcommon.Status) {
+	t.Helper()
+	rel := &releasev1.Release{
+		Name: "gitea", Namespace: "gitea", Version: version,
+		Info:  &releasev1.Info{Status: status},
+		Chart: testChart("1.0.0"),
+	}
+	if err := hh.store.Create(rel); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeInstallRecoversPendingInstall(t *testing.T) {
+	hh := newHelmHarness(t)
+	hh.seed(t, 1, rcommon.StatusPendingInstall)
+	if err := hh.helm.UpgradeInstall(context.Background(), "gitea", "gitea", giteaSpec, nil, time.Minute); err != nil {
+		t.Fatalf("UpgradeInstall after an interrupted install: %v", err)
+	}
+	if rel := hh.deployed(t, "gitea"); rel.Version != 2 {
+		t.Fatalf("deployed revision = %d, want 2", rel.Version)
+	}
+	old, _ := hh.store.Get("gitea", 1)
+	if s := old.(*releasev1.Release).Info.Status; s.IsPending() {
+		t.Fatalf("revision 1 is still %s", s)
+	}
+}
+
+func TestUpgradeInstallRecoversPendingUpgrade(t *testing.T) {
+	for _, s := range []rcommon.Status{rcommon.StatusPendingUpgrade, rcommon.StatusPendingRollback} {
+		hh := newHelmHarness(t)
+		ctx := context.Background()
+		if err := hh.helm.UpgradeInstall(ctx, "gitea", "gitea", giteaSpec, nil, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		hh.seed(t, 2, s)
+		if err := hh.helm.UpgradeInstall(ctx, "gitea", "gitea", giteaSpec, nil, time.Minute); err != nil {
+			t.Fatalf("UpgradeInstall after an interrupted %s: %v", s, err)
+		}
+		if rel := hh.deployed(t, "gitea"); rel.Version != 3 {
+			t.Fatalf("%s: deployed revision = %d, want 3", s, rel.Version)
+		}
 	}
 }

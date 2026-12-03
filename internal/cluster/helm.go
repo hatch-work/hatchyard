@@ -7,17 +7,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"helm.sh/helm/v4/pkg/action"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
-	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/kube"
 	rcommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
@@ -36,17 +38,33 @@ const helmDriver = "secrets"
 // uninstallTimeout bounds the hooks Helm runs while uninstalling.
 const uninstallTimeout = 5 * time.Minute
 
+// Size caps for what a chart repository may send.
+const (
+	defaultMaxIndexBytes = 20 << 20 // index.yaml
+	defaultMaxChartBytes = 50 << 20 // chart archive
+)
+
+// downloadTimeout bounds each HTTP request to a chart repository.
+const downloadTimeout = 2 * time.Minute
+
 var _ bundles.Helm = (*Helm)(nil)
 
 // Helm installs, upgrades and removes Helm releases with the Helm SDK.
 type Helm struct {
-	// cacheDir holds downloaded repo indexes. It is Hatchyard's own, so the
-	// user's helm settings and caches are never read or changed.
+	// cacheDir holds downloaded, checksum-verified chart archives. It is
+	// Hatchyard's own, so the user's helm settings and caches are never read
+	// or changed.
 	cacheDir string
 	// newConfig builds the action configuration for one namespace.
 	newConfig func(ns string) (*action.Configuration, error)
 	// loadChart fetches the chart a HelmSpec names.
 	loadChart func(ctx context.Context, spec bundles.HelmSpec) (*chartv2.Chart, error)
+	// httpClient fetches from chart repositories; nil means a default
+	// client with downloadTimeout.
+	httpClient *http.Client
+	// maxIndexBytes and maxChartBytes cap downloads; 0 means the default.
+	maxIndexBytes int64
+	maxChartBytes int64
 }
 
 // NewHelm returns a Helm that talks to the cluster in the kubeconfig file.
@@ -106,7 +124,21 @@ func (h *Helm) UpgradeInstall(ctx context.Context, release, ns string, spec bund
 	if err != nil {
 		return fmt.Errorf("Installing %s did not finish: %w", release, err)
 	}
-	if last == nil || last.Info.Status == rcommon.StatusUninstalled {
+	// A pending record is left behind when an earlier run was interrupted
+	// (Ctrl-C, a lost connection): Helm returns on a cancelled context
+	// without marking the release failed. The caller (the installer) holds
+	// a per-bundle lock, so no other Hatchyard operation on this release is
+	// live, and the record is stale. Mark it failed so this run can go on:
+	// a failed install is retried as an upgrade, as is a failed upgrade.
+	if s := releaseStatus(last); s.IsPending() {
+		last.Info.Status = rcommon.StatusFailed
+		last.Info.Description = fmt.Sprintf("Hatchyard marked this %s as failed: it was interrupted", s)
+		if err := cfg.Releases.Update(last); err != nil {
+			return fmt.Errorf("Installing %s did not finish: an earlier run was interrupted and its record could not be cleared: %w", release, err)
+		}
+	}
+
+	if s := releaseStatus(last); s == "" || s == rcommon.StatusUninstalled {
 		in := action.NewInstall(cfg)
 		in.ReleaseName = release
 		in.Namespace = ns
@@ -168,14 +200,24 @@ func (h *Helm) Status(ctx context.Context, release, ns string) (string, bool, er
 	if err != nil {
 		return "", false, fmt.Errorf("could not read the Helm status of %s: %w", release, err)
 	}
-	if last == nil || last.Info == nil || last.Info.Status == rcommon.StatusUninstalled {
+	s := releaseStatus(last)
+	if s == "" || s == rcommon.StatusUninstalled {
 		return "", false, nil
 	}
 	version := ""
 	if last.Chart != nil && last.Chart.Metadata != nil {
 		version = last.Chart.Metadata.Version
 	}
-	return version, last.Info.Status == rcommon.StatusDeployed, nil
+	return version, s == rcommon.StatusDeployed, nil
+}
+
+// releaseStatus is the status of rel, or "" when there is no record (or
+// the record has no status).
+func releaseStatus(rel *releasev1.Release) rcommon.Status {
+	if rel == nil || rel.Info == nil {
+		return ""
+	}
+	return rel.Info.Status
 }
 
 // lastRelease returns the newest revision of release, or nil when Helm has
@@ -198,66 +240,71 @@ func lastRelease(cfg *action.Configuration, release string) (*releasev1.Release,
 	}
 }
 
-// downloadChart fetches spec.Chart at spec.Version from the repository at
-// spec.Repo, checks it against the digest in the repository index, and
-// loads it. It never reads a chart from a local path, and never uses the
-// user's helm repositories or caches.
+// downloadChart fetches spec.Chart at spec.Version from the https chart
+// repository at spec.Repo, checks the archive against the sha256 digest in
+// the repository index, and loads it. It never reads a chart from a path
+// the user gave, and never uses the user's helm repositories or caches.
+// Verified archives are kept in cacheDir and reused while the index lists
+// the same digest.
 func (h *Helm) downloadChart(ctx context.Context, spec bundles.HelmSpec) (*chartv2.Chart, error) {
+	if !isHTTPS(spec.Repo) {
+		return nil, fmt.Errorf("The %s bundle names a chart repository that is not an https address: %s", spec.Chart, spec.Repo)
+	}
 	fail := func(err error) error {
 		return fmt.Errorf("Could not download the %s chart from %s. Check this machine can reach the internet. %w", spec.Chart, spec.Repo, err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fail(err)
-	}
-	u, err := url.Parse(spec.Repo)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("the chart repository %q is not an http(s) URL", spec.Repo)
-	}
-	getters := getter.Getters()
 
-	r, err := repo.NewChartRepository(&repo.Entry{Name: "hatchyard-" + spec.Chart, URL: spec.Repo}, getters)
+	indexURL, err := repo.ResolveReferenceURL(spec.Repo, "index.yaml")
 	if err != nil {
 		return nil, fail(err)
 	}
-	r.CachePath = filepath.Join(h.cacheDir, "repository")
-	indexPath, err := r.DownloadIndexFile()
+	raw, err := h.fetch(ctx, indexURL, h.limit(h.maxIndexBytes, defaultMaxIndexBytes), "the chart repository index at "+indexURL)
 	if err != nil {
 		return nil, fail(err)
 	}
-	index, err := repo.LoadIndexFile(indexPath)
-	if err != nil {
-		return nil, fail(err)
+	var index repo.IndexFile
+	if err := sigsyaml.Unmarshal(raw, &index); err != nil {
+		return nil, fmt.Errorf("the chart repository index at %s could not be read: %v", indexURL, err)
 	}
-	cv, err := index.Get(spec.Chart, spec.Version)
-	if err != nil || cv.Version != spec.Version {
+	var cv *repo.ChartVersion
+	for _, v := range index.Entries[spec.Chart] {
+		if v != nil && v.Metadata != nil && v.Version == spec.Version {
+			cv = v
+			break
+		}
+	}
+	if cv == nil {
 		return nil, fmt.Errorf("the chart repository %s has no %s chart at version %s", spec.Repo, spec.Chart, spec.Version)
 	}
 	if len(cv.URLs) == 0 {
 		return nil, fmt.Errorf("the chart repository %s lists the %s chart %s without a download link", spec.Repo, spec.Chart, spec.Version)
 	}
 	chartURL, err := repo.ResolveReferenceURL(spec.Repo, cv.URLs[0])
-	if err != nil {
-		return nil, fail(err)
+	if err != nil || !isHTTPS(chartURL) {
+		return nil, fmt.Errorf("The chart repository lists %s %s at an address that is not https, so it was not downloaded", spec.Chart, spec.Version)
 	}
-	cu, err := url.Parse(chartURL)
-	if err != nil {
-		return nil, fail(err)
+	want := strings.ToLower(strings.TrimPrefix(cv.Digest, "sha256:"))
+	if want == "" {
+		return nil, fmt.Errorf("The chart repository lists %s %s without a checksum, so it was not installed", spec.Chart, spec.Version)
 	}
-	g, err := getters.ByScheme(cu.Scheme)
-	if err != nil {
-		return nil, fmt.Errorf("the %s chart is served from %s, which Hatchyard cannot download from", spec.Chart, chartURL)
-	}
-	buf, err := g.Get(chartURL, getter.WithURL(spec.Repo), getter.WithAcceptHeader("application/gzip,application/octet-stream"))
-	if err != nil {
-		return nil, fail(err)
-	}
-	if want := strings.TrimPrefix(cv.Digest, "sha256:"); want != "" {
-		sum := sha256.Sum256(buf.Bytes())
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), want) {
+
+	cached := filepath.Join(h.cacheDir, "charts", chartCacheName(spec.Repo, spec.Chart, spec.Version))
+	data, err := os.ReadFile(cached)
+	if err != nil || sha256Hex(data) != want {
+		data, err = h.fetch(ctx, chartURL, h.limit(h.maxChartBytes, defaultMaxChartBytes), fmt.Sprintf("the %s chart %s archive", spec.Chart, spec.Version))
+		if err != nil {
+			return nil, fail(err)
+		}
+		if sha256Hex(data) != want {
 			return nil, fmt.Errorf("the %s chart %s downloaded from %s does not match the checksum in the repository index", spec.Chart, spec.Version, chartURL)
 		}
+		// The cache is only a speed-up; a failed write is not an error.
+		if os.MkdirAll(filepath.Dir(cached), 0o755) == nil {
+			_ = os.WriteFile(cached, data, 0o644)
+		}
 	}
-	ch, err := loader.LoadArchive(bytes.NewReader(buf.Bytes()))
+
+	ch, err := loader.LoadArchive(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("the %s chart %s from %s could not be read: %v", spec.Chart, spec.Version, spec.Repo, err)
 	}
@@ -265,4 +312,77 @@ func (h *Helm) downloadChart(ctx context.Context, spec bundles.HelmSpec) (*chart
 		return nil, fmt.Errorf("the chart downloaded from %s is not %s %s", chartURL, spec.Chart, spec.Version)
 	}
 	return ch, nil
+}
+
+// fetch GETs u and returns at most limit bytes of its body. A larger body
+// is an error that names what was too large.
+func (h *Helm) fetch(ctx context.Context, u string, limit int64, what string) ([]byte, error) {
+	client := &http.Client{Timeout: downloadTimeout}
+	if h.httpClient != nil {
+		c := *h.httpClient
+		client = &c
+	}
+	// Never follow a redirect away from https.
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("%s redirected to %s, which is not https", u, req.URL.Redacted())
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "hatchyard")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s answered %s", u, resp.Status)
+	}
+	return readCapped(resp.Body, limit, what)
+}
+
+// readCapped reads all of r, failing if it holds more than limit bytes.
+func readCapped(r io.Reader, limit int64, what string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is too large (over %d bytes)", what, limit)
+	}
+	return data, nil
+}
+
+func (h *Helm) limit(set, def int64) int64 {
+	if set > 0 {
+		return set
+	}
+	return def
+}
+
+var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+// chartCacheName is the cache file name of a chart archive: a short hash
+// of the repository URL, so two repositories with a chart of the same name
+// never share an entry, then the chart name and version.
+func chartCacheName(repoURL, chart, version string) string {
+	sum := sha256.Sum256([]byte(repoURL))
+	return fmt.Sprintf("%s-%s-%s.tgz", hex.EncodeToString(sum[:6]), unsafeName.ReplaceAllString(chart, "_"), unsafeName.ReplaceAllString(version, "_"))
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func isHTTPS(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != ""
 }
