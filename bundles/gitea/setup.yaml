@@ -1,0 +1,277 @@
+# The setup job runs once Gitea is up. It makes the accounts the gateway and
+# the other bundles use, and hands their tokens to the installer:
+#
+# - organisation yard, where projects live;
+# - team ci (write to code, issues, pull requests, releases, packages in
+#   every yard repository) with user hatchyard-ci;
+# - team deploy (read code in every yard repository) with user
+#   hatchyard-deploy;
+# - tokens api-token (hatchyard-admin, for the gateway), ci-token
+#   (hatchyard-ci) and argocd-token (hatchyard-deploy), written to the Secret
+#   hatchyard-setup-output, which the installer reads once and deletes;
+# - an organisation webhook on yard that tells Jenkins about every push.
+#
+# It is safe to run again: what exists is kept, and each run makes tokens
+# with new names. No secret is printed, put in a command line or in a URL.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hatchyard-setup
+automountServiceAccountToken: false
+---
+# The job may only create Secrets in this namespace: it writes
+# hatchyard-setup-output and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hatchyard-setup
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hatchyard-setup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hatchyard-setup
+subjects:
+  - kind: ServiceAccount
+    name: hatchyard-setup
+---
+# What the job needs to sign in and to set the webhook's header. It reads
+# these through secretKeyRef, so they never appear in the Job itself.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hatchyard-setup-admin
+type: Opaque
+stringData:
+  admin-password: {{ .Secret "admin-password" | quote }}
+  webhook-token: {{ .Secret "webhook-token" | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hatchyard-setup
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      serviceAccountName: hatchyard-setup
+      # Only this pod gets the token, to create hatchyard-setup-output.
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+      containers:
+        - name: setup
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hatchyard-setup-admin
+                  key: admin-password
+            - name: WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hatchyard-setup-admin
+                  key: webhook-token
+            - name: HOOK_URL
+              value: "https://jenkins.{{ .Domain }}/generic-webhook-trigger/invoke"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              umask 077
+              W=/work
+              BASE="http://gitea-http.${NAMESPACE}.svc:3000"
+              G="$BASE/api/v1"
+              SA=/var/run/secrets/kubernetes.io/serviceaccount
+              RUN=$(date -u +%Y%m%d%H%M%S)
+
+              say() { printf '%s\n' "$*"; }
+              fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
+
+              # A one-time password for a service user: 40 letters and digits,
+              # used to make the user's token and kept nowhere.
+              random() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40; }
+
+              # auth FILE USER PASSWORD writes a curl config with basic auth, so
+              # no password is ever in a command line.
+              auth() { printf 'user = "%s:%s"\n' "$2" "$3" > "$1"; }
+
+              # call AUTH METHOD PATH [BODY] makes one Gitea API call. The answer
+              # goes to $W/resp; the HTTP status is printed (000: no answer).
+              call() {
+                : > "$W/resp"
+                if [ -n "${4:-}" ]; then
+                  curl -fsS -K "$1" -X "$2" -H 'Content-Type: application/json' \
+                    --data-binary "@$4" -o "$W/resp" -w '%{http_code}' "$G$3" 2>/dev/null || true
+                else
+                  curl -fsS -K "$1" -X "$2" -o "$W/resp" -w '%{http_code}' "$G$3" 2>/dev/null || true
+                fi
+              }
+
+              # ensure WHAT STATUS: 201 made it; 409 or 422 means it exists.
+              ensure() {
+                case $2 in
+                  201) say "created $1" ;;
+                  409|422) say "$1 already exists" ;;
+                  *) fail "could not create $1 (HTTP $2)" ;;
+                esac
+              }
+
+              # user NAME makes a plain user, or gives an existing one a new
+              # one-time password and makes sure it is not an admin. Its
+              # sign-in ends up in $W/auth-NAME.
+              user() {
+                pw=$(random)
+                [ "${#pw}" -eq 40 ] || fail "could not make a password for $1"
+                printf '{"username":"%s","email":"%s@noreply.invalid","password":"%s","must_change_password":false,"send_notify":false,"visibility":"private"}' \
+                  "$1" "$1" "$pw" > "$W/body"
+                code=$(call "$W/auth-admin" POST /admin/users "$W/body")
+                case $code in
+                  201) say "created user $1" ;;
+                  422)
+                    printf '{"login_name":"%s","source_id":0,"password":"%s","must_change_password":false,"admin":false}' \
+                      "$1" "$pw" > "$W/body"
+                    code=$(call "$W/auth-admin" PATCH "/admin/users/$1" "$W/body")
+                    [ "$code" = 200 ] || fail "could not update user $1 (HTTP $code)"
+                    say "user $1 already exists" ;;
+                  *) fail "could not create user $1 (HTTP $code)" ;;
+                esac
+                auth "$W/auth-$1" "$1" "$pw"
+                pw=
+              }
+
+              # team NAME BODY makes a team in yard if it is missing and puts
+              # its id in $TEAM_ID.
+              team() {
+                code=$(call "$W/auth-admin" POST /orgs/yard/teams "$2")
+                ensure "team $1" "$code"
+                if [ "$code" != 201 ]; then
+                  code=$(call "$W/auth-admin" GET "/orgs/yard/teams?limit=50")
+                  [ "$code" = 200 ] || fail "could not list the teams of yard (HTTP $code)"
+                fi
+                TEAM_ID=$(grep -o "{\"id\":[0-9]*,\"name\":\"$1\"," "$W/resp" | head -n 1 | sed 's/[^0-9]//g')
+                [ -n "$TEAM_ID" ] || fail "could not find team $1 in yard"
+              }
+
+              # member TEAM_ID USER adds a user to a team; adding twice is fine.
+              member() {
+                code=$(call "$W/auth-admin" PUT "/teams/$1/members/$2")
+                [ "$code" = 204 ] || fail "could not add $2 to its team (HTTP $code)"
+              }
+
+              # token AUTH USER NAME SCOPES makes a token named NAME-<time> and
+              # writes it to $W/token-NAME. SCOPES is a JSON list body.
+              token() {
+                printf '{"name":"%s-%s","scopes":[%s]}' "$3" "$RUN" "$4" > "$W/body"
+                code=$(call "$1" POST "/users/$2/tokens" "$W/body")
+                [ "$code" = 201 ] || fail "could not create token $3 for $2 (HTTP $code)"
+                sed -n 's/.*"sha1":"\([0-9a-f]*\)".*/\1/p' "$W/resp" > "$W/token-$3"
+                [ -s "$W/token-$3" ] || fail "Gitea answered without a token for $2"
+                : > "$W/resp"
+                say "created token $3 for $2"
+              }
+
+              b64() { tr -d '\n' < "$1" | base64 | tr -d '\n'; }
+
+              say "waiting for Gitea"
+              i=0
+              until [ "$(curl -fsS -o /dev/null -w '%{http_code}' "$BASE/api/healthz" 2>/dev/null || true)" = 200 ]; do
+                i=$((i + 1))
+                [ "$i" -lt 60 ] || fail "Gitea did not answer at $BASE within 5 minutes"
+                sleep 5
+              done
+
+              auth "$W/auth-admin" hatchyard-admin "$ADMIN_PASSWORD"
+              code=$(call "$W/auth-admin" GET /user)
+              [ "$code" = 200 ] || fail "could not sign in as hatchyard-admin (HTTP $code)"
+
+              printf '{"username":"yard","full_name":"Yard","description":"Projects managed with Hatchyard. CI and ArgoCD see only this organisation.","visibility":"private","repo_admin_change_team_access":false}' > "$W/body"
+              ensure "organisation yard" "$(call "$W/auth-admin" POST /orgs "$W/body")"
+
+              user hatchyard-ci
+              user hatchyard-deploy
+
+              printf '{"name":"ci","description":"Hatchyard CI: push code, releases and packages","permission":"write","includes_all_repositories":true,"can_create_org_repo":false,"units":["repo.code","repo.issues","repo.pulls","repo.releases","repo.packages"]}' > "$W/body"
+              team ci "$W/body"
+              member "$TEAM_ID" hatchyard-ci
+
+              printf '{"name":"deploy","description":"Hatchyard deploy: read code","permission":"read","includes_all_repositories":true,"can_create_org_repo":false,"units":["repo.code"]}' > "$W/body"
+              team deploy "$W/body"
+              member "$TEAM_ID" hatchyard-deploy
+
+              token "$W/auth-admin" hatchyard-admin api-token \
+                '"write:repository","write:issue","write:organization","write:user","write:admin"'
+              token "$W/auth-hatchyard-ci" hatchyard-ci ci-token \
+                '"write:repository","write:package","read:organization","read:user"'
+              token "$W/auth-hatchyard-deploy" hatchyard-deploy argocd-token \
+                '"read:repository","read:organization"'
+
+              # The push webhook to Jenkins. The token goes in the
+              # Authorization header Gitea sends, never in the URL.
+              code=$(call "$W/auth-admin" GET "/orgs/yard/hooks?limit=50")
+              [ "$code" = 200 ] || fail "could not list the webhooks of yard (HTTP $code)"
+              HOOK_ID=$(grep -o '{"id":[0-9]*,[^{]*{[^}]*}' "$W/resp" | grep -F "\"url\":\"$HOOK_URL\"" | head -n 1 | sed 's/^{"id":\([0-9]*\),.*/\1/')
+              if [ -n "$HOOK_ID" ]; then
+                printf '{"active":true,"events":["push"],"authorization_header":"Bearer %s","config":{"url":"%s","content_type":"json","http_method":"post"}}' \
+                  "$WEBHOOK_TOKEN" "$HOOK_URL" > "$W/body"
+                code=$(call "$W/auth-admin" PATCH "/orgs/yard/hooks/$HOOK_ID" "$W/body")
+                [ "$code" = 200 ] || fail "could not update the Jenkins webhook (HTTP $code)"
+                say "updated the Jenkins webhook"
+              else
+                printf '{"type":"gitea","active":true,"events":["push"],"authorization_header":"Bearer %s","config":{"url":"%s","content_type":"json","http_method":"post"}}' \
+                  "$WEBHOOK_TOKEN" "$HOOK_URL" > "$W/body"
+                code=$(call "$W/auth-admin" POST /orgs/yard/hooks "$W/body")
+                [ "$code" = 201 ] || fail "could not create the Jenkins webhook (HTTP $code)"
+                say "created the Jenkins webhook"
+              fi
+              : > "$W/body"
+
+              # Hand the tokens to the installer.
+              printf 'header = "Authorization: Bearer %s"\n' "$(cat "$SA/token")" > "$W/auth-kube"
+              printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{"api-token":"%s","ci-token":"%s","argocd-token":"%s"}}' \
+                "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")" > "$W/body"
+              code=$(curl -fsS --cacert "$SA/ca.crt" -K "$W/auth-kube" -X POST -H 'Content-Type: application/json' \
+                --data-binary "@$W/body" -o /dev/null -w '%{http_code}' \
+                "https://kubernetes.default.svc/api/v1/namespaces/$NAMESPACE/secrets" 2>/dev/null || true)
+              case $code in
+                201) say "wrote the tokens to hatchyard-setup-output" ;;
+                409) fail "Secret hatchyard-setup-output already exists; delete it and run the setup again" ;;
+                *) fail "could not write hatchyard-setup-output (HTTP $code)" ;;
+              esac

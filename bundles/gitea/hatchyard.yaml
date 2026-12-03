@@ -1,8 +1,95 @@
-# Placeholder. The real gitea bundle replaces this file.
 name: gitea
 version: 1.22.6
 revision: 1
 summary: Git hosting with pull requests, issues and a package registry.
-install: {}
+requires: []
+
+install:
+  helm:
+    repo: https://dl.gitea.com/charts/
+    chart: gitea
+    # No chart ships app 1.22.6; 10.6.0 is the newest 1.22 chart (app
+    # 1.22.3), and values.yaml pins the image to 1.22.6.
+    version: 10.6.0
+    values: values.yaml
+  manifests: [ingress.yaml]
+  ingressClass: traefik
+
+secrets:
+  - name: admin-password
+    length: 32
+  - name: webhook-token
+    length: 48
+
+# Bundles that require gitea may read these with .Shared. Each token belongs
+# to its own limited account, never to the admin.
+shares: [ci-token, argocd-token, webhook-token]
+
+setup:
+  job: setup.yaml
+  outputs: [api-token, ci-token, argocd-token]
+
 health:
   http: https://{{ .Host }}/api/healthz
+  timeout: 10m
+
+hosts:
+  - name: gitea
+    service: gitea-http
+    port: 3000
+
+tools:
+  openapi:
+    url: https://{{ .Host }}/swagger.v1.json
+    auth: { header: Authorization, prefix: "token ", secret: api-token }
+    include:
+      # read
+      - repoGet
+      - repoSearch
+      - orgListRepos
+      - repoListBranches
+      - repoGetContents
+      - repoListPullRequests
+      - repoGetPullRequest
+      - issueListIssues
+      - issueGetIssue
+      # write
+      - createOrgRepo
+      - createCurrentUserRepo
+      - repoCreateFile
+      - repoUpdateFile
+      - repoCreateBranch
+      - repoCreatePullRequest
+      - repoMergePullRequest
+      - issueCreateIssue
+      - issueCreateComment
+      # admin
+      - orgCreate
+      - adminCreateUser
+      - repoDelete
+
+scopes:
+  read:
+    - repo_get
+    - repo_search
+    - org_list_repos
+    - repo_list_branches
+    - repo_get_contents
+    - repo_list_pull_requests
+    - repo_get_pull_request
+    - issue_list_issues
+    - issue_get_issue
+  write:
+    - create_org_repo
+    - create_current_user_repo
+    - repo_create_file
+    - repo_update_file
+    - repo_create_branch
+    - repo_create_pull_request
+    - repo_merge_pull_request
+    - issue_create_issue
+    - issue_create_comment
+  admin:
+    - org_create
+    - admin_create_user
+    - repo_delete

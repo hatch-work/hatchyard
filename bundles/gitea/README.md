@@ -1,0 +1,59 @@
+# Gitea
+
+Git hosting for your projects: repositories, pull requests, issues and a
+package registry for container images. It runs as one pod with its data
+(SQLite and the repositories) on a 10 GiB volume, at `https://gitea.<domain>`
+with a Let's Encrypt certificate.
+
+Install it with `hatchyard add gitea`. Sign in to the web page as
+`hatchyard-admin`; the password is made at install time and kept in the
+gateway's secret store.
+
+## The `yard` organisation
+
+Keep your projects in the `yard` organisation. The bundle makes it at install
+time, and it is the only place CI and ArgoCD can see: Jenkins works as
+`hatchyard-ci` (team `ci`: write to code, issues, pull requests, releases and
+packages in every `yard` repository) and ArgoCD reads as `hatchyard-deploy`
+(team `deploy`: read code only). Neither is an admin, and each has its own
+token with the least rights it needs. A repository outside `yard` is not built
+or deployed.
+
+`yard` has a webhook that tells Jenkins about every push; its deliveries fail
+until you install the Jenkins bundle, which is expected.
+
+## What the AI can do
+
+The gateway uses an admin token. A client key sees only the tools of the
+scopes it is granted:
+
+| Scope | What it lets an AI do |
+|---|---|
+| read | find and read repositories, branches, files, pull requests and issues |
+| write | create repositories, files and branches, open and merge pull requests, open and comment on issues |
+| admin | create organisations and users, and delete repositories |
+
+| Tool | Scope |
+|---|---|
+| `gitea.repo_get`, `gitea.repo_search`, `gitea.org_list_repos` | read |
+| `gitea.repo_list_branches`, `gitea.repo_get_contents` | read |
+| `gitea.repo_list_pull_requests`, `gitea.repo_get_pull_request` | read |
+| `gitea.issue_list_issues`, `gitea.issue_get_issue` | read |
+| `gitea.create_org_repo`, `gitea.create_current_user_repo` | write |
+| `gitea.repo_create_file`, `gitea.repo_update_file`, `gitea.repo_create_branch` | write |
+| `gitea.repo_create_pull_request`, `gitea.repo_merge_pull_request` | write |
+| `gitea.issue_create_issue`, `gitea.issue_create_comment` | write |
+| `gitea.org_create`, `gitea.admin_create_user`, `gitea.repo_delete` | admin |
+
+Grant example: `hatchyard keys create --name claude --grant gitea:read,write`.
+Give `admin` only to a key you trust to delete repositories.
+
+## How it is wired
+
+- `values.yaml`: the Helm values (chart 10.6.0 running Gitea 1.22.6, SQLite,
+  no bundled database or cache, sign-up off).
+- `ingress.yaml`: the route for `gitea.<domain>` through Traefik.
+- `setup.yaml`: the job that runs once Gitea is up. It makes `yard`, the two
+  teams and users, the webhook, and the three tokens, and hands the tokens to
+  the installer. It may only create Secrets in its namespace, runs without
+  root, and never prints a secret. Running it again is safe.
