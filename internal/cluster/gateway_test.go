@@ -19,8 +19,10 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+	k8stesting "k8s.io/client-go/testing"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -652,5 +654,24 @@ func TestWaitHealthyPublic(t *testing.T) {
 	defer srv.Close()
 	if err := WaitHealthy(context.Background(), srv.URL, 5*time.Second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGatewayExists(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	if ok, err := h.kube.GatewayExists(ctx); err != nil || ok {
+		t.Fatalf("empty cluster: exists=%v err=%v", ok, err)
+	}
+	h = newHarness(t, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "hatchyard", Name: "hatchyard-gateway"}})
+	if ok, err := h.kube.GatewayExists(ctx); err != nil || !ok {
+		t.Fatalf("with gateway: exists=%v err=%v", ok, err)
+	}
+	h = newHarness(t)
+	h.typed.PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection refused")
+	})
+	if _, err := h.kube.GatewayExists(ctx); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("API failure: err=%v", err)
 	}
 }

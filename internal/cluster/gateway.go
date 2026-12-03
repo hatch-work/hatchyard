@@ -472,3 +472,17 @@ func healthy(ctx context.Context, client *http.Client, target string) bool {
 	}
 	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
 }
+
+// GatewayExists reports whether the gateway's Deployment is already in the
+// cluster, so the installer can tell a new gateway from one installed
+// earlier, perhaps from another machine.
+func (k *Kube) GatewayExists(ctx context.Context) (bool, error) {
+	_, err := k.typed.AppsV1().Deployments(gatewayNamespace).Get(ctx, gatewayName, metav1.GetOptions{})
+	if err == nil {
+		return true, nil
+	}
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, fmt.Errorf("could not check whether the cluster already runs a Hatchyard gateway: %w", err)
+}

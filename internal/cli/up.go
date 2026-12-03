@@ -1,0 +1,235 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/config"
+)
+
+func init() {
+	Register(Command{Name: "up", Summary: "Install the stack on this machine", Run: runUp})
+}
+
+// gatewayImageRepo is the gateway image without its tag; the tag is the
+// binary's version.
+const gatewayImageRepo = "ghcr.io/hatch-work/hatchyard"
+
+// gatewayHealthTimeout is how long up waits for the gateway to answer
+// (the certificate is usually what takes longest).
+const gatewayHealthTimeout = 10 * time.Minute
+
+// upDeps is everything up does to the outside world. Tests replace it.
+var upDeps = struct {
+	connect          func(kubeconfig string) (*cluster.Kube, string, error)
+	ensureK3s        func(ctx context.Context, log func(string)) (string, error)
+	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
+	gatewayExists    func(ctx context.Context, k *cluster.Kube) (bool, error)
+	ensureGateway    func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
+	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
+	euid             func() int
+}{
+	connect:          cluster.Connect,
+	ensureK3s:        cluster.EnsureK3s,
+	applyTraefikACME: cluster.ApplyTraefikACME,
+	gatewayExists:    func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
+	ensureGateway:    cluster.EnsureGateway,
+	waitHealthy:      cluster.WaitHealthy,
+	euid:             os.Geteuid,
+}
+
+// errNoRecord is what up says when the cluster already has a gateway this
+// machine knows nothing about.
+var errNoRecord = errors.New("This cluster already runs a Hatchyard gateway, but this machine has no record of it. The operator key cannot be recovered; on a machine that has one, create another with: hatchyard keys create --name operator2 --grant operator")
+
+func runUp(args []string, io IO) int {
+	fs := newFlagSet("up", io)
+	domain := fs.String("domain", "", "your domain; the gateway will answer at yard.<domain> (required)")
+	email := fs.String("email", "", "your email, for Let's Encrypt certificates and scan alerts (required)")
+	kubeconfig := fs.String("kubeconfig", "", "use the existing cluster in this kubeconfig file instead of installing k3s")
+	ingressClass := fs.String("ingress-class", bundles.DefaultIngressClass, "the cluster's ingress class")
+	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
+	dir := fs.String("config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		return fail2(io, fmt.Sprintf("up does not take %q; use flags, for example: hatchyard up --domain example.com --email you@example.com", fs.Arg(0)))
+	}
+
+	// 1. Check everything that needs no cluster first.
+	if *domain == "" || *email == "" {
+		return fail2(io, "up needs --domain and --email, for example: hatchyard up --domain example.com --email you@example.com")
+	}
+	if err := config.ValidateDomain(*domain); err != nil {
+		return fail2(io, "--domain: "+err.Error())
+	}
+	if err := config.ValidateEmail(*email); err != nil {
+		return fail2(io, "--email: "+err.Error())
+	}
+	if !bundles.ValidIngressClass(*ingressClass) {
+		return fail2(io, fmt.Sprintf("--ingress-class %q is not a valid name; use lowercase letters, digits and hyphens, like traefik", *ingressClass))
+	}
+	if *image == "" {
+		if Version == "dev" {
+			return fail2(io, "This is a development build of hatchyard, so it does not know which gateway image to install. Name one with --gateway-image, for example: --gateway-image "+gatewayImageRepo+":v0.2.0")
+		}
+		*image = gatewayImageRepo + ":" + Version
+	}
+	policy, err := yaml.Marshal(config.DefaultPolicy(*email))
+	if err != nil {
+		return fail(io, fmt.Errorf("could not build the default policy: %v", err))
+	}
+	opts := cluster.GatewayOpts{Domain: *domain, Image: *image, IngressClass: *ingressClass, Policy: policy}
+	if _, err := cluster.GatewayManifests(opts); err != nil {
+		return fail2(io, err.Error())
+	}
+	cfgDir := *dir
+	if abs, err := filepath.Abs(cfgDir); err == nil {
+		cfgDir = abs
+	}
+
+	// 2. Already installed?
+	in, err := config.LoadInstall(cfgDir)
+	if err == nil {
+		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. To add tools, run: hatchyard add gitea\n", in.Domain)
+		return 0
+	}
+	if !errors.Is(err, config.ErrNotInstalled) {
+		return fail(io, err)
+	}
+	if err := prepareConfigDir(cfgDir); err != nil {
+		return fail(io, err)
+	}
+
+	ctx, stop := installContext()
+	defer stop()
+	log := stepLogger(io.Stderr)
+	rerun := fmt.Sprintf("hatchyard up --domain %s --email %s", *domain, *email)
+
+	// 3. The cluster: the one named by --kubeconfig, or k3s on this machine.
+	onK3s := *kubeconfig == ""
+	path := *kubeconfig
+	if onK3s {
+		log("Checking for Kubernetes (k3s) on this machine; installing it if needed…")
+		p, err := upDeps.ensureK3s(ctx, log)
+		if err != nil {
+			return fail(io, err)
+		}
+		path = p
+	}
+	kube, used, err := upDeps.connect(path)
+	if err != nil {
+		return fail(io, err)
+	}
+
+	// 4. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
+	if onK3s {
+		log("Setting up HTTPS certificates (Let's Encrypt) in Traefik…")
+		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
+		}
+	}
+
+	// 5. The gateway.
+	existed, err := upDeps.gatewayExists(ctx, kube)
+	if err != nil {
+		return fail(io, err)
+	}
+	log("Installing the Hatchyard gateway…")
+	key, created, gwErr := upDeps.ensureGateway(ctx, kube, opts)
+	keyPath := filepath.Join(cfgDir, operatorKeyFile)
+	url := gatewayURL(*domain)
+	keyPrinted := false
+	switch {
+	case created && existed:
+		// The gateway's database already has an operator key, so the new
+		// one would not be accepted. Do not show it.
+		return fail(io, errNoRecord)
+	case created:
+		if err := writeSecretFile(keyPath, key+"\n"); err != nil {
+			// The new key is the only one the gateway accepts. Show it
+			// rather than lose it, but leave the existing file alone.
+			printKey(io, url, key, "")
+			if errors.Is(err, os.ErrExist) {
+				return fail(io, fmt.Errorf("%s already exists, so Hatchyard did not replace it, and the new operator key above was not saved. Move the old file somewhere else, save the key above in %s (readable only by %s), then run again: %s", keyPath, keyPath, owner(), rerun))
+			}
+			return fail(io, fmt.Errorf("%s The operator key above was not saved; save it in %s (readable only by %s), then run again: %s", sentence(err), keyPath, owner(), rerun))
+		}
+		printKey(io, url, key, keyPath)
+		keyPrinted = true
+		if gwErr != nil {
+			return fail(io, fmt.Errorf("%s Keep the operator key above. Fix this, then run the same command again to finish (it will not make a new key): %s", sentence(gwErr), rerun))
+		}
+	case gwErr != nil:
+		return fail(io, fmt.Errorf("%s Fix this, then run again: %s", sentence(gwErr), rerun))
+	case !fileExists(keyPath):
+		// The gateway's key was made earlier and this machine does not have it.
+		return fail(io, errNoRecord)
+	}
+
+	// 6. Save the settings before the long wait, so a rerun sees them.
+	if err := writeFile0600(filepath.Join(cfgDir, policyFile), policy); err != nil {
+		return fail(io, err)
+	}
+	if err := config.SaveInstall(cfgDir, &config.Install{
+		Domain:     *domain,
+		Email:      *email,
+		Kubeconfig: used,
+		Gateway:    config.GatewayConf{URL: url, Namespace: gatewayNamespace},
+		Bundles:    map[string]config.Installed{},
+	}); err != nil {
+		return fail(io, err)
+	}
+	if !keyPrinted {
+		fmt.Fprintf(io.Stdout, "Gateway: %s\nYour operator key was shown when it was made. It is saved at %s.\n", url, keyPath)
+	}
+	printNextSteps(io, cfgDir, keyPath, url)
+
+	// 7. Wait for the gateway to answer over HTTPS.
+	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
+	if err := upDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
+		return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway cannot be reached yet. Point yard.%s at this machine's public IP address, wait a few minutes, then check with: hatchyard status", sentence(err), *domain))
+	}
+	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. To add your first tool, run: hatchyard add gitea\n", url)
+	return 0
+}
+
+// printKey shows the operator key on stdout. It is the only place the key
+// is ever written for a person to read. keyPath is empty when the key could
+// not be saved.
+func printKey(io IO, url, key, keyPath string) {
+	fmt.Fprintf(io.Stdout, "Gateway: %s\nOperator key: %s\n\n", url, key)
+	if keyPath != "" {
+		fmt.Fprintf(io.Stdout, "This key is shown once. It is also saved, readable only by %s, at %s.\n", owner(), keyPath)
+	} else {
+		fmt.Fprintln(io.Stdout, "This key is shown once. Copy it somewhere safe now.")
+	}
+}
+
+// printNextSteps tells the person how later commands find the gateway and
+// the key.
+func printNextSteps(io IO, dir, keyPath, url string) {
+	fmt.Fprintf(io.Stdout, "\nLater hatchyard commands read the operator key from %s.\n", keyPath)
+	fmt.Fprintln(io.Stdout, "Before running them, run this in your shell:")
+	if dir != systemConfigDir {
+		fmt.Fprintf(io.Stdout, "  export HATCHYARD_OPERATOR_KEY_FILE=%s\n", keyPath)
+	}
+	fmt.Fprintf(io.Stdout, "  export HATCHYARD_GATEWAY=%s\n", url)
+}
+
+// owner names who can read the files up writes.
+func owner() string {
+	if upDeps.euid() == 0 {
+		return "root"
+	}
+	return "you"
+}
