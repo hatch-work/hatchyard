@@ -317,9 +317,17 @@ func (h *Helm) downloadChart(ctx context.Context, spec bundles.HelmSpec) (*chart
 // fetch GETs u and returns at most limit bytes of its body. A larger body
 // is an error that names what was too large.
 func (h *Helm) fetch(ctx context.Context, u string, limit int64, what string) ([]byte, error) {
+	return httpsGet(ctx, h.httpClient, u, limit, what)
+}
+
+// httpsGet GETs u with a copy of base (nil means a default client with
+// downloadTimeout) and returns at most limit bytes of its body. Redirects
+// away from https are refused. A larger body is an error that names what
+// was too large.
+func httpsGet(ctx context.Context, base *http.Client, u string, limit int64, what string) ([]byte, error) {
 	client := &http.Client{Timeout: downloadTimeout}
-	if h.httpClient != nil {
-		c := *h.httpClient
+	if base != nil {
+		c := *base
 		client = &c
 	}
 	// Never follow a redirect away from https.
