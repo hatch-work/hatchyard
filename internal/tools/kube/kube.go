@@ -36,6 +36,13 @@ const (
 
 var namePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 
+// reservedNamespace reports whether a namespace is one the gateway must never
+// change: the cluster's own, the gateway's, and default. The ClusterRole the
+// installer grants cannot exclude namespaces, so the tool does.
+func reservedNamespace(ns string) bool {
+	return ns == "hatchyard" || ns == "default" || strings.HasPrefix(ns, "kube-")
+}
+
 // Executor runs kind "kube" upstreams.
 type Executor struct {
 	api       string
@@ -140,6 +147,9 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, _ strin
 		}
 		if err := needName("name", a.Name); err != nil {
 			return nil, err
+		}
+		if reservedNamespace(a.Namespace) {
+			return nil, fmt.Errorf("%s is not a namespace the gateway may change; only application namespaces can be restarted", a.Namespace)
 		}
 		return e.restart(ctx, a.Namespace, a.Name)
 	}

@@ -172,3 +172,18 @@ func TestDeploymentRestartPatchesTheAnnotation(t *testing.T) {
 		t.Fatalf("unknown op error = %v", err)
 	}
 }
+
+// Restarting a deployment in a system or Hatchyard namespace is refused: the
+// ClusterRole cannot exclude namespaces, so the tool must.
+func TestDeploymentRestartRefusesReservedNamespaces(t *testing.T) {
+	e, log := newExec(t, "")
+	for _, ns := range []string{"kube-system", "kube-public", "kube-node-lease", "hatchyard", "default", "kube-anything"} {
+		_, _, err := call(t, e, "deployment_restart", `{"namespace":"`+ns+`","name":"x"}`)
+		if err == nil || !strings.Contains(err.Error(), "not a namespace the gateway may change") {
+			t.Fatalf("%s: error = %v", ns, err)
+		}
+	}
+	if len(*log) != 0 {
+		t.Fatalf("the API was called for a reserved namespace: %+v", *log)
+	}
+}
