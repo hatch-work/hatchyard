@@ -17,7 +17,9 @@ secrets: []
 
 setup:
   job: setup.yaml
-  outputs: [api-token]
+  outputs: [api-token, ci-token]
+
+shares: [ci-token]
 
 health:
   http: https://{{ .Host }}/healthz

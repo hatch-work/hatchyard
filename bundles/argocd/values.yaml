@@ -1,0 +1,51 @@
+# Helm values for the argo/argo-cd chart. TLS ends at the ingress, so the
+# server runs plain inside the cluster. Two local accounts: hatchyard (the
+# gateway's tools) and ci (the Jenkins build job); their tokens are made by the
+# setup job. Gitea is registered read-only through a credential template.
+global:
+  domain: {{ .Host }}
+configs:
+  params:
+    server.insecure: true
+  cm:
+    accounts.hatchyard: apiKey
+    accounts.ci: apiKey
+    admin.enabled: "true"
+    url: https://{{ .Host }}
+  rbac:
+    policy.default: ""
+    policy.csv: |
+      p, role:hatchyard, applications, *, */*, allow
+      p, role:hatchyard, repositories, get, *, allow
+      p, role:hatchyard, projects, get, *, allow
+      p, role:hatchyard, clusters, get, *, allow
+      p, role:ci, applications, get, */*, allow
+      p, role:ci, applications, update, */*, allow
+      p, role:ci, applications, sync, */*, allow
+      g, hatchyard, role:hatchyard
+      g, ci, role:ci
+  credentialTemplates:
+    gitea-yard:
+      url: https://gitea.{{ .Domain }}/yard
+      username: hatchyard-deploy
+      password: {{ .Shared "gitea" "argocd-token" | quote }}
+server:
+  ingress:
+    enabled: false
+  resources:
+    requests: { cpu: "100m", memory: "256Mi" }
+    limits: { cpu: "1", memory: "1Gi" }
+controller:
+  resources:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits: { cpu: "2", memory: "2Gi" }
+repoServer:
+  resources:
+    requests: { cpu: "100m", memory: "256Mi" }
+    limits: { cpu: "1", memory: "1Gi" }
+dex:
+  enabled: false
+notifications:
+  enabled: false
+applicationSet:
+  enabled: false

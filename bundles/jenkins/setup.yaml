@@ -1,0 +1,89 @@
+# Runs once after Jenkins is healthy: makes an API token for the admin user and
+# hands the gateway the basic header it needs for the Jenkins tools, as the
+# setup output admin-basic. Nothing from the token is printed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hatchyard-setup
+  namespace: jenkins
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        hatchyard.dev/role: setup
+    spec:
+      serviceAccountName: hatchyard-setup
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: setup
+          image: python:3.12-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: JENKINS_URL
+              value: http://jenkins:8080
+            - name: JENKINS_ADMIN_USER
+              value: admin
+            - name: JENKINS_ADMIN_PASSWORD
+              value: {{ .Secret "admin-password" | quote }}
+            - name: OUTPUT_SECRET
+              value: hatchyard-setup-output
+          command: ["python3", "-I", "-c"]
+          args:
+            - |
+              import base64, json, os, ssl, time, urllib.request, urllib.parse
+              url = os.environ["JENKINS_URL"].rstrip("/")
+              user, pw = os.environ["JENKINS_ADMIN_USER"], os.environ["JENKINS_ADMIN_PASSWORD"]
+              basic = base64.b64encode(f"{user}:{pw}".encode()).decode()
+              def call(path, data=None, headers=None, method=None):
+                  req = urllib.request.Request(url + path, data=data, method=method)
+                  req.add_header("Authorization", "Basic " + basic)
+                  for k, v in (headers or {}).items():
+                      req.add_header(k, v)
+                  return urllib.request.urlopen(req, timeout=30)
+              for attempt in range(60):
+                  try:
+                      call("/api/json").read()
+                      break
+                  except Exception:
+                      time.sleep(10)
+              else:
+                  raise SystemExit("Jenkins did not answer in ten minutes")
+              crumb = json.load(call("/crumbIssuer/api/json"))
+              body = urllib.parse.urlencode({"newTokenName": "hatchyard-gateway"}).encode()
+              tok = json.load(call("/me/descriptorByName/jenkins.security.ApiTokenProperty/generateNewToken", body,
+                                   {crumb["crumbRequestField"]: crumb["crumb"], "Content-Type": "application/x-www-form-urlencoded"}, "POST"))
+              token = tok["data"]["tokenValue"]
+              admin_basic = base64.b64encode(f"{user}:{token}".encode()).decode()
+              # Hand the output to the installer through a Secret in this namespace.
+              sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+              ns = open(f"{sa}/namespace").read().strip()
+              k8s_token = open(f"{sa}/token").read().strip()
+              ctx = ssl.create_default_context(cafile=f"{sa}/ca.crt")
+              api = "https://kubernetes.default.svc"
+              name = os.environ["OUTPUT_SECRET"]
+              secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns},
+                        "type": "Opaque", "data": {"admin-basic": base64.b64encode(admin_basic.encode()).decode()}}
+              data = json.dumps(secret).encode()
+              req = urllib.request.Request(f"{api}/api/v1/namespaces/{ns}/secrets/{name}", data=data, method="PUT")
+              req.add_header("Authorization", "Bearer " + k8s_token)
+              req.add_header("Content-Type", "application/json")
+              try:
+                  urllib.request.urlopen(req, timeout=30, context=ctx)
+              except urllib.error.HTTPError as e:
+                  if e.code != 404:
+                      raise
+                  req = urllib.request.Request(f"{api}/api/v1/namespaces/{ns}/secrets", data=data, method="POST")
+                  req.add_header("Authorization", "Bearer " + k8s_token)
+                  req.add_header("Content-Type", "application/json")
+                  urllib.request.urlopen(req, timeout=30, context=ctx)
+              print("jenkins setup: the gateway's Jenkins token is ready")

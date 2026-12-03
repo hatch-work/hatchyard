@@ -1,0 +1,87 @@
+# Runs once after ArgoCD is healthy: signs in with the initial admin password
+# the chart made, issues tokens for the hatchyard and ci accounts, hands them
+# to the installer as setup outputs, and deletes the initial admin secret so
+# the only way in is through those accounts and the gateway.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hatchyard-setup
+  namespace: argocd
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        hatchyard.dev/role: setup
+    spec:
+      serviceAccountName: hatchyard-setup
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: setup
+          image: python:3.12-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: ARGOCD_URL
+              value: http://argocd-server
+            - name: OUTPUT_SECRET
+              value: hatchyard-setup-output
+          command: ["python3", "-I", "-c"]
+          args:
+            - |
+              import base64, json, os, ssl, time, urllib.request
+              sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+              ns = open(f"{sa}/namespace").read().strip()
+              k8s_token = open(f"{sa}/token").read().strip()
+              ctx = ssl.create_default_context(cafile=f"{sa}/ca.crt")
+              api = "https://kubernetes.default.svc"
+              def k8s(method, path, body=None):
+                  req = urllib.request.Request(api + path, data=json.dumps(body).encode() if body else None, method=method)
+                  req.add_header("Authorization", "Bearer " + k8s_token)
+                  req.add_header("Content-Type", "application/json")
+                  return urllib.request.urlopen(req, timeout=30, context=ctx)
+              initial = json.load(k8s("GET", f"/api/v1/namespaces/{ns}/secrets/argocd-initial-admin-secret"))
+              admin_pw = base64.b64decode(initial["data"]["password"]).decode()
+              url = os.environ["ARGOCD_URL"].rstrip("/")
+              def argo(method, path, body=None, token=None):
+                  req = urllib.request.Request(url + path, data=json.dumps(body).encode() if body is not None else None, method=method)
+                  req.add_header("Content-Type", "application/json")
+                  if token:
+                      req.add_header("Authorization", "Bearer " + token)
+                  return json.load(urllib.request.urlopen(req, timeout=30))
+              for attempt in range(60):
+                  try:
+                      session = argo("POST", "/api/v1/session", {"username": "admin", "password": admin_pw})["token"]
+                      break
+                  except Exception:
+                      time.sleep(10)
+              else:
+                  raise SystemExit("ArgoCD did not accept a sign-in in ten minutes")
+              outputs = {}
+              for account in ("hatchyard", "ci"):
+                  outputs[account] = argo("POST", f"/api/v1/account/{account}/token", {"name": "hatchyard-install"}, session)["token"]
+              name = os.environ["OUTPUT_SECRET"]
+              secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns}, "type": "Opaque",
+                        "data": {"api-token": base64.b64encode(outputs["hatchyard"].encode()).decode(),
+                                 "ci-token": base64.b64encode(outputs["ci"].encode()).decode()}}
+              try:
+                  k8s("PUT", f"/api/v1/namespaces/{ns}/secrets/{name}", secret)
+              except urllib.error.HTTPError as e:
+                  if e.code != 404:
+                      raise
+                  k8s("POST", f"/api/v1/namespaces/{ns}/secrets", secret)
+              # The initial admin password has done its job.
+              try:
+                  k8s("DELETE", f"/api/v1/namespaces/{ns}/secrets/argocd-initial-admin-secret")
+              except urllib.error.HTTPError as e:
+                  if e.code != 404:
+                      raise
+              print("argocd setup: the hatchyard and ci accounts are ready; the initial admin secret is gone")

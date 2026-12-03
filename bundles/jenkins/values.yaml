@@ -1,0 +1,76 @@
+# Helm values for the jenkins/jenkins chart. Everything Jenkins needs to know
+# arrives as environment; the configuration-as-code files in the image read
+# it. Secrets come through the gateway's store and are quoted here, never
+# written into files Jenkins keeps.
+controller:
+  image:
+    registry: ghcr.io
+    repository: hatch-work/hatchyard-jenkins
+    tag: "2.504.3"
+  installPlugins: false
+  JCasC:
+    defaultConfig: false
+    configScripts: {}
+  jenkinsUrl: https://{{ .Host }}/
+  containerEnv:
+    - name: CASC_JENKINS_CONFIG
+      value: /usr/share/jenkins/ref/casc
+    - name: JENKINS_ADMIN_USER
+      value: admin
+    - name: JENKINS_ADMIN_PASSWORD
+      value: {{ .Secret "admin-password" | quote }}
+    - name: JENKINS_URL
+      value: https://{{ .Host }}/
+    - name: GITEA_URL
+      value: https://gitea.{{ .Domain }}
+    - name: GITEA_USER
+      value: hatchyard-ci
+    - name: GITEA_TOKEN
+      value: {{ .Shared "gitea" "ci-token" | quote }}
+    - name: REGISTRY
+      value: gitea.{{ .Domain }}
+    - name: AUDIT_WEBHOOK_TOKEN
+      value: {{ .Secret "webhook-token" | quote }}
+    - name: HATCHYARD_SCANS_URL
+      value: https://yard.{{ .Domain }}/api/scans
+    - name: HATCHYARD_SCANS_KEY
+      value: {{ .Secret "scans-key" | quote }}
+    - name: POLICY_BLOCK_ON
+      value: {{ .Set "block_on" "critical" | quote }}
+    - name: AUDIT_SKIP_ORGS
+      value: {{ .Set "skip_orgs" "" | quote }}
+    - name: ARGOCD_URL
+      value: https://argocd.{{ .Domain }}
+    - name: ARGOCD_TOKEN
+      value: {{ .Shared "argocd" "ci-token" | quote }}
+    - name: KUBERNETES_NAMESPACE
+      value: jenkins
+  ingress:
+    enabled: false
+  resources:
+    requests: { cpu: "250m", memory: "1Gi" }
+    limits: { cpu: "2", memory: "3Gi" }
+  containerSecurityContext:
+    runAsUser: 0
+    runAsGroup: 0
+    readOnlyRootFilesystem: false
+    allowPrivilegeEscalation: false
+  podSecurityContextOverride:
+    runAsNonRoot: false
+    seccompProfile:
+      type: RuntimeDefault
+  healthProbes: true
+  probes:
+    startupProbe:
+      failureThreshold: 60
+      periodSeconds: 10
+agent:
+  enabled: false
+persistence:
+  enabled: true
+  size: 20Gi
+rbac:
+  create: true
+  readSecrets: false
+serviceAccount:
+  create: true

@@ -2,7 +2,7 @@ name: jenkins
 version: 2.504.3
 revision: 1
 summary: "Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to ArgoCD when the policy allows."
-requires: [gitea]
+requires: [gitea, argocd]
 
 install:
   helm:
@@ -18,6 +18,8 @@ secrets:
     length: 32
   - name: webhook-token
     length: 32
+  - name: scans-key
+    length: 48
 
 setup:
   job: setup.yaml
