@@ -166,20 +166,46 @@ func fileExists(p string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// EnsureNamespace creates ns if it does not exist.
+// podSecurityEnforce is the label that sets the pod security level a
+// namespace enforces.
+const podSecurityEnforce = podSecurityPrefix + "enforce"
+
+// bundlePodSecurity is the pod security level of every bundle namespace.
+const bundlePodSecurity = "baseline"
+
+// EnsureNamespace creates ns if it does not exist. The namespace always
+// enforces the baseline pod security level: an existing namespace with
+// another level, or none, is updated.
 func (k *Kube) EnsureNamespace(ctx context.Context, ns string) error {
 	got, err := k.typed.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
 	if err == nil {
 		if got.Status.Phase == corev1.NamespaceTerminating {
 			return fmt.Errorf("namespace %s is still being deleted. Wait a minute and try again", ns)
 		}
+		if got.Labels[podSecurityEnforce] == bundlePodSecurity {
+			return nil
+		}
+		if got.Labels == nil {
+			got.Labels = map[string]string{}
+		}
+		got.Labels[podSecurityEnforce] = bundlePodSecurity
+		if _, err := k.typed.CoreV1().Namespaces().Update(ctx, got, metav1.UpdateOptions{FieldManager: fieldManager}); err != nil {
+			return fmt.Errorf("could not set the pod security level of namespace %s: %w", ns, err)
+		}
 		return nil
 	}
 	if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("could not look up namespace %s: %w", ns, err)
 	}
-	_, err = k.typed.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	_, err = k.typed.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:   ns,
+		Labels: map[string]string{podSecurityEnforce: bundlePodSecurity},
+	}}, metav1.CreateOptions{FieldManager: fieldManager})
+	if apierrors.IsAlreadyExists(err) {
+		// Created by someone else between the look-up and now: label it.
+		return k.EnsureNamespace(ctx, ns)
+	}
+	if err != nil {
 		return fmt.Errorf("could not create namespace %s: %w", ns, err)
 	}
 	return nil
@@ -260,6 +286,28 @@ func (k *Kube) check(ns string, obj *unstructured.Unstructured, i int) (planned,
 		return planned{}, fmt.Errorf("%s/%s asks for namespace %s, but this bundle installs into %s", kind, name, obj.GetNamespace(), ns)
 	}
 	return planned{obj: obj, mapping: mapping}, nil
+}
+
+// applySystem applies every document in manifests through
+// applySystemObject. Like it, it skips the bundle allow-list, so it must
+// only be given fixed objects that Hatchyard itself builds.
+func (k *Kube) applySystem(ctx context.Context, manifests []byte) error {
+	dec := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifests), 4096)
+	for i := 1; ; i++ {
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("document %d of Hatchyard's own manifests is not valid YAML: %v", i, err)
+		}
+		if len(doc) == 0 {
+			continue
+		}
+		if err := k.applySystemObject(ctx, &unstructured.Unstructured{Object: doc}); err != nil {
+			return err
+		}
+	}
 }
 
 func (k *Kube) applyOne(ctx context.Context, p planned) error {

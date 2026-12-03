@@ -111,6 +111,55 @@ func TestEnsureNamespaceIdempotent(t *testing.T) {
 	}
 }
 
+func TestEnsureNamespaceBaseline(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]*corev1.Namespace{
+		"new":            nil,
+		"existing plain": {ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{"team": "a"}}},
+		"existing privileged": {ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{
+			"pod-security.kubernetes.io/enforce": "privileged", "team": "a",
+		}}},
+	}
+	for name, pre := range cases {
+		t.Run(name, func(t *testing.T) {
+			var h *harness
+			if pre == nil {
+				h = newHarness(t)
+			} else {
+				h = newHarness(t, pre)
+			}
+			if err := h.kube.EnsureNamespace(ctx, "gitea"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := h.typed.CoreV1().Namespaces().Get(ctx, "gitea", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Labels["pod-security.kubernetes.io/enforce"] != "baseline" {
+				t.Fatalf("labels %v", got.Labels)
+			}
+			if pre != nil && got.Labels["team"] != "a" {
+				t.Fatalf("lost other labels: %v", got.Labels)
+			}
+		})
+	}
+}
+
+func TestEnsureNamespaceBaselineNoUpdateWhenSet(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{
+		"pod-security.kubernetes.io/enforce": "baseline",
+	}}}
+	h := newHarness(t, ns)
+	if err := h.kube.EnsureNamespace(context.Background(), "gitea"); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range h.typed.Actions() {
+		if a.GetVerb() == "update" || a.GetVerb() == "patch" {
+			t.Fatalf("unexpected %s", a.GetVerb())
+		}
+	}
+}
+
 func TestEnsureNamespaceTerminating(t *testing.T) {
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{Name: "gitea"},

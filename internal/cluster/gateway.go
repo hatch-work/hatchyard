@@ -1,0 +1,454 @@
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	"github.com/hatch-work/hatchyard/internal/config"
+)
+
+// Names of the gateway's objects. The gateway (internal/cli/serve.go) and
+// the installer agree on these.
+const (
+	gatewayNamespace    = "hatchyard"
+	gatewayName         = "hatchyard-gateway"
+	gatewayService      = "hatchyard"
+	gatewayDataPVC      = "hatchyard-data"
+	gatewayPolicyCM     = "hatchyard-policy"
+	gatewayMasterSecret = "hatchyard-master-key"
+	gatewayMasterKey    = "key"
+	gatewayBootSecret   = "hatchyard-bootstrap"
+	gatewayBootKey      = "operator-key-sha256"
+	gatewayPort         = 8080
+	gatewayUser         = 65532
+	gatewayMasterBytes  = 32
+	gatewayKeyBytes     = 32
+	gatewayKeyPrefix    = "hy_"
+)
+
+// healthPoll is how often WaitHealthy asks the gateway.
+const healthPoll = 2 * time.Second
+
+// healthRequestTimeout bounds one health check request.
+const healthRequestTimeout = 10 * time.Second
+
+// GatewayOpts configures the gateway Hatchyard installs. Image is the full
+// image reference, such as ghcr.io/hatch-work/hatchyard:v0.2.0.
+type GatewayOpts struct {
+	Domain, Image, IngressClass string
+	Policy                      []byte
+}
+
+var gatewayLabels = map[string]string{
+	"app.kubernetes.io/name":       gatewayName,
+	"app.kubernetes.io/managed-by": "hatchyard",
+}
+
+func gatewayLabelSet() map[string]string {
+	out := make(map[string]string, len(gatewayLabels))
+	for k, v := range gatewayLabels {
+		out[k] = v
+	}
+	return out
+}
+
+func objMeta(name, ns string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: gatewayLabelSet()}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// gatewayObjects builds the gateway's objects, the Namespace first.
+func gatewayObjects(o GatewayOpts) ([]any, error) {
+	if err := config.ValidateDomain(o.Domain); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(o.Image) == "" || strings.ContainsAny(o.Image, " \t\r\n") {
+		return nil, fmt.Errorf("the gateway image %q is not a valid image reference", o.Image)
+	}
+	class := o.IngressClass
+	if class == "" {
+		class = "traefik"
+	}
+	host := "yard." + o.Domain
+
+	nsMeta := objMeta(gatewayNamespace, "")
+	nsMeta.Labels[podSecurityEnforce] = "restricted"
+	ns := &corev1.Namespace{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: nsMeta,
+	}
+
+	sa := &corev1.ServiceAccount{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
+		ObjectMeta: objMeta(gatewayName, gatewayNamespace),
+	}
+
+	role := &rbacv1.ClusterRole{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole"},
+		ObjectMeta: objMeta(gatewayName, ""),
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"namespaces", "pods"}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"deployments", "statefulsets"}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"patch"}},
+		},
+	}
+
+	binding := &rbacv1.ClusterRoleBinding{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRoleBinding"},
+		ObjectMeta: objMeta(gatewayName, ""),
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: gatewayName},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: gatewayName, Namespace: gatewayNamespace}},
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"},
+		ObjectMeta: objMeta(gatewayDataPVC, gatewayNamespace),
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+			},
+		},
+	}
+
+	cm := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: objMeta(gatewayPolicyCM, gatewayNamespace),
+		Data:       map[string]string{"policy.yaml": string(o.Policy)},
+	}
+
+	probe := func() *corev1.Probe {
+		return &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+				Path: "/healthz",
+				Port: intstr.FromInt32(gatewayPort),
+			}},
+			PeriodSeconds:    10,
+			FailureThreshold: 3,
+		}
+	}
+	container := corev1.Container{
+		Name:            "gateway",
+		Image:           o.Image,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Args:            []string{"serve"},
+		Ports:           []corev1.ContainerPort{{Name: "http", ContainerPort: gatewayPort, Protocol: corev1.ProtocolTCP}},
+		Env: []corev1.EnvVar{
+			{Name: "HATCHYARD_LISTEN", Value: fmt.Sprintf(":%d", gatewayPort)},
+			{Name: "HATCHYARD_DB", Value: "/var/lib/hatchyard/gateway.db"},
+			{Name: "HATCHYARD_POLICY", Value: "/etc/hatchyard/policy.yaml"},
+			{Name: "HATCHYARD_MASTER_KEY_FILE", Value: "/run/secrets/master/key"},
+			{Name: "HATCHYARD_BOOTSTRAP_KEY_SHA256", ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: gatewayBootSecret},
+					Key:                  gatewayBootKey,
+				},
+			}},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "data", MountPath: "/var/lib/hatchyard"},
+			{Name: "master-key", MountPath: "/run/secrets/master", ReadOnly: true},
+			{Name: "policy", MountPath: "/etc/hatchyard", ReadOnly: true},
+			{Name: "tmp", MountPath: "/tmp"},
+		},
+		ReadinessProbe: probe(),
+		LivenessProbe:  probe(),
+		SecurityContext: &corev1.SecurityContext{
+			RunAsNonRoot:             ptr(true),
+			RunAsUser:                ptr(int64(gatewayUser)),
+			RunAsGroup:               ptr(int64(gatewayUser)),
+			ReadOnlyRootFilesystem:   ptr(true),
+			AllowPrivilegeEscalation: ptr(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		},
+	}
+	podLabels := gatewayLabelSet()
+	dep := &appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: objMeta(gatewayName, gatewayNamespace),
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr(int32(1)),
+			// SQLite on a ReadWriteOnce volume: never two pods at once.
+			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": gatewayName}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: gatewayName,
+					SecurityContext: &corev1.PodSecurityContext{
+						RunAsNonRoot:   ptr(true),
+						RunAsUser:      ptr(int64(gatewayUser)),
+						RunAsGroup:     ptr(int64(gatewayUser)),
+						FSGroup:        ptr(int64(gatewayUser)),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+					},
+					Containers: []corev1.Container{container},
+					Volumes: []corev1.Volume{
+						{Name: "data", VolumeSource: corev1.VolumeSource{
+							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: gatewayDataPVC},
+						}},
+						{Name: "master-key", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+							SecretName:  gatewayMasterSecret,
+							Items:       []corev1.KeyToPath{{Key: gatewayMasterKey, Path: gatewayMasterKey}},
+							DefaultMode: ptr(int32(0o400)),
+						}}},
+						{Name: "policy", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{Name: gatewayPolicyCM},
+						}}},
+						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+					},
+				},
+			},
+		},
+	}
+
+	svc := &corev1.Service{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+		ObjectMeta: objMeta(gatewayService, gatewayNamespace),
+		Spec: corev1.ServiceSpec{
+			Selector: map[string]string{"app.kubernetes.io/name": gatewayName},
+			Ports: []corev1.ServicePort{{
+				Name: "http", Port: 80, TargetPort: intstr.FromInt32(gatewayPort), Protocol: corev1.ProtocolTCP,
+			}},
+		},
+	}
+
+	ingMeta := objMeta(gatewayService, gatewayNamespace)
+	ingMeta.Annotations = map[string]string{
+		"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",
+		"traefik.ingress.kubernetes.io/router.entrypoints":      "websecure",
+	}
+	ing := &networkingv1.Ingress{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
+		ObjectMeta: ingMeta,
+		Spec: networkingv1.IngressSpec{
+			IngressClassName: ptr(class),
+			TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}}},
+			Rules: []networkingv1.IngressRule{{
+				Host: host,
+				IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+					Paths: []networkingv1.HTTPIngressPath{{
+						Path:     "/",
+						PathType: ptr(networkingv1.PathTypePrefix),
+						Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
+							Name: gatewayService,
+							Port: networkingv1.ServiceBackendPort{Number: 80},
+						}},
+					}},
+				}},
+			}},
+		},
+	}
+
+	return []any{ns, sa, role, binding, pvc, cm, dep, svc, ing}, nil
+}
+
+// marshalDocs writes objs as one multi-document YAML stream.
+func marshalDocs(objs []any) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, obj := range objs {
+		b, err := sigsyaml.Marshal(obj)
+		if err != nil {
+			return nil, fmt.Errorf("could not build the gateway's manifests: %v", err)
+		}
+		buf.WriteString("---\n")
+		buf.Write(b)
+	}
+	return buf.Bytes(), nil
+}
+
+// GatewayManifests returns the gateway's objects as multi-document YAML:
+// the namespace hatchyard (pod security "restricted"), its service account
+// and cluster role, the data volume, the policy, the Deployment, the
+// Service, and the Ingress for yard.<domain>.
+func GatewayManifests(o GatewayOpts) ([]byte, error) {
+	objs, err := gatewayObjects(o)
+	if err != nil {
+		return nil, err
+	}
+	return marshalDocs(objs)
+}
+
+// EnsureGateway installs or updates the gateway. The master encryption key
+// is made once and never touched again. The first operator key is made
+// once too: only its SHA-256 is stored, and the key itself is returned
+// with created=true so it can be shown to the person exactly once. On
+// later runs it returns "" and false.
+func EnsureGateway(ctx context.Context, k *Kube, o GatewayOpts) (operatorKey string, created bool, err error) {
+	objs, err := gatewayObjects(o)
+	if err != nil {
+		return "", false, err
+	}
+	nsDoc, err := marshalDocs(objs[:1])
+	if err != nil {
+		return "", false, err
+	}
+	rest, err := marshalDocs(objs[1:])
+	if err != nil {
+		return "", false, err
+	}
+	if err := k.applySystem(ctx, nsDoc); err != nil {
+		return "", false, err
+	}
+	if err := ensureMasterKey(ctx, k); err != nil {
+		return "", false, err
+	}
+	operatorKey, created, err = ensureBootstrap(ctx, k)
+	if err != nil {
+		return "", false, err
+	}
+	if err := k.applySystem(ctx, rest); err != nil {
+		// The key's hash is stored, so a rerun will not show the key
+		// again. Hand it back anyway so the caller can still show it.
+		return operatorKey, created, err
+	}
+	return operatorKey, created, nil
+}
+
+// ensureMasterKey creates the master key Secret when it is absent. An
+// existing one is never written, not even by an apply, so its data cannot
+// be replaced.
+func ensureMasterKey(ctx context.Context, k *Kube) error {
+	secrets := k.typed.CoreV1().Secrets(gatewayNamespace)
+	got, err := secrets.Get(ctx, gatewayMasterSecret, metav1.GetOptions{})
+	if err == nil {
+		if len(got.Data[gatewayMasterKey]) != gatewayMasterBytes {
+			return fmt.Errorf("The secret %s in namespace %s does not hold a %d-byte key under %q. Hatchyard does not change it, because the gateway's stored tokens are encrypted with it.", gatewayMasterSecret, gatewayNamespace, gatewayMasterBytes, gatewayMasterKey)
+		}
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("could not look up the gateway's master key secret: %w", err)
+	}
+	key := make([]byte, gatewayMasterBytes)
+	if _, err := rand.Read(key); err != nil {
+		return fmt.Errorf("could not make the gateway's master key: %v", err)
+	}
+	_, err = secrets.Create(ctx, &corev1.Secret{
+		ObjectMeta: objMeta(gatewayMasterSecret, gatewayNamespace),
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{gatewayMasterKey: key},
+	}, metav1.CreateOptions{FieldManager: fieldManager})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("could not save the gateway's master key: %w", err)
+	}
+	return nil
+}
+
+var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// newOperatorKey makes an operator key in the gateway's format ("hy_" and
+// 32 random bytes in unpadded base64url) and its hex SHA-256, the same
+// hash the gateway computes of a presented key (gateway.HashKey).
+func newOperatorKey() (key, hash string, err error) {
+	raw := make([]byte, gatewayKeyBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", fmt.Errorf("could not make the operator key: %v", err)
+	}
+	key = gatewayKeyPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(key))
+	return key, hex.EncodeToString(sum[:]), nil
+}
+
+// ensureBootstrap creates the bootstrap Secret with the hash of a new
+// operator key when it is absent, and returns the key. The key itself is
+// never stored or logged.
+func ensureBootstrap(ctx context.Context, k *Kube) (string, bool, error) {
+	secrets := k.typed.CoreV1().Secrets(gatewayNamespace)
+	got, err := secrets.Get(ctx, gatewayBootSecret, metav1.GetOptions{})
+	if err == nil {
+		if !sha256HexPattern.Match(got.Data[gatewayBootKey]) {
+			return "", false, fmt.Errorf("The secret %s in namespace %s has no valid %s, so the gateway cannot start. Delete it (kubectl -n %s delete secret %s) and run hatchyard up again to make a new operator key.", gatewayBootSecret, gatewayNamespace, gatewayBootKey, gatewayNamespace, gatewayBootSecret)
+		}
+		return "", false, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return "", false, fmt.Errorf("could not look up the gateway's bootstrap secret: %w", err)
+	}
+	key, hash, err := newOperatorKey()
+	if err != nil {
+		return "", false, err
+	}
+	_, err = secrets.Create(ctx, &corev1.Secret{
+		ObjectMeta: objMeta(gatewayBootSecret, gatewayNamespace),
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{gatewayBootKey: []byte(hash)},
+	}, metav1.CreateOptions{FieldManager: fieldManager})
+	if apierrors.IsAlreadyExists(err) {
+		// Another run made it first; its key is the one that counts.
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("could not save the operator key's hash: %w", err)
+	}
+	return key, true, nil
+}
+
+// WaitHealthy polls GET url+"/healthz" until it answers 200 with the body
+// "ok", or timeout passes.
+func WaitHealthy(ctx context.Context, url string, timeout time.Duration) error {
+	return waitHealthy(ctx, &http.Client{Timeout: healthRequestTimeout}, url, timeout, healthPoll)
+}
+
+func waitHealthy(ctx context.Context, client *http.Client, url string, timeout, interval time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	target := strings.TrimRight(url, "/") + "/healthz"
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if healthy(ctx, client, target) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("The gateway at %s did not answer within %s.", url, timeout)
+			}
+			return fmt.Errorf("Stopped waiting for the gateway at %s.", url)
+		case <-t.C:
+		}
+	}
+}
+
+// healthy reports whether one GET of target answers 200 "ok".
+func healthy(ctx context.Context, client *http.Client, target string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return false
+	}
+	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
+}
