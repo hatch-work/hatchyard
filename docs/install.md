@@ -1,7 +1,7 @@
 # Install Hatchyard
 
 This guide takes you from an empty Linux box to a running gateway with Gitea,
-Jenkins and ArgoCD behind it. It takes about twenty minutes, most of it waiting.
+Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take longer.
 
 ## What you need
 
@@ -16,6 +16,30 @@ Jenkins and ArgoCD behind it. It takes about twenty minutes, most of it waiting.
 Make the DNS records first. The certificates (HTTPS) can only be issued once
 the names point at the box.
 
+Installing Kubernetes needs Linux. On another system, `up` stops with:
+`Installing Kubernetes needs Linux. On this machine, pass --kubeconfig for an existing cluster.`
+
+## Get the program
+
+The release download is not live yet, so for now build `hatchyard` from source.
+You need Go 1.27 or newer.
+
+```sh
+git clone https://github.com/hatch-work/hatchyard
+cd hatchyard
+go build -o hatchyard ./cmd/hatchyard
+sudo install hatchyard /usr/local/bin/
+```
+
+A one-line installer will replace these steps.
+
+**Important:** a build from source is a development build. It does not know
+which gateway image to install, so `up` stops with "This is a development build
+of hatchyard, so it does not know which gateway image to install. Name one with
+--gateway-image". There is no published gateway image yet, so a complete
+install cannot work until the first release publishes it. Until then, this guide
+shows what the install will look like.
+
 ## Install the gateway
 
 Run this on the box:
@@ -24,7 +48,9 @@ Run this on the box:
 sudo hatchyard up --domain example.com --email you@example.com
 ```
 
-Your email is used for Let's Encrypt certificates and for scan alerts.
+When Hatchyard installs k3s, your email is used for Let's Encrypt certificates
+and for scan alerts. With `--kubeconfig` it only goes into the default policy's
+notify list.
 
 What happens:
 
@@ -45,6 +71,10 @@ This key is shown once. It is also saved, readable only by root, at /etc/hatchya
 
 The key is shown once. A copy is saved at `/etc/hatchyard/operator.key`, and
 only root can read it. Keep your own copy somewhere safe too.
+
+The key file is readable only by root, so run the later commands as root: type
+`sudo -i`, then the commands. With the default folder no exports are needed.
+If you do use the exports, `sudo` drops them unless you run `sudo -E`.
 
 It then prints two lines to run in your shell before the other `hatchyard`
 commands. They look like this:
@@ -71,8 +101,11 @@ hatchyard up --domain example.com --email you@example.com --kubeconfig /path/to/
 If your cluster does not use Traefik, add `--ingress-class <name>`. The
 default is `traefik`.
 
-With your own cluster, Hatchyard does not set up certificates for you. Your
-cluster must already issue them for the addresses above.
+With your own cluster, Hatchyard does not set up certificates. The cluster
+must run Traefik (or the ingress class you name) with a Let's Encrypt
+certificate resolver called exactly `letsencrypt`, because the gateway and each
+tool ask for that resolver by name. Without it, the addresses get no
+certificates and `up` ends with "does not answer".
 
 ## Add the tools
 
@@ -82,8 +115,12 @@ Add Gitea first:
 hatchyard add gitea
 ```
 
-When it finishes it prints `gitea is ready at https://gitea.example.com` and a
-line showing how to give an AI access.
+When it finishes it prints:
+
+```
+gitea is ready at https://gitea.example.com
+Give an AI access with: hatchyard keys create --name claude --grant gitea:read,write
+```
 
 Then add the others. Some tools need others first:
 
@@ -142,7 +179,7 @@ hatchyard remove gitea --purge
 ```
 
 You are asked to type the tool's name to confirm. Without a terminal, add
-`--yes`. You cannot remove a tool that another one needs: remove `jenkins`
+`--yes`. The `--yes` flag only matters together with `--purge`. You cannot remove a tool that another one needs: remove `jenkins`
 before `gitea`.
 
 ## When an address does not answer yet
@@ -172,14 +209,17 @@ run the same command again. It will not make a second operator key.
 - The gateway runs in the Kubernetes namespace `hatchyard`.
 - Each tool gets its own namespace, named after it.
 
-To keep these files somewhere else, pass `--config-dir <folder>` to any of the
-commands above.
+To keep these files somewhere else, pass `--config-dir <folder>` to `up`, `add`,
+`remove`, `status` or `upgrade` (or set `HATCHYARD_CONFIG_DIR`). The `keys` and
+`logs` commands use `--operator-key-file` and `--gateway` instead (or
+`HATCHYARD_OPERATOR_KEY_FILE` and `HATCHYARD_GATEWAY`).
 
 ## Trust
 
-Anyone who can change Secrets in a tool's namespace, or who is a cluster admin,
-can change what the gateway stores for that tool. Keep cluster admin access to
-yourself.
+Hatchyard keeps each tool's tokens in the gateway, and a bundle's setup hands
+them over through Kubernetes Secrets in that bundle's namespace. Anyone who can
+edit Secrets there, or who is a cluster admin, could change what the gateway
+uses. Keep that access to yourself.
 
 ## Next
 

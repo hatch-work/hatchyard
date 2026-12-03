@@ -18,7 +18,7 @@ Grants are `bundle:scope`. Each bundle's page lists its scopes; most bundles
 define `read` and `write`. A key with no grant for a tool cannot see that
 tool, let alone call it.
 
-For a key that can use Gitea, read and write, run:
+To give it Gitea only:
 
 ```sh
 hatchyard keys create --name claude --grant gitea:read,write
