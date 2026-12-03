@@ -1,4 +1,8 @@
 bundles:
+  - name: argocd
+    version: 3.1.0
+    revision: 1
+    summary: 'Deploys your applications to the cluster from Git: ArgoCD keeps what runs equal to what the repository says, and the gateway lets an AI create, sync and watch applications.'
   - name: gitea
     version: 1.22.6
     revision: 1

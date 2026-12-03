@@ -1,0 +1,37 @@
+name: argocd
+version: 3.1.0
+revision: 1
+summary: "Deploys your applications to the cluster from Git: ArgoCD keeps what runs equal to what the repository says, and the gateway lets an AI create, sync and watch applications."
+requires: [gitea]
+
+install:
+  helm:
+    repo: https://argoproj.github.io/argo-helm
+    chart: argo-cd
+    version: 8.3.0
+    values: values.yaml
+  manifests: []
+  ingressClass: traefik
+
+secrets: []
+
+setup:
+  job: setup.yaml
+  outputs: [api-token]
+
+health:
+  http: https://{{ .Host }}/healthz
+  timeout: 15m
+
+hosts:
+  - name: argocd
+    service: argocd-server
+    port: 80
+
+tools:
+  custom: tools.yaml
+
+scopes:
+  read: [app_list, app_get]
+  deploy: [app_create, app_sync, deploy_and_wait]
+  admin: [app_delete]

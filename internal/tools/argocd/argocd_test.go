@@ -1,0 +1,175 @@
+package argocd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// fakeArgo is enough of ArgoCD's API for deploy_and_wait: get, create, sync,
+// and a health that flips after a number of polls.
+type fakeArgo struct {
+	mu        sync.Mutex
+	apps      map[string]map[string]any
+	syncs     int
+	polls     int
+	healthyAt int // after this many gets the app reports Healthy/Synced
+	auth      []string
+	fail      int // status to answer with for every request, 0 = ok
+}
+
+func (f *fakeArgo) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.auth = append(f.auth, r.Header.Get("Authorization"))
+		if f.fail != 0 {
+			w.WriteHeader(f.fail)
+			w.Write([]byte(`{"error":"token tok-secret is not valid"}`))
+			return
+		}
+		var app map[string]any
+		json.NewDecoder(r.Body).Decode(&app)
+		name := app["metadata"].(map[string]any)["name"].(string)
+		f.apps[name] = app
+		json.NewEncoder(w).Encode(app)
+	})
+	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.auth = append(f.auth, r.Header.Get("Authorization"))
+		if f.fail != 0 {
+			w.WriteHeader(f.fail)
+			w.Write([]byte(`{"error":"token tok-secret is not valid"}`))
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
+		name, action, _ := strings.Cut(rest, "/")
+		app, ok := f.apps[name]
+		switch {
+		case action == "sync" && r.Method == "POST":
+			if !ok {
+				w.WriteHeader(404)
+				return
+			}
+			f.syncs++
+			json.NewEncoder(w).Encode(app)
+		case r.Method == "GET":
+			if !ok {
+				w.WriteHeader(404)
+				w.Write([]byte(`{"error":"applications.argoproj.io \"` + name + `\" not found"}`))
+				return
+			}
+			f.polls++
+			health, sync := "Progressing", "OutOfSync"
+			if f.polls >= f.healthyAt {
+				health, sync = "Healthy", "Synced"
+			}
+			out := map[string]any{"metadata": app["metadata"], "spec": app["spec"], "status": map[string]any{"health": map[string]any{"status": health}, "sync": map[string]any{"status": sync, "revision": "abc123"}}}
+			json.NewEncoder(w).Encode(out)
+		default:
+			w.WriteHeader(405)
+		}
+	})
+	return mux
+}
+
+func newFake(t *testing.T, healthyAt int) (*fakeArgo, *httptest.Server) {
+	f := &fakeArgo{apps: map[string]map[string]any{}, healthyAt: healthyAt}
+	srv := httptest.NewServer(f.handler())
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func deploy(t *testing.T, srv *httptest.Server, args string, timeout time.Duration) (map[string]any, error) {
+	t.Helper()
+	e := &Executor{Poll: 5 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := e.Invoke(ctx, json.RawMessage(`{"kind":"argocd","op":"deploy_and_wait","url":"`+srv.URL+`","auth":{"secret":"api-token"}}`), "tok-secret", json.RawMessage(args))
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	json.Unmarshal(out, &m)
+	return m, nil
+}
+
+const deployJSON = `{"name":"site","repo_url":"https://gitea.example/acme/site-deploy.git","path":"deploy","namespace":"acme-site","revision":"main"}`
+
+func TestDeployAndWaitCreatesSyncsAndWaits(t *testing.T) {
+	f, srv := newFake(t, 3)
+	out, err := deploy(t, srv, deployJSON, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["health"] != "Healthy" || out["sync"] != "Synced" || out["created"] != true || out["name"] != "site" {
+		t.Fatalf("result = %v", out)
+	}
+	if f.syncs != 1 || len(f.apps) != 1 {
+		t.Fatalf("syncs=%d apps=%d", f.syncs, len(f.apps))
+	}
+	spec := f.apps["site"]["spec"].(map[string]any)
+	src := spec["source"].(map[string]any)
+	dest := spec["destination"].(map[string]any)
+	if src["repoURL"] != "https://gitea.example/acme/site-deploy.git" || src["path"] != "deploy" || src["targetRevision"] != "main" || dest["namespace"] != "acme-site" {
+		t.Fatalf("spec = %v", spec)
+	}
+	if spec["syncPolicy"] == nil {
+		t.Fatal("no sync policy: created namespaces and self-heal should be set")
+	}
+	for _, a := range f.auth {
+		if a != "Bearer tok-secret" {
+			t.Fatalf("auth = %q", a)
+		}
+	}
+}
+
+func TestDeployAndWaitSkipsCreateForAnExistingApp(t *testing.T) {
+	f, srv := newFake(t, 1)
+	f.apps["site"] = map[string]any{"metadata": map[string]any{"name": "site"}, "spec": map[string]any{"source": map[string]any{}, "destination": map[string]any{}}}
+	out, err := deploy(t, srv, deployJSON, 5*time.Second)
+	if err != nil || out["created"] != false || f.syncs != 1 {
+		t.Fatalf("out=%v err=%v syncs=%d", out, err, f.syncs)
+	}
+}
+
+func TestDeployAndWaitTimesOutWithTheLastHealth(t *testing.T) {
+	_, srv := newFake(t, 1000)
+	_, err := deploy(t, srv, `{"name":"site","repo_url":"https://gitea.example/a/b.git","path":".","namespace":"n","timeout":1}`, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "did not become healthy") || !strings.Contains(err.Error(), "Progressing") {
+		t.Fatalf("timeout error = %v", err)
+	}
+}
+
+func TestDeployAndWaitValidatesArguments(t *testing.T) {
+	_, srv := newFake(t, 1)
+	for _, args := range []string{`{}`, `{"name":"Bad Name","repo_url":"https://x/y.git","path":".","namespace":"n"}`, `{"name":"site","repo_url":"ftp://x/y.git","path":".","namespace":"n"}`, `{"name":"site","repo_url":"https://x/y.git","path":"../etc","namespace":"n"}`, `{"name":"site","repo_url":"https://x/y.git","path":".","namespace":"kube-system"}`} {
+		if _, err := deploy(t, srv, args, time.Second); err == nil {
+			t.Fatalf("accepted %s", args)
+		}
+	}
+}
+
+func TestErrorsHideTheTokenAndMapStatuses(t *testing.T) {
+	f, srv := newFake(t, 1)
+	f.fail = 401
+	_, err := deploy(t, srv, deployJSON, 5*time.Second)
+	var ue *gateway.UpstreamError
+	if !errors.As(err, &ue) || ue.Status != 401 || strings.Contains(ue.Body, "tok-secret") || !strings.Contains(ue.Body, "[redacted]") {
+		t.Fatalf("401 error = %v", err)
+	}
+	e := &Executor{}
+	if _, err := e.Invoke(context.Background(), json.RawMessage(`{"kind":"argocd","op":"frob","url":"`+srv.URL+`"}`), "", json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "frob") {
+		t.Fatalf("unknown op = %v", err)
+	}
+}

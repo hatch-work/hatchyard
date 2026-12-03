@@ -1,0 +1,93 @@
+# The ArgoCD tools an AI can call through the gateway, against ArgoCD's REST
+# API with the hatchyard account's token (made by the setup job; it never
+# leaves the gateway). The composite deploy_and_wait lives in the gateway's
+# argocd executor and is registered by serve.
+- name: app_list
+  description: List the applications ArgoCD manages with their sync and health state.
+  upstream:
+    kind: http
+    method: GET
+    url: "https://{{ .Host }}/api/v1/applications"
+    query: { fields: "items.metadata.name,items.spec.source.repoURL,items.spec.destination.namespace,items.status.sync.status,items.status.health.status" }
+    body: none
+    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+
+- name: app_get
+  description: One application in detail: where it deploys from, where to, and whether what runs matches the repository.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+    required: [name]
+  upstream:
+    kind: http
+    method: GET
+    url: "https://{{ .Host }}/api/v1/applications/{name}"
+    body: none
+    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+
+- name: app_create
+  description: Create an application that deploys a Git repository's manifests (plain YAML or kustomize) into a namespace, with automatic sync and pruning off.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "A short name, lower-case letters, digits and dashes" }
+      repo_url: { type: string, description: "The https Git URL of the repository with the manifests" }
+      path: { type: string, description: "The folder inside the repository, for example deploy" }
+      namespace: { type: string, description: "The namespace to deploy into; it is created if missing" }
+      revision: { type: string, description: "Branch or tag, default main" }
+    required: [name, repo_url, path, namespace]
+  upstream:
+    kind: http
+    method: POST
+    url: "https://{{ .Host }}/api/v1/applications"
+    body: '{"metadata":{"name":"{name}"},"spec":{"project":"default","source":{"repoURL":"{repo_url}","path":"{path}","targetRevision":"{revision}"},"destination":{"server":"https://kubernetes.default.svc","namespace":"{namespace}"},"syncPolicy":{"automated":{"prune":false,"selfHeal":true},"syncOptions":["CreateNamespace=true"]}}}'
+    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+
+- name: app_sync
+  description: Tell ArgoCD to apply the repository's current state to the cluster now.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+    required: [name]
+  upstream:
+    kind: http
+    method: POST
+    url: "https://{{ .Host }}/api/v1/applications/{name}/sync"
+    body: '{"prune":false}'
+    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+
+- name: app_delete
+  description: Remove an application from ArgoCD. What it deployed stays in the cluster unless cascade is asked for.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+      cascade: { type: boolean, description: "Also delete what it deployed (default false)" }
+    required: [name]
+  upstream:
+    kind: http
+    method: DELETE
+    url: "https://{{ .Host }}/api/v1/applications/{name}"
+    query: { cascade: "{cascade}" }
+    body: none
+    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+
+- name: deploy_and_wait
+  description: Deploy a repository's manifests and wait until the application is healthy: creates the application if it does not exist, syncs it, and reports the final health and sync state (up to 10 minutes).
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "A short name, lower-case letters, digits and dashes" }
+      repo_url: { type: string, description: "The https Git URL of the repository with the manifests" }
+      path: { type: string, description: "The folder inside the repository, for example deploy" }
+      namespace: { type: string, description: "The namespace to deploy into; created if missing" }
+      revision: { type: string, description: "Branch or tag, default main" }
+      timeout: { type: integer, description: "Seconds to wait for a healthy application, default 300, at most 600" }
+    required: [name, repo_url, path, namespace]
+  upstream:
+    kind: argocd
+    op: deploy_and_wait
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }

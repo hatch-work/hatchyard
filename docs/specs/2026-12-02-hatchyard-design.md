@@ -108,6 +108,8 @@ Two ways a tool reaches MCP:
 
 The audit pipeline leaves Hatch and lives here: `gitleaks` on the repository, `semgrep` on the code, Trivy on the built image, the summarizer and the notifier, driven by one Jenkinsfile for every project type. Jenkins posts each result to the gateway (`POST /api/scans`, bearer key with the `jenkins:report` scope); the gateway stores it against the repository and image digest, and exposes `scans.latest` and `scans.list` as MCP tools so an AI can read the findings and fix them.
 
+The Jenkins bundle also carries a `build` job, started by a person or an AI (`jenkins.build_start`): kaniko builds the repository's Dockerfile in its own pod (baseline pod security, no Docker socket; kaniko fetches the source from Gitea itself), pushes the image to Gitea's container registry as `gitea.<domain>/yard/<repo>:<sha>`, Trivy scans the pushed image, the policy decides, and when it allows, the image is set by digest on the ArgoCD application and synced. A blocked image is never handed to ArgoCD and the commit status says why.
+
 Enforcement in v1 is in the pipeline: when `policy.yaml` says `block_on: critical` and the image has a critical finding, the pipeline does not update the ArgoCD application, and the result says so. An in-cluster admission gate (Trivy Operator plus Kyverno) is a later bundle; it is the right long-term gate because it applies however an image was built, but it is not needed to ship v1.
 
 ### 3.6 TLS and hosts
@@ -168,7 +170,7 @@ policy:                          # defaults this bundle contributes to policy.ya
     block_on: critical
 ```
 
-Rules: `name` is `[a-z][a-z0-9-]*`; tool names are the operationId in snake_case prefixed by `name.`; every tool must appear in at least one scope or it is not exposed; secrets referenced by templates must be declared; `requires` must form no cycle. The loader reports the file, line and rule for every violation.
+Rules: `name` is `[a-z][a-z0-9-]*`; tool names are the operationId in snake_case prefixed by `name.`; every tool must appear in at least one scope or it is not exposed; secrets referenced by templates must be declared; `requires` must form no cycle. `shares` lists secrets of this bundle that bundles requiring it may read during their own install, with `{{ .Shared "<bundle>" "<name>" }}`; a bundle may read only what a bundle in its `requires` shares. A shared secret is issued to a dedicated account with the least rights the consumer needs (the Gitea bundle shares a `ci-token` that can push code and images, and a read-only `argocd-token`), never the provider's admin token. Every `.Set`, `.Secret`, `.Shared` and `.Email` in a bundle's YAML ends with `| quote`. The loader reports the file, line and rule for every violation.
 
 ## 5. Install config and policy
 
@@ -236,7 +238,7 @@ Each is its own plan and ships working, tested software.
 
 1. **Gateway core.** Client keys, grants, audit log, secret store, SQLite, `/mcp` with the Go SDK, limits, redaction, against a fake tool. `hatchyard serve` and `hatchyard keys`.
 2. **Bundles and the installer.** Manifest schema and loader, embedded marketplace, install steps, `cluster` package (k3s or kubeconfig, Traefik and ACME), the Gitea bundle with OpenAPI tools, `hatchyard up / add / remove / status`.
-3. **Jenkins and ArgoCD.** The Jenkins bundle with the scan pipeline moved from Hatch (`deploy/jenkins/audit`), scan results into the gateway, `policy.yaml` enforcement in the pipeline, the ArgoCD bundle with hand-written deploy tools, `hatchyard upgrade`.
+3. **Jenkins and ArgoCD.** The Jenkins bundle with the scan pipeline moved from Hatch (`deploy/jenkins/audit`) and the build pipeline, scan results into the gateway, `policy.yaml` enforcement in the pipeline, the ArgoCD bundle with hand-written tools and the deploy-and-wait executor, the kube tools. (`hatchyard upgrade` moved to plan 2, with the installer.)
 4. **Release and demo.** GitHub release pipeline (signed checksums), `deploy/install.sh`, hatchyard.dev with the install line and the guides, the recorded demo, the `live_test`.
 
 Later, in order of pull: Hatch's migration onto the gateway (a Hatch plan), the admission-gate bundle, hosted installs, more bundles (Postgres, object storage, a mail relay), third-party bundles with signing.
