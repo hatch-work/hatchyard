@@ -102,7 +102,16 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 			if v == "" || v == "." || v == ".." {
 				return nil, fmt.Errorf("argument %q is not a valid path segment", p.Name)
 			}
-			path = strings.ReplaceAll(path, "{"+p.Name+"}", url.PathEscape(v))
+			esc := url.PathEscape(v)
+			if strings.HasSuffix(up.Path, "{"+p.Name+"}") {
+				// The last parameter, with nothing after it, may be a path of
+				// several parts, such as a file in a repository.
+				var err error
+				if esc, err = escapePathParts(v); err != nil {
+					return nil, fmt.Errorf("argument %q %v", p.Name, err)
+				}
+			}
+			path = strings.ReplaceAll(path, "{"+p.Name+"}", esc)
 		case "query":
 			if present {
 				query.Set(p.Name, argText(raw))
@@ -218,6 +227,20 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	}
 	out, _ := json.Marshal(string(data))
 	return out, nil
+}
+
+// escapePathParts escapes each "/"-separated part of v on its own and joins
+// them with "/". It refuses an empty, "." or ".." part, which also refuses
+// a "/" at the start or end, so the path cannot climb out of its place.
+func escapePathParts(v string) (string, error) {
+	parts := strings.Split(v, "/")
+	for i, s := range parts {
+		if s == "" || s == "." || s == ".." {
+			return "", errors.New(`is not a valid path: use parts separated by single slashes, with no "." or ".." part and no slash at the start or end`)
+		}
+		parts[i] = url.PathEscape(s)
+	}
+	return strings.Join(parts, "/"), nil
 }
 
 // argText is a string argument unquoted, or any other value as its JSON text.
