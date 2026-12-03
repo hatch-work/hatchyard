@@ -62,7 +62,7 @@ func upgradeBundle(io IO, f installFlags, name string) int {
 	}
 	ctx, stop := installContext()
 	defer stop()
-	if err := env.addAndRecord(ctx, ops, m, env.target(nil)); err != nil {
+	if err := env.addAndRecord(ctx, ops, m, env.target(rec.Set)); err != nil {
 		return fail(io, err)
 	}
 	fmt.Fprintf(io.Stdout, "%s upgraded to %s (revision %d)\n", name, m.Version, m.Revision)

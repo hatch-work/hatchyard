@@ -70,15 +70,41 @@ func runStatus(args []string, io IO) int {
 		}(rows[i], hs[0])
 	}
 	wg.Wait()
+	for _, r := range rows {
+		if r[3] != "healthy" {
+			ok, unreachable = false, true
+		}
+	}
+	// A recorded bundle whose tools the gateway lacks, for example after an
+	// add that stopped before its last step. When the gateway cannot list
+	// them, the gateway line below says why.
+	if len(names) > 0 {
+		lctx, cancel := context.WithTimeout(ctx, statusGatewayWait)
+		registered, err := env.gw.ListBundles(lctx)
+		cancel()
+		if err == nil {
+			have := map[string]bool{}
+			for _, b := range registered {
+				have[b.Name] = true
+			}
+			for _, r := range rows {
+				if _, _, err := env.catalog.Get(r[0]); err != nil || have[r[0]] {
+					continue
+				}
+				note := "tools not registered yet — run: hatchyard add " + r[0]
+				if r[3] == "healthy" {
+					r[3] = note
+				} else {
+					r[3] += "; " + note
+				}
+				ok = false
+			}
+		}
+	}
 	if len(names) == 0 {
 		fmt.Fprintln(io.Stdout, "No tools installed yet. Add one with: hatchyard add gitea")
 	} else {
 		table(io.Stdout, []string{"BUNDLE", "VERSION", "HOST", "HEALTH"}, rows)
-		for _, r := range rows {
-			if r[3] != "healthy" {
-				ok, unreachable = false, true
-			}
-		}
 	}
 
 	// The gateway.

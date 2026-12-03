@@ -39,7 +39,7 @@ func TestAddRecordsRevision(t *testing.T) {
 	for _, want := range []string{
 		"[1/7] create the namespace argocd",
 		"argocd is ready at https://argocd.example.com",
-		"Give an AI access with: hatchyard keys create --name claude --grant argocd:read,write",
+		"Give an AI access with: hatchyard keys create --name claude --grant argocd:deploy,read",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stdout %q lacks %q", out, want)

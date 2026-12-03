@@ -304,6 +304,9 @@ func printNextSteps(io IO, dir, keyPath, url string) {
 	fmt.Fprintf(io.Stdout, "\nLater hatchyard commands read the operator key from %s.\n", keyPath)
 	fmt.Fprintln(io.Stdout, "Before running them, run this in your shell:")
 	if dir != systemConfigDir {
+		// add, remove, status and upgrade look in the folder; keys and
+		// logs read the key file.
+		fmt.Fprintf(io.Stdout, "  export HATCHYARD_CONFIG_DIR=%s\n", shellWord(dir))
 		fmt.Fprintf(io.Stdout, "  export HATCHYARD_OPERATOR_KEY_FILE=%s\n", keyPath)
 	}
 	fmt.Fprintf(io.Stdout, "  export HATCHYARD_GATEWAY=%s\n", url)

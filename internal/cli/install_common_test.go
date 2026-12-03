@@ -56,9 +56,21 @@ type fakeGW struct {
 	calls           []gateway.Call
 	callsErr        error
 	filter          gateway.CallFilter
+	// registered names the bundles whose tools the gateway has; installFakes
+	// starts with every bundle in the catalog.
+	registered []string
+	listErr    error
 }
 
 func (g *fakeGW) Health(ctx context.Context) error { return g.healthErr }
+
+func (g *fakeGW) ListBundles(ctx context.Context) ([]gateway.Bundle, error) {
+	out := make([]gateway.Bundle, 0, len(g.registered))
+	for _, n := range g.registered {
+		out = append(out, gateway.Bundle{Name: n})
+	}
+	return out, g.listErr
+}
 
 func (g *fakeGW) Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Call, error) {
 	g.filter = f
@@ -83,7 +95,7 @@ type fakeInstall struct {
 func installFakes(t *testing.T) *fakeInstall {
 	t.Helper()
 	t.Setenv("HATCHYARD_KEY", "")
-	f := &fakeInstall{ops: &fakeOps{health: map[string]error{}}, gw: &fakeGW{}}
+	f := &fakeInstall{ops: &fakeOps{health: map[string]error{}}, gw: &fakeGW{registered: []string{"argocd", "gitea", "jenkins"}}}
 	saved := installDeps
 	t.Cleanup(func() { installDeps = saved })
 	installDeps.connect = func(kubeconfig string) (*cluster.Kube, string, error) {

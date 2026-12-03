@@ -34,7 +34,14 @@ func runRemove(args []string, io IO) int {
 		return fail(io, err)
 	}
 	if _, ok := env.cfg.Bundles[name]; !ok {
-		return fail(io, fmt.Errorf("%s is not installed. See what is installed with: hatchyard status", name))
+		// --purge also cleans up after a plain remove, which dropped the
+		// record but kept the data; it needs only a bundle hatchyard knows.
+		if !*purge {
+			return fail(io, fmt.Errorf("%s is not installed. See what is installed with: hatchyard status", name))
+		}
+		if _, _, err := env.catalog.Get(name); err != nil {
+			return fail(io, err)
+		}
 	}
 	// Check dependents before asking anything; the installer checks again.
 	for _, o := range env.installed() {

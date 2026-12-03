@@ -140,6 +140,46 @@ func TestValidateDomain(t *testing.T) {
 	}
 }
 
+// Host names are case-blind, but the Ingress rules and certificates are not:
+// the domain must be written in lower case.
+func TestValidateDomainLowerCase(t *testing.T) {
+	for _, s := range []string{"Example.com", "yard.EXAMPLE.com", "example.cOm"} {
+		err := ValidateDomain(s)
+		if err == nil || !strings.Contains(err.Error(), "use lower-case letters in the domain") {
+			t.Errorf("%q: got %v", s, err)
+		}
+	}
+}
+
+// The --set values of each bundle are saved, so upgrade can use them again.
+func TestInstalledSetRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	in := &Install{
+		Domain: "example.com", Email: "me@example.com",
+		Bundles: map[string]Installed{
+			"gitea":  {Version: "1.22.6", Revision: 1, Set: map[string]string{"title": "My Git", "x": "a=b"}},
+			"argocd": {Version: "3.1.0", Revision: 1},
+		},
+	}
+	if err := SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+	out, err := LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in.Bundles, out.Bundles) {
+		t.Errorf("round trip: %+v vs %+v", in.Bundles, out.Bundles)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "set:") || strings.Count(string(raw), "set:") != 1 {
+		t.Errorf("want one set: (empty ones left out):\n%s", raw)
+	}
+}
+
 func TestValidateEmail(t *testing.T) {
 	if err := ValidateEmail("me@example.com"); err != nil {
 		t.Error(err)

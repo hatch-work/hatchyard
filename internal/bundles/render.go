@@ -120,7 +120,7 @@ func quote(s string) (string, error) {
 // value such as "x\nevil: 1" adds keys to the YAML and still parses, so the
 // YAML check below cannot catch it. CheckTemplateQuoting enforces the rule.
 // .Domain and .Host are safe unquoted because config.ValidateDomain allows
-// only [A-Za-z0-9.-], and .IngressClass because Render accepts only a DNS
+// only [a-z0-9.-], and .IngressClass because Render accepts only a DNS
 // label for it. .Email must be quoted because mail addresses can start
 // with & or !, which YAML reads as an anchor or a tag.
 func Render(name string, tmpl []byte, d Data) ([]byte, error) {

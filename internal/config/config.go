@@ -40,6 +40,9 @@ type GatewayConf struct {
 type Installed struct {
 	Version  string `yaml:"version"`
 	Revision int    `yaml:"revision"`
+	// Set is the bundle's --set values, merged over on every add, so
+	// upgrade installs it with the same settings.
+	Set map[string]string `yaml:"set,omitempty"`
 }
 
 type Policy struct {
@@ -154,7 +157,8 @@ func LoadPolicy(path string) (*Policy, error) {
 	return p, nil
 }
 
-// ValidateDomain accepts an RFC 1123 hostname with at least two labels.
+// ValidateDomain accepts a lower-case RFC 1123 hostname with at least two
+// labels.
 func ValidateDomain(s string) error {
 	if s == "" {
 		return errors.New("the domain is empty")
@@ -174,7 +178,10 @@ func ValidateDomain(s string) error {
 			return fmt.Errorf("%q is not a valid domain: a part cannot start or end with a hyphen", s)
 		}
 		for _, c := range l {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			if c >= 'A' && c <= 'Z' {
+				return fmt.Errorf("%q is not a valid domain: use lower-case letters in the domain, like %s", s, strings.ToLower(s))
+			}
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
 				return fmt.Errorf("%q is not a valid domain: use only letters, digits, hyphens and dots", s)
 			}
 		}

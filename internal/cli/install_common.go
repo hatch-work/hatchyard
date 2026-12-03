@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,9 +41,22 @@ const (
 // gatewayURL is the gateway's public address for a domain.
 func gatewayURL(domain string) string { return "https://yard." + domain }
 
-// installContext is cancelled when the person presses Ctrl-C.
-func installContext() (context.Context, context.CancelFunc) {
+// notifyContext is a context cancelled by Ctrl-C, and the function that
+// stops listening for it. Tests replace it.
+var notifyContext = func() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+// installContext is cancelled when the person presses Ctrl-C. After that
+// first Ctrl-C it stops listening, so a second one ends the process at once
+// if the clean-up takes too long.
+func installContext() (context.Context, context.CancelFunc) {
+	ctx, stop := notifyContext()
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	return ctx, stop
 }
 
 // stepLogger writes progress lines to w (stderr). It must never be handed a
@@ -190,6 +204,7 @@ type bundleOps interface {
 type gatewayAPI interface {
 	bundles.Gateway
 	Health(ctx context.Context) error
+	ListBundles(ctx context.Context) ([]gateway.Bundle, error)
 	Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Call, error)
 }
 
@@ -417,7 +432,20 @@ func hosts(m *bundles.Manifest, domain string) []string {
 	return out
 }
 
-// addAndRecord runs Add and records the bundle's version and revision. A
+// savedSet is the bundle's saved --set values with set laid over them, or
+// nil when there are none.
+func (e *installEnv) savedSet(name string, set map[string]string) map[string]string {
+	out := map[string]string{}
+	maps.Copy(out, e.cfg.Bundles[name].Set)
+	maps.Copy(out, set)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// addAndRecord runs Add and records the bundle's version, revision and
+// --set values (those of t). A
 // bundle that installed but does not answer yet is recorded too, so status
 // shows it and remove can take it away; its error is still returned.
 func (e *installEnv) addAndRecord(ctx context.Context, ops bundleOps, m *bundles.Manifest, t bundles.Target) error {
@@ -426,7 +454,7 @@ func (e *installEnv) addAndRecord(ctx context.Context, ops bundleOps, m *bundles
 	if err != nil && !errors.As(err, &notAnswering) {
 		return e.explain(err)
 	}
-	e.cfg.Bundles[m.Name] = config.Installed{Version: m.Version, Revision: m.Revision}
+	e.cfg.Bundles[m.Name] = config.Installed{Version: m.Version, Revision: m.Revision, Set: t.Set}
 	if serr := config.SaveInstall(e.dir, e.cfg); serr != nil {
 		return fmt.Errorf("%s was installed, but %s Run the same command again to record it.", m.Name, sentence(serr))
 	}

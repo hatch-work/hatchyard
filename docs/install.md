@@ -73,19 +73,29 @@ The key is shown once. A copy is saved at `/etc/hatchyard/operator.key`, and
 only root can read it. Keep your own copy somewhere safe too.
 
 The key file is readable only by root, so run the later commands as root: type
-`sudo -i`, then the commands. With the default folder no exports are needed.
-If you do use the exports, `sudo` drops them unless you run `sudo -E`.
+`sudo -i`, then the commands. Run the exports below in that root shell: `sudo`
+on its own drops them unless you run `sudo -E`.
 
-It then prints two lines to run in your shell before the other `hatchyard`
-commands. They look like this:
+It then prints the lines to run in your shell before the other `hatchyard`
+commands. With the default folder, `/etc/hatchyard`, there is one:
 
 ```sh
-export HATCHYARD_OPERATOR_KEY_FILE=/etc/hatchyard/operator.key
 export HATCHYARD_GATEWAY=https://yard.example.com
 ```
 
-If you installed to the default folder, `/etc/hatchyard`, the first line is not
-printed. Run the second one.
+`add`, `remove`, `status` and `upgrade` find everything in `/etc/hatchyard` and
+need no exports. `keys` and `logs` read the key from
+`/etc/hatchyard/operator.key` too, but they do not read the install's settings,
+so they need the gateway's address from `HATCHYARD_GATEWAY` (or `--gateway`).
+
+If you chose another folder with `--config-dir`, two more lines are printed,
+so every command finds that folder and the key in it:
+
+```sh
+export HATCHYARD_CONFIG_DIR=/srv/hatchyard
+export HATCHYARD_OPERATOR_KEY_FILE=/srv/hatchyard/operator.key
+export HATCHYARD_GATEWAY=https://yard.example.com
+```
 
 If you run `up` again after it worked, it says Hatchyard is already installed
 and changes nothing.
@@ -163,7 +173,9 @@ newer version. To upgrade a tool:
 hatchyard upgrade gitea
 ```
 
-If the tool is already current, it says so and does nothing.
+If the tool is already current, it says so and does nothing. A tool is
+upgraded with the `--set` values you gave `hatchyard add`; Hatchyard keeps
+them, and each later `add` with `--set` changes only the keys it names.
 
 ## Remove a tool
 
@@ -171,8 +183,9 @@ If the tool is already current, it says so and does nothing.
 hatchyard remove gitea
 ```
 
-The tool is removed, but **its data is kept**. To delete the data and secrets
-as well:
+The tool is removed, but **its data is kept**. Its gateway keys (the ones it
+used to reach other tools) are revoked; adding it again makes new ones. To
+delete the data and secrets as well, now or after a plain remove:
 
 ```sh
 hatchyard remove gitea --purge
