@@ -1,18 +1,20 @@
 package cluster
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -37,12 +39,31 @@ const maxK3sScriptBytes = 1 << 20
 // k3sPath is the PATH the install script runs with.
 const k3sPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// k3sReadyTimeout bounds the wait for a freshly installed k3s to answer.
+// k3sReadyTimeout bounds the wait for k3s to answer.
 const k3sReadyTimeout = 3 * time.Minute
+
+// k3sWaitDelay bounds how long the installer's output is still read after
+// it exits or is cancelled, so child processes that keep its output open
+// cannot hang Hatchyard.
+const k3sWaitDelay = 10 * time.Second
+
+// k3sBinary and k3sUnitDir are where an installed k3s leaves its binary and
+// its systemd units (k3s.service on a server, k3s-agent.service on an
+// agent).
+const (
+	k3sBinary  = "/usr/local/bin/k3s"
+	k3sUnitDir = "/etc/systemd/system"
+)
+
+// proxyVars are the only parent environment variables the installer gets,
+// so it can download k3s through a proxy.
+var proxyVars = []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
 
 var errK3sChecksum = errors.New("The k3s installer did not match the expected checksum, so it was not run.")
 
 var errNeedRoot = errors.New("hatchyard up needs to run as root to install Kubernetes (try: sudo hatchyard up …)")
+
+var errK3sNotAnswering = errors.New("k3s is installed on this machine but is not answering. Check it with: systemctl status k3s. If this machine is a k3s agent, pass --kubeconfig for the server.")
 
 // k3sInstaller downloads the k3s install script, checks it, and runs it.
 type k3sInstaller struct {
@@ -107,11 +128,24 @@ func (in *k3sInstaller) install(ctx context.Context, log func(string)) error {
 // script, run by /bin/sh with a fixed environment and no user input.
 func k3sCommand(ctx context.Context, path string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "/bin/sh", path)
-	cmd.Env = []string{
+	cmd.Env = k3sEnv(os.LookupEnv)
+	cmd.WaitDelay = k3sWaitDelay
+	return cmd
+}
+
+// k3sEnv is the installer's whole environment: the pinned version, a fixed
+// PATH, and the proxy settings of the parent when they are set.
+func k3sEnv(lookup func(string) (string, bool)) []string {
+	env := []string{
 		"INSTALL_K3S_VERSION=" + K3sVersion,
 		"PATH=" + k3sPath,
 	}
-	return cmd
+	for _, k := range proxyVars {
+		if v, ok := lookup(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 func runK3sScript(ctx context.Context, path string, log func(string)) error {
@@ -119,38 +153,58 @@ func runK3sScript(ctx context.Context, path string, log func(string)) error {
 }
 
 // streamCommand runs cmd and sends each line of its stdout and stderr to
-// log as it arrives.
+// log as it arrives. The output is copied by os/exec itself, so
+// cmd.WaitDelay bounds how long Wait waits on output a leftover child
+// process keeps open.
 func streamCommand(cmd *exec.Cmd, log func(string)) error {
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
 	var mu sync.Mutex
-	var wg sync.WaitGroup
-	pump := func(r io.Reader) {
-		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), 1<<20)
-		for sc.Scan() {
-			mu.Lock()
-			log(sc.Text())
-			mu.Unlock()
+	out := &lineWriter{mu: &mu, log: log}
+	errw := &lineWriter{mu: &mu, log: log}
+	cmd.Stdout, cmd.Stderr = out, errw
+	err := cmd.Run()
+	out.flush()
+	errw.flush()
+	return err
+}
+
+// maxLogLine is the longest line passed to log; longer output is split.
+const maxLogLine = 64 * 1024
+
+// lineWriter sends each complete line written to it to log. Writers that
+// share mu never log at the same time.
+type lineWriter struct {
+	mu  *sync.Mutex
+	log func(string)
+	buf []byte
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
 		}
-		// Keep draining after an over-long line so the process never blocks.
-		_, _ = io.Copy(io.Discard, r)
+		w.log(strings.TrimRight(string(w.buf[:i]), "\r"))
+		w.buf = w.buf[i+1:]
 	}
-	wg.Add(2)
-	go pump(stdout)
-	go pump(stderr)
-	wg.Wait()
-	return cmd.Wait()
+	for len(w.buf) > maxLogLine {
+		w.log(string(w.buf[:maxLogLine]))
+		w.buf = w.buf[maxLogLine:]
+	}
+	return len(p), nil
+}
+
+// flush logs a last line that did not end in a newline.
+func (w *lineWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		w.log(strings.TrimRight(string(w.buf), "\r"))
+		w.buf = nil
+	}
 }
 
 // k3sSetup decides whether k3s must be installed, installs it, and waits
@@ -159,7 +213,12 @@ type k3sSetup struct {
 	kubeconfig string
 	exists     func(string) bool
 	// connect reports whether the API in the kubeconfig answers.
-	connect      func(kubeconfig string) error
+	connect func(kubeconfig string) error
+	// readable reports whether this user can read the kubeconfig.
+	readable func(kubeconfig string) bool
+	// installed reports whether k3s is installed (server or agent), even
+	// when it is not running.
+	installed    func() bool
 	geteuid      func() int
 	install      func(ctx context.Context, log func(string)) error
 	readyTimeout time.Duration
@@ -174,6 +233,8 @@ func newK3sSetup() *k3sSetup {
 			_, _, err := Connect(p)
 			return err
 		},
+		readable:     fileReadable,
+		installed:    func() bool { return k3sInstalled(k3sBinary, k3sUnitDir) },
 		geteuid:      os.Geteuid,
 		install:      newK3sInstaller().install,
 		readyTimeout: k3sReadyTimeout,
@@ -181,18 +242,53 @@ func newK3sSetup() *k3sSetup {
 	}
 }
 
+// k3sInstalled reports whether the k3s binary exists or systemd has a k3s
+// unit (k3s.service, k3s-agent.service, ...) in unitDir.
+func k3sInstalled(binary, unitDir string) bool {
+	if fileExists(binary) {
+		return true
+	}
+	units, _ := filepath.Glob(filepath.Join(unitDir, "k3s*.service"))
+	return len(units) > 0
+}
+
+func fileReadable(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
 func (s *k3sSetup) running() bool {
 	return s.exists(s.kubeconfig) && s.connect(s.kubeconfig) == nil
 }
 
 // ensure returns the k3s kubeconfig, installing k3s first unless it is
-// already running.
+// already running. An installed k3s is never installed again, even when it
+// does not answer: the installer would rewrite its service settings.
 func (s *k3sSetup) ensure(ctx context.Context, log func(string)) (string, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	if s.running() {
 		log("Kubernetes (k3s) is already running on this machine.")
+		return s.kubeconfig, nil
+	}
+	hasKubeconfig := s.exists(s.kubeconfig)
+	if hasKubeconfig && s.geteuid() != 0 && !s.readable(s.kubeconfig) {
+		return "", fmt.Errorf("Kubernetes (k3s) is installed, but its settings file %s can only be read by root (try: sudo hatchyard up ...).", s.kubeconfig)
+	}
+	if s.installed() {
+		if !hasKubeconfig {
+			return "", errK3sNotAnswering
+		}
+		log("Kubernetes (k3s) is installed; waiting for it to answer...")
+		if err := s.waitReady(ctx); err != nil {
+			return "", errK3sNotAnswering
+		}
+		log("Kubernetes (k3s) is running.")
 		return s.kubeconfig, nil
 	}
 	if s.geteuid() != 0 {
@@ -204,7 +300,7 @@ func (s *k3sSetup) ensure(ctx context.Context, log func(string)) (string, error)
 	}
 	log("Waiting for Kubernetes to start.")
 	if err := s.waitReady(ctx); err != nil {
-		return "", err
+		return "", fmt.Errorf("k3s was installed, but it did not start answering within %s. Check it with: systemctl status k3s", s.readyTimeout)
 	}
 	log("Kubernetes (k3s) is running.")
 	return s.kubeconfig, nil
@@ -222,7 +318,7 @@ func (s *k3sSetup) waitReady(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("k3s was installed, but it did not start answering within %s. Check it with: systemctl status k3s", s.readyTimeout)
+			return ctx.Err()
 		case <-t.C:
 		}
 	}
@@ -337,8 +433,19 @@ func TraefikACME(email string) ([]byte, error) {
 	return out, nil
 }
 
-// ApplyTraefikACME applies TraefikACME(email) to the cluster.
-func ApplyTraefikACME(ctx context.Context, k *Kube, email string) error {
+// customTraefikNote is logged when someone else already set Traefik
+// settings, which Hatchyard's apply takes over.
+const customTraefikNote = "Note: Traefik already had custom settings on this machine; Hatchyard replaces the certificate settings. If you keep a traefik-config.yaml under /var/lib/rancher/k3s/server/manifests, remove it or k3s will undo this."
+
+// ApplyTraefikACME applies TraefikACME(email) to the cluster. When the
+// HelmChartConfig was already set by anyone but Hatchyard (by hand, or by
+// k3s from a file in its manifests folder), log gets a note first. k3s
+// itself ships no HelmChartConfig for Traefik, so any other manager means
+// custom settings.
+func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(string)) error {
+	if log == nil {
+		log = func(string) {}
+	}
 	data, err := TraefikACME(email)
 	if err != nil {
 		return err
@@ -347,7 +454,35 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string) error {
 	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
 		return fmt.Errorf("could not read the Traefik settings: %v", err)
 	}
-	return k.applySystemObject(ctx, &unstructured.Unstructured{Object: obj})
+	u := &unstructured.Unstructured{Object: obj}
+	if k.managedByOthers(ctx, u) {
+		log(customTraefikNote)
+	}
+	return k.applySystemObject(ctx, u)
+}
+
+// managedByOthers reports whether the live copy of obj has a field manager
+// other than Hatchyard. Any failure to look reports false: this only
+// decides whether to print a note.
+func (k *Kube) managedByOthers(ctx context.Context, obj *unstructured.Unstructured) bool {
+	gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
+	if err != nil {
+		return false
+	}
+	mapping, err := k.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: obj.GetKind()}, gv.Version)
+	if err != nil {
+		return false
+	}
+	live, err := k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace()).Get(ctx, obj.GetName(), metav1.GetOptions{})
+	if err != nil || live == nil {
+		return false
+	}
+	for _, m := range live.GetManagedFields() {
+		if m.Manager != fieldManager {
+			return true
+		}
+	}
+	return false
 }
 
 // applySystemObject applies one fixed object that Hatchyard itself builds,

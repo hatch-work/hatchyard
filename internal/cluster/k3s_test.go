@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -16,9 +17,14 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -232,12 +238,44 @@ func TestK3sCommandIsFixed(t *testing.T) {
 	if !reflect.DeepEqual(cmd.Args, []string{"/bin/sh", "/tmp/k3s-install-1.sh"}) {
 		t.Fatalf("args = %v", cmd.Args)
 	}
+	if cmd.WaitDelay != 10*time.Second {
+		t.Fatalf("WaitDelay = %s, want 10s", cmd.WaitDelay)
+	}
+	if len(cmd.Env) < 2 || cmd.Env[0] != "INSTALL_K3S_VERSION=v1.37.2+k3s1" ||
+		cmd.Env[1] != "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
+		t.Fatalf("env = %v", cmd.Env)
+	}
+	// Whatever the parent has, only the proxy settings may follow.
+	allowed := map[string]bool{
+		"HTTPS_PROXY": true, "HTTP_PROXY": true, "NO_PROXY": true,
+		"https_proxy": true, "http_proxy": true, "no_proxy": true,
+	}
+	for _, kv := range cmd.Env[2:] {
+		k, _, _ := strings.Cut(kv, "=")
+		if !allowed[k] {
+			t.Fatalf("env passes through %s: %v", k, cmd.Env)
+		}
+	}
+}
+
+func TestK3sEnvPassesOnlyProxies(t *testing.T) {
+	parent := map[string]string{
+		"HTTPS_PROXY":      "http://proxy:3128",
+		"no_proxy":         "localhost,10.0.0.0/8",
+		"HOME":             "/root",
+		"KUBECONFIG":       "/tmp/evil",
+		"INSTALL_K3S_EXEC": "--disable traefik",
+		"PATH":             "/tmp/evil",
+	}
+	lookup := func(k string) (string, bool) { v, ok := parent[k]; return v, ok }
 	want := []string{
 		"INSTALL_K3S_VERSION=v1.37.2+k3s1",
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HTTPS_PROXY=http://proxy:3128",
+		"no_proxy=localhost,10.0.0.0/8",
 	}
-	if !reflect.DeepEqual(cmd.Env, want) {
-		t.Fatalf("env = %v", cmd.Env)
+	if got := k3sEnv(lookup); !reflect.DeepEqual(got, want) {
+		t.Fatalf("env = %v, want %v", got, want)
 	}
 }
 
@@ -276,6 +314,10 @@ func TestStreamCommandLogsBothStreams(t *testing.T) {
 
 // fakeSetup returns a k3sSetup whose machine is described by the fields.
 type fakeMachine struct {
+	// installed: the k3s binary or a k3s systemd unit is present.
+	installed bool
+	// unreadable: the kubeconfig exists but this user cannot read it.
+	unreadable bool
 	exists     bool
 	answers    bool
 	euid       int
@@ -296,7 +338,9 @@ func (m *fakeMachine) setup() *k3sSetup {
 			}
 			return errors.New("connection refused")
 		},
-		geteuid: func() int { return m.euid },
+		geteuid:   func() int { return m.euid },
+		installed: func() bool { return m.installed },
+		readable:  func(string) bool { return !m.unreadable },
 		install: func(context.Context, func(string)) error {
 			m.installs++
 			if m.installErr != nil {
@@ -360,6 +404,93 @@ func TestEnsureK3sInstallFails(t *testing.T) {
 	}
 }
 
+const notAnswering = "k3s is installed on this machine but is not answering. Check it with: systemctl status k3s. If this machine is a k3s agent, pass --kubeconfig for the server."
+
+func TestEnsureK3sInstalledNotAnsweringIsNotReinstalled(t *testing.T) {
+	m := &fakeMachine{installed: true, exists: true, euid: 0}
+	var logs []string
+	_, err := m.setup().ensure(context.Background(), func(s string) { logs = append(logs, s) })
+	if err == nil || err.Error() != notAnswering {
+		t.Fatalf("err = %v", err)
+	}
+	if m.installs != 0 {
+		t.Fatalf("reinstalled an existing k3s (%d installs)", m.installs)
+	}
+	if len(logs) == 0 || logs[0] != "Kubernetes (k3s) is installed; waiting for it to answer..." {
+		t.Fatalf("logs = %q", logs)
+	}
+}
+
+func TestEnsureK3sInstalledStartsAnswering(t *testing.T) {
+	m := &fakeMachine{installed: true, exists: true, euid: 0}
+	s := m.setup()
+	calls := 0
+	s.connect = func(string) error {
+		calls++
+		if calls < 3 {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	path, err := s.ensure(context.Background(), func(string) {})
+	if err != nil || path != "/etc/rancher/k3s/k3s.yaml" {
+		t.Fatalf("path = %q, err = %v", path, err)
+	}
+	if m.installs != 0 {
+		t.Fatal("reinstalled an existing k3s")
+	}
+}
+
+func TestEnsureK3sInstalledWithoutKubeconfig(t *testing.T) {
+	m := &fakeMachine{installed: true, exists: false, euid: 0}
+	_, err := m.setup().ensure(context.Background(), func(string) {})
+	if err == nil || err.Error() != notAnswering {
+		t.Fatalf("err = %v", err)
+	}
+	if m.installs != 0 {
+		t.Fatal("reinstalled an existing k3s (agent node)")
+	}
+}
+
+func TestEnsureK3sKubeconfigOnlyRoot(t *testing.T) {
+	m := &fakeMachine{installed: true, exists: true, unreadable: true, euid: 1000}
+	_, err := m.setup().ensure(context.Background(), func(string) {})
+	want := "Kubernetes (k3s) is installed, but its settings file /etc/rancher/k3s/k3s.yaml can only be read by root (try: sudo hatchyard up ...)."
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v", err)
+	}
+	if m.installs != 0 {
+		t.Fatal("installed")
+	}
+}
+
+func TestK3sInstalledDetection(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "k3s")
+	units := filepath.Join(dir, "systemd")
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if k3sInstalled(bin, units) {
+		t.Fatal("nothing there, but reported installed")
+	}
+	if err := os.WriteFile(filepath.Join(units, "k3s-agent.service"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !k3sInstalled(bin, units) {
+		t.Fatal("k3s-agent.service not seen")
+	}
+	if err := os.Remove(filepath.Join(units, "k3s-agent.service")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !k3sInstalled(bin, units) {
+		t.Fatal("k3s binary not seen")
+	}
+}
+
 func TestEnsureK3sNeverAnswers(t *testing.T) {
 	m := &fakeMachine{euid: 0}
 	_, err := m.setup().ensure(context.Background(), func(string) {})
@@ -380,8 +511,12 @@ func traefikHarness(t *testing.T, withKind bool) *harness {
 
 func TestApplyTraefikACME(t *testing.T) {
 	h := traefikHarness(t, true)
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com"); err != nil {
+	var logs []string
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
+	}
+	if len(logs) != 0 {
+		t.Fatalf("logged %q for a fresh cluster", logs)
 	}
 	got := h.applies()
 	if len(got) != 1 {
@@ -402,7 +537,7 @@ func TestApplyTraefikACME(t *testing.T) {
 
 func TestApplyTraefikACMEBadEmail(t *testing.T) {
 	h := traefikHarness(t, true)
-	if err := ApplyTraefikACME(context.Background(), h.kube, "nope"); err == nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "nope", func(string) {}); err == nil {
 		t.Fatal("no error")
 	}
 	if len(h.applies()) != 0 {
@@ -412,8 +547,61 @@ func TestApplyTraefikACMEBadEmail(t *testing.T) {
 
 func TestApplyTraefikACMENotK3s(t *testing.T) {
 	h := traefikHarness(t, false)
-	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com")
+	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "k3s") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// existingTraefikConfig makes the fake cluster answer a get of
+// kube-system/traefik with an object managed by managers, or with err.
+func existingTraefikConfig(h *harness, err error, managers ...string) {
+	h.dyn.PrependReactor("get", "helmchartconfigs", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if err != nil {
+			return true, nil, err
+		}
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("helm.cattle.io/v1")
+		u.SetKind("HelmChartConfig")
+		u.SetNamespace("kube-system")
+		u.SetName("traefik")
+		var mf []metav1.ManagedFieldsEntry
+		for _, m := range managers {
+			mf = append(mf, metav1.ManagedFieldsEntry{Manager: m, Operation: metav1.ManagedFieldsOperationApply})
+		}
+		u.SetManagedFields(mf)
+		return true, u, nil
+	})
+}
+
+func TestApplyTraefikACMENotesCustomSettings(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		managers []string
+		note     bool
+	}{
+		{"not there", apierrors.NewNotFound(schema.GroupResource{Group: "helm.cattle.io", Resource: "helmchartconfigs"}, "traefik"), nil, false},
+		{"ours", nil, []string{"hatchyard"}, false},
+		{"k3s deploy controller", nil, []string{"deploy@server-1"}, true},
+		{"edited by hand", nil, []string{"hatchyard", "kubectl-edit"}, true},
+		{"get fails", errors.New("forbidden"), nil, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := traefikHarness(t, true)
+			existingTraefikConfig(h, c.err, c.managers...)
+			var logs []string
+			if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) }); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.applies()) != 1 {
+				t.Fatal("did not apply")
+			}
+			noted := len(logs) == 1 && logs[0] == customTraefikNote
+			if noted != c.note || (!c.note && len(logs) != 0) {
+				t.Fatalf("logs = %q, want note %v", logs, c.note)
+			}
+		})
 	}
 }
