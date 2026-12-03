@@ -503,7 +503,8 @@ func (r *addRun) secrets() error {
 }
 
 // install installs or upgrades the chart (release and namespace are the
-// bundle name) and then applies the bundle's own manifests.
+// bundle name), applies an Ingress for each hosts entry, and then applies
+// the bundle's own manifests.
 func (r *addRun) install() error {
 	if h := r.m.Install.Helm; h != nil {
 		var values []byte
@@ -515,6 +516,15 @@ func (r *addRun) install() error {
 			values = v
 		}
 		if err := r.in.Helm.UpgradeInstall(r.ctx, r.m.Name, r.m.Name, *h, values, helmTimeout); err != nil {
+			return err
+		}
+	}
+	routes, err := hostIngresses(r.m, r.d.Domain, r.d.IngressClass)
+	if err != nil {
+		return err
+	}
+	if len(routes) > 0 {
+		if err := r.in.Kube.Apply(r.ctx, r.m.Name, routes); err != nil {
 			return err
 		}
 	}
@@ -995,12 +1005,21 @@ func validateBaseURL(raw string) error {
 	return nil
 }
 
-// uninstall removes the chart and the bundle's own manifests. The
-// manifests are rendered only to learn their kinds and names, so secrets
-// stand in as placeholders.
+// uninstall removes the chart, the Ingresses made from hosts and the
+// bundle's own manifests. Those are built only to learn their kinds and
+// names, so the domain and secrets stand in as placeholders.
 func (in *Installer) uninstall(ctx context.Context, m *Manifest, files fs.FS) error {
 	if m.Install.Helm != nil {
 		if err := in.Helm.Uninstall(ctx, m.Name, m.Name); err != nil {
+			return err
+		}
+	}
+	routes, err := hostIngresses(m, "removed.invalid", DefaultIngressClass)
+	if err != nil {
+		return err
+	}
+	if len(routes) > 0 {
+		if err := in.Kube.Delete(ctx, m.Name, routes); err != nil {
 			return err
 		}
 	}

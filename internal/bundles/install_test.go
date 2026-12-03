@@ -266,6 +266,8 @@ type fakeKube struct {
 	outputSecret map[string]string
 	// takeDeleteFails makes TakeSecret read the Secret but fail to delete it.
 	takeDeleteFails bool
+	// applied is every multi-document YAML given to Apply.
+	applied []string
 }
 
 func (k *fakeKube) EnsureNamespace(_ context.Context, ns string) error {
@@ -274,6 +276,7 @@ func (k *fakeKube) EnsureNamespace(_ context.Context, ns string) error {
 }
 
 func (k *fakeKube) Apply(_ context.Context, ns string, m []byte) error {
+	k.applied = append(k.applied, string(m))
 	k.rec.add("kube.Apply %s %s", ns, objects(k.t, m))
 	return nil
 }
@@ -636,6 +639,7 @@ func TestAddOrder(t *testing.T) {
 		"kube.EnsureNamespace git",
 		"gw.PutSecret git/admin-password",
 		"helm.UpgradeInstall git/git chart=git",
+		"kube.Apply git Ingress/git-git",
 		"kube.Apply git Ingress/git",
 		"helm.Status git/git",
 		"kube.TakeSecret git hatchyard-setup-output api-token,ci-token",

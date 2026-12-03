@@ -27,7 +27,8 @@ containerSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# Hatchyard applies its own Traefik Ingress for gitea.<domain> (ingress.yaml).
+# Hatchyard applies its own Traefik Ingress for gitea.<domain>, built from
+# the hosts entry in hatchyard.yaml.
 ingress:
   enabled: false
 

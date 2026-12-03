@@ -12,7 +12,7 @@ install:
     # 1.22.3), and values.yaml pins the image to 1.22.6.
     version: 10.6.0
     values: values.yaml
-  manifests: [ingress.yaml]
+  manifests: []
   ingressClass: traefik
 
 secrets:

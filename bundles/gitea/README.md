@@ -54,7 +54,8 @@ Give `admin` only to a key you trust to delete repositories.
 
 - `values.yaml`: the Helm values (chart 10.6.0 running Gitea 1.22.6, SQLite,
   no bundled database or cache, sign-up off).
-- `ingress.yaml`: the route for `gitea.<domain>` through Traefik.
+- `hosts` in `hatchyard.yaml`: the route for `gitea.<domain>`. The installer
+  makes a Traefik Ingress from it (service `gitea-http`, port 3000).
 - `setup.yaml`: the job that runs once Gitea is up. It makes `yard`, the two
   teams and users, the webhook, and the three tokens, and hands the tokens to
   the installer. Tokens from earlier or failed runs are revoked, so one of

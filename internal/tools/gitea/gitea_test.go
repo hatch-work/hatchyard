@@ -15,7 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
@@ -324,47 +323,29 @@ func hasTokenQuery(s string) bool {
 		strings.Contains(s, "access_token=") || strings.Contains(s, "?sudo=")
 }
 
-func TestGiteaIngress(t *testing.T) {
-	m := manifest(t)
-	if !slices.Contains(m.Install.Manifests, "ingress.yaml") {
-		t.Fatalf("install.manifests = %v, want ingress.yaml", m.Install.Manifests)
-	}
-	raw, err := fs.ReadFile(bundlesfs.FS, "gitea/ingress.yaml")
+// TestGiteaRoute checks what the installer builds the route to Gitea from:
+// the hosts entry. The Ingress itself is the installer's, tested in
+// internal/bundles (TestAddAppliesHostIngresses); the bundle has no
+// ingress.yaml of its own. The manifest is parsed alone, so this test does
+// not depend on the other bundles.
+func TestGiteaRoute(t *testing.T) {
+	raw, err := fs.ReadFile(bundlesfs.FS, "gitea/hatchyard.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "{{ .Host }}") {
-		t.Error("ingress.yaml does not take its host from {{ .Host }}")
+	m, err := bundles.Parse("gitea/hatchyard.yaml", raw)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "ingressClassName: {{ .IngressClass }}") {
-		t.Error("ingress.yaml does not take its class from {{ .IngressClass }}")
+	want := []bundles.HostSpec{{Name: "gitea", Service: "gitea-http", Port: 3000}}
+	if !slices.Equal(m.Hosts, want) {
+		t.Errorf("hosts = %+v, want %+v", m.Hosts, want)
 	}
-	var ing networkingv1.Ingress
-	object(t, render(t, "ingress.yaml"), "Ingress", &ing)
-	if ing.APIVersion != "networking.k8s.io/v1" {
-		t.Errorf("apiVersion = %s", ing.APIVersion)
+	if slices.Contains(m.Install.Manifests, "ingress.yaml") {
+		t.Errorf("install.manifests = %v; the installer makes the Ingress from hosts", m.Install.Manifests)
 	}
-	if ing.Spec.IngressClassName == nil || *ing.Spec.IngressClassName != "traefik" {
-		t.Errorf("ingressClassName = %v, want the default traefik", ing.Spec.IngressClassName)
-	}
-	for k, v := range map[string]string{
-		"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",
-		"traefik.ingress.kubernetes.io/router.entrypoints":      "websecure",
-	} {
-		if ing.Annotations[k] != v {
-			t.Errorf("annotation %s = %q, want %q", k, ing.Annotations[k], v)
-		}
-	}
-	if len(ing.Spec.TLS) != 1 || !slices.Equal(ing.Spec.TLS[0].Hosts, []string{"gitea.example.com"}) {
-		t.Errorf("tls = %+v, want hosts [gitea.example.com]", ing.Spec.TLS)
-	}
-	if len(ing.Spec.Rules) != 1 || ing.Spec.Rules[0].Host != "gitea.example.com" {
-		t.Fatalf("rules = %+v", ing.Spec.Rules)
-	}
-	paths := ing.Spec.Rules[0].HTTP.Paths
-	if len(paths) != 1 || paths[0].Backend.Service == nil || paths[0].Backend.Service.Name != "gitea-http" ||
-		paths[0].Backend.Service.Port.Number != 3000 {
-		t.Errorf("backend = %+v, want gitea-http:3000", paths)
+	if _, err := fs.Stat(bundlesfs.FS, "gitea/ingress.yaml"); err == nil {
+		t.Error("gitea/ingress.yaml is still in the bundle; the installer makes the Ingress from hosts")
 	}
 }
 
