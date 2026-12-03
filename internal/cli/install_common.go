@@ -6,12 +6,23 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
+
+	bundlesfs "github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 const (
@@ -166,4 +177,266 @@ func sentence(err error) string {
 		return s
 	}
 	return s + "."
+}
+
+// bundleOps is what the verbs need from *bundles.Installer.
+type bundleOps interface {
+	Add(ctx context.Context, name string, t bundles.Target, installed []string) error
+	Remove(ctx context.Context, name string, purge bool, installed []string) error
+	Health(ctx context.Context, name string, t bundles.Target) error
+}
+
+// gatewayAPI is what the verbs need from *client.Client.
+type gatewayAPI interface {
+	bundles.Gateway
+	Health(ctx context.Context) error
+	Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Call, error)
+}
+
+// installDeps is everything add, remove, status and upgrade do to the
+// outside world. Tests replace it.
+var installDeps = struct {
+	connect       func(kubeconfig string) (*cluster.Kube, string, error)
+	newHelm       func(kubeconfig string) (bundles.Helm, error)
+	newGateway    func(url, key string) gatewayAPI
+	newInstaller  func(in *bundles.Installer) bundleOps
+	ensureGateway func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
+	waitHealthy   func(ctx context.Context, url string, timeout time.Duration) error
+	isTerminal    func() bool
+	stdin         func() io.Reader
+}{
+	connect:       cluster.Connect,
+	newHelm:       func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
+	newGateway:    func(url, key string) gatewayAPI { return client.New(url, key) },
+	newInstaller:  func(in *bundles.Installer) bundleOps { return in },
+	ensureGateway: cluster.EnsureGateway,
+	waitHealthy:   cluster.WaitHealthy,
+	isTerminal:    stdinIsTerminal,
+	stdin:         func() io.Reader { return os.Stdin },
+}
+
+// lockFile is the installer lock's file name in the config dir.
+const lockFile = "hatchyard.lock"
+
+// lockBusyError is a lock someone else holds. It is bundles.ErrLocked, so
+// the installer gives its own busy message; path says which file to delete
+// if that someone is gone.
+type lockBusyError struct{ path string }
+
+func (e *lockBusyError) Error() string {
+	return "another hatchyard command is already running; wait for it to finish. " + lockAdvice(e.path)
+}
+
+func (e *lockBusyError) Unwrap() error { return bundles.ErrLocked }
+
+func lockAdvice(path string) string {
+	return "If no other hatchyard command is running, delete " + path + " and try again."
+}
+
+// fileLock is an Installer.Lock backed by <dir>/hatchyard.lock. The file
+// holds the pid and start time of the command that holds the lock, and is
+// removed by unlock.
+func fileLock(dir string) func(name string) (func(), error) {
+	return func(string) (func(), error) {
+		path := filepath.Join(dir, lockFile)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return nil, &lockBusyError{path: path}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("could not create %s: %v", path, err)
+		}
+		_, werr := fmt.Fprintf(f, "pid %d\nstarted %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+		cerr := f.Close()
+		if werr != nil || cerr != nil {
+			os.Remove(path)
+			return nil, fmt.Errorf("could not write %s", path)
+		}
+		return func() { os.Remove(path) }, nil
+	}
+}
+
+// stdinIsTerminal reports whether a person can type answers on stdin.
+func stdinIsTerminal() bool {
+	st, err := os.Stdin.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// errNoKey is what the verbs say when there is no operator key to use.
+var errNoKey = errors.New("No operator key found. Set HATCHYARD_KEY or run this as the user who ran hatchyard up.")
+
+// installEnv is what add, remove, status and upgrade work with: the saved
+// install, the gateway client and the catalog.
+type installEnv struct {
+	dir     string
+	cfg     *config.Install
+	gw      gatewayAPI
+	catalog *bundles.Catalog
+	policy  *config.Policy
+	// busyPath is set when the lock was found taken.
+	busyPath string
+}
+
+// installFlags are the flags the four verbs share.
+type installFlags struct {
+	dir          string
+	ingressClass string
+}
+
+func (f *installFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&f.dir, "config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
+	fs.StringVar(&f.ingressClass, "ingress-class", bundles.DefaultIngressClass, "the cluster's ingress class")
+}
+
+// openInstall loads the install config, the operator key, the catalog and
+// the policy. It does not touch the cluster.
+func openInstall(dir string) (*installEnv, error) {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	cfg, err := config.LoadInstall(dir)
+	if err != nil {
+		return nil, err
+	}
+	key, err := operatorKey(dir)
+	if err != nil {
+		return nil, err
+	}
+	cat, err := bundles.NewCatalog(bundlesfs.FS)
+	if err != nil {
+		return nil, fmt.Errorf("the tool catalog built into hatchyard is broken (%v); this is a bug in hatchyard", err)
+	}
+	policy, err := config.LoadPolicy(filepath.Join(dir, policyFile))
+	if err != nil {
+		return nil, fmt.Errorf("%s Fix %s, then run again.", sentence(err), filepath.Join(dir, policyFile))
+	}
+	return &installEnv{dir: dir, cfg: cfg, gw: installDeps.newGateway(cfg.Gateway.URL, key), catalog: cat, policy: policy}, nil
+}
+
+// operatorKey is HATCHYARD_KEY, or the key saved in dir. The error never
+// contains the key.
+func operatorKey(dir string) (string, error) {
+	if k := strings.TrimSpace(os.Getenv("HATCHYARD_KEY")); k != "" {
+		return k, nil
+	}
+	path := filepath.Join(dir, operatorKeyFile)
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errNoKey
+	}
+	if err != nil {
+		return "", fmt.Errorf("Hatchyard could not read the operator key in %s. Run this as the user who ran hatchyard up (or with sudo), or set HATCHYARD_KEY.", path)
+	}
+	k := strings.TrimSpace(string(raw))
+	if k == "" {
+		return "", errNoKey
+	}
+	return k, nil
+}
+
+// installer builds the bundle installer. With the cluster, it connects to
+// the install's kubeconfig; without, only Health may be used.
+func (e *installEnv) installer(io IO, withCluster bool) (bundleOps, error) {
+	in := &bundles.Installer{
+		GW:      e.gw,
+		Catalog: e.catalog,
+		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		Policy:  e.policy,
+		Log:     func(step, msg string) { fmt.Fprintf(io.Stdout, "%s %s\n", step, msg) },
+		Lock:    e.lock(),
+	}
+	if withCluster {
+		kube, _, err := installDeps.connect(e.cfg.Kubeconfig)
+		if err != nil {
+			return nil, err
+		}
+		helm, err := installDeps.newHelm(e.cfg.Kubeconfig)
+		if err != nil {
+			return nil, err
+		}
+		in.Kube, in.Helm = kube, helm
+	}
+	return installDeps.newInstaller(in), nil
+}
+
+// lock is fileLock for the config dir, remembering when it was busy.
+func (e *installEnv) lock() func(name string) (func(), error) {
+	lock := fileLock(e.dir)
+	return func(name string) (func(), error) {
+		unlock, err := lock(name)
+		var busy *lockBusyError
+		if errors.As(err, &busy) {
+			e.busyPath = busy.path
+		}
+		return unlock, err
+	}
+}
+
+// explain adds what to do about a stuck lock to an installer error.
+func (e *installEnv) explain(err error) error {
+	if e.busyPath != "" && !strings.Contains(err.Error(), e.busyPath) {
+		return errors.New(sentence(err) + " " + lockAdvice(e.busyPath))
+	}
+	return err
+}
+
+// target is where bundles go, from the install config and the flags.
+func (e *installEnv) target(f installFlags, set map[string]string) bundles.Target {
+	return bundles.Target{Domain: e.cfg.Domain, Email: e.cfg.Email, IngressClass: f.ingressClass, Set: set}
+}
+
+// installed lists the recorded bundles, sorted.
+func (e *installEnv) installed() []string {
+	out := make([]string, 0, len(e.cfg.Bundles))
+	for n := range e.cfg.Bundles {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hosts are a bundle's public host names under the domain.
+func hosts(m *bundles.Manifest, domain string) []string {
+	var out []string
+	for _, h := range m.Hosts {
+		if h.Name != "" {
+			out = append(out, h.Name+"."+domain)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, m.Name+"."+domain)
+	}
+	return out
+}
+
+// addAndRecord runs Add and records the bundle's version and revision. A
+// bundle that installed but does not answer yet is recorded too, so status
+// shows it and remove can take it away; its error is still returned.
+func (e *installEnv) addAndRecord(ctx context.Context, ops bundleOps, m *bundles.Manifest, t bundles.Target) error {
+	err := ops.Add(ctx, m.Name, t, e.installed())
+	var notAnswering *bundles.NotAnsweringError
+	if err != nil && !errors.As(err, &notAnswering) {
+		return e.explain(err)
+	}
+	e.cfg.Bundles[m.Name] = config.Installed{Version: m.Version, Revision: m.Revision}
+	if serr := config.SaveInstall(e.dir, e.cfg); serr != nil {
+		return fmt.Errorf("%s was installed, but %s Run the same command again to record it.", m.Name, sentence(serr))
+	}
+	return err
+}
+
+// parseInterspersed parses flags that may come before or after the
+// positional arguments, which it returns.
+func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return pos, nil
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
 }

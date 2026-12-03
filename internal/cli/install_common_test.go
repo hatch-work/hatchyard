@@ -1,0 +1,262 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// fakeOps stands in for the bundle installer.
+type fakeOps struct {
+	calls     []string
+	target    bundles.Target
+	installed []string
+	purge     bool
+	addErr    error
+	removeErr error
+	health    map[string]error
+	in        *bundles.Installer
+}
+
+func (f *fakeOps) Add(ctx context.Context, name string, t bundles.Target, installed []string) error {
+	f.calls = append(f.calls, "add "+name)
+	f.target, f.installed = t, append([]string(nil), installed...)
+	if f.in != nil && f.in.Log != nil {
+		f.in.Log("[1/7]", "create the namespace "+name)
+	}
+	return f.addErr
+}
+
+func (f *fakeOps) Remove(ctx context.Context, name string, purge bool, installed []string) error {
+	f.calls = append(f.calls, "remove "+name)
+	f.purge, f.installed = purge, append([]string(nil), installed...)
+	return f.removeErr
+}
+
+func (f *fakeOps) Health(ctx context.Context, name string, t bundles.Target) error {
+	return f.health[name]
+}
+
+// fakeGW stands in for the gateway's operator API.
+type fakeGW struct {
+	bundles.Gateway // unused by the verbs; nil
+	url, key        string
+	healthErr       error
+	calls           []gateway.Call
+	callsErr        error
+	filter          gateway.CallFilter
+}
+
+func (g *fakeGW) Health(ctx context.Context) error { return g.healthErr }
+
+func (g *fakeGW) Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Call, error) {
+	g.filter = f
+	return g.calls, g.callsErr
+}
+
+// fakeInstall replaces installDeps with fakes.
+type fakeInstall struct {
+	ops         *fakeOps
+	gw          *fakeGW
+	connected   bool
+	ensureCalls int
+	gatewayOpts cluster.GatewayOpts
+	ensureKey   string
+	created     bool
+	ensureErr   error
+	waitedFor   string
+	terminal    bool
+	stdin       string
+}
+
+func installFakes(t *testing.T) *fakeInstall {
+	t.Helper()
+	t.Setenv("HATCHYARD_KEY", "")
+	f := &fakeInstall{ops: &fakeOps{health: map[string]error{}}, gw: &fakeGW{}}
+	saved := installDeps
+	t.Cleanup(func() { installDeps = saved })
+	installDeps.connect = func(kubeconfig string) (*cluster.Kube, string, error) {
+		f.connected = true
+		return nil, kubeconfig, nil
+	}
+	installDeps.newHelm = func(kubeconfig string) (bundles.Helm, error) { return nil, nil }
+	installDeps.newGateway = func(url, key string) gatewayAPI {
+		f.gw.url, f.gw.key = url, key
+		return f.gw
+	}
+	installDeps.newInstaller = func(in *bundles.Installer) bundleOps {
+		f.ops.in = in
+		return f.ops
+	}
+	installDeps.ensureGateway = func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error) {
+		f.ensureCalls++
+		f.gatewayOpts = o
+		return f.ensureKey, f.created, f.ensureErr
+	}
+	installDeps.waitHealthy = func(ctx context.Context, url string, timeout time.Duration) error {
+		f.waitedFor = url
+		return nil
+	}
+	installDeps.isTerminal = func() bool { return f.terminal }
+	installDeps.stdin = func() io.Reader { return strings.NewReader(f.stdin) }
+	return f
+}
+
+// writeInstall makes dir look like a finished hatchyard up, with the given
+// bundles recorded.
+func writeInstall(t *testing.T, dir string, installed map[string]config.Installed) {
+	t.Helper()
+	if installed == nil {
+		installed = map[string]config.Installed{}
+	}
+	if err := config.SaveInstall(dir, &config.Install{
+		Domain: "example.com", Email: "me@example.com", Kubeconfig: "/home/me/.kube/config",
+		Gateway: config.GatewayConf{URL: "https://yard.example.com", Namespace: "hatchyard"},
+		Bundles: installed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "operator.key"), []byte(fakeOperatorKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadBundles(t *testing.T, dir string) map[string]config.Installed {
+	t.Helper()
+	in, err := config.LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in.Bundles
+}
+
+func assertNoKey(t *testing.T, outs ...string) {
+	t.Helper()
+	for _, s := range outs {
+		if strings.Contains(s, fakeOperatorKey) {
+			t.Fatalf("the operator key was printed: %q", s)
+		}
+	}
+}
+
+func TestFileLockBusy(t *testing.T) {
+	dir := t.TempDir()
+	lock := fileLock(dir)
+	unlock, err := lock(bundles.InstallLock)
+	if err != nil {
+		t.Fatalf("first lock: %v", err)
+	}
+	path := filepath.Join(dir, "hatchyard.lock")
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "pid") {
+		t.Fatalf("lock file %q, %v", b, err)
+	}
+	_, err = lock(bundles.InstallLock)
+	if !errors.Is(err, bundles.ErrLocked) {
+		t.Fatalf("second lock: %v, want ErrLocked", err)
+	}
+	for _, want := range []string{"another hatchyard command is already running", "If no other hatchyard command is running, delete " + path + " and try again."} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("busy message %q lacks %q", err, want)
+		}
+	}
+	unlock()
+	if fileExists(path) {
+		t.Fatal("unlock left the lock file")
+	}
+	unlock2, err := lock(bundles.InstallLock)
+	if err != nil {
+		t.Fatalf("lock after unlock: %v", err)
+	}
+	unlock2()
+}
+
+func TestAddWhileLockedSaysWhatToDo(t *testing.T) {
+	installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	// The real installer, so its own busy message comes through.
+	installDeps.newInstaller = func(in *bundles.Installer) bundleOps { return in }
+	if err := os.WriteFile(filepath.Join(dir, "hatchyard.lock"), []byte("pid 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := run(t, "add", "gitea", "--config-dir", dir)
+	if code != 1 {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	for _, want := range []string{"another hatchyard command is already running", "delete " + filepath.Join(dir, "hatchyard.lock")} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("stderr %q lacks %q", errOut, want)
+		}
+	}
+}
+
+func TestNoKeyMessage(t *testing.T) {
+	for _, verb := range [][]string{{"add", "gitea"}, {"remove", "gitea"}, {"status"}, {"upgrade", "gitea"}} {
+		t.Run(verb[0], func(t *testing.T) {
+			f := installFakes(t)
+			dir := t.TempDir()
+			writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 1}})
+			os.Remove(filepath.Join(dir, "operator.key"))
+			code, _, errOut := run(t, append(verb, "--config-dir", dir)...)
+			if code != 1 {
+				t.Fatalf("exit %d, stderr %q", code, errOut)
+			}
+			want := "No operator key found. Set HATCHYARD_KEY or run this as the user who ran hatchyard up."
+			if !strings.Contains(errOut, want) {
+				t.Fatalf("stderr %q lacks %q", errOut, want)
+			}
+			if len(f.ops.calls) != 0 {
+				t.Fatalf("the installer ran: %v", f.ops.calls)
+			}
+		})
+	}
+}
+
+func TestKeyFromEnvironmentWins(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	os.Remove(filepath.Join(dir, "operator.key"))
+	t.Setenv("HATCHYARD_KEY", "hy_fromenv")
+	code, _, errOut := run(t, "add", "gitea", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	if f.gw.key != "hy_fromenv" || f.gw.url != "https://yard.example.com" {
+		t.Fatalf("client made with %q at %q", f.gw.key, f.gw.url)
+	}
+}
+
+func TestNotInstalledMessage(t *testing.T) {
+	for _, verb := range [][]string{{"add", "gitea"}, {"remove", "gitea"}, {"status"}, {"upgrade"}} {
+		t.Run(verb[0], func(t *testing.T) {
+			installFakes(t)
+			dir := t.TempDir()
+			code, _, errOut := run(t, append(verb, "--config-dir", dir)...)
+			if code != 1 || !strings.Contains(errOut, config.ErrNotInstalled.Error()) {
+				t.Fatalf("exit %d, stderr %q", code, errOut)
+			}
+		})
+	}
+}
+
+func sortedKeys(m map[string]config.Installed) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

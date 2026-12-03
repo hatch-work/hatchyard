@@ -1,0 +1,112 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/config"
+)
+
+func TestUpgradeNoop(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 1}})
+	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "gitea is already up to date") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if len(f.ops.calls) != 0 || f.connected {
+		t.Fatalf("an up-to-date bundle touched the cluster: %v", f.ops.calls)
+	}
+}
+
+func TestUpgradeNewerRevision(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.21.0", Revision: 0}})
+	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 1)") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if strings.Join(f.ops.calls, ",") != "add gitea" {
+		t.Fatalf("calls %v", f.ops.calls)
+	}
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 1 {
+		t.Fatalf("record %+v", got)
+	}
+}
+
+func TestUpgradeNotInstalled(t *testing.T) {
+	installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	code, _, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
+	if code != 1 || !strings.Contains(errOut, "gitea is not installed. Install it with: hatchyard add gitea") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+}
+
+func TestUpgradeGateway(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{
+		"gitea":  {Version: "1.21.0", Revision: 0},
+		"argocd": {Version: "3.1.0", Revision: 1},
+	})
+	policy := []byte("scans:\n  block_on: high\n")
+	if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), policy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run(t, "upgrade", "--gateway-image", "ghcr.io/hatch-work/hatchyard:v9.9.9", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	o := f.gatewayOpts
+	if f.ensureCalls != 1 || o.Domain != "example.com" || o.Image != "ghcr.io/hatch-work/hatchyard:v9.9.9" ||
+		o.IngressClass != "traefik" || string(o.Policy) != string(policy) {
+		t.Fatalf("gateway opts %+v (%d calls)", o, f.ensureCalls)
+	}
+	if f.waitedFor != "https://yard.example.com" {
+		t.Fatalf("waited for %q", f.waitedFor)
+	}
+	if !strings.Contains(out, "run: hatchyard upgrade gitea") || strings.Contains(out, "upgrade argocd") {
+		t.Fatalf("stdout %q", out)
+	}
+	if len(f.ops.calls) != 0 {
+		t.Fatalf("upgrade without a name changed bundles: %v", f.ops.calls)
+	}
+}
+
+func TestUpgradeGatewayDevBuildNeedsImage(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	saved := Version
+	Version = "dev"
+	t.Cleanup(func() { Version = saved })
+	code, _, errOut := run(t, "upgrade", "--config-dir", dir)
+	if code != 2 || !strings.Contains(errOut, "--gateway-image") || f.ensureCalls != 0 {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+}
+
+func TestUpgradeGatewayNeverPrintsKey(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	f.ensureKey = fakeOperatorKey
+	f.created = true
+	code, out, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 1 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	assertNoKey(t, out, errOut)
+	if !strings.Contains(errOut, "not expected") {
+		t.Fatalf("stderr does not say this was unexpected: %q", errOut)
+	}
+	if f.waitedFor != "" {
+		t.Fatal("went on after an unexpected new key")
+	}
+}
