@@ -22,7 +22,11 @@ func cliHarness(t *testing.T) *gateway.Gateway {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	g, err := gateway.New(s, gateway.Options{})
+	sec, err := gateway.NewSecrets(s, []byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := gateway.New(s, gateway.Options{Secrets: sec})
 	if err != nil {
 		t.Fatal(err)
 	}

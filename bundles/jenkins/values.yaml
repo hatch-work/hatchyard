@@ -2,6 +2,7 @@
 # arrives as environment; the configuration-as-code files in the image read
 # it. Secrets come through the gateway's store and are quoted here, never
 # written into files Jenkins keeps.
+fullnameOverride: jenkins
 controller:
   image:
     registry: ghcr.io
