@@ -58,5 +58,5 @@ Give `admin` only to a key you trust to delete repositories.
 - `setup.yaml`: the job that runs once Gitea is up. It makes `yard`, the two
   teams and users, the webhook, and the three tokens, and hands the tokens to
   the installer. Tokens from earlier or failed runs are revoked, so one of
-  each kind is valid at a time. It may only create Secrets in its namespace, runs without
-  root, and never prints a secret. Running it again is safe.
+  each kind is valid at a time. It may only create Secrets in its namespace,
+  runs without root, and never prints a secret. Running it again is safe.
