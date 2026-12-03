@@ -35,6 +35,11 @@ const (
 	RuleSecretUndeclared  = "secret-undeclared"
 	RuleDuplicateSecret   = "duplicate-secret"
 	RuleHostPortRange     = "host-port-range"
+	RuleShareUndeclared   = "share-undeclared"
+	RuleNameReserved      = "name-reserved"
+	// RuleSharedNotRequired needs the bundle's template files, so NewCatalog
+	// checks it, not Parse.
+	RuleSharedNotRequired = "shared-not-required"
 )
 
 //go:embed schema.json
@@ -43,6 +48,7 @@ var schemaJSON []byte
 var (
 	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	secretRefRe = regexp.MustCompile(`\{\{\s*\.Secret\s+"([^"]+)"\s*\}\}`)
+	sharedRefRe = regexp.MustCompile(`\.Shared\s+"([^"]+)"\s+"([^"]+)"`)
 	lineRe      = regexp.MustCompile(`line (\d+)`)
 	printer     = message.NewPrinter(language.English)
 )
@@ -184,6 +190,10 @@ func (p *parser) checkRules(m *Manifest) {
 		if dir := path.Dir(filepath.ToSlash(p.file)); dir != "." && path.Base(dir) != m.Name {
 			p.add(line, RuleNameMatchesFolder, fmt.Sprintf("name %q does not match its folder %q", m.Name, path.Base(dir)))
 		}
+		// The bundle name is its namespace; mirror cluster.EnsureNamespace.
+		if m.Name == "hatchyard" || m.Name == "default" || strings.HasPrefix(m.Name, "kube-") {
+			p.add(line, RuleNameReserved, fmt.Sprintf("%s is a name Hatchyard or Kubernetes uses for itself; choose another bundle name", m.Name))
+		}
 	}
 
 	// Secrets: duplicates, then references to undeclared ones.
@@ -198,6 +208,12 @@ func (p *parser) checkRules(m *Manifest) {
 	if m.Setup != nil {
 		for _, o := range m.Setup.Outputs {
 			declared[o] = true
+		}
+	}
+	for i, s := range m.Shares {
+		if !declared[s] {
+			p.add(lineAt(p.root, []string{"shares", strconv.Itoa(i)}), RuleShareUndeclared,
+				fmt.Sprintf("shares lists %q, which is not declared in secrets or setup.outputs", s))
 		}
 	}
 	checkRefs := func(loc []string, s string) {
@@ -226,30 +242,44 @@ func (p *parser) checkRules(m *Manifest) {
 		}
 	}
 
-	// Scope entries must name a tool. Custom tools are not loaded yet, so a
-	// bundle with tools.custom set skips this check for names that are not
-	// OpenAPI tools; narrowed until the tools.yaml format lands in plan 3.
+	// Scope entries must name a tool. The names in tools.custom live in
+	// another file, so NewCatalog runs this check for those bundles.
+	if m.Tools.Custom == "" {
+		p.vs = append(p.vs, unknownScopeTools(p.file, p.root, m, openAPITools(m))...)
+	}
+}
+
+// openAPITools is the set of tool names generated from tools.openapi.include.
+func openAPITools(m *Manifest) map[string]bool {
 	known := map[string]bool{}
 	if m.Tools.OpenAPI != nil {
 		for _, op := range m.Tools.OpenAPI.Include {
 			known[openapi.SnakeCase(op)] = true
 		}
 	}
-	if m.Tools.Custom == "" {
-		scopes := make([]string, 0, len(m.Scopes))
-		for s := range m.Scopes {
-			scopes = append(scopes, s)
-		}
-		sort.Strings(scopes)
-		for _, s := range scopes {
-			for i, tool := range m.Scopes[s] {
-				if !known[tool] {
-					p.add(lineAt(p.root, []string{"scopes", s, strconv.Itoa(i)}), RuleToolNameUnknown,
-						fmt.Sprintf("scope %q lists %q, which is not a tool of this bundle", s, tool))
-				}
+	return known
+}
+
+// unknownScopeTools reports every scope entry that is not in known, at its
+// line in the manifest whose root node is root.
+func unknownScopeTools(file string, root *yaml.Node, m *Manifest, known map[string]bool) Violations {
+	var vs Violations
+	scopes := make([]string, 0, len(m.Scopes))
+	for s := range m.Scopes {
+		scopes = append(scopes, s)
+	}
+	sort.Strings(scopes)
+	for _, s := range scopes {
+		for i, tool := range m.Scopes[s] {
+			if !known[tool] {
+				vs = append(vs, Violation{
+					File: file, Line: lineAt(root, []string{"scopes", s, strconv.Itoa(i)}), Rule: RuleToolNameUnknown,
+					Msg: fmt.Sprintf("scope %q lists %q, which is not a tool of this bundle", s, tool),
+				})
 			}
 		}
 	}
+	return vs
 }
 
 // leaves returns the innermost errors of a validation error tree.

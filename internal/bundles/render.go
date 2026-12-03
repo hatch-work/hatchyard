@@ -21,16 +21,21 @@ type Data struct {
 	// secret value in the error it returns, because Render passes that
 	// error on to the caller.
 	Secrets func(name string) (string, error)
+	// Shared looks up a secret another bundle shares (its manifest lists
+	// it under shares), for {{ .Shared "<bundle>" "<name>" }}. The same
+	// rule applies: its error must never contain a secret value.
+	Shared func(bundle, name string) (string, error)
 }
 
 var setKeyRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]*$`)
 
 // view is the value templates run against. It exposes Data through
-// .Domain, .Host, .Email, .Secret and .Set.
+// .Domain, .Host, .Email, .Secret, .Shared and .Set.
 type view struct {
 	Domain, Host, Email string
 	set                 map[string]string
 	secrets             func(string) (string, error)
+	shared              func(string, string) (string, error)
 }
 
 // Secret returns the generated secret with the given name.
@@ -41,6 +46,18 @@ func (v view) Secret(name string) (string, error) {
 	s, err := v.secrets(name)
 	if err != nil {
 		return "", fmt.Errorf("secret %q: %w", name, err)
+	}
+	return s, nil
+}
+
+// Shared returns the secret name that bundle shares with this one.
+func (v view) Shared(bundle, name string) (string, error) {
+	if v.shared == nil {
+		return "", fmt.Errorf("shared secret %s/%s is not available here", bundle, name)
+	}
+	s, err := v.shared(bundle, name)
+	if err != nil {
+		return "", fmt.Errorf("shared secret %s/%s: %w", bundle, name, err)
 	}
 	return s, nil
 }
@@ -62,7 +79,7 @@ func quote(s string) (string, error) {
 // Render fills in tmpl and checks that the result is still valid YAML.
 // name is used in error messages only.
 //
-// Quoting rule: every .Set, .Secret and .Email used in YAML must end with
+// Quoting rule: every .Set, .Secret, .Shared and .Email used in YAML must end with
 // "| quote", for example `title: {{ .Set "title" "" | quote }}`. Without it a
 // value such as "x\nevil: 1" adds keys to the YAML and still parses, so the
 // YAML check below cannot catch it. CheckTemplateQuoting enforces the rule.
@@ -80,7 +97,7 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	var buf bytes.Buffer
-	v := view{Domain: d.Domain, Host: d.Host, Email: d.Email, set: d.Set, secrets: d.Secrets}
+	v := view{Domain: d.Domain, Host: d.Host, Email: d.Email, set: d.Set, secrets: d.Secrets, shared: d.Shared}
 	if err := t.Execute(&buf, v); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -99,10 +116,10 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-var quotedFields = map[string]bool{"Set": true, "Secret": true, "Email": true}
+var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Email": true}
 
 // CheckTemplateQuoting reports every {{ }} action in tmpl that prints .Set,
-// .Secret or .Email without ending in "| quote". See the rule on Render.
+// .Secret, .Shared or .Email without ending in "| quote". See the rule on Render.
 func CheckTemplateQuoting(name string, tmpl []byte) []Violation {
 	t, err := template.New(name).Funcs(template.FuncMap{"quote": quote}).Parse(string(tmpl))
 	if err != nil {

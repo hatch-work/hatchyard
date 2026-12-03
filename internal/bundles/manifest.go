@@ -22,6 +22,7 @@ type Manifest struct {
 		IngressClass string    `yaml:"ingressClass"`
 	} `yaml:"install"`
 	Secrets []SecretSpec        `yaml:"secrets"`
+	Shares  []string            `yaml:"shares"`
 	Setup   *SetupSpec          `yaml:"setup"`
 	Health  HealthSpec          `yaml:"health"`
 	Hosts   []HostSpec          `yaml:"hosts"`

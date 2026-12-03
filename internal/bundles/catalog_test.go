@@ -170,3 +170,141 @@ func TestCatalogNameMustMatchFolder(t *testing.T) {
 		t.Fatalf("got %v %v", c, err)
 	}
 }
+
+func file(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
+
+// provider is a bundle "b" with secrets ci-token and admin, sharing what is
+// listed in shares.
+func provider(shares string) *fstest.MapFile {
+	s := "name: b\nversion: 1.0.0\nrevision: 1\nsummary: The b tool.\ninstall: {}\n" +
+		"secrets:\n  - name: ci-token\n    length: 32\n  - name: admin\n    length: 32\n"
+	if shares != "" {
+		s += "shares: [" + shares + "]\n"
+	}
+	s += "health:\n  http: https://{{ .Host }}/\n"
+	return file(s)
+}
+
+const consumerValues = "image: x\ntoken: {{ .Shared \"b\" \"ci-token\" | quote }}\n"
+
+func TestCatalogSharedNotRequired(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", ""),
+		"a/values.yaml":    file(consumerValues),
+		"b/hatchyard.yaml": provider("ci-token"),
+	})
+	v := onlyViolation(t, err, bundles.RuleSharedNotRequired)
+	want := bundles.Violation{
+		File: "a/values.yaml", Line: 2, Rule: "shared-not-required",
+		Msg: "a reads b's ci-token, but b is not in its requires list",
+	}
+	if v != want {
+		t.Errorf("got %+v, want %+v", v, want)
+	}
+}
+
+func TestCatalogSharedNotOffered(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", "b"),
+		"a/values.yaml":    file(consumerValues),
+		"b/hatchyard.yaml": provider("admin"),
+	})
+	v := onlyViolation(t, err, bundles.RuleSharedNotOffered)
+	want := bundles.Violation{
+		File: "a/values.yaml", Line: 2, Rule: "shared-not-offered",
+		Msg: "a reads b's ci-token, but b does not share it",
+	}
+	if v != want {
+		t.Errorf("got %+v, want %+v", v, want)
+	}
+}
+
+func TestCatalogSharedOK(t *testing.T) {
+	c, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", "b"),
+		"a/values.yaml":    file(consumerValues),
+		"a/job.yaml":       file("env:\n  - value: {{ .Shared \"b\" \"admin\" | quote }}\n"),
+		"b/hatchyard.yaml": provider("ci-token, admin"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := c.Get("b")
+	if err != nil || strings.Join(m.Shares, ",") != "ci-token,admin" {
+		t.Fatalf("b shares %v (%v)", m, err)
+	}
+}
+
+// customManifest is a bundle "a" with a tools.yaml, one OpenAPI operation
+// (repoGet, tool repo_get) and the given scope list on line 13.
+func customManifest(scope string) *fstest.MapFile {
+	return file("name: a\nversion: 1.0.0\nrevision: 1\nsummary: The a tool.\ninstall: {}\n" +
+		"health:\n  http: https://{{ .Host }}/\n" +
+		"tools:\n  openapi:\n    url: https://{{ .Host }}/spec.json\n    include: [repoGet]\n  custom: tools.yaml\n" +
+		"scopes:\n  read:\n    - " + strings.ReplaceAll(scope, ",", "\n    - ") + "\n")
+}
+
+const customTools = `- name: app_list
+  description: List the apps.
+  upstream:
+    kind: http
+    url: "https://{{ .Host }}/api/apps"
+- name: app_get
+  description: One app.
+  upstream: { kind: http, url: "https://{{ .Host }}/api/app" }
+`
+
+func TestCatalogCustomToolNames(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": customManifest("repo_get,app_list,app_get"),
+		"a/tools.yaml":     file(customTools),
+	})
+	if err != nil {
+		t.Fatalf("tools.yaml names should be accepted: %v", err)
+	}
+
+	_, err = bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": customManifest("app_list,ghost"),
+		"a/tools.yaml":     file(customTools),
+	})
+	v := onlyViolation(t, err, bundles.RuleToolNameUnknown)
+	want := bundles.Violation{
+		File: "a/hatchyard.yaml", Line: 16, Rule: "tool-name-unknown",
+		Msg: `scope "read" lists "ghost", which is not a tool of this bundle`,
+	}
+	if v != want {
+		t.Errorf("got %+v, want %+v", v, want)
+	}
+}
+
+func TestCatalogCustomToolDuplicate(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": customManifest("repo_get"),
+		"a/tools.yaml":     file(customTools + "- name: repo_get\n  description: Shadow.\n  upstream: { kind: http }\n"),
+	})
+	v := onlyViolation(t, err, bundles.RuleToolNameDuplicate)
+	want := bundles.Violation{
+		File: "a/tools.yaml", Line: 9, Rule: "tool-name-duplicate",
+		Msg: "repo_get is both an OpenAPI operation and a tool in tools.yaml",
+	}
+	if v != want {
+		t.Errorf("got %+v, want %+v", v, want)
+	}
+}
+
+func TestCatalogToolsFileErrorsSurface(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": customManifest("app_list"),
+		"a/tools.yaml":     file("- name: app_list\n  upstream: { kind: http }\n"),
+	})
+	v := onlyViolation(t, err, bundles.RuleToolsFile)
+	if v.File != "a/tools.yaml" || v.Line != 1 || !strings.Contains(v.Msg, "app_list") {
+		t.Errorf("got %+v", v)
+	}
+
+	_, err = bundles.NewCatalog(fstest.MapFS{"a/hatchyard.yaml": customManifest("app_list")})
+	v = onlyViolation(t, err, bundles.RuleToolsFile)
+	if v.File != "a/hatchyard.yaml" || v.Line != 12 || !strings.Contains(v.Msg, "tools.yaml") {
+		t.Errorf("missing file: got %+v", v)
+	}
+}

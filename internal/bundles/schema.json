@@ -43,6 +43,10 @@
         }
       }
     },
+    "shares": {
+      "description": "Names from secrets or setup.outputs that bundles requiring this one may read with .Shared.",
+      "$ref": "#/$defs/strings"
+    },
     "setup": {
       "type": "object",
       "additionalProperties": false,

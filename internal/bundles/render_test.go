@@ -188,6 +188,8 @@ func TestCheckTemplateQuoting(t *testing.T) {
 		{"host unquoted ok", "a: {{ .Host }}\nb: {{ .Domain }}", 0, 0},
 		{"inside if", "{{ if .Host }}\na: {{ .Secret \"s\" }}\n{{ end }}", 1, 2},
 		{"quote not last", `a: {{ .Secret "s" | quote | printf "%s" }}`, 1, 1},
+		{"quoted shared", `a: {{ .Shared "gitea" "ci-token" | quote }}`, 0, 0},
+		{"unquoted shared", "a: 1\nb: {{ .Shared \"gitea\" \"ci-token\" }}", 1, 2},
 	}
 	for _, c := range cases {
 		vs := CheckTemplateQuoting("values.yaml", []byte(c.tmpl))
@@ -202,5 +204,58 @@ func TestCheckTemplateQuoting(t *testing.T) {
 				t.Errorf("%s: bad violation %+v", c.name, v)
 			}
 		}
+	}
+}
+
+func TestRenderShared(t *testing.T) {
+	val := "tok: \"x\"\nevil: 1"
+	var asked []string
+	d := Data{Shared: func(bundle, name string) (string, error) {
+		asked = append(asked, bundle+"/"+name)
+		return val, nil
+	}}
+	out, err := Render("values.yaml", []byte(`tok: {{ .Shared "gitea" "ci-token" | quote }}`+"\n"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["tok"] != val {
+		t.Fatalf("got %v from %q", got, out)
+	}
+	if len(asked) != 1 || asked[0] != "gitea/ci-token" {
+		t.Errorf("Shared was asked for %v", asked)
+	}
+}
+
+func TestRenderSharedNil(t *testing.T) {
+	d := Data{Secrets: fakeSecrets}
+	_, err := Render("values.yaml", []byte(`tok: {{ .Shared "gitea" "ci-token" | quote }}`), d)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	for _, s := range []string{"values.yaml", "shared secret gitea/ci-token is not available here"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("error %q should mention %q", err, s)
+		}
+	}
+
+	// A failing lookup names the secret but never a value.
+	d.Shared = func(bundle, name string) (string, error) { return "", errors.New("not installed") }
+	_, err = Render("values.yaml", []byte("pw: {{ .Secret \"admin\" | quote }}\ntok: {{ .Shared \"gitea\" \"ci-token\" | quote }}"), d)
+	if err == nil || !strings.Contains(err.Error(), "gitea/ci-token") || strings.Contains(err.Error(), "fake-secret-0000") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCheckTemplateQuotingShared(t *testing.T) {
+	if vs := CheckTemplateQuoting("values.yaml", []byte(`a: {{ .Shared "gitea" "ci-token" | quote }}`)); len(vs) != 0 {
+		t.Errorf("quoted: got %v", vs)
+	}
+	vs := CheckTemplateQuoting("values.yaml", []byte("a: 1\nb: {{ .Shared \"gitea\" \"ci-token\" }}\n"))
+	if len(vs) != 1 || vs[0].Rule != "unquoted-template-value" || vs[0].Line != 2 {
+		t.Fatalf("unquoted: got %v", vs)
 	}
 }

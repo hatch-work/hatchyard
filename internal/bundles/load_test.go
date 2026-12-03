@@ -206,7 +206,9 @@ func TestParseCollectsAll(t *testing.T) {
 	}
 }
 
-func TestParseCustomToolsSkipsUnknownCheck(t *testing.T) {
+// With tools.custom set, Parse cannot see the tools.yaml names, so the
+// unknown-name check for scopes runs in NewCatalog instead.
+func TestParseCustomToolsDefersUnknownCheck(t *testing.T) {
 	src := replace(t, "  write: [repo_create]", "  write: [repo_create, my_custom_tool]")
 	src = strings.Replace(src, "    include: [repoCreate, repoGet]\n", "    include: [repoCreate, repoGet]\n  custom: tools.yaml\n", 1)
 	if _, err := Parse("gitea/hatchyard.yaml", []byte(src)); err != nil {
@@ -257,5 +259,50 @@ func TestParseNonStringTimeout(t *testing.T) {
 	vs := parseViolations(t, "gitea/hatchyard.yaml", src)
 	if len(vs) != 1 || vs[0].Rule != "schema" || vs[0].Line != 22 {
 		t.Fatalf("got %v, want one schema violation at line 22", vs)
+	}
+}
+
+func TestParseSharesUndeclared(t *testing.T) {
+	src := replace(t, "setup:\n", "shares:\n  - api-token\n  - admin-password\n  - ci-token\nsetup:\n")
+	vs := parseViolations(t, "gitea/hatchyard.yaml", src)
+	if len(vs) != 1 {
+		t.Fatalf("got %v, want one violation", vs)
+	}
+	v := vs[0]
+	if RuleShareUndeclared != "share-undeclared" || v.Rule != RuleShareUndeclared || v.Line != 20 || v.File != "gitea/hatchyard.yaml" {
+		t.Errorf("got %+v, want share-undeclared on line 20", v)
+	}
+	if !strings.Contains(v.Msg, `"ci-token"`) {
+		t.Errorf("message %q does not name the entry", v.Msg)
+	}
+
+	ok := replace(t, "setup:\n", "shares: [api-token, admin-password]\nsetup:\n")
+	m, err := Parse("gitea/hatchyard.yaml", []byte(ok))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !reflect.DeepEqual(m.Shares, []string{"api-token", "admin-password"}) {
+		t.Errorf("Shares = %v", m.Shares)
+	}
+}
+
+func TestParseNameReserved(t *testing.T) {
+	for _, name := range []string{"hatchyard", "default", "kube-x"} {
+		src := strings.Replace(validManifest, "name: gitea\n", "name: "+name+"\n", 1)
+		vs := parseViolations(t, name+"/hatchyard.yaml", src)
+		if len(vs) != 1 {
+			t.Fatalf("%s: got %v, want one violation", name, vs)
+		}
+		want := Violation{
+			File: name + "/hatchyard.yaml", Line: 1, Rule: "name-reserved",
+			Msg: name + " is a name Hatchyard or Kubernetes uses for itself; choose another bundle name",
+		}
+		if vs[0] != want || RuleNameReserved != want.Rule {
+			t.Errorf("%s: got %+v, want %+v", name, vs[0], want)
+		}
+	}
+	src := strings.Replace(validManifest, "name: gitea\n", "name: hatchyard-x\n", 1)
+	if _, err := Parse("hatchyard-x/hatchyard.yaml", []byte(src)); err != nil {
+		t.Errorf("hatchyard-x should be allowed: %v", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,9 +15,11 @@ import (
 
 // Catalog rule ids, checked across all manifests.
 const (
-	RuleRequiresUnknown = "requires-unknown"
-	RuleRequiresCycle   = "requires-cycle"
-	RuleManifestMissing = "manifest-missing"
+	RuleRequiresUnknown   = "requires-unknown"
+	RuleRequiresCycle     = "requires-cycle"
+	RuleManifestMissing   = "manifest-missing"
+	RuleSharedNotOffered  = "shared-not-offered"
+	RuleToolNameDuplicate = "tool-name-duplicate"
 )
 
 const manifestName = "hatchyard.yaml"
@@ -40,6 +43,7 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 	var vs Violations
 	files := map[string]string{}
 	lines := map[string]map[string]int{}
+	roots := map[string]*yaml.Node{}
 	for _, d := range dirs {
 		if !d.IsDir() {
 			continue
@@ -67,6 +71,10 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 		c.manifests[m.Name] = m
 		files[m.Name] = file
 		lines[m.Name] = requiresLines(data)
+		var doc yaml.Node
+		if yaml.Unmarshal(data, &doc) == nil && len(doc.Content) > 0 {
+			roots[m.Name] = doc.Content[0]
+		}
 	}
 	for n := range c.manifests {
 		c.names = append(c.names, n)
@@ -74,6 +82,17 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 	sort.Strings(c.names)
 
 	vs = append(vs, c.checkRequires(files, lines)...)
+	for _, n := range c.names {
+		tvs, err := c.checkCustomTools(n, files[n], roots[n])
+		if err != nil {
+			return nil, err
+		}
+		svs, err := c.checkShared(n)
+		if err != nil {
+			return nil, err
+		}
+		vs = append(append(vs, tvs...), svs...)
+	}
 	if len(vs) > 0 {
 		return nil, vs
 	}
@@ -166,6 +185,132 @@ func (c *Catalog) checkRequires(files map[string]string, lines map[string]map[st
 		}
 	}
 	return vs
+}
+
+// readBundleFile reads a file in the bundles file system. A missing file, or
+// a path that is not valid there (one that leaves the folder), gives ok false.
+func (c *Catalog) readBundleFile(file string) (data []byte, ok bool, err error) {
+	data, err = fs.ReadFile(c.fsys, file)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("bundles: read %s: %w", file, err)
+	}
+	return data, true, nil
+}
+
+// checkCustomTools reads tools.custom, when it is set, and checks the scopes
+// against the OpenAPI and tools.yaml names together.
+func (c *Catalog) checkCustomTools(n, manifestFile string, root *yaml.Node) (Violations, error) {
+	m := c.manifests[n]
+	if m.Tools.Custom == "" {
+		return nil, nil
+	}
+	file := path.Join(n, m.Tools.Custom)
+	data, ok, err := c.readBundleFile(file)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return Violations{{
+			File: manifestFile, Line: lineAt(root, []string{"tools", "custom"}), Rule: RuleToolsFile,
+			Msg: fmt.Sprintf("tools.custom names %s, but the bundle has no such file", m.Tools.Custom),
+		}}, nil
+	}
+	// The file is read unrendered: its template expressions sit inside
+	// quoted strings, so it is valid YAML as it stands.
+	tools, err := ParseTools(file, data)
+	if err != nil {
+		if pv, ok := err.(Violations); ok {
+			// The names are unknown while the file is broken, so a scope
+			// check now would only repeat the problem.
+			return pv, nil
+		}
+		return nil, err
+	}
+	var vs Violations
+	generated := openAPITools(m)
+	known := openAPITools(m)
+	entryLines := toolLines(data)
+	for _, t := range tools {
+		if generated[t.Name] {
+			vs = append(vs, Violation{
+				File: file, Line: entryLines[t.Name], Rule: RuleToolNameDuplicate,
+				Msg: fmt.Sprintf("%s is both an OpenAPI operation and a tool in %s", t.Name, path.Base(m.Tools.Custom)),
+			})
+		}
+		known[t.Name] = true
+	}
+	return append(vs, unknownScopeTools(manifestFile, root, m, known)...), nil
+}
+
+// toolLines maps each tool name in a tools.yaml to the line of its entry.
+func toolLines(data []byte) map[string]int {
+	out := map[string]int{}
+	var doc yaml.Node
+	if yaml.Unmarshal(data, &doc) != nil || len(doc.Content) == 0 {
+		return out
+	}
+	for _, item := range doc.Content[0].Content {
+		if name, _, ok := find(item, "name"); ok {
+			if _, seen := out[name.Value]; !seen {
+				out[name.Value] = item.Line
+			}
+		}
+	}
+	return out
+}
+
+// checkShared finds every .Shared "<bundle>" "<name>" in the bundle's
+// templates: each *.yaml in its folder except hatchyard.yaml, and the
+// tools.custom file. The bundle read from must be in requires, and must list
+// the name in its shares.
+func (c *Catalog) checkShared(n string) (Violations, error) {
+	m := c.manifests[n]
+	entries, err := fs.ReadDir(c.fsys, n)
+	if err != nil {
+		return nil, fmt.Errorf("bundles: read %s: %w", n, err)
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && path.Ext(e.Name()) == ".yaml" && e.Name() != manifestName {
+			files = append(files, path.Join(n, e.Name()))
+		}
+	}
+	if m.Tools.Custom != "" {
+		if f := path.Join(n, m.Tools.Custom); !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
+	var vs Violations
+	for _, file := range files {
+		data, ok, err := c.readBundleFile(file)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue // a missing tools.custom file is reported by checkCustomTools
+		}
+		for _, idx := range sharedRefRe.FindAllSubmatchIndex(data, -1) {
+			b, name := string(data[idx[2]:idx[3]]), string(data[idx[4]:idx[5]])
+			line := 1 + bytes.Count(data[:idx[0]], []byte{'\n'})
+			switch {
+			case !slices.Contains(m.Requires, b):
+				vs = append(vs, Violation{
+					File: file, Line: line, Rule: RuleSharedNotRequired,
+					Msg: fmt.Sprintf("%s reads %s's %s, but %s is not in its requires list", n, b, name, b),
+				})
+			case c.manifests[b] != nil && !slices.Contains(c.manifests[b].Shares, name):
+				// An unknown b is reported as requires-unknown already.
+				vs = append(vs, Violation{
+					File: file, Line: line, Rule: RuleSharedNotOffered,
+					Msg: fmt.Sprintf("%s reads %s's %s, but %s does not share it", n, b, name, b),
+				})
+			}
+		}
+	}
+	return vs, nil
 }
 
 // Names returns the bundle names, sorted.
