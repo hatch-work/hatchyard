@@ -145,15 +145,8 @@ func runUp(args []string, io IO) int {
 		return fail(io, withNextStep(err, rerun))
 	}
 
-	// 4. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
-	if onK3s {
-		log("Setting up HTTPS certificates (Let's Encrypt) in Traefik…")
-		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
-			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
-		}
-	}
-
-	// 5. The gateway.
+	// 4. Is there a gateway this machine cannot manage? Check before
+	// changing anything in the cluster.
 	existed, err := upDeps.gatewayExists(ctx, kube)
 	if err != nil {
 		return fail(io, fmt.Errorf("%s Check that this kubeconfig can read Deployments in namespace %s, then run again: %s", sentence(err), gatewayNamespace, rerun))
@@ -170,6 +163,16 @@ func runUp(args []string, io IO) int {
 			return fail(io, err)
 		}
 	}
+
+	// 5. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
+	if onK3s {
+		log("Setting up HTTPS certificates (Let's Encrypt) in Traefik…")
+		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
+		}
+	}
+
+	// 6. The gateway.
 	log("Installing the Hatchyard gateway…")
 	key, created, gwErr := upDeps.ensureGateway(ctx, kube, opts)
 	url := gatewayURL(*domain)
@@ -210,7 +213,7 @@ func runUp(args []string, io IO) int {
 		}
 	}
 
-	// 6. Save the settings before the long wait, so a rerun sees them.
+	// 7. Save the settings before the long wait, so a rerun sees them.
 	if err := writeFile0600(filepath.Join(cfgDir, policyFile), policy); err != nil {
 		return fail(io, err)
 	}
@@ -228,7 +231,7 @@ func runUp(args []string, io IO) int {
 	}
 	printNextSteps(io, cfgDir, keyPath, url)
 
-	// 7. Wait for the gateway to answer over HTTPS.
+	// 8. Wait for the gateway to answer over HTTPS.
 	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
 	if err := upDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
 		return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway cannot be reached yet. Point yard.%s at this machine's public IP address, wait a few minutes, then check with: hatchyard status", sentence(err), *domain))

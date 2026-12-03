@@ -248,7 +248,7 @@ func TestUpPrintsKeyOnce(t *testing.T) {
 	}
 	// The config is saved before the long wait, so a rerun says "already installed".
 	order := strings.Join(f.clusterCalls(), ",")
-	if order != "ensureK3s,connect,applyTraefikACME,gatewayExists,ensureGateway,waitHealthy" {
+	if order != "ensureK3s,connect,gatewayExists,applyTraefikACME,ensureGateway,waitHealthy" {
 		t.Fatalf("calls = %s", order)
 	}
 }
@@ -666,5 +666,34 @@ func TestShellWord(t *testing.T) {
 		if got := shellWord(in); got != want {
 			t.Errorf("shellWord(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestUpRefusalOnK3sChangesNothing(t *testing.T) {
+	// An existing gateway with no local key: Traefik is not touched either.
+	f := installFakeUp(t)
+	f.exists = true
+	code, _, errOut := run(t, upArgs(t.TempDir())...)
+	if code != 1 || !strings.Contains(errOut, "no record of it") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if f.called("applyTraefikACME") || f.called("ensureGateway") {
+		t.Fatalf("the cluster was changed: %v", f.calls)
+	}
+
+	// A saved key from another install: the same.
+	f = installFakeUp(t)
+	f.exists = true
+	f.hash = sha256Hex("hy_someone_elses_key")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "operator.key"), []byte(fakeOperatorKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = run(t, upArgs(dir)...)
+	if code != 1 || !strings.Contains(errOut, "different Hatchyard install") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if f.called("applyTraefikACME") || f.called("ensureGateway") {
+		t.Fatalf("the cluster was changed: %v", f.calls)
 	}
 }
