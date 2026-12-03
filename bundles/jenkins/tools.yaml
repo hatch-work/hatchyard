@@ -27,7 +27,7 @@
     auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
 
 - name: build_status
-  description: One run of a job: result, how long it took, and what it was building.
+  description: "One run of a job: result, how long it took, and what it was building."
   input_schema:
     type: object
     properties:

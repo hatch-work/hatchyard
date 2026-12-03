@@ -13,7 +13,7 @@
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: app_get
-  description: One application in detail: where it deploys from, where to, and whether what runs matches the repository.
+  description: "One application in detail: where it deploys from, where to, and whether what runs matches the repository."
   input_schema:
     type: object
     properties:
@@ -75,7 +75,7 @@
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: deploy_and_wait
-  description: Deploy a repository's manifests and wait until the application is healthy: creates the application if it does not exist, syncs it, and reports the final health and sync state (up to 10 minutes).
+  description: "Deploy a repository's manifests and wait until the application is healthy: creates the application if it does not exist, syncs it, and reports the final health and sync state (up to 10 minutes)."
   input_schema:
     type: object
     properties:
