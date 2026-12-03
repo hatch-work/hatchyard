@@ -37,7 +37,7 @@ controller:
     - name: HATCHYARD_SCANS_KEY
       value: {{ .Secret "scans-key" | quote }}
     - name: POLICY_BLOCK_ON
-      value: {{ .Set "block_on" "critical" | quote }}
+      value: {{ .Policy "scans.block_on" | quote }}
     - name: AUDIT_SKIP_ORGS
       value: {{ .Set "skip_orgs" "" | quote }}
     - name: ARGOCD_URL

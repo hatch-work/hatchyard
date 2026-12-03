@@ -17,7 +17,7 @@ secrets:
   - name: admin-password
     length: 32
   - name: scans-key
-    length: 48
+    grants: [scans:report]
 
 setup:
   job: setup.yaml
