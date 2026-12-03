@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -400,5 +401,83 @@ func TestGiteaValues(t *testing.T) {
 		if got := get(c.path...); got != c.want {
 			t.Errorf("%s = %v, want %v", strings.Join(c.path, "."), got, c.want)
 		}
+	}
+}
+
+// jenkinsHook is where the org webhook delivers: the Jenkins service inside
+// the cluster, not its public host.
+const jenkinsHook = "http://jenkins.jenkins.svc.cluster.local:8080/generic-webhook-trigger/invoke"
+
+// setupScript returns the rendered setup Job's container and its script.
+func setupScript(t *testing.T) (corev1.Container, string) {
+	t.Helper()
+	var job batchv1.Job
+	object(t, render(t, "setup.yaml"), "Job", &job)
+	cs := job.Spec.Template.Spec.Containers
+	if len(cs) != 1 {
+		t.Fatalf("the Job has %d containers, want 1", len(cs))
+	}
+	return cs[0], strings.Join(append(slices.Clone(cs[0].Command), cs[0].Args...), "\n")
+}
+
+func TestGiteaWebhookInCluster(t *testing.T) {
+	c, _ := setupScript(t)
+	var hook string
+	n := 0
+	for _, e := range c.Env {
+		if e.Name == "JENKINS_WEBHOOK_URL" {
+			hook = e.Value
+			n++
+		}
+	}
+	if n != 1 || hook != jenkinsHook {
+		t.Fatalf("JENKINS_WEBHOOK_URL = %q (set %d times), want %s once", hook, n, jenkinsHook)
+	}
+	u, err := url.Parse(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(hook, "?") || u.RawQuery != "" || u.User != nil {
+		t.Errorf("the webhook URL %q carries a query or credentials", hook)
+	}
+	raw, err := fs.ReadFile(bundlesfs.FS, "gitea/setup.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(raw), u.Hostname()); got != 1 {
+		t.Errorf("setup.yaml names %s %d times; define it once, in JENKINS_WEBHOOK_URL", u.Hostname(), got)
+	}
+
+	values := render(t, "values.yaml")[0]
+	allowed, _ := values["gitea"].(map[string]any)["config"].(map[string]any)["webhook"].(map[string]any)["ALLOWED_HOST_LIST"].(string)
+	hosts := strings.Split(allowed, ",")
+	slices.Sort(hosts)
+	if want := []string{"external", u.Hostname()}; !slices.Equal(hosts, want) {
+		t.Errorf("webhook.ALLOWED_HOST_LIST = %q, want exactly %v", allowed, want)
+	}
+}
+
+// The setup job must not leave tokens behind: it checks that it can write
+// its output before making any, deletes this run's tokens when it fails, and
+// revokes the earlier ones once the new ones are handed over.
+func TestGiteaSetupScriptRevokesTokens(t *testing.T) {
+	_, script := setupScript(t)
+	first := func(s string) int {
+		i := strings.Index(script, s)
+		if i < 0 {
+			t.Errorf("the setup script has no %q", s)
+		}
+		return i
+	}
+	guard := first("setup: generated secrets must be letters and digits only")
+	preflight := first("dryRun=All")
+	trap := first("trap cleanup EXIT")
+	firstToken := first("token \"$W/auth-hatchyard-admin\" hatchyard-admin api-token")
+	output := first("wrote the tokens to hatchyard-setup-output")
+	revoke := first("revoke hatchyard-admin api-token")
+	first("-X DELETE")
+	if !(guard < preflight && preflight < firstToken && trap < firstToken && firstToken < output && output < revoke) {
+		t.Errorf("want guard < preflight, trap < first token < output < revoke; got guard %d preflight %d trap %d token %d output %d revoke %d",
+			guard, preflight, trap, firstToken, output, revoke)
 	}
 }

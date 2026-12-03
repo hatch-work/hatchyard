@@ -11,8 +11,10 @@
 #   hatchyard-setup-output, which the installer reads once and deletes;
 # - an organisation webhook on yard that tells Jenkins about every push.
 #
-# It is safe to run again: what exists is kept, and each run makes tokens
-# with new names. No secret is printed, put in a command line or in a URL.
+# It is safe to run again: what exists is kept. Each run makes tokens with
+# new names; if the run fails they are deleted, and once they are handed over
+# the tokens of earlier runs are revoked, so one token of each kind stays
+# valid. No secret is printed, put in a command line or in a URL.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -109,8 +111,11 @@ spec:
                 secretKeyRef:
                   name: hatchyard-setup-admin
                   key: webhook-token
-            - name: HOOK_URL
-              value: "https://jenkins.{{ .Domain }}/generic-webhook-trigger/invoke"
+            # Where the yard webhook delivers: the Jenkins bundle's service
+            # inside the cluster (chart default: service jenkins in namespace
+            # jenkins). Defined here only; values.yaml allows this host.
+            - name: JENKINS_WEBHOOK_URL
+              value: "http://jenkins.jenkins.svc.cluster.local:8080/generic-webhook-trigger/invoke"
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -124,6 +129,15 @@ spec:
 
               say() { printf '%s\n' "$*"; }
               fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
+
+              # The secrets go into JSON and curl config files as they are, so
+              # they must be plain letters and digits (the installer makes them so).
+              NL=$(printf '\nx'); NL=${NL%x}
+              case "$ADMIN_PASSWORD$WEBHOOK_TOKEN" in
+                *\"*|*\\*|*"$NL"*)
+                  printf 'setup: generated secrets must be letters and digits only\n' >&2
+                  exit 1 ;;
+              esac
 
               # A one-time password for a service user: 40 letters and digits,
               # used to make the user's token and kept nowhere.
@@ -162,13 +176,13 @@ spec:
                 [ "${#pw}" -eq 40 ] || fail "could not make a password for $1"
                 printf '{"username":"%s","email":"%s@noreply.invalid","password":"%s","must_change_password":false,"send_notify":false,"visibility":"private"}' \
                   "$1" "$1" "$pw" > "$W/body"
-                code=$(call "$W/auth-admin" POST /admin/users "$W/body")
+                code=$(call "$W/auth-hatchyard-admin" POST /admin/users "$W/body")
                 case $code in
                   201) say "created user $1" ;;
                   422)
                     printf '{"login_name":"%s","source_id":0,"password":"%s","must_change_password":false,"admin":false}' \
                       "$1" "$pw" > "$W/body"
-                    code=$(call "$W/auth-admin" PATCH "/admin/users/$1" "$W/body")
+                    code=$(call "$W/auth-hatchyard-admin" PATCH "/admin/users/$1" "$W/body")
                     [ "$code" = 200 ] || fail "could not update user $1 (HTTP $code)"
                     say "user $1 already exists" ;;
                   *) fail "could not create user $1 (HTTP $code)" ;;
@@ -180,10 +194,10 @@ spec:
               # team NAME BODY makes a team in yard if it is missing and puts
               # its id in $TEAM_ID.
               team() {
-                code=$(call "$W/auth-admin" POST /orgs/yard/teams "$2")
+                code=$(call "$W/auth-hatchyard-admin" POST /orgs/yard/teams "$2")
                 ensure "team $1" "$code"
                 if [ "$code" != 201 ]; then
-                  code=$(call "$W/auth-admin" GET "/orgs/yard/teams?limit=50")
+                  code=$(call "$W/auth-hatchyard-admin" GET "/orgs/yard/teams?limit=50")
                   [ "$code" = 200 ] || fail "could not list the teams of yard (HTTP $code)"
                 fi
                 TEAM_ID=$(grep -o "{\"id\":[0-9]*,\"name\":\"$1\"," "$W/resp" | head -n 1 | sed 's/[^0-9]//g')
@@ -192,13 +206,14 @@ spec:
 
               # member TEAM_ID USER adds a user to a team; adding twice is fine.
               member() {
-                code=$(call "$W/auth-admin" PUT "/teams/$1/members/$2")
+                code=$(call "$W/auth-hatchyard-admin" PUT "/teams/$1/members/$2")
                 [ "$code" = 204 ] || fail "could not add $2 to its team (HTTP $code)"
               }
 
               # token AUTH USER NAME SCOPES makes a token named NAME-<time> and
               # writes it to $W/token-NAME. SCOPES is a JSON list body.
               token() {
+                MADE="$MADE $2:$3"
                 printf '{"name":"%s-%s","scopes":[%s]}' "$3" "$RUN" "$4" > "$W/body"
                 code=$(call "$1" POST "/users/$2/tokens" "$W/body")
                 [ "$code" = 201 ] || fail "could not create token $3 for $2 (HTTP $code)"
@@ -206,6 +221,45 @@ spec:
                 [ -s "$W/token-$3" ] || fail "Gitea answered without a token for $2"
                 : > "$W/resp"
                 say "created token $3 for $2"
+              }
+
+              # cleanup runs on every exit. Until the tokens are handed over, it
+              # deletes the ones this run made; errors are ignored.
+              MADE=
+              DONE=
+              cleanup() {
+                [ -z "$DONE" ] || return 0
+                for t in $MADE; do
+                  curl -fsS -K "$W/auth-${t%%:*}" -X DELETE -o /dev/null \
+                    "$G/users/${t%%:*}/tokens/${t#*:}-$RUN" 2>/dev/null || true
+                done
+              }
+              trap cleanup EXIT
+              trap 'exit 143' TERM INT
+
+              # revoke USER NAME deletes every token of USER named NAME-<digits>
+              # except this run's, so only the token just handed over stays
+              # valid. A failure is reported but does not undo the handover.
+              revoke() {
+                n=0
+                while [ "$n" -lt 20 ]; do
+                  n=$((n + 1))
+                  code=$(call "$W/auth-$1" GET "/users/$1/tokens?limit=50")
+                  if [ "$code" != 200 ]; then
+                    say "warning: could not list the tokens of $1 (HTTP $code); revoke old $2 tokens by hand"
+                    return 0
+                  fi
+                  old=$(grep -o "\"name\":\"$2-[0-9]*\"" "$W/resp" | sed 's/^"name":"\(.*\)"$/\1/' | grep -v -x "$2-$RUN" || true)
+                  [ -n "$old" ] || return 0
+                  for o in $old; do
+                    code=$(call "$W/auth-$1" DELETE "/users/$1/tokens/$o")
+                    if [ "$code" != 204 ]; then
+                      say "warning: could not revoke token $o of $1 (HTTP $code); revoke it by hand"
+                      return 0
+                    fi
+                    say "revoked token $o of $1"
+                  done
+                done
               }
 
               b64() { tr -d '\n' < "$1" | base64 | tr -d '\n'; }
@@ -218,12 +272,34 @@ spec:
                 sleep 5
               done
 
-              auth "$W/auth-admin" hatchyard-admin "$ADMIN_PASSWORD"
-              code=$(call "$W/auth-admin" GET /user)
+              auth "$W/auth-hatchyard-admin" hatchyard-admin "$ADMIN_PASSWORD"
+              code=$(call "$W/auth-hatchyard-admin" GET /user)
               [ "$code" = 200 ] || fail "could not sign in as hatchyard-admin (HTTP $code)"
 
+              # Before any token exists, check that the output can be written:
+              # a dry run of the same create. 409 means an earlier output is
+              # still waiting for the installer.
+              printf 'header = "Authorization: Bearer %s"\n' "$(cat "$SA/token")" > "$W/auth-kube"
+              # kube BODY [QUERY] creates a Secret; prints the HTTP status.
+              kube() {
+                curl -fsS --cacert "$SA/ca.crt" -K "$W/auth-kube" -X POST -H 'Content-Type: application/json' \
+                  --data-binary "@$1" -o /dev/null -w '%{http_code}' \
+                  "https://kubernetes.default.svc/api/v1/namespaces/$NAMESPACE/secrets${2:-}" 2>/dev/null || true
+              }
+              output() {
+                printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{"api-token":"%s","ci-token":"%s","argocd-token":"%s"}}' \
+                  "$1" "$2" "$3" > "$W/body"
+              }
+              output "" "" ""
+              code=$(kube "$W/body" "?dryRun=All")
+              case $code in
+                201) ;;
+                409) fail "Secret hatchyard-setup-output already exists: an earlier run's tokens are waiting for the installer. Delete it and run the setup again" ;;
+                *) fail "could not check that hatchyard-setup-output can be written (HTTP $code)" ;;
+              esac
+
               printf '{"username":"yard","full_name":"Yard","description":"Projects managed with Hatchyard. CI and ArgoCD see only this organisation.","visibility":"private","repo_admin_change_team_access":false}' > "$W/body"
-              ensure "organisation yard" "$(call "$W/auth-admin" POST /orgs "$W/body")"
+              ensure "organisation yard" "$(call "$W/auth-hatchyard-admin" POST /orgs "$W/body")"
 
               user hatchyard-ci
               user hatchyard-deploy
@@ -236,7 +312,7 @@ spec:
               team deploy "$W/body"
               member "$TEAM_ID" hatchyard-deploy
 
-              token "$W/auth-admin" hatchyard-admin api-token \
+              token "$W/auth-hatchyard-admin" hatchyard-admin api-token \
                 '"write:repository","write:issue","write:organization","write:user","write:admin"'
               token "$W/auth-hatchyard-ci" hatchyard-ci ci-token \
                 '"write:repository","write:package","read:organization","read:user"'
@@ -245,33 +321,37 @@ spec:
 
               # The push webhook to Jenkins. The token goes in the
               # Authorization header Gitea sends, never in the URL.
-              code=$(call "$W/auth-admin" GET "/orgs/yard/hooks?limit=50")
+              code=$(call "$W/auth-hatchyard-admin" GET "/orgs/yard/hooks?limit=50")
               [ "$code" = 200 ] || fail "could not list the webhooks of yard (HTTP $code)"
-              HOOK_ID=$(grep -o '{"id":[0-9]*,[^{]*{[^}]*}' "$W/resp" | grep -F "\"url\":\"$HOOK_URL\"" | head -n 1 | sed 's/^{"id":\([0-9]*\),.*/\1/')
+              HOOK_ID=$(grep -o '{"id":[0-9]*,[^{]*{[^}]*}' "$W/resp" | grep -F "\"url\":\"$JENKINS_WEBHOOK_URL\"" | head -n 1 | sed 's/^{"id":\([0-9]*\),.*/\1/')
               if [ -n "$HOOK_ID" ]; then
                 printf '{"active":true,"events":["push"],"authorization_header":"Bearer %s","config":{"url":"%s","content_type":"json","http_method":"post"}}' \
-                  "$WEBHOOK_TOKEN" "$HOOK_URL" > "$W/body"
-                code=$(call "$W/auth-admin" PATCH "/orgs/yard/hooks/$HOOK_ID" "$W/body")
+                  "$WEBHOOK_TOKEN" "$JENKINS_WEBHOOK_URL" > "$W/body"
+                code=$(call "$W/auth-hatchyard-admin" PATCH "/orgs/yard/hooks/$HOOK_ID" "$W/body")
                 [ "$code" = 200 ] || fail "could not update the Jenkins webhook (HTTP $code)"
                 say "updated the Jenkins webhook"
               else
                 printf '{"type":"gitea","active":true,"events":["push"],"authorization_header":"Bearer %s","config":{"url":"%s","content_type":"json","http_method":"post"}}' \
-                  "$WEBHOOK_TOKEN" "$HOOK_URL" > "$W/body"
-                code=$(call "$W/auth-admin" POST /orgs/yard/hooks "$W/body")
+                  "$WEBHOOK_TOKEN" "$JENKINS_WEBHOOK_URL" > "$W/body"
+                code=$(call "$W/auth-hatchyard-admin" POST /orgs/yard/hooks "$W/body")
                 [ "$code" = 201 ] || fail "could not create the Jenkins webhook (HTTP $code)"
                 say "created the Jenkins webhook"
               fi
               : > "$W/body"
 
               # Hand the tokens to the installer.
-              printf 'header = "Authorization: Bearer %s"\n' "$(cat "$SA/token")" > "$W/auth-kube"
-              printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{"api-token":"%s","ci-token":"%s","argocd-token":"%s"}}' \
-                "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")" > "$W/body"
-              code=$(curl -fsS --cacert "$SA/ca.crt" -K "$W/auth-kube" -X POST -H 'Content-Type: application/json' \
-                --data-binary "@$W/body" -o /dev/null -w '%{http_code}' \
-                "https://kubernetes.default.svc/api/v1/namespaces/$NAMESPACE/secrets" 2>/dev/null || true)
+              output "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")"
+              code=$(kube "$W/body")
+              : > "$W/body"
               case $code in
                 201) say "wrote the tokens to hatchyard-setup-output" ;;
                 409) fail "Secret hatchyard-setup-output already exists; delete it and run the setup again" ;;
                 *) fail "could not write hatchyard-setup-output (HTTP $code)" ;;
               esac
+              DONE=1
+
+              # Only the tokens just handed over stay valid.
+              revoke hatchyard-admin api-token
+              revoke hatchyard-ci ci-token
+              revoke hatchyard-deploy argocd-token
+              say "setup finished"

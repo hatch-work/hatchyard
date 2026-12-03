@@ -7,7 +7,8 @@ with a Let's Encrypt certificate.
 
 Install it with `hatchyard add gitea`. Sign in to the web page as
 `hatchyard-admin`; the password is made at install time and kept in the
-gateway's secret store.
+gateway's secret store. Hatchyard manages that password and sets it again
+whenever Gitea restarts, so do not change it in the web page.
 
 ## The `yard` organisation
 
@@ -19,8 +20,9 @@ packages in every `yard` repository) and ArgoCD reads as `hatchyard-deploy`
 token with the least rights it needs. A repository outside `yard` is not built
 or deployed.
 
-`yard` has a webhook that tells Jenkins about every push; its deliveries fail
-until you install the Jenkins bundle, which is expected.
+`yard` has a webhook that tells Jenkins about every push, sent to the Jenkins
+service inside the cluster; its deliveries fail until you install the Jenkins
+bundle, which is expected.
 
 ## What the AI can do
 
@@ -55,5 +57,6 @@ Give `admin` only to a key you trust to delete repositories.
 - `ingress.yaml`: the route for `gitea.<domain>` through Traefik.
 - `setup.yaml`: the job that runs once Gitea is up. It makes `yard`, the two
   teams and users, the webhook, and the three tokens, and hands the tokens to
-  the installer. It may only create Secrets in its namespace, runs without
+  the installer. Tokens from earlier or failed runs are revoked, so one of
+  each kind is valid at a time. It may only create Secrets in its namespace, runs without
   root, and never prints a secret. Running it again is safe.
