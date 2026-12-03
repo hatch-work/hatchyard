@@ -18,7 +18,6 @@ COPY --from=build /out/hatchyard /usr/local/bin/hatchyard
 COPY deploy/gateway/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh
 USER hatchyard
-VOLUME ["/data"]
 ENV HATCHYARD_DB=/data/gateway.db \
     HATCHYARD_MASTER_KEY_FILE=/data/master-key \
     HATCHYARD_LISTEN=:8080
