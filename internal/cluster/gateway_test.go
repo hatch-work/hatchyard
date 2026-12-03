@@ -512,9 +512,81 @@ func TestEnsureGatewayBadBootstrapSecret(t *testing.T) {
 	}
 	h := gatewayHarness(t, pre)
 	_, _, err := EnsureGateway(context.Background(), h.kube, testGatewayOpts())
-	if err == nil || !strings.Contains(err.Error(), "hatchyard-bootstrap") {
+	if err == nil || !strings.Contains(err.Error(), "hatchyard-bootstrap") ||
+		!strings.Contains(err.Error(), "fresh install") ||
+		!strings.Contains(err.Error(), "hatchyard keys create --name operator2 --grant operator") ||
+		strings.Contains(strings.ToLower(err.Error()), "delete") {
 		t.Fatalf("err = %v", err)
 	}
+	s := getSecret(t, h, "hatchyard-bootstrap")
+	if string(s.Data["operator-key-sha256"]) != "not-a-hash" {
+		t.Fatal("the bootstrap secret changed")
+	}
+	for _, a := range h.typed.Actions() {
+		if a.GetResource().Resource == "secrets" && a.GetVerb() != "get" && a.GetVerb() != "create" {
+			t.Fatalf("unexpected %s on secrets", a.GetVerb())
+		}
+	}
+}
+
+func TestEnsureGatewayAcceptsMasterKeyForms(t *testing.T) {
+	cases := map[string][]byte{
+		"raw":         bytes.Repeat([]byte{0xab}, 32),
+		"hex":         []byte(strings.Repeat("0f", 32)),
+		"hex newline": []byte(strings.Repeat("0f", 32) + "\n"),
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			pre := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "hatchyard", Name: "hatchyard-master-key"},
+				Data:       map[string][]byte{"key": append([]byte(nil), data...)},
+			}
+			h := gatewayHarness(t, pre)
+			if _, _, err := EnsureGateway(context.Background(), h.kube, testGatewayOpts()); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(getSecret(t, h, "hatchyard-master-key").Data["key"], data) {
+				t.Fatal("the master key changed")
+			}
+		})
+	}
+}
+
+func TestEnsureGatewayRefusesBadMasterKey(t *testing.T) {
+	bad := []byte(strings.Repeat("zz", 32))
+	pre := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "hatchyard", Name: "hatchyard-master-key"},
+		Data:       map[string][]byte{"key": append([]byte(nil), bad...)},
+	}
+	h := gatewayHarness(t, pre)
+	if _, _, err := EnsureGateway(context.Background(), h.kube, testGatewayOpts()); err == nil {
+		t.Fatal("no error")
+	}
+	if !bytes.Equal(getSecret(t, h, "hatchyard-master-key").Data["key"], bad) {
+		t.Fatal("the master key changed")
+	}
+}
+
+// The gateway's own namespace is reserved for bundles but is applied
+// through the system path, with the restricted level.
+func TestEnsureGatewayUsesReservedNamespace(t *testing.T) {
+	h := gatewayHarness(t)
+	if _, _, err := EnsureGateway(context.Background(), h.kube, testGatewayOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.kube.EnsureNamespace(context.Background(), "hatchyard"); err == nil {
+		t.Fatal("EnsureNamespace accepted hatchyard")
+	}
+	for _, a := range h.applies() {
+		if a.Resource == "namespaces" && a.Name == "hatchyard" {
+			lbl := dig(t, a.Body, "metadata", "labels").(map[string]any)
+			if lbl["pod-security.kubernetes.io/enforce"] != "restricted" {
+				t.Fatalf("labels %v", lbl)
+			}
+			return
+		}
+	}
+	t.Fatal("namespace hatchyard was not applied")
 }
 
 func TestEnsureGatewayBadDomainAppliesNothing(t *testing.T) {

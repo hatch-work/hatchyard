@@ -119,6 +119,9 @@ func TestEnsureNamespaceBaseline(t *testing.T) {
 		"existing privileged": {ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{
 			"pod-security.kubernetes.io/enforce": "privileged", "team": "a",
 		}}},
+		"existing unknown": {ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{
+			"pod-security.kubernetes.io/enforce": "strict-ish", "team": "a",
+		}}},
 	}
 	for name, pre := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -145,18 +148,75 @@ func TestEnsureNamespaceBaseline(t *testing.T) {
 	}
 }
 
-func TestEnsureNamespaceBaselineNoUpdateWhenSet(t *testing.T) {
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{
-		"pod-security.kubernetes.io/enforce": "baseline",
-	}}}
-	h := newHarness(t, ns)
-	if err := h.kube.EnsureNamespace(context.Background(), "gitea"); err != nil {
-		t.Fatal(err)
+func TestEnsureNamespaceNeverLowers(t *testing.T) {
+	for _, level := range []string{"baseline", "restricted"} {
+		t.Run(level, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gitea", Labels: map[string]string{
+				"pod-security.kubernetes.io/enforce": level,
+			}}}
+			h := newHarness(t, ns)
+			ctx := context.Background()
+			if err := h.kube.EnsureNamespace(ctx, "gitea"); err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range h.typed.Actions() {
+				if a.GetVerb() == "update" || a.GetVerb() == "patch" {
+					t.Fatalf("unexpected %s", a.GetVerb())
+				}
+			}
+			got, _ := h.typed.CoreV1().Namespaces().Get(ctx, "gitea", metav1.GetOptions{})
+			if got.Labels["pod-security.kubernetes.io/enforce"] != level {
+				t.Fatalf("labels %v", got.Labels)
+			}
+		})
 	}
-	for _, a := range h.typed.Actions() {
-		if a.GetVerb() == "update" || a.GetVerb() == "patch" {
-			t.Fatalf("unexpected %s", a.GetVerb())
+}
+
+func TestEnsureNamespaceRefusesReserved(t *testing.T) {
+	for _, ns := range []string{"hatchyard", "default", "kube-system", "kube-public", "kube-node-lease", "kube-anything"} {
+		t.Run(ns, func(t *testing.T) {
+			h := newHarness(t)
+			err := h.kube.EnsureNamespace(context.Background(), ns)
+			want := ns + " is a namespace Hatchyard or Kubernetes uses for itself, so a bundle cannot install into it"
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if len(h.typed.Actions()) != 0 {
+				t.Fatal("touched the cluster")
+			}
+		})
+	}
+	// Names that only look similar are fine.
+	h := newHarness(t)
+	for _, ns := range []string{"kubernetes-dashboard", "hatchyard-extra", "my-default"} {
+		if err := h.kube.EnsureNamespace(context.Background(), ns); err != nil {
+			t.Fatalf("%s: %v", ns, err)
 		}
+	}
+}
+
+func TestEnsureNamespaceCreateRaceRetriesOnce(t *testing.T) {
+	h := newHarness(t)
+	var creates int
+	h.typed.PrependReactor("get", "namespaces", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "gitea")
+	})
+	h.typed.PrependReactor("create", "namespaces", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		creates++
+		return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: "namespaces"}, "gitea")
+	})
+	done := make(chan error, 1)
+	go func() { done <- h.kube.EnsureNamespace(context.Background(), "gitea") }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("EnsureNamespace kept retrying")
+	}
+	if creates != 2 {
+		t.Fatalf("created %d times, want 2 (one retry)", creates)
 	}
 }
 

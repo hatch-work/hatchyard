@@ -298,6 +298,12 @@ func GatewayManifests(o GatewayOpts) ([]byte, error) {
 // once too: only its SHA-256 is stored, and the key itself is returned
 // with created=true so it can be shown to the person exactly once. On
 // later runs it returns "" and false.
+//
+// The gateway only turns the bootstrap hash into an operator key while its
+// database has no operator key. So a printed key only works when the
+// gateway database is new: if the bootstrap Secret was lost on an existing
+// install, the key printed after it is recreated is not accepted, and the
+// person adds another operator key with a key they still have.
 func EnsureGateway(ctx context.Context, k *Kube, o GatewayOpts) (operatorKey string, created bool, err error) {
 	objs, err := gatewayObjects(o)
 	if err != nil {
@@ -336,8 +342,8 @@ func ensureMasterKey(ctx context.Context, k *Kube) error {
 	secrets := k.typed.CoreV1().Secrets(gatewayNamespace)
 	got, err := secrets.Get(ctx, gatewayMasterSecret, metav1.GetOptions{})
 	if err == nil {
-		if len(got.Data[gatewayMasterKey]) != gatewayMasterBytes {
-			return fmt.Errorf("The secret %s in namespace %s does not hold a %d-byte key under %q. Hatchyard does not change it, because the gateway's stored tokens are encrypted with it.", gatewayMasterSecret, gatewayNamespace, gatewayMasterBytes, gatewayMasterKey)
+		if !validMasterKey(got.Data[gatewayMasterKey]) {
+			return fmt.Errorf("The secret %s in namespace %s does not hold a %d-byte key (or %d hex characters) under %q. Hatchyard does not change it, because the gateway's stored tokens are encrypted with it.", gatewayMasterSecret, gatewayNamespace, gatewayMasterBytes, 2*gatewayMasterBytes, gatewayMasterKey)
 		}
 		return nil
 	}
@@ -357,6 +363,20 @@ func ensureMasterKey(ctx context.Context, k *Kube) error {
 		return fmt.Errorf("could not save the gateway's master key: %w", err)
 	}
 	return nil
+}
+
+// validMasterKey accepts what gateway.LoadMasterKey accepts: 32 raw bytes,
+// or 64 hex characters with surrounding white space.
+func validMasterKey(b []byte) bool {
+	if len(b) == gatewayMasterBytes {
+		return true
+	}
+	t := strings.TrimSpace(string(b))
+	if len(t) != 2*gatewayMasterBytes {
+		return false
+	}
+	_, err := hex.DecodeString(t)
+	return err == nil
 }
 
 var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -382,7 +402,7 @@ func ensureBootstrap(ctx context.Context, k *Kube) (string, bool, error) {
 	got, err := secrets.Get(ctx, gatewayBootSecret, metav1.GetOptions{})
 	if err == nil {
 		if !sha256HexPattern.Match(got.Data[gatewayBootKey]) {
-			return "", false, fmt.Errorf("The secret %s in namespace %s has no valid %s, so the gateway cannot start. Delete it (kubectl -n %s delete secret %s) and run hatchyard up again to make a new operator key.", gatewayBootSecret, gatewayNamespace, gatewayBootKey, gatewayNamespace, gatewayBootSecret)
+			return "", false, fmt.Errorf("The secret %s in namespace %s has no valid %s, so the gateway cannot start. Hatchyard did not change it. The operator key can only be recreated on a fresh install. On an existing install, create another operator key with a key you still have: hatchyard keys create --name operator2 --grant operator", gatewayBootSecret, gatewayNamespace, gatewayBootKey)
 		}
 		return "", false, nil
 	}

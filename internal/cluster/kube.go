@@ -173,16 +173,52 @@ const podSecurityEnforce = podSecurityPrefix + "enforce"
 // bundlePodSecurity is the pod security level of every bundle namespace.
 const bundlePodSecurity = "baseline"
 
-// EnsureNamespace creates ns if it does not exist. The namespace always
-// enforces the baseline pod security level: an existing namespace with
-// another level, or none, is updated.
+// podSecurityRank orders the pod security levels from weakest to strongest.
+var podSecurityRank = map[string]int{"privileged": 0, "baseline": 1, "restricted": 2}
+
+// needsBaseline reports whether a namespace with this enforce label must be
+// raised to baseline: the label is missing, unknown, or weaker.
+func needsBaseline(level string) bool {
+	rank, ok := podSecurityRank[level]
+	return !ok || rank < podSecurityRank[bundlePodSecurity]
+}
+
+// reservedNamespace reports whether ns belongs to Hatchyard or Kubernetes,
+// so no bundle may install into it.
+func reservedNamespace(ns string) bool {
+	return ns == "hatchyard" || ns == "default" || strings.HasPrefix(ns, "kube-")
+}
+
+// EnsureNamespace creates the bundle namespace ns if it does not exist. The
+// namespace enforces at least the baseline pod security level: a missing,
+// unknown or weaker level is raised to baseline, and a stricter one is
+// kept. Namespaces of Hatchyard or Kubernetes are refused.
 func (k *Kube) EnsureNamespace(ctx context.Context, ns string) error {
+	if reservedNamespace(ns) {
+		return fmt.Errorf("%s is a namespace Hatchyard or Kubernetes uses for itself, so a bundle cannot install into it", ns)
+	}
+	err := k.ensureNamespaceOnce(ctx, ns)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	// Created by someone else between the look-up and the create: look
+	// again, once.
+	err = k.ensureNamespaceOnce(ctx, ns)
+	if apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("could not create namespace %s: it appeared and disappeared while Hatchyard was creating it. Try again", ns)
+	}
+	return err
+}
+
+// ensureNamespaceOnce looks ns up and labels it, or creates it. It returns
+// the create's AlreadyExists error unwrapped, so the caller can retry.
+func (k *Kube) ensureNamespaceOnce(ctx context.Context, ns string) error {
 	got, err := k.typed.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
 	if err == nil {
 		if got.Status.Phase == corev1.NamespaceTerminating {
 			return fmt.Errorf("namespace %s is still being deleted. Wait a minute and try again", ns)
 		}
-		if got.Labels[podSecurityEnforce] == bundlePodSecurity {
+		if !needsBaseline(got.Labels[podSecurityEnforce]) {
 			return nil
 		}
 		if got.Labels == nil {
@@ -202,8 +238,7 @@ func (k *Kube) EnsureNamespace(ctx context.Context, ns string) error {
 		Labels: map[string]string{podSecurityEnforce: bundlePodSecurity},
 	}}, metav1.CreateOptions{FieldManager: fieldManager})
 	if apierrors.IsAlreadyExists(err) {
-		// Created by someone else between the look-up and now: label it.
-		return k.EnsureNamespace(ctx, ns)
+		return err
 	}
 	if err != nil {
 		return fmt.Errorf("could not create namespace %s: %w", ns, err)
