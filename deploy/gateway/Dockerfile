@@ -13,11 +13,10 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/hatch-work/hatchyard/internal/cli.Version=$(git describe --tags --always 2>/dev/null || echo dev)" -o /out/hatchyard ./cmd/hatchyard
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates && adduser -D -u 10001 hatchyard && mkdir -p /data && chown hatchyard:hatchyard /data
+RUN apk add --no-cache ca-certificates su-exec && adduser -D -u 10001 hatchyard && mkdir -p /data && chown hatchyard:hatchyard /data
 COPY --from=build /out/hatchyard /usr/local/bin/hatchyard
 COPY deploy/gateway/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh
-USER hatchyard
 ENV HATCHYARD_DB=/data/gateway.db \
     HATCHYARD_MASTER_KEY_FILE=/data/master-key \
     HATCHYARD_LISTEN=:8080
