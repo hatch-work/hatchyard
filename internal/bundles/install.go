@@ -187,7 +187,8 @@ func (e *scrubbedError) Error() string        { return e.msg }
 func (e *scrubbedError) Is(target error) bool { return errors.Is(e.orig, target) }
 
 // Remove uninstalls the bundle and unregisters its tools. Its data (volumes,
-// namespace, stored secrets) is kept unless purge is set. installed lists the
+// namespace, stored secrets) is kept unless purge is set; its gateway keys
+// are revoked either way, and a later Add makes fresh ones. installed lists the
 // bundles currently installed; Remove refuses while one of them requires
 // this bundle.
 func (in *Installer) Remove(ctx context.Context, name string, purge bool, installed []string) error {
@@ -220,6 +221,9 @@ func (in *Installer) Remove(ctx context.Context, name string, purge bool, instal
 			}
 			return nil
 		}},
+	}
+	if !purge && hasKeys(m) {
+		steps = append(steps, step{"revoke the gateway keys of " + name, func() error { return in.revokeKeys(ctx, m) }})
 	}
 	if purge {
 		steps = append(steps,
@@ -1040,16 +1044,34 @@ func (in *Installer) uninstall(ctx context.Context, m *Manifest, files fs.FS) er
 	return nil
 }
 
+// hasKeys reports whether the bundle has a grants secret, a gateway key.
+func hasKeys(m *Manifest) bool {
+	return slices.ContainsFunc(m.Secrets, func(s SecretSpec) bool { return len(s.Grants) > 0 })
+}
+
+// revokeKeys revokes the bundle's gateway keys and deletes the stored
+// copies, so a later add makes fresh ones. Its other secrets are kept.
+func (in *Installer) revokeKeys(ctx context.Context, m *Manifest) error {
+	for _, s := range m.Secrets {
+		if len(s.Grants) == 0 {
+			continue
+		}
+		key := m.Name + "-" + s.Name
+		if err := in.GW.RevokeKey(ctx, key); err != nil && !errors.Is(err, client.ErrNotFound) {
+			return fmt.Errorf("could not revoke gateway key %s: %w", key, err)
+		}
+		if err := in.GW.DeleteSecret(ctx, m.Name, s.Name); err != nil && !errors.Is(err, client.ErrNotFound) {
+			return fmt.Errorf("could not delete secret %s: %w", s.Name, err)
+		}
+	}
+	return nil
+}
+
 // purgeSecrets deletes every secret the bundle stored and revokes its
 // gateway keys.
 func (in *Installer) purgeSecrets(ctx context.Context, m *Manifest) error {
-	for _, s := range m.Secrets {
-		if len(s.Grants) > 0 {
-			key := m.Name + "-" + s.Name
-			if err := in.GW.RevokeKey(ctx, key); err != nil && !errors.Is(err, client.ErrNotFound) {
-				return fmt.Errorf("could not revoke gateway key %s: %w", key, err)
-			}
-		}
+	if err := in.revokeKeys(ctx, m); err != nil {
+		return err
 	}
 	for _, n := range declaredSecrets(m) {
 		if err := in.GW.DeleteSecret(ctx, m.Name, n); err != nil && !errors.Is(err, client.ErrNotFound) {
