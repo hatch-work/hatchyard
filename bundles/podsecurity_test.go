@@ -2,7 +2,7 @@ package bundles_test
 
 import (
 	"os"
-	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -20,9 +20,10 @@ func TestBundlePodsAreBaselineAndPinned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
-		// Template expressions are quoted strings, so the file is valid YAML as is.
+		// Template expressions render to quoted strings; stand them in before parsing.
+		text := templateExpr.ReplaceAllString(string(raw), `"rendered"`)
 		var doc map[string]any
-		if err := yaml.Unmarshal(raw, &doc); err != nil {
+		if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
 		spec := podSpec(doc)
@@ -99,4 +100,4 @@ func asList(v any) []any {
 	return l
 }
 
-var _ = filepath.Join
+var templateExpr = regexp.MustCompile(`\{\{[^}]*\}\}`)
