@@ -12,9 +12,10 @@
 # - an organisation webhook on yard that tells Jenkins about every push.
 #
 # It is safe to run again: what exists is kept. Each run makes tokens with
-# new names; if the run fails they are deleted, and once they are handed over
-# the tokens of earlier runs are revoked, so one token of each kind stays
-# valid. No secret is printed, put in a command line or in a URL.
+# new names; if the run fails before the handover they are deleted, and once
+# they are handed over the tokens of earlier runs are revoked, so one token of
+# each kind stays valid. No secret is printed, put in a command line or in a
+# URL.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -223,8 +224,9 @@ spec:
                 say "created token $3 for $2"
               }
 
-              # cleanup runs on every exit. Until the tokens are handed over, it
-              # deletes the ones this run made; errors are ignored.
+              # cleanup runs on every exit. Until the handover starts, it deletes
+              # the tokens this run made; errors are ignored. From the handover
+              # on it leaves them: see "Hand the tokens to the installer".
               MADE=
               DONE=
               cleanup() {
@@ -339,13 +341,16 @@ spec:
               fi
               : > "$W/body"
 
-              # Hand the tokens to the installer.
+              # Hand the tokens to the installer. DONE is set before the POST:
+              # when its reply is lost, the Secret may hold these tokens, so
+              # they must not be deleted. If the Secret was not made after
+              # all, the next run's revoke deletes them as old tokens.
               output "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")"
+              DONE=1
               code=$(kube "$W/body")
               : > "$W/body"
               case $code in
                 201)
-                  DONE=1
                   say "wrote the tokens to hatchyard-setup-output" ;;
                 409) fail "Secret hatchyard-setup-output already exists; delete it and run the setup again" ;;
                 *) fail "could not write hatchyard-setup-output (HTTP $code)" ;;

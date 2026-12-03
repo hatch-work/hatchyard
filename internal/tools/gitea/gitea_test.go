@@ -467,4 +467,17 @@ func TestGiteaSetupScriptRevokesTokens(t *testing.T) {
 		t.Errorf("want guard < preflight, trap < first token < output < revoke; got guard %d preflight %d trap %d token %d output %d revoke %d",
 			guard, preflight, trap, firstToken, output, revoke)
 	}
+	// DONE=1 is set just before the final POST of the output Secret: if
+	// the reply is lost, the tokens may be in the Secret, so the cleanup
+	// must not delete them (the next run's revoke removes any orphans).
+	body := first(`output "$(b64 "$W/token-api-token")"`)
+	done := first("DONE=1")
+	post := first("code=$(kube \"$W/body\")\n")
+	if !(body < done && done < post) || strings.Count(script, "DONE=1") != 1 {
+		t.Fatalf("want the output body < DONE=1 < the final POST, DONE=1 once; got body %d DONE=1 %d post %d (%d times)",
+			body, done, post, strings.Count(script, "DONE=1"))
+	}
+	if between := script[done:post]; strings.Count(between, "\n") != 1 {
+		t.Errorf("DONE=1 is not on the line right before the final POST:\n%s", between)
+	}
 }
