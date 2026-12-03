@@ -6,9 +6,11 @@ def webhookToken = System.getenv('AUDIT_WEBHOOK_TOKEN') ?: ''
 def skipOrgs = (System.getenv('AUDIT_SKIP_ORGS') ?: '').split(',').findAll { it }.collect { java.util.regex.Pattern.quote(it) }
 def orgFilter = skipOrgs ? "(?!(${skipOrgs.join('|')})/)" : ''
 
-// audit: one build per push to any repository on the Gitea, started by Gitea's
-// system webhook. Static checks only; the verdict goes back to Gitea as the
-// hatchyard/audit commit status and to the gateway.
+// audit: one build per push to a repository of the yard organisation on the
+// Gitea, started by the organisation webhook the Gitea bundle creates (the
+// token arrives as "Authorization: Bearer", which the trigger accepts). Static
+// checks only; the verdict goes back to Gitea as the hatchyard/audit commit
+// status and to the gateway.
 pipelineJob('audit') {
     description('Checks one commit without running it: secrets (gitleaks), vulnerable packages and Dockerfile (trivy), code findings (semgrep, report only). The verdict follows the install policy and goes back to Gitea as the hatchyard/audit commit status and to the gateway for the AI to read.')
     logRotator { numToKeep(500) }

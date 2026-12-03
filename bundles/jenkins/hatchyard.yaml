@@ -16,8 +16,6 @@ install:
 secrets:
   - name: admin-password
     length: 32
-  - name: webhook-token
-    length: 32
   - name: scans-key
     length: 48
 

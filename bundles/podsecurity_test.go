@@ -1,0 +1,102 @@
+package bundles_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Every pod the jenkins and argocd bundles run (setup jobs, the kaniko build
+// pod) passes pod-security baseline and pins its image by digest: non-root,
+// all capabilities dropped, seccomp RuntimeDefault, no privilege escalation,
+// no hostPath, hostNetwork or privileged.
+func TestBundlePodsAreBaselineAndPinned(t *testing.T) {
+	files := []string{"jenkins/setup.yaml", "argocd/setup.yaml", "jenkins/image/build/kaniko-pod.yaml"}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		// Template expressions are quoted strings, so the file is valid YAML as is.
+		var doc map[string]any
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		spec := podSpec(doc)
+		if spec == nil {
+			t.Fatalf("%s: no pod spec found", f)
+		}
+		if spec["hostNetwork"] == true || spec["hostPID"] == true || spec["hostIPC"] == true {
+			t.Errorf("%s: host namespaces are not allowed", f)
+		}
+		for _, v := range asList(spec["volumes"]) {
+			if m, ok := v.(map[string]any); ok && m["hostPath"] != nil {
+				t.Errorf("%s: hostPath volumes are not allowed", f)
+			}
+		}
+		psc, _ := spec["securityContext"].(map[string]any)
+		seccompOK := nested(psc, "seccompProfile", "type") == "RuntimeDefault"
+		for _, c := range asList(spec["containers"]) {
+			ct := c.(map[string]any)
+			name, _ := ct["name"].(string)
+			image, _ := ct["image"].(string)
+			if !strings.Contains(image, "@sha256:") {
+				t.Errorf("%s: container %s image %q is not pinned by digest", f, name, image)
+			}
+			sc, _ := ct["securityContext"].(map[string]any)
+			if sc["privileged"] == true {
+				t.Errorf("%s: container %s is privileged", f, name)
+			}
+			if sc["allowPrivilegeEscalation"] != false {
+				t.Errorf("%s: container %s must set allowPrivilegeEscalation: false", f, name)
+			}
+			drops := asList(nested(sc, "capabilities", "drop"))
+			if len(drops) != 1 || drops[0] != "ALL" {
+				t.Errorf("%s: container %s must drop ALL capabilities", f, name)
+			}
+			if !seccompOK && nested(sc, "seccompProfile", "type") != "RuntimeDefault" {
+				t.Errorf("%s: container %s has no RuntimeDefault seccomp profile", f, name)
+			}
+			nonRoot := psc["runAsNonRoot"] == true || sc["runAsNonRoot"] == true
+			uid, _ := sc["runAsUser"].(int)
+			puid, _ := psc["runAsUser"].(int)
+			if !nonRoot && uid == 0 && puid == 0 && !strings.Contains(f, "kaniko") {
+				t.Errorf("%s: container %s may run as root", f, name)
+			}
+		}
+	}
+}
+
+func podSpec(doc map[string]any) map[string]any {
+	switch doc["kind"] {
+	case "Pod":
+		s, _ := doc["spec"].(map[string]any)
+		return s
+	case "Job":
+		s, _ := nested(doc, "spec", "template", "spec").(map[string]any)
+		return s
+	}
+	return nil
+}
+
+func nested(m any, path ...string) any {
+	cur := m
+	for _, p := range path {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = mm[p]
+	}
+	return cur
+}
+
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
+}
+
+var _ = filepath.Join

@@ -15,7 +15,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: kaniko
-      image: gcr.io/kaniko-project/executor:v1.23.2-debug
+      image: gcr.io/kaniko-project/executor:v1.23.2-debug@sha256:fb6d29da5792b6b9886bb132d1bb600bec79a47a31e4c152df3e52de9c561a44
       command: ["sleep"]
       args: ["infinity"]
       securityContext:

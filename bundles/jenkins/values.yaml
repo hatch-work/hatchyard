@@ -30,7 +30,7 @@ controller:
     - name: REGISTRY
       value: gitea.{{ .Domain }}
     - name: AUDIT_WEBHOOK_TOKEN
-      value: {{ .Secret "webhook-token" | quote }}
+      value: {{ .Shared "gitea" "webhook-token" | quote }}
     - name: HATCHYARD_SCANS_URL
       value: https://yard.{{ .Domain }}/api/scans
     - name: HATCHYARD_SCANS_KEY
