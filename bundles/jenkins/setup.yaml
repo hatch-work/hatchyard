@@ -1,6 +1,38 @@
 # Runs once after Jenkins is healthy: makes an API token for the admin user and
 # hands the gateway the basic header it needs for the Jenkins tools, as the
-# setup output admin-basic. Nothing from the token is printed.
+# setup output admin-basic. Its service account may only create Secrets in
+# this namespace. Nothing from the token is printed.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hatchyard-setup
+  namespace: jenkins
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hatchyard-setup
+  namespace: jenkins
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hatchyard-setup
+  namespace: jenkins
+subjects:
+  - kind: ServiceAccount
+    name: hatchyard-setup
+    namespace: jenkins
+roleRef:
+  kind: Role
+  name: hatchyard-setup
+  apiGroup: rbac.authorization.k8s.io
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -34,13 +66,33 @@ spec:
             - name: JENKINS_ADMIN_USER
               value: admin
             - name: JENKINS_ADMIN_PASSWORD
-              value: {{ .Secret "admin-password" | quote }}
+              valueFrom: { secretKeyRef: { name: jenkins-env, key: admin-password } }
             - name: OUTPUT_SECRET
               value: hatchyard-setup-output
           command: ["python3", "-I", "-c"]
           args:
             - |
-              import base64, json, os, ssl, time, urllib.request, urllib.parse
+              import base64, json, os, ssl, time, urllib.error, urllib.request, urllib.parse
+              sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+              ns = open(f"{sa}/namespace").read().strip()
+              k8s_token = open(f"{sa}/token").read().strip()
+              ctx = ssl.create_default_context(cafile=f"{sa}/ca.crt")
+              api = "https://kubernetes.default.svc"
+              name = os.environ["OUTPUT_SECRET"]
+              def k8s_post(body, dry_run=False):
+                  path = f"/api/v1/namespaces/{ns}/secrets" + ("?dryRun=All" if dry_run else "")
+                  req = urllib.request.Request(api + path, data=json.dumps(body).encode(), method="POST")
+                  req.add_header("Authorization", "Bearer " + k8s_token)
+                  req.add_header("Content-Type", "application/json")
+                  return urllib.request.urlopen(req, timeout=30, context=ctx)
+              probe = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns}, "type": "Opaque", "data": {}}
+              # Preflight before doing any work: can this job write its output?
+              try:
+                  k8s_post(probe, dry_run=True)
+              except urllib.error.HTTPError as e:
+                  if e.code == 409:
+                      raise SystemExit("an output from an earlier run is still there; the installer takes it on the next run")
+                  raise SystemExit(f"this job may not create the output secret (status {e.code}); check the hatchyard-setup role")
               url = os.environ["JENKINS_URL"].rstrip("/")
               user, pw = os.environ["JENKINS_ADMIN_USER"], os.environ["JENKINS_ADMIN_PASSWORD"]
               basic = base64.b64encode(f"{user}:{pw}".encode()).decode()
@@ -62,28 +114,7 @@ spec:
               body = urllib.parse.urlencode({"newTokenName": "hatchyard-gateway"}).encode()
               tok = json.load(call("/me/descriptorByName/jenkins.security.ApiTokenProperty/generateNewToken", body,
                                    {crumb["crumbRequestField"]: crumb["crumb"], "Content-Type": "application/x-www-form-urlencoded"}, "POST"))
-              token = tok["data"]["tokenValue"]
-              admin_basic = base64.b64encode(f"{user}:{token}".encode()).decode()
-              # Hand the output to the installer through a Secret in this namespace.
-              sa = "/var/run/secrets/kubernetes.io/serviceaccount"
-              ns = open(f"{sa}/namespace").read().strip()
-              k8s_token = open(f"{sa}/token").read().strip()
-              ctx = ssl.create_default_context(cafile=f"{sa}/ca.crt")
-              api = "https://kubernetes.default.svc"
-              name = os.environ["OUTPUT_SECRET"]
-              secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns},
-                        "type": "Opaque", "data": {"admin-basic": base64.b64encode(admin_basic.encode()).decode()}}
-              data = json.dumps(secret).encode()
-              req = urllib.request.Request(f"{api}/api/v1/namespaces/{ns}/secrets/{name}", data=data, method="PUT")
-              req.add_header("Authorization", "Bearer " + k8s_token)
-              req.add_header("Content-Type", "application/json")
-              try:
-                  urllib.request.urlopen(req, timeout=30, context=ctx)
-              except urllib.error.HTTPError as e:
-                  if e.code != 404:
-                      raise
-                  req = urllib.request.Request(f"{api}/api/v1/namespaces/{ns}/secrets", data=data, method="POST")
-                  req.add_header("Authorization", "Bearer " + k8s_token)
-                  req.add_header("Content-Type", "application/json")
-                  urllib.request.urlopen(req, timeout=30, context=ctx)
+              admin_basic = base64.b64encode(f"{user}:{tok['data']['tokenValue']}".encode()).decode()
+              probe["data"] = {"admin-basic": base64.b64encode(admin_basic.encode()).decode()}
+              k8s_post(probe)
               print("jenkins setup: the gateway's Jenkins token is ready")

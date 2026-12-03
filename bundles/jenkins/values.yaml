@@ -1,7 +1,7 @@
 # Helm values for the jenkins/jenkins chart. Everything Jenkins needs to know
 # arrives as environment; the configuration-as-code files in the image read
-# it. Secrets come through the gateway's store and are quoted here, never
-# written into files Jenkins keeps.
+# it. Secrets are read from the Secret jenkins-env (secrets.yaml), never
+# written as literals into the pod spec.
 fullnameOverride: jenkins
 controller:
   image:
@@ -19,7 +19,7 @@ controller:
     - name: JENKINS_ADMIN_USER
       value: admin
     - name: JENKINS_ADMIN_PASSWORD
-      value: {{ .Secret "admin-password" | quote }}
+      valueFrom: { secretKeyRef: { name: jenkins-env, key: admin-password } }
     - name: JENKINS_URL
       value: https://{{ .Host }}/
     - name: GITEA_URL
@@ -27,15 +27,15 @@ controller:
     - name: GITEA_USER
       value: hatchyard-ci
     - name: GITEA_TOKEN
-      value: {{ .Shared "gitea" "ci-token" | quote }}
+      valueFrom: { secretKeyRef: { name: jenkins-env, key: gitea-token } }
     - name: REGISTRY
       value: gitea.{{ .Domain }}
     - name: AUDIT_WEBHOOK_TOKEN
-      value: {{ .Shared "gitea" "webhook-token" | quote }}
+      valueFrom: { secretKeyRef: { name: jenkins-env, key: webhook-token } }
     - name: HATCHYARD_SCANS_URL
       value: https://yard.{{ .Domain }}/api/scans
     - name: HATCHYARD_SCANS_KEY
-      value: {{ .Secret "scans-key" | quote }}
+      valueFrom: { secretKeyRef: { name: jenkins-env, key: scans-key } }
     - name: POLICY_BLOCK_ON
       value: {{ .Policy "scans.block_on" | quote }}
     - name: AUDIT_SKIP_ORGS
@@ -43,7 +43,7 @@ controller:
     - name: ARGOCD_URL
       value: https://argocd.{{ .Domain }}
     - name: ARGOCD_TOKEN
-      value: {{ .Shared "argocd" "ci-token" | quote }}
+      valueFrom: { secretKeyRef: { name: jenkins-env, key: argocd-token } }
     - name: KUBERNETES_NAMESPACE
       value: jenkins
   ingress:
@@ -70,6 +70,9 @@ agent:
 persistence:
   enabled: true
   size: 20Gi
+  # Removing the bundle keeps Jenkins home unless the person asks for --purge.
+  annotations:
+    helm.sh/resource-policy: keep
 rbac:
   create: true
   readSecrets: false

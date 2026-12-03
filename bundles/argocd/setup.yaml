@@ -1,7 +1,43 @@
 # Runs once after ArgoCD is healthy: signs in with the initial admin password
 # the chart made, issues tokens for the hatchyard and ci accounts, hands them
 # to the installer as setup outputs, and deletes the initial admin secret so
-# the only way in is through those accounts and the gateway.
+# the only way in is through those accounts and the gateway. Its service
+# account may create Secrets here, and read and delete exactly that one secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hatchyard-setup
+  namespace: argocd
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hatchyard-setup
+  namespace: argocd
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["argocd-initial-admin-secret"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hatchyard-setup
+  namespace: argocd
+subjects:
+  - kind: ServiceAccount
+    name: hatchyard-setup
+    namespace: argocd
+roleRef:
+  kind: Role
+  name: hatchyard-setup
+  apiGroup: rbac.authorization.k8s.io
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -37,7 +73,7 @@ spec:
           command: ["python3", "-I", "-c"]
           args:
             - |
-              import base64, json, os, ssl, time, urllib.request
+              import base64, json, os, ssl, time, urllib.error, urllib.request
               sa = "/var/run/secrets/kubernetes.io/serviceaccount"
               ns = open(f"{sa}/namespace").read().strip()
               k8s_token = open(f"{sa}/token").read().strip()
@@ -48,6 +84,15 @@ spec:
                   req.add_header("Authorization", "Bearer " + k8s_token)
                   req.add_header("Content-Type", "application/json")
                   return urllib.request.urlopen(req, timeout=30, context=ctx)
+              name = os.environ["OUTPUT_SECRET"]
+              probe = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns}, "type": "Opaque", "data": {}}
+              # Preflight before doing any work: can this job write its output?
+              try:
+                  k8s("POST", f"/api/v1/namespaces/{ns}/secrets?dryRun=All", probe)
+              except urllib.error.HTTPError as e:
+                  if e.code == 409:
+                      raise SystemExit("an output from an earlier run is still there; the installer takes it on the next run")
+                  raise SystemExit(f"this job may not create the output secret (status {e.code}); check the hatchyard-setup role")
               initial = json.load(k8s("GET", f"/api/v1/namespaces/{ns}/secrets/argocd-initial-admin-secret"))
               admin_pw = base64.b64decode(initial["data"]["password"]).decode()
               url = os.environ["ARGOCD_URL"].rstrip("/")
@@ -68,16 +113,9 @@ spec:
               outputs = {}
               for account in ("hatchyard", "ci"):
                   outputs[account] = argo("POST", f"/api/v1/account/{account}/token", {"name": "hatchyard-install"}, session)["token"]
-              name = os.environ["OUTPUT_SECRET"]
-              secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns}, "type": "Opaque",
-                        "data": {"api-token": base64.b64encode(outputs["hatchyard"].encode()).decode(),
-                                 "ci-token": base64.b64encode(outputs["ci"].encode()).decode()}}
-              try:
-                  k8s("PUT", f"/api/v1/namespaces/{ns}/secrets/{name}", secret)
-              except urllib.error.HTTPError as e:
-                  if e.code != 404:
-                      raise
-                  k8s("POST", f"/api/v1/namespaces/{ns}/secrets", secret)
+              probe["data"] = {"api-token": base64.b64encode(outputs["hatchyard"].encode()).decode(),
+                               "ci-token": base64.b64encode(outputs["ci"].encode()).decode()}
+              k8s("POST", f"/api/v1/namespaces/{ns}/secrets", probe)
               # The initial admin password has done its job.
               try:
                   k8s("DELETE", f"/api/v1/namespaces/{ns}/secrets/argocd-initial-admin-secret")

@@ -22,13 +22,25 @@ func TestBundlePodsAreBaselineAndPinned(t *testing.T) {
 		}
 		// Template expressions render to quoted strings; stand them in before parsing.
 		text := templateExpr.ReplaceAllString(string(raw), `"rendered"`)
-		var doc map[string]any
-		if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-			t.Fatalf("%s: %v", f, err)
+		var spec map[string]any
+		dec := yaml.NewDecoder(strings.NewReader(text))
+		for {
+			var doc map[string]any
+			if err := dec.Decode(&doc); err != nil {
+				if err.Error() == "EOF" {
+					break
+				}
+				t.Fatalf("%s: %v", f, err)
+			}
+			if s := podSpec(doc); s != nil {
+				spec = s
+			}
 		}
-		spec := podSpec(doc)
 		if spec == nil {
 			t.Fatalf("%s: no pod spec found", f)
+		}
+		if sa, _ := spec["serviceAccountName"].(string); sa != "" && !strings.Contains(text, "kind: ServiceAccount") {
+			t.Errorf("%s: uses service account %s but does not define it", f, sa)
 		}
 		if spec["hostNetwork"] == true || spec["hostPID"] == true || spec["hostIPC"] == true {
 			t.Errorf("%s: host namespaces are not allowed", f)
