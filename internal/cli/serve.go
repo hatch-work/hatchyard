@@ -17,6 +17,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/tools/argocd"
+	"github.com/hatch-work/hatchyard/internal/tools/fake"
 	"github.com/hatch-work/hatchyard/internal/tools/kube"
 	"github.com/hatch-work/hatchyard/internal/tools/openapi"
 )
@@ -41,6 +42,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	kubeToken := fs.String("kube-token-file", envOr("HATCHYARD_KUBE_TOKEN_FILE", kube.DefaultTokenFile), "service account token for the kube tools")
 	kubeCA := fs.String("kube-ca-file", envOr("HATCHYARD_KUBE_CA_FILE", kube.DefaultCAFile), "cluster certificate for the kube tools")
 	policyPath := fs.String("policy", envOr("HATCHYARD_POLICY", filepath.Join(config.Dir(), "policy.yaml")), "policy file (or HATCHYARD_POLICY); absent means the defaults")
+	devFake := fs.Bool("dev-fake-bundle", false, "development only: register the fake bundle (fake.echo, fake.upper) so an AI has something to call")
 	devPrint := fs.Bool("dev-print-key", false, "development only: with no bootstrap hash and an empty store, make an operator key and print it once")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
@@ -92,6 +94,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	// Built-in bundles: the gateway's own tools.
 	if err := g.RegisterBundle(ctx, gateway.ScansBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in scans bundle could not be registered: %v", err))
+	}
+	if *devFake {
+		if err := g.RegisterBundle(ctx, fake.Bundle()); err != nil {
+			return fail(io, err)
+		}
 	}
 	// The kube tools exist only where a service account token is present (inside
 	// the cluster, or when pointed at one with the flags).

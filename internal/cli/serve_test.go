@@ -269,3 +269,36 @@ func TestServeRecoversAnOperatorKeyAfterRevocation(t *testing.T) {
 	resp.Body.Close()
 	http.DefaultClient.CloseIdleConnections()
 }
+
+// --dev-fake-bundle gives a fresh gateway two harmless tools to try with an AI.
+func TestServeDevFakeBundle(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{7}, 32), 0o600)
+	plain := "hy_fake-test"
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex(plain))
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--listen", addr, "--dev-fake-bundle"}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr)
+	req, _ := http.NewRequest("GET", "http://"+addr+"/api/bundles", nil)
+	req.Header.Set("Authorization", "Bearer "+plain)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, 1<<16)
+	n, _ := resp.Body.Read(body)
+	resp.Body.Close()
+	http.DefaultClient.CloseIdleConnections()
+	cancel()
+	<-done
+	if !strings.Contains(string(body[:n]), `"fake.echo"`) {
+		t.Fatalf("bundles = %s", body[:n])
+	}
+}
