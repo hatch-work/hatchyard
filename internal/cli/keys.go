@@ -54,6 +54,7 @@ func keysCreate(args []string, io IO) int {
 	name := fs.String("name", "", "a short name for who gets this key, e.g. claude")
 	var grants grantList
 	fs.Var(&grants, "grant", "bundle:scope, repeatable or comma-separated, e.g. gitea:read,write")
+	claudeCode := fs.Bool("claude-code", false, "hand the key straight to Claude Code on this machine (runs claude mcp add); the key is never shown")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -69,6 +70,15 @@ func keysCreate(args []string, io IO) int {
 	plain, key, err := c.CreateKey(context.Background(), *name, expanded)
 	if err != nil {
 		return fail(io, err)
+	}
+	if *claudeCode {
+		// Claude Code keeps the key in its own settings; nobody reads it off a screen.
+		if err := runCommand("claude", "mcp", "add", "--transport", "http", "hatchyard", strings.TrimRight(gf.url, "/")+"/mcp", "--header", "Authorization: Bearer "+plain); err != nil {
+			return fail(io, fmt.Errorf("the key was made but Claude Code could not be told about it (is the claude command installed?): %v; revoke it with: hatchyard keys revoke %s", err, key.Name))
+		}
+		plain = ""
+		fmt.Fprintf(io.Stdout, "Claude Code now has a key named %s for this gateway (grants: %s). Start a new Claude Code session and it will see the tools.\n", key.Name, strings.Join(key.Grants, ", "))
+		return 0
 	}
 	fmt.Fprintf(io.Stdout, "Your new key for %s (shown once, store it safely): %s\n", key.Name, plain)
 	fmt.Fprintf(io.Stdout, "Grants: %s\n", strings.Join(key.Grants, ", "))

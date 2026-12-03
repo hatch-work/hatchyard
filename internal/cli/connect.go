@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 )
 
 func init() {
-	Register(Command{Name: "connect", Summary: "Connect a tool you already run, from its OpenAPI document: connect gitea --openapi URL --base URL --include ops", Run: runConnect})
+	Register(Command{Name: "connect", Summary: "Connect a tool you already run: connect gitea --url https://git.example.com, or any OpenAPI tool with --openapi and --base", Run: runConnect})
 }
 
 var bundleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -37,14 +38,16 @@ func (s scopeList) Set(v string) error {
 	return nil
 }
 
-// runConnect registers a tool that already exists somewhere (a Gitea, a
-// Jenkins, any service with an OpenAPI or Swagger document) as a bundle of the
-// gateway, without installing anything. The token goes in separately with
-// `secrets set`, never on this command line.
+// runConnect registers a tool that already exists somewhere as a bundle of the
+// gateway, without installing anything. For a Gitea, --url is enough: Hatchyard
+// makes its own user and token there (see connect_gitea.go). For any other
+// tool with an OpenAPI or Swagger document, --openapi and --base describe it
+// and the token goes in separately with `secrets set`, never on this command line.
 func runConnect(args []string, io IO) int {
 	fs := newFlagSet("connect", io)
 	var gf gatewayFlags
 	gf.bind(fs)
+	giteaURL := fs.String("url", "", "for connect gitea: the Gitea's address; Hatchyard makes its own user and token there")
 	specURL := fs.String("openapi", "", "where the tool publishes its OpenAPI or Swagger document (https://.../swagger.v1.json)")
 	base := fs.String("base", "", "the API's base URL the tools call (https://.../api/v1)")
 	authHeader := fs.String("auth-header", "Authorization", "the header that carries the token")
@@ -53,7 +56,7 @@ func runConnect(args []string, io IO) int {
 	include := fs.String("include", "", "comma-separated operationIds to expose as tools; nothing else is exposed")
 	scopes := scopeList{}
 	fs.Var(&scopes, "scope", "name=op1,op2: a scope and the operations it covers; repeatable. Default: read = GET operations, write = the rest")
-	// The bundle name comes first, before the flags: connect gitea --openapi ...
+	// The bundle name comes first, before the flags: connect gitea --url ...
 	name := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		name, args = args[0], args[1:]
@@ -65,16 +68,24 @@ func runConnect(args []string, io IO) int {
 		name = fs.Arg(0)
 	}
 	if name == "" {
-		return fail2(io, "connect needs the bundle name, e.g. connect gitea --openapi ... --base ... --include ...")
+		return fail2(io, "connect needs the bundle name, e.g. connect gitea --url https://git.example.com")
 	}
 	if !bundleNamePattern.MatchString(name) {
 		return fail(io, fmt.Errorf("the bundle name %q must be lower-case letters, digits and dashes, starting with a letter", name))
 	}
-	if *specURL == "" || *base == "" || *include == "" {
-		return fail2(io, "connect needs --openapi, --base and --include")
+	if name == "gitea" && *giteaURL != "" {
+		return connectGitea(gf, *giteaURL, splitList(*include), io)
 	}
-	ops := splitList(*include)
-	doc, err := fetchSpec(*specURL)
+	if *specURL == "" || *base == "" || *include == "" {
+		return fail2(io, "connect needs --openapi, --base and --include (or, for a Gitea, just --url)")
+	}
+	return connectOpenAPI(gf, name, *specURL, *base, *authHeader, *authPrefix, *secretName, splitList(*include), scopes, io)
+}
+
+// connectOpenAPI turns the included operations of an OpenAPI document into a
+// bundle and registers it with the gateway.
+func connectOpenAPI(gf gatewayFlags, name, specURL, base, authHeader, authPrefix, secretName string, ops []string, scopes scopeList, io IO) int {
+	doc, err := fetchSpec(specURL)
 	if err != nil {
 		return fail(io, err)
 	}
@@ -89,12 +100,12 @@ func runConnect(args []string, io IO) int {
 	}
 	for _, id := range ops {
 		if _, ok := byID[id]; !ok {
-			return fail(io, fmt.Errorf("the document has no operation %q; check --include against the operationIds in %s", id, *specURL))
+			return fail(io, fmt.Errorf("the document has no operation %q; check --include against the operationIds in %s", id, specURL))
 		}
 	}
 	var auth *openapi.Auth
-	if *secretName != "" {
-		auth = &openapi.Auth{Header: *authHeader, Prefix: *authPrefix, Secret: *secretName}
+	if secretName != "" {
+		auth = &openapi.Auth{Header: authHeader, Prefix: authPrefix, Secret: secretName}
 	}
 	bundle := gateway.Bundle{Name: name, Scopes: map[string][]string{}}
 	for _, op := range generated {
@@ -102,7 +113,7 @@ func runConnect(args []string, io IO) int {
 			Name:        name + "." + op.Name,
 			Description: op.Description,
 			InputSchema: op.InputSchema,
-			Upstream:    openapi.UpstreamFor(op, strings.TrimRight(*base, "/"), auth),
+			Upstream:    openapi.UpstreamFor(op, strings.TrimRight(base, "/"), auth),
 		})
 	}
 	if len(scopes) == 0 {
@@ -137,10 +148,13 @@ func runConnect(args []string, io IO) int {
 	}
 	table(io.Stdout, []string{"TOOL", "SCOPES", "WHAT IT DOES"}, rows)
 	fmt.Fprintf(io.Stdout, "\nConnected %s: %d tools. ", name, len(bundle.Tools))
-	if auth != nil {
-		fmt.Fprintf(io.Stdout, "Now give it the token: hatchyard secrets set %s %s\n", name, *secretName)
-	} else {
+	switch {
+	case auth == nil:
 		fmt.Fprintln(io.Stdout, "It needs no token.")
+	case name == "gitea":
+		fmt.Fprintf(io.Stdout, "Next: hatchyard keys create --name claude --grant %s:read,write --claude-code\n", name)
+	default:
+		fmt.Fprintf(io.Stdout, "Now give it the token: hatchyard secrets set %s %s\n", name, secretName)
 	}
 	return 0
 }
@@ -174,6 +188,12 @@ func firstLine(s string) string {
 		return string(r[:70]) + "…"
 	}
 	return s
+}
+
+func readRandom(b []byte) {
+	if _, err := rand.Read(b); err != nil {
+		panic("random source unavailable: " + err.Error())
+	}
 }
 
 // fetchSpec downloads the document (at most 8 MiB) over https or http.
