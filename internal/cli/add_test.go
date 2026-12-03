@@ -114,3 +114,13 @@ func TestAddUnknownBundle(t *testing.T) {
 		t.Fatalf("installer ran: %v", f.ops.calls)
 	}
 }
+
+func TestAddUsesSavedIngressClass(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstallClass(t, dir, "nginx", nil)
+	code, _, errOut := run(t, "add", "gitea", "--config-dir", dir)
+	if code != 0 || f.ops.target.IngressClass != "nginx" {
+		t.Fatalf("exit %d class %q stderr %q", code, f.ops.target.IngressClass, errOut)
+	}
+}

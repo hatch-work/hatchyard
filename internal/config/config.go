@@ -22,11 +22,14 @@ const (
 var ErrNotInstalled = errors.New("Hatchyard is not installed on this machine yet. Run: hatchyard up --domain <your domain> --email <your email>")
 
 type Install struct {
-	Domain     string               `yaml:"domain"`
-	Email      string               `yaml:"email"`
-	Kubeconfig string               `yaml:"kubeconfig"`
-	Gateway    GatewayConf          `yaml:"gateway"`
-	Bundles    map[string]Installed `yaml:"bundles"`
+	Domain     string `yaml:"domain"`
+	Email      string `yaml:"email"`
+	Kubeconfig string `yaml:"kubeconfig"`
+	// IngressClass is the cluster's ingress class, chosen at up. Empty in
+	// configs written before it was saved; read that as the default.
+	IngressClass string               `yaml:"ingressClass,omitempty"`
+	Gateway      GatewayConf          `yaml:"gateway"`
+	Bundles      map[string]Installed `yaml:"bundles"`
 }
 
 type GatewayConf struct {

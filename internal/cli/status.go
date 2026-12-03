@@ -46,6 +46,7 @@ func runStatus(args []string, io IO) int {
 	ctx, stop := installContext()
 	defer stop()
 	ok := true
+	unreachable := false // a tool or the gateway does not answer
 
 	// The tools, checked side by side.
 	names := env.installed()
@@ -56,7 +57,6 @@ func runStatus(args []string, io IO) int {
 		m, _, err := env.catalog.Get(n)
 		if err != nil {
 			rows[i][3] = "this hatchyard does not know this tool; upgrade hatchyard"
-			ok = false
 			continue
 		}
 		hs := hosts(m, env.cfg.Domain)
@@ -66,7 +66,7 @@ func runStatus(args []string, io IO) int {
 			defer wg.Done()
 			c, cancel := context.WithTimeout(ctx, statusBundleWait)
 			defer cancel()
-			row[3] = healthWords(ops.Health(c, row[0], env.target(f, nil)), host)
+			row[3] = healthWords(ops.Health(c, row[0], env.target(nil)), host)
 		}(rows[i], hs[0])
 	}
 	wg.Wait()
@@ -76,7 +76,7 @@ func runStatus(args []string, io IO) int {
 		table(io.Stdout, []string{"BUNDLE", "VERSION", "HOST", "HEALTH"}, rows)
 		for _, r := range rows {
 			if r[3] != "healthy" {
-				ok = false
+				ok, unreachable = false, true
 			}
 		}
 	}
@@ -86,18 +86,18 @@ func runStatus(args []string, io IO) int {
 	gwHealth := "healthy"
 	if err := env.gw.Health(gctx); err != nil {
 		gwHealth = strings.TrimSuffix(sentence(err), ".")
-		ok = false
+		ok, unreachable = false, true
 	}
 	cancel()
 	fmt.Fprintf(io.Stdout, "\nGateway: %s %s\n\n", env.cfg.Gateway.URL, gwHealth)
 
 	// The last calls.
 	cctx, cancel := context.WithTimeout(ctx, statusGatewayWait)
-	calls, err := env.gw.Calls(cctx, gateway.CallFilter{Limit: statusCalls})
+	calls, callsErr := env.gw.Calls(cctx, gateway.CallFilter{Limit: statusCalls})
 	cancel()
 	switch {
-	case err != nil:
-		fmt.Fprintf(io.Stdout, "Recent calls could not be read: %s\n", sentence(err))
+	case callsErr != nil:
+		fmt.Fprintln(io.Stdout, "Recent calls: not available.")
 		ok = false
 	case len(calls) == 0:
 		fmt.Fprintln(io.Stdout, "No calls yet.")
@@ -113,7 +113,13 @@ func runStatus(args []string, io IO) int {
 	}
 
 	if !ok {
-		fmt.Fprintln(io.Stdout, "\nSomething is not healthy. If an address does not answer, check that it points at this machine's public IP address, then run: hatchyard status")
+		fmt.Fprintln(io.Stdout)
+		if unreachable {
+			fmt.Fprintf(io.Stdout, "Something does not answer. Check that its address (and yard.%s for the gateway) points at this machine's public IP address in DNS, wait a few minutes, then run: hatchyard status\n", env.cfg.Domain)
+		}
+		if callsErr != nil {
+			fmt.Fprintf(io.Stdout, "the gateway could not list recent calls: %s Try again in a minute: hatchyard status\n", sentence(callsErr))
+		}
 		return 1
 	}
 	return 0

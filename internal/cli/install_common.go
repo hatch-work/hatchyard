@@ -277,15 +277,14 @@ type installEnv struct {
 	busyPath string
 }
 
-// installFlags are the flags the four verbs share.
+// installFlags are the flags the four verbs share. The ingress class is
+// not one of them: it is the one up saved.
 type installFlags struct {
-	dir          string
-	ingressClass string
+	dir string
 }
 
 func (f *installFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.dir, "config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
-	fs.StringVar(&f.ingressClass, "ingress-class", bundles.DefaultIngressClass, "the cluster's ingress class")
 }
 
 // openInstall loads the install config, the operator key, the catalog and
@@ -380,9 +379,18 @@ func (e *installEnv) explain(err error) error {
 	return err
 }
 
-// target is where bundles go, from the install config and the flags.
-func (e *installEnv) target(f installFlags, set map[string]string) bundles.Target {
-	return bundles.Target{Domain: e.cfg.Domain, Email: e.cfg.Email, IngressClass: f.ingressClass, Set: set}
+// ingressClass is the class up saved, or the default for a config written
+// before it was saved.
+func (e *installEnv) ingressClass() string {
+	if e.cfg.IngressClass == "" {
+		return bundles.DefaultIngressClass
+	}
+	return e.cfg.IngressClass
+}
+
+// target is where bundles go, from the install config and the --set values.
+func (e *installEnv) target(set map[string]string) bundles.Target {
+	return bundles.Target{Domain: e.cfg.Domain, Email: e.cfg.Email, IngressClass: e.ingressClass(), Set: set}
 }
 
 // installed lists the recorded bundles, sorted.
@@ -426,7 +434,8 @@ func (e *installEnv) addAndRecord(ctx context.Context, ops bundleOps, m *bundles
 }
 
 // parseInterspersed parses flags that may come before or after the
-// positional arguments, which it returns.
+// positional arguments, which it returns. Everything after "--" is
+// positional.
 func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
@@ -436,7 +445,23 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		if fs.NArg() == 0 {
 			return pos, nil
 		}
+		// flag stops at "--" and drops it; what is left is all positional.
+		if used := len(args) - fs.NArg(); used > 0 && args[used-1] == "--" {
+			return append(pos, fs.Args()...), nil
+		}
 		pos = append(pos, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+}
+
+// defaultGatewayImage is the --gateway-image flag, or this binary's own
+// image. A development build has no image of its own, so it needs the flag.
+func defaultGatewayImage(flag string) (string, error) {
+	if flag != "" {
+		return flag, nil
+	}
+	if Version == "dev" {
+		return "", errors.New("This is a development build of hatchyard, so it does not know which gateway image to install. Name one with --gateway-image, for example: --gateway-image " + gatewayImageRepo + ":v0.2.0")
+	}
+	return gatewayImageRepo + ":" + Version, nil
 }

@@ -287,7 +287,7 @@ func TestUpExistingClusterSkipsK3s(t *testing.T) {
 		t.Fatalf("ingress class %q", f.gatewayOpts.IngressClass)
 	}
 	in, err := config.LoadInstall(dir)
-	if err != nil || in.Kubeconfig != "/srv/kube.yaml" {
+	if err != nil || in.Kubeconfig != "/srv/kube.yaml" || in.IngressClass != "nginx" {
 		t.Fatalf("config %+v err %v", in, err)
 	}
 	if strings.Count(out, fakeOperatorKey) != 1 {

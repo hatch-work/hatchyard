@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,7 @@ func TestUpgradeNotInstalled(t *testing.T) {
 func TestUpgradeGateway(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{
+	writeInstallClass(t, dir, "nginx", map[string]config.Installed{
 		"gitea":  {Version: "1.21.0", Revision: 0},
 		"argocd": {Version: "3.1.0", Revision: 1},
 	})
@@ -65,7 +66,7 @@ func TestUpgradeGateway(t *testing.T) {
 	}
 	o := f.gatewayOpts
 	if f.ensureCalls != 1 || o.Domain != "example.com" || o.Image != "ghcr.io/hatch-work/hatchyard:v9.9.9" ||
-		o.IngressClass != "traefik" || string(o.Policy) != string(policy) {
+		o.IngressClass != "nginx" || string(o.Policy) != string(policy) {
 		t.Fatalf("gateway opts %+v (%d calls)", o, f.ensureCalls)
 	}
 	if f.waitedFor != "https://yard.example.com" {
@@ -108,5 +109,26 @@ func TestUpgradeGatewayNeverPrintsKey(t *testing.T) {
 	}
 	if f.waitedFor != "" {
 		t.Fatal("went on after an unexpected new key")
+	}
+}
+
+func TestUpgradeGatewayOldConfigUsesTraefik(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	code, _, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 0 || f.gatewayOpts.IngressClass != "traefik" {
+		t.Fatalf("exit %d class %q stderr %q", code, f.gatewayOpts.IngressClass, errOut)
+	}
+}
+
+func TestUpgradeReleasesLockOnFailure(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	f.ensureErr = errors.New("the cluster said no")
+	code, _, _ := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 1 || fileExists(filepath.Join(dir, "hatchyard.lock")) {
+		t.Fatalf("exit %d; lock left behind: %v", code, fileExists(filepath.Join(dir, "hatchyard.lock")))
 	}
 }

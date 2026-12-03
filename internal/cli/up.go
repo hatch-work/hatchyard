@@ -89,12 +89,11 @@ func runUp(args []string, io IO) int {
 	if !bundles.ValidIngressClass(*ingressClass) {
 		return fail2(io, fmt.Sprintf("--ingress-class %q is not a valid name; use lowercase letters, digits and hyphens, like traefik", *ingressClass))
 	}
-	if *image == "" {
-		if Version == "dev" {
-			return fail2(io, "This is a development build of hatchyard, so it does not know which gateway image to install. Name one with --gateway-image, for example: --gateway-image "+gatewayImageRepo+":v0.2.0")
-		}
-		*image = gatewayImageRepo + ":" + Version
+	img, err := defaultGatewayImage(*image)
+	if err != nil {
+		return fail2(io, err.Error())
 	}
+	*image = img
 	policy, err := yaml.Marshal(config.DefaultPolicy(*email))
 	if err != nil {
 		return fail(io, fmt.Errorf("could not build the default policy: %v", err))
@@ -218,11 +217,12 @@ func runUp(args []string, io IO) int {
 		return fail(io, err)
 	}
 	if err := config.SaveInstall(cfgDir, &config.Install{
-		Domain:     *domain,
-		Email:      *email,
-		Kubeconfig: used,
-		Gateway:    config.GatewayConf{URL: url, Namespace: gatewayNamespace},
-		Bundles:    map[string]config.Installed{},
+		Domain:       *domain,
+		Email:        *email,
+		Kubeconfig:   used,
+		IngressClass: *ingressClass,
+		Gateway:      config.GatewayConf{URL: url, Namespace: gatewayNamespace},
+		Bundles:      map[string]config.Installed{},
 	}); err != nil {
 		return fail(io, err)
 	}

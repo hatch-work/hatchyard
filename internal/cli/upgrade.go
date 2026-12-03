@@ -30,6 +30,9 @@ func runUpgrade(args []string, io IO) int {
 	case 0:
 		return upgradeGateway(io, f, *image)
 	case 1:
+		if *image != "" {
+			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
+		}
 		return upgradeBundle(io, f, pos[0])
 	}
 	return fail2(io, "upgrade takes at most one tool name, for example: hatchyard upgrade gitea")
@@ -59,7 +62,7 @@ func upgradeBundle(io IO, f installFlags, name string) int {
 	}
 	ctx, stop := installContext()
 	defer stop()
-	if err := env.addAndRecord(ctx, ops, m, env.target(f, nil)); err != nil {
+	if err := env.addAndRecord(ctx, ops, m, env.target(nil)); err != nil {
 		return fail(io, err)
 	}
 	fmt.Fprintf(io.Stdout, "%s upgraded to %s (revision %d)\n", name, m.Version, m.Revision)
@@ -69,18 +72,13 @@ func upgradeBundle(io IO, f installFlags, name string) int {
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
 func upgradeGateway(io IO, f installFlags, image string) int {
-	if !bundles.ValidIngressClass(f.ingressClass) {
-		return fail2(io, fmt.Sprintf("--ingress-class %q is not a valid name; use lowercase letters, digits and hyphens, like traefik", f.ingressClass))
-	}
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
 	}
-	if image == "" {
-		if Version == "dev" {
-			return fail2(io, "This is a development build of hatchyard, so it does not know which gateway image to install. Name one with --gateway-image, for example: --gateway-image "+gatewayImageRepo+":v0.2.0")
-		}
-		image = gatewayImageRepo + ":" + Version
+	image, err = defaultGatewayImage(image)
+	if err != nil {
+		return fail2(io, err.Error())
 	}
 	policy, err := os.ReadFile(filepath.Join(env.dir, policyFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -89,7 +87,10 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 	if err != nil {
 		return fail(io, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", filepath.Join(env.dir, policyFile)))
 	}
-	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: f.ingressClass, Policy: policy}
+	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
+	if !bundles.ValidIngressClass(opts.IngressClass) {
+		return fail(io, fmt.Errorf("the ingress class %q saved in %s is not a valid name. Fix ingressClass there (for example: traefik), then run again: hatchyard upgrade", opts.IngressClass, filepath.Join(env.dir, "hatchyard.yaml")))
+	}
 	if _, err := cluster.GatewayManifests(opts); err != nil {
 		return fail2(io, err.Error())
 	}
@@ -102,13 +103,13 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 	if err != nil {
 		return fail(io, err)
 	}
+	defer unlock()
 	ctx, stop := installContext()
 	defer stop()
 	log := stepLogger(io.Stderr)
 	log("Updating the Hatchyard gateway to " + image + "…")
 	// The key is never shown here: the gateway already has an operator key.
 	_, created, err := installDeps.ensureGateway(ctx, kube, opts)
-	unlock()
 	if created {
 		return fail(io, errors.New("This was not expected: the gateway had lost the record of its operator key, so a new one was made. It is not shown here. If your saved operator key stops working, on a machine with a working key create another with: hatchyard keys create --name operator2 --grant operator"))
 	}

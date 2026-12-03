@@ -82,11 +82,12 @@ func TestConfigImportsOnlyStdlibAndYAML(t *testing.T) {
 func TestSaveLoadInstallRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	in := &Install{
-		Domain:     "yard.example.com",
-		Email:      "me@example.com",
-		Kubeconfig: "/etc/rancher/k3s/k3s.yaml",
-		Gateway:    GatewayConf{URL: "https://yard.yard.example.com", Namespace: "hatchyard"},
-		Bundles:    map[string]Installed{"gitea": {Version: "1.22.6", Revision: 1}},
+		Domain:       "yard.example.com",
+		Email:        "me@example.com",
+		Kubeconfig:   "/etc/rancher/k3s/k3s.yaml",
+		IngressClass: "nginx",
+		Gateway:      GatewayConf{URL: "https://yard.yard.example.com", Namespace: "hatchyard"},
+		Bundles:      map[string]Installed{"gitea": {Version: "1.22.6", Revision: 1}},
 	}
 	if err := SaveInstall(dir, in); err != nil {
 		t.Fatal(err)
@@ -97,6 +98,10 @@ func TestSaveLoadInstallRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(in, out) {
 		t.Errorf("round trip mismatch: %+v vs %+v", in, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
+	if err != nil || !strings.Contains(string(raw), "ingressClass: nginx") {
+		t.Errorf("hatchyard.yaml does not hold ingressClass: %q (%v)", raw, err)
 	}
 	if runtime.GOOS != "windows" {
 		fi, err := os.Stat(filepath.Join(dir, "hatchyard.yaml"))

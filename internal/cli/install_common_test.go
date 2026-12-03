@@ -117,11 +117,18 @@ func installFakes(t *testing.T) *fakeInstall {
 // bundles recorded.
 func writeInstall(t *testing.T, dir string, installed map[string]config.Installed) {
 	t.Helper()
+	writeInstallClass(t, dir, "", installed)
+}
+
+// writeInstallClass is writeInstall with the ingress class up saved; ""
+// is a config from before the class was saved.
+func writeInstallClass(t *testing.T, dir, class string, installed map[string]config.Installed) {
+	t.Helper()
 	if installed == nil {
 		installed = map[string]config.Installed{}
 	}
 	if err := config.SaveInstall(dir, &config.Install{
-		Domain: "example.com", Email: "me@example.com", Kubeconfig: "/home/me/.kube/config",
+		Domain: "example.com", Email: "me@example.com", Kubeconfig: "/home/me/.kube/config", IngressClass: class,
 		Gateway: config.GatewayConf{URL: "https://yard.example.com", Namespace: "hatchyard"},
 		Bundles: installed,
 	}); err != nil {
@@ -259,4 +266,41 @@ func sortedKeys(m map[string]config.Installed) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func TestParseInterspersedStopsAtDoubleDash(t *testing.T) {
+	fs := newFlagSet("x", IO{Stdout: io.Discard, Stderr: io.Discard})
+	yes := fs.Bool("yes", false, "")
+	pos, err := parseInterspersed(fs, []string{"a", "--yes", "--", "-b", "--yes"})
+	if err != nil || !*yes || strings.Join(pos, ",") != "a,-b,--yes" {
+		t.Fatalf("pos %q yes %v err %v", pos, *yes, err)
+	}
+}
+
+func TestDefaultGatewayImage(t *testing.T) {
+	saved := Version
+	t.Cleanup(func() { Version = saved })
+	Version = "v1.2.3"
+	if img, err := defaultGatewayImage(""); err != nil || img != "ghcr.io/hatch-work/hatchyard:v1.2.3" {
+		t.Fatalf("%q %v", img, err)
+	}
+	if img, err := defaultGatewayImage("my/img:1"); err != nil || img != "my/img:1" {
+		t.Fatalf("%q %v", img, err)
+	}
+	Version = "dev"
+	if _, err := defaultGatewayImage(""); err == nil || !strings.Contains(err.Error(), "--gateway-image") {
+		t.Fatalf("dev build: %v", err)
+	}
+}
+
+func TestIngressClassFlagIsGone(t *testing.T) {
+	for _, verb := range [][]string{{"add", "gitea"}, {"status"}, {"upgrade"}} {
+		f := installFakes(t)
+		dir := t.TempDir()
+		writeInstallClass(t, dir, "nginx", nil)
+		code, _, errOut := run(t, append(verb, "--ingress-class", "traefik", "--config-dir", dir)...)
+		if code != 2 || f.ensureCalls != 0 || len(f.ops.calls) != 0 {
+			t.Fatalf("%v: exit %d stderr %q", verb, code, errOut)
+		}
+	}
 }

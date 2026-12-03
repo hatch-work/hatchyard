@@ -67,7 +67,8 @@ func TestStatusPartialFailureStillPrints(t *testing.T) {
 		"argocd", "healthy",
 		"gitea", "does not answer at https://gitea.example.com",
 		"Gateway: https://yard.example.com the gateway could not be reached: connection refused",
-		"Recent calls could not be read: connection refused",
+		"the gateway could not list recent calls: connection refused",
+		"public IP address",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stdout lacks %q:\n%s\nstderr %s", want, out, errOut)
@@ -83,5 +84,19 @@ func TestStatusNothingInstalled(t *testing.T) {
 	code, out, _ := run(t, "status", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "No tools installed yet. Add one with: hatchyard add gitea") || !strings.Contains(out, "No calls yet.") {
 		t.Fatalf("exit %d stdout %q", code, out)
+	}
+}
+
+func TestStatusCallsFailureHint(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, twoBundles())
+	f.gw.callsErr = errors.New("the gateway answered 503")
+	code, out, _ := run(t, "status", "--config-dir", dir)
+	if code != 1 || !strings.Contains(out, "the gateway could not list recent calls: the gateway answered 503") {
+		t.Fatalf("exit %d stdout %q", code, out)
+	}
+	if strings.Contains(out, "public IP") {
+		t.Fatalf("a calls failure got the DNS hint: %q", out)
 	}
 }

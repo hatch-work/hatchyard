@@ -53,7 +53,7 @@ func runAdd(args []string, io IO) int {
 	}
 	ctx, stop := installContext()
 	defer stop()
-	if err := env.addAndRecord(ctx, ops, m, env.target(f, set)); err != nil {
+	if err := env.addAndRecord(ctx, ops, m, env.target(set)); err != nil {
 		return fail(io, err)
 	}
 	for _, h := range hosts(m, env.cfg.Domain) {
