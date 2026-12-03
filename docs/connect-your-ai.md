@@ -18,6 +18,26 @@ Grants are `bundle:scope`. Each bundle's page lists its scopes; most bundles
 define `read` and `write`. A key with no grant for a tool cannot see that
 tool, let alone call it.
 
+For a key that can use Gitea, read and write, run:
+
+```sh
+hatchyard keys create --name claude --grant gitea:read,write
+```
+
+For Gitea, the scopes mean:
+
+| Scope | What it lets an AI do |
+|---|---|
+| read | find and read repositories, branches, files, pull requests and issues |
+| write | create repositories, files and branches, open and merge pull requests, open and comment on issues |
+| admin | create organisations and users, and delete repositories |
+
+Give `admin` only to a key you trust to delete repositories.
+
+If Claude Code runs on the same machine, add `--claude-code` to the command.
+Hatchyard hands the key straight to Claude Code, and the key is never shown.
+In that case you can skip step 2 for Claude Code.
+
 ## 2. Add the gateway to your AI
 
 Your gateway's address is `https://yard.<your domain>/mcp` (the installer prints it).
