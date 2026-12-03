@@ -2,9 +2,18 @@ package bundles
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+)
+
+// TakeSecret's errors. ErrSecretNotFound: there is no such Secret.
+// ErrSecretNotDeleted: the values were read and are returned, but the Secret
+// could not be deleted afterwards.
+var (
+	ErrSecretNotFound   = errors.New("the secret does not exist")
+	ErrSecretNotDeleted = errors.New("the secret was read but not deleted")
 )
 
 // Kube is what the installer needs from a Kubernetes cluster. The cluster
@@ -26,7 +35,9 @@ type Kube interface {
 	// last 20 lines of its pod's log.
 	RunJob(ctx context.Context, ns string, job []byte, timeout time.Duration) error
 	// TakeSecret reads the given keys from a Secret and then deletes it. A
-	// missing key is an error that names the key.
+	// missing key is an error that names the key. A missing Secret wraps
+	// ErrSecretNotFound. When the delete fails the values are returned with
+	// an error wrapping ErrSecretNotDeleted.
 	TakeSecret(ctx context.Context, ns, name string, keys []string) (map[string]string, error)
 	// DeleteNamespace deletes the namespace. A namespace that is already
 	// gone is not an error.

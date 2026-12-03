@@ -48,6 +48,9 @@ const (
 	secretAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 )
 
+// InstallLock is the name of the one lock Add and Remove take.
+const InstallLock = "install"
+
 // ErrLocked is what an Installer's Lock returns, wrapped or not, when another
 // command holds the bundle's lock.
 var ErrLocked = errors.New("the bundle is locked by another hatchyard command")
@@ -68,10 +71,12 @@ type Installer struct {
 	Policy *config.Policy
 	// Log gets one line per step: step is "[n/7]", msg plain words.
 	Log func(step, msg string)
-	// Lock takes the bundle's lock, or returns ErrLocked when another
-	// command holds it. Add and Remove hold it for their whole run; Helm's
-	// recovery of a pending release relies on that.
-	Lock func(bundle string) (unlock func(), err error)
+	// Lock takes the named lock, or returns ErrLocked when another command
+	// holds it. Add and Remove take the one installer-wide lock
+	// (InstallLock) for their whole run, so adding a bundle cannot race
+	// removing one it requires; Helm's recovery of a pending release relies
+	// on it too.
+	Lock func(name string) (unlock func(), err error)
 
 	// healthPoll is how often the health address is tried; 0 is 5 s.
 	healthPoll time.Duration
@@ -114,7 +119,7 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 	if err != nil {
 		return err
 	}
-	unlock, err := in.lock(name)
+	unlock, err := in.lock()
 	if err != nil {
 		return err
 	}
@@ -152,7 +157,7 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 			}
 			return &stepError{
 				msg: r.scrub(fmt.Sprintf("step %d (%s) failed: %v. It is safe to run hatchyard add %s again.", i+1, s.words, err, name)),
-				err: err,
+				err: &scrubbedError{msg: r.scrub(err.Error()), orig: err},
 			}
 		}
 	}
@@ -160,8 +165,8 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 }
 
 // stepError is a failed step. Its message has every secret value the run
-// handled replaced, in case a lower layer quoted one; Unwrap gives the
-// cause for errors.Is.
+// handled replaced, in case a lower layer quoted one. Unwrap gives a
+// scrubbed copy of the cause.
 type stepError struct {
 	msg string
 	err error
@@ -169,6 +174,17 @@ type stepError struct {
 
 func (e *stepError) Error() string { return e.msg }
 func (e *stepError) Unwrap() error { return e.err }
+
+// scrubbedError is a cause with its message scrubbed. It does not unwrap,
+// so no unscrubbed text can be reached through it, but errors.Is still finds
+// the sentinels the original wraps.
+type scrubbedError struct {
+	msg  string
+	orig error
+}
+
+func (e *scrubbedError) Error() string        { return e.msg }
+func (e *scrubbedError) Is(target error) bool { return errors.Is(e.orig, target) }
 
 // Remove uninstalls the bundle and unregisters its tools. Its data (volumes,
 // namespace, stored secrets) is kept unless purge is set. installed lists the
@@ -179,7 +195,7 @@ func (in *Installer) Remove(ctx context.Context, name string, purge bool, instal
 	if err != nil {
 		return err
 	}
-	unlock, err := in.lock(name)
+	unlock, err := in.lock()
 	if err != nil {
 		return err
 	}
@@ -249,16 +265,16 @@ func (in *Installer) catalog() *Catalog {
 	return in.Catalog
 }
 
-func (in *Installer) lock(name string) (func(), error) {
+func (in *Installer) lock() (func(), error) {
 	if in.Lock == nil {
 		return nil, errors.New("the installer was started without a lock; this is a bug in hatchyard")
 	}
-	unlock, err := in.Lock(name)
+	unlock, err := in.Lock(InstallLock)
 	if errors.Is(err, ErrLocked) {
-		return nil, fmt.Errorf("another hatchyard command is already working on %s; wait for it to finish", name)
+		return nil, errors.New("another hatchyard command is already running; wait for it to finish")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("could not take the lock for %s: %w", name, err)
+		return nil, fmt.Errorf("could not take the installer lock: %w", err)
 	}
 	if unlock == nil {
 		unlock = func() {}
@@ -530,9 +546,14 @@ func (r *addRun) ready() error {
 	return nil
 }
 
-// setup runs the setup job unless every output it makes is stored already,
-// stores its outputs, and deletes every object setup.yaml created, also
-// when the job fails.
+// outputSecretYAML names the setup job's output Secret for Kube.Delete.
+const outputSecretYAML = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + setupOutputSecret + "\n"
+
+// setup runs the setup job unless every output it makes is stored already
+// or an earlier run's results are still waiting in the output Secret. It
+// stores the outputs and deletes every object setup.yaml created, also when
+// the job fails. After a failure the output Secret is kept, so the next run
+// can use what the job wrote.
 func (r *addRun) setup() error {
 	m := r.m
 	if m.Setup == nil {
@@ -543,15 +564,23 @@ func (r *addRun) setup() error {
 	if err != nil {
 		return err
 	}
+	// Everything setup.yaml made, and the output Secret.
+	all := append(append(append([]byte(nil), rendered...), "\n---\n"...), outputSecretYAML...)
 	if len(m.Setup.Outputs) > 0 {
 		stored, err := r.allStored(m.Setup.Outputs)
 		if err != nil {
 			return err
 		}
-		if stored {
+		if !stored {
+			if stored, err = r.takeLeftover(); err != nil {
+				return err
+			}
+		} else {
 			r.in.log(5, addSteps, "skipped: the setup job's results are stored already")
+		}
+		if stored {
 			// Clear anything an earlier run could not remove.
-			if err := r.in.Kube.Delete(r.ctx, m.Name, rendered); err != nil {
+			if err := r.in.Kube.Delete(r.ctx, m.Name, all); err != nil {
 				return fmt.Errorf("could not remove what an earlier setup job left: %w", err)
 			}
 			return nil
@@ -564,15 +593,67 @@ func (r *addRun) setup() error {
 	runErr := r.runSetup(before, job)
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
 	defer cancel()
-	cleanErr := r.in.Kube.Delete(cctx, m.Name, rendered)
 	if runErr != nil {
-		if cleanErr != nil {
+		if err := r.in.Kube.Delete(cctx, m.Name, rendered); err != nil {
 			r.in.log(5, addSteps, "could not remove the setup job's objects; the next run removes them")
 		}
 		return runErr
 	}
-	if cleanErr != nil {
-		return fmt.Errorf("the setup job finished, but its objects could not be removed: %w", cleanErr)
+	if err := r.in.Kube.Delete(cctx, m.Name, all); err != nil {
+		return fmt.Errorf("the setup job finished, but its objects could not be removed: %w", err)
+	}
+	return nil
+}
+
+// takeLeftover looks for the output Secret of an earlier run that stopped
+// before the installer read it. A complete one is stored and used (true);
+// an incomplete or unreadable one is deleted so the job can write a new one.
+func (r *addRun) takeLeftover() (bool, error) {
+	m := r.m
+	out, err := r.in.Kube.TakeSecret(r.ctx, m.Name, setupOutputSecret, m.Setup.Outputs)
+	switch {
+	case errors.Is(err, ErrSecretNotFound):
+		return false, nil
+	case (err == nil || errors.Is(err, ErrSecretNotDeleted)) && hasAll(out, m.Setup.Outputs):
+		if serr := r.storeOutputs(out); serr != nil {
+			return false, serr
+		}
+		r.in.log(5, addSteps, "found the results of an earlier setup run; using them")
+		if err != nil {
+			r.warnNotDeleted()
+		}
+		return true, nil
+	}
+	if derr := r.in.Kube.Delete(r.ctx, m.Name, []byte(outputSecretYAML)); derr != nil {
+		return false, fmt.Errorf("an earlier setup run left %s incomplete, and it could not be removed: %w", setupOutputSecret, derr)
+	}
+	r.in.log(5, addSteps, "removed the incomplete results of an earlier setup run")
+	return false, nil
+}
+
+func hasAll(out map[string]string, keys []string) bool {
+	for _, k := range keys {
+		if _, ok := out[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *addRun) warnNotDeleted() {
+	r.in.log(5, addSteps, "warning: the results are stored, but the Secret "+setupOutputSecret+
+		" in namespace "+r.m.Name+" could not be deleted; the next hatchyard add "+r.m.Name+" removes it")
+}
+
+// storeOutputs puts the setup job's outputs into the gateway.
+func (r *addRun) storeOutputs(out map[string]string) error {
+	for _, k := range r.m.Setup.Outputs {
+		r.keep(out[k])
+	}
+	for _, k := range r.m.Setup.Outputs {
+		if err := r.in.GW.PutSecret(r.ctx, r.m.Name, k, []byte(out[k])); err != nil {
+			return fmt.Errorf("could not store %s in the gateway: %w", k, err)
+		}
 	}
 	return nil
 }
@@ -591,16 +672,15 @@ func (r *addRun) runSetup(before, job []byte) error {
 		return nil
 	}
 	out, err := r.in.Kube.TakeSecret(r.ctx, m.Name, setupOutputSecret, m.Setup.Outputs)
-	if err != nil {
+	notDeleted := errors.Is(err, ErrSecretNotDeleted) && hasAll(out, m.Setup.Outputs)
+	if err != nil && !notDeleted {
 		return err
 	}
-	for _, k := range m.Setup.Outputs {
-		r.keep(out[k])
+	if err := r.storeOutputs(out); err != nil {
+		return err
 	}
-	for _, k := range m.Setup.Outputs {
-		if err := r.in.GW.PutSecret(r.ctx, m.Name, k, []byte(out[k])); err != nil {
-			return fmt.Errorf("could not store %s in the gateway: %w", k, err)
-		}
+	if notDeleted {
+		r.warnNotDeleted()
 	}
 	return nil
 }
@@ -893,9 +973,8 @@ func apiBaseURL(spec *url.URL, doc []byte) (string, error) {
 	return base, nil
 }
 
-// validateBaseURL checks a tool's base URL: https, or plain http only for a
-// service inside the cluster (.svc or .svc.cluster.local); no user name,
-// query or fragment.
+// validateBaseURL checks a tool's base URL: https only, with a host and no
+// user name, query or fragment.
 func validateBaseURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -907,17 +986,10 @@ func validateBaseURL(raw string) error {
 	if u.User != nil {
 		return errors.New("the API base URL may not contain a user name or password")
 	}
-	host := u.Hostname()
-	if host == "" {
+	if u.Hostname() == "" {
 		return fmt.Errorf("the API base URL %q has no host", raw)
 	}
-	switch u.Scheme {
-	case "https":
-	case "http":
-		if !strings.HasSuffix(host, ".svc") && !strings.HasSuffix(host, ".svc.cluster.local") {
-			return fmt.Errorf("the API base URL %s must use https; plain http is allowed only for a service inside the cluster", raw)
-		}
-	default:
+	if u.Scheme != "https" {
 		return fmt.Errorf("the API base URL %s must use https", raw)
 	}
 	return nil

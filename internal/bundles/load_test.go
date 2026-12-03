@@ -408,3 +408,18 @@ func TestParseSecretGrants(t *testing.T) {
 		t.Errorf("RuleSecretShape = %q", RuleSecretShape)
 	}
 }
+
+func TestParseSecretNameAndLength(t *testing.T) {
+	vs := parseViolations(t, "gitea/hatchyard.yaml",
+		replace(t, "    length: 32\n", "    length: 32\n  - name: Scans_Key\n    grants: [scans:report]\n"))
+	if len(vs) != 1 || vs[0].Rule != RuleSecretName || vs[0].Line != 17 {
+		t.Fatalf("got %v, want one secret-name violation on line 17", vs)
+	}
+	if !strings.Contains(vs[0].Msg, "gitea-Scans_Key") {
+		t.Errorf("message %q should name the key", vs[0].Msg)
+	}
+	vs = parseViolations(t, "gitea/hatchyard.yaml", replace(t, "    length: 32\n", "    length: 8\n"))
+	if len(vs) != 1 || vs[0].Rule != RuleSchema || vs[0].Line != 16 {
+		t.Fatalf("got %v, want one schema violation on line 16 for a short secret", vs)
+	}
+}

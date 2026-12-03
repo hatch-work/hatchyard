@@ -23,6 +23,8 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/hatch-work/hatchyard/internal/bundles"
 )
 
 // applied is one server-side apply call seen by the fake dynamic client.
@@ -284,6 +286,39 @@ func TestTakeSecretAbsent(t *testing.T) {
 	_, err := h.kube.TakeSecret(context.Background(), "gitea", "hatchyard-out", []string{"token"})
 	if err == nil || !strings.Contains(err.Error(), "hatchyard-out") {
 		t.Fatalf("want an error naming the secret, got %v", err)
+	}
+	if !errors.Is(err, bundles.ErrSecretNotFound) {
+		t.Errorf("error %v is not ErrSecretNotFound", err)
+	}
+}
+
+func TestTakeSecretMissingKeyIsNotNotFound(t *testing.T) {
+	h := newHarness(t, secret("gitea", "hatchyard-out", map[string]string{"user": "u"}))
+	_, err := h.kube.TakeSecret(context.Background(), "gitea", "hatchyard-out", []string{"token"})
+	if err == nil || errors.Is(err, bundles.ErrSecretNotFound) || errors.Is(err, bundles.ErrSecretNotDeleted) {
+		t.Fatalf("a missing key must be a plain error, got %v", err)
+	}
+}
+
+// When the delete fails the values still come back, with an error the
+// caller can tell apart, so the installer stores them first.
+func TestTakeSecretDeleteFailsReturnsValues(t *testing.T) {
+	h := newHarness(t, secret("gitea", "hatchyard-out", map[string]string{"token": "fake-token-456"}))
+	h.typed.PrependReactor("delete", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the API server is busy")
+	})
+	got, err := h.kube.TakeSecret(context.Background(), "gitea", "hatchyard-out", []string{"token"})
+	if !errors.Is(err, bundles.ErrSecretNotDeleted) {
+		t.Fatalf("got %v, want ErrSecretNotDeleted", err)
+	}
+	if got["token"] != "fake-token-456" {
+		t.Fatalf("values = %v, want the token", got)
+	}
+	if strings.Contains(err.Error(), "fake-token-456") {
+		t.Fatal("the error contains the value")
+	}
+	if !strings.Contains(err.Error(), "hatchyard-out") {
+		t.Errorf("the error should name the secret: %v", err)
 	}
 }
 

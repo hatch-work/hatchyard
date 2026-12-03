@@ -144,7 +144,7 @@ secrets:
   - name: admin-password
     length: 16
   - name: scans-key
-    grants: [ci:read, scans:report]
+    grants: [git:read, scans:report]
 health:
   http: https://{{ .Host }}/login
   timeout: 2s
@@ -259,8 +259,13 @@ type fakeKube struct {
 	runs    int
 	runErr  error
 	deleted []string
-	// outputs are the values TakeSecret hands over, per run.
+	// outputs are the values TakeSecret hands over, per call.
 	outputs []map[string]string
+	// outputSecret is the Secret hatchyard-setup-output in the cluster; nil
+	// when there is none. A successful RunJob writes it.
+	outputSecret map[string]string
+	// takeDeleteFails makes TakeSecret read the Secret but fail to delete it.
+	takeDeleteFails bool
 }
 
 func (k *fakeKube) EnsureNamespace(_ context.Context, ns string) error {
@@ -275,6 +280,9 @@ func (k *fakeKube) Apply(_ context.Context, ns string, m []byte) error {
 
 func (k *fakeKube) Delete(_ context.Context, ns string, m []byte) error {
 	o := objects(k.t, m)
+	if strings.Contains(o, "Secret/"+setupOutputSecret) {
+		k.outputSecret = nil
+	}
 	k.deleted = append(k.deleted, o)
 	k.rec.add("kube.Delete %s %s", ns, o)
 	return nil
@@ -286,17 +294,34 @@ func (k *fakeKube) RunJob(_ context.Context, ns string, job []byte, _ time.Durat
 		return k.runErr
 	}
 	k.runs++
+	k.outputSecret = map[string]string{}
+	for _, key := range []string{"api-token", "ci-token"} {
+		k.outputSecret[key] = fmt.Sprintf("Tok%sRun%dAbCdEf0123", strings.ReplaceAll(key, "-", ""), k.runs)
+	}
 	return nil
 }
 
+// TakeSecret behaves like cluster.Kube.TakeSecret: ErrSecretNotFound when
+// there is no Secret, an error naming a missing key, and the values with
+// ErrSecretNotDeleted when the delete fails.
 func (k *fakeKube) TakeSecret(_ context.Context, ns, name string, keys []string) (map[string]string, error) {
 	k.rec.add("kube.TakeSecret %s %s %s", ns, name, strings.Join(keys, ","))
+	if k.outputSecret == nil {
+		return nil, fmt.Errorf("there is no secret %s: %w", name, ErrSecretNotFound)
+	}
 	out := map[string]string{}
 	for _, key := range keys {
-		v := fmt.Sprintf("Tok%sRun%dAbCdEf0123", strings.ReplaceAll(key, "-", ""), k.runs)
+		v, ok := k.outputSecret[key]
+		if !ok {
+			return nil, fmt.Errorf("the setup job did not write %s into secret %s", key, name)
+		}
 		out[key] = v
 	}
 	k.outputs = append(k.outputs, out)
+	if k.takeDeleteFails {
+		return out, fmt.Errorf("read secret %s but could not delete it: %w", name, ErrSecretNotDeleted)
+	}
+	k.outputSecret = nil
 	return out, nil
 }
 
@@ -383,6 +408,22 @@ func (g *fakeGW) CreateKey(_ context.Context, name string, grants []string) (str
 	defer g.mu.Unlock()
 	if g.keys[name] == "active" {
 		return "", model.Key{}, fmt.Errorf("a key called %s already exists", name)
+	}
+	// Like the real gateway: every grant names a registered bundle and one
+	// of its scopes. The built-in scans bundle (scopes read and report) is
+	// always registered; operator needs no bundle.
+	for _, gr := range grants {
+		if gr == "operator" || gr == "scans:read" || gr == "scans:report" {
+			continue
+		}
+		b, scope, _ := strings.Cut(gr, ":")
+		reg, ok := g.bundles[b]
+		if !ok {
+			return "", model.Key{}, fmt.Errorf("no bundle named %q is installed", b)
+		}
+		if _, ok := reg.Scopes[scope]; !ok {
+			return "", model.Key{}, fmt.Errorf("bundle %s has no scope %q", b, scope)
+		}
 	}
 	g.n++
 	plain := fmt.Sprintf("hyk_PlainKey%dZz9", g.n)
@@ -591,22 +632,23 @@ func TestAddOrder(t *testing.T) {
 	e.mustAdd("git")
 	setupObjs := "ServiceAccount/hatchyard-setup,Role/hatchyard-setup,RoleBinding/hatchyard-setup,Secret/hatchyard-setup-admin"
 	want := []string{
-		"lock git",
+		"lock install",
 		"kube.EnsureNamespace git",
 		"gw.PutSecret git/admin-password",
 		"helm.UpgradeInstall git/git chart=git",
 		"kube.Apply git Ingress/git",
 		"helm.Status git/git",
+		"kube.TakeSecret git hatchyard-setup-output api-token,ci-token",
 		"kube.Apply git " + setupObjs,
 		"kube.RunJob git Job/hatchyard-setup",
 		"kube.TakeSecret git hatchyard-setup-output api-token,ci-token",
 		"gw.PutSecret git/api-token",
 		"gw.PutSecret git/ci-token",
-		"kube.Delete git " + setupObjs + ",Job/hatchyard-setup",
+		"kube.Delete git " + setupObjs + ",Job/hatchyard-setup,Secret/hatchyard-setup-output",
 		"http GET git.example.com/healthz",
 		"http GET git.example.com/swagger.json",
 		"gw.RegisterBundle git",
-		"unlock git",
+		"unlock install",
 	}
 	if got := e.rec.all(); !slices.Equal(got, want) {
 		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -848,7 +890,6 @@ func TestAddRejectsHTTPBaseURL(t *testing.T) {
 func TestValidateBaseURL(t *testing.T) {
 	for _, ok := range []string{
 		"https://git.example.com/api/v1", "https://git.example.com",
-		"http://git-http.git.svc:3000/api/v1", "http://git-http.git.svc.cluster.local/api",
 	} {
 		if err := validateBaseURL(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
@@ -858,6 +899,7 @@ func TestValidateBaseURL(t *testing.T) {
 		"http://git.example.com/api", "ftp://git.example.com", "https://git.example.com/api?x=1",
 		"https://git.example.com/api#f", "https://u:p@git.example.com/api", "https:///api",
 		"http://svc.example.com", "https://git.example.com/api?",
+		"http://git-http.git.svc:3000/api/v1", "http://git-http.git.svc.cluster.local/api",
 	} {
 		if err := validateBaseURL(bad); err == nil {
 			t.Errorf("%s was accepted", bad)
@@ -877,16 +919,19 @@ func TestAddRequiresMissing(t *testing.T) {
 
 func TestAddLockBusy(t *testing.T) {
 	e := newEnv(t, testFS(nil))
-	e.locks.held["git"] = true
-	wantErr(t, e.add("git"), "another hatchyard command is already working on git; wait for it to finish")
-	wantErr(t, e.remove("git", false, "git"), "another hatchyard command is already working on git; wait for it to finish")
+	// One lock covers every bundle, so adding ci cannot race removing git.
+	e.locks.held["install"] = true
+	const busy = "another hatchyard command is already running; wait for it to finish"
+	wantErr(t, e.add("git"), busy)
+	wantErr(t, e.add("ci", "git"), busy)
+	wantErr(t, e.remove("git", false, "git"), busy)
 	if calls := e.rec.all(); len(calls) != 0 {
 		t.Errorf("calls made without the lock: %v", calls)
 	}
 	// Once released, Add takes the lock and gives it back.
-	delete(e.locks.held, "git")
+	delete(e.locks.held, "install")
 	e.mustAdd("git")
-	if e.locks.held["git"] {
+	if e.locks.held["install"] {
 		t.Error("Add did not release the lock")
 	}
 	// A failed Add releases it too.
@@ -895,7 +940,7 @@ func TestAddLockBusy(t *testing.T) {
 	if err := e.add("git"); err == nil {
 		t.Fatal("want an error")
 	}
-	if e.locks.held["git"] {
+	if e.locks.held["install"] {
 		t.Error("a failed Add did not release the lock")
 	}
 }
@@ -955,6 +1000,7 @@ func TestAddSharedRefusedAtRender(t *testing.T) {
 				t.Fatal("NewCatalog accepted the catalog; the test needs one it refuses")
 			}
 			e := newEnvCatalog(t, cat)
+			e.gw.bundles["git"] = model.Bundle{Name: "git", Scopes: map[string][]string{"read": {"git.repo_get"}}}
 			e.gw.secrets["git/admin-password"] = []byte("GitAdminPw0123456789")
 			e.gw.secrets["git/ci-token"] = []byte("GitCiToken0123456789")
 			e.gw.values = append(e.gw.values, "GitAdminPw0123456789", "GitCiToken0123456789")
@@ -978,7 +1024,7 @@ func TestAddGrantsSecretCreatesKeyOnce(t *testing.T) {
 			keyCalls = append(keyCalls, c)
 		}
 	}
-	want := []string{"gw.RevokeKey ci-scans-key", "gw.CreateKey ci-scans-key ci:read,scans:report", "gw.PutSecret ci/scans-key"}
+	want := []string{"gw.RevokeKey ci-scans-key", "gw.CreateKey ci-scans-key git:read,scans:report", "gw.PutSecret ci/scans-key"}
 	if !slices.Equal(keyCalls, want) {
 		t.Errorf("key calls = %q, want %q", keyCalls, want)
 	}
@@ -1011,7 +1057,7 @@ func TestAddGrantsSecretRecoversStaleKey(t *testing.T) {
 			order = append(order, c)
 		}
 	}
-	if want := []string{"gw.RevokeKey ci-scans-key", "gw.CreateKey ci-scans-key ci:read,scans:report"}; !slices.Equal(order, want) {
+	if want := []string{"gw.RevokeKey ci-scans-key", "gw.CreateKey ci-scans-key git:read,scans:report"}; !slices.Equal(order, want) {
 		t.Errorf("key calls = %q, want %q", order, want)
 	}
 }
@@ -1020,7 +1066,7 @@ func TestAddSetupCleanupDeletesObjects(t *testing.T) {
 	want := "ServiceAccount/hatchyard-setup,Role/hatchyard-setup,RoleBinding/hatchyard-setup,Secret/hatchyard-setup-admin,Job/hatchyard-setup"
 	e := newEnv(t, testFS(nil))
 	e.mustAdd("git")
-	if !slices.Equal(e.kube.deleted, []string{want}) {
+	if !slices.Equal(e.kube.deleted, []string{want + ",Secret/hatchyard-setup-output"}) {
 		t.Errorf("deleted %q, want %q", e.kube.deleted, want)
 	}
 
@@ -1030,10 +1076,11 @@ func TestAddSetupCleanupDeletesObjects(t *testing.T) {
 	e.kube.runErr = errors.New("setup job hatchyard-setup failed. Last lines of its log:\nboom")
 	err := e.add("git")
 	wantErrContains(t, err, "step 5 (", "boom", "It is safe to run hatchyard add git again.")
+	// The output Secret is kept after a failure, for the next run.
 	if !slices.Equal(e.kube.deleted, []string{want}) {
 		t.Errorf("after a failed job deleted %q, want %q", e.kube.deleted, want)
 	}
-	if e.rec.has("kube.TakeSecret") || e.rec.has("gw.RegisterBundle") {
+	if e.rec.has("gw.PutSecret git/api-token") || e.rec.has("gw.RegisterBundle") {
 		t.Error("the install went on after the setup job failed")
 	}
 }
@@ -1220,4 +1267,102 @@ func TestAddScrubsSecretsFromErrors(t *testing.T) {
 	if pw := e.gw.secret("git", "admin-password"); pw == "" || strings.Contains(err.Error(), pw) {
 		t.Fatalf("the admin password is in the error: %v", err)
 	}
+}
+
+func TestAddUsesLeftoverSetupResults(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	// An earlier run's job wrote its results, then the run stopped.
+	e.kube.outputSecret = map[string]string{"api-token": "LeftApiToken0123", "ci-token": "LeftCiToken0123"}
+	e.mustAdd("git")
+	if e.rec.has("kube.RunJob") {
+		t.Error("the setup job ran although an earlier run's results were waiting")
+	}
+	if e.gw.secret("git", "api-token") != "LeftApiToken0123" || e.gw.secret("git", "ci-token") != "LeftCiToken0123" {
+		t.Error("the leftover results were not stored")
+	}
+	if e.kube.outputSecret != nil {
+		t.Error("the leftover Secret is still there")
+	}
+	found := false
+	for _, l := range e.logs {
+		if l == "[5/7] found the results of an earlier setup run; using them" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("log:\n%s", strings.Join(e.logs, "\n"))
+	}
+	if !e.rec.has("kube.Delete git ServiceAccount/hatchyard-setup") {
+		t.Error("the earlier run's setup objects were not removed")
+	}
+}
+
+func TestAddDeletesIncompleteSetupResults(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.kube.outputSecret = map[string]string{"api-token": "HalfApiToken0123"}
+	e.mustAdd("git")
+	calls := e.rec.all()
+	del := slices.Index(calls, "kube.Delete git Secret/hatchyard-setup-output")
+	run := slices.Index(calls, "kube.RunJob git Job/hatchyard-setup")
+	if del < 0 || run < 0 || del > run {
+		t.Fatalf("want the incomplete Secret deleted before the job runs:\n%s", strings.Join(calls, "\n"))
+	}
+	if got := e.gw.secret("git", "api-token"); got == "HalfApiToken0123" || got == "" {
+		t.Errorf("api-token = %q, want the new run's token", got)
+	}
+}
+
+func TestAddStoresResultsWhenTakeSecretCannotDelete(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.kube.takeDeleteFails = true
+	e.mustAdd("git")
+	if e.gw.secret("git", "api-token") == "" || e.gw.secret("git", "ci-token") == "" {
+		t.Fatal("the job's results were not stored")
+	}
+	warned := false
+	for _, l := range e.logs {
+		if strings.HasPrefix(l, "[5/7] warning:") && strings.Contains(l, "hatchyard-setup-output") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no warning in the log:\n%s", strings.Join(e.logs, "\n"))
+	}
+	// The next run finds the outputs stored and skips the job.
+	e.rec.calls = nil
+	e.mustAdd("git")
+	if e.rec.has("kube.RunJob") {
+		t.Error("the job ran again")
+	}
+}
+
+var errTestSentinel = errors.New("chart sentinel")
+
+// The cause Add wraps is scrubbed too, and errors.Is still finds sentinels.
+func TestAddErrorChainIsScrubbed(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.helm.fail = func(values []byte) error {
+		return fmt.Errorf("%w: %s", errTestSentinel, values)
+	}
+	err := e.add("git")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !errors.Is(err, errTestSentinel) {
+		t.Error("errors.Is lost the sentinel")
+	}
+	pw := e.gw.secret("git", "admin-password")
+	for u := err; u != nil; u = errors.Unwrap(u) {
+		if strings.Contains(u.Error(), pw) {
+			t.Fatalf("a wrapped error contains the admin password: %v", u)
+		}
+	}
+}
+
+func TestAddGrantForUnregisteredBundleFails(t *testing.T) {
+	// The fake refuses like the real gateway: git is not registered yet.
+	e := newEnv(t, testFS(nil))
+	e.gw.bundles = map[string]model.Bundle{}
+	err := e.add("ci", "git")
+	wantErrContains(t, err, "step 2 (", "no bundle named")
 }

@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"text/template"
+	"text/template/parse"
 
 	"gopkg.in/yaml.v3"
 )
@@ -93,6 +97,7 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 			return nil, err
 		}
 		vs = append(append(vs, tvs...), svs...)
+		vs = append(vs, c.checkGrants(n, files[n], roots[n])...)
 	}
 	if len(vs) > 0 {
 		return nil, vs
@@ -228,6 +233,14 @@ func (c *Catalog) checkCustomTools(n, manifestFile string, root *yaml.Node) (Vio
 		return nil, err
 	}
 	var vs Violations
+	// Tool upstreams name secrets for the gateway to resolve at call time;
+	// a value rendered into the file would be stored in the tool itself.
+	for _, line := range secretUses(data) {
+		vs = append(vs, Violation{
+			File: file, Line: line, Rule: RuleSecretInTools,
+			Msg: fmt.Sprintf("%s may not use .Secret or .Shared; name the secret in the upstream's auth and the gateway fills it in", path.Base(m.Tools.Custom)),
+		})
+	}
 	generated := openAPITools(m)
 	known := openAPITools(m)
 	entryLines := toolLines(data)
@@ -354,4 +367,124 @@ func (c *Catalog) Index() []byte {
 		panic(fmt.Sprintf("bundles: marshal index: %v", err)) // plain strings and ints cannot fail
 	}
 	return buf.Bytes()
+}
+
+// checkGrants checks every grant of the bundle's grants secrets. A grant is
+// scans:report, or <b>:<scope> where b is a bundle this one requires and
+// scope is one of b's scopes. A bundle's own scopes cannot be granted: they
+// are registered only after its secrets are made.
+func (c *Catalog) checkGrants(n, manifestFile string, root *yaml.Node) Violations {
+	m := c.manifests[n]
+	var vs Violations
+	for i, s := range m.Secrets {
+		for j, g := range s.Grants {
+			reason := ""
+			b, scope, _ := strings.Cut(g, ":")
+			switch {
+			case g == "scans:report":
+				continue
+			case b == "scans":
+				reason = "the only scans grant a bundle may hold is scans:report"
+			case b == n:
+				reason = "a bundle cannot grant its own scopes, because they are registered only after its secrets are made"
+			case !slices.Contains(m.Requires, b):
+				reason = fmt.Sprintf("%s does not require %s", n, b)
+			case c.manifests[b] == nil:
+				continue // reported as requires-unknown
+			default:
+				if _, ok := c.manifests[b].Scopes[scope]; ok {
+					continue
+				}
+				reason = fmt.Sprintf("%s has no scope %s", b, scope)
+			}
+			vs = append(vs, Violation{
+				File: manifestFile, Line: lineAt(root, []string{"secrets", strconv.Itoa(i), "grants", strconv.Itoa(j)}),
+				Rule: RuleGrantNotAllowed, Msg: fmt.Sprintf("grant %s is not allowed: %s", g, reason),
+			})
+		}
+	}
+	return vs
+}
+
+// secretUses returns the lines of every .Secret or .Shared in tmpl, in any
+// spelling ($.Secret, (...).Shared). A template that does not parse gives
+// nothing here; checkShared reports it.
+func secretUses(data []byte) []int {
+	text := string(data)
+	t, err := template.New("tools").Funcs(template.FuncMap{"quote": quote}).Parse(text)
+	if err != nil {
+		return nil
+	}
+	var lines []int
+	seen := map[int]bool{}
+	var walk func(n parse.Node)
+	walk = func(n parse.Node) {
+		if n == nil || reflect.ValueOf(n).IsNil() {
+			return
+		}
+		var last string
+		switch n := n.(type) {
+		case *parse.ListNode:
+			for _, c := range n.Nodes {
+				walk(c)
+			}
+			return
+		case *parse.ActionNode:
+			walk(n.Pipe)
+			return
+		case *parse.IfNode:
+			walk(n.Pipe)
+			walk(n.List)
+			walk(n.ElseList)
+			return
+		case *parse.RangeNode:
+			walk(n.Pipe)
+			walk(n.List)
+			walk(n.ElseList)
+			return
+		case *parse.WithNode:
+			walk(n.Pipe)
+			walk(n.List)
+			walk(n.ElseList)
+			return
+		case *parse.TemplateNode:
+			walk(n.Pipe)
+			return
+		case *parse.PipeNode:
+			for _, c := range n.Cmds {
+				walk(c)
+			}
+			return
+		case *parse.CommandNode:
+			for _, a := range n.Args {
+				walk(a)
+			}
+			return
+		case *parse.ChainNode:
+			walk(n.Node)
+			if len(n.Field) > 0 {
+				last = n.Field[len(n.Field)-1]
+			}
+		case *parse.FieldNode:
+			last = n.Ident[len(n.Ident)-1]
+		case *parse.VariableNode:
+			if len(n.Ident) > 1 {
+				last = n.Ident[len(n.Ident)-1]
+			}
+		}
+		if last == "Secret" || last == "Shared" {
+			line := 1 + strings.Count(text[:min(int(n.Position()), len(text))], "\n")
+			if !seen[line] {
+				seen[line] = true
+				lines = append(lines, line)
+			}
+		}
+	}
+	for _, a := range t.Templates() {
+		if a.Tree != nil && a.Tree.Root != nil {
+			walk(a.Tree.Root)
+		}
+	}
+	sort.Ints(lines)
+	return lines
 }

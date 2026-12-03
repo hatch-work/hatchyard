@@ -532,12 +532,14 @@ func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string) 
 }
 
 // TakeSecret reads keys from the Secret ns/name and deletes it. Values are
-// never put into errors.
+// never put into errors. A missing Secret wraps bundles.ErrSecretNotFound.
+// When the delete fails the values are still returned, with an error that
+// wraps bundles.ErrSecretNotDeleted, so the caller can keep them.
 func (k *Kube) TakeSecret(ctx context.Context, ns, name string, keys []string) (map[string]string, error) {
 	secrets := k.typed.CoreV1().Secrets(ns)
 	s, err := secrets.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("the setup job did not create secret %s in namespace %s", name, ns)
+		return nil, fmt.Errorf("the setup job did not create secret %s in namespace %s: %w", name, ns, bundles.ErrSecretNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not read secret %s in namespace %s: %w", name, ns, err)
@@ -551,7 +553,7 @@ func (k *Kube) TakeSecret(ctx context.Context, ns, name string, keys []string) (
 		out[key] = string(v)
 	}
 	if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("read secret %s but could not delete it afterwards: %w", name, err)
+		return out, fmt.Errorf("read secret %s in namespace %s but could not delete it afterwards (%v): %w", name, ns, err, bundles.ErrSecretNotDeleted)
 	}
 	return out, nil
 }

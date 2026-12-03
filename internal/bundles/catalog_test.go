@@ -1,6 +1,7 @@
 package bundles_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -465,5 +466,73 @@ func TestCatalogTemplateParseError(t *testing.T) {
 	v := onlyViolation(t, err, bundles.RuleTemplateParse)
 	if v.File != "a/values.yaml" || v.Line != 2 {
 		t.Errorf("got %+v", v)
+	}
+}
+
+func grantProvider(name string) *fstest.MapFile {
+	return file("name: " + name + "\nversion: 1.0.0\nrevision: 1\nsummary: P.\ninstall: {}\n" +
+		"health:\n  http: https://{{ .Host }}/\n" +
+		"tools:\n  openapi:\n    url: https://{{ .Host }}/s.json\n    include: [repoGet]\n" +
+		"scopes:\n  read: [repo_get]\n")
+}
+
+func grantConsumer(grants string) *fstest.MapFile {
+	return file("name: c\nversion: 1.0.0\nrevision: 1\nsummary: C.\nrequires: [p]\ninstall: {}\n" +
+		"secrets:\n  - name: k\n    grants: [" + grants + "]\n" +
+		"health:\n  http: https://{{ .Host }}/\n" +
+		"scopes:\n  read: []\n")
+}
+
+func TestCatalogGrantNotAllowed(t *testing.T) {
+	fsys := func(grants string) fstest.MapFS {
+		return fstest.MapFS{"p/hatchyard.yaml": grantProvider("p"), "q/hatchyard.yaml": grantProvider("q"), "c/hatchyard.yaml": grantConsumer(grants)}
+	}
+	if _, err := bundles.NewCatalog(fsys("p:read, scans:report")); err != nil {
+		t.Fatalf("a scope of a required bundle and scans:report should be allowed: %v", err)
+	}
+	cases := map[string]string{
+		"c:read":     "grant c:read is not allowed: a bundle cannot grant its own scopes, because they are registered only after its secrets are made",
+		"q:read":     "grant q:read is not allowed: c does not require q",
+		"p:write":    "grant p:write is not allowed: p has no scope write",
+		"scans:read": "grant scans:read is not allowed: the only scans grant a bundle may hold is scans:report",
+	}
+	for g, msg := range cases {
+		t.Run(g, func(t *testing.T) {
+			_, err := bundles.NewCatalog(fsys(g))
+			v := onlyViolation(t, err, bundles.RuleGrantNotAllowed)
+			want := bundles.Violation{File: "c/hatchyard.yaml", Line: 9, Rule: "grant-not-allowed", Msg: msg}
+			if v != want {
+				t.Errorf("got %+v, want %+v", v, want)
+			}
+		})
+	}
+}
+
+func TestCatalogSecretInTools(t *testing.T) {
+	for _, expr := range []string{`{{ .Secret "k" }}`, `{{ .Shared "p" "k" }}`, `{{ $.Secret "k" }}`} {
+		t.Run(expr, func(t *testing.T) {
+			tools := "- name: app_list\n  description: List the apps.\n  upstream:\n    kind: http\n    url: 'https://{{ .Host }}/api?t=" +
+				expr + "'\n"
+			_, err := bundles.NewCatalog(fstest.MapFS{
+				"a/hatchyard.yaml": customManifest("app_list"),
+				"a/tools.yaml":     file(tools),
+			})
+			var vs bundles.Violations
+			if !errors.As(err, &vs) {
+				t.Fatalf("got %v, want violations", err)
+			}
+			found := false
+			for _, v := range vs {
+				if v.Rule == bundles.RuleSecretInTools {
+					found = true
+					if v.File != "a/tools.yaml" || v.Line != 5 {
+						t.Errorf("got %+v", v)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("no secret-in-tools violation in %v", vs)
+			}
+		})
 	}
 }

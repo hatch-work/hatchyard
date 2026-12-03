@@ -46,6 +46,10 @@ const (
 	RuleDuplicateShare    = "duplicate-share"
 	RuleTemplateParse     = "template-parse"
 	RuleSecretShape       = "secret-shape"
+	RuleSecretName        = "secret-name"
+	// NewCatalog checks these two, because they need other files.
+	RuleGrantNotAllowed = "grant-not-allowed"
+	RuleSecretInTools   = "secret-in-tools"
 )
 
 //go:embed schema.json
@@ -212,6 +216,12 @@ func (p *parser) checkRules(m *Manifest) {
 		if (s.Length > 0) == (len(s.Grants) > 0) {
 			p.add(lineAt(p.root, []string{"secrets", strconv.Itoa(i)}), RuleSecretShape,
 				fmt.Sprintf("secret %q needs either a length (a random value) or grants (a gateway key), and not both", s.Name))
+		}
+		// A grants secret is a gateway key named <bundle>-<name>, and key
+		// names are lower-case letters, digits and dashes.
+		if key := m.Name + "-" + s.Name; len(s.Grants) > 0 && !nameRe.MatchString(key) {
+			p.add(lineAt(p.root, []string{"secrets", strconv.Itoa(i), "name"}), RuleSecretName,
+				fmt.Sprintf("secret %q holds a gateway key named %s, and key names may use only lower-case letters, digits and dashes", s.Name, key))
 		}
 	}
 	if m.Setup != nil {
