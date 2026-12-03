@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
+	"strconv"
+	"strings"
 	"text/template"
 	"text/template/parse"
 
@@ -123,7 +126,7 @@ var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, 
 func CheckTemplateQuoting(name string, tmpl []byte) []Violation {
 	t, err := template.New(name).Funcs(template.FuncMap{"quote": quote}).Parse(string(tmpl))
 	if err != nil {
-		return []Violation{{File: name, Line: 1, Rule: "template-parse", Msg: fmt.Sprintf("%s: %v", name, err)}}
+		return []Violation{{File: name, Line: 1, Rule: RuleTemplateParse, Msg: fmt.Sprintf("%s: %v", name, err)}}
 	}
 	var out []Violation
 	var walk func(n parse.Node)
@@ -158,6 +161,130 @@ func CheckTemplateQuoting(name string, tmpl []byte) []Violation {
 	}
 	return out
 }
+
+// sharedRef is one {{ .Shared "<bundle>" "<name>" }} in a template.
+type sharedRef struct {
+	Bundle, Name string
+	Line         int
+}
+
+// sharedRefs finds every use of .Shared in tmpl by walking its parse tree, so
+// no spelling of the call can hide from the access checks. A use is accepted
+// only as the first word of a command followed by exactly two string
+// literals (quoted or raw); any other use is a shared-not-literal violation.
+// A template that does not parse gives one template-parse violation, because
+// its uses cannot be checked.
+func sharedRefs(file, tmpl string) ([]sharedRef, Violations) {
+	t, err := template.New(file).Funcs(template.FuncMap{"quote": quote}).Parse(tmpl)
+	if err != nil {
+		return nil, Violations{{File: file, Line: templateErrLine(err), Rule: RuleTemplateParse,
+			Msg: fmt.Sprintf("the template cannot be read, so its uses of .Shared cannot be checked: %v", err)}}
+	}
+	var refs []sharedRef
+	var vs Violations
+	lineOfNode := func(n parse.Node) int {
+		return 1 + strings.Count(tmpl[:min(int(n.Position()), len(tmpl))], "\n")
+	}
+	var walk func(n parse.Node)
+	var walkPipe func(p *parse.PipeNode)
+	walkCmd := func(c *parse.CommandNode) {
+		for i, a := range c.Args {
+			if !namesShared(a) {
+				walk(a)
+				continue
+			}
+			if i == 0 && len(c.Args) == 3 {
+				b, okB := c.Args[1].(*parse.StringNode)
+				n, okN := c.Args[2].(*parse.StringNode)
+				if okB && okN {
+					refs = append(refs, sharedRef{Bundle: b.Text, Name: n.Text, Line: lineOfNode(a)})
+					continue
+				}
+			}
+			vs = append(vs, Violation{File: file, Line: lineOfNode(a), Rule: RuleSharedNotLiteral,
+				Msg: ".Shared must name the bundle and the secret as plain quoted text"})
+		}
+	}
+	walkPipe = func(p *parse.PipeNode) {
+		if p == nil {
+			return
+		}
+		for _, c := range p.Cmds {
+			walkCmd(c)
+		}
+	}
+	walk = func(n parse.Node) {
+		switch n := n.(type) {
+		case *parse.ListNode:
+			if n != nil {
+				for _, c := range n.Nodes {
+					walk(c)
+				}
+			}
+		case *parse.ActionNode:
+			walkPipe(n.Pipe)
+		case *parse.IfNode:
+			walkPipe(n.Pipe)
+			walk(n.List)
+			walk(n.ElseList)
+		case *parse.RangeNode:
+			walkPipe(n.Pipe)
+			walk(n.List)
+			walk(n.ElseList)
+		case *parse.WithNode:
+			walkPipe(n.Pipe)
+			walk(n.List)
+			walk(n.ElseList)
+		case *parse.TemplateNode:
+			walkPipe(n.Pipe)
+		case *parse.PipeNode:
+			walkPipe(n)
+		case *parse.ChainNode:
+			walk(n.Node)
+		}
+	}
+	for _, a := range t.Templates() {
+		if a.Tree != nil && a.Tree.Root != nil {
+			walk(a.Tree.Root)
+		}
+	}
+	sort.SliceStable(refs, func(i, j int) bool { return refs[i].Line < refs[j].Line })
+	sort.SliceStable(vs, func(i, j int) bool { return vs[i].Line < vs[j].Line })
+	return refs, vs
+}
+
+// namesShared reports whether an argument is .Shared, $.Shared, $x.Shared or
+// (...).Shared: any field chain that ends in Shared.
+func namesShared(n parse.Node) bool {
+	switch n := n.(type) {
+	case *parse.FieldNode:
+		return len(n.Ident) > 0 && n.Ident[len(n.Ident)-1] == "Shared"
+	case *parse.VariableNode:
+		return len(n.Ident) > 1 && n.Ident[len(n.Ident)-1] == "Shared"
+	case *parse.ChainNode:
+		return len(n.Field) > 0 && n.Field[len(n.Field)-1] == "Shared"
+	}
+	return false
+}
+
+// templateErrLine pulls the line out of a text/template parse error, which
+// reads "template: <name>:<line>: ...". For an action left open it is the
+// line the action started on. It returns 1 when there is no line.
+func templateErrLine(err error) int {
+	for _, re := range []*regexp.Regexp{templateStartRe, templateLineRe} {
+		if m := re.FindStringSubmatch(err.Error()); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				return n
+			}
+		}
+	}
+	return 1
+}
+
+var (
+	templateLineRe  = regexp.MustCompile(`^template: .*?:(\d+):`)
+	templateStartRe = regexp.MustCompile(`started at .*:(\d+)$`)
+)
 
 func endsWithQuote(p *parse.PipeNode) bool {
 	if len(p.Cmds) == 0 {

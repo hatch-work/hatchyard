@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"path"
 	"path/filepath"
@@ -37,9 +38,13 @@ const (
 	RuleHostPortRange     = "host-port-range"
 	RuleShareUndeclared   = "share-undeclared"
 	RuleNameReserved      = "name-reserved"
-	// RuleSharedNotRequired needs the bundle's template files, so NewCatalog
-	// checks it, not Parse.
+	// Parse checks RuleSharedNotRequired in the manifest's templated fields;
+	// NewCatalog checks it in the bundle's other files.
 	RuleSharedNotRequired = "shared-not-required"
+	RuleSharedNotLiteral  = "shared-not-literal"
+	RulePathOutsideBundle = "path-outside-bundle"
+	RuleDuplicateShare    = "duplicate-share"
+	RuleTemplateParse     = "template-parse"
 )
 
 //go:embed schema.json
@@ -48,7 +53,6 @@ var schemaJSON []byte
 var (
 	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	secretRefRe = regexp.MustCompile(`\{\{\s*\.Secret\s+"([^"]+)"\s*\}\}`)
-	sharedRefRe = regexp.MustCompile(`\.Shared\s+"([^"]+)"\s+"([^"]+)"`)
 	lineRe      = regexp.MustCompile(`line (\d+)`)
 	printer     = message.NewPrinter(language.English)
 )
@@ -210,7 +214,13 @@ func (p *parser) checkRules(m *Manifest) {
 			declared[o] = true
 		}
 	}
+	shared := map[string]bool{}
 	for i, s := range m.Shares {
+		if shared[s] {
+			p.add(lineAt(p.root, []string{"shares", strconv.Itoa(i)}), RuleDuplicateShare,
+				fmt.Sprintf("%q is listed more than once in shares", s))
+		}
+		shared[s] = true
 		if !declared[s] {
 			p.add(lineAt(p.root, []string{"shares", strconv.Itoa(i)}), RuleShareUndeclared,
 				fmt.Sprintf("shares lists %q, which is not declared in secrets or setup.outputs", s))
@@ -225,6 +235,19 @@ func (p *parser) checkRules(m *Manifest) {
 		}
 	}
 	checkRefs([]string{"health", "http"}, m.Health.HTTP)
+	for _, f := range manifestTemplates(m) {
+		line := lineAt(p.root, f.loc)
+		refs, vs := sharedRefs(p.file, f.text)
+		for _, v := range vs {
+			p.add(line, v.Rule, v.Msg)
+		}
+		for _, r := range refs {
+			if !slices.Contains(m.Requires, r.Bundle) {
+				p.add(line, RuleSharedNotRequired, sharedNotRequiredMsg(m.Name, r))
+			}
+		}
+	}
+	p.checkPaths(m)
 	if o := m.Tools.OpenAPI; o != nil {
 		checkRefs([]string{"tools", "openapi", "url"}, o.URL)
 		if o.Auth.Secret != "" && !declared[o.Auth.Secret] {
@@ -247,6 +270,49 @@ func (p *parser) checkRules(m *Manifest) {
 	if m.Tools.Custom == "" {
 		p.vs = append(p.vs, unknownScopeTools(p.file, p.root, m, openAPITools(m))...)
 	}
+}
+
+// manifestField is a templated value inside hatchyard.yaml and where it is.
+type manifestField struct {
+	loc  []string
+	text string
+}
+
+// manifestTemplates lists the manifest values that are rendered as templates.
+func manifestTemplates(m *Manifest) []manifestField {
+	out := []manifestField{{[]string{"health", "http"}, m.Health.HTTP}}
+	if m.Tools.OpenAPI != nil {
+		out = append(out, manifestField{[]string{"tools", "openapi", "url"}, m.Tools.OpenAPI.URL})
+	}
+	return out
+}
+
+func sharedNotRequiredMsg(bundle string, r sharedRef) string {
+	return fmt.Sprintf("%s reads %s's %s, but %s is not in its requires list", bundle, r.Bundle, r.Name, r.Bundle)
+}
+
+func sharedNotOfferedMsg(bundle string, r sharedRef) string {
+	return fmt.Sprintf("%s reads %s's %s, but %s does not share it", bundle, r.Bundle, r.Name, r.Bundle)
+}
+
+// checkPaths makes sure every file the manifest names stays inside the
+// bundle folder.
+func (p *parser) checkPaths(m *Manifest) {
+	check := func(field string, loc []string, v string) {
+		if v != "" && (!fs.ValidPath(v) || strings.Contains(v, "..")) {
+			p.add(lineAt(p.root, loc), RulePathOutsideBundle, field+" must be a file inside the bundle folder")
+		}
+	}
+	if m.Install.Helm != nil {
+		check("install.helm.values", []string{"install", "helm", "values"}, m.Install.Helm.Values)
+	}
+	for i, f := range m.Install.Manifests {
+		check("install.manifests", []string{"install", "manifests", strconv.Itoa(i)}, f)
+	}
+	if m.Setup != nil {
+		check("setup.job", []string{"setup", "job"}, m.Setup.Job)
+	}
+	check("tools.custom", []string{"tools", "custom"}, m.Tools.Custom)
 }
 
 // openAPITools is the set of tool names generated from tools.openapi.include.

@@ -87,7 +87,7 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 		if err != nil {
 			return nil, err
 		}
-		svs, err := c.checkShared(n)
+		svs, err := c.checkShared(n, files[n], roots[n])
 		if err != nil {
 			return nil, err
 		}
@@ -262,21 +262,26 @@ func toolLines(data []byte) map[string]int {
 	return out
 }
 
-// checkShared finds every .Shared "<bundle>" "<name>" in the bundle's
-// templates: each *.yaml in its folder except hatchyard.yaml, and the
-// tools.custom file. The bundle read from must be in requires, and must list
-// the name in its shares.
-func (c *Catalog) checkShared(n string) (Violations, error) {
+// checkShared finds every use of .Shared in what the bundle renders: each
+// file under its folder ending in .yaml or .yml (except hatchyard.yaml), the
+// tools.custom file, and the templated fields of the manifest. The bundle
+// read from must be in requires, and must list the name in its shares. Parse
+// has checked the manifest fields for literals and requires already.
+func (c *Catalog) checkShared(n, manifestFile string, root *yaml.Node) (Violations, error) {
 	m := c.manifests[n]
-	entries, err := fs.ReadDir(c.fsys, n)
+	var files []string
+	err := fs.WalkDir(c.fsys, n, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		ext := path.Ext(p)
+		if !d.IsDir() && (ext == ".yaml" || ext == ".yml") && p != manifestFile {
+			files = append(files, p)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("bundles: read %s: %w", n, err)
-	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && path.Ext(e.Name()) == ".yaml" && e.Name() != manifestName {
-			files = append(files, path.Join(n, e.Name()))
-		}
 	}
 	if m.Tools.Custom != "" {
 		if f := path.Join(n, m.Tools.Custom); !slices.Contains(files, f) {
@@ -284,6 +289,12 @@ func (c *Catalog) checkShared(n string) (Violations, error) {
 		}
 	}
 	var vs Violations
+	offered := func(file string, r sharedRef) {
+		if b := c.manifests[r.Bundle]; b != nil && !slices.Contains(b.Shares, r.Name) {
+			// An unknown bundle is reported as requires-unknown already.
+			vs = append(vs, Violation{File: file, Line: r.Line, Rule: RuleSharedNotOffered, Msg: sharedNotOfferedMsg(n, r)})
+		}
+	}
 	for _, file := range files {
 		data, ok, err := c.readBundleFile(file)
 		if err != nil {
@@ -292,21 +303,22 @@ func (c *Catalog) checkShared(n string) (Violations, error) {
 		if !ok {
 			continue // a missing tools.custom file is reported by checkCustomTools
 		}
-		for _, idx := range sharedRefRe.FindAllSubmatchIndex(data, -1) {
-			b, name := string(data[idx[2]:idx[3]]), string(data[idx[4]:idx[5]])
-			line := 1 + bytes.Count(data[:idx[0]], []byte{'\n'})
-			switch {
-			case !slices.Contains(m.Requires, b):
-				vs = append(vs, Violation{
-					File: file, Line: line, Rule: RuleSharedNotRequired,
-					Msg: fmt.Sprintf("%s reads %s's %s, but %s is not in its requires list", n, b, name, b),
-				})
-			case c.manifests[b] != nil && !slices.Contains(c.manifests[b].Shares, name):
-				// An unknown b is reported as requires-unknown already.
-				vs = append(vs, Violation{
-					File: file, Line: line, Rule: RuleSharedNotOffered,
-					Msg: fmt.Sprintf("%s reads %s's %s, but %s does not share it", n, b, name, b),
-				})
+		refs, rvs := sharedRefs(file, string(data))
+		vs = append(vs, rvs...)
+		for _, r := range refs {
+			if !slices.Contains(m.Requires, r.Bundle) {
+				vs = append(vs, Violation{File: file, Line: r.Line, Rule: RuleSharedNotRequired, Msg: sharedNotRequiredMsg(n, r)})
+				continue
+			}
+			offered(file, r)
+		}
+	}
+	for _, f := range manifestTemplates(m) {
+		refs, _ := sharedRefs(manifestFile, f.text)
+		for _, r := range refs {
+			if slices.Contains(m.Requires, r.Bundle) {
+				r.Line = lineAt(root, f.loc)
+				offered(manifestFile, r)
 			}
 		}
 	}

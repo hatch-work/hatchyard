@@ -3,6 +3,7 @@ package bundles_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -306,5 +307,116 @@ func TestCatalogToolsFileErrorsSurface(t *testing.T) {
 	v = onlyViolation(t, err, bundles.RuleToolsFile)
 	if v.File != "a/hatchyard.yaml" || v.Line != 12 || !strings.Contains(v.Msg, "tools.yaml") {
 		t.Errorf("missing file: got %+v", v)
+	}
+}
+
+func TestCatalogSharedNotLiteral(t *testing.T) {
+	forms := map[string]string{
+		"variable":      `{{ $b := "b" }}{{ .Shared $b "ci-token" | quote }}`,
+		"print bundle":  `{{ .Shared (print "b") "ci-token" | quote }}`,
+		"printf name":   `{{ .Shared "b" (printf "%s" "ci-token") | quote }}`,
+		"one argument":  `{{ .Shared "b" | quote }}`,
+		"method value":  `{{ call .Shared "b" "ci-token" | quote }}`,
+		"in a pipeline": `{{ "ci-token" | .Shared "b" | quote }}`,
+	}
+	for name, form := range forms {
+		t.Run(name, func(t *testing.T) {
+			_, err := bundles.NewCatalog(fstest.MapFS{
+				"a/hatchyard.yaml": manifest("a", "b"),
+				"a/values.yaml":    file("image: x\ntoken: " + form + "\n"),
+				"b/hatchyard.yaml": provider("ci-token"),
+			})
+			v := onlyViolation(t, err, bundles.RuleSharedNotLiteral)
+			want := bundles.Violation{File: "a/values.yaml", Line: 2, Rule: "shared-not-literal",
+				Msg: ".Shared must name the bundle and the secret as plain quoted text"}
+			if v != want {
+				t.Errorf("got %+v, want %+v", v, want)
+			}
+		})
+	}
+}
+
+// Raw strings and $.Shared are literals, so they get the usual checks.
+func TestCatalogSharedLiteralForms(t *testing.T) {
+	forms := []string{
+		"{{ .Shared `b` `admin` | quote }}",
+		`{{ $.Shared "b" "admin" | quote }}`,
+		`{{ with .Shared "b" "admin" }}{{ . | quote }}{{ end }}`,
+		`{{ define "x" }}{{ .Shared "b" "admin" | quote }}{{ end }}`,
+	}
+	for _, form := range forms {
+		fsys := fstest.MapFS{
+			"a/hatchyard.yaml": manifest("a", "b"),
+			"a/values.yaml":    file("image: x\ntoken: " + form + "\n"),
+			"b/hatchyard.yaml": provider("ci-token"),
+		}
+		_, err := bundles.NewCatalog(fsys)
+		v := onlyViolation(t, err, bundles.RuleSharedNotOffered)
+		if v.File != "a/values.yaml" || v.Line != 2 || v.Msg != "a reads b's admin, but b does not share it" {
+			t.Errorf("%s: got %+v", form, v)
+		}
+		fsys["b/hatchyard.yaml"] = provider("ci-token, admin")
+		if _, err := bundles.NewCatalog(fsys); err != nil {
+			t.Errorf("%s: %v", form, err)
+		}
+	}
+}
+
+func TestCatalogSharedEveryRenderedFile(t *testing.T) {
+	ref := "x: 1\ny: {{ .Shared \"b\" \"admin\" | quote }}\n"
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml":     manifest("a", "b"),
+		"a/extra.yml":          file(ref),
+		"a/deep/sub/job.yaml":  file(ref),
+		"a/README.md":          file(`{{ .Shared "b" "admin" }}`),
+		"a/deep/notes.txt":     file(`{{ .Shared "b" "admin" }}`),
+		"b/hatchyard.yaml":     provider("ci-token"),
+		"b/nested/values.yaml": file(`k: {{ .Shared "a" "admin" | quote }}`),
+	})
+	vs, ok := err.(bundles.Violations)
+	if !ok {
+		t.Fatalf("want Violations, got %v", err)
+	}
+	got := map[string]string{}
+	for _, v := range vs {
+		got[v.File] = v.Rule
+		if v.Line != 2 && v.File != "b/nested/values.yaml" {
+			t.Errorf("line: %v", v)
+		}
+	}
+	want := map[string]string{
+		"a/extra.yml":          "shared-not-offered",
+		"a/deep/sub/job.yaml":  "shared-not-offered",
+		"b/nested/values.yaml": "shared-not-required",
+	}
+	if len(vs) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v", vs)
+	}
+}
+
+func TestCatalogSharedInManifestFields(t *testing.T) {
+	a := "name: a\nversion: 1.0.0\nrevision: 1\nsummary: The a tool.\nrequires: [b]\ninstall: {}\n" +
+		"health:\n  http: https://{{ .Host }}/?t={{ .Shared \"b\" \"admin\" }}\n" +
+		"tools:\n  openapi:\n    url: https://{{ .Host }}/{{ .Shared \"b\" \"ci-token\" }}\n    include: [repoGet]\n"
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": file(a),
+		"b/hatchyard.yaml": provider("ci-token"),
+	})
+	v := onlyViolation(t, err, bundles.RuleSharedNotOffered)
+	want := bundles.Violation{File: "a/hatchyard.yaml", Line: 8, Rule: "shared-not-offered",
+		Msg: "a reads b's admin, but b does not share it"}
+	if v != want {
+		t.Errorf("got %+v, want %+v", v, want)
+	}
+}
+
+func TestCatalogTemplateParseError(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", ""),
+		"a/values.yaml":    file("x: 1\ny: {{ .Shared \"b\" \"c\" \n"),
+	})
+	v := onlyViolation(t, err, bundles.RuleTemplateParse)
+	if v.File != "a/values.yaml" || v.Line != 2 {
+		t.Errorf("got %+v", v)
 	}
 }

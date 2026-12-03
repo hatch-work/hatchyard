@@ -306,3 +306,68 @@ func TestParseNameReserved(t *testing.T) {
 		t.Errorf("hatchyard-x should be allowed: %v", err)
 	}
 }
+
+func TestParseSharedInManifestFields(t *testing.T) {
+	health := `  http: https://{{ .Host }}/api/healthz?t={{ .Shared "b" "x" | quote }}`
+	src := replace(t, "  http: https://{{ .Host }}/api/healthz", health)
+	vs := parseViolations(t, "gitea/hatchyard.yaml", src)
+	want := Violation{File: "gitea/hatchyard.yaml", Line: 21, Rule: "shared-not-required",
+		Msg: "gitea reads b's x, but b is not in its requires list"}
+	if len(vs) != 1 || vs[0] != want {
+		t.Fatalf("got %v, want %v", vs, want)
+	}
+
+	// With b required, Parse accepts it; whether b shares x is the catalog's check.
+	ok := strings.Replace(src, "requires: []", "requires: [b]", 1)
+	if _, err := Parse("gitea/hatchyard.yaml", []byte(ok)); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	url := "    url: https://{{ .Host }}/swagger.v1.json?k={{ $b := \"b\" }}{{ .Shared $b \"x\" }}"
+	bad := strings.Replace(ok, "    url: https://{{ .Host }}/swagger.v1.json", url, 1)
+	vs = parseViolations(t, "gitea/hatchyard.yaml", bad)
+	want = Violation{File: "gitea/hatchyard.yaml", Line: 29, Rule: "shared-not-literal",
+		Msg: ".Shared must name the bundle and the secret as plain quoted text"}
+	if len(vs) != 1 || vs[0] != want || RuleSharedNotLiteral != want.Rule {
+		t.Fatalf("got %v, want %v", vs, want)
+	}
+}
+
+func TestParsePathOutsideBundle(t *testing.T) {
+	cases := []struct {
+		name, old, new string
+		line           int
+		field          string
+	}{
+		{"helm values", "    values: values.yaml", "    values: ../values.yaml", 11, "install.helm.values"},
+		{"manifest entry", "  manifests: []", "  manifests: [ok.yaml, /etc/x.yaml]", 12, "install.manifests"},
+		{"setup job", "  job: setup.yaml", "  job: jobs/../../setup.yaml", 18, "setup.job"},
+		{"tools custom", "    include: [repoCreate, repoGet]", "    include: [repoCreate, repoGet]\n  custom: ./tools.yaml", 32, "tools.custom"},
+		{"dot dot inside a name", "    values: values.yaml", "    values: a..b/values.yaml", 11, "install.helm.values"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			vs := parseViolations(t, "gitea/hatchyard.yaml", replace(t, c.old, c.new))
+			want := Violation{File: "gitea/hatchyard.yaml", Line: c.line, Rule: "path-outside-bundle",
+				Msg: c.field + " must be a file inside the bundle folder"}
+			if len(vs) != 1 || vs[0] != want || RulePathOutsideBundle != want.Rule {
+				t.Fatalf("got %v, want %v", vs, want)
+			}
+		})
+	}
+	ok := replace(t, "  manifests: []", "  manifests: [extra/ok.yaml]")
+	if _, err := Parse("gitea/hatchyard.yaml", []byte(ok)); err != nil {
+		t.Fatalf("a file in a subfolder is inside the bundle: %v", err)
+	}
+}
+
+func TestParseDuplicateShare(t *testing.T) {
+	src := replace(t, "setup:\n", "shares:\n  - api-token\n  - api-token\nsetup:\n")
+	vs := parseViolations(t, "gitea/hatchyard.yaml", src)
+	if len(vs) != 1 || RuleDuplicateShare != "duplicate-share" || vs[0].Rule != RuleDuplicateShare || vs[0].Line != 19 {
+		t.Fatalf("got %v, want one duplicate-share on line 19", vs)
+	}
+	if !strings.Contains(vs[0].Msg, `"api-token"`) {
+		t.Errorf("message %q does not name the entry", vs[0].Msg)
+	}
+}
