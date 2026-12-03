@@ -32,6 +32,10 @@ type fakeUpCluster struct {
 	gatewayOpts  cluster.GatewayOpts
 	connectedTo  string
 	waitedForURL string
+	k3sErr       error
+	existsErr    error
+	hash         string // the bootstrap Secret's hash; "" when absent
+	goos         string
 }
 
 func (f *fakeUpCluster) called(name string) bool {
@@ -60,11 +64,16 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 		connectPath: "/home/me/.kube/config",
 		key:         fakeOperatorKey,
 		created:     true,
+		hash:        sha256Hex(fakeOperatorKey),
+		goos:        "linux",
 	}
 	saved := upDeps
 	t.Cleanup(func() { upDeps = saved })
 	upDeps.ensureK3s = func(ctx context.Context, log func(string)) (string, error) {
 		f.calls = append(f.calls, "ensureK3s")
+		if f.k3sErr != nil {
+			return "", f.k3sErr
+		}
 		log("k3s is running")
 		return f.k3sPath, nil
 	}
@@ -82,8 +91,13 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 	}
 	upDeps.gatewayExists = func(ctx context.Context, k *cluster.Kube) (bool, error) {
 		f.calls = append(f.calls, "gatewayExists")
-		return f.exists, nil
+		return f.exists, f.existsErr
 	}
+	upDeps.bootstrapHash = func(ctx context.Context, k *cluster.Kube) (string, error) {
+		f.calls = append(f.calls, "bootstrapHash")
+		return f.hash, nil
+	}
+	upDeps.goos = func() string { return f.goos }
 	upDeps.ensureGateway = func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error) {
 		f.calls = append(f.calls, "ensureGateway")
 		f.gatewayOpts = o
@@ -388,11 +402,17 @@ func TestUpExistingGatewayWithoutConfig(t *testing.T) {
 				t.Fatalf("created=%v: %s was written", created, name)
 			}
 		}
+		// A gateway this machine cannot manage is never reconfigured.
+		if f.called("ensureGateway") {
+			t.Fatalf("created=%v: the existing gateway was reconfigured", created)
+		}
 	}
 }
 
 func TestUpRefusesOverwriteOperatorKey(t *testing.T) {
-	installFakeUp(t)
+	f := installFakeUp(t)
+	f.hash = "" // a fresh cluster: no bootstrap Secret yet
+	f.gatewayErr = errors.New("could not apply Ingress/hatchyard: denied")
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "operator.key")
 	if err := os.WriteFile(keyPath, []byte("hy_old\n"), 0o600); err != nil {
@@ -413,6 +433,9 @@ func TestUpRefusesOverwriteOperatorKey(t *testing.T) {
 	assertNoKeyOnStderr(t, errOut)
 	if !strings.Contains(errOut, keyPath) {
 		t.Fatalf("stderr does not name the file: %q", errOut)
+	}
+	if !strings.Contains(errOut, "Ingress/hatchyard: denied") {
+		t.Fatalf("stderr does not report the apply error: %q", errOut)
 	}
 	if _, err := config.LoadInstall(dir); !errors.Is(err, config.ErrNotInstalled) {
 		t.Fatalf("config saved: %v", err)
@@ -481,3 +504,167 @@ func TestUpConfigDirNotWritableStopsBeforeCluster(t *testing.T) {
 
 // isUnixPerm reports whether file modes mean anything on this OS.
 func isUnixPerm() bool { return runtime.GOOS != "windows" }
+
+func TestUpResumeWithMatchingSavedKey(t *testing.T) {
+	f := installFakeUp(t)
+	f.exists = true
+	f.key, f.created = "", false
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "operator.key"), []byte(fakeOperatorKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run(t, upArgs(dir)...)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	if strings.Contains(out, fakeOperatorKey) || strings.Contains(errOut, fakeOperatorKey) {
+		t.Fatalf("the saved key was shown: stdout %q stderr %q", out, errOut)
+	}
+	if !f.called("ensureGateway") || !f.called("bootstrapHash") {
+		t.Fatalf("calls %v", f.calls)
+	}
+	if _, err := config.LoadInstall(dir); err != nil {
+		t.Fatalf("config not saved: %v", err)
+	}
+}
+
+func TestUpRefusesSavedKeyFromAnotherInstall(t *testing.T) {
+	for _, existed := range []bool{true, false} {
+		f := installFakeUp(t)
+		f.exists = existed
+		f.key, f.created = "", false
+		f.hash = sha256Hex("hy_someone_elses_key")
+		dir := t.TempDir()
+		keyPath := filepath.Join(dir, "operator.key")
+		if err := os.WriteFile(keyPath, []byte(fakeOperatorKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := run(t, upArgs(dir)...)
+		if code != 1 {
+			t.Fatalf("existed=%v: exit %d", existed, code)
+		}
+		want := keyPath + " holds an operator key for a different Hatchyard install, so it was left alone. The operator key cannot be recovered; on a machine that has one, create another with: hatchyard keys create --name operator2 --grant operator"
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("existed=%v: stderr = %q", existed, errOut)
+		}
+		if strings.Contains(out, fakeOperatorKey) || strings.Contains(errOut, fakeOperatorKey) {
+			t.Fatalf("existed=%v: the saved key was shown", existed)
+		}
+		if existed && f.called("ensureGateway") {
+			t.Fatal("the existing gateway was reconfigured")
+		}
+		if got := readKeyFile(t, dir); got != fakeOperatorKey {
+			t.Fatalf("operator.key changed: %q", got)
+		}
+		if _, err := config.LoadInstall(dir); !errors.Is(err, config.ErrNotInstalled) {
+			t.Fatalf("existed=%v: config saved: %v", existed, err)
+		}
+	}
+}
+
+func TestUpNonLinuxNeedsKubeconfig(t *testing.T) {
+	f := installFakeUp(t)
+	f.goos = "windows"
+	dir := filepath.Join(t.TempDir(), "a", "b")
+	code, out, errOut := run(t, upArgs(dir)...)
+	if code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	want := "Installing Kubernetes needs Linux. On this machine, pass --kubeconfig for an existing cluster."
+	if !strings.Contains(errOut, want) || out != "" {
+		t.Fatalf("stdout %q stderr %q", out, errOut)
+	}
+	if _, err := os.Stat(filepath.Dir(dir)); !os.IsNotExist(err) {
+		t.Fatalf("something was written: %v", err)
+	}
+	if calls := f.clusterCalls(); len(calls) != 0 {
+		t.Fatalf("cluster was touched: %v", calls)
+	}
+	// With --kubeconfig, any OS works.
+	code, _, errOut = run(t, upArgs(dir, "--kubeconfig", "/srv/kube.yaml")...)
+	if code != 0 {
+		t.Fatalf("with --kubeconfig: exit %d stderr %q", code, errOut)
+	}
+}
+
+func TestUpGatewayExistsErrorStops(t *testing.T) {
+	f := installFakeUp(t)
+	f.existsErr = errors.New("could not check whether the cluster already runs a Hatchyard gateway: forbidden")
+	dir := t.TempDir()
+	code, out, errOut := run(t, upArgs(dir, "--kubeconfig", "/srv/kube.yaml")...)
+	if code != 1 || f.called("ensureGateway") {
+		t.Fatalf("exit %d calls %v", code, f.calls)
+	}
+	want := "Check that this kubeconfig can read Deployments in namespace hatchyard, then run again: hatchyard up --domain example.com --email me@example.com"
+	if !strings.Contains(errOut, "forbidden") || !strings.Contains(errOut, want) {
+		t.Fatalf("stderr = %q", errOut)
+	}
+	if !strings.Contains(errOut, "--kubeconfig /srv/kube.yaml") {
+		t.Fatalf("the rerun command drops --kubeconfig: %q", errOut)
+	}
+	if strings.Contains(out, fakeOperatorKey) {
+		t.Fatal("key printed")
+	}
+}
+
+func TestUpClusterErrorsEndWithNextStep(t *testing.T) {
+	f := installFakeUp(t)
+	f.connectErr = errors.New("Found /srv/kube.yaml, but Hatchyard could not read it as a kubeconfig file: bad yaml")
+	code, _, errOut := run(t, upArgs(t.TempDir(), "--kubeconfig", "/srv/kube.yaml")...)
+	if code != 1 || !strings.Contains(errOut, "bad yaml. Fix this, then run again: hatchyard up --domain example.com --email me@example.com") {
+		t.Fatalf("connect: exit %d stderr %q", code, errOut)
+	}
+
+	f = installFakeUp(t)
+	f.k3sErr = errors.New("The k3s installer did not match the expected checksum, so it was not run.")
+	code, _, errOut = run(t, upArgs(t.TempDir())...)
+	if code != 1 || !strings.Contains(errOut, "so it was not run. Fix this, then run again: hatchyard up --domain") {
+		t.Fatalf("k3s: exit %d stderr %q", code, errOut)
+	}
+
+	// A message that already says what to run is kept as it is.
+	f = installFakeUp(t)
+	keep := "k3s is installed on this machine but is not answering. Check it with: systemctl status k3s. If this machine is a k3s agent, pass --kubeconfig for the server."
+	f.k3sErr = errors.New(keep)
+	code, _, errOut = run(t, upArgs(t.TempDir())...)
+	if code != 1 || strings.TrimSpace(errOut[strings.LastIndex(errOut, "hatchyard: "):]) != "hatchyard: "+keep {
+		t.Fatalf("k3s not answering: exit %d stderr %q", code, errOut)
+	}
+}
+
+func TestPrepareConfigDirRemovesWhatItCreated(t *testing.T) {
+	saved := configDirProbe
+	t.Cleanup(func() { configDirProbe = saved })
+	configDirProbe = func(string) error { return errors.New("read-only") }
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "b")
+	if err := prepareConfigDir(dir); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a")); !os.IsNotExist(err) {
+		t.Fatalf("created folders were left behind: %v", err)
+	}
+	// A folder that was there before is kept.
+	if err := prepareConfigDir(root); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("existing folder removed: %v", err)
+	}
+}
+
+func TestShellWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"example.com":      "example.com",
+		"/srv/kube.yaml":   "/srv/kube.yaml",
+		"my dir":           "'my dir'",
+		"it's":             `'it'\''s'`,
+		"":                 "''",
+		`C:\hatchyard`:     `'C:\hatchyard'`,
+		"me+tag@x.example": "me+tag@x.example",
+	} {
+		if got := shellWord(in); got != want {
+			t.Errorf("shellWord(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

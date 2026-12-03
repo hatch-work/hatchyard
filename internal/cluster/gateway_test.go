@@ -675,3 +675,34 @@ func TestGatewayExists(t *testing.T) {
 		t.Fatalf("API failure: err=%v", err)
 	}
 }
+
+func TestGatewayExistsFromMasterKey(t *testing.T) {
+	// Kept secrets from an earlier install count as an existing gateway.
+	h := newHarness(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "hatchyard", Name: "hatchyard-master-key"}})
+	if ok, err := h.kube.GatewayExists(context.Background()); err != nil || !ok {
+		t.Fatalf("exists=%v err=%v", ok, err)
+	}
+}
+
+func TestBootstrapHash(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	if got, err := h.kube.BootstrapHash(ctx); err != nil || got != "" {
+		t.Fatalf("absent: %q %v", got, err)
+	}
+	hash := strings.Repeat("ab", 32)
+	h = newHarness(t, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "hatchyard", Name: "hatchyard-bootstrap"},
+		Data:       map[string][]byte{"operator-key-sha256": []byte(hash + "\n")},
+	})
+	if got, err := h.kube.BootstrapHash(ctx); err != nil || got != hash {
+		t.Fatalf("present: %q %v", got, err)
+	}
+	h = newHarness(t)
+	h.typed.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection refused")
+	})
+	if _, err := h.kube.BootstrapHash(ctx); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("API failure: %v", err)
+	}
+}

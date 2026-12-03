@@ -42,19 +42,67 @@ func stepLogger(w io.Writer) func(string) {
 
 // prepareConfigDir creates dir (0700) and checks that files can be written
 // there, so a permission problem shows up before anything is installed.
+// When the check fails, the folders it just created are removed again.
 func prepareConfigDir(dir string) error {
 	help := fmt.Sprintf("Hatchyard cannot save its files in %s. Run it as root (sudo hatchyard …) or choose another folder with --config-dir.", dir)
+	created := missingDirs(dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		removeEmptyDirs(created)
 		return errors.New(help)
 	}
+	if err := configDirProbe(dir); err != nil {
+		removeEmptyDirs(created)
+		return errors.New(help)
+	}
+	return nil
+}
+
+// configDirProbe checks that a file can be created in dir. Tests replace it.
+var configDirProbe = func(dir string) error {
 	f, err := os.CreateTemp(dir, ".hatchyard-check-*")
 	if err != nil {
-		return errors.New(help)
+		return err
 	}
 	name := f.Name()
 	f.Close()
-	os.Remove(name)
-	return nil
+	return os.Remove(name)
+}
+
+// missingDirs lists dir and those of its parents that do not exist yet,
+// deepest first.
+func missingDirs(dir string) []string {
+	var out []string
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return out
+		}
+		out = append(out, d)
+		if filepath.Dir(d) == d {
+			return out
+		}
+	}
+}
+
+// removeEmptyDirs removes each folder in dirs (deepest first) while it is
+// empty; os.Remove leaves a folder with anything in it alone.
+func removeEmptyDirs(dirs []string) {
+	for _, d := range dirs {
+		if os.Remove(d) != nil {
+			return
+		}
+	}
+}
+
+// withNextStep makes sure an error ends by telling the person what to do.
+// Messages that already name a command or a flag are kept as they are.
+func withNextStep(err error, rerun string) error {
+	msg := sentence(err)
+	for _, hint := range []string{"hatchyard ", "--kubeconfig", "systemctl", "sudo"} {
+		if strings.Contains(msg, hint) {
+			return errors.New(msg)
+		}
+	}
+	return fmt.Errorf("%s Fix this, then run again: %s", msg, rerun)
 }
 
 // writeSecretFile writes content to a new file readable only by its owner.

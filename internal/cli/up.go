@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -36,6 +39,8 @@ var upDeps = struct {
 	ensureGateway    func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
 	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
 	euid             func() int
+	bootstrapHash    func(ctx context.Context, k *cluster.Kube) (string, error)
+	goos             func() string
 }{
 	connect:          cluster.Connect,
 	ensureK3s:        cluster.EnsureK3s,
@@ -44,11 +49,17 @@ var upDeps = struct {
 	ensureGateway:    cluster.EnsureGateway,
 	waitHealthy:      cluster.WaitHealthy,
 	euid:             os.Geteuid,
+	bootstrapHash:    func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },
+	goos:             func() string { return runtime.GOOS },
 }
 
 // errNoRecord is what up says when the cluster already has a gateway this
 // machine knows nothing about.
-var errNoRecord = errors.New("This cluster already runs a Hatchyard gateway, but this machine has no record of it. The operator key cannot be recovered; on a machine that has one, create another with: hatchyard keys create --name operator2 --grant operator")
+var errNoRecord = errors.New("This cluster already runs a Hatchyard gateway, but this machine has no record of it. " + errNoRecordAdvice)
+
+// errNoRecordAdvice is what to do when this machine has no working
+// operator key for the cluster's gateway.
+const errNoRecordAdvice = "The operator key cannot be recovered; on a machine that has one, create another with: hatchyard keys create --name operator2 --grant operator"
 
 func runUp(args []string, io IO) int {
 	fs := newFlagSet("up", io)
@@ -106,6 +117,10 @@ func runUp(args []string, io IO) int {
 	if !errors.Is(err, config.ErrNotInstalled) {
 		return fail(io, err)
 	}
+	onK3s := *kubeconfig == ""
+	if onK3s && upDeps.goos() != "linux" {
+		return fail2(io, "Installing Kubernetes needs Linux. On this machine, pass --kubeconfig for an existing cluster.")
+	}
 	if err := prepareConfigDir(cfgDir); err != nil {
 		return fail(io, err)
 	}
@@ -113,22 +128,21 @@ func runUp(args []string, io IO) int {
 	ctx, stop := installContext()
 	defer stop()
 	log := stepLogger(io.Stderr)
-	rerun := fmt.Sprintf("hatchyard up --domain %s --email %s", *domain, *email)
+	rerun := rerunCommand(fs)
 
 	// 3. The cluster: the one named by --kubeconfig, or k3s on this machine.
-	onK3s := *kubeconfig == ""
 	path := *kubeconfig
 	if onK3s {
 		log("Checking for Kubernetes (k3s) on this machine; installing it if needed…")
 		p, err := upDeps.ensureK3s(ctx, log)
 		if err != nil {
-			return fail(io, err)
+			return fail(io, withNextStep(err, rerun))
 		}
 		path = p
 	}
 	kube, used, err := upDeps.connect(path)
 	if err != nil {
-		return fail(io, err)
+		return fail(io, withNextStep(err, rerun))
 	}
 
 	// 4. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
@@ -142,11 +156,22 @@ func runUp(args []string, io IO) int {
 	// 5. The gateway.
 	existed, err := upDeps.gatewayExists(ctx, kube)
 	if err != nil {
-		return fail(io, err)
+		return fail(io, fmt.Errorf("%s Check that this kubeconfig can read Deployments in namespace %s, then run again: %s", sentence(err), gatewayNamespace, rerun))
+	}
+	keyPath := filepath.Join(cfgDir, operatorKeyFile)
+	haveKey := fileExists(keyPath)
+	// Never reconfigure a gateway this machine cannot manage: a mistaken run
+	// from a second machine must not take a working install offline.
+	if existed && !haveKey {
+		return fail(io, errNoRecord)
+	}
+	if haveKey {
+		if err := checkSavedKey(ctx, kube, keyPath, false, rerun); err != nil {
+			return fail(io, err)
+		}
 	}
 	log("Installing the Hatchyard gateway…")
 	key, created, gwErr := upDeps.ensureGateway(ctx, kube, opts)
-	keyPath := filepath.Join(cfgDir, operatorKeyFile)
 	url := gatewayURL(*domain)
 	keyPrinted := false
 	switch {
@@ -160,7 +185,11 @@ func runUp(args []string, io IO) int {
 			// rather than lose it, but leave the existing file alone.
 			printKey(io, url, key, "")
 			if errors.Is(err, os.ErrExist) {
-				return fail(io, fmt.Errorf("%s already exists, so Hatchyard did not replace it, and the new operator key above was not saved. Move the old file somewhere else, save the key above in %s (readable only by %s), then run again: %s", keyPath, keyPath, owner(), rerun))
+				also := ""
+				if gwErr != nil {
+					also = " Installing the gateway also failed: " + sentence(gwErr)
+				}
+				return fail(io, fmt.Errorf("%s already exists, so Hatchyard did not replace it, and the new operator key above was not saved.%s Move the old file somewhere else, save the key above in %s (readable only by %s), then run again: %s", keyPath, also, keyPath, owner(), rerun))
 			}
 			return fail(io, fmt.Errorf("%s The operator key above was not saved; save it in %s (readable only by %s), then run again: %s", sentence(err), keyPath, owner(), rerun))
 		}
@@ -174,6 +203,11 @@ func runUp(args []string, io IO) int {
 	case !fileExists(keyPath):
 		// The gateway's key was made earlier and this machine does not have it.
 		return fail(io, errNoRecord)
+	default:
+		// Resuming an earlier run: the saved key must be this gateway's.
+		if err := checkSavedKey(ctx, kube, keyPath, true, rerun); err != nil {
+			return fail(io, err)
+		}
 	}
 
 	// 6. Save the settings before the long wait, so a rerun sees them.
@@ -201,6 +235,52 @@ func runUp(args []string, io IO) int {
 	}
 	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. To add your first tool, run: hatchyard add gitea\n", url)
 	return 0
+}
+
+// checkSavedKey makes sure the operator key saved at keyPath belongs to
+// this cluster's gateway, by comparing its hash with the bootstrap
+// Secret's. With no bootstrap Secret yet there is nothing to compare,
+// which is only acceptable before the gateway is made (requireHash false).
+// The saved key is never shown.
+func checkSavedKey(ctx context.Context, kube *cluster.Kube, keyPath string, requireHash bool, rerun string) error {
+	want, err := upDeps.bootstrapHash(ctx, kube)
+	if err != nil {
+		return fmt.Errorf("%s Check that this kubeconfig can read Secrets in namespace %s, then run again: %s", sentence(err), gatewayNamespace, rerun)
+	}
+	if want == "" && !requireHash {
+		return nil
+	}
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return fmt.Errorf("could not read %s. Run hatchyard as root (sudo), then run again: %s", keyPath, rerun)
+	}
+	if want == "" || sha256Hex(strings.TrimSpace(string(raw))) != want {
+		return fmt.Errorf("%s holds an operator key for a different Hatchyard install, so it was left alone. %s", keyPath, errNoRecordAdvice)
+	}
+	return nil
+}
+
+// rerunCommand is the up command as the person typed it: --domain and
+// --email first, then any other flag they set.
+func rerunCommand(fs *flag.FlagSet) string {
+	parts := []string{"hatchyard up"}
+	for _, name := range []string{"domain", "email"} {
+		parts = append(parts, "--"+name+" "+shellWord(fs.Lookup(name).Value.String()))
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "domain" && f.Name != "email" {
+			parts = append(parts, "--"+f.Name+" "+shellWord(f.Value.String()))
+		}
+	})
+	return strings.Join(parts, " ")
+}
+
+// shellWord quotes s for a POSIX shell when it needs quoting.
+func shellWord(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n'\"$`\\|&;<>()*?[]{}~#!") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // printKey shows the operator key on stdout. It is the only place the key

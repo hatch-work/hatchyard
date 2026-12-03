@@ -473,11 +473,20 @@ func healthy(ctx context.Context, client *http.Client, target string) bool {
 	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
 }
 
-// GatewayExists reports whether the gateway's Deployment is already in the
-// cluster, so the installer can tell a new gateway from one installed
-// earlier, perhaps from another machine.
+// GatewayExists reports whether the cluster already has a Hatchyard
+// gateway: its Deployment, or its master key Secret (kept from an earlier
+// install, whose database may still hold an operator key). The installer
+// uses it to tell a new gateway from one installed earlier, perhaps from
+// another machine.
 func (k *Kube) GatewayExists(ctx context.Context) (bool, error) {
 	_, err := k.typed.AppsV1().Deployments(gatewayNamespace).Get(ctx, gatewayName, metav1.GetOptions{})
+	if err == nil {
+		return true, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("could not check whether the cluster already runs a Hatchyard gateway: %w", err)
+	}
+	_, err = k.typed.CoreV1().Secrets(gatewayNamespace).Get(ctx, gatewayMasterSecret, metav1.GetOptions{})
 	if err == nil {
 		return true, nil
 	}
@@ -485,4 +494,17 @@ func (k *Kube) GatewayExists(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("could not check whether the cluster already runs a Hatchyard gateway: %w", err)
+}
+
+// BootstrapHash returns the hex SHA-256 of the first operator key, as
+// stored in the bootstrap Secret, or "" when there is no such Secret.
+func (k *Kube) BootstrapHash(ctx context.Context) (string, error) {
+	got, err := k.typed.CoreV1().Secrets(gatewayNamespace).Get(ctx, gatewayBootSecret, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("could not read the gateway's bootstrap secret: %w", err)
+	}
+	return strings.TrimSpace(string(got.Data[gatewayBootKey])), nil
 }
