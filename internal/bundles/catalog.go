@@ -25,6 +25,10 @@ const (
 	RuleSharedNotOffered  = "shared-not-offered"
 	RuleToolNameDuplicate = "tool-name-duplicate"
 	RuleFileMissing       = "file-missing"
+	// The setup job's own account and rights, and where secrets may go.
+	RuleSetupSAUndeclared   = "setup-sa-undeclared"
+	RuleSetupRoleTooBroad   = "setup-role-too-broad"
+	RuleSecretOutsideSecret = "secret-outside-secret"
 )
 
 const manifestName = "hatchyard.yaml"
@@ -98,6 +102,15 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 		}
 		vs = append(append(vs, tvs...), svs...)
 		vs = append(vs, c.checkGrants(n, files[n], roots[n])...)
+		rvs, err := c.checkSetupRights(n)
+		if err != nil {
+			return nil, err
+		}
+		pvs, err := c.checkSecretPlacement(n)
+		if err != nil {
+			return nil, err
+		}
+		vs = append(append(vs, rvs...), pvs...)
 	}
 	if len(vs) > 0 {
 		return nil, vs
