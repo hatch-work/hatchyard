@@ -20,6 +20,7 @@ const (
 	RuleManifestMissing   = "manifest-missing"
 	RuleSharedNotOffered  = "shared-not-offered"
 	RuleToolNameDuplicate = "tool-name-duplicate"
+	RuleFileMissing       = "file-missing"
 )
 
 const manifestName = "hatchyard.yaml"
@@ -213,10 +214,7 @@ func (c *Catalog) checkCustomTools(n, manifestFile string, root *yaml.Node) (Vio
 		return nil, err
 	}
 	if !ok {
-		return Violations{{
-			File: manifestFile, Line: lineAt(root, []string{"tools", "custom"}), Rule: RuleToolsFile,
-			Msg: fmt.Sprintf("tools.custom names %s, but the bundle has no such file", m.Tools.Custom),
-		}}, nil
+		return nil, nil // checkShared reports the missing file as file-missing
 	}
 	// The file is read unrendered: its template expressions sit inside
 	// quoted strings, so it is valid YAML as it stands.
@@ -262,32 +260,15 @@ func toolLines(data []byte) map[string]int {
 	return out
 }
 
-// checkShared finds every use of .Shared in what the bundle renders: each
-// file under its folder ending in .yaml or .yml (except hatchyard.yaml), the
-// tools.custom file, and the templated fields of the manifest. The bundle
-// read from must be in requires, and must list the name in its shares. Parse
-// has checked the manifest fields for literals and requires already.
+// checkShared finds every use of .Shared in what the installer renders for
+// the bundle: the files the manifest names (see Manifest.RenderedFiles) and
+// the manifest's templated fields. Other files in the folder, such as a
+// vendored chart, are never rendered and are not read. A named file that is
+// missing is a file-missing violation. The bundle read from must be in
+// requires, and must list the name in its shares. Parse has checked the
+// manifest fields for literals and requires already.
 func (c *Catalog) checkShared(n, manifestFile string, root *yaml.Node) (Violations, error) {
 	m := c.manifests[n]
-	var files []string
-	err := fs.WalkDir(c.fsys, n, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		ext := path.Ext(p)
-		if !d.IsDir() && (ext == ".yaml" || ext == ".yml") && p != manifestFile {
-			files = append(files, p)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("bundles: read %s: %w", n, err)
-	}
-	if m.Tools.Custom != "" {
-		if f := path.Join(n, m.Tools.Custom); !slices.Contains(files, f) {
-			files = append(files, f)
-		}
-	}
 	var vs Violations
 	offered := func(file string, r sharedRef) {
 		if b := c.manifests[r.Bundle]; b != nil && !slices.Contains(b.Shares, r.Name) {
@@ -295,13 +276,18 @@ func (c *Catalog) checkShared(n, manifestFile string, root *yaml.Node) (Violatio
 			vs = append(vs, Violation{File: file, Line: r.Line, Rule: RuleSharedNotOffered, Msg: sharedNotOfferedMsg(n, r)})
 		}
 	}
-	for _, file := range files {
+	for _, rf := range m.renderedFiles() {
+		file := path.Join(n, rf.path)
 		data, ok, err := c.readBundleFile(file)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			continue // a missing tools.custom file is reported by checkCustomTools
+			vs = append(vs, Violation{
+				File: manifestFile, Line: lineAt(root, rf.loc), Rule: RuleFileMissing,
+				Msg: fmt.Sprintf("%s names %s, which is not in the bundle folder", rf.field, rf.path),
+			})
+			continue
 		}
 		refs, rvs := sharedRefs(file, string(data))
 		vs = append(vs, rvs...)

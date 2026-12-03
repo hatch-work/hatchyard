@@ -188,9 +188,16 @@ func provider(shares string) *fstest.MapFile {
 
 const consumerValues = "image: x\ntoken: {{ .Shared \"b\" \"ci-token\" | quote }}\n"
 
+// named is manifest() with install.manifests listing files.
+func named(name, requires string, files ...string) *fstest.MapFile {
+	f := manifest(name, requires)
+	f.Data = []byte(strings.Replace(string(f.Data), "install: {}\n", "install:\n  manifests: ["+strings.Join(files, ", ")+"]\n", 1))
+	return f
+}
+
 func TestCatalogSharedNotRequired(t *testing.T) {
 	_, err := bundles.NewCatalog(fstest.MapFS{
-		"a/hatchyard.yaml": manifest("a", ""),
+		"a/hatchyard.yaml": named("a", "", "values.yaml"),
 		"a/values.yaml":    file(consumerValues),
 		"b/hatchyard.yaml": provider("ci-token"),
 	})
@@ -206,7 +213,7 @@ func TestCatalogSharedNotRequired(t *testing.T) {
 
 func TestCatalogSharedNotOffered(t *testing.T) {
 	_, err := bundles.NewCatalog(fstest.MapFS{
-		"a/hatchyard.yaml": manifest("a", "b"),
+		"a/hatchyard.yaml": named("a", "b", "values.yaml"),
 		"a/values.yaml":    file(consumerValues),
 		"b/hatchyard.yaml": provider("admin"),
 	})
@@ -222,7 +229,7 @@ func TestCatalogSharedNotOffered(t *testing.T) {
 
 func TestCatalogSharedOK(t *testing.T) {
 	c, err := bundles.NewCatalog(fstest.MapFS{
-		"a/hatchyard.yaml": manifest("a", "b"),
+		"a/hatchyard.yaml": named("a", "b", "values.yaml", "job.yaml"),
 		"a/values.yaml":    file(consumerValues),
 		"a/job.yaml":       file("env:\n  - value: {{ .Shared \"b\" \"admin\" | quote }}\n"),
 		"b/hatchyard.yaml": provider("ci-token, admin"),
@@ -304,8 +311,8 @@ func TestCatalogToolsFileErrorsSurface(t *testing.T) {
 	}
 
 	_, err = bundles.NewCatalog(fstest.MapFS{"a/hatchyard.yaml": customManifest("app_list")})
-	v = onlyViolation(t, err, bundles.RuleToolsFile)
-	if v.File != "a/hatchyard.yaml" || v.Line != 12 || !strings.Contains(v.Msg, "tools.yaml") {
+	v = onlyViolation(t, err, bundles.RuleFileMissing)
+	if v.File != "a/hatchyard.yaml" || v.Line != 12 || v.Msg != "tools.custom names tools.yaml, which is not in the bundle folder" {
 		t.Errorf("missing file: got %+v", v)
 	}
 }
@@ -322,7 +329,7 @@ func TestCatalogSharedNotLiteral(t *testing.T) {
 	for name, form := range forms {
 		t.Run(name, func(t *testing.T) {
 			_, err := bundles.NewCatalog(fstest.MapFS{
-				"a/hatchyard.yaml": manifest("a", "b"),
+				"a/hatchyard.yaml": named("a", "b", "values.yaml"),
 				"a/values.yaml":    file("image: x\ntoken: " + form + "\n"),
 				"b/hatchyard.yaml": provider("ci-token"),
 			})
@@ -346,7 +353,7 @@ func TestCatalogSharedLiteralForms(t *testing.T) {
 	}
 	for _, form := range forms {
 		fsys := fstest.MapFS{
-			"a/hatchyard.yaml": manifest("a", "b"),
+			"a/hatchyard.yaml": named("a", "b", "values.yaml"),
 			"a/values.yaml":    file("image: x\ntoken: " + form + "\n"),
 			"b/hatchyard.yaml": provider("ci-token"),
 		}
@@ -362,35 +369,75 @@ func TestCatalogSharedLiteralForms(t *testing.T) {
 	}
 }
 
-func TestCatalogSharedEveryRenderedFile(t *testing.T) {
-	ref := "x: 1\ny: {{ .Shared \"b\" \"admin\" | quote }}\n"
+// renders is a bundle "a" that names deploy.tpl as a manifest and job.json as
+// its setup job; requires is its requires list.
+func renders(requires string) *fstest.MapFile {
+	s := "name: a\nversion: 1.0.0\nrevision: 1\nsummary: The a tool.\n"
+	if requires != "" {
+		s += "requires: [" + requires + "]\n"
+	}
+	return file(s + "install:\n  manifests: [deploy.tpl]\nsetup:\n  job: job.json\n" +
+		"health:\n  http: https://{{ .Host }}/\n")
+}
+
+func TestCatalogScansExactlyTheRenderedFiles(t *testing.T) {
 	_, err := bundles.NewCatalog(fstest.MapFS{
-		"a/hatchyard.yaml":     manifest("a", "b"),
-		"a/extra.yml":          file(ref),
-		"a/deep/sub/job.yaml":  file(ref),
-		"a/README.md":          file(`{{ .Shared "b" "admin" }}`),
-		"a/deep/notes.txt":     file(`{{ .Shared "b" "admin" }}`),
-		"b/hatchyard.yaml":     provider("ci-token"),
-		"b/nested/values.yaml": file(`k: {{ .Shared "a" "admin" | quote }}`),
+		"a/hatchyard.yaml": renders(""),
+		"a/deploy.tpl":     file("kind: Secret\ndata: {{ .Shared \"b\" \"admin\" | quote }}\n"),
+		"a/job.json":       file("{\n\"env\": {{ .Shared \"b\" \"ci-token\" | quote }}\n}\n"),
+		// Not named by the manifest, so never rendered and never parsed.
+		"a/chart/templates/x.yaml": file("{{ include \"x\" . }}\n"),
+		"a/extra.yaml":             file("y: {{ .Shared \"b\" \"admin\" }}\n"),
+		"b/hatchyard.yaml":         provider("ci-token"),
 	})
 	vs, ok := err.(bundles.Violations)
 	if !ok {
 		t.Fatalf("want Violations, got %v", err)
 	}
-	got := map[string]string{}
-	for _, v := range vs {
-		got[v.File] = v.Rule
-		if v.Line != 2 && v.File != "b/nested/values.yaml" {
-			t.Errorf("line: %v", v)
-		}
+	want := bundles.Violations{
+		{File: "a/deploy.tpl", Line: 2, Rule: "shared-not-required", Msg: "a reads b's admin, but b is not in its requires list"},
+		{File: "a/job.json", Line: 2, Rule: "shared-not-required", Msg: "a reads b's ci-token, but b is not in its requires list"},
 	}
-	want := map[string]string{
-		"a/extra.yml":          "shared-not-offered",
-		"a/deep/sub/job.yaml":  "shared-not-offered",
-		"b/nested/values.yaml": "shared-not-required",
+	if !reflect.DeepEqual(vs, want) {
+		t.Errorf("got\n%v\nwant\n%v", vs, want)
 	}
-	if len(vs) != 3 || !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v", vs)
+
+	_, err = bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml":         manifest("a", ""),
+		"a/chart/templates/x.yaml": file("{{ include \"x\" . }}\n"),
+	})
+	if err != nil {
+		t.Errorf("an unnamed file must not be parsed: %v", err)
+	}
+}
+
+func TestCatalogFileMissing(t *testing.T) {
+	_, err := bundles.NewCatalog(fstest.MapFS{"a/hatchyard.yaml": renders("")})
+	vs, ok := err.(bundles.Violations)
+	if !ok {
+		t.Fatalf("want Violations, got %v", err)
+	}
+	want := bundles.Violations{
+		{File: "a/hatchyard.yaml", Line: 6, Rule: "file-missing", Msg: "install.manifests names deploy.tpl, which is not in the bundle folder"},
+		{File: "a/hatchyard.yaml", Line: 8, Rule: "file-missing", Msg: "setup.job names job.json, which is not in the bundle folder"},
+	}
+	if !reflect.DeepEqual(vs, want) || bundles.RuleFileMissing != "file-missing" {
+		t.Errorf("got\n%v\nwant\n%v", vs, want)
+	}
+}
+
+func TestRenderedFiles(t *testing.T) {
+	var m bundles.Manifest
+	m.Install.Helm = &bundles.HelmSpec{Values: "values.yaml"}
+	m.Install.Manifests = []string{"a.yaml", "values.yaml", "b.tpl"}
+	m.Setup = &bundles.SetupSpec{Job: "job.json"}
+	m.Tools.Custom = "tools.yaml"
+	got := strings.Join(m.RenderedFiles(), ",")
+	if got != "values.yaml,a.yaml,b.tpl,job.json,tools.yaml" {
+		t.Errorf("RenderedFiles = %s", got)
+	}
+	if got := (&bundles.Manifest{}).RenderedFiles(); len(got) != 0 {
+		t.Errorf("empty manifest: %v", got)
 	}
 }
 
@@ -412,7 +459,7 @@ func TestCatalogSharedInManifestFields(t *testing.T) {
 
 func TestCatalogTemplateParseError(t *testing.T) {
 	_, err := bundles.NewCatalog(fstest.MapFS{
-		"a/hatchyard.yaml": manifest("a", ""),
+		"a/hatchyard.yaml": named("a", "", "values.yaml"),
 		"a/values.yaml":    file("x: 1\ny: {{ .Shared \"b\" \"c\" \n"),
 	})
 	v := onlyViolation(t, err, bundles.RuleTemplateParse)

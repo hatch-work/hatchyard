@@ -2,6 +2,7 @@ package bundles
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,4 +133,49 @@ func (vs Violations) Error() string {
 		lines[i] = v.Error()
 	}
 	return strings.Join(lines, "\n")
+}
+
+// renderedFile is a file the manifest names for the installer to render: the
+// field that names it, where that field is, and the path in the bundle folder.
+type renderedFile struct {
+	field string
+	loc   []string
+	path  string
+}
+
+// renderedFiles lists the files the installer renders, in install order, each
+// path once (the first field that names it wins).
+func (m *Manifest) renderedFiles() []renderedFile {
+	var out []renderedFile
+	seen := map[string]bool{}
+	add := func(field string, loc []string, p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, renderedFile{field: field, loc: loc, path: p})
+		}
+	}
+	if m.Install.Helm != nil {
+		add("install.helm.values", []string{"install", "helm", "values"}, m.Install.Helm.Values)
+	}
+	for i, f := range m.Install.Manifests {
+		add("install.manifests", []string{"install", "manifests", strconv.Itoa(i)}, f)
+	}
+	if m.Setup != nil {
+		add("setup.job", []string{"setup", "job"}, m.Setup.Job)
+	}
+	add("tools.custom", []string{"tools", "custom"}, m.Tools.Custom)
+	return out
+}
+
+// RenderedFiles returns the paths, relative to the bundle folder, of every
+// file the installer renders as a template: install.helm.values, each
+// install.manifests entry, setup.job and tools.custom, in that order and
+// each path once. The manifest's own templated fields are not included.
+func (m *Manifest) RenderedFiles() []string {
+	files := m.renderedFiles()
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = f.path
+	}
+	return out
 }
