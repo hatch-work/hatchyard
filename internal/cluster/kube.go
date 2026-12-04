@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -73,6 +74,10 @@ type Kube struct {
 	// restartWait is how long new Traefik settings get to start a restart;
 	// rolloutWait is how long that restart gets to finish.
 	restartWait, rolloutWait time.Duration
+	// podLog reads the last lines of a pod's log, of the previous container
+	// when previous is set. Nil means the cluster's API. Tests replace it,
+	// because the fake client does not tell which pod a log request is for.
+	podLog func(ctx context.Context, ns, pod string, previous bool) ([]byte, error)
 }
 
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
@@ -526,17 +531,45 @@ func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string) 
 	if len(pods.Items) == 0 {
 		return fmt.Errorf("setup job %s failed before it started a pod: %s", name, reason)
 	}
+	// The newest pod is the last try. The name breaks a tie in creation time.
 	items := pods.Items
 	sort.Slice(items, func(a, b int) bool {
-		return items[a].CreationTimestamp.After(items[b].CreationTimestamp.Time)
+		ta, tb := items[a].CreationTimestamp.Time, items[b].CreationTimestamp.Time
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+		return items[a].Name > items[b].Name
 	})
-	tail := int64(logTailLines)
-	raw, err := k.typed.CoreV1().Pods(ns).GetLogs(items[0].Name, &corev1.PodLogOptions{TailLines: &tail}).DoRaw(ctx)
-	if err != nil {
-		return fmt.Errorf("setup job %s failed, and Hatchyard could not read its log: %v", name, err)
+	pod := items[0].Name
+	// A pod whose container restarted (restartPolicy OnFailure) can have an
+	// empty or unavailable current log while the previous container's holds
+	// the error.
+	raw, err := k.readPodLog(ctx, ns, pod, false)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		if prev, perr := k.readPodLog(ctx, ns, pod, true); perr == nil && strings.TrimSpace(string(prev)) != "" {
+			raw, err = prev, nil
+		}
 	}
-	return fmt.Errorf("setup job %s failed. Last lines of its log:\n%s", name, strings.TrimRight(string(raw), "\n"))
+	if err != nil {
+		return fmt.Errorf("setup job %s failed, and Hatchyard could not read its log (pod %s): %v", name, pod, err)
+	}
+	return fmt.Errorf("setup job %s failed. Last lines of its log:\n%s", name, scrubLog(strings.TrimRight(string(raw), "\n")))
 }
+
+func (k *Kube) readPodLog(ctx context.Context, ns, pod string, previous bool) ([]byte, error) {
+	if k.podLog != nil {
+		return k.podLog(ctx, ns, pod, previous)
+	}
+	tail := int64(logTailLines)
+	return k.typed.CoreV1().Pods(ns).GetLogs(pod, &corev1.PodLogOptions{TailLines: &tail, Previous: previous}).DoRaw(ctx)
+}
+
+// logToken matches a secret-looking token inside log text.
+var logToken = regexp.MustCompile(`(hy_|ghp_|github_pat_|sk_live_|sk_test_|rk_live_|sk-|xox[abps]-|eyJ[A-Za-z0-9_-]{10,}\.)[A-Za-z0-9_.\-]*`)
+
+// scrubLog takes secret-looking tokens out of a pod log before it goes into
+// an error. The installer scrubs the secret values it knows on top of this.
+func scrubLog(s string) string { return logToken.ReplaceAllString(s, "[redacted]") }
 
 // TakeSecret reads keys from the Secret ns/name and deletes it. Values are
 // never put into errors. A missing Secret wraps bundles.ErrSecretNotFound.

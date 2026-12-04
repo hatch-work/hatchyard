@@ -471,6 +471,104 @@ func TestRunJobFailedIgnoresStalePods(t *testing.T) {
 	}
 }
 
+// logsByPod answers pod log requests from the maps, keyed by pod name: one
+// for the current container and one for the previous one. A missing key is
+// an error.
+func logsByPod(h *harness, current, previous map[string]string) {
+	h.kube.podLog = func(_ context.Context, _, pod string, prev bool) ([]byte, error) {
+		src := current
+		if prev {
+			src = previous
+		}
+		text, ok := src[pod]
+		if !ok {
+			return nil, errors.New("container is not available")
+		}
+		return []byte(text), nil
+	}
+}
+
+func TestRunJobFailedAfterRetriesShowsLastLogLines(t *testing.T) {
+	older := jobPod("gitea-setup-aaaaa", newJobUID, 2*time.Minute)
+	newer := jobPod("gitea-setup-bbbbb", newJobUID, time.Minute)
+	h := newHarness(t, older, newer)
+	finishJobsOnCreate(h, batchv1.JobFailed, "BackoffLimitExceeded")
+	logsByPod(h, map[string]string{
+		"gitea-setup-aaaaa": "first try: connection refused\n",
+		"gitea-setup-bbbbb": "last try: database is locked\n",
+	}, nil)
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !strings.Contains(err.Error(), "last try: database is locked") {
+		t.Fatalf("the newest pod's log is missing: %v", err)
+	}
+	if strings.Contains(err.Error(), "first try") {
+		t.Fatalf("an older pod's log was shown: %v", err)
+	}
+}
+
+// With the same creation time the pod with the later name wins, every time.
+func TestRunJobFailedSameAgePodsPickLaterName(t *testing.T) {
+	now := metav1.NewTime(time.Now())
+	a := jobPod("gitea-setup-aaaaa", newJobUID, 0)
+	b := jobPod("gitea-setup-bbbbb", newJobUID, 0)
+	a.CreationTimestamp, b.CreationTimestamp = now, now
+	h := newHarness(t, b, a)
+	finishJobsOnCreate(h, batchv1.JobFailed, "BackoffLimitExceeded")
+	logsByPod(h, map[string]string{"gitea-setup-aaaaa": "from a\n", "gitea-setup-bbbbb": "from b\n"}, nil)
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "from b") || strings.Contains(err.Error(), "from a") {
+		t.Fatalf("got %v, want the log of pod bbbbb only", err)
+	}
+}
+
+func TestRunJobFailedNoPodSaysSo(t *testing.T) {
+	h := newHarness(t)
+	finishJobsOnCreate(h, batchv1.JobFailed, "quota exceeded")
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	want := "setup job gitea-setup failed before it started a pod: quota exceeded"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestRunJobFailedUnreadableLogNamesPod(t *testing.T) {
+	h := newHarness(t, jobPod("gitea-setup-bbbbb", newJobUID, time.Minute))
+	finishJobsOnCreate(h, batchv1.JobFailed, "BackoffLimitExceeded")
+	logsByPod(h, nil, nil)
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "pod gitea-setup-bbbbb") || !strings.Contains(err.Error(), "could not read its log") {
+		t.Fatalf("got %v, want a message naming the pod and saying its log could not be read", err)
+	}
+	if strings.Contains(err.Error(), "before it started a pod") {
+		t.Fatalf("a job with a pod must not say it started none: %v", err)
+	}
+}
+
+// A container that restarts inside the same pod (restartPolicy OnFailure)
+// can have an empty current log; the previous container's log is used.
+func TestRunJobFailedUsesPreviousContainerLog(t *testing.T) {
+	h := newHarness(t, jobPod("gitea-setup-bbbbb", newJobUID, time.Minute))
+	finishJobsOnCreate(h, batchv1.JobFailed, "BackoffLimitExceeded")
+	logsByPod(h, map[string]string{"gitea-setup-bbbbb": ""}, map[string]string{"gitea-setup-bbbbb": "crashed: no space left\n"})
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "crashed: no space left") {
+		t.Fatalf("got %v, want the previous container's log", err)
+	}
+}
+
+func TestRunJobFailedLogIsScrubbed(t *testing.T) {
+	h := newHarness(t, jobPod("gitea-setup-bbbbb", newJobUID, time.Minute))
+	finishJobsOnCreate(h, batchv1.JobFailed, "BackoffLimitExceeded")
+	logsByPod(h, map[string]string{"gitea-setup-bbbbb": "login with ghp_abcdef123456 failed\n"}, nil)
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	if err == nil || strings.Contains(err.Error(), "ghp_abcdef123456") || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("got %v, want the token redacted", err)
+	}
+}
+
 func TestRunJobRejectsMisspelledField(t *testing.T) {
 	h := newHarness(t)
 	job := strings.Replace(setupJob, "restartPolicy", "restartPolcy", 1)
