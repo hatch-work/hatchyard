@@ -308,10 +308,13 @@ box's public IP address, then run `hatchyard up --domain example.com` as in
 [Install the gateway](#install-the-gateway).
 
 **For an app**, add the domain in the console: open the app, then **Domains
-and certificates**. The console shows the A record to create, checks it, and
-deploys the app again so it answers at the new name. A **base domain** in the
-stack's settings gives every new app `<app>.<base>` (one wildcard record,
-`*.<base>`). See [Your own domain](console.md#your-own-domain) in the console
+and certificates**. The console shows the A record to create and a TXT
+record, `_hatchyard-verify.<name>`, holding your team's token, which proves the
+name is yours. It checks both, then deploys the app again so it answers at the
+new name. A **base domain** in the stack's settings gives every new app
+`<app>.<base>` (one wildcard record, `*.<base>`, plus the same TXT proof for
+the base). A stack may add at most 10 domains a day, and one name may change
+at most 3 times a day, to stay within Let's Encrypt's limits. See [Your own domain](console.md#your-own-domain) in the console
 guide.
 
 **Certificates are automatic.** You never upload one. Traefik asks Let's

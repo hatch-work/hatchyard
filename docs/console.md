@@ -276,16 +276,28 @@ Admins and developers of the team that installed the app can add a domain:
 
 1. Type the name, for example `status.example.org` (lower case; not a
    wildcard, not a name under the stack's own domain, and not one another app
-   already has). The console checks it and shows the DNS record to create: an
-   **A record** for the name with the server's IP address as its value. This
-   is the one place the console shows the IP, to admins and developers only,
-   because the record cannot be made without it.
-2. Create the record at your DNS provider and remove any other A or AAAA
-   record for that name. A new record usually works within minutes; some
-   providers take up to an hour, and an old answer can stay cached for a while.
+   already has). The console checks it and shows the two DNS records to
+   create:
+   - an **A record** for the name, with the server's IP address as its value.
+     This and the base domain's record are the only places the console shows
+     the IP, to admins and developers only, because the record cannot be made
+     without it;
+   - a **TXT record**, `_hatchyard-verify.<name>`, holding your team's token
+     (`hatchyard-verify-...`). It proves the name is yours: pointing a name at
+     the server's IP is not enough, since on a shared server other teams use
+     the same IP.
+2. Create both at your DNS provider and remove any other A or AAAA record for
+   that name. A new record usually works within minutes; some providers take
+   up to an hour, and an old answer can stay cached for a while.
 3. Choose **Check DNS**. The console looks the name up itself. Once every
-   address the name has is the server's, it adds the domain to the app and
-   deploys the app again, so its new Ingress serves the name.
+   address the name has is the server's and the TXT record holds your team's
+   token, it adds the domain to the app and deploys the app again, so its new
+   Ingress serves the name. If the name points somewhere else, the page says
+   so; it shows only public addresses, never a private answer.
+
+The proof is kept for your team and that name. Once the team removes the
+domain, adding it back means proving it again. A name under a base domain
+your team proved (below) needs no TXT record of its own.
 
 **Certificates are automatic.** Traefik asks Let's Encrypt for a certificate
 for every name an app serves, using an HTTP challenge on port 80, so port 80
@@ -293,20 +305,40 @@ must stay open to the internet. The page shows "Certificate issued" once
 `https://<name>` answers with a valid certificate, and "Waiting for the
 certificate" until then; that is usually a few minutes after the deploy.
 Every name gets its own certificate (a wildcard certificate would need a DNS
-challenge, which Hatchyard does not use).
+challenge, which Hatchyard does not use). The console checks at most 3 names
+each time the page is opened, and each name at most every 10 minutes, so a
+name can show "Not checked yet" for a moment.
 
-Removing a domain from the app deploys it again without that name.
+Let's Encrypt limits how many certificates one server may ask for, and the
+whole stack shares one account, so a stack may add at most **10 domains a
+day**, and one name may be added or removed at most **3 times a day**. The
+page says so plainly when a limit is reached; try again the next day.
+
+Removing a domain from the app deploys it again without that name. Until that
+deploy has run, the app still answers at it: the page lists it under **Being
+removed**, with **Retry** to queue the deploy again if it failed.
 
 **A base domain for new apps.** In the stack's **Settings**, an admin or
-developer can set a base domain, such as `apps.example.org`. Every app
-installed after that also answers at `<app>.apps.example.org`. The settings
-show the one record it needs: a wildcard A record, `*.apps.example.org`,
-pointing at the server. Apps installed before keep their domains.
+developer can set a base domain, such as `apps.example.org`. The settings show
+the two records it needs: a wildcard A record, `*.apps.example.org`, pointing
+at the server, and the TXT record `_hatchyard-verify.apps.example.org` with
+your team's token. Choose **Check DNS**: the console checks the TXT record and
+that a random name under the base domain resolves to the server. Only once
+both pass does every app installed after that also answer at
+`<app>.apps.example.org` (within the daily limit above). Apps installed before
+keep their domains. Changing or clearing the base domain means proving it
+again.
 
 The console's DNS check and certificate probe only touch the name being
 added. The probe connects to that name on port 443 and refuses any address
 that is not public (loopback, private networks, link-local and cloud metadata
 addresses), whatever the console's other settings.
+
+Only the console asks for the proof. The gateway checks every domain again
+(not the stack's own domain or anything under it, no `hatchyard` name, none
+another app has), and the engine refuses a name any other Ingress serves, but
+anyone holding the stack's operator key can set an app's domains without a
+TXT record. Keep operator keys to the stack's owners.
 
 ## Limits
 
