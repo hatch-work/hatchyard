@@ -20,6 +20,12 @@ Pushing a tag that starts with `v` starts the release workflow
 Tags are never reused. If the image tag already exists the workflow stops
 before pushing anything; cut a new version instead.
 
+Before tagging, you can run the live test by hand on a Linux machine with
+docker and k3d. It builds the gateway from your checkout, installs it and Gitea
+on a throwaway k3d cluster, makes one MCP call, then deletes the cluster:
+`go test -tags live -timeout 40m ./internal/livetest/ -v`. The same test runs
+weekly in `.github/workflows/live.yml`, and you can start it from the Actions tab.
+
 ## What the workflow publishes
 
 1. It builds, vets and tests the code, checks formatting and that the shell
