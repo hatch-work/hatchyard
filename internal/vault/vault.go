@@ -383,8 +383,110 @@ func (v *Vault) Release(ctx context.Context, m Member, id, app string) error {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrNotFound
 	}
-	v.audit(ctx, m.AccountID, "credential_unbound", c, app)
+	v.audit(ctx, m.AccountID, "credential_released", c, app)
 	return nil
+}
+
+// ReleaseApp removes a binding because its app is gone (deleted on the
+// stack, or its record forgotten). The console calls it with no member: it
+// only takes access away. It is audited with no account.
+func (v *Vault) ReleaseApp(ctx context.Context, teamID int64, id, app string) error {
+	c, err := v.load(teamID, id)
+	if err != nil {
+		return err
+	}
+	res, err := v.db.ExecContext(ctx, `DELETE FROM credential_bindings WHERE credential_id = ? AND app_ref = ?`, c.ID, app)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	v.audit(ctx, 0, "credential_released", c, app)
+	return nil
+}
+
+// Withdraw is the owner of a personal credential taking it back from an
+// app: declining a request (state requested) or revoking an approval or
+// their own bind (state active). want names the state the owner saw, so a
+// decline never revokes. Any role may withdraw their own credential.
+func (v *Vault) Withdraw(ctx context.Context, m Member, id, app string, want BindingState) error {
+	if m.Expired(v.now()) {
+		return ErrForbidden
+	}
+	c, err := v.load(m.TeamID, id)
+	if err != nil {
+		return err
+	}
+	if !c.Personal() || c.Owner != m.AccountID || c.Orphaned() {
+		return ErrNotFound
+	}
+	res, err := v.db.ExecContext(ctx, `DELETE FROM credential_bindings WHERE credential_id = ? AND app_ref = ? AND state = ?`, c.ID, app, string(want))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	action := "credential_bind_declined"
+	if want == BindingActive {
+		action = "credential_revoked"
+	}
+	v.audit(ctx, m.AccountID, action, c, app)
+	return nil
+}
+
+// InUse lists the active bindings of the member's own personal
+// credentials, for the owner to revoke.
+func (v *Vault) InUse(ctx context.Context, m Member) ([]Binding, error) {
+	return v.bindings(ctx, `SELECT b.credential_id, b.app_ref, b.state, COALESCE(b.requested_by, 0), COALESCE(b.bound_by, 0), b.created_at
+		FROM credential_bindings b JOIN credentials c ON c.id = b.credential_id
+		WHERE c.team_id = ? AND c.owner_account_id = ? AND c.orphaned_at IS NULL AND b.state = 'active'
+		ORDER BY b.app_ref, b.credential_id`, m.TeamID, m.AccountID)
+}
+
+// BindingsFor lists every binding (active or requested) of the team's
+// credentials to one app.
+func (v *Vault) BindingsFor(ctx context.Context, teamID int64, app string) ([]Binding, error) {
+	return v.bindings(ctx, `SELECT b.credential_id, b.app_ref, b.state, COALESCE(b.requested_by, 0), COALESCE(b.bound_by, 0), b.created_at
+		FROM credential_bindings b JOIN credentials c ON c.id = b.credential_id
+		WHERE c.team_id = ? AND b.app_ref = ? ORDER BY b.credential_id`, teamID, app)
+}
+
+func (v *Vault) bindings(ctx context.Context, q string, args ...any) ([]Binding, error) {
+	rows, err := v.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Binding
+	for rows.Next() {
+		var b Binding
+		var state, created string
+		if err := rows.Scan(&b.CredentialID, &b.AppRef, &state, &b.RequestedBy, &b.BoundBy, &created); err != nil {
+			return nil, err
+		}
+		b.State, b.CreatedAt = BindingState(state), parseTS(created)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// Facts is what anyone in the team may know about a credential they cannot
+// see: whose it is and its type. Never its label or a value.
+type Facts struct {
+	Owner    int64 // 0: team-wide
+	Type     string
+	Orphaned bool
+}
+
+// FactsOf returns the facts of one of the team's credentials.
+func (v *Vault) FactsOf(ctx context.Context, teamID int64, id string) (Facts, error) {
+	c, err := v.load(teamID, id)
+	if err != nil {
+		return Facts{}, err
+	}
+	return Facts{Owner: c.Owner, Type: c.Type, Orphaned: c.Orphaned()}, nil
 }
 
 // RequestBind asks the owner of a personal credential to bind it to an app.
