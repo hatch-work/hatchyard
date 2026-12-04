@@ -60,7 +60,9 @@ weekly in `.github/workflows/live.yml`, and you can start it from the Actions ta
    `hatchyard up` knows which gateway to install.
 4. It writes `SHA256SUMS`, signs it (`SHA256SUMS.sigstore.json`), and creates a
    GitHub release with the two binaries, `SHA256SUMS` and the signature. The
-   release notes carry the two file checks (`sha256sum` and `cosign verify-blob`). The image check is in this page and in [Install](install.md).
+   release notes carry the gateway image by digest and the three checks
+   (`sha256sum`, `cosign verify-blob` and `cosign verify` for the image). They
+   are also in this page and in [Install](install.md).
 
 ## Check a release
 
@@ -78,8 +80,9 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 The first command checks each file against `SHA256SUMS`. The second checks that
 `SHA256SUMS` was signed by this repository's release workflow.
 
-To check the gateway image, take its digest from the release (the binary has it
-built in, and `hatchyard up` prints the image it installs):
+To check the gateway image, take its digest from the "Gateway image" line of
+the release notes. The binary has the same image built in, so `hatchyard version`
+prints it, and `hatchyard up` and `hatchyard upgrade` log it when they run:
 
 ```sh
 cosign verify ghcr.io/hatch-work/hatchyard@<digest> \
