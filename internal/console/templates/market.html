@@ -3,11 +3,8 @@
 {{if .BundlesRead}}<div class="app-grid">
 {{range .Tools}}<section class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
   <div class="app-card-head">
-    <span class="app-logo" aria-hidden="true">{{initial .Name}}</span>
-    <div>
-      <h2>{{.Name}}</h2>
-      <span class="version">version {{.Version}}</span>
-    </div>
+    <h2>{{.Name}}</h2>
+    <span class="version">version {{.Version}}</span>
   </div>
   {{if .Installed}}<p><span class="pill pill-ok">Installed · revision {{.Revision}}</span></p>{{end}}
   <p class="summary">{{.Summary}}</p>
@@ -45,7 +42,6 @@
 </section>
 {{end}}</div>{{else}}<section class="card">
   <div class="empty">
-    <span class="empty-icon" aria-hidden="true">?</span>
     <p>The console cannot read what is installed on this stack right now, so it cannot offer buttons. Try again in a moment.</p>
   </div>
 </section>{{end}}{{end}}

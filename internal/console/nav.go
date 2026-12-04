@@ -105,15 +105,7 @@ func tone(state string) string {
 	return "neutral"
 }
 
-// initial is the first letter of a name, for an app's placeholder logo.
-func initial(name string) string {
-	for _, r := range name {
-		return strings.ToUpper(string(r))
-	}
-	return "?"
-}
-
-var templateFuncs = template.FuncMap{"tone": tone, "initial": initial}
+var templateFuncs = template.FuncMap{"tone": tone}
 
 // hubInfo is a page that asks which stack to open a section on.
 type hubInfo struct {

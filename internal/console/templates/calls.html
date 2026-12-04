@@ -6,7 +6,6 @@
     {{range .Calls}}<tr><td>{{.At}}</td><td>{{.Key}}</td><td><code>{{.Tool}}</code></td><td><span class="pill pill-{{tone .Status}}">{{.Status}}</span></td><td class="num">{{.Duration}}</td><td>{{.Args}}{{if .Error}}<span class="sub">{{.Error}}</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{else if .CallsRead}}<div class="empty">
-    <span class="empty-icon" aria-hidden="true">&#8801;</span>
     <p>No calls yet. Once your AI is connected, everything it does shows up here.</p>
     <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/keys">Connect your AI</a></div>
   </div>{{else}}<p class="hint">Not known right now.</p>{{end}}

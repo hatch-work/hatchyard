@@ -25,6 +25,12 @@ import (
 //go:embed templates/*
 var templateFS embed.FS
 
+// The console's fonts, Geist and Geist Mono (SIL Open Font License, the
+// licence is static/OFL.txt). Served by the console itself, like the CSS.
+//
+//go:embed static/geist.woff2 static/geist-mono.woff2
+var fontFS embed.FS
+
 // The console's Content-Security-Policy. No inline script or style anywhere.
 const csp = "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 
@@ -296,6 +302,14 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Write(s.css)
 	})
+	for _, font := range []string{"geist.woff2", "geist-mono.woff2"} {
+		body, _ := fontFS.ReadFile("static/" + font)
+		handle("GET /static/"+font, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "font/woff2")
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			w.Write(body)
+		})
+	}
 	handle("GET /setup", s.setupPage)
 	handle("POST /setup", s.setupSubmit)
 	handle("GET /signin", s.signInPage)

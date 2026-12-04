@@ -1,4 +1,4 @@
-{{define "actions"}}{{if or .Installs .Orders}}{{if not .OrderingOff}}<a class="btn" href="/servers/new">Order a server</a>{{end}}<a class="btn btn-secondary" href="/installs/new">Add an existing server</a>{{end}}{{end}}
+{{define "actions"}}{{if or .Installs .Orders}}{{if not .OrderingOff}}<a class="btn btn-arrow" href="/servers/new">Order a server</a>{{end}}<a class="btn btn-secondary" href="/installs/new">Add an existing server</a>{{end}}{{end}}
 {{define "content"}}{{if or .Installs .Orders}}<div class="stats">
   <a class="stat" href="/apps"><span class="stat-label">Stacks</span><span class="stat-value">{{len .Installs}}</span><span class="stat-note">Servers connected to this console</span></a>
   <a class="stat" href="/servers"><span class="stat-label">Servers ordered</span><span class="stat-value">{{len .Orders}}</span><span class="stat-note">Run by Hatchyard for you</span></a>
@@ -15,7 +15,6 @@
       </a></li>
       {{end}}
     </ul>{{else}}<div class="empty">
-      <span class="empty-icon" aria-hidden="true">+</span>
       <p>Your server is on its way. It shows up here as a stack once it is ready.</p>
     </div>{{end}}
   </section>
@@ -39,11 +38,10 @@
 </section>
 </div>{{else}}<section class="card">
   <div class="empty">
-    <span class="empty-icon" aria-hidden="true">+</span>
     <h2>Get your first stack</h2>
     <p>A stack is your own server with Git hosting, builds and deploys ready to go. Order one and we set it up for you in about 15 minutes, or add a server you already run.</p>
     <div class="btn-row">
-      {{if not .OrderingOff}}<a class="btn" href="/servers/new">Order your first server</a>{{end}}
+      {{if not .OrderingOff}}<a class="btn btn-arrow" href="/servers/new">Order your first server</a>{{end}}
       <a class="btn {{if .OrderingOff}}btn{{else}}btn-secondary{{end}}" href="/installs/new">Add an existing install</a>
     </div>
   </div>

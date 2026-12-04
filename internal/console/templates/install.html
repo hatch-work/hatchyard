@@ -1,5 +1,5 @@
 {{define "pill"}}{{if .RequestsRead}}<span class="pill pill-ok">Online</span>{{else}}<span class="pill pill-neutral">Status unknown</span>{{end}}{{end}}
-{{define "actions"}}<a class="btn" href="/installs/{{.Install.ID}}/market">Add apps</a><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
+{{define "actions"}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
 {{define "content"}}{{template "stacktabs" .}}
 <div class="cols">
 <div>
@@ -10,7 +10,6 @@
       {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
       {{end}}
     </table></div>{{else if .BundlesRead}}<div class="empty">
-      <span class="empty-icon" aria-hidden="true">+</span>
       <p>No apps are installed on this stack yet.</p>
       <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
     </div>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}

@@ -11,27 +11,30 @@
 <a class="skip" href="#main">Skip to content</a>
 <div class="app">
 <aside class="sidebar" aria-label="Main">
-  <a class="wordmark" href="/"><span class="wordmark-mark" aria-hidden="true">H</span>Hatchyard</a>
+  <div class="sidebar-top">{{template "wordmark"}}</div>
+  <div class="sidebar-nav">
   {{if .Nav.Member}}<nav class="nav-group" aria-label="Workspace">
+    <p class="nav-label">Workspace</p>
     <ul class="nav">
-      <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9673;</span>Overview</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9638;</span>Marketplace</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9635;</span>Apps</a></li>
-      <li><a href="/credentials"{{if eq .Nav.Section "credentials"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9906;</span>Credentials</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/keys{{else}}/connect{{end}}"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#10022;</span>Connect your AI</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/scans{{else}}/builds{{end}}"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#8644;</span>Repositories &amp; builds</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/calls{{else}}/activity{{end}}"{{if eq .Nav.Section "activity"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#8801;</span>Activity</a></li>
-      {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9787;</span>Team</a></li>
-      {{end}}<li><a href="/servers"{{if eq .Nav.Section "servers"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9636;</span>Servers</a></li>
+      <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}>Overview</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
+      <li><a href="/credentials"{{if eq .Nav.Section "credentials"}} aria-current="page"{{end}}>Credentials</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/keys{{else}}/connect{{end}}"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/scans{{else}}/builds{{end}}"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/calls{{else}}/activity{{end}}"{{if eq .Nav.Section "activity"}} aria-current="page"{{end}}>Activity</a></li>
+      {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}>Team</a></li>
+      {{end}}<li><a href="/servers"{{if eq .Nav.Section "servers"}} aria-current="page"{{end}}>Servers</a></li>
     </ul>
   </nav>{{end}}
   {{if .Account.Admin}}<nav class="nav-group" aria-label="Site admin">
     <p class="nav-label">Admin</p>
     <ul class="nav">
-      <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9881;</span>People &amp; invites</a></li>
-      <li><a href="/admin/servers"{{if eq .Nav.Section "admin-servers"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9636;</span>All servers</a></li>
+      <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}>People &amp; invites</a></li>
+      <li><a href="/admin/servers"{{if eq .Nav.Section "admin-servers"}} aria-current="page"{{end}}>All servers</a></li>
     </ul>
   </nav>{{end}}
+  </div>
   <div class="sidebar-foot">
     <div class="who">
       <span class="who-email">{{.Account.Email}}</span>
@@ -59,8 +62,10 @@
 </main>
 </div>
 </body>{{else}}<body class="auth">
-<div class="auth-box">
-  <a class="wordmark" href="/"><span class="wordmark-mark" aria-hidden="true">H</span>Hatchyard</a>
+<div class="auth-split">
+<div class="auth-side">
+  <header class="auth-top">{{template "wordmark"}}</header>
+  <div class="auth-box">
   <main class="auth-card" id="main">
     <h1>{{.Title}}</h1>
     {{block "lead" .}}{{end}}
@@ -69,10 +74,32 @@
     {{template "content" .}}
   </main>
   {{block "authfoot" .}}{{end}}
+  </div>
+</div>
+<aside class="auth-show" aria-label="About Hatchyard">
+  <div class="auth-show-text">
+    <p class="auth-show-title">Your own server, with your apps and your AI on it.</p>
+    <ul class="auth-promises">
+      <li>{{template "check"}}Git hosting, builds and deploys, set up for you</li>
+      <li>{{template "check"}}Open-source apps from the marketplace in minutes</li>
+      <li>{{template "check"}}One address and one key for your AI</li>
+    </ul>
+  </div>
+  <div class="auth-window" aria-hidden="true">
+    <div class="auth-window-bar"><i></i><i></i><i></i><span>Connect your AI</span></div>
+<pre><b>claude mcp add</b> --transport http hatchyard \
+  &lt;your MCP address&gt; \
+  --header "Authorization: Bearer &lt;the key&gt;"</pre>
+  </div>
+</aside>
 </div>
 </body>{{end}}
 </html>
 {{end}}
+
+{{define "wordmark"}}<a class="wordmark" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.75C8.4 2.75 5.25 8.1 5.25 13.1C5.25 17.6 8.3 21.25 12 21.25C15.7 21.25 18.75 17.6 18.75 13.1C18.75 8.1 15.6 2.75 12 2.75Z"/><path d="M5.6 12.4L8.3 14.3L10.5 11.6L13 14.1L15.4 11.6L18.4 13.7"/></svg>Hatchyard</a>{{end}}
+
+{{define "check"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>{{end}}
 
 {{define "stacktabs"}}{{if .Install}}<nav aria-label="Stack">
 <ul class="tabs">

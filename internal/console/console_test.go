@@ -395,6 +395,7 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 	}{
 		{anon, "GET", "/healthz", nil, 200, false},
 		{anon, "GET", "/static/app.css", nil, 200, true},
+		{anon, "GET", "/static/geist.woff2", nil, 200, true},
 		{anon, "GET", "/static/missing.css", nil, 404, true},
 		{anon, "GET", "/signin", nil, 200, false},
 		{anon, "GET", "/setup", nil, 200, false},
