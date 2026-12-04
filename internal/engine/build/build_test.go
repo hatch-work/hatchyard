@@ -50,8 +50,8 @@ func newBuilder(c *fake.Clientset) (*Builder, *fakeTokens) {
 	tok := &fakeTokens{}
 	return &Builder{
 		Client: c, Tokens: tok, Resolve: publicResolver, Poll: 5 * time.Millisecond,
-		NodeIPs:   []string{"159.65.10.20"},
-		Mirror:    func(context.Context, string) error { return nil },
+		NodeIPs:      []string{"159.65.10.20"},
+		Mirror:       func(context.Context, string) error { return nil },
 		DiskUsage:    func(context.Context) (float64, error) { return 0.3, nil },
 		EphemeralUse: func(context.Context) (float64, error) { return 0.1, nil },
 	}, tok

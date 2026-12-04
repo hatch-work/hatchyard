@@ -14,7 +14,6 @@ import (
 	"text/template/parse"
 
 	"gopkg.in/yaml.v3"
-
 )
 
 // Data is what a bundle template is filled in with.
