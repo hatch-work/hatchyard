@@ -19,7 +19,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 // Labels on app objects. They match internal/engine/generate.
@@ -31,7 +30,37 @@ const (
 	DeleteAfterLabel = "hatchyard.dev/delete-after"
 	// AppNamespacePrefix starts every app namespace.
 	AppNamespacePrefix = "app-"
+	// AppIDLabel holds the app record's id on the app's namespace and on
+	// every object the engine applies. Ownership, kept data and pruning go
+	// by it, never by the app's name.
+	AppIDLabel = "hatchyard.dev/app-id"
 )
+
+var appIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// ownedNamespace looks ns up and checks it is the app's: made by
+// Hatchyard and labelled with this app id. found is false when there is no
+// such namespace. A namespace someone else owns is an error, and nothing
+// in it is touched.
+func (k *Kube) ownedNamespace(ctx context.Context, ns, appID string) (bool, error) {
+	if !appNamespaceRe.MatchString(ns) || reservedNamespace(ns) {
+		return false, fmt.Errorf("%s is not an app namespace (app-<name>)", ns)
+	}
+	if !appIDRe.MatchString(appID) {
+		return false, fmt.Errorf("%q is not an app id", appID)
+	}
+	got, err := k.typed.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("could not look up namespace %s: %w", ns, err)
+	}
+	if got.Labels[ManagedByLabel] != "hatchyard" || got.Labels[AppIDLabel] != appID {
+		return false, fmt.Errorf("namespace %s is not this app's (another app, or not made by Hatchyard), so Hatchyard leaves it alone", ns)
+	}
+	return true, nil
+}
 
 // RetainDays is how long a removed app's volumes are kept.
 const RetainDays = 7
@@ -54,10 +83,18 @@ var appNamespaceLabels = map[string]map[string]bool{
 // app-<name>, the labels may only be the pod security levels (baseline or
 // restricted), managed-by hatchyard and the app label, and a level already
 // stricter is never lowered. A namespace of the same name that Hatchyard
-// did not make for this app is refused.
-func (k *Kube) EnsureAppNamespace(ctx context.Context, ns string, labels map[string]string) error {
+// did not make for this app is refused, and so is one made for an earlier
+// app of the same name (another app id), even when it only holds that
+// app's kept data: a new app never takes over another's volumes.
+func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) error {
 	if !appNamespaceRe.MatchString(ns) || reservedNamespace(ns) {
 		return fmt.Errorf("%s is not an app namespace (app-<name>)", ns)
+	}
+	if !appIDRe.MatchString(appID) {
+		return fmt.Errorf("%q is not an app id", appID)
+	}
+	if _, ok := labels[AppIDLabel]; ok {
+		return fmt.Errorf("the app namespace's %s label is set from the app id only", AppIDLabel)
 	}
 	for key, v := range labels {
 		allowed, ok := appNamespaceLabels[key]
@@ -75,10 +112,11 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns string, labels map[str
 	nss := k.typed.CoreV1().Namespaces()
 	got, err := nss.Get(ctx, ns, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		l := make(map[string]string, len(labels))
+		l := make(map[string]string, len(labels)+1)
 		for key, v := range labels {
 			l[key] = v
 		}
+		l[AppIDLabel] = appID
 		_, err = nss.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: l}}, metav1.CreateOptions{FieldManager: fieldManager})
 		if err != nil {
 			return fmt.Errorf("could not create namespace %s: %w", ns, err)
@@ -93,6 +131,12 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns string, labels map[str
 	}
 	if got.Labels[ManagedByLabel] != "hatchyard" || got.Labels[AppLabel] != app {
 		return fmt.Errorf("namespace %s already exists and is not app %s's; choose another app name", ns, app)
+	}
+	if got.Labels[AppIDLabel] != appID {
+		if day := got.Labels[DeleteAfterLabel]; day != "" {
+			return fmt.Errorf("namespace %s holds the kept data of an earlier app named %s until %s; choose another app name, or wait until then", ns, app, day)
+		}
+		return fmt.Errorf("namespace %s belongs to an earlier app named %s; choose another app name", ns, app)
 	}
 	if got.Labels == nil {
 		got.Labels = map[string]string{}
@@ -241,174 +285,6 @@ func (k *Kube) AppLogTail(ctx context.Context, ns, app string, lines int) string
 		return ""
 	}
 	return scrubLog(strings.TrimRight(string(raw), "\n"))
-}
-
-// RemoveApp deletes everything Hatchyard made in an app namespace. With
-// purge it deletes the namespace and its volumes at once. Without, the
-// volumes stay, labelled with the day after which SweepRetained deletes
-// them, and the namespace stays with them.
-func (k *Kube) RemoveApp(ctx context.Context, ns string, purge bool, now time.Time) error {
-	if !appNamespaceRe.MatchString(ns) {
-		return fmt.Errorf("%s is not an app namespace (app-<name>)", ns)
-	}
-	if purge {
-		return k.DeleteNamespace(ctx, ns)
-	}
-	sel := metav1.ListOptions{LabelSelector: ManagedByLabel + "=hatchyard"}
-	bg := metav1.DeletePropagationBackground
-	del := metav1.DeleteOptions{PropagationPolicy: &bg}
-	gone := func(err error) error {
-		if err == nil || apierrors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	}
-	c := k.typed
-	steps := []struct {
-		what string
-		run  func() error
-	}{
-		{"rollouts", func() error {
-			list, err := k.dyn.Resource(rolloutGVR).Namespace(ns).List(ctx, sel)
-			if err != nil {
-				return gone(err) // the kind may not exist on this cluster
-			}
-			for _, o := range list.Items {
-				if err := gone(k.dyn.Resource(rolloutGVR).Namespace(ns).Delete(ctx, o.GetName(), del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"deployments", func() error {
-			list, err := c.AppsV1().Deployments(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.AppsV1().Deployments(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"ingresses", func() error {
-			list, err := c.NetworkingV1().Ingresses(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.NetworkingV1().Ingresses(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"services", func() error {
-			list, err := c.CoreV1().Services(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.CoreV1().Services(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"secrets", func() error {
-			list, err := c.CoreV1().Secrets(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.CoreV1().Secrets(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"config maps", func() error {
-			list, err := c.CoreV1().ConfigMaps(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.CoreV1().ConfigMaps(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"service accounts", func() error {
-			list, err := c.CoreV1().ServiceAccounts(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.CoreV1().ServiceAccounts(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		{"network policies", func() error {
-			list, err := c.NetworkingV1().NetworkPolicies(ns).List(ctx, sel)
-			if err != nil {
-				return err
-			}
-			for _, o := range list.Items {
-				if err := gone(c.NetworkingV1().NetworkPolicies(ns).Delete(ctx, o.Name, del)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-	}
-	for _, s := range steps {
-		if err := s.run(); err != nil {
-			return fmt.Errorf("could not delete the app's %s in namespace %s: %w", s.what, ns, err)
-		}
-	}
-	return k.markRetained(ctx, ns, now.AddDate(0, 0, RetainDays))
-}
-
-// markRetained labels the namespace's volumes and the namespace itself
-// with the day after which they go.
-func (k *Kube) markRetained(ctx context.Context, ns string, until time.Time) error {
-	day := until.UTC().Format("2006-01-02")
-	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:%q}}}`, DeleteAfterLabel, day))
-	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
-	list, err := pvcs.List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("could not list the storage volumes in namespace %s: %w", ns, err)
-	}
-	for _, p := range list.Items {
-		if _, err := pvcs.Patch(ctx, p.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
-			return fmt.Errorf("could not mark storage volume %s to be kept: %w", p.Name, err)
-		}
-	}
-	if _, err := k.typed.CoreV1().Namespaces().Patch(ctx, ns, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
-		return fmt.Errorf("could not mark namespace %s to be kept: %w", ns, err)
-	}
-	return nil
-}
-
-// KeepAppData takes the delete-after mark off an app's volumes, for an
-// install over data kept from an earlier remove.
-func (k *Kube) KeepAppData(ctx context.Context, ns string) error {
-	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null}}}`, DeleteAfterLabel))
-	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
-	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: DeleteAfterLabel})
-	if err != nil {
-		return fmt.Errorf("could not list the storage volumes in namespace %s: %w", ns, err)
-	}
-	for _, p := range list.Items {
-		if _, err := pvcs.Patch(ctx, p.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
-			return fmt.Errorf("could not keep storage volume %s: %w", p.Name, err)
-		}
-	}
-	return nil
 }
 
 // SweepRetained deletes the kept app namespaces (with their volumes) whose

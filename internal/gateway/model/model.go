@@ -233,6 +233,10 @@ type App struct {
 	// Credentials lists the names of the credential fields stored for the
 	// app ("<need>.<field>"), never their values.
 	Credentials []string `json:"credentials"`
+	// Placed says the app's namespace exists on the box (the agent made it
+	// and has not removed it). DataKept says a remove kept its volumes.
+	Placed   bool `json:"placed"`
+	DataKept bool `json:"data_kept"`
 }
 
 // URLs are the app's public addresses.
@@ -271,4 +275,8 @@ type AppStatus struct {
 	// Purged, with state removed, says the app's data went too, so the
 	// gateway drops the values the agent generated as well.
 	Purged bool `json:"purged,omitempty"`
+	// Placed, while installing, says the app's namespace now exists.
+	Placed bool `json:"placed,omitempty"`
+	// DataKept, with state removed, says volumes were kept for 7 days.
+	DataKept bool `json:"data_kept,omitempty"`
 }

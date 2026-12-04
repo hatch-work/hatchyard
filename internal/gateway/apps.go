@@ -44,7 +44,9 @@ const (
 	// MaxAppName keeps every object name the generator makes from the app
 	// name (<app>-d-<alias>-v-<volume> and the like) inside 63 characters
 	// for ordinary recipes; the generator checks the rest.
-	MaxAppName       = 30
+	MaxAppName = 30
+	// MaxApps is how many apps one stack may hold.
+	MaxApps          = 20
 	maxAppValue      = 16 << 10
 	maxAppValues     = 50
 	maxAppMessage    = 4096
@@ -137,6 +139,15 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	for k, v := range in.Config {
 		cfg[k] = v
 	}
+	g.appsMu.Lock()
+	defer g.appsMu.Unlock()
+	existing, err := g.store.ListApps()
+	if err != nil {
+		return App{}, fmt.Errorf("the apps could not be counted: %w", err)
+	}
+	if len(existing) >= MaxApps {
+		return App{}, refuse(http.StatusConflict, "this stack already has %d apps, the most it may hold; remove one and delete its record first", MaxApps)
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
@@ -183,15 +194,20 @@ func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
 	return a, err
 }
 
-// DeleteApp forgets an app and every value kept for it. An app that may
-// still run on the box (anything but new and removed) is refused: queue a
-// remove first.
+// DeleteApp forgets an app and every value kept for it. Only an app with
+// nothing on the box may go: new, removed without kept data, or failed
+// before its namespace was made. Kept data belongs to this app's id, so it
+// must be purged (remove with purge) before the record goes.
 func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
 	a, err := g.GetApp(ctx, id)
 	if err != nil {
 		return err
 	}
-	if a.State != "new" && a.State != "removed" {
+	switch {
+	case a.State == "removed" && a.DataKept:
+		return refuse(http.StatusConflict, "app %s's data is kept on the box; remove it with purge first, then delete its record", a.Name)
+	case a.State == "new", a.State == "removed", a.State == "failed" && !a.Placed:
+	default:
 		return refuse(http.StatusConflict, "app %s is %s on the box; remove it first, then delete its record", a.Name, a.State)
 	}
 	if err := g.store.DeleteApp(id); err != nil {
@@ -400,6 +416,12 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		a.Message = capText(st.Message, maxAppMessage)
 		if st.Hosts != nil || st.State == "removed" {
 			a.Hosts = append([]string{}, st.Hosts...)
+		}
+		switch {
+		case st.State == "removed":
+			a.Placed, a.DataKept = false, st.DataKept && !st.Purged
+		case st.Placed || st.State == "running":
+			a.Placed, a.DataKept = true, false
 		}
 		a.UpdatedAt = now
 		return nil

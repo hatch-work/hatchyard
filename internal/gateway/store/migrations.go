@@ -164,4 +164,10 @@ UPDATE install_requests SET target = bundle;
 DROP INDEX install_requests_open;
 CREATE UNIQUE INDEX install_requests_open ON install_requests(target) WHERE state IN ('pending', 'running');
 `,
+	`
+-- placed: the app's namespace exists on the box. data_kept: a remove kept
+-- its volumes, which only this app (by id) may reuse or purge.
+ALTER TABLE apps ADD COLUMN placed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE apps ADD COLUMN data_kept INTEGER NOT NULL DEFAULT 0;
+`,
 }

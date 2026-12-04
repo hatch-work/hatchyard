@@ -1,0 +1,226 @@
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// appKind is one kind of object the engine makes in an app namespace: how
+// to list the names of those carrying a label selector, and to delete one.
+type appKind struct {
+	kind string
+	list func(ctx context.Context, ns, sel string) ([]string, error)
+	del  func(ctx context.Context, ns, name string) error
+}
+
+// appKinds are the kinds RemoveApp and PruneApp delete. Volumes are not
+// among them: they are kept (RemoveApp) or deleted only with the namespace
+// (purge), never pruned, so an upgrade cannot lose data.
+func (k *Kube) appKinds() []appKind {
+	bg := metav1.DeletePropagationBackground
+	del := metav1.DeleteOptions{PropagationPolicy: &bg}
+	c := k.typed
+	opts := func(sel string) metav1.ListOptions { return metav1.ListOptions{LabelSelector: sel} }
+	return []appKind{
+		{"Rollout", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := k.dyn.Resource(rolloutGVR).Namespace(ns).List(ctx, opts(sel))
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil, nil // the kind is not on this cluster
+				}
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.GetName())
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error {
+			return k.dyn.Resource(rolloutGVR).Namespace(ns).Delete(ctx, name, del)
+		}},
+		{"Deployment", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.AppsV1().Deployments(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.AppsV1().Deployments(ns).Delete(ctx, name, del) }},
+		{"Ingress", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.NetworkingV1().Ingresses(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.NetworkingV1().Ingresses(ns).Delete(ctx, name, del) }},
+		{"Service", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.CoreV1().Services(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().Services(ns).Delete(ctx, name, del) }},
+		{"Secret", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.CoreV1().Secrets(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().Secrets(ns).Delete(ctx, name, del) }},
+		{"ConfigMap", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.CoreV1().ConfigMaps(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().ConfigMaps(ns).Delete(ctx, name, del) }},
+		{"ServiceAccount", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.CoreV1().ServiceAccounts(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().ServiceAccounts(ns).Delete(ctx, name, del) }},
+		{"NetworkPolicy", func(ctx context.Context, ns, sel string) ([]string, error) {
+			l, err := c.NetworkingV1().NetworkPolicies(ns).List(ctx, opts(sel))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.Name)
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error { return c.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, del) }},
+	}
+}
+
+// appSelector selects what the engine applied for one app id.
+func appSelector(appID string) string {
+	return ManagedByLabel + "=hatchyard," + AppIDLabel + "=" + appID
+}
+
+// deleteAppObjects deletes the app's objects of every kind, except those
+// keep names ("<Kind>/<name>"). It returns what it deleted.
+func (k *Kube) deleteAppObjects(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error) {
+	var gone []string
+	for _, kind := range k.appKinds() {
+		names, err := kind.list(ctx, ns, appSelector(appID))
+		if err != nil {
+			return gone, fmt.Errorf("could not list the app's %s objects in namespace %s: %w", kind.kind, ns, err)
+		}
+		for _, n := range names {
+			key := kind.kind + "/" + n
+			if keep[key] {
+				continue
+			}
+			if err := kind.del(ctx, ns, n); err != nil && !apierrors.IsNotFound(err) {
+				return gone, fmt.Errorf("could not delete %s in namespace %s: %w", key, ns, err)
+			}
+			gone = append(gone, key)
+		}
+	}
+	return gone, nil
+}
+
+// RemoveApp deletes what the engine made for the app with this id. The
+// namespace must be the app's (made by Hatchyard, labelled with this id);
+// any other is refused and left alone. A namespace that is not there
+// counts as already removed. With purge, the namespace and its volumes go
+// at once. Without, the volumes stay, labelled with the day after which
+// SweepRetained deletes them; kept reports whether anything was kept.
+func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (kept bool, err error) {
+	found, err := k.ownedNamespace(ctx, ns, appID)
+	if err != nil || !found {
+		return false, err
+	}
+	if purge {
+		return false, k.DeleteNamespace(ctx, ns)
+	}
+	if _, err := k.deleteAppObjects(ctx, ns, appID, nil); err != nil {
+		return false, err
+	}
+	return true, k.markRetained(ctx, ns, appID, now.AddDate(0, 0, RetainDays))
+}
+
+// PruneApp deletes the app's objects an upgrade no longer renders. keep
+// names every rendered object as "<Kind>/<name>". Only objects labelled
+// with this app id are looked at, and volumes are never pruned.
+func (k *Kube) PruneApp(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error) {
+	found, err := k.ownedNamespace(ctx, ns, appID)
+	if err != nil || !found {
+		return nil, err
+	}
+	return k.deleteAppObjects(ctx, ns, appID, keep)
+}
+
+// markRetained labels the app's volumes and its namespace with the day
+// after which they go.
+func (k *Kube) markRetained(ctx context.Context, ns, appID string, until time.Time) error {
+	day := until.UTC().Format("2006-01-02")
+	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:%q}}}`, DeleteAfterLabel, day))
+	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
+	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: appSelector(appID)})
+	if err != nil {
+		return fmt.Errorf("could not list the storage volumes in namespace %s: %w", ns, err)
+	}
+	for _, p := range list.Items {
+		if _, err := pvcs.Patch(ctx, p.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+			return fmt.Errorf("could not mark storage volume %s to be kept: %w", p.Name, err)
+		}
+	}
+	_, err = k.typed.CoreV1().Namespaces().Patch(ctx, ns, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("could not mark namespace %s to be kept: %w", ns, err)
+	}
+	return nil
+}
+
+// KeepAppData takes the delete-after mark off the volumes of the app with
+// this id, for an install over its own kept data. Volumes of any other app
+// id are never touched.
+func (k *Kube) KeepAppData(ctx context.Context, ns, appID string) error {
+	if !appIDRe.MatchString(appID) {
+		return fmt.Errorf("%q is not an app id", appID)
+	}
+	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null}}}`, DeleteAfterLabel))
+	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
+	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: DeleteAfterLabel + "," + appSelector(appID)})
+	if err != nil {
+		return fmt.Errorf("could not list the storage volumes in namespace %s: %w", ns, err)
+	}
+	for _, p := range list.Items {
+		if _, err := pvcs.Patch(ctx, p.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+			return fmt.Errorf("could not keep storage volume %s: %w", p.Name, err)
+		}
+	}
+	return nil
+}

@@ -37,6 +37,9 @@ type fakeCluster struct {
 	removed   []string
 	purged    bool
 	ensureErr error
+	nsAppID      string
+	nothingThere bool
+	kept         map[string]bool
 }
 
 func (c *fakeCluster) note(s string) {
@@ -45,8 +48,9 @@ func (c *fakeCluster) note(s string) {
 	c.mu.Unlock()
 }
 
-func (c *fakeCluster) EnsureAppNamespace(ctx context.Context, ns string, labels map[string]string) error {
+func (c *fakeCluster) EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) error {
 	c.note("namespace " + ns)
+	c.nsAppID = appID
 	if c.nsLabels == nil {
 		c.nsLabels = map[string]map[string]string{}
 	}
@@ -93,13 +97,18 @@ func (c *fakeCluster) AppLogTail(ctx context.Context, ns, app string, lines int)
 	return c.logTail
 }
 
-func (c *fakeCluster) RemoveApp(ctx context.Context, ns string, purge bool, now time.Time) error {
-	c.removed = append(c.removed, ns)
+func (c *fakeCluster) RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (bool, error) {
+	c.removed = append(c.removed, ns+"/"+appID)
 	c.purged = purge
-	return nil
+	return !purge && !c.nothingThere, nil
 }
 
-func (c *fakeCluster) KeepAppData(ctx context.Context, ns string) error {
+func (c *fakeCluster) PruneApp(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error) {
+	c.kept = keep
+	return nil, nil
+}
+
+func (c *fakeCluster) KeepAppData(ctx context.Context, ns, appID string) error {
 	c.note("keep " + ns)
 	return nil
 }
@@ -110,6 +119,7 @@ type fakeGateway struct {
 	secrets   gateway.AppSecrets
 	generated map[string]string
 	reports   []gateway.AppStatus
+	failReports int
 }
 
 func (g *fakeGateway) App(ctx context.Context, id string) (gateway.App, error) {
@@ -136,6 +146,11 @@ func (g *fakeGateway) PutAppGenerated(ctx context.Context, id, name string, valu
 
 func (g *fakeGateway) ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error) {
 	g.mu.Lock()
+	if g.failReports > 0 {
+		g.failReports--
+		g.mu.Unlock()
+		return gateway.App{}, errors.New("the gateway could not be reached")
+	}
 	g.reports = append(g.reports, st)
 	g.mu.Unlock()
 	return g.apps[id], nil
@@ -354,11 +369,11 @@ func TestRemoveKeepsDataUnlessPurged(t *testing.T) {
 	if _, err := h.e.Run(context.Background(), request("remove", app)); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.c.removed) != 1 || h.c.removed[0] != "app-status" || h.c.purged {
+	if len(h.c.removed) != 1 || h.c.removed[0] != "app-status/"+app.ID || h.c.purged {
 		t.Fatalf("removed %v purge %v", h.c.removed, h.c.purged)
 	}
 	last := h.g.reports[len(h.g.reports)-1]
-	if last.State != "removed" || last.Purged || !strings.Contains(last.Message, "kept until") {
+	if last.State != "removed" || last.Purged || !last.DataKept || !strings.Contains(last.Message, "kept until") {
 		t.Fatalf("last report %+v", last)
 	}
 	req := request("remove", app)

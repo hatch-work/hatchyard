@@ -66,6 +66,7 @@ type Gateway struct {
 	// The recipes apps may use (apps.go).
 	recipeFS fs.FS
 	recipes  map[string]*recipes.Recipe
+	appsMu   sync.Mutex // one app create at a time, for the cap
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

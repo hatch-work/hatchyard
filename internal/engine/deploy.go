@@ -27,14 +27,15 @@ import (
 
 // Cluster is what the engine does to the cluster. *cluster.Kube is one.
 type Cluster interface {
-	EnsureAppNamespace(ctx context.Context, ns string, labels map[string]string) error
+	EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) error
 	Apply(ctx context.Context, ns string, manifests []byte) error
 	IngressHosts(ctx context.Context) ([]cluster.IngressHost, error)
 	NodeIPs(ctx context.Context) ([]string, error)
 	AppReady(ctx context.Context, ns, name, kind string) (bool, string, error)
 	AppLogTail(ctx context.Context, ns, app string, lines int) string
-	RemoveApp(ctx context.Context, ns string, purge bool, now time.Time) error
-	KeepAppData(ctx context.Context, ns string) error
+	RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (kept bool, err error)
+	KeepAppData(ctx context.Context, ns, appID string) error
+	PruneApp(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error)
 }
 
 // Gateway is what the engine asks of the gateway. App comes through the
@@ -78,6 +79,9 @@ type Engine struct {
 	PullGrace      time.Duration
 	// MaxWait, when set, caps how long one app is waited for (tests).
 	MaxWait time.Duration
+	// ReportBackoff is the first wait before a failed state report is
+	// tried again; 0 means 1s.
+	ReportBackoff time.Duration
 }
 
 // Result is what a finished deploy reports.
@@ -109,7 +113,7 @@ func (e *Engine) now() time.Time {
 // scrub replaces every value the run handled, and secret-looking tokens.
 func (r *run) scrub(s string) string {
 	for _, v := range r.values {
-		if len(v) >= 4 {
+		if v != "" {
 			s = strings.ReplaceAll(s, v, "[redacted]")
 		}
 	}
@@ -166,13 +170,38 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 	return res, nil
 }
 
-// report tells the gateway the app's state; a failure is logged, not fatal.
+// ReportTries is how often a state report is tried before giving up.
+const ReportTries = 6
+
+// report tells the gateway the app's state, trying again with a growing
+// wait (1s, 2s, 4s… or e.ReportBackoff) so an app does not stay stuck in
+// installing or removing after one lost report. A report that never gets
+// through is logged; the next request reports again.
 func (e *Engine) report(ctx context.Context, r *run, id string, st gateway.AppStatus) {
 	st.Message = r.scrub(st.Message)
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	if _, err := e.Gateway.ReportApp(rctx, id, st); err != nil {
-		r.logf("could not report the app's state (%s) to the gateway: %v", st.State, err)
+	wait := e.ReportBackoff
+	if wait <= 0 {
+		wait = time.Second
+	}
+	for try := 1; ; try++ {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		_, err := e.Gateway.ReportApp(rctx, id, st)
+		cancel()
+		if err == nil {
+			return
+		}
+		if try >= ReportTries {
+			r.logf("could not report the app's state (%s) to the gateway after %d tries: %v", st.State, try, err)
+			return
+		}
+		r.logf("could not report the app's state (%s) to the gateway: %v; trying again in %s", st.State, err, wait)
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+		}
+		wait *= 2
 	}
 }
 
@@ -183,16 +212,20 @@ func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool
 	} else {
 		r.logf("Removing %s; its data is kept %d days…", app.Name, cluster.RetainDays)
 	}
-	if err := e.Cluster.RemoveApp(ctx, app.Namespace, purge, e.now()); err != nil {
+	kept, err := e.Cluster.RemoveApp(ctx, app.Namespace, app.ID, purge, e.now())
+	if err != nil {
 		msg := r.scrub(err.Error())
 		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
 		return errors.New(msg)
 	}
 	msg := fmt.Sprintf("removed; the data is kept until %s", e.now().AddDate(0, 0, cluster.RetainDays).UTC().Format("2006-01-02"))
-	if purge {
+	switch {
+	case purge:
 		msg = "removed with its data"
+	case !kept:
+		msg = "removed; there was nothing on the box"
 	}
-	e.report(ctx, r, app.ID, gateway.AppStatus{State: "removed", Message: msg, Hosts: []string{}, Purged: purge})
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "removed", Message: msg, Hosts: []string{}, Purged: purge, DataKept: kept})
 	r.logf("%s is %s.", app.Name, msg)
 	return nil
 }
@@ -301,8 +334,11 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 		return Result{}, err
 	}
 
-	// Namespace: through its own closed path, never Apply.
+	// Namespace: through its own closed path, never Apply. Every other
+	// object carries the app's id, which removal, kept data and pruning go
+	// by.
 	var nsLabels map[string]string
+	rendered := map[string]bool{}
 	for _, n := range nodes {
 		kept := n.objects[:0:0]
 		for _, o := range n.objects {
@@ -313,6 +349,13 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 				nsLabels = o.GetLabels()
 				continue
 			}
+			l := o.GetLabels()
+			if l == nil {
+				l = map[string]string{}
+			}
+			l[cluster.AppIDLabel] = app.ID
+			o.SetLabels(l)
+			rendered[o.GetKind()+"/"+o.GetName()] = true
 			kept = append(kept, o)
 		}
 		n.objects = kept
@@ -321,10 +364,11 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 		return Result{}, errors.New("the generator made no namespace for the app")
 	}
 	r.logf("Preparing namespace %s…", app.Namespace)
-	if err := e.Cluster.EnsureAppNamespace(ctx, app.Namespace, nsLabels); err != nil {
+	if err := e.Cluster.EnsureAppNamespace(ctx, app.Namespace, app.ID, nsLabels); err != nil {
 		return Result{}, err
 	}
-	if err := e.Cluster.KeepAppData(ctx, app.Namespace); err != nil {
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "namespace ready", Placed: true})
+	if err := e.Cluster.KeepAppData(ctx, app.Namespace, app.ID); err != nil {
 		return Result{}, err
 	}
 
@@ -344,6 +388,16 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 		if err := e.wait(ctx, r, app.Namespace, n); err != nil {
 			return Result{}, err
 		}
+	}
+	// Prune what this render no longer has (an upgrade that dropped an
+	// Ingress, a dependency or a ConfigMap). Only this app id's objects are
+	// looked at, and volumes are never pruned.
+	pruned, err := e.Cluster.PruneApp(ctx, app.Namespace, app.ID, rendered)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, p := range pruned {
+		r.logf("Deleted %s, which this version no longer has.", p)
 	}
 	res := Result{Hosts: []string{}, URLs: []string{}}
 	for _, h := range top.Hosts {

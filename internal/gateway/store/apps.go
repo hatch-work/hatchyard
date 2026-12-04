@@ -14,15 +14,16 @@ import (
 // ErrAppTaken is a second app with the same name (or namespace).
 var ErrAppTaken = errors.New("an app with that name exists")
 
-const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at`
+const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept`
 
 // scanApp reads one app row. The hash key is returned beside the app, never
 // inside it, so an App can be written to any answer without leaking it.
 func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	var a model.App
 	var cfg, hosts, created, updated, hashKey string
+	var placed, kept int
 	if err := row.Scan(&a.ID, &a.Name, &a.Recipe, &a.RecipeVersion, &a.RecipeRevision, &a.RecipeSHA256, &a.Namespace, &a.Size,
-		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated); err != nil {
+		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return a, "", ErrNotFound
 		}
@@ -38,6 +39,7 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	}
 	a.CreatedAt, _ = time.Parse(timeLayout, created)
 	a.UpdatedAt, _ = time.Parse(timeLayout, updated)
+	a.Placed, a.DataKept = placed == 1, kept == 1
 	a.Credentials = []string{}
 	return a, hashKey, nil
 }
@@ -54,9 +56,9 @@ func (s *Store) InsertApp(a model.App, hashKey string) error {
 		hosts = []string{}
 	}
 	hj, _ := json.Marshal(hosts)
-	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
-		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt))
+		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept))
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: apps.") {
 		return ErrAppTaken
 	}
@@ -131,8 +133,8 @@ func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, 
 		a.Hosts = []string{}
 	}
 	hj, _ := json.Marshal(a.Hosts)
-	if _, err := tx.Exec(`UPDATE apps SET size = ?, config_json = ?, state = ?, message = ?, hosts_json = ?, updated_at = ? WHERE id = ?`,
-		a.Size, string(cj), a.State, a.Message, string(hj), fmtTime(a.UpdatedAt), a.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE apps SET size = ?, config_json = ?, state = ?, message = ?, hosts_json = ?, updated_at = ?, placed = ?, data_kept = ? WHERE id = ?`,
+		a.Size, string(cj), a.State, a.Message, string(hj), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), a.ID); err != nil {
 		return a, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -211,4 +213,12 @@ func (s *Store) credentialNames(id string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// boolInt is 1 for true, 0 for false.
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
