@@ -2,7 +2,7 @@
 # into the repositories it watches and never runs any of it: the image has no
 # toolchain for customer code on purpose, only scanners that read files. Image
 # builds run in separate kaniko pods, never on the controller.
-FROM jenkins/jenkins:2.504.3-lts-jdk21@sha256:f4607803bd1ee4dc91b1695b07d3a04c77b4f575a507ff65375af888e1497662
+FROM jenkins/jenkins:2.580.3-lts-jdk21@sha256:161ec15b027ea80911256552191034bf2aaede1aa39dd06ca1fef60d9b585be5
 
 ARG GITLEAKS_VERSION=8.30.1
 ARG TRIVY_VERSION=0.76.1
