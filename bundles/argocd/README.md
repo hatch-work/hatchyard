@@ -67,8 +67,12 @@ cluster-wide kinds, so nothing in it can deploy. Applications already in
 - any other moves to a project of its own, `app-<name>`, that allows its
   current repository into its current namespace and nothing cluster-wide.
 
-When one cannot be moved, `default` stays open and the command says which
-application and why; fix it and run `hatchyard upgrade argocd` again.
+An application that deploys objects outside a namespace (a ClusterRole, say)
+is not moved: an admin takes those out of its repository first. One that only
+asks ArgoCD to create its namespace, which already exists, loses that sync
+option when it moves. When one cannot be moved, `default` stays open and the
+command says which application and why; fix it and run
+`hatchyard upgrade argocd` again.
 
 The demo's project `yard-site` exists only once someone runs `hatchyard demo`
 (see `docs/demo.md`). It takes the repository `yard/site` into the namespace

@@ -6,13 +6,18 @@ package cluster
 // bundle. ArgoCD makes its default project with everything allowed; the
 // fence takes that back, so an application can only deploy where a project
 // of its own names. Applications already in the default project are moved
-// first, each into a project that allows exactly what it already does (its
-// repository, into its namespace), so the fence breaks nothing:
+// first, each into a project that allows its repository into its namespace
+// and nothing cluster-wide:
 //
 //   - the demo application (yard/site into site, docs/demo.md) goes to the
 //     demo's project, yard-site;
 //   - any other goes to a project of its own, app-<name>, labelled as made
 //     for that application.
+//
+// An application that deploys cluster-wide objects is not moved, and the
+// default project stays open until an admin takes those out of its
+// repository. One that only asks ArgoCD to create its namespace, which
+// already exists, loses that sync option when it moves.
 //
 // SetUpDemo makes the demo's namespace, project and address, only when a
 // person asks for the demo (hatchyard demo).
@@ -146,6 +151,14 @@ func (k *Kube) FenceArgoDefault(ctx context.Context, domain string, log func(str
 			problems = append(problems, fmt.Sprintf("application %s names no single repository and namespace; move it to a project by hand", name))
 			continue
 		}
+		// The new project takes nothing cluster-wide: an application that
+		// deploys cluster-wide objects stays where it is, and ArgoCD's
+		// namespace creation is dropped when the namespace is there.
+		opts, dropCreateNS, why := k.clusterNeeds(ctx, a, ns)
+		if why != "" {
+			problems = append(problems, why)
+			continue
+		}
 		target := ""
 		if ns == DemoNamespace && strings.TrimSuffix(repo, ".git") == strings.TrimSuffix(DemoRepoURL(domain), ".git") {
 			p := demoProject(domain)
@@ -168,7 +181,7 @@ func (k *Kube) FenceArgoDefault(ctx context.Context, domain string, log func(str
 				"metadata": map[string]any{"name": target, "namespace": ArgoNamespace,
 					"labels": map[string]any{ManagedByLabel: "hatchyard", MovedAppLabel: name}},
 				"spec": map[string]any{
-					"description":  "Made for application " + name + " when ArgoCD's default project was closed: what it already deployed, nothing more",
+					"description":  "Made for application " + name + " when ArgoCD's default project was closed: its repository into its namespace, nothing cluster-wide",
 					"sourceRepos":  []any{repo},
 					"destinations": []any{map[string]any{"server": inClusterServer, "namespace": ns}},
 					// Namespaced kinds as before; nothing cluster-wide.
@@ -180,11 +193,19 @@ func (k *Kube) FenceArgoDefault(ctx context.Context, domain string, log func(str
 				problems = append(problems, err.Error()+fmt.Sprintf("; move application %s to a project by hand", name))
 				continue
 			}
-			log(fmt.Sprintf("ArgoCD application %s moved to its own project %s, which allows what it already deployed.", name, target))
+			log(fmt.Sprintf("ArgoCD application %s moved to its own project %s, which allows its repository into the namespace %s and nothing cluster-wide.", name, target, ns))
 		}
-		patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"project": target}})
+		spec := map[string]any{"project": target}
+		if dropCreateNS {
+			spec["syncPolicy"] = map[string]any{"syncOptions": opts}
+		}
+		patch, _ := json.Marshal(map[string]any{"spec": spec})
 		if _, err := k.dyn.Resource(applicationGVR).Namespace(ArgoNamespace).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
 			problems = append(problems, fmt.Sprintf("could not move application %s to project %s: %v", name, target, err))
+			continue
+		}
+		if dropCreateNS {
+			log(fmt.Sprintf("ArgoCD application %s no longer asks ArgoCD to create the namespace %s: it already exists, and its new project may not create namespaces.", name, ns))
 		}
 	}
 	if len(problems) > 0 {
@@ -205,6 +226,63 @@ func (k *Kube) FenceArgoDefault(ctx context.Context, domain string, log func(str
 		return fmt.Errorf("could not close ArgoCD's default project: %w", err)
 	}
 	return nil
+}
+
+// clusterNeeds checks what an application in the default project deploys
+// outside its namespace. why is set when it deploys cluster-wide objects
+// (status.resources without a namespace) or asks ArgoCD to create a
+// namespace that is not there: then it is not moved. When it asks ArgoCD
+// to create a namespace that already exists, drop is true and opts are its
+// sync options without CreateNamespace=true.
+func (k *Kube) clusterNeeds(ctx context.Context, a unstructured.Unstructured, ns string) (opts []any, drop bool, why string) {
+	name := a.GetName()
+	raw, _, _ := unstructured.NestedSlice(a.Object, "spec", "syncPolicy", "syncOptions")
+	createNS := false
+	for _, o := range raw {
+		if s, _ := o.(string); s == "CreateNamespace=true" {
+			createNS = true
+			continue
+		}
+		opts = append(opts, o)
+	}
+	if opts == nil {
+		opts = []any{}
+	}
+	resources, _, _ := unstructured.NestedSlice(a.Object, "status", "resources")
+	seen := map[string]bool{}
+	var kinds []string
+	for _, r := range resources {
+		m, _ := r.(map[string]any)
+		if m == nil {
+			continue
+		}
+		if rns, _ := m["namespace"].(string); rns != "" {
+			continue
+		}
+		kind, _ := m["kind"].(string)
+		rname, _ := m["name"].(string)
+		if kind == "Namespace" && rname == ns && createNS {
+			continue // the one ArgoCD created for it
+		}
+		label := kind + " " + rname
+		if !seen[label] {
+			seen[label] = true
+			kinds = append(kinds, label)
+		}
+	}
+	if len(kinds) > 0 {
+		return nil, false, fmt.Sprintf("application %s deploys objects that are not in a namespace (%s), which its own project would not allow; an admin moves those out of the application's repository, then runs the upgrade again", name, strings.Join(kinds, ", "))
+	}
+	if !createNS {
+		return nil, false, ""
+	}
+	if _, err := k.typed.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, fmt.Sprintf("application %s asks ArgoCD to create the namespace %s, which does not exist yet and its own project could not create; an admin creates the namespace, then runs the upgrade again", name, ns)
+		}
+		return nil, false, fmt.Sprintf("could not look up namespace %s for application %s: %v", ns, name, err)
+	}
+	return opts, true, ""
 }
 
 // SetUpDemo makes what the demo site needs besides its repository and

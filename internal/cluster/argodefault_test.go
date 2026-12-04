@@ -176,3 +176,54 @@ func TestSetUpDemo(t *testing.T) {
 		t.Errorf("taken namespace: %v", err)
 	}
 }
+
+// An application that deploys a cluster-wide object is not moved: default
+// stays open, and the message names it, the kinds and what to do.
+func TestFenceArgoDefaultKeepsClusterWideApps(t *testing.T) {
+	app := argoApp("ops", "default", "https://x/ops.git", "ops")
+	app.Object["status"] = map[string]any{"resources": []any{
+		map[string]any{"kind": "Deployment", "name": "ops", "namespace": "ops"},
+		map[string]any{"group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "ops-reader"},
+	}}
+	k := argoKube(nil, openDefault(), app)
+	err := k.FenceArgoDefault(context.Background(), fenceDomain, nil)
+	if err == nil || !strings.Contains(err.Error(), "left open") || !strings.Contains(err.Error(), "application ops") ||
+		!strings.Contains(err.Error(), "ClusterRole ops-reader") || !strings.Contains(err.Error(), "an admin moves those out") {
+		t.Fatalf("err %v", err)
+	}
+	if p, _, _ := unstructured.NestedString(getObj(t, k, applicationGVR, "ops").Object, "spec", "project"); p != "default" {
+		t.Errorf("ops moved to %q", p)
+	}
+	if l, _, _ := unstructured.NestedSlice(getObj(t, k, appProjectGVR, "default").Object, "spec", "sourceRepos"); len(l) != 1 {
+		t.Errorf("default was closed: %v", l)
+	}
+}
+
+// CreateNamespace for a namespace that exists is dropped on the move, and
+// said; for one that does not exist, the application stays.
+func TestFenceArgoDefaultDropsCreateNamespace(t *testing.T) {
+	ctx := context.Background()
+	withCreate := func() *unstructured.Unstructured {
+		app := argoApp("blog", "default", "https://x/blog.git", "blog")
+		app.Object["spec"].(map[string]any)["syncPolicy"] = map[string]any{"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"}}
+		app.Object["status"] = map[string]any{"resources": []any{map[string]any{"kind": "Namespace", "name": "blog"}}}
+		return app
+	}
+	k := argoKube([]runtime.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "blog"}}}, openDefault(), withCreate())
+	var logs []string
+	if err := k.FenceArgoDefault(ctx, fenceDomain, func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	got := getObj(t, k, applicationGVR, "blog")
+	opts, _, _ := unstructured.NestedStringSlice(got.Object, "spec", "syncPolicy", "syncOptions")
+	if p, _, _ := unstructured.NestedString(got.Object, "spec", "project"); p != "app-blog" || strings.Join(opts, ",") != "ServerSideApply=true" {
+		t.Fatalf("project %q options %v", p, opts)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "no longer asks ArgoCD to create the namespace blog") {
+		t.Errorf("logs %q", logs)
+	}
+	k = argoKube(nil, openDefault(), withCreate())
+	if err := k.FenceArgoDefault(ctx, fenceDomain, nil); err == nil || !strings.Contains(err.Error(), "does not exist yet") {
+		t.Fatalf("missing namespace: %v", err)
+	}
+}
