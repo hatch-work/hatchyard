@@ -199,6 +199,7 @@ type bundleOps interface {
 	Add(ctx context.Context, name string, t bundles.Target, installed []string) error
 	Remove(ctx context.Context, name string, purge bool, installed []string) error
 	Health(ctx context.Context, name string, t bundles.Target) error
+	Restart(ctx context.Context, name string) error
 }
 
 // gatewayAPI is what the verbs need from *client.Client.

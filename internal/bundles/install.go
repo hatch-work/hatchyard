@@ -148,10 +148,11 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 		{"create the secrets", r.secrets},
 		{"install " + m.Name, r.install},
 		{"wait until " + m.Name + " is ready", r.ready},
-		{"run the setup job", r.setup},
+		{setupWords, r.setup},
 		{"check that https://" + d.Host + " answers", r.health},
 		{"register the tools with the gateway", r.tools},
 	}
+	pastSetup := false
 	for i, s := range steps {
 		in.log(i+1, len(steps), s.words)
 		if err := s.run(); err != nil {
@@ -160,12 +161,45 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 				return err // it already says what to do
 			}
 			return &stepError{
-				msg: r.scrub(fmt.Sprintf("step %d (%s) failed: %v. It is safe to run hatchyard add %s again.", i+1, s.words, err, name)),
-				err: &scrubbedError{msg: r.scrub(err.Error()), orig: err},
+				msg:       r.scrub(fmt.Sprintf("step %d (%s) failed: %v. It is safe to run hatchyard add %s again.", i+1, s.words, err, name)),
+				err:       &scrubbedError{msg: r.scrub(err.Error()), orig: err},
+				pastSetup: pastSetup,
 			}
 		}
+		pastSetup = pastSetup || s.words == setupWords
 	}
 	return nil
+}
+
+// setupWords names the setup step.
+const setupWords = "run the setup job"
+
+// PastSetup reports whether the Add that returned err failed after its setup
+// step had finished. Under Target.Rotate the new outputs are then stored and
+// the old ones revoked, so what reads them must be refreshed. A bundle that
+// does not answer (NotAnsweringError) is past its setup step.
+func PastSetup(err error) bool {
+	var na *NotAnsweringError
+	if errors.As(err, &na) {
+		return true
+	}
+	var se *stepError
+	return errors.As(err, &se) && se.pastSetup
+}
+
+// Restart makes the pods of an installed bundle again, so they read their
+// Secrets and env vars afresh: every Deployment and StatefulSet in the
+// bundle's namespace is rolled.
+func (in *Installer) Restart(ctx context.Context, name string) error {
+	if _, _, err := in.catalog().Get(name); err != nil {
+		return err
+	}
+	unlock, err := in.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return in.Kube.RestartWorkloads(ctx, name)
 }
 
 // stepError is a failed step. Its message has every secret value the run
@@ -174,6 +208,8 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 type stepError struct {
 	msg string
 	err error
+	// pastSetup: the setup step had finished before this one failed.
+	pastSetup bool
 }
 
 func (e *stepError) Error() string { return e.msg }

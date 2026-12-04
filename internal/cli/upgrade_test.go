@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
 )
@@ -207,9 +208,12 @@ func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
 	// Up to date, but --rotate runs anyway: gitea first, then its consumers
-	// in catalog order.
-	if got := strings.Join(f.ops.calls, ","); got != "add gitea,add argocd,add jenkins" {
+	// in catalog order, each re-applied, restarted, then checked.
+	if got := strings.Join(f.ops.calls, ","); got != "add gitea,add argocd,restart argocd,add jenkins,restart jenkins" {
 		t.Fatalf("calls %s", got)
+	}
+	if got := strings.Join(f.ops.healthChecks, ","); got != "argocd after restart argocd,jenkins after restart jenkins" {
+		t.Errorf("health checks %s", got)
 	}
 	if !f.ops.targets[0].Rotate || f.ops.targets[1].Rotate || f.ops.targets[2].Rotate {
 		t.Errorf("want only gitea rotated: %+v", f.ops.targets)
@@ -217,7 +221,7 @@ func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
 	if f.ops.targets[2].Set["x"] != "y" {
 		t.Errorf("jenkins was re-applied without its saved settings: %+v", f.ops.targets[2])
 	}
-	if !strings.Contains(out, "Refreshed: argocd, jenkins") {
+	if !strings.Contains(out, "Refreshed: argocd, jenkins (restarted)") {
 		t.Errorf("stdout %q", out)
 	}
 
@@ -226,7 +230,7 @@ func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
 	dir = t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2}, "argocd": {Version: "3.1.0", Revision: 1}})
 	code, out, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
-	if code != 0 || strings.Join(f.ops.calls, ",") != "add gitea,add argocd" || !strings.Contains(out, "Refreshed: argocd\n") {
+	if code != 0 || strings.Join(f.ops.calls, ",") != "add gitea,add argocd,restart argocd" || !strings.Contains(out, "Refreshed: argocd (restarted)\n") {
 		t.Fatalf("exit %d calls %v stdout %q stderr %q", code, f.ops.calls, out, errOut)
 	}
 }
@@ -243,20 +247,92 @@ func TestUpgradeRotateConsumerFailureNamesTheRest(t *testing.T) {
 	if strings.Join(f.ops.calls, ",") != "add gitea,add argocd" {
 		t.Fatalf("went on after argocd failed: %v", f.ops.calls)
 	}
-	for _, want := range []string{"the chart did not install", "argocd, jenkins", "hatchyard add argocd", "hatchyard add jenkins"} {
+	for _, want := range []string{"the chart did not install", "argocd, jenkins",
+		"argocd: hatchyard add argocd && kubectl -n argocd rollout restart deployment,statefulset",
+		"jenkins: hatchyard add jenkins && kubectl -n jenkins rollout restart deployment,statefulset",
+		"hatchyard upgrade gitea --rotate again"} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("stderr does not contain %q: %q", want, errOut)
 		}
 	}
+
+	// A restart that fails counts as a failed refresh, and a consumer that
+	// does not answer afterwards too.
+	f = installFakes(t)
+	dir = t.TempDir()
+	writeInstall(t, dir, installedAll())
+	f.ops.restartErrs = map[string]error{"jenkins": errors.New("could not restart stateful set jenkins")}
+	code, out, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 1 || !strings.Contains(out, "Refreshed: argocd (restarted)") || !strings.Contains(errOut, "jenkins: hatchyard add jenkins") || strings.Contains(errOut, "argocd: hatchyard add") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	f = installFakes(t)
+	dir = t.TempDir()
+	writeInstall(t, dir, installedAll())
+	f.ops.health["argocd"] = errors.New("argocd does not answer")
+	code, _, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 1 || strings.Contains(strings.Join(f.ops.calls, ","), "jenkins") || !strings.Contains(errOut, "argocd does not answer") {
+		t.Fatalf("exit %d calls %v stderr %q", code, f.ops.calls, errOut)
+	}
 }
 
+// The provider fails after its setup step (here: it does not answer): the
+// tokens are re-issued already, so the consumers are refreshed, then the
+// provider's failure is reported with its command.
+func TestUpgradeRotateProviderFailsAfterSetup(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, installedAll())
+	f.ops.addErrs = map[string]error{"gitea": &bundles.NotAnsweringError{Bundle: "gitea", Host: "gitea.example.com"}}
+	code, out, errOut := run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 1 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if got := strings.Join(f.ops.calls, ","); got != "add gitea,add argocd,restart argocd,add jenkins,restart jenkins" {
+		t.Fatalf("calls %s", got)
+	}
+	if !strings.Contains(out, "Refreshed: argocd, jenkins (restarted)") ||
+		!strings.Contains(errOut, "does not answer yet") || !strings.Contains(errOut, "then run: hatchyard add gitea") || !strings.Contains(errOut, "were refreshed") {
+		t.Fatalf("stdout %q stderr %q", out, errOut)
+	}
+
+	// And a consumer fails too: both are reported.
+	f = installFakes(t)
+	dir = t.TempDir()
+	writeInstall(t, dir, installedAll())
+	f.ops.addErrs = map[string]error{
+		"gitea":   &bundles.NotAnsweringError{Bundle: "gitea", Host: "gitea.example.com"},
+		"jenkins": errors.New("the chart did not install"),
+	}
+	code, _, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 1 || !strings.Contains(errOut, "then run: hatchyard add gitea.\nAlso, refreshing jenkins failed") || !strings.Contains(errOut, "jenkins: hatchyard add jenkins") || strings.Contains(errOut, "argocd: hatchyard add") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+}
+
+func TestUpgradeRotateArgocdRefused(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, installedAll())
+	code, _, errOut := run(t, "upgrade", "argocd", "--rotate", "--config-dir", dir)
+	if code != 1 || !strings.Contains(errOut, "argocd's tokens cannot be rotated") || !strings.Contains(errOut, "Nothing was changed") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if len(f.ops.calls) != 0 || f.connected {
+		t.Fatalf("touched the cluster: %v", f.ops.calls)
+	}
+}
+
+// The provider fails in or before its setup step: no new tokens were
+// stored, so nothing is refreshed and the message says so.
 func TestUpgradeRotateProviderFailureRefreshesNothing(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
 	writeInstall(t, dir, installedAll())
 	f.ops.addErrs = map[string]error{"gitea": errors.New("the setup job failed")}
 	code, _, errOut := run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
-	if code != 1 || strings.Join(f.ops.calls, ",") != "add gitea" || !strings.Contains(errOut, "the setup job failed") {
+	if code != 1 || strings.Join(f.ops.calls, ",") != "add gitea" || !strings.Contains(errOut, "the setup job failed") ||
+		!strings.Contains(errOut, "nothing was rotated and no tool was refreshed") || !strings.Contains(errOut, "run again: hatchyard upgrade gitea --rotate") {
 		t.Fatalf("exit %d calls %v stderr %q", code, f.ops.calls, errOut)
 	}
 }

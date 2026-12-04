@@ -44,6 +44,9 @@ type Kube interface {
 	DeleteNamespace(ctx context.Context, ns string) error
 	// DeletePVCs deletes every PersistentVolumeClaim in ns.
 	DeletePVCs(ctx context.Context, ns string) error
+	// RestartWorkloads rolls every Deployment and StatefulSet in ns, as
+	// kubectl rollout restart does, so their pods read Secrets afresh.
+	RestartWorkloads(ctx context.Context, ns string) error
 	// ApplyClusterAccess grants the bundle each named cluster-wide
 	// capability, never touching a namespace in protected, and deletes any
 	// it was granted before that is not named any more. An unknown

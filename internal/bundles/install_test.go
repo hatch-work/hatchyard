@@ -363,6 +363,11 @@ func (k *fakeKube) ApplyClusterAccess(_ context.Context, bundle string, caps, pr
 	return k.clusterAccessErr
 }
 
+func (k *fakeKube) RestartWorkloads(_ context.Context, ns string) error {
+	k.rec.add("kube.RestartWorkloads %s", ns)
+	return nil
+}
+
 func (k *fakeKube) DeleteClusterAccess(_ context.Context, bundle string) error {
 	k.rec.add("kube.DeleteClusterAccess %s", bundle)
 	return nil
@@ -1580,5 +1585,39 @@ func TestSetupCompleteLeftoverBeatsStored(t *testing.T) {
 	}
 	if e.kube.outputSecret != nil {
 		t.Error("the leftover Secret is still there")
+	}
+}
+
+// PastSetup tells a rotate whether the new outputs were stored before Add
+// failed.
+func TestPastSetup(t *testing.T) {
+	// The setup job fails: nothing was stored.
+	e := newEnv(t, testFS(nil))
+	e.kube.runErr = errors.New("the job failed")
+	if err := e.add("git"); err == nil || PastSetup(err) {
+		t.Errorf("setup failed: PastSetup(%v) = true", err)
+	}
+	// A later step fails: the outputs are stored.
+	e = newEnv(t, testFS(nil))
+	e.spec = "not a swagger document"
+	err := e.add("git")
+	if err == nil || !PastSetup(err) || e.gw.secret("git", "api-token") == "" {
+		t.Errorf("tools step failed: PastSetup(%v) = false, or nothing stored", err)
+	}
+	if !PastSetup(&NotAnsweringError{Bundle: "git", Host: "git.example.com"}) || PastSetup(errors.New("x")) {
+		t.Error("PastSetup is wrong for NotAnsweringError or a plain error")
+	}
+}
+
+func TestRestart(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	if err := e.in.Restart(context.Background(), "ci"); err != nil {
+		t.Fatal(err)
+	}
+	if !e.rec.has("kube.RestartWorkloads ci") {
+		t.Errorf("calls:\n%s", strings.Join(e.rec.all(), "\n"))
+	}
+	if err := e.in.Restart(context.Background(), "nope"); err == nil {
+		t.Error("restarted a bundle that is not in the catalog")
 	}
 }

@@ -684,6 +684,44 @@ func (k *Kube) DeleteNamespace(ctx context.Context, ns string) error {
 	return nil
 }
 
+// restartedAtAnnotation is the pod-template annotation RestartWorkloads
+// sets, as kubectl rollout restart sets kubectl.kubernetes.io/restartedAt.
+const restartedAtAnnotation = "hatchyard.dev/restarted-at"
+
+// RestartWorkloads rolls every Deployment and StatefulSet in ns: it sets
+// the pod-template annotation hatchyard.dev/restarted-at to the current
+// time with a strategic merge patch, so their pods are made again and read
+// Secrets and env vars afresh.
+func (k *Kube) RestartWorkloads(ctx context.Context, ns string) error {
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
+		"annotations": map[string]string{restartedAtAnnotation: time.Now().UTC().Format(time.RFC3339)},
+	}}}})
+	if err != nil {
+		return err
+	}
+	opts := metav1.PatchOptions{FieldManager: fieldManager}
+	apps := k.typed.AppsV1()
+	deps, err := apps.Deployments(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("could not list the deployments in namespace %s: %w", ns, err)
+	}
+	for _, d := range deps.Items {
+		if _, err := apps.Deployments(ns).Patch(ctx, d.Name, types.StrategicMergePatchType, patch, opts); err != nil {
+			return fmt.Errorf("could not restart deployment %s in namespace %s: %w", d.Name, ns, err)
+		}
+	}
+	sets, err := apps.StatefulSets(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("could not list the stateful sets in namespace %s: %w", ns, err)
+	}
+	for _, s := range sets.Items {
+		if _, err := apps.StatefulSets(ns).Patch(ctx, s.Name, types.StrategicMergePatchType, patch, opts); err != nil {
+			return fmt.Errorf("could not restart stateful set %s in namespace %s: %w", s.Name, ns, err)
+		}
+	}
+	return nil
+}
+
 // DeletePVCs deletes every PersistentVolumeClaim in ns.
 func (k *Kube) DeletePVCs(ctx context.Context, ns string) error {
 	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)

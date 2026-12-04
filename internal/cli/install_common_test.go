@@ -31,6 +31,10 @@ type fakeOps struct {
 	targets []bundles.Target
 	// addErrs, when set for a name, is what Add returns for it.
 	addErrs map[string]error
+	// restartErrs, when set for a name, is what Restart returns for it.
+	restartErrs map[string]error
+	// healthChecks is each Health as "<name> after <the last call>".
+	healthChecks []string
 }
 
 func (f *fakeOps) Add(ctx context.Context, name string, t bundles.Target, installed []string) error {
@@ -52,7 +56,17 @@ func (f *fakeOps) Remove(ctx context.Context, name string, purge bool, installed
 	return f.removeErr
 }
 
+func (f *fakeOps) Restart(ctx context.Context, name string) error {
+	f.calls = append(f.calls, "restart "+name)
+	return f.restartErrs[name]
+}
+
 func (f *fakeOps) Health(ctx context.Context, name string, t bundles.Target) error {
+	last := ""
+	if len(f.calls) > 0 {
+		last = f.calls[len(f.calls)-1]
+	}
+	f.healthChecks = append(f.healthChecks, name+" after "+last)
 	return f.health[name]
 }
 

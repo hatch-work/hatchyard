@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -80,8 +81,10 @@ func upgradeBundle(io IO, f installFlags, name string) int {
 // rotateBundle issues every setup output of an installed bundle again (the
 // old tokens are revoked), then re-applies, in catalog order, each installed
 // bundle whose templates read the bundle's shares, so they hold the new
-// values. It runs whatever the revisions are. When a re-apply fails it stops
-// and names the bundles still to refresh.
+// values, restarting their pods. It runs whatever the revisions are. Once the
+// provider's setup has stored the new outputs, the consumers are refreshed
+// even if a later provider step fails. When a refresh fails it stops and
+// names the bundles still on the old tokens.
 func rotateBundle(io IO, f installFlags, name string) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
@@ -98,6 +101,9 @@ func rotateBundle(io IO, f installFlags, name string) int {
 	if m.Setup == nil || len(m.Setup.Outputs) == 0 {
 		fmt.Fprintf(io.Stdout, "%s has no setup outputs, so there is nothing to rotate\n", name)
 		return 0
+	}
+	if why, ok := setupRunsOnce[name]; ok {
+		return fail(io, fmt.Errorf("%s's tokens cannot be rotated: %s. Nothing was changed.", name, why))
 	}
 	consumers, err := env.catalog.Consumers(name)
 	if err != nil {
@@ -117,29 +123,65 @@ func rotateBundle(io IO, f installFlags, name string) int {
 	defer stop()
 	t := env.target(rec.Set)
 	t.Rotate = true
-	if err := env.addAndRecord(ctx, ops, m, t); err != nil {
-		return fail(io, err)
+	provErr := env.addAndRecord(ctx, ops, m, t)
+	if provErr != nil && !bundles.PastSetup(provErr) {
+		return fail(io, fmt.Errorf("%s The new tokens were not stored, so nothing was rotated and no tool was refreshed. Fix this, then run again: hatchyard upgrade %s --rotate",
+			sentence(provErr), name))
 	}
+	// From here the old tokens are revoked: the consumers are refreshed even
+	// when a later step of the provider failed.
 	fmt.Fprintf(io.Stdout, "%s has new tokens; the old ones are revoked\n", name)
+	var done []string
+	var consErr error
 	for i, c := range refresh {
-		cm, _, err := env.catalog.Get(c)
-		if err == nil {
-			err = env.addAndRecord(ctx, ops, cm, env.target(env.cfg.Bundles[c].Set))
-		}
-		if err != nil {
+		if err := refreshConsumer(ctx, env, ops, c); err != nil {
 			rest := refresh[i:]
-			cmds := make([]string, len(rest))
+			lines := make([]string, len(rest))
 			for j, r := range rest {
-				cmds[j] = "hatchyard add " + r
+				lines[j] = fmt.Sprintf("  %s: hatchyard add %s && kubectl -n %s rollout restart deployment,statefulset", r, r, r)
 			}
-			return fail(io, fmt.Errorf("%s has new tokens, but refreshing %s failed: %s Still using the old tokens: %s. Fix this, then run: %s",
-				name, c, sentence(err), strings.Join(rest, ", "), strings.Join(cmds, " && ")))
+			consErr = fmt.Errorf("refreshing %s failed: %s These tools still use the old, revoked tokens: %s. Fix this, then run for each:\n%s\nor run hatchyard upgrade %s --rotate again, which makes new tokens and refreshes them all.",
+				c, sentence(err), strings.Join(rest, ", "), strings.Join(lines, "\n"), name)
+			break
 		}
+		done = append(done, c)
 	}
-	if len(refresh) > 0 {
-		fmt.Fprintf(io.Stdout, "Refreshed: %s\n", strings.Join(refresh, ", "))
+	if len(done) > 0 {
+		fmt.Fprintf(io.Stdout, "Refreshed: %s (restarted)\n", strings.Join(done, ", "))
+	}
+	switch {
+	case provErr != nil && consErr != nil:
+		return fail(io, fmt.Errorf("%s\nAlso, %s", sentence(provErr), consErr.Error()))
+	case provErr != nil:
+		return fail(io, fmt.Errorf("%s The new tokens are stored and the tools that use them were refreshed.", sentence(provErr)))
+	case consErr != nil:
+		return fail(io, fmt.Errorf("%s has new tokens, but %s", name, consErr.Error()))
 	}
 	return 0
+}
+
+// refreshConsumer re-applies an installed bundle with its saved settings,
+// restarts its pods so they read the new values, and waits until it answers.
+func refreshConsumer(ctx context.Context, env *installEnv, ops bundleOps, name string) error {
+	m, _, err := env.catalog.Get(name)
+	if err != nil {
+		return err
+	}
+	t := env.target(env.cfg.Bundles[name].Set)
+	if err := env.addAndRecord(ctx, ops, m, t); err != nil {
+		return err
+	}
+	if err := ops.Restart(ctx, name); err != nil {
+		return err
+	}
+	return ops.Health(ctx, name, t)
+}
+
+// setupRunsOnce names the bundles whose setup job cannot run a second time,
+// so their outputs cannot be rotated, with the reason. ArgoCD's setup signs
+// in with the initial admin password and then deletes it.
+var setupRunsOnce = map[string]string{
+	"argocd": "its setup signs in with ArgoCD's first admin password, which is deleted once ArgoCD is installed",
 }
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
