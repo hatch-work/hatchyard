@@ -54,4 +54,7 @@ type (
 	TemplateApp       = model.TemplateApp
 	TemplateEnv       = model.TemplateEnv
 	TemplateHosts     = model.TemplateHosts
+	BackupStatus      = model.BackupStatus
+	BackupItem        = model.BackupItem
+	BackupKey         = model.BackupKey
 )
