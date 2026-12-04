@@ -12,6 +12,10 @@
     "revision": { "type": "integer", "minimum": 1 },
     "summary": { "type": "string", "minLength": 1 },
     "requires": { "$ref": "#/$defs/strings" },
+    "internal": {
+      "description": "The bundle is reached only inside the cluster: no hosts, no health address. The loader checks both.",
+      "type": "boolean"
+    },
     "clusterAccess": {
       "description": "Cluster-wide capabilities the installer grants, from a closed list. Bundle manifests may not hold cluster-wide objects; this is the only way to get access outside the bundle's namespace.",
       "type": "array",

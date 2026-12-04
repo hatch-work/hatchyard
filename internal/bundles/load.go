@@ -47,6 +47,7 @@ const (
 	RuleTemplateParse     = "template-parse"
 	RuleSecretShape       = "secret-shape"
 	RuleSecretName        = "secret-name"
+	RuleInternalShape     = "internal-shape"
 	// NewCatalog checks these two, because they need other files.
 	RuleGrantNotAllowed = "grant-not-allowed"
 	RuleSecretInTools   = "secret-in-tools"
@@ -269,6 +270,17 @@ func (p *parser) checkRules(m *Manifest) {
 			p.add(lineAt(p.root, []string{"tools", "openapi", "auth", "secret"}), RuleSecretUndeclared,
 				fmt.Sprintf("auth secret %q is not declared in secrets or setup.outputs", o.Auth.Secret))
 		}
+	}
+
+	// internal: true is said, not inferred, so a public bundle that forgets
+	// its health address is caught rather than silently unchecked.
+	if m.ClusterOnly && (len(m.Hosts) > 0 || m.Health.HTTP != "") {
+		p.add(lineAt(p.root, []string{"internal"}), RuleInternalShape,
+			"an internal bundle has no hosts and no health.http; remove them or remove internal: true")
+	}
+	if !m.ClusterOnly && m.Health.HTTP == "" {
+		p.add(lineAt(p.root, []string{"health"}), RuleInternalShape,
+			"health.http is missing; a bundle reached only inside the cluster says internal: true")
 	}
 
 	for i, h := range m.Hosts {

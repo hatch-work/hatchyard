@@ -12,6 +12,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/time/rate"
+
+	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
 // MaxRequestBody caps a request to /mcp or /api.
@@ -45,6 +47,9 @@ func (g *Gateway) Handler() http.Handler {
 	mux.Handle("POST /api/scans", g.authenticate(http.HandlerFunc(g.apiPostScan)))
 	// The agent's routes: the agent grant only, never an operator key.
 	g.registerAgentRoutes(mux)
+	// The in-cluster registry's token realm: basic auth as its pull user,
+	// pull-only tokens. No gateway key: containerd cannot send one.
+	mux.Handle("GET "+registryauth.TokenPath, g.registryTokenHandler())
 	if g.api != nil {
 		mux.Handle("/api/", g.authenticate(g.api))
 	}

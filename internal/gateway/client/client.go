@@ -209,6 +209,17 @@ func (c *Client) GetSecret(ctx context.Context, bundle, name string) ([]byte, er
 	return []byte(out.Value), nil
 }
 
+// RegistryToken mints a token for the in-cluster registry: actions (pull,
+// push) on one repository, valid for ttl. The builder hands it to kaniko.
+func (c *Client) RegistryToken(ctx context.Context, repository string, actions []string, ttl time.Duration) (string, error) {
+	var out gateway.RegistryToken
+	in := gateway.RegistryTokenRequest{Repository: repository, Actions: actions, TTLSeconds: int(ttl.Seconds()), Subject: "build"}
+	if err := c.do(ctx, "POST", "/api/registry/tokens", in, &out); err != nil {
+		return "", err
+	}
+	return out.Token, nil
+}
+
 // DeleteSecret removes a bundle secret.
 func (c *Client) DeleteSecret(ctx context.Context, bundle, name string) error {
 	return c.do(ctx, "DELETE", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), nil, nil)

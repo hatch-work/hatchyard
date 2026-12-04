@@ -1,29 +1,30 @@
 name: registry
 version: 3.1.3
-revision: 1
+revision: 2
 summary: A private container registry inside the cluster, for the images Hatchyard builds from source. It has no public address.
 requires: []
+# Reached only inside the cluster: no hosts, no Ingress, no public health
+# check. Its setup job is the readiness check.
+internal: true
 
-# No Helm chart: a Deployment, a Service and a volume, written out in
-# registry.yaml. There is no hosts entry and no Ingress; the registry is
-# reached inside the cluster at registry.registry.svc.cluster.local:5000, and
-# by the node's container runtime through /etc/rancher/k3s/registries.yaml,
-# which hatchyard add registry writes (see bundles/registry/README.md).
+# No Helm chart: a StatefulSet, a Service and its settings, written out in
+# registry.yaml. The registry is reached inside the cluster at
+# registry.registry.svc.cluster.local:5000, and by the node's container
+# runtime through /etc/rancher/k3s/registries.yaml, which hatchyard add
+# registry writes (see bundles/registry/README.md).
 install:
   manifests: [registry.yaml]
 
-# Two htpasswd users. push is for the build namespace only; pull is for the
-# node's container runtime and the per-app pull Secrets. The engine reads both
-# from the gateway's store.
+# token-seed derives the key the gateway signs registry tokens with; the
+# registry gets only its certificate. pull-password is the node's sign-in at
+# the gateway's token endpoint, which grants pull and nothing else. Neither
+# leaves the gateway's store except pull-password, into registries.yaml and
+# the app namespaces' pull Secrets.
 secrets:
-  - name: push-password
-    length: 32
+  - name: token-seed
+    length: 64
   - name: pull-password
     length: 32
 
-shares: [push-password, pull-password]
-
-# The setup job is the readiness check: it waits until the registry answers
-# /v2/ for both users. It has no outputs, so it runs on every add.
 setup:
   job: setup.yaml

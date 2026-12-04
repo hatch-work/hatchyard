@@ -34,14 +34,16 @@ type Manifest struct {
 	Tools   ToolsSpec           `yaml:"tools"`
 	Scopes  map[string][]string `yaml:"scopes"`
 	Policy  map[string]any      `yaml:"policy"`
+	// ClusterOnly is internal: true, a bundle reached only inside the
+	// cluster. The loader requires it to have no hosts and no health
+	// address, and every other bundle to have a health address.
+	ClusterOnly bool `yaml:"internal"`
 }
 
-// Internal reports whether the bundle is reached only inside the cluster:
-// it has no hosts and no health address, so the installer makes no Ingress
-// and skips the public health check. The registry bundle is one.
-func (m *Manifest) Internal() bool {
-	return len(m.Hosts) == 0 && m.Health.HTTP == ""
-}
+// Internal reports whether the bundle says it is reached only inside the
+// cluster (internal: true): the installer makes no Ingress and skips the
+// public health check. The registry bundle is one.
+func (m *Manifest) Internal() bool { return m.ClusterOnly }
 
 // HelmSpec names the chart a bundle installs and its values template.
 type HelmSpec struct {

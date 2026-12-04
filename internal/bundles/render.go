@@ -14,6 +14,8 @@ import (
 	"text/template/parse"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
 // Data is what a bundle template is filled in with.
@@ -105,6 +107,17 @@ func (v view) Shared(bundle, name string) (string, error) {
 	return s, nil
 }
 
+// TokenCert returns the PEM certificate of the registry token key derived
+// from the named secret (see internal/registryauth). The certificate is
+// public; the seed never leaves the template.
+func (v view) TokenCert(name string) (string, error) {
+	seed, err := v.Secret(name)
+	if err != nil {
+		return "", err
+	}
+	return registryauth.CertPEM(seed)
+}
+
 // Set returns the --set value for key, or def when it was not given.
 func (v view) Set(key, def string) string {
 	if s, ok := v.set[key]; ok {
@@ -171,7 +184,7 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Policy": true, "Email": true, "ExistingOutputs": true}
+var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Policy": true, "Email": true, "ExistingOutputs": true, "TokenCert": true}
 
 // CheckTemplateQuoting reports every {{ }} action in tmpl that prints .Set,
 // .Secret, .Shared, .Policy, .Email or .ExistingOutputs without ending in

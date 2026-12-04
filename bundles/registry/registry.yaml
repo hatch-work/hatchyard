@@ -1,25 +1,63 @@
-# The in-cluster registry: distribution (registry:3.1.3) with htpasswd auth,
+# The in-cluster registry: distribution (registry:3.1.3) with token auth,
 # its blobs on a volume, a ClusterIP Service and nothing public. Baseline pod
 # security and more: non-root, every capability dropped, read-only root file
 # system, no service account token.
 #
-# The passwords reach the pod only through this Secret. An init container
-# (Apache's htpasswd, pinned) turns them into bcrypt lines in a memory
-# volume, reading each password on stdin so it is never on a command line.
+# No password lives here. The registry trusts one certificate, derived from
+# the seed registry/token-seed in the gateway's store (internal/registryauth),
+# and accepts only tokens signed by its key:
+#   - builds get push and pull on their own <team>/<app>, for the build's
+#     deadline, minted by the gateway's operator API;
+#   - the node signs in at the gateway's token endpoint (the realm below) as
+#     the pull user and gets pull only.
+# Nobody can delete: delete is off, and no token grants it.
 apiVersion: v1
 kind: Secret
 metadata:
-  name: registry-users
+  name: registry-token-cert
   namespace: registry
 type: Opaque
 stringData:
-  push-password: {{ .Secret "push-password" | quote }}
-  pull-password: {{ .Secret "pull-password" | quote }}
+  token.crt: {{ .TokenCert "token-seed" | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-config
+  namespace: registry
+data:
+  config.yml: |
+    version: 0.1
+    log:
+      level: info
+      fields:
+        service: registry
+    storage:
+      filesystem:
+        rootdirectory: /var/lib/registry
+      delete:
+        enabled: false
+      maintenance:
+        uploadpurging:
+          enabled: true
+          age: 24h
+          interval: 6h
+          dryrun: false
+    http:
+      addr: :5000
+    auth:
+      token:
+        realm: https://yard.{{ .Domain }}/registry/token
+        service: hatchyard-registry
+        issuer: hatchyard
+        rootcertbundle: /token/token.crt
 ---
 # A StatefulSet, so the volume comes from a claim template: hatchyard remove
 # registry deletes this object but keeps the claim and the images on it;
 # only --purge deletes them. One replica owns the ReadWriteOnce volume, and
-# an update stops the old pod before it starts the new one.
+# an update stops the old pod before it starts the new one. local-path does
+# not enforce the 20Gi: the builder refuses to build while the volume's file
+# system is more than 80% full (docs/builds.md).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -55,50 +93,13 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
-      initContainers:
-        - name: htpasswd
-          image: httpd:2.4.71-alpine3.24@sha256:32bd0639bcc4917ef1fd9363a1d9dd2dd9c498565118b062a10d51e43a5c3a24
-          command: ["/bin/sh", "-ec"]
-          args:
-            - |
-              umask 077
-              /usr/local/apache2/bin/htpasswd -niB -C 10 push < /users/push-password > /auth/htpasswd
-              /usr/local/apache2/bin/htpasswd -niB -C 10 pull < /users/pull-password >> /auth/htpasswd
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          resources:
-            requests: { cpu: "50m", memory: "32Mi" }
-            limits: { cpu: "500m", memory: "64Mi" }
-          volumeMounts:
-            - name: users
-              mountPath: /users
-              readOnly: true
-            - name: auth
-              mountPath: /auth
       containers:
         - name: registry
           image: registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+          args: ["serve", "/etc/distribution/config.yml"]
           ports:
             - name: registry
               containerPort: 5000
-          env:
-            - name: REGISTRY_HTTP_ADDR
-              value: ":5000"
-            - name: REGISTRY_AUTH
-              value: htpasswd
-            - name: REGISTRY_AUTH_HTPASSWD_REALM
-              value: hatchyard
-            - name: REGISTRY_AUTH_HTPASSWD_PATH
-              value: /auth/htpasswd
-            - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
-              value: /var/lib/registry
-            - name: REGISTRY_STORAGE_DELETE_ENABLED
-              value: "true"
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -106,8 +107,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # /v2/ answers 401 without credentials, so the probes only check
-          # that the port is open; the setup job checks the credentials.
+          # /v2/ answers 401 without a token, so the probes only check that
+          # the port is open; the setup job checks the token challenge.
           readinessProbe:
             tcpSocket: { port: registry }
             periodSeconds: 5
@@ -116,23 +117,27 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 20
           resources:
-            requests: { cpu: "100m", memory: "128Mi" }
+            requests: { cpu: "100m", memory: "128Mi", ephemeral-storage: "64Mi" }
             limits: { cpu: "1", memory: "512Mi", ephemeral-storage: "1Gi" }
           volumeMounts:
             - name: data
               mountPath: /var/lib/registry
-            - name: auth
-              mountPath: /auth
+            - name: config
+              mountPath: /etc/distribution
+              readOnly: true
+            - name: token
+              mountPath: /token
               readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
-        - name: users
+        - name: config
+          configMap:
+            name: registry-config
+        - name: token
           secret:
-            secretName: registry-users
-            defaultMode: 0440
-        - name: auth
-          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+            secretName: registry-token-cert
+            defaultMode: 0444
         - name: tmp
           emptyDir: { sizeLimit: 256Mi }
 ---

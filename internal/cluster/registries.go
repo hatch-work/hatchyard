@@ -110,6 +110,30 @@ func MergeRegistries(existing []byte, clusterIP, password string) ([]byte, error
 	return sigsyaml.Marshal(f)
 }
 
+// MirrorConfigured reports whether registries.yaml (its content) sends
+// pulls for RegistryHost to clusterIP with the pull user's credential.
+func MirrorConfigured(content []byte, clusterIP string) bool {
+	f := registriesFile{}
+	if sigsyaml.Unmarshal(content, &f) != nil || f == nil {
+		return false
+	}
+	mirrors, err1 := section(f, "mirrors")
+	configs, err2 := section(f, "configs")
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	endpointHost := net.JoinHostPort(clusterIP, fmt.Sprint(RegistryPort))
+	m, _ := mirrors[RegistryHost].(map[string]any)
+	eps, _ := m["endpoint"].([]any)
+	found := false
+	for _, e := range eps {
+		found = found || e == "http://"+endpointHost
+	}
+	c, _ := configs[endpointHost].(map[string]any)
+	auth, _ := c["auth"].(map[string]any)
+	return found && auth["username"] == RegistryPullUser && auth["password"] != ""
+}
+
 // section returns f[key] as a mapping, making it when it is missing.
 func section(f registriesFile, key string) (map[string]any, error) {
 	v, ok := f[key]
