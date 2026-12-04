@@ -40,6 +40,8 @@ type Catalog struct {
 	fsys      fs.FS
 	manifests map[string]*Manifest
 	names     []string
+	// shipped is true for NewShippedCatalog: the bundles in the binary.
+	shipped bool
 }
 
 // NewCatalog parses every */hatchyard.yaml in fsys. Every broken rule, in
@@ -341,6 +343,26 @@ func (c *Catalog) checkShared(n, manifestFile string, root *yaml.Node) (Violatio
 		}
 	}
 	return vs, nil
+}
+
+// NewShippedCatalog is NewCatalog for the bundles in the Hatchyard binary
+// (bundles.FS at the top of the module). Only these may show the verified
+// badge (Catalog.Verified).
+func NewShippedCatalog(fsys fs.FS) (*Catalog, error) {
+	c, err := NewCatalog(fsys)
+	if err != nil {
+		return nil, err
+	}
+	c.shipped = true
+	return c, nil
+}
+
+// Verified reports whether the marketplace may show the verified badge for
+// a bundle: its listing says verified and the catalog ships in the binary.
+// A bundle from anywhere else never gets the badge from its own say-so.
+func (c *Catalog) Verified(name string) bool {
+	m, ok := c.manifests[name]
+	return ok && c.shipped && m.Listing != nil && m.Listing.Verified
 }
 
 // ListingFile returns the bytes of one listing file of a bundle (its icon

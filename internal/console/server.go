@@ -138,7 +138,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	cat, err := hb.NewCatalog(bundles.FS)
+	cat, err := hb.NewShippedCatalog(bundles.FS)
 	if err != nil {
 		return nil, fmt.Errorf("the embedded marketplace is broken: %w", err)
 	}

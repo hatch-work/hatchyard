@@ -170,6 +170,10 @@ func (p *parser) checkMeta(r *Recipe) {
 	if _, _, ok := find(p.root, "recipe"); ok && r.Format != Format {
 		p.at(RuleFormat, fmt.Sprintf("recipe: %d is a format this Hatchyard does not read; write recipe: %d", r.Format, Format), "recipe")
 	}
+	// The marketplace links to it, so it must be a plain https address.
+	if _, _, ok := find(p.root, "homepage"); ok && !listing.HTTPSURL(r.Homepage) {
+		p.at(RuleSchema, fmt.Sprintf("homepage %q must be an https address", r.Homepage), "homepage")
+	}
 	if _, _, ok := find(p.root, "name"); !ok {
 		return
 	}

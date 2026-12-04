@@ -252,9 +252,71 @@ func checkRaster(name string, data []byte) error {
 			return fmt.Errorf("is %dx%d pixels; at most %d on a side", cfg.Width, cfg.Height, MaxScreenshotSide)
 		}
 	case ".webp":
-		if len(data) < 16 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
-			return fmt.Errorf("is not a WebP image")
+		w, h, err := webpSize(data)
+		if err != nil {
+			return err
+		}
+		if w > MaxScreenshotSide || h > MaxScreenshotSide {
+			return fmt.Errorf("is %dx%d pixels; at most %d on a side", w, h, MaxScreenshotSide)
 		}
 	}
 	return nil
 }
+
+// webpSize reads a WebP file's width and height from its first chunk: VP8
+// (lossy), VP8L (lossless) or VP8X (extended, the canvas size). Anything
+// it cannot parse, including a RIFF size that does not match the file, is
+// refused, so a file cannot hide a huge canvas behind a header we skip.
+func webpSize(data []byte) (int, int, error) {
+	bad := fmt.Errorf("is not a WebP image Hatchyard can read")
+	if len(data) < 20 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return 0, 0, bad
+	}
+	if int(le32(data[4:8]))+8 != len(data) {
+		return 0, 0, fmt.Errorf("is not a complete WebP image: its header says %d bytes, the file has %d", int(le32(data[4:8]))+8, len(data))
+	}
+	chunk, size := string(data[12:16]), int(le32(data[16:20]))
+	body := data[20:]
+	if size > len(body) {
+		return 0, 0, bad
+	}
+	var w, h int
+	switch chunk {
+	case "VP8 ":
+		// 3-byte frame tag, start code 9d 01 2a, then 14-bit width and height.
+		if size < 10 || body[3] != 0x9d || body[4] != 0x01 || body[5] != 0x2a {
+			return 0, 0, bad
+		}
+		w = int(le16(body[6:8]) & 0x3fff)
+		h = int(le16(body[8:10]) & 0x3fff)
+	case "VP8L":
+		// Signature 0x2f, then width-1 and height-1 in 14 bits each.
+		if size < 5 || body[0] != 0x2f {
+			return 0, 0, bad
+		}
+		bits := le32(body[1:5])
+		w = int(bits&0x3fff) + 1
+		h = int((bits>>14)&0x3fff) + 1
+	case "VP8X":
+		// Flags, 3 reserved bytes, then canvas width-1 and height-1 in 24 bits.
+		if size < 10 {
+			return 0, 0, bad
+		}
+		w = int(le24(body[4:7])) + 1
+		h = int(le24(body[7:10])) + 1
+	default:
+		return 0, 0, bad
+	}
+	if w == 0 || h == 0 {
+		return 0, 0, bad
+	}
+	return w, h, nil
+}
+
+func le16(b []byte) uint32 { return uint32(b[0]) | uint32(b[1])<<8 }
+func le24(b []byte) uint32 { return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 }
+func le32(b []byte) uint32 { return le24(b) | uint32(b[3])<<24 }
+
+// HTTPSURL reports whether u is an https address with nothing in it that
+// could break out of an attribute.
+func HTTPSURL(u string) bool { return httpsURL(u) }

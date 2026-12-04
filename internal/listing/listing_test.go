@@ -122,7 +122,7 @@ func TestCheckFiles(t *testing.T) {
 	fsys := fstest.MapFS{
 		"app/icon.svg":    {Data: []byte(okSVG)},
 		"app/one.png":     {Data: pngOf(8, 8)},
-		"app/two.webp":    {Data: []byte("RIFF\x00\x00\x00\x00WEBPVP8 \x00\x00\x00\x00")},
+		"app/two.webp":    {Data: webpVP8X(800, 500)},
 		"app/evil.svg":    {Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>`)},
 		"app/fake.png":    {Data: []byte("GIF89a not a png")},
 		"app/fake.webp":   {Data: []byte("RIFF....AVI ")},

@@ -3,6 +3,7 @@ package bundles_test
 import (
 	"errors"
 	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -37,6 +38,34 @@ func TestEveryBundleHasAListing(t *testing.T) {
 	}
 	if _, err := cat.ListingFile("nope", "icon.svg"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("unknown bundle: %v", err)
+	}
+}
+
+// The verified badge needs the shipped catalog: a manifest that says
+// verified: true gets nothing from NewCatalog.
+func TestBundleVerifiedNeedsShipped(t *testing.T) {
+	fsys := fstest.MapFS{}
+	entries, _ := fs.ReadDir(shipped.FS, "gitea")
+	for _, e := range entries {
+		b, _ := fs.ReadFile(shipped.FS, "gitea/"+e.Name())
+		if e.Name() == "hatchyard.yaml" {
+			b = []byte(strings.Replace(string(b), "listing:\n", "listing:\n  verified: true\n", 1))
+		}
+		fsys["gitea/"+e.Name()] = &fstest.MapFile{Data: b}
+	}
+	plain, err := bundles.NewCatalog(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Verified("gitea") {
+		t.Error("a catalog not from the binary gave the verified badge")
+	}
+	ship, err := bundles.NewShippedCatalog(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ship.Verified("gitea") || ship.Verified("nope") {
+		t.Error("the shipped catalog's badge is wrong")
 	}
 }
 

@@ -80,6 +80,23 @@ func TestListingRules(t *testing.T) {
 	}
 }
 
+// Every address the marketplace links to is a plain https address.
+func TestListingLinksAreHTTPS(t *testing.T) {
+	for name, text := range map[string]string{
+		"http homepage":    strings.Replace(base, "homepage: https://example.com", "homepage: http://example.com", 1) + listingBlock,
+		"quoted homepage":  strings.Replace(base, "homepage: https://example.com", `homepage: 'https://example.com/" onclick="x'`, 1) + listingBlock,
+		"bare homepage":    strings.Replace(base, "homepage: https://example.com", "homepage: https://", 1) + listingBlock,
+		"http source_url":  base + strings.Replace(listingBlock, "https://example.com/src", "http://example.com/src", 1),
+		"mailto docs_url":  base + strings.Replace(listingBlock, "https://example.com/docs", "mailto:a@example.com", 1),
+		"spaced docs_url":  base + strings.Replace(listingBlock, "https://example.com/docs", "'https://example.com/a b'", 1),
+		"relative src_url": base + strings.Replace(listingBlock, "https://example.com/src", "//example.com/src", 1),
+	} {
+		if _, vs := parse(t, text); len(vs) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestVerifiedNeedsNonRoot(t *testing.T) {
 	_, vs := parse(t, strings.Replace(base, "user: 1000", "user: 0", 1)+listingBlock)
 	if len(vs) != 1 || vs[0].Rule != recipes.RuleListingVerified {

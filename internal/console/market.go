@@ -120,7 +120,7 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 		rev, installed := have[n]
 		p.Tools = append(p.Tools, toolRow{Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
 			Installed: installed, Revision: rev, SetKeys: keys,
-			listingInfo: s.listingInfoOf(m.Listing, "tools/"+n+"/", m.Listing != nil && m.Listing.Verified)})
+			listingInfo: s.listingInfoOf(m.Listing, "tools/"+n+"/", s.catalog.Verified(n))})
 	}
 	s.render(w, status, "market", p)
 }
