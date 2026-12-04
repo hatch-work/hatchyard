@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -461,10 +462,120 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(strin
 		return fmt.Errorf("could not read the Traefik settings: %v", err)
 	}
 	u := &unstructured.Unstructured{Object: obj}
-	if k.managedByOthers(ctx, u) {
+	live := k.liveTraefikConfig(ctx, u)
+	if managedByOthers(live) {
 		log(customTraefikNote)
 	}
-	return k.applySystemObject(ctx, u)
+	if sameValues(live, u) {
+		// Already in effect: applying again restarts nothing.
+		return k.applySystemObject(ctx, u)
+	}
+	before := k.traefikGeneration(ctx)
+	if err := k.applySystemObject(ctx, u); err != nil {
+		return err
+	}
+	// New settings restart Traefik, and a starting Traefik asks Let's
+	// Encrypt for certificates before traffic reaches it. Nothing that
+	// needs a certificate may be created until the restart is over.
+	log("Waiting for Traefik to restart with the new settings…")
+	return k.waitTraefikRollout(ctx, before)
+}
+
+const (
+	traefikNamespace = "kube-system"
+	traefikName      = "traefik"
+	// traefikRestartWait is how long new settings get to start a restart.
+	// k3s runs its Helm job within seconds; past this, the rendered chart
+	// did not change and there is nothing to wait for.
+	traefikRestartWait = 2 * time.Minute
+	// traefikRolloutWait is how long a started restart gets to finish.
+	traefikRolloutWait = 5 * time.Minute
+)
+
+// liveTraefikConfig is the cluster's copy of Hatchyard's Traefik settings,
+// or nil when there is none or it cannot be read.
+func (k *Kube) liveTraefikConfig(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Unstructured {
+	gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
+	if err != nil {
+		return nil
+	}
+	mapping, err := k.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: obj.GetKind()}, gv.Version)
+	if err != nil {
+		return nil
+	}
+	live, err := k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace()).Get(ctx, obj.GetName(), metav1.GetOptions{})
+	if err != nil {
+		return nil
+	}
+	return live
+}
+
+// sameValues reports whether live already carries obj's valuesContent.
+func sameValues(live, obj *unstructured.Unstructured) bool {
+	if live == nil {
+		return false
+	}
+	have, _, _ := unstructured.NestedString(live.Object, "spec", "valuesContent")
+	want, _, _ := unstructured.NestedString(obj.Object, "spec", "valuesContent")
+	return have != "" && have == want
+}
+
+// traefikGeneration is the Traefik Deployment's generation, 0 when there
+// is no Deployment yet.
+func (k *Kube) traefikGeneration(ctx context.Context) int64 {
+	d, err := k.typed.AppsV1().Deployments(traefikNamespace).Get(ctx, traefikName, metav1.GetOptions{})
+	if err != nil {
+		return 0
+	}
+	return d.Generation
+}
+
+// waitTraefikRollout waits for the Traefik Deployment to move past
+// generation before and settle: every pod on the new settings, available,
+// and no old pod left. When no restart starts within k.restartWait, the
+// settings were already in effect and it returns nil.
+func (k *Kube) waitTraefikRollout(ctx context.Context, before int64) error {
+	restart := time.NewTimer(k.restartWait)
+	defer restart.Stop()
+	rollout := time.NewTimer(k.rolloutWait)
+	defer rollout.Stop()
+	t := time.NewTicker(k.poll)
+	defer t.Stop()
+	restarted := false
+	for {
+		d, err := k.typed.AppsV1().Deployments(traefikNamespace).Get(ctx, traefikName, metav1.GetOptions{})
+		if err == nil {
+			if d.Generation > before {
+				restarted = true
+			}
+			if restarted && rolledOut(d) {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-restart.C:
+			if !restarted {
+				return nil
+			}
+		case <-rollout.C:
+			return fmt.Errorf("Traefik did not finish restarting within %s. Check it with: kubectl -n kube-system rollout status deployment/traefik", k.rolloutWait)
+		case <-t.C:
+		}
+	}
+}
+
+// rolledOut reports whether d has settled on its current generation.
+func rolledOut(d *appsv1.Deployment) bool {
+	want := int32(1)
+	if d.Spec.Replicas != nil {
+		want = *d.Spec.Replicas
+	}
+	return d.Status.ObservedGeneration >= d.Generation &&
+		d.Status.UpdatedReplicas == want &&
+		d.Status.AvailableReplicas == want &&
+		d.Status.Replicas == want
 }
 
 // helmKindWait is how long a fresh k3s gets to register the helm.cattle.io
@@ -502,20 +613,11 @@ func (k *Kube) waitForKind(ctx context.Context, gv schema.GroupVersion, kind str
 	}
 }
 
-// managedByOthers reports whether the live copy of obj has a field manager
-// other than Hatchyard. Any failure to look reports false: this only
-// decides whether to print a note.
-func (k *Kube) managedByOthers(ctx context.Context, obj *unstructured.Unstructured) bool {
-	gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
-	if err != nil {
-		return false
-	}
-	mapping, err := k.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: obj.GetKind()}, gv.Version)
-	if err != nil {
-		return false
-	}
-	live, err := k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace()).Get(ctx, obj.GetName(), metav1.GetOptions{})
-	if err != nil || live == nil {
+// managedByOthers reports whether live has a field manager other than
+// Hatchyard. A missing object reports false: this only decides whether to
+// print a note.
+func managedByOthers(live *unstructured.Unstructured) bool {
+	if live == nil {
 		return false
 	}
 	for _, m := range live.GetManagedFields() {

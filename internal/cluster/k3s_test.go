@@ -14,8 +14,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -515,8 +518,10 @@ func TestApplyTraefikACME(t *testing.T) {
 	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 0 {
-		t.Fatalf("logged %q for a fresh cluster", logs)
+	for _, l := range logs {
+		if strings.Contains(l, "own Traefik settings") {
+			t.Fatalf("logged %q for a fresh cluster", logs)
+		}
 	}
 	got := h.applies()
 	if len(got) != 1 {
@@ -604,8 +609,13 @@ func TestApplyTraefikACMENotesCustomSettings(t *testing.T) {
 			if len(h.applies()) != 1 {
 				t.Fatal("did not apply")
 			}
-			noted := len(logs) == 1 && logs[0] == customTraefikNote
-			if noted != c.note || (!c.note && len(logs) != 0) {
+			noted := false
+			for _, l := range logs {
+				if l == customTraefikNote {
+					noted = true
+				}
+			}
+			if noted != c.note {
 				t.Fatalf("logs = %q, want note %v", logs, c.note)
 			}
 		})
@@ -644,5 +654,115 @@ func TestApplyTraefikACMEWaitsForK3sHelmKind(t *testing.T) {
 	}
 	if got := h.applies(); len(got) != 1 {
 		t.Fatalf("applied %d objects, want 1", len(got))
+	}
+}
+
+// traefikDeployment is kube-system/traefik as the Deployment reports it.
+func traefikDeployment(gen, observed int64, replicas, updated, available int32) *appsv1.Deployment {
+	one := int32(1)
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik", Namespace: "kube-system", Generation: gen},
+		Spec:       appsv1.DeploymentSpec{Replicas: &one},
+		Status:     appsv1.DeploymentStatus{ObservedGeneration: observed, Replicas: replicas, UpdatedReplicas: updated, AvailableReplicas: available},
+	}
+}
+
+// traefikRestarts answers each look at the Traefik Deployment with the next
+// of states, then keeps answering the last one. It returns the look counter.
+func traefikRestarts(h *harness, states ...*appsv1.Deployment) *int32 {
+	var n int32
+	h.typed.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		i := int(atomic.AddInt32(&n, 1)) - 1
+		if i >= len(states) {
+			i = len(states) - 1
+		}
+		return true, states[i], nil
+	})
+	return &n
+}
+
+// existingTraefikValues makes the fake cluster answer a get of
+// kube-system/traefik with Hatchyard's own object holding valuesContent.
+func existingTraefikValues(h *harness, valuesContent string) {
+	h.dyn.PrependReactor("get", "helmchartconfigs", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("helm.cattle.io/v1")
+		u.SetKind("HelmChartConfig")
+		u.SetNamespace("kube-system")
+		u.SetName("traefik")
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: fieldManager, Operation: metav1.ManagedFieldsOperationApply}})
+		u.Object["spec"] = map[string]any{"valuesContent": valuesContent}
+		return true, u, nil
+	})
+}
+
+// Seen live: Traefik asks Let's Encrypt for a certificate the moment it
+// starts, before traffic reaches the new pod, so an Ingress made while
+// Traefik restarts gets no certificate. ApplyTraefikACME must not return
+// until the restart it caused is over and the old pod is gone.
+func TestApplyTraefikACMEWaitsForTraefikRestart(t *testing.T) {
+	h := traefikHarness(t, true)
+	n := traefikRestarts(h,
+		traefikDeployment(1, 1, 1, 1, 1), // before the apply: settled on the old settings
+		traefikDeployment(1, 1, 1, 1, 1), // the Helm job has not run yet
+		traefikDeployment(2, 1, 1, 1, 1), // new settings, not observed yet
+		traefikDeployment(2, 2, 2, 1, 1), // new pod up, old pod still there
+		traefikDeployment(2, 2, 1, 1, 1), // settled
+	)
+	var logs []string
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(n); got < 5 {
+		t.Fatalf("looked at the Deployment %d times, want at least 5: it must wait until the old pod is gone", got)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "Traefik") {
+		t.Fatalf("logs = %q, want one line about waiting for Traefik", logs)
+	}
+	if len(h.applies()) != 1 {
+		t.Fatalf("applied %d objects, want 1", len(h.applies()))
+	}
+}
+
+func TestApplyTraefikACMESkipsWaitWhenUnchanged(t *testing.T) {
+	h := traefikHarness(t, true)
+	data, err := TraefikACME("a@b.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
+		t.Fatal(err)
+	}
+	existingTraefikValues(h, obj["spec"].(map[string]any)["valuesContent"].(string))
+	n := traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
+	var logs []string
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(n); got != 0 {
+		t.Fatalf("looked at the Deployment %d times for settings already in effect", got)
+	}
+	if len(logs) != 0 {
+		t.Fatalf("logs = %q for a rerun with the same settings", logs)
+	}
+}
+
+func TestApplyTraefikACMERolloutTimeout(t *testing.T) {
+	h := traefikHarness(t, true)
+	traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1), traefikDeployment(2, 2, 2, 1, 1))
+	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "rollout status") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestApplyTraefikACMENoRestartHappens(t *testing.T) {
+	// The settings changed on paper but Traefik never restarts (the chart
+	// rendered the same): carry on after restartWait, without an error.
+	h := traefikHarness(t, true)
+	traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {}); err != nil {
+		t.Fatal(err)
 	}
 }

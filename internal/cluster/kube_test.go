@@ -103,6 +103,8 @@ func newHarness(t *testing.T, objs ...runtime.Object) *harness {
 	})
 	h.kube = newKube(h.typed, h.dyn, testMapper())
 	h.kube.poll = time.Millisecond
+	h.kube.restartWait = 20 * time.Millisecond
+	h.kube.rolloutWait = 50 * time.Millisecond
 	return h
 }
 

@@ -70,10 +70,14 @@ type Kube struct {
 	poll time.Duration
 	// kindWait is how long waitForKind gives a cluster to register a kind.
 	kindWait time.Duration
+	// restartWait is how long new Traefik settings get to start a restart;
+	// rolloutWait is how long that restart gets to finish.
+	restartWait, rolloutWait time.Duration
 }
 
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
-	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second, kindWait: helmKindWait}
+	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second,
+		kindWait: helmKindWait, restartWait: traefikRestartWait, rolloutWait: traefikRolloutWait}
 }
 
 // Connect finds a kubeconfig, checks that its cluster answers, and returns
