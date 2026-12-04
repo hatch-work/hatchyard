@@ -244,6 +244,11 @@ CREATE INDEX domain_changes_stack ON domain_changes(stack_id, at);
 -- were both checked.
 ALTER TABLE installs ADD COLUMN base_verified INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+-- The one-time token that opens an app's admin login, sealed under the
+-- master key; NULL once the login was shown, or when there is none.
+ALTER TABLE stack_apps ADD COLUMN reveal_sealed BLOB;
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

@@ -25,11 +25,12 @@
     </dl>
     <div class="card-foot"><a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/apps/{{.ID}}/domains">Domains and certificates</a></div>
     {{if .NeedsSetup}}<p class="callout callout-warn"><strong>Private until its setup is done.</strong> {{.Message}}</p>
-    {{if and $.CanDeploy .ManualSetup}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+    {{if and $.CanDeploy .ManualSetup}}<p class="hint"><strong>Coming next:</strong> a Finish setup button that opens the app's setup page here, privately, for 30 minutes, so you will not need the tunnel above.</p>
+    {{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <p class="help">Only once you made the admin yourself: publishing gives the app its public address.</p>
+      <p class="help">Only once you made the admin yourself: publishing gives the app its public address. The stack asks the app first and refuses while its setup page is still open.</p>
       <button type="submit" name="action" value="publish">I finished the setup: publish</button>
-    </form>{{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+    </form>{{else}}<p class="hint">The person who installed this app, or a team admin, publishes it once its setup is done.</p>{{end}}{{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" name="action" value="upgrade">Try the setup again</button>
     </form>{{end}}{{end}}
@@ -38,6 +39,10 @@
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
     {{if $.Refresh}}<p class="hint">This page refreshes every 5 seconds while the app changes.</p>{{end}}
   </section>
+  {{if .Legacy}}<section class="card">
+    <h2>Admin login</h2>
+    <p class="hint">This app was installed before Hatchyard set apps up on its own, so its admin login was made by hand then and Hatchyard does not have it. Whoever set it up has it.</p>
+  </section>{{end}}
   {{if .Login}}<section class="card">
     <h2>Admin login</h2>
     {{if and (eq .Login "ready") .Installer $.CanDeploy (not $.Login)}}<p>Hatchyard set up {{.RecipeTitle}} with an admin account, so nobody else could claim it. You installed it, so you can see its login once; it is then saved in your vault.</p>

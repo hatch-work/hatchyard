@@ -13,6 +13,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,8 +25,29 @@ import (
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
+// AppToolBundlePrefix starts every app's tool bundle name; no bundle may be
+// registered under it.
+const AppToolBundlePrefix = "app-"
+
 // AppToolBundle is the name of the tool bundle of the app called name.
-func AppToolBundle(name string) string { return "app-" + name }
+func AppToolBundle(name string) string { return AppToolBundlePrefix + name }
+
+// appRevealToken is where the hash of an app's one-time reveal token is kept.
+const appRevealToken = "meta.reveal_token"
+
+// mintRevealToken makes the app's one-time reveal token and keeps its
+// SHA-256. Only the create answer carries the token itself.
+func (g *Gateway) mintRevealToken(ctx context.Context, id string) (string, error) {
+	if g.secrets == nil {
+		return "", nil
+	}
+	tok := randomHex(32)
+	sum := sha256.Sum256([]byte(tok))
+	if err := g.secrets.Put(ctx, store.AppSecretScope(id), appRevealToken, []byte(hex.EncodeToString(sum[:]))); err != nil {
+		return "", fmt.Errorf("the app's reveal token could not be stored")
+	}
+	return tok, nil
+}
 
 // appToolSecret is the output the app's tools authenticate with, or "".
 func appToolSecret(r *recipes.Recipe) string {
@@ -76,9 +100,10 @@ func (g *Gateway) PutAppOutput(ctx context.Context, keyName, id, name string, va
 	return nil
 }
 
-// RevealAppLogin gives the app's admin login once. A second call, or one
+// RevealAppLogin gives the app's admin login once, for the reveal token
+// the app's create answer carried. A second call, a wrong token, or one
 // for an app whose bootstrap made no login, is refused.
-func (g *Gateway) RevealAppLogin(ctx context.Context, keyName, id string) (AppLogin, error) {
+func (g *Gateway) RevealAppLogin(ctx context.Context, keyName, id, token string) (AppLogin, error) {
 	if g.secrets == nil {
 		return AppLogin{}, refuse(http.StatusServiceUnavailable, "this gateway has no secret store")
 	}
@@ -96,6 +121,12 @@ func (g *Gateway) RevealAppLogin(ctx context.Context, keyName, id string) (AppLo
 	default:
 		return AppLogin{}, refuse(http.StatusNotFound, "%s has no admin login to show", a.Name)
 	}
+	want, err := g.secrets.Get(ctx, store.AppSecretScope(id), appRevealToken)
+	sum := sha256.Sum256([]byte(token))
+	if err != nil || token == "" || subtle.ConstantTimeCompare(want, []byte(hex.EncodeToString(sum[:]))) != 1 {
+		g.audit(ctx, keyName, "apps.login.reveal", fmt.Sprintf(`{"app":%q}`, id), StatusRefused, "wrong reveal token")
+		return AppLogin{}, refuse(http.StatusForbidden, "only the console that installed %s can see its admin login", a.Name)
+	}
 	user, err := g.secrets.Get(ctx, store.AppSecretScope(id), store.AppOutputPrefix+a.Name+"."+recipes.OutputAdminUsername)
 	if err != nil {
 		return AppLogin{}, errors.New("the admin login could not be opened")
@@ -107,6 +138,9 @@ func (g *Gateway) RevealAppLogin(ctx context.Context, keyName, id string) (AppLo
 	// Marked first: a login that may have left is never given again.
 	if err := g.secrets.Put(ctx, store.AppSecretScope(id), store.AppLoginRevealed, []byte(g.now().UTC().Format("2006-01-02T15:04:05Z"))); err != nil {
 		return AppLogin{}, errors.New("the admin login could not be marked as shown, so it was not shown")
+	}
+	if err := g.store.DeleteSecret(store.AppSecretScope(id), appRevealToken); err != nil {
+		return AppLogin{}, errors.New("the reveal token could not be dropped, so the login was not shown")
 	}
 	g.audit(ctx, keyName, "apps.login.reveal", fmt.Sprintf(`{"app":%q}`, id), StatusOK, "")
 	return AppLogin{Username: string(user), Password: string(pass), URLs: a.URLs()}, nil

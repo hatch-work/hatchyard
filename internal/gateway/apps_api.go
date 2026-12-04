@@ -166,7 +166,13 @@ func (g *Gateway) apiPutAppOutput(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) apiRevealAppLogin(w http.ResponseWriter, r *http.Request) {
 	key, _ := keyFrom(r.Context())
-	l, err := g.RevealAppLogin(r.Context(), key.Name, r.PathValue("id"))
+	var body struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	l, err := g.RevealAppLogin(r.Context(), key.Name, r.PathValue("id"), body.Token)
 	if err != nil {
 		writeQueueError(w, err)
 		return

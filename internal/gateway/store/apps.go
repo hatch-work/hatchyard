@@ -225,7 +225,7 @@ func (s *Store) fillFacts(a *model.App) error {
 	if err != nil {
 		return err
 	}
-	a.Credentials, a.Outputs, a.Login = []string{}, nil, ""
+	a.Credentials, a.Outputs, a.Login, a.Setup = []string{}, nil, "", ""
 	revealed := false
 	for _, n := range names {
 		if rest, ok := strings.CutPrefix(n, AppCredentialPrefix); ok {
@@ -234,6 +234,8 @@ func (s *Store) fillFacts(a *model.App) error {
 			a.Outputs = append(a.Outputs, rest)
 		} else if n == AppLoginRevealed {
 			revealed = true
+		} else if n == AppGeneratedPrefix+a.Name+".setup_legacy" {
+			a.Setup = "legacy"
 		}
 	}
 	has := func(n string) bool {

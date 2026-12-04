@@ -82,10 +82,11 @@ func (c *Client) PutAppOutput(ctx context.Context, id, name string, value []byte
 	return c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/outputs/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
 }
 
-// RevealAppLogin reads an app's admin login. The gateway gives it once;
-// after that the answer is an error with status 410 (Gone).
-func (c *Client) RevealAppLogin(ctx context.Context, id string) (gateway.AppLogin, error) {
+// RevealAppLogin reads an app's admin login with the reveal token its
+// create answer carried. The gateway gives it once; after that the answer
+// is an error with status 410 (Gone).
+func (c *Client) RevealAppLogin(ctx context.Context, id, token string) (gateway.AppLogin, error) {
 	var out gateway.AppLogin
-	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/login/reveal", nil, &out)
+	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/login/reveal", map[string]string{"token": token}, &out)
 	return out, err
 }

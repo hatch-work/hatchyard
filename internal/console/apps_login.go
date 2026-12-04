@@ -17,6 +17,9 @@ import (
 // LoginCredentialType is the credential type an app's admin login is saved as.
 const LoginCredentialType = "app.login"
 
+// revealAAD binds a sealed reveal token to its stack and app.
+func revealAAD(stackID, appID string) []byte { return []byte("reveal/" + stackID + "/" + appID) }
+
 // shownLogin is the admin login drawn once on the app page.
 type shownLogin struct {
 	Username string
@@ -42,9 +45,25 @@ func (s *Server) appLogin(w http.ResponseWriter, r *http.Request, in *Install) {
 		again(http.StatusConflict, "This app has no admin login to show: it was shown once already, or its setup has not made one.")
 		return
 	}
+	sealed, err := s.store.RevealToken(st.member.TeamID, in.InstallID, a.ID)
+	if err != nil || sealed == nil {
+		again(http.StatusConflict, "This console has no token for this app's admin login: it was shown already, or the app was installed another way.")
+		return
+	}
+	token, err := s.sealer.raw().Open(sealed, revealAAD(in.InstallID, a.ID))
+	if err != nil {
+		again(http.StatusInternalServerError, "This console could not open the token for this app's admin login.")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	l, err := c.RevealAppLogin(ctx, a.ID)
+	l, err := c.RevealAppLogin(ctx, a.ID, string(token))
+	if err == nil || client.StatusCode(err) == http.StatusGone {
+		// Used up either way: the token is not kept.
+		if derr := s.store.SetRevealToken(st.member.TeamID, in.InstallID, a.ID, nil); derr != nil {
+			panic(derr)
+		}
+	}
 	if err != nil {
 		if client.StatusCode(err) == http.StatusGone {
 			again(http.StatusGone, "The admin login was shown once already. It is in the vault of the person who saw it.")

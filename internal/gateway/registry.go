@@ -17,6 +17,11 @@ func (g *Gateway) validateBundle(b Bundle) error {
 	if !namePattern.MatchString(b.Name) {
 		return fmt.Errorf("bundle name %q must be lower-case letters, digits and dashes, starting with a letter", b.Name)
 	}
+	if strings.HasPrefix(b.Name, AppToolBundlePrefix) {
+		// An app's tool bundle holds the token its bootstrap made; nobody
+		// may register one with an upstream of their choosing.
+		return fmt.Errorf("bundle names starting with %s are kept for apps' own tools", AppToolBundlePrefix)
+	}
 	if len(b.Tools) == 0 {
 		return fmt.Errorf("bundle %s has no tools; a bundle needs at least one tool", b.Name)
 	}

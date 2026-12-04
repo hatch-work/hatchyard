@@ -199,6 +199,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			Namespace: "app-" + in.Name, Hosts: []string{}, Credentials: []string{}, CreatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
 		g.apps = append(g.apps, a)
 		w.WriteHeader(http.StatusCreated)
+		a.RevealToken = "reveal-token-of-" + id
 		writeJSON(w, a)
 	}))
 	mux.HandleFunc("GET /api/apps", authed(func(w http.ResponseWriter, r *http.Request) {
@@ -283,6 +284,15 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		for i := range g.apps {
 			if g.apps[i].ID != r.PathValue("id") {
 				continue
+			}
+			var body struct {
+				Token string `json:"token"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.Token != "reveal-token-of-"+g.apps[i].ID {
+				w.WriteHeader(http.StatusForbidden)
+				json.NewEncoder(w).Encode(map[string]string{"error": "wrong reveal token"})
+				return
 			}
 			if g.apps[i].Login != "ready" {
 				w.WriteHeader(http.StatusGone)

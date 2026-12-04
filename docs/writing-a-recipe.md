@@ -185,19 +185,36 @@ bootstrap:
       path: /api/v1/auths/api_key
       headers: { Authorization: "Bearer ${boot.session}" }
       capture: { key: api_key }
+  on_conflict:                     # runs instead when a step's answer says it was done before
+    steps:
+      - { method: POST, path: /api/v1/auths/signin, json: { email: "${boot.admin_email}", password: "${boot.admin_password}" }, capture: { session: token } }
+      - { method: POST, path: /api/v1/auths/api_key, headers: { Authorization: "Bearer ${boot.session}" }, capture: { key: api_key } }
   outputs:                         # kept sealed in the gateway
     admin_username: ${boot.admin_email}
     admin_password: ${boot.admin_password}
     api_token: ${boot.key}
 ```
 
-The agent applies the app without its Ingress, waits for health, and sends the steps to a ready pod inside the cluster (over a port-forward stream of the Kubernetes API; nothing listens on the box and no pod is started). References are replaced in Go, in string values only, so no value changes a request's structure; in a path, values are escaped. Steps may use `${boot.<name>}` for a generated value or a capture of an earlier step, and `${config.*}`, `${secret.*}` and `${app.*}`. Generated values and captures are kept as they are made, so a retry skips a step whose captures it already has. Only once every output is stored does the app get its Ingress.
+The agent applies the app without its Ingress, waits for health, and sends the steps to a ready pod inside the cluster (over a port-forward stream of the Kubernetes API; nothing listens on the box and no pod is started). References are replaced in Go, in string values only, so no value changes a request's structure; in a path, values are path-escaped, and query-escaped after the `?`. Steps may use `${boot.<name>}` for a generated value or a capture of an earlier step, and `${config.*}`, `${secret.*}` and `${app.*}`. Only once every output is stored does the app get its Ingress.
+
+Generated values are kept before the first request, so every try uses the same ones. Captures (a session token) are never kept. When a step answers with a status it does not expect, or without the field it captures, the `on_conflict` steps run instead, from the start, with the same generated values: write them so that a retry after any partial success (the admin exists, an old session expired) reaches the same outputs, typically by signing in with the generated password. Every output must be made by both sequences. A captured value is at most 16 KiB; an answer's headers at most 32 KiB in 64 lines, and its body at most 1 MiB.
 
 Outputs with a meaning: `admin_username` with `admin_password` is the admin login, shown once in the console to the person who installed the app and saved in their vault as an `app.login` credential; `api_token` is the token MCP tools use for the app. If a step fails the app stays private, in state `needs-setup`, with the reason; Upgrade tries again.
 
-An app with no way to do its setup over HTTP says `bootstrap: manual`. It stays private, in state `needs-setup`, with the steps to open it through a private tunnel; once a person made the admin, Publish in the console gives it its address. Uptime Kuma is one: it makes its first admin only over socket.io.
+An app with no way to do its setup over HTTP says `bootstrap: manual`, or, better, a mapping with a check the agent can ask:
 
-Leave `bootstrap` out when the app has no setup page (a database with a generated password, say). Generated values, captures and secrets share one name space, and the name `setup_confirmed` is kept for Hatchyard.
+```yaml
+bootstrap:
+  manual: true
+  port: http
+  setup_check: { path: /api/entry-page, field: type, not: [setup, setup-database] }
+```
+
+It stays private, in state `needs-setup`, with the steps to open it through a private tunnel; once a person made the admin, Publish in the console (the installer or a team admin) gives it its address. Before that the agent GETs `setup_check.path` and refuses while `field` is one of `not`. Uptime Kuma is one: it makes its first admin only over socket.io.
+
+An app that ran with an address before automatic setup existed is not set up again: its first upgrade marks it `setup_legacy` and it keeps its address.
+
+Leave `bootstrap` out when the app has no setup page (a database with a generated password, say). Generated values, captures and secrets share one name space, and the names `setup_confirmed` and `setup_legacy` are kept for Hatchyard. Methods are GET, POST, PUT, PATCH and DELETE.
 
 ### `listing`: the marketplace page
 Optional, but every recipe Hatchyard ships has one. It is what people read before they trust your recipe with their server.

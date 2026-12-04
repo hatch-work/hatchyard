@@ -14,10 +14,18 @@ const (
 	apiTokenValue  = "sk-generated-api-token-0123456789abcdef"
 )
 
-// bootstrapped makes an open-webui app whose bootstrap the agent finished.
-func bootstrapped(t *testing.T, h appsHarness) string {
+// bootstrapped makes an open-webui app whose bootstrap the agent finished,
+// and returns its id and reveal token.
+func bootstrapped(t *testing.T, h appsHarness) (string, string) {
 	t.Helper()
-	id := h.createApp(t, "chat", "open-webui")
+	code, m, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "chat", "recipe": "open-webui", "size": "small"})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	id, token := m["id"].(string), m["reveal_token"].(string)
+	if len(token) != 64 {
+		t.Fatalf("reveal token %q", token)
+	}
 	for name, v := range map[string]string{"admin_username": "admin@chat.local", "admin_password": adminPassValue, "api_token": apiTokenValue} {
 		if code, _, raw := h.do(t, h.agent, "PUT", "/api/apps/"+id+"/outputs/chat."+name, map[string]string{"value": v}); code != http.StatusNoContent {
 			t.Fatalf("output %s: %d %s", name, code, raw)
@@ -26,7 +34,14 @@ func bootstrapped(t *testing.T, h appsHarness) string {
 	if code, _, raw := h.do(t, h.agent, "POST", "/api/apps/"+id+"/status", map[string]any{"state": "running", "hosts": []string{"chat.example.com"}}); code != 200 {
 		t.Fatalf("status: %d %s", code, raw)
 	}
-	return id
+	// The token is in the create answer only.
+	if _, _, raw := h.do(t, h.operator, "GET", "/api/apps/"+id, nil); strings.Contains(raw, token) || strings.Contains(raw, "reveal_token") {
+		t.Fatalf("get shows the token: %s", raw)
+	}
+	if _, _, raw := h.do(t, h.operator, "GET", "/api/apps", nil); strings.Contains(raw, token) {
+		t.Fatalf("list shows the token: %s", raw)
+	}
+	return id, token
 }
 
 func TestAppOutputsOnlyFromTheAgentAndOnlyDeclared(t *testing.T) {
@@ -69,20 +84,30 @@ func TestAppOutputsOnlyFromTheAgentAndOnlyDeclared(t *testing.T) {
 
 func TestAppLoginIsRevealedOnce(t *testing.T) {
 	h := newAppsHarness(t)
-	id := bootstrapped(t, h)
+	id, token := bootstrapped(t, h)
 	_, m, raw := h.do(t, h.operator, "GET", "/api/apps/"+id, nil)
 	noValue(t, "get", raw, adminPassValue, apiTokenValue)
 	if m["login"] != "ready" {
 		t.Fatalf("login %v", m["login"])
 	}
 	// Not for the agent, not for an AI key.
-	if code, _, _ := h.do(t, h.agent, "POST", "/api/apps/"+id+"/login/reveal", nil); code == 200 {
+	tok := map[string]string{"token": token}
+	if code, _, _ := h.do(t, h.agent, "POST", "/api/apps/"+id+"/login/reveal", tok); code == 200 {
 		t.Fatal("the agent key revealed the login")
 	}
-	if code, _, _ := h.do(t, h.reader, "POST", "/api/apps/"+id+"/login/reveal", nil); code == 200 {
+	if code, _, _ := h.do(t, h.reader, "POST", "/api/apps/"+id+"/login/reveal", tok); code == 200 {
 		t.Fatal("a tool key revealed the login")
 	}
-	code, m, raw := h.do(t, h.operator, "POST", "/api/apps/"+id+"/login/reveal", nil)
+	// Another operator key without the token cannot use up the reveal.
+	for _, bad := range []map[string]string{{}, {"token": ""}, {"token": strings.Repeat("0", 64)}} {
+		if code, _, raw := h.do(t, h.operator, "POST", "/api/apps/"+id+"/login/reveal", bad); code != http.StatusForbidden || strings.Contains(raw, adminPassValue) {
+			t.Fatalf("reveal with %v: %d %s", bad, code, raw)
+		}
+	}
+	if _, m, _ := h.do(t, h.operator, "GET", "/api/apps/"+id, nil); m["login"] != "ready" {
+		t.Fatal("a refused reveal used up the login")
+	}
+	code, m, raw := h.do(t, h.operator, "POST", "/api/apps/"+id+"/login/reveal", tok)
 	if code != 200 || m["username"] != "admin@chat.local" || m["password"] != adminPassValue || !strings.Contains(raw, "https://chat.example.com") {
 		t.Fatalf("reveal: %d %s", code, raw)
 	}
@@ -90,7 +115,7 @@ func TestAppLoginIsRevealedOnce(t *testing.T) {
 		t.Fatal("the reveal shows the API token")
 	}
 	// Never again.
-	code, _, raw = h.do(t, h.operator, "POST", "/api/apps/"+id+"/login/reveal", nil)
+	code, _, raw = h.do(t, h.operator, "POST", "/api/apps/"+id+"/login/reveal", tok)
 	if code != http.StatusGone || strings.Contains(raw, adminPassValue) {
 		t.Fatalf("second reveal: %d %s", code, raw)
 	}
@@ -103,7 +128,7 @@ func TestAppLoginIsRevealedOnce(t *testing.T) {
 	}
 	// An app with no login has nothing to reveal.
 	kuma := h.createApp(t, "status", "uptime-kuma")
-	if code, _, _ := h.do(t, h.operator, "POST", "/api/apps/"+kuma+"/login/reveal", nil); code != http.StatusNotFound {
+	if code, _, _ := h.do(t, h.operator, "POST", "/api/apps/"+kuma+"/login/reveal", tok); code != http.StatusNotFound {
 		t.Fatalf("kuma reveal: %d", code)
 	}
 	// Removing keeps the outputs (the data and its admin are kept); purging drops them.
@@ -128,7 +153,7 @@ func TestAppToolTokenIsKeptForTheToolBundle(t *testing.T) {
 	r.Tools = recipes.Tools{OpenAPI: &recipes.OpenAPI{Path: "/openapi.json", Port: "http",
 		Auth: &recipes.OpenAPIAuth{Header: "Authorization", Prefix: "Bearer ", From: "output.api_token"}}}
 	h.g.recipes["open-webui"] = &r
-	id := bootstrapped(t, h)
+	id, _ := bootstrapped(t, h)
 	v, err := h.g.secrets.Get(context.Background(), AppToolBundle("chat"), "api_token")
 	if err != nil || string(v) != apiTokenValue {
 		t.Fatalf("tool secret %q %v", v, err)
@@ -139,6 +164,48 @@ func TestAppToolTokenIsKeptForTheToolBundle(t *testing.T) {
 	h.do(t, h.agent, "POST", "/api/apps/"+id+"/status", map[string]any{"state": "removed", "purged": true})
 	if _, err := h.g.secrets.Get(context.Background(), AppToolBundle("chat"), "api_token"); err == nil {
 		t.Fatal("purge kept the tool secret")
+	}
+	// Nobody may register a bundle in the apps' tool names.
+	b := fakeBundle()
+	b.Name = "app-chat"
+	for i := range b.Tools {
+		b.Tools[i].Name = "app-chat." + strings.SplitN(b.Tools[i].Name, ".", 2)[1]
+	}
+	for k, v := range b.Scopes {
+		for i := range v {
+			v[i] = "app-chat." + strings.SplitN(v[i], ".", 2)[1]
+		}
+		b.Scopes[k] = v
+	}
+	if err := h.g.RegisterBundle(context.Background(), b); err == nil || !strings.Contains(err.Error(), "kept for apps") {
+		t.Fatalf("register app-chat: %v", err)
+	}
+}
+
+func TestDeletingTheRecordDropsTheToolToken(t *testing.T) {
+	h := newAppsHarness(t)
+	r := *h.g.recipes["open-webui"]
+	r.Tools = recipes.Tools{OpenAPI: &recipes.OpenAPI{Path: "/openapi.json", Port: "http",
+		Auth: &recipes.OpenAPIAuth{Header: "Authorization", Prefix: "Bearer ", From: "output.api_token"}}}
+	h.g.recipes["open-webui"] = &r
+	id, _ := bootstrapped(t, h)
+	h.do(t, h.agent, "POST", "/api/apps/"+id+"/status", map[string]any{"state": "removed"})
+	if code, _, raw := h.do(t, h.operator, "DELETE", "/api/apps/"+id, nil); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", code, raw)
+	}
+	if _, err := h.g.secrets.Get(context.Background(), AppToolBundle("chat"), "api_token"); err == nil {
+		t.Fatal("the record went, the token stayed")
+	}
+}
+
+func TestLegacySetupShowsOnTheRecord(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	if code, _, raw := h.do(t, h.agent, "PUT", "/api/apps/"+id+"/generated/status.setup_legacy", map[string]string{"value": "2026-12-04T00:00:00Z"}); code != http.StatusNoContent {
+		t.Fatalf("legacy: %d %s", code, raw)
+	}
+	if _, m, _ := h.do(t, h.operator, "GET", "/api/apps/"+id, nil); m["setup"] != "legacy" {
+		t.Fatalf("record %v", m)
 	}
 }
 

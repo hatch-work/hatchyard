@@ -178,6 +178,14 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 		}
 		return App{}, fmt.Errorf("the app could not be stored: %w", err)
 	}
+	// The app's tool bundle may hold a token from an earlier app of this
+	// name whose record went without a purge.
+	if err := g.store.DeleteSecretsWithPrefix(AppToolBundle(a.Name), ""); err != nil {
+		return App{}, fmt.Errorf("the app's old tool values could not be dropped: %w", err)
+	}
+	if a.RevealToken, err = g.mintRevealToken(ctx, a.ID); err != nil {
+		return App{}, err
+	}
 	g.audit(ctx, keyName, "apps.create", fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size), StatusOK, "")
 	return a, nil
 }
@@ -297,6 +305,9 @@ func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
 			return refuse(http.StatusNotFound, "there is no app %s", id)
 		}
 		return err
+	}
+	if err := g.store.DeleteSecretsWithPrefix(AppToolBundle(a.Name), ""); err != nil {
+		return fmt.Errorf("the app's tool values could not be dropped: %w", err)
 	}
 	g.audit(ctx, keyName, "apps.delete", fmt.Sprintf(`{"app":%q,"name":%q}`, a.ID, a.Name), StatusOK, "")
 	return nil

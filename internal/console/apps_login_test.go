@@ -60,6 +60,10 @@ func TestAdminLoginIsShownOnceToTheInstaller(t *testing.T) {
 	if !saved {
 		t.Fatal("the login is not in the installer's vault")
 	}
+	// The token was kept sealed and is gone now.
+	if tok, err := f.e.store.RevealToken(m.TeamID, gwInstallID, appID); err != nil || tok != nil {
+		t.Fatalf("token after reveal %v %v", tok, err)
+	}
 	// Never again.
 	page = f.admin.do("GET", path, nil).Body.String()
 	if strings.Contains(page, fakeAdminPassword) || strings.Contains(page, "Show the admin login") || !strings.Contains(page, "was shown once") {
@@ -85,8 +89,18 @@ func TestNeedsSetupPageAndPublish(t *testing.T) {
 	}
 	path := "/installs/" + f.adminIn + "/apps/" + appID
 	page := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(page, "Private until its setup is done") || !strings.Contains(page, "private tunnel") || !strings.Contains(page, `value="publish"`) {
+	if !strings.Contains(page, "Private until its setup is done") || !strings.Contains(page, "private tunnel") || !strings.Contains(page, `value="publish"`) ||
+		!strings.Contains(page, "Coming next:") {
 		t.Fatalf("page:\n%s", page)
+	}
+	// A developer who did not install it may not publish it.
+	devPath := "/installs/" + f.devIn + "/apps/" + appID
+	if body := f.dev.do("GET", devPath, nil).Body.String(); strings.Contains(body, `value="publish"`) || !strings.Contains(body, "or a team admin, publishes it") {
+		t.Fatal("the developer sees the publish button")
+	}
+	queuedBefore := len(g.queued)
+	if rec := f.dev.do("POST", devPath+"/requests", url.Values{"csrf": {f.dev.csrf(devPath)}, "action": {"publish"}}); rec.Code != http.StatusForbidden || len(g.queued) != queuedBefore {
+		t.Fatalf("developer publish: %d", rec.Code)
 	}
 	rec := f.admin.do("POST", path+"/requests", url.Values{"csrf": {f.admin.csrf(path)}, "action": {"publish"}})
 	if rec.Code != http.StatusSeeOther || g.queued[len(g.queued)-1].Action != "publish" {

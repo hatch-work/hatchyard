@@ -248,6 +248,13 @@ type App struct {
 	// Login is "ready" when the bootstrap made an admin login nobody has
 	// seen yet, "revealed" once it was shown, and "" when there is none.
 	Login string `json:"login,omitempty"`
+	// Setup is "legacy" for an app installed before automatic setup
+	// existed: its admin was made by hand then.
+	Setup string `json:"setup,omitempty"`
+	// RevealToken is the one-time token that opens the admin login. Only
+	// the answer to the create request carries it, to the console that
+	// made the app.
+	RevealToken string `json:"reveal_token,omitempty"`
 }
 
 // AppLogin is an app's admin login, given once to the console (RevealAppLogin).

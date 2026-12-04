@@ -320,6 +320,13 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	err = s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
 		AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()})
+	if err == nil && a.RevealToken != "" {
+		var sealed []byte
+		if sealed, err = s.sealer.raw().Seal([]byte(a.RevealToken), revealAAD(in.InstallID, a.ID)); err == nil {
+			err = s.store.SetRevealToken(m.TeamID, in.InstallID, a.ID, sealed)
+		}
+	}
+	a.RevealToken = ""
 	if errors.Is(err, errAppTaken) {
 		// The id is one the team already has a record of: this console
 		// touches neither that record nor the app behind it.
@@ -428,6 +435,14 @@ func (s *Server) appRequest(w http.ResponseWriter, r *http.Request, in *Install)
 	case "publish":
 		if a.State != "needs-setup" {
 			again(http.StatusConflict, "Only an app that waits for its setup can be published. Nothing was queued.")
+			return
+		}
+		// Publishing puts the app on the internet: if its setup page is
+		// still open, the first visitor becomes its admin. So only the one
+		// who installed it (and did the setup) or a team admin may.
+		st := stateOf(r)
+		if sa, err := s.store.StackApp(st.member.TeamID, in.InstallID, a.ID); err != nil || (sa.CreatedBy != st.account.ID && st.member.Role != RoleAdmin) {
+			again(http.StatusForbidden, "Only the person who installed this app or a team admin can publish it. Nothing was queued.")
 			return
 		}
 		if purge {

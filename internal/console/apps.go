@@ -133,6 +133,10 @@ type appRow struct {
 	Login       string
 	Installer   bool
 	HasTools    bool
+	// Legacy: installed before automatic setup existed.
+	Legacy bool
+	// CanPublish: the member installed the app or is a team admin.
+	CanPublish bool
 }
 
 type settingRow struct {
@@ -286,7 +290,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	row := appRow{ID: a.ID, Name: shorten(a.Name), Recipe: shorten(a.Recipe), RecipeTitle: shorten(s.recipeTitle(a.Recipe)),
 		State: shorten(a.State), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
 		Created: day(a.CreatedAt), Updated: day(a.UpdatedAt), DataKept: a.DataKept,
-		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token")}
+		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token"), Legacy: a.Setup == "legacy"}
 	if a.State == "needs-setup" {
 		// Its address is not public yet.
 		row.URLs = nil
@@ -343,6 +347,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		}
 		row.Ours = true
 		row.Installer = sa.CreatedBy == m.AccountID
+		row.CanPublish = row.Installer || m.Role == RoleAdmin
 		if known && a.State != "removed" && a.State != "removing" {
 			row.NeedsCred = s.missingOnStack(r.Context(), m.TeamID, in.InstallID, a, rec)
 		}

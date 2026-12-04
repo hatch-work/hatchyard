@@ -78,6 +78,22 @@ func (s *Store) InsertStackApp(a stackApp) error {
 	return err
 }
 
+// SetRevealToken keeps the app's sealed reveal token; nil drops it.
+func (s *Store) SetRevealToken(teamID int64, stackID, appID string, sealed []byte) error {
+	_, err := s.db.Exec(`UPDATE stack_apps SET reveal_sealed = ? WHERE team_id = ? AND stack_id = ? AND app_id = ?`, sealed, teamID, stackID, appID)
+	return err
+}
+
+// RevealToken is the app's sealed reveal token, or nil.
+func (s *Store) RevealToken(teamID int64, stackID, appID string) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(`SELECT reveal_sealed FROM stack_apps WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
 // DeleteStackApp forgets the team's record of an app and its credential
 // rows.
 func (s *Store) DeleteStackApp(teamID int64, stackID, appID string) error {
