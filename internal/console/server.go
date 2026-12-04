@@ -43,10 +43,16 @@ type Config struct {
 	// Log receives operational lines (and the setup token, once). Never
 	// passwords, session ids or keys.
 	Log io.Writer
-	// GatewayHTTP is the HTTP client for talking to gateways; nil means one
-	// that dials only public addresses. Either way it never follows a
-	// redirect and gives up after 10 seconds.
+	// GatewayHTTP is the HTTP client for talking to gateways; nil means a
+	// plain one. Either way the console replaces its dialing with one that
+	// checks every address (see AllowPrivateGateways), uses no proxy, never
+	// follows a redirect and gives up after 10 seconds.
 	GatewayHTTP *http.Client
+	// AllowPrivateGateways (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1) lets
+	// gateway addresses resolve to private networks such as 10/8 and
+	// 192.168/16, for a console run on a LAN. Off by default. Loopback,
+	// link-local and cloud metadata addresses stay refused either way.
+	AllowPrivateGateways bool
 }
 
 // Server is the console's HTTP side.
@@ -68,7 +74,9 @@ type Server struct {
 	dummy    string
 	onVerify func() // tests: called before each real password check
 
-	gatewayHTTP *http.Client
+	gatewayHTTP          *http.Client
+	allowPrivateGateways bool
+	installAdds          *installAddLimit
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
@@ -103,13 +111,20 @@ func New(cfg Config) (*Server, error) {
 		pages:      map[string]*template.Template{},
 		params:     passwordParams,
 
-		gatewayHTTP: newGatewayHTTPClient(cfg.GatewayHTTP),
+		allowPrivateGateways: cfg.AllowPrivateGateways,
+		installAdds:          newInstallAddLimit(),
+	}
+	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
+		return nil, err
 	}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	if s.log == nil {
 		s.log = io.Discard
+	}
+	if s.allowPrivateGateways {
+		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove"} {

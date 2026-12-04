@@ -10,15 +10,30 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
 	maxInstallName = 100
 	maxGatewayURL  = 2048
 	maxOperatorKey = 4096
-	// overviewRequests is how many recent install requests the overview shows.
+	// overviewRequests is how many recent install requests the overview
+	// asks for and shows; overviewBundles caps the bundle rows. A gateway
+	// that sends more is cut short.
 	overviewRequests = 20
+	overviewBundles  = 50
+	// maxShownField is how many characters of any gateway-supplied text the
+	// overview shows; longer text is cut with "…".
+	maxShownField = 200
 )
+
+// shorten cuts gateway-supplied text to maxShownField characters.
+func shorten(v string) string {
+	if utf8.RuneCountInString(v) <= maxShownField {
+		return v
+	}
+	return string([]rune(v)[:maxShownField]) + "…"
+}
 
 // installRow is what the pages draw for an install. It has no key field, so
 // a template cannot show the stored key even by mistake.
@@ -139,14 +154,14 @@ func (s *Server) renderInstallNew(w http.ResponseWriter, r *http.Request, status
 }
 
 // cleanName checks an install name: 1 to 100 characters, no control
-// characters.
+// characters (Cc) and no format characters (Cf, such as bidi overrides).
 func cleanName(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
 	if name == "" || len([]rune(name)) > maxInstallName {
 		return "", false
 	}
 	for _, c := range name {
-		if unicode.IsControl(c) {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) {
 			return "", false
 		}
 	}
@@ -198,6 +213,11 @@ func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.PostForm.Get("key"))
 	again := func(status int, msg string) {
 		s.renderInstallNew(w, r, status, msg, strings.TrimSpace(rawName), strings.TrimSpace(rawURL))
+	}
+	if !s.installAdds.take(st.account.ID, s.now()) {
+		s.audit(st.account.ID, "install_add_limited", "")
+		again(http.StatusTooManyRequests, "You have tried to add installs too many times in the last hour, so this one was not checked. Please wait and try again later; the limit lifts within an hour.")
+		return
 	}
 	name, ok := cleanName(rawName)
 	if !ok {
@@ -276,16 +296,16 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	}
 	if errB == nil {
 		p.BundlesRead = true
-		for _, b := range bundles {
-			p.Bundles = append(p.Bundles, bundleRow{Name: b.Name, Revision: b.Revision})
+		for _, b := range bundles[:min(len(bundles), overviewBundles)] {
+			p.Bundles = append(p.Bundles, bundleRow{Name: shorten(b.Name), Revision: b.Revision})
 		}
 	}
 	if errR == nil {
 		p.RequestsRead = true
 		var last time.Time
-		for _, q := range reqs {
-			p.Requests = append(p.Requests, requestRow{Action: q.Action, Bundle: q.Bundle, State: q.State, Progress: q.Progress,
-				Message: q.Message, Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)})
+		for _, q := range reqs[:min(len(reqs), overviewRequests)] {
+			p.Requests = append(p.Requests, requestRow{Action: shorten(q.Action), Bundle: shorten(q.Bundle), State: shorten(q.State),
+				Progress: shorten(q.Progress), Message: shorten(q.Message), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)})
 			// A request leaves pending only when an agent takes it, so the
 			// newest change to a taken request is the agent's last contact.
 			if q.State != "pending" && q.UpdatedAt.After(last) {

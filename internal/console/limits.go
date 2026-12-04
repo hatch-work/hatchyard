@@ -3,6 +3,7 @@ package console
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,4 +205,34 @@ func clientIP(r *http.Request, proxyHops int) string {
 		return ip.String()
 	}
 	return host
+}
+
+// Adding an install makes up to three requests to an address the person
+// chooses, so each account may try at most installAddsPerHour adds in any
+// hour. Every attempt counts, whether or not it succeeds.
+const (
+	installAddWindow   = time.Hour
+	installAddsPerHour = 10
+)
+
+type installAddLimit struct {
+	mu sync.Mutex
+	w  *window
+}
+
+func newInstallAddLimit() *installAddLimit {
+	return &installAddLimit{w: newWindow(installAddsPerHour, installAddWindow)}
+}
+
+// take counts one add attempt for the account and reports whether it may go
+// ahead. A refused attempt is not counted.
+func (l *installAddLimit) take(accountID int64, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := strconv.FormatInt(accountID, 10)
+	if l.w.full(key, now) {
+		return false
+	}
+	l.w.add(key, now)
+	return true
 }

@@ -40,6 +40,7 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_ADMIN_EMAIL", "admin@example.test")
 	t.Setenv("HATCHYARD_CONSOLE_LISTEN", "")
 	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY", "")
+	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("PORT", "")
 	return dir
 }
@@ -129,5 +130,25 @@ func TestConsoleProxyHops(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "TRUST_PROXY_HOPS") {
 		t.Fatalf("bad hops at start: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestConsoleAllowPrivateGateways(t *testing.T) {
+	consoleEnv(t)
+	for v, want := range map[string]bool{"": false, "0": false, "1": true} {
+		t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", v)
+		if got, err := consoleAllowPrivateGateways(); got != want || err != nil {
+			t.Fatalf("%q: %v %v", v, got, err)
+		}
+	}
+	for _, bad := range []string{"yes", "true", "2"} {
+		t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", bad)
+		if _, err := consoleAllowPrivateGateways(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS") {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "ALLOW_PRIVATE_GATEWAYS") {
+		t.Fatalf("bad value at start: exit=%d stderr=%q", code, stderr.String())
 	}
 }

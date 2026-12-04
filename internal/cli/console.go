@@ -50,6 +50,19 @@ func consoleProxyHops() (int, error) {
 	return n, nil
 }
 
+// consoleAllowPrivateGateways reads HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS:
+// unset, empty or 0 is off, 1 is on, anything else is a mistake.
+func consoleAllowPrivateGateways() (bool, error) {
+	switch v := os.Getenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS"); v {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS must be 1 (allow gateways on private networks) or 0 (got %q)", v)
+	}
+}
+
 // runConsoleContext is console with a caller-controlled lifetime (tests).
 // Configuration comes from the environment, so a container host can set it.
 func runConsoleContext(ctx context.Context, args []string, io IO) int {
@@ -67,6 +80,9 @@ Runs the hosted web console. It is configured by environment variables:
                                        the client address is then the X-Forwarded-For entry that
                                        proxy appended (the rightmost), never one the client sent
   HATCHYARD_CONSOLE_TRUST_PROXY_HOPS   proxies in that chain (default 1): the entry this many from the right
+  HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS
+                                       1 to let gateway addresses be on private networks (10/8,
+                                       192.168/16 and so on), for a console on a LAN; off by default
 `)
 	}
 	if err := fs.Parse(args); err != nil {
@@ -86,6 +102,10 @@ Runs the hosted web console. It is configured by environment variables:
 		return fail(io, err)
 	}
 	hops, err := consoleProxyHops()
+	if err != nil {
+		return fail(io, err)
+	}
+	allowPrivate, err := consoleAllowPrivateGateways()
 	if err != nil {
 		return fail(io, err)
 	}
@@ -112,6 +132,8 @@ Runs the hosted web console. It is configured by environment variables:
 		AdminEmail: os.Getenv("HATCHYARD_CONSOLE_ADMIN_EMAIL"),
 		ProxyHops:  hops,
 		Log:        io.Stderr,
+
+		AllowPrivateGateways: allowPrivate,
 	})
 	if err != nil {
 		return fail(io, err)

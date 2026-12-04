@@ -90,8 +90,6 @@ const (
 func newInstallEnv(t *testing.T) *testEnv {
 	e := newEnv(t, "")
 	e.srv.allowLoopbackHTTP = true
-	// The default client refuses to dial loopback; the test servers live there.
-	e.srv.gatewayHTTP = newGatewayHTTPClient(&http.Client{})
 	return e
 }
 
@@ -506,38 +504,197 @@ func TestGatewayRedirectRefused(t *testing.T) {
 	}
 }
 
-// The default gateway client refuses to dial loopback, link-local (cloud
-// metadata) and unspecified addresses.
+// The dial check, with private gateways off and on. Loopback, link-local and
+// metadata addresses stay refused either way; 127.0.0.1 opens only with the
+// test option.
 func TestGatewayDialRefusesInternalAddresses(t *testing.T) {
-	for _, tc := range []struct {
-		addr string
-		ok   bool
-	}{
-		{"127.0.0.1:443", false},
-		{"[::1]:443", false},
-		{"169.254.169.254:443", false},
-		{"[fe80::1]:443", false},
-		{"0.0.0.0:443", false},
-		{"224.0.0.1:443", false},
-		{"203.0.113.7:443", true},
-		{"[2001:db8::1]:443", true},
-	} {
-		err := refuseInternal("tcp", tc.addr, nil)
-		if (err == nil) != tc.ok {
-			t.Errorf("%s: err = %v", tc.addr, err)
+	const (
+		pub   = "public"
+		priv  = "private"
+		never = "never"
+	)
+	cases := []struct{ ip, kind string }{
+		{"8.8.8.8", pub},
+		{"1.1.1.1", pub},
+		{"2606:4700::1111", pub},
+		{"::ffff:8.8.8.8", pub},
+		{"64:ff9b::808:808", priv}, // NAT64 of a public address is still a translator
+		{"2002:808:808::1", priv},  // 6to4 of a public address
+		{"10.0.0.1", priv},
+		{"10.255.255.254", priv},
+		{"172.16.0.1", priv},
+		{"172.31.255.254", priv},
+		{"192.168.1.1", priv},
+		{"100.64.0.1", priv},
+		{"100.127.255.254", priv},
+		{"192.0.0.8", priv},
+		{"198.18.0.1", priv},
+		{"198.19.255.254", priv},
+		{"192.0.2.1", priv},
+		{"203.0.113.7", priv},
+		{"fc00::1", priv},
+		{"fd12:3456::1", priv},
+		{"2001::1", priv}, // Teredo
+		{"2001:db8::1", priv},
+		{"64:ff9b:1::1", priv},
+		{"64:ff9b::a00:1", priv},  // NAT64 of 10.0.0.1
+		{"2002:a00:1::1", priv},   // 6to4 of 10.0.0.1
+		{"::ffff:10.0.0.1", priv}, // mapped
+		{"::ffff:192.168.1.1", priv},
+		{"::ffff:100.64.0.1", priv},
+		{"0.0.0.0", never},
+		{"0.1.2.3", never},
+		{"127.0.0.1", never},
+		{"127.1.2.3", never},
+		{"169.254.169.254", never},
+		{"100.100.100.200", never},
+		{"224.0.0.1", never},
+		{"240.0.0.1", never},
+		{"255.255.255.255", never},
+		{"::", never},
+		{"::1", never},
+		{"fe80::1", never},
+		{"ff02::1", never},
+		{"fd00:ec2::254", never},
+		{"::ffff:127.0.0.1", never},
+		{"::ffff:169.254.169.254", never},
+		{"64:ff9b::7f00:1", never},    // NAT64 of 127.0.0.1
+		{"64:ff9b::a9fe:a9fe", never}, // NAT64 of 169.254.169.254
+		{"2002:7f00:1::1", never},     // 6to4 of 127.0.0.1
+		{"2002:a9fe:a9fe::1", never},  // 6to4 of 169.254.169.254
+		{"2002:6464:64c8::1", never},  // 6to4 of 100.100.100.200
+	}
+	for _, allowPrivate := range []bool{false, true} {
+		e := newEnv(t, "")
+		e.srv.allowPrivateGateways = allowPrivate
+		for _, tc := range cases {
+			addr := net.JoinHostPort(tc.ip, "443")
+			err := e.srv.dialCheck(addr)
+			want := tc.kind == pub || (tc.kind == priv && allowPrivate)
+			if (err == nil) != want {
+				t.Errorf("private allowed=%v: %s (%s): err = %v", allowPrivate, tc.ip, tc.kind, err)
+			}
+		}
+		// The test option opens 127.0.0.1 only.
+		e.srv.allowLoopbackHTTP = true
+		if err := e.srv.dialCheck("127.0.0.1:443"); err != nil {
+			t.Errorf("test option: 127.0.0.1 refused: %v", err)
+		}
+		for _, ip := range []string{"127.0.0.2", "::1", "169.254.169.254"} {
+			if err := e.srv.dialCheck(net.JoinHostPort(ip, "443")); err == nil {
+				t.Errorf("test option opened %s", ip)
+			}
 		}
 	}
-	c := newGatewayHTTPClient(nil)
-	if c.Timeout != gatewayTimeout || c.CheckRedirect == nil {
-		t.Fatal("the default gateway client has no timeout or follows redirects")
-	}
-	// The test servers are on 127.0.0.1, so the real client refuses them.
+}
+
+// The server's gateway client: a timeout, no redirects, and the checked
+// dialer even when a client is injected.
+func TestGatewayClientIsAlwaysChecked(t *testing.T) {
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
-	host, _, _ := net.SplitHostPort(strings.TrimPrefix(g.URL(), "http://"))
-	if host != "127.0.0.1" {
-		t.Skip("httptest is not on 127.0.0.1")
+	for _, injected := range []*http.Client{nil, {}, {Transport: &http.Transport{}}} {
+		e := newEnv(t, "")
+		c, err := e.srv.newGatewayHTTPClient(injected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Timeout != gatewayTimeout || c.CheckRedirect == nil {
+			t.Fatal("the gateway client has no timeout or follows redirects")
+		}
+		if _, err := c.Get(g.URL() + "/healthz"); err == nil {
+			t.Fatalf("injected %v: the client reached 127.0.0.1 without the test option", injected)
+		}
+		e.srv.allowLoopbackHTTP = true
+		resp, err := c.Get(g.URL() + "/healthz")
+		if err != nil {
+			t.Fatalf("injected %v: with the test option: %v", injected, err)
+		}
+		resp.Body.Close()
 	}
-	if _, err := c.Get(g.URL() + "/healthz"); err == nil {
-		t.Fatal("the default client reached a loopback address")
+	// A transport the console cannot check is refused at start.
+	e := newEnv(t, "")
+	if _, err := e.srv.newGatewayHTTPClient(&http.Client{Transport: roundTripFunc(nil)}); err == nil {
+		t.Fatal("an unchecked transport was accepted")
+	}
+	// Turning private gateways on is logged once at start.
+	st, _ := OpenStore(t.TempDir() + "/c.db")
+	defer st.Close()
+	sealer, _ := NewSealer(make([]byte, 32))
+	var log strings.Builder
+	if _, err := New(Config{Store: st, Sealer: sealer, PublicURL: testPublicURL, Log: &log, AllowPrivateGateways: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(log.String(), "HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1") != 1 {
+		t.Fatalf("log = %q", log.String())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The overview shows at most 20 requests and 50 bundles, with long text cut.
+func TestOverviewCapsGatewayData(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	a, _ := e.signedInBrowser("a@example.test", "192.0.2.50")
+	id := a.mustAddInstall("Box", g.URL(), gwKeyA)
+	long := strings.Repeat("m", 5000)
+	g.bundles = nil
+	for i := range 80 {
+		g.bundles = append(g.bundles, gateway.Bundle{Name: "bundle-" + strings.Repeat("b", i%3) + string(rune('a'+i%26))})
+	}
+	g.requests = nil
+	for range 40 {
+		g.requests = append(g.requests, gateway.InstallRequest{ID: "r", Action: "add", Bundle: "gitea", State: "failed", Message: long,
+			CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()})
+	}
+	body := a.do("GET", "/installs/"+id, nil).Body.String()
+	if n := strings.Count(body, "<td>bundle-"); n != overviewBundles {
+		t.Errorf("%d bundle rows, want %d", n, overviewBundles)
+	}
+	if n := strings.Count(body, strings.Repeat("m", maxShownField)+"…"); n != overviewRequests {
+		t.Errorf("%d cut messages, want %d", n, overviewRequests)
+	}
+	if strings.Contains(body, strings.Repeat("m", maxShownField+1)) {
+		t.Error("a message was not cut")
+	}
+}
+
+// Each account may try at most 10 adds an hour; the 11th does not reach the
+// gateway.
+func TestAddInstallRateLimited(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	a, _ := e.signedInBrowser("a@example.test", "192.0.2.51")
+	for i := range installAddsPerHour {
+		if rec := a.addInstall("Box", g.URL(), gwKeyB); rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("attempt %d limited", i+1)
+		}
+	}
+	before := g.hits.Load()
+	rec := a.addInstall("Box", g.URL(), gwKeyA)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "try again later") {
+		t.Fatalf("11th add: %d %s", rec.Code, rec.Body.String())
+	}
+	if g.hits.Load() != before {
+		t.Fatal("a limited add reached the gateway")
+	}
+	// Another account is not affected.
+	b, _ := e.signedInBrowser("b@example.test", "192.0.2.52")
+	b.mustAddInstall("Box", g.URL(), gwKeyA)
+	// The limit lifts within the hour.
+	e.clock.Advance(installAddWindow + time.Second)
+	a.mustAddInstall("Box", g.URL(), gwKeyA)
+}
+
+func TestInstallNameRefusesFormatCharacters(t *testing.T) {
+	for _, bad := range []string{"Box\u202e", "\u200fBox", "B\u2066ox", "Box\u0007", "Box\u00ad"} {
+		if _, ok := cleanName(bad); ok {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if n, ok := cleanName("  Café box 1 "); !ok || n != "Café box 1" {
+		t.Errorf("plain name: %q %v", n, ok)
 	}
 }

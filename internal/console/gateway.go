@@ -22,33 +22,45 @@ const gatewayTimeout = 10 * time.Second
 var errRedirect = errors.New("the gateway answered with a redirect, which the console does not follow")
 
 // newGatewayHTTPClient is the HTTP client the console talks to gateways with.
-// It never follows redirects and gives up after gatewayTimeout. With base nil
-// it dials only public addresses (see refuseInternal); a base client (tests)
-// keeps its own transport.
-func newGatewayHTTPClient(base *http.Client) *http.Client {
+// It never follows redirects, gives up after gatewayTimeout, uses no proxy
+// and checks every address it dials with s.dialCheck, so a gateway address
+// cannot point the console at itself, its host or a private network. An
+// injected base client (Config.GatewayHTTP) keeps its timeout and TLS
+// settings, but its dialing is replaced by the checked dialer; a base whose
+// transport is not an *http.Transport cannot be checked and is refused.
+func (s *Server) newGatewayHTTPClient(base *http.Client) (*http.Client, error) {
 	var c http.Client
+	t := http.DefaultTransport.(*http.Transport).Clone()
 	if base != nil {
 		c = *base
-	} else {
-		dialer := &net.Dialer{Timeout: gatewayTimeout, Control: refuseInternal}
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.Proxy = nil // dial the gateway itself, so the address check applies to it
-		t.DialContext = dialer.DialContext
-		c.Transport = t
+		switch bt := base.Transport.(type) {
+		case nil:
+		case *http.Transport:
+			t = bt.Clone()
+		default:
+			return nil, errors.New("the console's gateway HTTP client must use an *http.Transport, so the addresses it dials can be checked")
+		}
 	}
+	dialer := &net.Dialer{Timeout: gatewayTimeout, Control: func(_, address string, _ syscall.RawConn) error {
+		return s.dialCheck(address)
+	}}
+	t.Proxy = nil // dial the gateway itself, so the address check applies to it
+	t.DialContext = dialer.DialContext
+	// Only the checked dialer may open connections.
+	t.DialTLSContext, t.DialTLS, t.Dial = nil, nil, nil
+	c.Transport = t
 	if c.Timeout == 0 || c.Timeout > gatewayTimeout {
 		c.Timeout = gatewayTimeout
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
-	return &c
+	return &c, nil
 }
 
-// refuseInternal is the dialer's check on the address it is about to connect
-// to, after name resolution: the console's own loopback, link-local
-// addresses (where cloud metadata services live), unspecified and multicast
-// addresses are refused, so a gateway address cannot point the console at
-// itself or its host.
-func refuseInternal(network, address string, _ syscall.RawConn) error {
+// dialCheck is the dialer's check on the address it is about to connect to,
+// after name resolution, on every connection attempt. It reads the server's
+// settings at dial time: allowPrivateGateways (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS)
+// and, in tests only, allowLoopbackHTTP for 127.0.0.1.
+func (s *Server) dialCheck(address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -58,11 +70,105 @@ func refuseInternal(network, address string, _ syscall.RawConn) error {
 		return fmt.Errorf("the gateway address %q is not an IP address", host)
 	}
 	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() ||
-		ip.IsUnspecified() || ip.IsMulticast() {
+	if s.allowLoopbackHTTP && ip == netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+		return nil
+	}
+	switch addrClass(ip) {
+	case addrNever:
 		return fmt.Errorf("the console does not connect to %s", ip)
+	case addrPrivate:
+		if !s.allowPrivateGateways {
+			return fmt.Errorf("the console does not connect to the private address %s", ip)
+		}
 	}
 	return nil
+}
+
+// addrKind is how the dial check treats an address.
+type addrKind int
+
+const (
+	addrPublic  addrKind = iota
+	addrPrivate          // refused unless private gateways are allowed
+	addrNever            // always refused: loopback, link-local, metadata, reserved
+)
+
+func prefixes(ps ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(ps))
+	for i, p := range ps {
+		out[i] = netip.MustParsePrefix(p)
+	}
+	return out
+}
+
+var (
+	// neverPrefixes stay refused even with private gateways allowed.
+	neverPrefixes = prefixes(
+		"0.0.0.0/8",          // "this network"
+		"127.0.0.0/8",        // loopback
+		"169.254.0.0/16",     // link-local, cloud metadata
+		"224.0.0.0/4",        // multicast
+		"240.0.0.0/4",        // reserved and broadcast
+		"100.100.100.200/32", // a cloud metadata service inside 100.64/10
+		"::/96",              // unspecified, loopback, IPv4-compatible
+		"fe80::/10",          // link-local
+		"ff00::/8",           // multicast
+		"fd00:ec2::254/128",  // a cloud metadata service inside fc00::/7
+	)
+	// privatePrefixes are refused unless private gateways are allowed.
+	privatePrefixes = prefixes(
+		"10.0.0.0/8",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+		"100.64.0.0/10",   // shared address space (CGNAT)
+		"192.0.0.0/24",    // IETF protocol assignments
+		"198.18.0.0/15",   // benchmarking
+		"192.0.2.0/24",    // documentation
+		"198.51.100.0/24", // documentation
+		"203.0.113.0/24",  // documentation
+		"fc00::/7",        // unique local
+		"2001::/32",       // Teredo
+		"2001:db8::/32",   // documentation
+		"64:ff9b:1::/48",  // local-use NAT64
+		"64:ff9b::/96",    // NAT64 (the embedded IPv4 is checked too)
+		"2002::/16",       // 6to4 (the embedded IPv4 is checked too)
+	)
+	nat64     = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour = netip.MustParsePrefix("2002::/16")
+)
+
+// addrClass classifies an address. NAT64 and 6to4 addresses carry an IPv4
+// address inside; they count as private, or as never when the IPv4 inside
+// is one the console never dials.
+func addrClass(ip netip.Addr) addrKind {
+	ip = ip.Unmap()
+	if !ip.IsValid() {
+		return addrNever
+	}
+	for _, p := range neverPrefixes {
+		if p.Contains(ip) {
+			return addrNever
+		}
+	}
+	if ip.Is6() {
+		b := ip.As16()
+		var inner netip.Addr
+		switch {
+		case nat64.Contains(ip):
+			inner = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		case sixToFour.Contains(ip):
+			inner = netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
+		}
+		if inner.IsValid() && addrClass(inner) == addrNever {
+			return addrNever
+		}
+	}
+	for _, p := range privatePrefixes {
+		if p.Contains(ip) {
+			return addrPrivate
+		}
+	}
+	return addrPublic
 }
 
 // gatewayClient is a client for one install's gateway and operator key.
