@@ -91,14 +91,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 	// The agent key: made only from the hash the installer on the box sets,
 	// never through the API.
-	if hash := strings.TrimSpace(os.Getenv("HATCHYARD_AGENT_KEY_SHA256")); hash != "" {
-		if !bootstrapHashPattern.MatchString(hash) {
-			return fail(io, errors.New("HATCHYARD_AGENT_KEY_SHA256 must be the key's SHA-256 as 64 lower-case hex characters"))
-		}
-		if err := g.BootstrapAgentKey(ctx, hash); err != nil {
-			return fail(io, fmt.Errorf("the agent key could not be made: %v", err))
-		}
-	}
+	// A problem with it never stops the gateway: it is logged, and the
+	// gateway serves without an agent key until hatchyard up makes a new one.
+	bootstrapAgent(ctx, g, io, os.Getenv("HATCHYARD_AGENT_KEY_SHA256"))
 	// Executors for the upstream kinds bundles may use: http is built in;
 	// openapi runs the tools generated from a tool's OpenAPI document.
 	g.RegisterExecutor(openapi.Executor{})
@@ -194,7 +189,25 @@ func bootstrapOperator(ctx context.Context, g *gateway.Gateway, st *store.Store,
 	return nil
 }
 
-var bootstrapHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+// bootstrapAgent makes the agent key from its hash, or, with no hash,
+// revokes any agent key left from before. It only logs; it never fails.
+func bootstrapAgent(ctx context.Context, g *gateway.Gateway, io IO, hash string) {
+	hash = strings.TrimSpace(hash)
+	var err error
+	switch {
+	case hash == "":
+		err = g.RevokeAgentKeys(ctx)
+	case !bootstrapHashPattern.MatchString(hash):
+		err = errors.New("HATCHYARD_AGENT_KEY_SHA256 is not a SHA-256 as 64 lower-case hex characters, so the gateway runs without an agent key; run hatchyard up --rotate-agent-key on the box")
+	default:
+		err = g.BootstrapAgentKey(ctx, hash)
+	}
+	if err != nil {
+		fmt.Fprintln(io.Stderr, "hatchyard: "+err.Error())
+	}
+}
+
+var bootstrapHashPattern =regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func prune(ctx context.Context, g *gateway.Gateway, retainDays int, io IO) {
 	t := time.NewTicker(time.Hour)

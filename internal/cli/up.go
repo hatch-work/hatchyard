@@ -16,6 +16,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
@@ -45,8 +46,14 @@ var upDeps = struct {
 	// installID asks the gateway at url for its install id (GET /api/install).
 	installID func(ctx context.Context, url, key string) (string, error)
 	// ensureAgentKey makes the agent's key when the box has none.
-	ensureAgentKey func(ctx context.Context, k *cluster.Kube, haveKey bool) (string, error)
+	ensureAgentKey func(ctx context.Context, k *cluster.Kube, haveKey, rotate bool) (string, error)
+	// agentKeyActive asks the gateway whether the key with this hash is
+	// its live agent key.
+	agentKeyActive func(ctx context.Context, url, opKey, hash string) (bool, error)
 }{
+	agentKeyActive: func(ctx context.Context, url, opKey, hash string) (bool, error) {
+		return client.New(url, opKey).AgentKeyActive(ctx, hash)
+	},
 	ensureAgentKey:   cluster.EnsureAgentKey,
 	connect:          cluster.Connect,
 	ensureK3s:        cluster.EnsureK3s,
@@ -78,6 +85,7 @@ func runUp(args []string, io IO) int {
 	ingressClass := fs.String("ingress-class", bundles.DefaultIngressClass, "the cluster's ingress class")
 	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
 	dir := fs.String("config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
+	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -238,16 +246,23 @@ func runUp(args []string, io IO) int {
 	// 7b. The agent's own key: the only key that can read the credential
 	// values the console pushes for apps.
 	agentKeyPath := filepath.Join(cfgDir, agentKeyFile)
-	if agentKey, err := upDeps.ensureAgentKey(ctx, kube, fileExists(agentKeyPath)); agentKey != "" || err != nil {
+	makeAgentKey := func(rotate bool) error {
+		agentKey, err := upDeps.ensureAgentKey(ctx, kube, fileExists(agentKeyPath), rotate)
 		if agentKey != "" {
 			if werr := writeFile0600(agentKeyPath, []byte(agentKey+"\n")); werr != nil {
-				return fail(io, fmt.Errorf("%s The agent key was not saved; run again to make a new one: %s", sentence(werr), rerun))
+				return fmt.Errorf("%s The agent key was not saved; run again to make a new one: %s", sentence(werr), rerun)
 			}
 		}
 		if err != nil {
-			return fail(io, fmt.Errorf("%s Then run again: %s", sentence(err), rerun))
+			return fmt.Errorf("%s Then run again: %s", sentence(err), rerun)
 		}
-		log("Made the installer agent's key and saved it in " + agentKeyPath + ".")
+		if agentKey != "" {
+			log("Made the installer agent's key and saved it in " + agentKeyPath + ".")
+		}
+		return nil
+	}
+	if err := makeAgentKey(*rotateAgent); err != nil {
+		return fail(io, err)
 	}
 	if !keyPrinted {
 		fmt.Fprintf(io.Stdout, "Gateway: %s\nYour operator key was shown when it was made. It is saved at %s.\n", url, keyPath)
@@ -259,6 +274,26 @@ func runUp(args []string, io IO) int {
 	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
 	if err := upDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
 		return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway cannot be reached yet. Point yard.%s at this machine's public IP address, wait a few minutes, then check with: hatchyard status", sentence(err), *domain))
+	}
+	// 9. The gateway must know the agent key saved here; when it says it
+	// does not (revoked, or its hash lost), make a new one.
+	if raw, err := os.ReadFile(agentKeyPath); err == nil {
+		opKey, kerr := operatorKey(cfgDir)
+		if kerr == nil {
+			active, err := upDeps.agentKeyActive(ctx, url, opKey, gateway.HashKey(strings.TrimSpace(string(raw))))
+			switch {
+			case err != nil:
+				log("Could not ask the gateway about the agent key (" + sentence(err) + "); run hatchyard up --rotate-agent-key if the agent cannot read app credentials.")
+			case !active:
+				log("The gateway does not know the agent key saved here; making a new one…")
+				if err := makeAgentKey(true); err != nil {
+					return fail(io, err)
+				}
+				if err := upDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
+					return fail(io, fmt.Errorf("%s The gateway is restarting with the new agent key; check with: hatchyard status", sentence(err)))
+				}
+			}
+		}
 	}
 	saveInstallID(ctx, io, cfgDir, url)
 	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. To add your first tool, run: hatchyard add gitea\n", url)

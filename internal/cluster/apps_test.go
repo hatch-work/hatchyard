@@ -208,7 +208,7 @@ func TestEnsureAgentKey(t *testing.T) {
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: gatewayName, Namespace: gatewayNamespace}},
 	)
 	ctx := context.Background()
-	key, err := EnsureAgentKey(ctx, k, false)
+	key, err := EnsureAgentKey(ctx, k, false, false)
 	if err != nil || !strings.HasPrefix(key, "hy_") {
 		t.Fatalf("key %q %v", key, err)
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -62,6 +63,9 @@ func ParseGrant(s string) (bundle, scope string, err error) {
 func (g *Gateway) CreateKey(ctx context.Context, name string, grants []string) (string, Key, error) {
 	if !namePattern.MatchString(name) {
 		return "", Key{}, fmt.Errorf("the key name %q must be lower-case letters, digits and dashes, starting with a letter", name)
+	}
+	if name == AgentKeyName {
+		return "", Key{}, fmt.Errorf("the key name %s is kept for the box's agent; pick another name", AgentKeyName)
 	}
 	g.mu.RLock()
 	for _, gr := range grants {
@@ -120,6 +124,9 @@ func (g *Gateway) ListKeys(ctx context.Context) ([]Key, error) { return g.store.
 
 // RevokeKey revokes a key by name.
 func (g *Gateway) RevokeKey(ctx context.Context, name string) error {
+	if name == AgentKeyName {
+		return refuse(http.StatusBadRequest, "%s is the box's agent key; it is replaced by running hatchyard up --rotate-agent-key on the box, not revoked here", AgentKeyName)
+	}
 	if err := g.store.RevokeKey(name); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("no key named %q", name)

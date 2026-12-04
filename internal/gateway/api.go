@@ -103,6 +103,11 @@ func (g *Gateway) apiListKeys(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) apiRevokeKey(w http.ResponseWriter, r *http.Request) {
 	if err := g.RevokeKey(r.Context(), r.PathValue("name")); err != nil {
+		var qe *queueError
+		if errors.As(err, &qe) {
+			writeQueueError(w, err)
+			return
+		}
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}

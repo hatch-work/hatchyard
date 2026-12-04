@@ -428,15 +428,44 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 // hash replaces the agent key: every other active key with the agent grant
 // is revoked. The hash comes from HATCHYARD_AGENT_KEY_SHA256, which only
 // the installer on the box sets; no route can make an agent key.
+//
+// An error here must never stop the gateway: the caller logs it and serves
+// without an agent key, and hatchyard up on the box makes a new one.
 func (g *Gateway) BootstrapAgentKey(ctx context.Context, hash string) error {
 	if k, err := g.store.KeyByHash(hash); err == nil {
 		if !k.Revoked && IsAgent(k) {
 			return nil
 		}
-		return errors.New("HATCHYARD_AGENT_KEY_SHA256 names a key that is revoked or is not the agent's; run hatchyard up on the box to make a new agent key")
+		return errors.New("the agent key named by HATCHYARD_AGENT_KEY_SHA256 was revoked or is not the agent's, so the gateway runs without an agent key; run hatchyard up --rotate-agent-key on the box to make a new one")
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	if err := g.RevokeAgentKeys(ctx); err != nil {
+		return err
+	}
+	keys, err := g.store.ListKeys()
+	if err != nil {
+		return err
+	}
+	// The name is kept for the agent; a key that took it before it was
+	// kept gives it up.
+	for _, k := range keys {
+		if !k.Revoked && k.Name == AgentKeyName {
+			if err := g.store.RevokeKey(k.Name); err != nil {
+				return err
+			}
+			g.audit(ctx, "", "keys.revoke", fmt.Sprintf(`{"name":%q,"reason":"the name is kept for the agent key"}`, k.Name), StatusOK, "")
+		}
+	}
+	if _, err := g.store.InsertKey(AgentKeyName, hash, []string{AgentGrant}); err != nil {
+		return fmt.Errorf("the agent key could not be stored, so the gateway runs without one: %w", err)
+	}
+	return nil
+}
+
+// RevokeAgentKeys revokes every active key with the agent grant: the
+// gateway was started without an agent key hash, so no agent key may work.
+func (g *Gateway) RevokeAgentKeys(ctx context.Context) error {
 	keys, err := g.store.ListKeys()
 	if err != nil {
 		return err
@@ -448,13 +477,23 @@ func (g *Gateway) BootstrapAgentKey(ctx context.Context, hash string) error {
 			}
 		}
 	}
-	if _, err := g.store.InsertKey(AgentKeyName, hash, []string{AgentGrant}); err != nil {
-		if errors.Is(err, store.ErrNameTaken) {
-			return fmt.Errorf("a key named %s already exists and is not the agent's; revoke it, then restart the gateway", AgentKeyName)
-		}
-		return err
-	}
 	return nil
+}
+
+// AgentKeyLive reports whether the key with this hash is the gateway's
+// active agent key. hatchyard up asks it to know whether to make a new one.
+func (g *Gateway) AgentKeyLive(hash string) bool {
+	k, err := g.store.KeyByHash(hash)
+	return err == nil && !k.Revoked && IsAgent(k)
+}
+
+func (g *Gateway) apiAgentKeyStatus(w http.ResponseWriter, r *http.Request) {
+	hash := r.URL.Query().Get("sha256")
+	if len(hash) != 64 {
+		writeError(w, http.StatusBadRequest, "sha256 must be the key's SHA-256 as 64 hex characters")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"active": g.AgentKeyLive(hash)})
 }
 
 // queueRecipe validates a {kind: recipe} request and fills in what comes

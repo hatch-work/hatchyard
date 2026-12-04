@@ -13,6 +13,8 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
+	// Whether a key is the live agent key (by hash; the key is never sent).
+	mux.HandleFunc("GET /api/agent-key", g.apiAgentKeyStatus)
 }
 
 // registerAgentRoutes adds the agent's routes to the gateway's top mux,

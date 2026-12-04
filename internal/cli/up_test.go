@@ -39,6 +39,10 @@ type fakeUpCluster struct {
 	// installIDURL and installIDKey are what GET /api/install was asked with.
 	installIDURL, installIDKey string
 	installIDErr               error
+	// agentRotations records the rotate argument of each agent key call;
+	// agentInactive makes the gateway say the saved agent key is not live.
+	agentRotations []bool
+	agentInactive  bool
 }
 
 func (f *fakeUpCluster) called(name string) bool {
@@ -122,11 +126,18 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 		}
 		return "inst-from-up", nil
 	}
-	upDeps.ensureAgentKey = func(ctx context.Context, k *cluster.Kube, haveKey bool) (string, error) {
+	upDeps.ensureAgentKey = func(ctx context.Context, k *cluster.Kube, haveKey, rotate bool) (string, error) {
+		f.agentRotations = append(f.agentRotations, rotate)
+		if rotate {
+			return "hy_agentkeyrotated", nil
+		}
 		if haveKey {
 			return "", nil
 		}
 		return "hy_agentkeyfortests", nil
+	}
+	upDeps.agentKeyActive = func(ctx context.Context, url, opKey, hash string) (bool, error) {
+		return !f.agentInactive, nil
 	}
 	return f
 }

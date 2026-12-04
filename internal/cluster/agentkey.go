@@ -21,13 +21,16 @@ import (
 // The agent key is the only key that can read the credential values the
 // console pushes for apps. It is made here, on the box, and never through
 // the gateway's API, so the operator key the console holds cannot get one.
-func EnsureAgentKey(ctx context.Context, k *Kube, haveKey bool) (string, error) {
+//
+// rotate makes a new key even when both are there: for --rotate-agent-key,
+// or when the gateway says the saved key is not its live agent key.
+func EnsureAgentKey(ctx context.Context, k *Kube, haveKey, rotate bool) (string, error) {
 	secrets := k.typed.CoreV1().Secrets(gatewayNamespace)
 	got, err := secrets.Get(ctx, gatewayBootSecret, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("could not read the gateway's bootstrap secret: %w", err)
 	}
-	if haveKey && sha256HexPattern.Match(got.Data[gatewayAgentKey]) {
+	if !rotate && haveKey && sha256HexPattern.Match(got.Data[gatewayAgentKey]) {
 		return "", nil
 	}
 	key, hash, err := newOperatorKey()
