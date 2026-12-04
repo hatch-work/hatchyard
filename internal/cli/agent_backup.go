@@ -160,3 +160,51 @@ func (s engineSnapshots) Snapshot(ctx context.Context, app gateway.App, reason s
 	env.save(ctx, st, s.log)
 	return true, errors.Join(errs...)
 }
+
+// snapshotTool backs a platform tool up before an upgrade or a purge
+// (section 6 of the backups spec). A failed backup stops a purge
+// (required) and is only reported otherwise. A box where backups cannot
+// run, or are not set up, goes on as before. Tests replace it.
+var snapshotTool = func(ctx context.Context, dir, name, reason string, required bool, log func(string)) error {
+	env, err := newBackupEnv(dir, log)
+	if err != nil {
+		log("Backups cannot run on this box (" + sentence(err) + "), so no copy of " + name + " was taken first.")
+		return nil
+	}
+	if err := env.runner.Load(ctx); errors.Is(err, backup.ErrNotConfigured) {
+		log("Backups are not set up on this stack, so no copy of " + name + " was taken first.")
+		return nil
+	} else if err != nil {
+		return toolSnapshotFailed(name, err, required, log)
+	}
+	cat, err := bundles.NewCatalog(catalogFS)
+	if err != nil {
+		return err
+	}
+	m, _, err := cat.Get(name)
+	if err != nil {
+		return err
+	}
+	it, ok := backup.ToolItem(m)
+	if !ok {
+		return nil // it keeps nothing worth a backup
+	}
+	log("Taking a backup of " + it.Title + " first…")
+	snap, err := env.runner.Backup(ctx, it, reason)
+	st, _ := backup.LoadStatus(dir)
+	backup.Record(&st, it.ID, snap, err, env.now())
+	env.save(ctx, st, log)
+	if err != nil {
+		return toolSnapshotFailed(name, err, required, log)
+	}
+	log("Backed up " + it.Title + " as snapshot " + shortID(snap.ID) + ".")
+	return nil
+}
+
+func toolSnapshotFailed(name string, err error, required bool, log func(string)) error {
+	if required {
+		return fmt.Errorf("nothing was deleted, because the backup of %s taken first failed: %s", name, sentence(err))
+	}
+	log("The backup of " + name + " taken first failed (" + sentence(err) + "); going on, since its data stays on the box.")
+	return nil
+}

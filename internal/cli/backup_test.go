@@ -51,7 +51,9 @@ func (c *backupFakeCluster) DeleteSecret(_ context.Context, ns, name string) err
 func (c *backupFakeCluster) ApplyNetworkPolicy(context.Context, *networkingv1.NetworkPolicy) error {
 	return nil
 }
-func (c *backupFakeCluster) PodFor(context.Context, string, string) (string, error) { return "pod", nil }
+func (c *backupFakeCluster) PodFor(context.Context, string, string) (string, error) {
+	return "pod", nil
+}
 func (c *backupFakeCluster) Exec(_ context.Context, _, _, _ string, _ []string, stdin io.Reader, stdout io.Writer) error {
 	if stdin != nil {
 		b, _ := io.ReadAll(stdin)

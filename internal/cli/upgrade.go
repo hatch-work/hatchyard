@@ -89,6 +89,14 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 		return fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name)
 	}
 	newer := m.Revision > rec.Revision
+	if newer {
+		ctx, stop := start()
+		err := snapshotTool(ctx, dir, name, "pre-upgrade", false, func(s string) { fmt.Fprintln(io.Stdout, s) })
+		stop()
+		if err != nil {
+			return err
+		}
+	}
 	if !newer {
 		ctx, stop := start()
 		defer stop()

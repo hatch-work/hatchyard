@@ -41,7 +41,9 @@ type backupGateway interface {
 
 type backupClients struct{ op, agent *client.Client }
 
-func (c backupClients) ListApps(ctx context.Context) ([]gateway.App, error) { return c.op.ListApps(ctx) }
+func (c backupClients) ListApps(ctx context.Context) ([]gateway.App, error) {
+	return c.op.ListApps(ctx)
+}
 func (c backupClients) ListBundles(ctx context.Context) ([]gateway.Bundle, error) {
 	return c.op.ListBundles(ctx)
 }

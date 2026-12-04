@@ -78,6 +78,14 @@ func removeBundle(start ctxFunc, io IO, dir, name string, purge, yes bool) error
 	if _, ok := env.cfg.Bundles[name]; !ok && !purge {
 		return fmt.Errorf("%s is not installed. See what is installed with: hatchyard status", name)
 	}
+	if purge {
+		ctx, stop := start()
+		err := snapshotTool(ctx, dir, name, "pre-remove", true, func(s string) { fmt.Fprintln(io.Stdout, s) })
+		stop()
+		if err != nil {
+			return err
+		}
+	}
 	for _, o := range env.installed() {
 		if m, _, err := env.catalog.Get(o); err == nil && o != name && slices.Contains(m.Requires, name) {
 			return fmt.Errorf("%s uses %s. Remove %s first.", o, name, o)
