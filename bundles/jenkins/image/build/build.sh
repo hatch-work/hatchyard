@@ -8,6 +8,7 @@
 #   docker-config   write the registry credential for kaniko to the given path
 #   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
 #   report          verdict under the policy; hatchyard/build commit status; fails when blocked
+#   pull-secret     give the application's namespace the registry credential (Secret gitea-registry)
 #   deploy          set the image on the ArgoCD application and sync it (refuses a blocked image)
 #   notify          send out/summary.json to the gateway; best effort
 #   unposted-error  a build that broke before report: tell Gitea
@@ -106,6 +107,47 @@ PYEOF
   echo "build: application $app is being updated to the new image"
 }
 
+# pull-secret: the application's namespace (read from ArgoCD) gets the
+# registry credential as the Secret gitea-registry, and its default service
+# account pulls with it. Namespace, that one Secret and that one service
+# account are all this touches; the cluster's admission policy for the
+# pipeline's account (clusterAccess app-pull-secrets) holds it to exactly that.
+pull_secret() {
+  : "${ARGOCD_URL:?}" "${ARGOCD_TOKEN:?}" "${REGISTRY:?}" "${REGISTRY_PULL_USER:?}" "${REGISTRY_PULL_TOKEN:?}" "${REPO_FULL_NAME:?}"
+  local app=${APP:-${REPO_FULL_NAME##*/}} sa=${K8S_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount} api=${K8S_API:-https://kubernetes.default.svc}
+  local ns token code i
+  ns=$(curl -fsS -H "Authorization: Bearer $ARGOCD_TOKEN" "$ARGOCD_URL/api/v1/applications/$app"     | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["spec"].get("destination", {}).get("namespace", ""))') || die "could not read application $app from ArgoCD"
+  [ -n "$ns" ] || die "application $app names no destination namespace"
+  token=$(cat "$sa/token")
+  local ca=()
+  [ -f "$sa/ca.crt" ] && ca=(--cacert "$sa/ca.crt")
+  kube() { # method path body-file content-type -> status code
+    curl -sS -o "$OUT/kube-answer.json" -w '%{http_code}' "${ca[@]}" -X "$1" -H "Authorization: Bearer $token"       -H "Content-Type: $4" --data-binary @"$3" "$api$2" || echo 000
+  }
+  "$PY" -c 'import json,sys; print(json.dumps({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": sys.argv[1]}}))' "$ns" > "$OUT/namespace.json"
+  code=$(kube POST /api/v1/namespaces "$OUT/namespace.json" application/json)
+  case "$code" in 200|201|409) ;; *) die "could not create the namespace $ns (status $code)" ;; esac
+  "$PY" - "$ns" "$REGISTRY" "$REGISTRY_PULL_USER" "$REGISTRY_PULL_TOKEN" > "$OUT/pull-secret.json" <<'PYEOF'
+import base64, json, sys
+ns, registry, user, token = sys.argv[1:5]
+config = json.dumps({"auths": {registry: {"auth": base64.b64encode(f"{user}:{token}".encode()).decode()}}})
+print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "gitea-registry", "namespace": ns},
+                  "type": "kubernetes.io/dockerconfigjson", "data": {".dockerconfigjson": base64.b64encode(config.encode()).decode()}}))
+PYEOF
+  code=$(kube PATCH "/api/v1/namespaces/$ns/secrets/gitea-registry?fieldManager=hatchyard-build&force=true" "$OUT/pull-secret.json" application/apply-patch+yaml)
+  rm -f "$OUT/pull-secret.json"
+  case "$code" in 200|201) ;; *) die "could not write the registry credential into $ns (status $code)" ;; esac
+  # The default service account appears a moment after its namespace.
+  "$PY" -c 'import json; print(json.dumps({"imagePullSecrets": [{"name": "gitea-registry"}]}))' > "$OUT/sa-patch.json"
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    code=$(kube PATCH "/api/v1/namespaces/$ns/serviceaccounts/default" "$OUT/sa-patch.json" application/strategic-merge-patch+json)
+    [ "$code" = 200 ] && break
+    sleep 2
+  done
+  [ "$code" = 200 ] || die "could not point the default service account of $ns at the credential (status $code)"
+  echo "build: namespace $ns can pull from $REGISTRY"
+}
+
 notify() {
   bash "$AUDIT/audit.sh" notify
 }
@@ -123,6 +165,7 @@ for step in "$@"; do
     docker-config) shift; docker_config "${1:?path}"; break ;;
     scan) scan ;;
     report) report ;;
+    pull-secret) pull_secret ;;
     deploy) deploy ;;
     notify) notify ;;
     pending) status pending "Hatchyard is building this version" ;;

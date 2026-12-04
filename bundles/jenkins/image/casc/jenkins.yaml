@@ -61,6 +61,12 @@ credentials:
               id: "argocd"
               description: "The ArgoCD account token the build pipeline uses to set an image and sync"
               secret: "${ARGOCD_TOKEN:-}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "registry-pull"
+              description: "Gitea: read packages only; handed to application namespaces so they can pull images"
+              username: "${REGISTRY_PULL_USER:-hatchyard-deploy}"
+              password: "${REGISTRY_PULL_TOKEN:-}"
 
 jobs:
   - file: /usr/share/jenkins/ref/casc/jobs.groovy

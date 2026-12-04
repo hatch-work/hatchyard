@@ -81,6 +81,14 @@ pipeline {
                 }
             }
         }
+        stage('Pull secret') {
+            steps {
+                withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN'),
+                                 usernamePassword(credentialsId: 'registry-pull', usernameVariable: 'REGISTRY_PULL_USER', passwordVariable: 'REGISTRY_PULL_TOKEN')]) {
+                    sh 'bash "$BUILD/build.sh" pull-secret'
+                }
+            }
+        }
         stage('Deploy') {
             steps {
                 withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN')]) {

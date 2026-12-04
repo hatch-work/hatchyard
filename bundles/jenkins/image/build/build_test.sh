@@ -75,6 +75,35 @@ start_fake "$tmp/err.jsonl"
 stop_fake
 grep -q '"state": "error"' "$tmp/err.jsonl" || { echo "build_test: missing scan state"; cat "$tmp/err.jsonl"; exit 1; }
 
+# pull-secret: the app's namespace (from the ArgoCD application) gets the
+# registry credential as gitea-registry and its default service account uses
+# it. The Kubernetes API is the fake too; the token never reaches the output.
+mkdir -p "$tmp/sa" && printf 'k8s-sa-token' > "$tmp/sa/token" && printf 'jenkins' > "$tmp/sa/namespace"
+start_fake "$tmp/pull.jsonl"
+( cd "$tmp" && env "${base[@]}" GITEA_URL="http://127.0.0.1:$port" ARGOCD_URL="http://127.0.0.1:$port" ARGOCD_TOKEN=at-secret-3     K8S_API="http://127.0.0.1:$port" K8S_SA_DIR="$tmp/sa" REGISTRY_PULL_USER=hatchyard-deploy REGISTRY_PULL_TOKEN=pull-secret-9     bash "$here/build.sh" pull-secret > "$tmp/pull.log" 2>&1 ) || { echo "build_test: pull-secret failed"; cat "$tmp/pull.log"; stop_fake; exit 1; }
+stop_fake
+grep -q 'pull-secret-9' "$tmp/pull.log" && { echo "build_test: the pull token leaked into the output"; exit 1; }
+python3 - "$tmp/pull.jsonl" <<'PYEOF' || exit 1
+import base64, json, sys
+reqs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+def body(r):
+    return json.loads(r["body"]) if isinstance(r["body"], str) else r["body"]
+k8s = [r for r in reqs if r["auth"] == "Bearer k8s-sa-token"]
+paths = [(r["method"], r["path"].split("?")[0]) for r in k8s]
+assert ("POST", "/api/v1/namespaces") in paths, paths
+ns = next(r for r in k8s if r["path"].split("?")[0] == "/api/v1/namespaces")
+assert body(ns)["metadata"]["name"] == "site", ns["body"]
+sec = next(r for r in k8s if r["path"].split("?")[0] == "/api/v1/namespaces/site/secrets/gitea-registry")
+assert sec["method"] == "PATCH", sec
+sb = body(sec)
+assert sb["type"] == "kubernetes.io/dockerconfigjson", sb
+cfg = json.loads(base64.b64decode(sb["data"][".dockerconfigjson"]))
+assert base64.b64decode(cfg["auths"]["gitea.example"]["auth"]) == b"hatchyard-deploy:pull-secret-9", cfg
+sa = next(r for r in k8s if r["path"].split("?")[0] == "/api/v1/namespaces/site/serviceaccounts/default")
+assert sa["method"] == "PATCH" and {"name": "gitea-registry"} in body(sa)["imagePullSecrets"], sa
+print("build_test: pull-secret requests ok")
+PYEOF
+
 for f in "$here"/*.sh; do bash -n "$f" || { echo "build_test: $f does not parse"; exit 1; }; done
 python3 -c 'import yaml' 2>/dev/null && python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$here/kaniko-pod.yaml" || true
 rm -rf "$tmp"

@@ -37,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
         self._record()
         if self.path.startswith("/api/v1/applications/"):
             name = self.path.rsplit("/", 1)[-1]
-            self._answer({"metadata": {"name": name}, "spec": {"source": {"repoURL": "https://gitea.example/acme/site-deploy.git", "path": ".", "kustomize": {"images": ["old=gitea.example/acme/site:old"]}}}})
+            self._answer({"metadata": {"name": name}, "spec": {"destination": {"namespace": "site"}, "source": {"repoURL": "https://gitea.example/acme/site-deploy.git", "path": ".", "kustomize": {"images": ["old=gitea.example/acme/site:old"]}}}})
             return
         self._answer({})
 
