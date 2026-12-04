@@ -31,4 +31,4 @@ jobs:
             exit 1
           fi
       - name: Check shell scripts parse
-        run: find deploy bundles -name '*.sh' -exec sh -n {} \;
+        run: find deploy bundles -name '*.sh' -print0 | xargs -0 -n1 sh -n
