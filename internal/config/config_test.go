@@ -223,3 +223,13 @@ func TestLoadPolicyRejectsNonPositiveLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadInstallParentIsFileMeansNotInstalled(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "plain-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadInstall(filepath.Join(file, "sub")); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("got %v, want ErrNotInstalled", err)
+	}
+}

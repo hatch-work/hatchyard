@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -70,7 +71,8 @@ func Dir() string {
 func LoadInstall(dir string) (*Install, error) {
 	path := filepath.Join(dir, installFile)
 	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	// ENOTDIR: a parent of the config dir is a plain file, so nothing is installed here.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, ErrNotInstalled
 	}
 	if err != nil {
