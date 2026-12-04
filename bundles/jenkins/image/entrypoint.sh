@@ -1,11 +1,10 @@
 #!/bin/bash
-# The persistent volume at /var/jenkins_home may arrive owned by root. Give it
-# to the jenkins user (top level only: everything inside is created by Jenkins
-# itself) and start Jenkins the way the official image does.
+# Refuses to start without a sign-in, then starts Jenkins the way the official
+# image does. Runs as the jenkins user; the volume is writable through the
+# pod's fsGroup, so nothing here needs root.
 set -e
 if [ -z "${JENKINS_ADMIN_PASSWORD:-}" ]; then
   echo "Hatchyard CI: JENKINS_ADMIN_PASSWORD is not set; not starting without a sign-in." >&2
   exit 1
 fi
-chown jenkins:jenkins /var/jenkins_home
-exec gosu jenkins /usr/bin/tini -- /usr/local/bin/jenkins.sh "$@"
+exec /usr/bin/tini -- /usr/local/bin/jenkins.sh "$@"

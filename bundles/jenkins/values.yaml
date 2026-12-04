@@ -58,13 +58,21 @@ controller:
   resources:
     requests: { cpu: "250m", memory: "1Gi" }
     limits: { cpu: "2", memory: "3Gi" }
+  # Jenkins runs as its own user; the volume is writable through fsGroup.
+  # The root filesystem stays writable because the scanners keep caches
+  # under /opt and /tmp.
   containerSecurityContext:
-    runAsUser: 0
-    runAsGroup: 0
+    runAsUser: 1000
+    runAsGroup: 1000
     readOnlyRootFilesystem: false
     allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
   podSecurityContextOverride:
-    runAsNonRoot: false
+    runAsNonRoot: true
+    runAsUser: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
     seccompProfile:
       type: RuntimeDefault
   healthProbes: true

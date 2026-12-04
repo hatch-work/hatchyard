@@ -10,7 +10,7 @@ ARG SEMGREP_VERSION=1.183.0
 
 USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git gosu python3 python3-venv \
+ && apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-venv \
  && rm -rf /var/lib/apt/lists/*
 
 # gitleaks (secrets) and trivy (known vulnerabilities, Dockerfile checks, image scans).
@@ -53,9 +53,7 @@ ENV CASC_JENKINS_CONFIG=/usr/share/jenkins/ref/casc \
     JENKINS_OPTS="--httpPort=8080"
 EXPOSE 8080
 
-# The volume may arrive owned by root; the entrypoint hands it to the jenkins
-# user and drops privileges.
-USER root
-COPY entrypoint.sh /usr/local/bin/hatchyard-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/hatchyard-entrypoint.sh
+# Runs as the jenkins user from the start; the chart's fsGroup makes the
+# volume writable. Nothing in this image needs root at run time.
+COPY --chown=jenkins:jenkins --chmod=0755 entrypoint.sh /usr/local/bin/hatchyard-entrypoint.sh
 ENTRYPOINT ["/usr/local/bin/hatchyard-entrypoint.sh"]
