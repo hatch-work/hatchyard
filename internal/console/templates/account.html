@@ -1,0 +1,22 @@
+{{define "content"}}<p>You are signed in as <strong>{{.Account.Email}}</strong>.</p>
+<section class="card">
+  <h2>Change password</h2>
+  <form method="post" action="/account/password">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="username" value="{{.Account.Email}}" autocomplete="username">
+    <label for="current">Current password</label>
+    <input id="current" name="current" type="password" autocomplete="current-password" required>
+    <label for="new">New password (at least 12 characters)</label>
+    <input id="new" name="new" type="password" autocomplete="new-password" minlength="12" required>
+    <button type="submit">Change password</button>
+  </form>
+  <p class="hint">Changing your password signs you out of your other browsers.</p>
+</section>
+<section class="card">
+  <h2>Sign out everywhere</h2>
+  <form method="post" action="/signout-everywhere">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="secondary">Sign out everywhere</button>
+  </form>
+  <p class="hint">This ends this account's sessions on every browser, including this one.</p>
+</section>{{end}}

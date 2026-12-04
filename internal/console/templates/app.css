@@ -79,3 +79,7 @@ button.secondary { background: transparent; color: var(--accent); border: 1px so
   padding: 0.6rem 0.8rem;
 }
 .hint { color: var(--muted); font-size: 0.9rem; }
+.notice { background: var(--card); border: 1px solid var(--accent); padding: 0.6rem 0.8rem; border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+code { word-break: break-all; }

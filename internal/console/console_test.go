@@ -452,7 +452,7 @@ func TestSignInRateLimits(t *testing.T) {
 	x := e.browser("192.0.2.70")
 	for i := 1; i <= 5; i++ {
 		rec := x.signIn("a@example.test", "wrong password")
-		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "do not match") {
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "That email or password is wrong.") {
 			t.Fatalf("failure %d: %d %s", i, rec.Code, rec.Body.String())
 		}
 	}

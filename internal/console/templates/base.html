@@ -9,10 +9,11 @@
 <body>
 <header class="top">
   <a class="brand" href="/">Hatchyard console</a>
-  {{if .Account}}<span class="who">Signed in as {{.Account.Email}}{{if .Account.Admin}} (admin){{end}}</span>{{end}}
+  {{if .Account}}<span class="who">Signed in as {{.Account.Email}}{{if .Account.Admin}} (admin){{end}} · <a href="/account">Account</a>{{if .Account.Admin}} · <a href="/admin">Admin</a>{{end}}</span>{{end}}
 </header>
 <main>
 <h1>{{.Title}}</h1>
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{template "content" .}}
 </main>

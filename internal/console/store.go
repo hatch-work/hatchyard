@@ -69,6 +69,21 @@ CREATE TABLE audit (
   detail     TEXT NOT NULL DEFAULT ''
 );
 `,
+	`
+ALTER TABLE accounts ADD COLUMN last_signin_at TEXT;   -- RFC 3339 UTC, NULL until first sign-in
+
+-- Invite links. Only the SHA-256 of the token is stored; used_at is set once.
+CREATE TABLE invites (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL UNIQUE,
+  email_lock TEXT NOT NULL DEFAULT '',     -- lower case; '' means any email
+  created_by INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at    TEXT,
+  used_by    INTEGER REFERENCES accounts(id) ON DELETE SET NULL
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -147,6 +162,7 @@ type Account struct {
 	Admin        bool
 	Disabled     bool
 	CreatedAt    time.Time
+	LastSignInAt time.Time // zero until the first sign-in
 }
 
 func insertAccount(q interface {
@@ -175,19 +191,25 @@ func boolInt(b bool) int {
 	return 0
 }
 
-const accountColumns = `id, email, password_hash, admin, disabled, created_at`
+const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at`
 
-func scanAccount(row *sql.Row) (Account, error) {
+type rowScanner interface{ Scan(...any) error }
+
+func scanAccount(row rowScanner) (Account, error) {
 	var a Account
 	var admin, disabled int
 	var created string
-	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created); err != nil {
+	var last sql.NullString
+	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Account{}, ErrNotFound
 		}
 		return Account{}, err
 	}
 	a.Admin, a.Disabled, a.CreatedAt = admin == 1, disabled == 1, parseTS(created)
+	if last.Valid {
+		a.LastSignInAt = parseTS(last.String)
+	}
 	return a, nil
 }
 

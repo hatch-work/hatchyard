@@ -1,0 +1,9 @@
+{{define "content"}}<p>You were invited to this console. Choose your email and a password to create your account.</p>
+<form method="post" action="/invite/{{.Token}}" class="card">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" autocomplete="username" required value="{{.Email}}"{{if .EmailLocked}} readonly{{end}}>
+  <label for="password">Password (at least 12 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+  <button type="submit">Create my account</button>
+</form>{{end}}

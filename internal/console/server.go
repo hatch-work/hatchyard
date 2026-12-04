@@ -96,7 +96,7 @@ func New(cfg Config) (*Server, error) {
 	if s.log == nil {
 		s.log = io.Discard
 	}
-	for _, page := range []string{"signin", "setup", "home", "message"} {
+	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -167,6 +167,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /setup", s.setupSubmit)
 	mux.HandleFunc("GET /signin", s.signInPage)
 	mux.HandleFunc("POST /signin", s.signInSubmit)
+	mux.HandleFunc("GET /invite/{token}", s.invitePage)
+	mux.HandleFunc("POST /invite/{token}", s.inviteSubmit)
+	mux.HandleFunc("GET /account", s.requireSession(s.accountPage))
+	mux.HandleFunc("POST /account/password", s.requireSession(s.changePassword))
+	mux.HandleFunc("GET /admin", s.requireAdmin(s.adminPage))
+	mux.HandleFunc("POST /admin/invites", s.requireAdmin(s.createInvite))
+	mux.HandleFunc("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
+	mux.HandleFunc("POST /admin/accounts/{id}/enable", s.requireAdmin(s.enableAccount))
 	mux.HandleFunc("POST /signout", s.requireSession(s.signOut))
 	mux.HandleFunc("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
 	mux.HandleFunc("GET /{$}", s.requireSession(s.home))
@@ -213,6 +221,15 @@ func (s *Server) recovery(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loggablePath is a request path that is safe to write to a log: an invite
+// link's token is part of its path, so everything after /invite/ is dropped.
+func loggablePath(p string) string {
+	if strings.HasPrefix(p, "/invite/") {
+		return "/invite/(token hidden)"
+	}
+	return p
 }
 
 // sessionAndCSRF loads the session, then refuses any state-changing request
@@ -277,6 +294,14 @@ type page struct {
 	Error   string
 	Message string
 	Email   string
+	Notice  string
+	// Invite sign-up.
+	Token       string
+	EmailLocked bool
+	// Admin page.
+	Accounts []accountRow
+	Invites  []inviteRow
+	NewLink  string
 }
 
 // render executes a page into a buffer first, so a template error is a clean
@@ -325,6 +350,10 @@ func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, http.StatusOK, "signin", page{Title: "Sign in", CSRF: tok})
 }
 
+// signInWrong is the only thing a failed sign-in ever says: an unknown email,
+// a wrong password and a turned-off account look the same.
+const signInWrong = "That email or password is wrong."
+
 func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 	email := normalizeEmail(r.PostForm.Get("email"))
 	password := r.PostForm.Get("password")
@@ -361,14 +390,14 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	good := false
-	if err == nil && len(password) <= maxPasswordLen {
+	if err == nil && !acct.Disabled && len(password) <= maxPasswordLen {
 		if s.onVerify != nil {
 			s.onVerify()
 		}
 		good, err = verifyPassword(r.Context(), acct.PasswordHash, password)
 	} else {
 		// Spend the same time as a real check, so timing does not tell which
-		// emails have accounts.
+		// emails have accounts or which are turned off.
 		var dummy string
 		if dummy, err = s.dummyHash(r.Context()); err == nil {
 			_, err = verifyPassword(r.Context(), dummy, password[:min(len(password), maxPasswordLen)])
@@ -385,15 +414,18 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if !good {
 		s.audit(0, "signin_failed", "")
-		again(http.StatusUnauthorized, "That email and password do not match. Check them and try again.")
+		again(http.StatusUnauthorized, signInWrong)
 		return
 	}
 	// A correct password takes back this attempt's reservation only; the
 	// failures already counted for the account and the address stay.
 	s.limits.release(res)
-	if acct.Disabled {
-		again(http.StatusForbidden, "This account is turned off. Ask an admin of this console to turn it back on.")
+	if acct.Disabled { // not reached: a turned-off account never gets a real check
+		again(http.StatusUnauthorized, signInWrong)
 		return
+	}
+	if err := s.store.TouchSignIn(acct.ID, now); err != nil {
+		panic(err)
 	}
 	if err := s.startSession(w, r, acct.ID); err != nil {
 		panic(err)

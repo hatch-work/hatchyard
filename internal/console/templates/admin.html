@@ -1,0 +1,31 @@
+{{define "content"}}<section class="card">
+  <h2>Invite someone</h2>
+  <form method="post" action="/admin/invites">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="email">Only this email may use it (optional)</label>
+    <input id="email" name="email" type="email" autocomplete="off">
+    <button type="submit">Make an invite link</button>
+  </form>
+  {{if .NewLink}}<p>Send this link to the person. It is shown only once:</p>
+  <p><code>{{.NewLink}}</code></p>{{end}}
+</section>
+<section class="card">
+  <h2>Invites</h2>
+  {{if .Invites}}<table>
+    <tr><th>For</th><th>Made</th><th>Expires</th><th>State</th></tr>
+    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td>{{.Status}}</td></tr>
+    {{end}}
+  </table>{{else}}<p class="hint">No invites yet.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Accounts</h2>
+  <table>
+    <tr><th>Email</th><th>Created</th><th>Last sign-in</th><th>State</th><th></th></tr>
+    {{range $.Accounts}}<tr>
+      <td>{{.Email}}{{if .Admin}} (admin){{end}}</td><td>{{.Created}}</td><td>{{.LastSignIn}}</td>
+      <td>{{if .Disabled}}turned off{{else}}on{{end}}</td>
+      <td>{{if .Self}}{{else if .Disabled}}<form method="post" action="/admin/accounts/{{.ID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn on</button></form>{{else}}<form method="post" action="/admin/accounts/{{.ID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn off</button></form>{{end}}</td>
+    </tr>
+    {{end}}
+  </table>
+</section>{{end}}
