@@ -305,6 +305,26 @@ func TestDefaultGatewayImage(t *testing.T) {
 	}
 }
 
+func TestDefaultGatewayImageUsesPinnedDigest(t *testing.T) {
+	savedV, savedG := Version, GatewayImage
+	t.Cleanup(func() { Version, GatewayImage = savedV, savedG })
+	Version = "v1.2.3"
+	GatewayImage = "ghcr.io/hatch-work/hatchyard@sha256:" + strings.Repeat("ab", 32)
+	if img, err := defaultGatewayImage(""); err != nil || img != GatewayImage {
+		t.Fatalf("%q %v", img, err)
+	}
+}
+
+func TestDefaultGatewayImageFlagWins(t *testing.T) {
+	savedV, savedG := Version, GatewayImage
+	t.Cleanup(func() { Version, GatewayImage = savedV, savedG })
+	Version = "v1.2.3"
+	GatewayImage = "ghcr.io/hatch-work/hatchyard@sha256:" + strings.Repeat("ab", 32)
+	if img, err := defaultGatewayImage("my/img:1"); err != nil || img != "my/img:1" {
+		t.Fatalf("%q %v", img, err)
+	}
+}
+
 func TestIngressClassFlagIsGone(t *testing.T) {
 	for _, verb := range [][]string{{"add", "gitea"}, {"status"}, {"upgrade"}} {
 		f := installFakes(t)

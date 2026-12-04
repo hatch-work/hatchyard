@@ -488,6 +488,9 @@ func defaultGatewayImage(flag string) (string, error) {
 	if flag != "" {
 		return flag, nil
 	}
+	if GatewayImage != "" {
+		return GatewayImage, nil
+	}
 	if Version == "dev" {
 		return "", errors.New("This is a development build of hatchyard, so it does not know which gateway image to install. Name one with --gateway-image, for example: --gateway-image " + gatewayImageRepo + ":v0.2.0")
 	}

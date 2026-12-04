@@ -12,6 +12,11 @@ import (
 // Version is the build version, set by the release pipeline with -ldflags.
 var Version = "dev"
 
+// GatewayImage is the gateway image this binary installs, pinned by digest.
+// The release pipeline sets it with -ldflags to
+// ghcr.io/hatch-work/hatchyard@sha256:<digest>. Empty in other builds.
+var GatewayImage = ""
+
 // IO is what a command writes to. Commands never touch os.Stdout directly, so
 // tests can capture their output.
 type IO struct {
