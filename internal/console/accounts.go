@@ -14,6 +14,8 @@ const inviteLife = 7 * 24 * time.Hour
 
 const maxEmailLen = 320
 
+const inviteEmailRefused = "That invite can't be used with this email. Ask for a new invite or sign in."
+
 // accountRow and inviteRow are what the admin page draws.
 type accountRow struct {
 	ID         int64
@@ -94,7 +96,7 @@ func (s *Server) inviteSubmit(w http.ResponseWriter, r *http.Request) {
 		s.render(w, status, "invite", page{Title: "Create your account", CSRF: csrf, Token: token, Email: email, EmailLocked: inv.EmailLock != "", Error: msg})
 	}
 	if inv.EmailLock != "" && email != inv.EmailLock {
-		again(http.StatusForbidden, "This invite is for a different email address. Use the address the admin invited.")
+		again(http.StatusForbidden, inviteEmailRefused)
 		return
 	}
 	if !validEmail(email) {
@@ -120,10 +122,12 @@ func (s *Server) inviteSubmit(w http.ResponseWriter, r *http.Request) {
 		s.inviteBad(w)
 		return
 	case errors.Is(err, ErrInviteEmail):
-		again(http.StatusForbidden, "This invite is for a different email address. Use the address the admin invited.")
+		again(http.StatusForbidden, inviteEmailRefused)
 		return
 	case errors.Is(err, ErrEmailTaken):
-		again(http.StatusConflict, "An account with that email already exists. Sign in instead, or use another address. The invite is still unused.")
+		// Same answer as any other failed sign-up, so it does not reveal
+		// which emails have accounts. The invite stays unused.
+		again(http.StatusForbidden, inviteEmailRefused)
 		return
 	case err != nil:
 		panic(err)
@@ -289,7 +293,10 @@ func (s *Server) setDisabled(w http.ResponseWriter, r *http.Request, disabled bo
 		s.renderAdmin(w, r, http.StatusBadRequest, "You cannot turn off your own account.", "", "")
 		return
 	}
-	if err := s.store.SetDisabled(id, disabled); errors.Is(err, ErrNotFound) {
+	if err := s.store.SetDisabled(id, disabled); errors.Is(err, ErrLastAdmin) {
+		s.renderAdmin(w, r, http.StatusBadRequest, "That is the last turned-on admin. Turn on or make another admin first, so someone can still run the console.", "", "")
+		return
+	} else if errors.Is(err, ErrNotFound) {
 		s.message(w, http.StatusNotFound, "Account not found", "There is no such account.")
 		return
 	} else if err != nil {

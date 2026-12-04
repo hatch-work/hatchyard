@@ -7,8 +7,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var inviteLinkRe = regexp.MustCompile(`<code>(https://[^<]+/invite/([A-Za-z0-9_-]+))</code>`)
@@ -374,3 +376,99 @@ func TestInviteTokenNeverLogged(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestPanicOnInvitePathDoesNotLogToken(t *testing.T) {
+	e := newEnv(t, "")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /invite/{token}", func(w http.ResponseWriter, r *http.Request) { panic("boom") })
+	h := e.srv.wrap(mux)
+	tok := strings.Repeat("Qz", 21) + "Q"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", testPublicURL+"/invite/"+tok, nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if log := e.log.String(); strings.Contains(log, tok) || !strings.Contains(log, "(token hidden)") {
+		t.Fatalf("log: %q", log)
+	}
+}
+
+func TestEmbeddedFilesAreValidUTF8(t *testing.T) {
+	entries, err := templateFS.ReadDir("templates")
+	if err != nil || len(entries) == 0 {
+		t.Fatal(err)
+	}
+	for _, en := range entries {
+		b, err := templateFS.ReadFile("templates/" + en.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !utf8.Valid(b) {
+			t.Errorf("%s is not valid UTF-8", en.Name())
+		}
+	}
+}
+
+func TestConcurrentRedeemMakesOneAccount(t *testing.T) {
+	e, admin := adminEnv(t)
+	path, _ := newInvite(t, admin, "")
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			b := e.browser("192.0.2." + strconv.Itoa(100+i))
+			tok := "tok" + strconv.Itoa(i)
+			b.cookies[csrfCookie] = &http.Cookie{Name: csrfCookie, Value: strings.Repeat("a", 40) + strconv.Itoa(100+i)}
+			_ = tok
+			rec := b.do("POST", path, url.Values{"csrf": {b.cookies[csrfCookie].Value}, "email": {"r" + strconv.Itoa(i) + "@example.test"}, "password": {"a-long-password-1"}})
+			if rec.Code == http.StatusSeeOther {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	var n int
+	e.store.db.QueryRow(`SELECT count(*) FROM accounts WHERE email LIKE 'r%'`).Scan(&n)
+	if ok != 1 || n != 1 {
+		t.Fatalf("redeemed %d times, %d accounts", ok, n)
+	}
+}
+
+func TestSignupWithExistingEmailLooksLikeAnyRefusal(t *testing.T) {
+	e, admin := adminEnv(t)
+	e.addAccount("have@example.test", "have-password-12", false)
+	path, _ := newInvite(t, admin, "")
+	b := e.browser("192.0.2.90")
+	rec := signUp(b, path, "have@example.test", "a-long-password-1")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "can&#39;t be used with this email") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := signUp(b, path, "fresh@example.test", "a-long-password-1"); rec.Code != http.StatusSeeOther {
+		t.Fatalf("invite was consumed: %d", rec.Code)
+	}
+}
+
+func TestCannotDisableLastAdmin(t *testing.T) {
+	e, admin := adminEnv(t)
+	a2 := e.addAccount("admin2@example.test", "admin-password-2", true)
+	a1, _ := e.store.AccountByEmail("admin@example.test")
+	// admin turns off admin2 (allowed: admin stays on).
+	if rec := admin.do("POST", "/admin/accounts/"+itoa(a2)+"/disable", url.Values{"csrf": {admin.csrf("/admin")}}); rec.Code != http.StatusOK {
+		t.Fatalf("%d", rec.Code)
+	}
+	// Now the store refuses turning off the only turned-on admin.
+	if err := e.store.SetDisabled(a1.ID, true); err != ErrLastAdmin {
+		t.Fatalf("got %v", err)
+	}
+	if acct, _ := e.store.AccountByID(a1.ID); acct.Disabled {
+		t.Fatal("the last admin was turned off")
+	}
+	if n, _ := e.store.CountSessions(a1.ID); n != 1 {
+		t.Fatalf("sessions %d", n)
+	}
+}

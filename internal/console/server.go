@@ -215,7 +215,7 @@ func (s *Server) recovery(next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				fmt.Fprintf(s.log, "hatchyard console: a request to %s failed unexpectedly\n", r.URL.Path)
+				fmt.Fprintf(s.log, "hatchyard console: a request to %s failed unexpectedly\n", loggablePath(r.URL.Path))
 				s.message(w, http.StatusInternalServerError, "Something went wrong", "Something went wrong on our side. Try again in a moment.")
 			}
 		}()

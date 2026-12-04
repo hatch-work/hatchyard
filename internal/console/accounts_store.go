@@ -13,6 +13,9 @@ var ErrInviteInvalid = errors.New("that invite link does not work")
 // ErrInviteEmail is an invite locked to a different email address.
 var ErrInviteEmail = errors.New("that invite is for a different email address")
 
+// ErrLastAdmin is an attempt to turn off the last turned-on admin.
+var ErrLastAdmin = errors.New("that is the last turned-on admin")
+
 // Invite is one invite link's record. The token itself is never stored.
 type Invite struct {
 	ID        int64
@@ -139,6 +142,19 @@ func (s *Store) SetDisabled(accountID int64, disabled bool) error {
 		return ErrNotFound
 	}
 	if disabled {
+		// Checked after the update, inside the same transaction: if no
+		// turned-on admin is left, the whole change rolls back.
+		var admins int
+		if err := tx.QueryRow(`SELECT count(*) FROM accounts WHERE admin = 1 AND disabled = 0`).Scan(&admins); err != nil {
+			return err
+		}
+		var wasAdmin int
+		if err := tx.QueryRow(`SELECT admin FROM accounts WHERE id = ?`, accountID).Scan(&wasAdmin); err != nil {
+			return err
+		}
+		if wasAdmin == 1 && admins == 0 {
+			return ErrLastAdmin
+		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
 			return err
 		}
