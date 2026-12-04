@@ -38,6 +38,10 @@ type Options struct {
 	// equal to it or under it is refused, as the engine refuses it; empty
 	// leaves that check to the engine alone.
 	Domain string
+	// SetupTarget is where the setup proxy sends a session's requests:
+	// host:port of the app's Service. nil means the Service's cluster DNS
+	// name (tests point it at a fake app).
+	SetupTarget func(namespace, service string, port int) string
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
@@ -71,6 +75,9 @@ type Gateway struct {
 	recipeFS fs.FS
 	recipes  map[string]*recipes.Recipe
 	appsMu   sync.Mutex // one app create at a time, for the cap
+
+	// Private setup sessions for manual apps (setup.go).
+	setup setupState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

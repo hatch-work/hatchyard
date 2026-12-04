@@ -55,6 +55,10 @@ type App struct {
 	// root on the node. It needs Kubernetes 1.33+ with containerd 2 (a
 	// recent k3s) and is off until Hatchyard checks the stack supports it.
 	UserNamespaces bool
+	// SetupPort, when set, lets the gateway's pod reach this one port of
+	// the app: the port of a manual setup, while the app waits for it, so
+	// the gateway's private setup page can show it (gateway/setup.go).
+	SetupPort int
 }
 
 // Label keys.
@@ -199,7 +203,7 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 	for _, i := range ingresses(r, labels, class) {
 		add(i)
 	}
-	np, err := networkPolicy(r, labels, selector, app.NodeIPs)
+	np, err := networkPolicy(r, labels, selector, app.NodeIPs, app.SetupPort)
 	if err != nil {
 		return nil, err
 	}

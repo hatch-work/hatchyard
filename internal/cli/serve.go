@@ -129,6 +129,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		}
 		g.RegisterExecutor(kx)
 		ax.URLs = kx.IngressURLs
+		// The setup proxy checks an app's namespace in the cluster first.
+		g.SetSetupNamespaceCheck(kx.AppNamespaceOwned)
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube bundle could not be registered: %v", err))
 		}

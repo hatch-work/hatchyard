@@ -198,6 +198,10 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 		return InstallRequest{}, fmt.Errorf("the request could not be stored: %w", err)
 	}
 	g.auditInstall(ctx, keyName, "installs.create", r, fmt.Sprintf(`,"requested_by":%q`, r.RequestedBy))
+	if r.Kind == "recipe" {
+		// Publishing (or any other change to the app) ends its setup page.
+		g.EndSetupSessions(ctx, r.App, "a "+r.Action+" request was queued")
+	}
 	g.wakeWaiters()
 	return g.withInstallID(r), nil
 }

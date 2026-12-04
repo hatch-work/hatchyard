@@ -17,6 +17,8 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
+	// A private link to a manual app's own setup page (setup.go).
+	mux.HandleFunc("POST /api/apps/{id}/setup-session", g.apiCreateSetupSession)
 	// Whether a key is the live agent key (by hash; the key is never sent).
 	mux.HandleFunc("GET /api/agent-key", g.apiAgentKeyStatus)
 }
@@ -193,4 +195,18 @@ func (g *Gateway) apiReportApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a)
+}
+
+func (g *Gateway) apiCreateSetupSession(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var in SetupSessionInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	s, err := g.CreateSetupSession(r.Context(), key.Name, r.PathValue("id"), in)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s)
 }

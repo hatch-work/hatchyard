@@ -58,6 +58,10 @@ type fakeGateway struct {
 	hostSets [][]string
 	// reveals counts admin logins given out.
 	reveals int
+	// setupBy lists who setup sessions were made for; setupURL, when set,
+	// is the link the fake answers with.
+	setupBy  []string
+	setupURL string
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -274,6 +278,32 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				writeJSON(w, g.apps[i])
 				return
 			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("POST /api/apps/{id}/setup-session", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in gateway.SetupSessionInput
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for i := range g.apps {
+			if g.apps[i].ID != r.PathValue("id") {
+				continue
+			}
+			if g.apps[i].State != "needs-setup" {
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(map[string]string{"error": "only an app waiting for its setup has a setup page to open"})
+				return
+			}
+			g.setupBy = append(g.setupBy, in.By)
+			u := g.setupURL
+			if u == "" {
+				u = "https://hatchyard-setup.example.com/_hatchyard/setup/" + g.apps[i].ID + "/hys_" + strings.Repeat("T", 43)
+			}
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(gateway.SetupSession{URL: u, ExpiresAt: time.Now().Add(30 * time.Minute)})
+			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})

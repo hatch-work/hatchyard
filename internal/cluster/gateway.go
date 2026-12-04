@@ -26,6 +26,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // Names of the gateway's objects. The gateway (internal/cli/serve.go) and
@@ -93,6 +94,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		class = "traefik"
 	}
 	host := "yard." + o.Domain
+	// The setup proxy's host: a manual app's private setup page
+	// (internal/gateway/setup.go). The gateway serves only that proxy there.
+	setupHost := gateway.SetupHost(o.Domain)
 
 	nsMeta := objMeta(gatewayNamespace, "")
 	nsMeta.Labels[podSecurityEnforce] = "restricted"
@@ -255,25 +259,28 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",
 		"traefik.ingress.kubernetes.io/router.entrypoints":      "websecure",
 	}
+	rule := func(h string) networkingv1.IngressRule {
+		return networkingv1.IngressRule{
+			Host: h,
+			IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+				Paths: []networkingv1.HTTPIngressPath{{
+					Path:     "/",
+					PathType: ptr(networkingv1.PathTypePrefix),
+					Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
+						Name: gatewayService,
+						Port: networkingv1.ServiceBackendPort{Number: 80},
+					}},
+				}},
+			}},
+		}
+	}
 	ing := &networkingv1.Ingress{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
 		ObjectMeta: ingMeta,
 		Spec: networkingv1.IngressSpec{
 			IngressClassName: ptr(class),
-			TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}}},
-			Rules: []networkingv1.IngressRule{{
-				Host: host,
-				IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
-					Paths: []networkingv1.HTTPIngressPath{{
-						Path:     "/",
-						PathType: ptr(networkingv1.PathTypePrefix),
-						Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
-							Name: gatewayService,
-							Port: networkingv1.ServiceBackendPort{Number: 80},
-						}},
-					}},
-				}},
-			}},
+			TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}}, {Hosts: []string{setupHost}}},
+			Rules:            []networkingv1.IngressRule{rule(host), rule(setupHost)},
 		},
 	}
 
@@ -297,7 +304,7 @@ func marshalDocs(objs []any) ([]byte, error) {
 // GatewayManifests returns the gateway's objects as multi-document YAML:
 // the namespace hatchyard (pod security "restricted"), its service account
 // and cluster role, the data volume, the policy, the Deployment, the
-// Service, and the Ingress for yard.<domain>.
+// Service, and the Ingress for yard.<domain> and hatchyard-setup.<domain>.
 func GatewayManifests(o GatewayOpts) ([]byte, error) {
 	objs, err := gatewayObjects(o)
 	if err != nil {

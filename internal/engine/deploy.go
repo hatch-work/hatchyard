@@ -357,11 +357,30 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 			deps = append(deps, n.resolved)
 		}
 	}
+	// While a manual setup waits, the gateway may reach its one port, for
+	// the private setup page (gateway/setup.go). closedPolicy is the app's
+	// NetworkPolicy without that, applied once the app is published.
+	manualWait := pending && rec.Bootstrap.Manual
+	var closedPolicy *generate.Object
 	var sets [][]generate.Object
 	for _, n := range nodes {
 		place := generate.App{IngressClass: e.IngressClass, NodeIPs: ips, Dependency: n.resolved != top}
 		if n.resolved == top {
 			place.Deps = deps
+			if manualWait {
+				closed, err := generate.Generate(n.resolved, place)
+				if err != nil {
+					return Result{}, fmt.Errorf("could not build %s's objects: %w", n.resolved.App, err)
+				}
+				for i := range closed {
+					if closed[i].GetKind() == "NetworkPolicy" {
+						closedPolicy = &closed[i]
+					}
+				}
+				if place.SetupPort = portOf(n.resolved, rec.Bootstrap.Port); place.SetupPort == 0 {
+					return Result{}, fmt.Errorf("the setup port %s is not one of the app's ports", rec.Bootstrap.Port)
+				}
+			}
 		}
 		objs, err := generate.Generate(n.resolved, place)
 		if err != nil {
@@ -369,6 +388,14 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		}
 		n.objects = objs
 		sets = append(sets, objs)
+	}
+	if closedPolicy != nil {
+		l := closedPolicy.GetLabels()
+		if l == nil {
+			l = map[string]string{}
+		}
+		l[cluster.AppIDLabel] = app.ID
+		closedPolicy.SetLabels(l)
 	}
 	if err := generate.CheckNames(sets...); err != nil {
 		return Result{}, err
@@ -455,7 +482,7 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		}
 		switch {
 		case rec.Bootstrap.Manual && !publish:
-			return Result{}, &SetupError{Msg: manualMessage(rec, topNode.resolved)}
+			return Result{}, &SetupError{Msg: manualMessage(rec)}
 		case rec.Bootstrap.Manual:
 			if err := e.setupCheck(ctx, r, app, topNode); err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -468,6 +495,10 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 				return Result{}, fmt.Errorf("could not keep in the gateway that the setup was done: %w", err)
 			}
 			r.logf("The setup of %s is done; it gets its public address now.", app.Name)
+			// Its setup page is closed to the gateway again.
+			if closedPolicy != nil {
+				held = append([]generate.Object{*closedPolicy}, held...)
+			}
 		default:
 			if err := e.bootstrap(ctx, r, app, topNode, secrets); err != nil {
 				if errors.Is(err, context.Canceled) {

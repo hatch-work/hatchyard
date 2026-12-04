@@ -25,8 +25,12 @@
     </dl>
     <div class="card-foot"><a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/apps/{{.ID}}/domains">Domains and certificates</a></div>
     {{if .NeedsSetup}}<p class="callout callout-warn"><strong>Private until its setup is done.</strong> {{.Message}}</p>
-    {{if and $.CanDeploy .ManualSetup}}<p class="hint"><strong>Coming next:</strong> a Finish setup button that opens the app's setup page here, privately, for 30 minutes, so you will not need the tunnel above.</p>
-    {{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+    {{if and $.CanDeploy .ManualSetup}}{{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/setup" target="_blank" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <p class="help">Opens {{.RecipeTitle}}'s own setup page privately for 30 minutes, in a new tab. Only you can open it. Create your admin there, then come back here and publish.</p>
+      <button type="submit">Finish setup</button>
+    </form>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <p class="help">Only once you made the admin yourself: publishing gives the app its public address. The stack asks the app first and refuses while its setup page is still open.</p>
       <button type="submit" name="action" value="publish">I finished the setup: publish</button>

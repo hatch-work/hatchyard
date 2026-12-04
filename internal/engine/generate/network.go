@@ -21,6 +21,13 @@ const (
 	dnsLabel        = "kube-dns"
 )
 
+// Where the gateway runs (internal/cluster/gateway.go): its namespace and
+// its pods' app.kubernetes.io/name.
+const (
+	GatewayNamespace = "hatchyard"
+	GatewayPodName   = "hatchyard-gateway"
+)
+
 // BlockedV4 and BlockedV6 are the ranges an app may never reach: "this"
 // network, cluster pod and service ranges, private networks, CGNAT,
 // link-local (169.254.169.254, the metadata address), loopback and reserved
@@ -97,11 +104,12 @@ func blockedRanges(nodeIPs []string) (v4, v6 []string, err error) {
 
 // networkPolicy denies ingress except from pods in the same namespace (the
 // app and the dependencies installed with it) and from Traefik to the
-// public ports. Egress may reach those pods, cluster DNS and the internet,
+// public ports, and, with setupPort, from the gateway's pod to that one
+// port while a manual setup waits. Egress may reach those pods, cluster DNS and the internet,
 // but none of the blocked ranges or the node's own addresses: so not the
 // gateway, other namespaces, the Kubernetes API, the kubelet or the
 // metadata address.
-func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, nodeIPs []string) (*networkingv1.NetworkPolicy, error) {
+func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, nodeIPs []string, setupPort int) (*networkingv1.NetworkPolicy, error) {
 	v4, v6, err := blockedRanges(nodeIPs)
 	if err != nil {
 		return nil, err
@@ -127,6 +135,18 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, node
 		in = append(in, networkingv1.NetworkPolicyIngressRule{
 			From:  []networkingv1.NetworkPolicyPeer{system(traefikLabel, "app.kubernetes.io/name")},
 			Ports: ports,
+		})
+	}
+	if setupPort > 0 {
+		if setupPort > 65535 {
+			return nil, fmt.Errorf("the setup port %d is not a port", setupPort)
+		}
+		in = append(in, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": GatewayNamespace}},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": GatewayPodName}},
+			}},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(int32(setupPort)))}},
 		})
 	}
 	dns := intstr.FromInt32(53)

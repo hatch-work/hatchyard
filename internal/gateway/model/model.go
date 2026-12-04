@@ -264,6 +264,21 @@ type AppLogin struct {
 	URLs     []string `json:"urls"`
 }
 
+// SetupSessionInput asks for a private link to a manual app's own setup
+// page. By names the person it is for, for the audit log.
+type SetupSessionInput struct {
+	By string `json:"by"`
+}
+
+// SetupSession is a private, time-limited link to an app's own setup
+// page, served by the gateway on its setup host. URL carries the session's
+// one-time entry token: whoever has it can open the setup page until
+// ExpiresAt, so it goes to the person's browser and nowhere else.
+type SetupSession struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 // URLs are the app's public addresses.
 func (a App) URLs() []string {
 	out := make([]string, 0, len(a.Hosts))

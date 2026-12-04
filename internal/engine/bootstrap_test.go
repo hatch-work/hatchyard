@@ -308,8 +308,12 @@ func TestManualSetupStaysPrivateUntilPublished(t *testing.T) {
 		t.Fatalf("urls %v applies %d", res.URLs, len(h.c.applies))
 	}
 	last := h.g.reports[len(h.g.reports)-1]
-	if last.State != "needs-setup" || !strings.Contains(last.Message, "port-forward svc/status 3001:3001") || !strings.Contains(last.Message, "Publish") {
+	if last.State != "needs-setup" || !strings.Contains(last.Message, "Finish setup") || !strings.Contains(last.Message, "publish") || strings.Contains(last.Message, "ssh") {
 		t.Fatalf("last report %+v", last)
+	}
+	// While it waits, the gateway's pod may reach its setup port.
+	if !policyOpensGateway(t, h, 0) {
+		t.Fatal("the NetworkPolicy does not let the gateway reach the setup page")
 	}
 	// An upgrade keeps it private.
 	h.c.applies = nil
@@ -351,6 +355,11 @@ func TestManualSetupStaysPrivateUntilPublished(t *testing.T) {
 	if strings.Join(res.URLs, ",") != "https://status.example.com" || !hasKind(kinds(h, len(h.c.applies)-1), "Ingress") {
 		t.Fatalf("publish urls %v", res.URLs)
 	}
+	// Published, the setup page is closed to the gateway again, in the
+	// same apply that gives the address.
+	if last := len(h.c.applies) - 1; !hasKind(kinds(h, last), "NetworkPolicy") || policyOpensGateway(t, h, last) {
+		t.Fatal("the published app's NetworkPolicy still lets the gateway in")
+	}
 	if h.g.generated["status."+recipes.SetupConfirmed] == "" {
 		t.Fatal("the confirmation was not kept")
 	}
@@ -373,4 +382,17 @@ func TestPublishedManualAppStaysPublic(t *testing.T) {
 	if err != nil || len(res.URLs) != 1 || !hasKind(kinds(h, 0), "Ingress") {
 		t.Fatalf("upgrade %v %v", res.URLs, err)
 	}
+}
+
+// policyOpensGateway says the NetworkPolicy in apply i lets the gateway's
+// pod in.
+func policyOpensGateway(t *testing.T, h harness, i int) bool {
+	t.Helper()
+	for _, d := range h.c.applies[i].docs {
+		if d["kind"] == "NetworkPolicy" {
+			return strings.Contains(toString(d), "hatchyard-gateway")
+		}
+	}
+	t.Fatalf("apply %d has no NetworkPolicy", i)
+	return false
 }

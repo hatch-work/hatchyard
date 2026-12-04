@@ -90,3 +90,12 @@ func (c *Client) RevealAppLogin(ctx context.Context, id, token string) (gateway.
 	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/login/reveal", map[string]string{"token": token}, &out)
 	return out, err
 }
+
+// CreateSetupSession asks for a private link to a manual app's own setup
+// page, for the person named by (gateway/setup.go). The link is good for
+// 30 minutes and is meant for that person's browser only.
+func (c *Client) CreateSetupSession(ctx context.Context, id, by string) (gateway.SetupSession, error) {
+	var out gateway.SetupSession
+	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/setup-session", gateway.SetupSessionInput{By: by}, &out)
+	return out, err
+}

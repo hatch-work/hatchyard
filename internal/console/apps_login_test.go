@@ -83,19 +83,19 @@ func TestNeedsSetupPageAndPublish(t *testing.T) {
 	}
 	g := f.g
 	g.apps[0].State, g.apps[0].Placed = "needs-setup", true
-	g.apps[0].Message = "Uptime Kuma runs, but it stays private: open it through a private tunnel."
+	g.apps[0].Message = "Uptime Kuma runs, but it stays private: choose Finish setup on this app's page."
 	for i := range g.requests {
 		g.requests[i].State = "done"
 	}
 	path := "/installs/" + f.adminIn + "/apps/" + appID
 	page := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(page, "Private until its setup is done") || !strings.Contains(page, "private tunnel") || !strings.Contains(page, `value="publish"`) ||
-		!strings.Contains(page, "Coming next:") {
+	if !strings.Contains(page, "Private until its setup is done") || !strings.Contains(page, "choose Finish setup") || !strings.Contains(page, `value="publish"`) ||
+		!strings.Contains(page, `action="`+path+`/setup"`) || strings.Contains(page, "tunnel") {
 		t.Fatalf("page:\n%s", page)
 	}
 	// A developer who did not install it may not publish it.
 	devPath := "/installs/" + f.devIn + "/apps/" + appID
-	if body := f.dev.do("GET", devPath, nil).Body.String(); strings.Contains(body, `value="publish"`) || !strings.Contains(body, "or a team admin, publishes it") {
+	if body := f.dev.do("GET", devPath, nil).Body.String(); strings.Contains(body, `value="publish"`) || strings.Contains(body, "/setup\"") || !strings.Contains(body, "or a team admin, publishes it") {
 		t.Fatal("the developer sees the publish button")
 	}
 	queuedBefore := len(g.queued)

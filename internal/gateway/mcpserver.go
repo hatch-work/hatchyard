@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,7 +34,8 @@ func keyFrom(ctx context.Context) (Key, bool) {
 }
 
 // Handler serves the gateway: /healthz (open), /mcp (bearer key, grants,
-// limits, audit), /api/scans (the scans:report grant) and /api/ (operator key).
+// limits, audit), /api/scans (the scans:report grant) and /api/ (operator
+// key); and, on its setup host only, the setup proxy (setup.go).
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +57,23 @@ func (g *Gateway) Handler() http.Handler {
 	if g.api != nil {
 		mux.Handle("/api/", g.authenticate(g.api))
 	}
-	return mux
+	// The setup host serves the setup proxy and nothing else (setup.go).
+	setupHost := g.setupHost()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if setupHost != "" && strings.EqualFold(hostOnly(r.Host), setupHost) {
+			g.serveSetup(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// hostOnly is a Host header without its port.
+func hostOnly(h string) string {
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		return host
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 // recordAnon audits an unauthenticated request at most once per address per

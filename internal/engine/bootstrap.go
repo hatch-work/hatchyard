@@ -74,19 +74,13 @@ func legacyApp(app gateway.App) bool {
 	return app.State == "running" && len(app.Hosts) > 0
 }
 
-// manualMessage tells a person how to finish a manual setup.
-func manualMessage(rec *recipes.Recipe, res *recipes.Resolved) string {
-	port := 0
-	for _, p := range res.Ports {
-		if p.Public {
-			port = p.Port
-			break
-		}
-	}
-	return fmt.Sprintf("%s runs, but it stays private: its first admin can only be made in its own web page, and whoever opens that page first would become the admin. "+
-		"Open it through a private tunnel from your computer: ssh -L %d:localhost:%d root@<your server>, and on the server run k3s kubectl -n %s port-forward svc/%s %d:%d. "+
-		"Then open http://localhost:%d, create the admin, and choose Publish in the console to give it its public address.",
-		rec.Title, port, port, res.Namespace, res.App, port, port, port)
+// manualMessage tells a person how to finish a manual setup: through the
+// console's Finish setup link (gateway/setup.go), never a tunnel.
+func manualMessage(rec *recipes.Recipe) string {
+	return fmt.Sprintf("%s runs, but it stays private: its first admin can only be made in its own web page, and whoever opened that page first would become the admin. "+
+		"Choose Finish setup on this app's page in the console: it opens %s's own setup page privately, only for you, for 30 minutes. "+
+		"Create the admin there, then choose publish to give the app its public address.",
+		rec.Title, rec.Title)
 }
 
 // portOf is the number of the named port.

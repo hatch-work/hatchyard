@@ -90,8 +90,11 @@ func TestGatewayManifestsHost(t *testing.T) {
 	if ing.Namespace != "hatchyard" {
 		t.Fatalf("ingress namespace %q", ing.Namespace)
 	}
-	if len(ing.Spec.Rules) != 1 || ing.Spec.Rules[0].Host != "yard.example.com" {
+	if len(ing.Spec.Rules) != 2 || ing.Spec.Rules[0].Host != "yard.example.com" || ing.Spec.Rules[1].Host != "hatchyard-setup.example.com" {
 		t.Fatalf("ingress rules %+v", ing.Spec.Rules)
+	}
+	if len(ing.Spec.TLS) != 2 || ing.Spec.TLS[1].Hosts[0] != "hatchyard-setup.example.com" {
+		t.Fatalf("ingress tls %+v", ing.Spec.TLS)
 	}
 	if ing.Spec.IngressClassName == nil || *ing.Spec.IngressClassName != "traefik" {
 		t.Fatalf("ingressClassName %v", ing.Spec.IngressClassName)

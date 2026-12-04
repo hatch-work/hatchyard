@@ -887,6 +887,14 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 	ar := s.appRowOf(r, in, a)
 	p := page{Title: ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
 		CanDeploy: s.canDeploy(r) && ar.Ours, Login: login}
+	if p.CanDeploy && ar.NeedsSetup && ar.ManualSetup && ar.CanPublish {
+		// The Finish setup form posts here and is redirected to the
+		// stack's setup host; browsers check that redirect against this
+		// page's form-action.
+		if origin, ok := setupOrigin(in.URL); ok {
+			w.Header().Set("Content-Security-Policy", strings.Replace(csp, "form-action 'self'", "form-action 'self' "+origin, 1))
+		}
+	}
 	rec := s.recipes[a.Recipe]
 	ref := appRef(in.InstallID, a.ID)
 	current := map[string]string{}

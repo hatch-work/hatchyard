@@ -309,6 +309,7 @@ func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
 	if err := g.store.DeleteSecretsWithPrefix(AppToolBundle(a.Name), ""); err != nil {
 		return fmt.Errorf("the app's tool values could not be dropped: %w", err)
 	}
+	g.EndSetupSessions(ctx, a.ID, "the app was deleted")
 	g.audit(ctx, keyName, "apps.delete", fmt.Sprintf(`{"app":%q,"name":%q}`, a.ID, a.Name), StatusOK, "")
 	return nil
 }
@@ -526,6 +527,9 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 	}
 	if err != nil {
 		return App{}, err
+	}
+	if st.State != "needs-setup" {
+		g.EndSetupSessions(ctx, id, "the app is "+st.State)
 	}
 	if st.State == "removed" {
 		prefix := store.AppCredentialPrefix
