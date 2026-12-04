@@ -150,8 +150,10 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 	// Credential values: every f_<field> posted, secret or not. A page may
 	// show at most the last 4 characters of a field that is not secret, so
 	// the whole value must never appear.
+	// Secret app settings (secret.<name> on the app install form) are the
+	// same: they go to the gateway and never come back.
 	for name, vs := range form {
-		if !strings.HasPrefix(name, "f_") {
+		if !strings.HasPrefix(name, "f_") && !strings.HasPrefix(name, "secret.") {
 			continue
 		}
 		for _, v := range vs {

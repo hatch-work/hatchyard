@@ -85,7 +85,7 @@ func sweepForm(csrf string) url.Values {
 		"email": {"intruder@example.test"}, "password": {"an intruder password"}, "current": {"an intruder password"},
 		"new": {"another intruder password"}, "token": {"not-the-setup-token"},
 		"role": {"admin"}, "days": {"30"}, "label": {"taken over"}, "type": {"github.token"}, "scope": {"team"},
-		"f_token": {sweepToken},
+		"f_token": {sweepToken}, "recipe": {"uptime-kuma"}, "size": {"small"}, "app": {"install/x/app/y"},
 	}
 }
 
@@ -115,6 +115,10 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		t.Fatalf("queue: %d %s", rec.Code, rec.Body.String())
 	}
 	rid := g.requests[0].ID
+	if rec := a.do("POST", "/installs/"+id+"/apps", url.Values{"csrf": {tok}, "recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("install an app: %d %s", rec.Code, rec.Body.String())
+	}
+	appID := g.apps[0].ID
 	if rec := a.createKey(id, "claude", "gitea:read"); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
 		t.Fatalf("create key: %d", rec.Code)
 	}
@@ -147,6 +151,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"/team/members/{id}", "/team/members/"+itoa(acctA),
 			"/team/invites/{id}", "/team/invites/"+itoa(teamInvite),
 			"/credentials/{id}", "/credentials/"+credID,
+			"{app}", appID,
 			"{id}", id,
 			"{rid}", rid,
 			"{name}", "claude",
@@ -326,7 +331,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	if rec := a.do("GET", "/credentials/"+credID+"/edit", nil); rec.Code != http.StatusOK {
 		t.Fatalf("first account's credential after the sweep: %d", rec.Code)
 	}
-	if len(g.revoked) != 0 || len(g.keyReqs) != 1 || len(g.queued) != 1 {
+	if len(g.revoked) != 0 || len(g.keyReqs) != 1 || len(g.queued) != 2 || len(g.apps) != 1 || len(g.appDeletes) != 0 {
 		t.Fatalf("the gateway saw other changes: revoked %v keys %d queued %d", g.revoked, len(g.keyReqs), len(g.queued))
 	}
 }

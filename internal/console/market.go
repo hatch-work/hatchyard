@@ -46,6 +46,17 @@ func linkableRequestID(id string) string {
 	return id
 }
 
+// requestRowOf is a queued request as the pages draw it. A recipe request
+// names its recipe where a bundle request names its bundle.
+func requestRowOf(q gateway.InstallRequest) requestRow {
+	target := q.Bundle
+	if q.Kind == "recipe" {
+		target = q.Recipe
+	}
+	return requestRow{ID: linkableRequestID(q.ID), Action: shorten(q.Action), Bundle: shorten(target), State: shorten(q.State),
+		Progress: shorten(q.Progress), Message: shorten(q.Message), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)}
+}
+
 // installClient opens the install's sealed key and returns its gateway client.
 func (s *Server) installClient(in *Install) (*client.Client, bool) {
 	key, err := s.sealer.Open(in.ID, in.SealedKey)
@@ -67,7 +78,8 @@ func (s *Server) marketPage(w http.ResponseWriter, r *http.Request, in *Install)
 func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg string) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Marketplace", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg}
+	p := page{Title: "Marketplace", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
+		Recipes: s.recipeRows(), CanDeploy: canDeploy(r)}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable
@@ -244,8 +256,7 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 		if q.ID != rid {
 			continue
 		}
-		rr := requestRow{ID: rid, Action: shorten(q.Action), Bundle: shorten(q.Bundle), State: shorten(q.State),
-			Progress: shorten(q.Progress), Message: shorten(q.Message), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)}
+		rr := requestRowOf(q)
 		switch q.State {
 		case "pending", "running":
 			p.Refresh = true

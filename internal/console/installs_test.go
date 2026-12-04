@@ -3,11 +3,13 @@ package console
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +43,18 @@ type fakeGateway struct {
 	calls      []gateway.Call
 	scans      []gateway.Scan
 	callsLimit string
+	// apps
+	apps       []gateway.App
+	appInputs  []gateway.AppInput
+	appRefuse  int // when set, POST /api/apps answers this status
+	secretPuts []secretPut
+	secretDels []string // <app>/<name>
+	appDeletes []string
+}
+
+// secretPut is one PUT /api/apps/{id}/secrets/{name} the fake saw.
+type secretPut struct {
+	App, Name, Value string
 }
 
 func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
@@ -87,7 +101,14 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			return
 		}
 		g.queued = append(g.queued, in)
-		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Action: in.Action, Bundle: in.Bundle, RequestedBy: in.RequestedBy, State: "pending"}
+		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Kind: in.Kind, Action: in.Action, Bundle: in.Bundle, App: in.App, RequestedBy: in.RequestedBy, State: "pending"}
+		if in.Kind == "recipe" {
+			for _, a := range g.apps {
+				if a.ID == in.App {
+					req.Recipe = a.Recipe + "@" + a.RecipeVersion
+				}
+			}
+		}
 		g.requests = append(g.requests, req)
 		w.WriteHeader(http.StatusCreated)
 		writeJSON(w, req)
@@ -138,6 +159,89 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			out = []gateway.Call{}
 		}
 		writeJSON(w, out)
+	}))
+	mux.HandleFunc("POST /api/apps", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in gateway.AppInput
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.appRefuse != 0 {
+			w.WriteHeader(g.appRefuse)
+			json.NewEncoder(w).Encode(map[string]string{"error": "refused by the fake"})
+			return
+		}
+		if err := gateway.CheckAppName(in.Name); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		for _, a := range g.apps {
+			if a.Name == in.Name {
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(map[string]string{"error": "an app named " + in.Name + " already exists"})
+				return
+			}
+		}
+		g.appInputs = append(g.appInputs, in)
+		id := fmt.Sprintf("%032x", len(g.appInputs)+0xa000)
+		a := gateway.App{ID: id, Name: in.Name, Recipe: in.Recipe, RecipeVersion: "1.0", Size: in.Size, Config: in.Config, State: "new",
+			Namespace: "app-" + in.Name, Hosts: []string{}, Credentials: []string{}, CreatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
+		g.apps = append(g.apps, a)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, a)
+	}))
+	mux.HandleFunc("GET /api/apps", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		out := append([]gateway.App{}, g.apps...)
+		g.mu.Unlock()
+		writeJSON(w, out)
+	}))
+	mux.HandleFunc("GET /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, a := range g.apps {
+			if a.ID == r.PathValue("id") {
+				writeJSON(w, a)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("DELETE /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for i, a := range g.apps {
+			if a.ID == r.PathValue("id") {
+				g.apps = append(g.apps[:i], g.apps[i+1:]...)
+				g.appDeletes = append(g.appDeletes, a.ID)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", authed(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Value string `json:"value"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.secretPuts = append(g.secretPuts, secretPut{App: r.PathValue("id"), Name: r.PathValue("name"), Value: body.Value})
+		for i := range g.apps {
+			if g.apps[i].ID == r.PathValue("id") && !slices.Contains(g.apps[i].Credentials, r.PathValue("name")) {
+				g.apps[i].Credentials = append(g.apps[i].Credentials, r.PathValue("name"))
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.secretDels = append(g.secretDels, r.PathValue("id")+"/"+r.PathValue("name"))
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("GET /api/scans/latest", authed(func(w http.ResponseWriter, r *http.Request) {
 		out := g.scans

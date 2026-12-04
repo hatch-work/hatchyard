@@ -1,23 +1,35 @@
 {{define "pill"}}{{if .RequestsRead}}<span class="pill pill-ok">Online</span>{{else}}<span class="pill pill-neutral">Status unknown</span>{{end}}{{end}}
 {{define "actions"}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
 {{define "content"}}{{template "stacktabs" .}}
+{{if .AppsRead}}<div class="stats">
+  <a class="stat" href="/installs/{{.Install.ID}}/apps"><span class="stat-label">Apps</span><span class="stat-value">{{len .Apps}}</span><span class="stat-note">Installed from the marketplace</span></a>
+  <a class="stat" href="/installs/{{.Install.ID}}/market"><span class="stat-label">Platform tools</span><span class="stat-value">{{len .Bundles}}</span><span class="stat-note">Git, builds and deploys</span></a>
+</div>{{end}}
 <div class="cols">
 <div>
   <section class="card">
-    <div class="card-head"><h2>Installed apps</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Open the marketplace</a></div>
-    {{if .Bundles}}<div class="table-wrap"><table>
-      <tr><th>App</th><th>Revision</th></tr>
-      {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
+    <div class="card-head"><h2>Apps</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/apps">See all apps</a></div>
+    {{if .Apps}}<div class="table-wrap"><table>
+      <tr><th>Name</th><th>App</th><th>State</th></tr>
+      {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}</td><td><span class="pill pill-{{appTone .State}}">{{.State}}</span></td></tr>
       {{end}}
-    </table></div>{{else if .BundlesRead}}<div class="empty">
+    </table></div>{{else if .AppsRead}}<div class="empty">
       <p>No apps are installed on this stack yet.</p>
       <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
-    </div>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}
+    </div>{{else}}<p class="hint">Not known right now: the console cannot read this stack's apps.</p>{{end}}
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Platform tools</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Open the marketplace</a></div>
+    {{if .Bundles}}<div class="table-wrap"><table>
+      <tr><th>Tool</th><th>Revision</th></tr>
+      {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
+      {{end}}
+    </table></div>{{else if .BundlesRead}}<p class="hint">No platform tools are installed on this stack yet.</p>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}
   </section>
   <section class="card">
     <h2>Recent install requests</h2>
     {{if .Requests}}<div class="table-wrap"><table>
-      <tr><th>Asked</th><th>Action</th><th>App</th><th>State</th><th>Last change</th></tr>
+      <tr><th>Asked</th><th>Action</th><th>What</th><th>State</th><th>Last change</th></tr>
       {{range .Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td>{{.Bundle}}</td><td><span class="pill pill-{{tone .State}}">{{.State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
       {{end}}
     </table></div>{{else if .RequestsRead}}<p class="hint">No install requests yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}

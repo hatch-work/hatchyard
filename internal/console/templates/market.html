@@ -1,5 +1,23 @@
 {{define "content"}}{{template "stacktabs" .}}
-<p class="lead">Open-source apps from community recipes. Pick one and it runs on {{.Install.Name}} in minutes; the installer agent on the server does the work.</p>
+<p class="lead">Open-source apps from community recipes, and the platform tools that build and deploy your code. Pick one and it runs on {{.Install.Name}} in minutes; the installer agent on the server does the work.</p>
+<h2>Apps</h2>
+<div class="app-grid">
+{{range .Recipes}}<section class="app-card" data-recipe="{{.Name}}">
+  <div class="app-card-head">
+    <h2>{{.Title}}</h2>
+    <span class="version">version {{.Version}}</span>
+  </div>
+  <p>{{if .Category}}<span class="pill pill-plain">{{.Category}}</span> {{end}}{{if .Root}}<span class="pill pill-warn">Runs as root</span>{{end}}</p>
+  <p class="summary">{{.Summary}}</p>
+  <p class="requires">Sizes: {{range $i, $z := .Sizes}}{{if $i}}, {{end}}{{$z.Name}}{{end}}</p>
+  {{if .Needs}}<p class="requires">Needs {{range $i, $n := .Needs}}{{if $i}}, {{end}}{{$n}}{{end}} from your team's credentials</p>{{end}}
+  {{if .Requires}}<p class="requires">Also installs {{range $i, $n := .Requires}}{{if $i}}, {{end}}{{$n}}{{end}} for it</p>{{end}}
+  <div class="app-actions">
+  {{if $.CanDeploy}}<a class="btn btn-block" href="/installs/{{$.Install.ID}}/apps/new?recipe={{.Name}}">Install</a>{{else}}<p class="hint">Only admins and developers of your team can install apps.</p>{{end}}
+  </div>
+</section>
+{{end}}</div>
+<h2>Platform</h2>
 {{if .BundlesRead}}<div class="app-grid">
 {{range .Tools}}<section class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
   <div class="app-card-head">

@@ -363,6 +363,30 @@ func (v *Vault) Unbind(ctx context.Context, m Member, id, app string) error {
 	return nil
 }
 
+// Release removes a credential's binding to an app because the app stops
+// using it: the app was changed to another credential, or deleted. Any
+// member of the team who may change apps (not a Contributor) may release,
+// even a binding they could not have made, since it only takes access
+// away. It needs no sight of the credential and reveals nothing about it.
+func (v *Vault) Release(ctx context.Context, m Member, id, app string) error {
+	if m.Expired(v.now()) || (m.Role != RoleAdmin && m.Role != RoleDeveloper) {
+		return ErrForbidden
+	}
+	c, err := v.load(m.TeamID, id)
+	if err != nil {
+		return err
+	}
+	res, err := v.db.ExecContext(ctx, `DELETE FROM credential_bindings WHERE credential_id = ? AND app_ref = ?`, c.ID, app)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	v.audit(ctx, m.AccountID, "credential_unbound", c, app)
+	return nil
+}
+
 // RequestBind asks the owner of a personal credential to bind it to an app.
 // Nothing can use it until the owner approves. The asker need not be able
 // to see the credential's label; they name it by id.
@@ -403,6 +427,71 @@ func (v *Vault) ApproveBind(ctx context.Context, m Member, id, app string) error
 	}
 	v.audit(ctx, m.AccountID, "credential_bind_approved", c, app)
 	return nil
+}
+
+// Askable is another member's personal credential the member may ask to
+// use (RequestBind). It carries no label: a Developer may not see the
+// labels of others' personal credentials, only whose they are.
+type Askable struct {
+	ID    string
+	Owner int64
+	Type  string
+}
+
+// Askable lists the personal credentials of type typ owned by others in
+// the member's team that the member may ask to use, by owner.
+func (v *Vault) Askable(ctx context.Context, m Member, typ string) ([]Askable, error) {
+	cs, err := v.query(`SELECT `+credColumns+` FROM credentials WHERE team_id = ? AND type = ? AND owner_account_id IS NOT NULL
+		AND owner_account_id != ? AND orphaned_at IS NULL ORDER BY owner_account_id, created_at`, m.TeamID, typ, m.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Askable
+	for _, c := range cs {
+		if v.can(m, ActionRequestBind, c) {
+			out = append(out, Askable{ID: c.ID, Owner: c.Owner, Type: c.Type})
+		}
+	}
+	return out, nil
+}
+
+// BindingOf returns the binding of a credential in the team to app, or
+// ErrNotFound.
+func (v *Vault) BindingOf(ctx context.Context, teamID int64, credID, app string) (Binding, error) {
+	bs, err := v.UsersOf(ctx, teamID, credID)
+	if err != nil {
+		return Binding{}, err
+	}
+	for _, b := range bs {
+		if b.AppRef == app {
+			return b, nil
+		}
+	}
+	return Binding{}, ErrNotFound
+}
+
+// Waiting lists the bind requests on the member's own credentials that
+// wait for their approval, oldest first.
+func (v *Vault) Waiting(ctx context.Context, m Member) ([]Binding, error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT b.credential_id, b.app_ref, b.state, COALESCE(b.requested_by, 0), COALESCE(b.bound_by, 0), b.created_at
+		FROM credential_bindings b JOIN credentials c ON c.id = b.credential_id
+		WHERE c.team_id = ? AND c.owner_account_id = ? AND c.orphaned_at IS NULL AND b.state = 'requested'
+		ORDER BY b.created_at, b.app_ref`, m.TeamID, m.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Binding
+	for rows.Next() {
+		var b Binding
+		var state, created string
+		if err := rows.Scan(&b.CredentialID, &b.AppRef, &state, &b.RequestedBy, &b.BoundBy, &created); err != nil {
+			return nil, err
+		}
+		b.State, b.CreatedAt = BindingState(state), parseTS(created)
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 // UsersOf lists the apps bound to one of the team's credentials (active and

@@ -18,7 +18,7 @@
     <ul class="nav">
       <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}>Overview</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/apps{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
       <li><a href="/credentials"{{if eq .Nav.Section "credentials"}} aria-current="page"{{end}}>Credentials</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/keys{{else}}/connect{{end}}"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/scans{{else}}/builds{{end}}"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
@@ -103,10 +103,22 @@
 
 {{define "stacktabs"}}{{if .Install}}<nav aria-label="Stack">
 <ul class="tabs">
-  <li><a href="/installs/{{.Install.ID}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
-  <li><a href="/installs/{{.Install.ID}}/market"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
-  <li><a href="/installs/{{.Install.ID}}/keys"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
-  <li><a href="/installs/{{.Install.ID}}/scans"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
-  <li><a href="/installs/{{.Install.ID}}/calls"{{if eq .Nav.Section "activity"}} aria-current="page"{{end}}>Activity</a></li>
+  <li><a href="/installs/{{.Install.ID}}"{{if eq .Nav.Tab "overview"}} aria-current="page"{{end}}>Overview</a></li>
+  <li><a href="/installs/{{.Install.ID}}/apps"{{if eq .Nav.Tab "apps"}} aria-current="page"{{end}}>Apps</a></li>
+  <li><a href="/installs/{{.Install.ID}}/market"{{if eq .Nav.Tab "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
+  <li><a href="/installs/{{.Install.ID}}/keys"{{if eq .Nav.Tab "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
+  <li><a href="/installs/{{.Install.ID}}/scans"{{if eq .Nav.Tab "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
+  <li><a href="/installs/{{.Install.ID}}/calls"{{if eq .Nav.Tab "activity"}} aria-current="page"{{end}}>Activity</a></li>
 </ul>
 </nav>{{end}}{{end}}
+
+{{define "needs"}}{{range .NeedFields}}<div class="field">
+      <label for="{{.Input}}">{{.TypeTitle}}{{if .Optional}} (optional){{end}}</label>
+      {{if .Blocked}}<p class="help">Your team has no {{.TypeTitle}} you can use. <a href="{{.AddLink}}">Add one</a>.</p>{{else}}<select id="{{.Input}}" name="{{.Input}}">
+        {{if .Optional}}<option value="">None</option>
+        {{end}}{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}{{range .Asks}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}</select>
+      <p class="help">{{if .Asks}}Someone else's own credential is used only once they approve it. {{end}}The value goes straight to the stack and is never shown. <a href="{{.AddLink}}">Add a new one</a>.</p>{{end}}
+    </div>
+    {{end}}{{end}}

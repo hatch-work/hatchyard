@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,9 @@ import (
 	"github.com/hatch-work/hatchyard/bundles"
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/vault"
+	recipesfs "github.com/hatch-work/hatchyard/recipes"
 )
 
 //go:embed templates/*
@@ -95,7 +98,11 @@ type Server struct {
 	installAdds          *installAddLimit
 	keyCreates           *keyLimit
 	catalog              *hb.Catalog
-	vault                *vault.Vault
+	// recipes is the embedded recipe catalog (community apps), by name;
+	// recipeNames lists it sorted.
+	recipes     map[string]*recipes.Recipe
+	recipeNames []string
+	vault       *vault.Vault
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
@@ -130,7 +137,12 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the embedded marketplace is broken: %w", err)
 	}
+	recs, err := recipes.LoadAll(recipesfs.FS, recipes.BuiltinTypes)
+	if err != nil {
+		return nil, fmt.Errorf("the embedded recipes are broken: %w", err)
+	}
 	s := &Server{
+		recipes:    recs,
 		store:      cfg.Store,
 		sealer:     cfg.Sealer,
 		publicURL:  strings.TrimRight(u.String(), "/"),
@@ -151,6 +163,10 @@ func New(cfg Config) (*Server, error) {
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
 		orderGatewayURL: sslipGatewayURL,
 	}
+	for n := range recs {
+		s.recipeNames = append(s.recipeNames, n)
+	}
+	sort.Strings(s.recipeNames)
 	if cfg.Provision != nil {
 		if err := checkProvision(cfg.Provision); err != nil {
 			return nil, err
@@ -198,7 +214,8 @@ func New(cfg Config) (*Server, error) {
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers",
-		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub"} {
+		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
+		"apps", "app_new", "app"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -561,6 +578,19 @@ type page struct {
 	Label       string
 	Scope       string
 	OrphanCreds int
+	Waits       []waitRow
+	// Apps from recipes.
+	Recipes      []recipeRow
+	Recipe       *recipeRow
+	Apps         []appRow
+	AppsRead     bool
+	App          *appRow
+	ConfigFields []configField
+	NeedFields   []needField
+	Deps         []string
+	Blocked      bool
+	CanDeploy    bool
+	MaxAppName   int
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
 	// Nav is the sidebar and page header; render fills it in.

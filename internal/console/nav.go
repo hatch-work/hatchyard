@@ -11,6 +11,9 @@ import (
 type navInfo struct {
 	// Section is the sidebar item the page belongs to.
 	Section string
+	// Tab is the stack tab the page belongs to: Section, except the stack
+	// overview, which has its own tab.
+	Tab string
 	// Team is the team's name; Stack is the install the page is about, or
 	// the account's only install.
 	Team  string
@@ -33,6 +36,9 @@ var pageSections = map[string]string{
 	"install_edit":      "apps",
 	"install_remove":    "apps",
 	"market":            "marketplace",
+	"apps":              "apps",
+	"app":               "apps",
+	"app_new":           "marketplace",
 	"request":           "marketplace",
 	"keys":              "connect",
 	"key_created":       "connect",
@@ -56,6 +62,10 @@ var pageSections = map[string]string{
 // navFor works out the sidebar and header for a page about to be drawn.
 func (s *Server) navFor(name string, p *page) navInfo {
 	n := navInfo{Section: pageSections[name]}
+	n.Tab = n.Section
+	if name == "install" {
+		n.Tab = "overview"
+	}
 	if name == "server_delete" && strings.HasPrefix(p.Back, "/admin") {
 		n.Section = "admin-servers"
 	}
@@ -105,7 +115,16 @@ func tone(state string) string {
 	return "neutral"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone}
+// appTone is tone for an app's or a binding's state, where running and
+// active are good news rather than work in progress.
+func appTone(state string) string {
+	if state == "running" || state == "active" {
+		return "ok"
+	}
+	return tone(state)
+}
+
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone}
 
 // hubInfo is a page that asks which stack to open a section on.
 type hubInfo struct {
@@ -124,7 +143,7 @@ type hubRoute struct {
 // no install or more than one. They take no id and show only the account's
 // own installs.
 var hubRoutes = []hubRoute{
-	{"/apps", "Apps", hubInfo{"apps", "", "Each stack runs its own apps. Pick one to see what is installed and what it is doing."}},
+	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each stack runs its own apps. Pick one to see what is installed and what it is doing."}},
 	{"/marketplace", "Marketplace", hubInfo{"marketplace", "/market", "Install open-source apps from community recipes. Pick the stack to install them on."}},
 	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Give your AI one address and one key, and it can commit, fork, build and deploy. Pick the stack it should work on."}},
 	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every call your AI makes is logged. Pick a stack to see its calls."}},

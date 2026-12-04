@@ -93,6 +93,13 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/keys/{name}/revoke", s.revokeKey},
 		{"GET /installs/{id}/calls", s.callsPage},
 		{"GET /installs/{id}/scans", s.scansPage},
+		{"GET /installs/{id}/apps", s.appsPage},
+		{"GET /installs/{id}/apps/new", s.appNewPage},
+		{"POST /installs/{id}/apps", s.appCreate},
+		{"GET /installs/{id}/apps/{app}", s.appPage},
+		{"POST /installs/{id}/apps/{app}/requests", s.appRequest},
+		{"POST /installs/{id}/apps/{app}/credentials", s.appCredentials},
+		{"POST /installs/{id}/apps/{app}/forget", s.appForget},
 	}
 }
 
@@ -315,6 +322,14 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	if errB != nil || errR != nil {
 		p.Error = gatewayReadProblem(errB, errR)
 	}
+	// An older gateway has no apps; the overview then just shows none.
+	if apps, err := c.ListApps(ctx); err == nil {
+		p.AppsRead = true
+		for _, a := range apps[:min(len(apps), maxApps)] {
+			p.Apps = append(p.Apps, s.appRowOf(a))
+		}
+	}
+	p.CanDeploy = canDeploy(r)
 	if errB == nil {
 		p.BundlesRead = true
 		for _, b := range bundles[:min(len(bundles), overviewBundles)] {
@@ -325,8 +340,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		p.RequestsRead = true
 		var last time.Time
 		for _, q := range reqs[:min(len(reqs), overviewRequests)] {
-			p.Requests = append(p.Requests, requestRow{ID: linkableRequestID(q.ID), Action: shorten(q.Action), Bundle: shorten(q.Bundle), State: shorten(q.State),
-				Progress: shorten(q.Progress), Message: shorten(q.Message), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)})
+			p.Requests = append(p.Requests, requestRowOf(q))
 			// A request leaves pending only when an agent takes it, so the
 			// newest change to a taken request is the agent's last contact.
 			if q.State != "pending" && q.UpdatedAt.After(last) {

@@ -112,14 +112,24 @@ func (g *Gateway) audit(ctx context.Context, keyName, tool, summary string, stat
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: status, Error: errText})
 }
 
+// CheckAppName refuses a name an app may not have: the gateway's rule for
+// app names, and the names Hatchyard keeps for itself. The console checks
+// its install form with it, so the form and the gateway never disagree.
+func CheckAppName(name string) error {
+	if !appNameRe.MatchString(name) || len(name) > MaxAppName {
+		return fmt.Errorf("the app name must be 1 to %d lower-case letters, digits and dashes, starting with a letter", MaxAppName)
+	}
+	if recipes.IsReservedHost(name) {
+		return fmt.Errorf("%s is a name Hatchyard keeps for itself; choose another", name)
+	}
+	return nil
+}
+
 // CreateApp records a new app in state new. Nothing is deployed until a
 // recipe request is queued for it.
 func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (App, error) {
-	if !appNameRe.MatchString(in.Name) || len(in.Name) > MaxAppName {
-		return App{}, refuse(http.StatusBadRequest, "the app name must be 1 to %d lower-case letters, digits and dashes, starting with a letter", MaxAppName)
-	}
-	if recipes.IsReservedHost(in.Name) {
-		return App{}, refuse(http.StatusBadRequest, "%s is a name Hatchyard keeps for itself; choose another", in.Name)
+	if err := CheckAppName(in.Name); err != nil {
+		return App{}, refuse(http.StatusBadRequest, "%s", err.Error())
 	}
 	r, err := g.recipe(in.Recipe)
 	if err != nil {

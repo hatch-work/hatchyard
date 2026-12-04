@@ -1,0 +1,91 @@
+{{define "pill"}}{{if .App}}<span class="pill pill-{{appTone .App.State}}">{{.App.State}}</span>{{end}}{{end}}
+{{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Open</a>{{break}}{{end}}{{end}}{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+{{with .App}}<div class="cols">
+<div>
+  <section class="card">
+    <h2>Status</h2>
+    <dl class="meta">
+      <dt>State</dt><dd><strong>{{.State}}</strong>{{if .Message}}: {{.Message}}{{end}}</dd>
+      <dt>Address</dt><dd>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}<span class="muted">None yet. It appears once the app is running.</span>{{end}}</dd>
+      <dt>Last change</dt><dd>{{.Updated}}</dd>
+    </dl>
+    {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
+    {{if $.Refresh}}<p class="hint">This page refreshes every 5 seconds while the app changes.</p>{{end}}
+  </section>
+  <section class="card">
+    <h2>Recent requests</h2>
+    {{if $.Requests}}<div class="table-wrap"><table>
+      <tr><th>Asked</th><th>Action</th><th>State</th><th>Last change</th></tr>
+      {{range $.Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td><span class="pill pill-{{tone .State}}">{{.State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
+      {{end}}
+    </table></div>{{else if $.RequestsRead}}<p class="hint">No requests for this app yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+  </section>
+  <section class="card">
+    <h2>Credentials</h2>
+    {{if .Creds}}<div class="table-wrap"><table>
+      <tr><th>Used as</th><th>Type</th><th>Credential</th><th>State</th></tr>
+      {{range .Creds}}<tr><td><code>{{.Need}}</code></td><td>{{.TypeTitle}}</td><td>{{.Label}}</td><td><span class="pill pill-{{appTone .State}}">{{.State}}</span></td></tr>
+      {{end}}
+    </table></div>{{else}}<p class="hint">This app uses no credentials from your team.</p>{{end}}
+    {{if and $.CanDeploy $.NeedFields}}<h3>Change or refresh</h3>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/credentials" class="form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      {{template "needs" $}}
+      <p class="help">The console sends the values to the stack again and redeploys the app, so a replaced or newly approved credential takes effect.</p>
+      <button type="submit" class="btn-secondary">Update credentials</button>
+    </form>{{end}}
+  </section>
+</div>
+<div>
+  <section class="card">
+    <h2>Details</h2>
+    <dl class="meta">
+      <dt>App</dt><dd>{{.RecipeTitle}}</dd>
+      <dt>Size</dt><dd>{{.Size}}{{if .SizeNote}} <span class="muted">· {{.SizeNote}}</span>{{end}}</dd>
+      <dt>Installed</dt><dd>{{.Created}}</dd>
+      {{range .Settings}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
+      {{end}}
+    </dl>
+    {{if $.CanDeploy}}<div class="card-foot">
+      <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        {{if or (eq .State "removed") (eq .State "new")}}<button type="submit" name="action" value="add" class="btn-secondary">Install again</button>{{else}}<button type="submit" name="action" value="upgrade" class="btn-secondary">Upgrade</button>{{end}}
+      </form>
+    </div>{{end}}
+  </section>
+  {{if $.CanDeploy}}<section class="card card-danger">
+    <h2>Remove</h2>
+    {{if ne .State "removed"}}<p>Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.</p>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label class="check"><input type="checkbox" name="purge" value="1"> Delete its data now too</label>
+      <div class="field">
+        <label for="confirm-remove">To delete its data, type the app's name, {{.Name}}</label>
+        <input id="confirm-remove" type="text" name="confirm" autocomplete="off">
+        <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
+      </div>
+      <button type="submit" name="action" value="remove" class="btn-danger">Remove</button>
+    </form>{{else if .DataKept}}<p>The app is removed and its data is kept for 7 days. Install it again to bring it back.</p>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="purge" value="1">
+      <div class="field">
+        <label for="confirm-purge">To delete its data now, type the app's name, {{.Name}}</label>
+        <input id="confirm-purge" type="text" name="confirm" autocomplete="off" required>
+      </div>
+      <button type="submit" name="action" value="remove" class="btn-danger">Delete its data</button>
+    </form>{{end}}
+    {{if .CanForget}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/forget" class="form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <p>Nothing of this app is on the server. Delete its record to free the name.</p>
+      <div class="field">
+        <label for="confirm-forget">Type the app's name, {{.Name}}</label>
+        <input id="confirm-forget" type="text" name="confirm" autocomplete="off" required>
+      </div>
+      <button type="submit" class="btn-danger-ghost">Delete the record</button>
+    </form>{{end}}
+  </section>{{end}}
+</div>
+</div>{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps">All apps on {{.Install.Name}}</a></div>{{end}}

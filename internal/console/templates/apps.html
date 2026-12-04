@@ -1,0 +1,19 @@
+{{define "actions"}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">The apps installed on {{.Install.Name}} from the marketplace. Each runs in its own space on the server, with its own address.</p>
+<section class="card">
+  {{if .Apps}}<div class="table-wrap"><table>
+    <tr><th>Name</th><th>App</th><th>State</th><th>Address</th><th>Last change</th></tr>
+    {{range .Apps}}<tr>
+      <td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td>
+      <td>{{.RecipeTitle}}</td>
+      <td><span class="pill pill-{{appTone .State}}">{{.State}}</span>{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td>
+      <td>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}<span class="muted">none yet</span>{{end}}</td>
+      <td>{{.Updated}}</td>
+    </tr>
+    {{end}}
+  </table></div>{{else if .AppsRead}}<div class="empty">
+    <p>No apps are installed on this stack yet. Open-source apps from the marketplace run here in minutes.</p>
+    <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
+  </div>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}
+</section>{{end}}

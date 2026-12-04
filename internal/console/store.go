@@ -176,6 +176,23 @@ ALTER TABLE invites ADD COLUMN withdrawn_at TEXT;
 
 -- Bindings record who made them active (vault.SchemaV2, frozen).
 ` + vault.SchemaV2,
+	`
+-- Which credential each app installed from a recipe uses, per need: the
+-- console's record of need -> credential id (never a value). The vault's
+-- binding for the same credential and app reference says whether it is
+-- active or waits for its owner.
+CREATE TABLE app_credentials (
+  install_id    TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
+  app_id        TEXT NOT NULL,              -- the gateway's app id
+  app_name      TEXT NOT NULL,
+  need          TEXT NOT NULL,              -- the recipe's needs[].as
+  credential_id TEXT NOT NULL,
+  team_id       INTEGER NOT NULL,
+  created_by    INTEGER,
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY (install_id, app_id, need)
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

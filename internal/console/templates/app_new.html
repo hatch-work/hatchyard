@@ -1,0 +1,42 @@
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">{{.Recipe.Summary}} It runs on {{.Install.Name}} with its own address, and the installer agent on the server sets it up.</p>
+<section class="card card-narrow">
+<form method="post" action="/installs/{{.Install.ID}}/apps" class="form" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="recipe" value="{{.Recipe.Name}}">
+  <div class="field">
+    <label for="app-name">Name</label>
+    <input id="app-name" type="text" name="name" value="{{.Name}}" maxlength="{{.MaxAppName}}" required aria-describedby="app-name-help">
+    <p class="help" id="app-name-help">Lower-case letters, digits and dashes, starting with a letter. It becomes part of the app's address.</p>
+  </div>
+  <fieldset>
+    <legend>Size</legend>
+    {{range .Recipe.Sizes}}<label class="check"><input type="radio" name="size" value="{{.Name}}"{{if .Checked}} checked{{end}}> <span><strong>{{.Name}}</strong> <span class="muted">· {{.CPU}}, {{.Memory}} memory{{if .Storage}}, {{.Storage}} disk{{end}}</span></span></label>
+    {{end}}
+  </fieldset>
+  {{if .ConfigFields}}<fieldset>
+    <legend>Settings</legend>
+    <div class="form">{{range .ConfigFields}}{{if eq .Type "bool"}}<div class="field"><label class="check"><input type="checkbox" name="{{.Input}}" value="true"{{if .Checked}} checked{{end}}> {{.Name}}</label>
+    {{if .Describe}}<p class="help">{{.Describe}}</p>{{end}}</div>
+    {{else}}<div class="field">
+      <label for="{{.Input}}">{{.Name}}</label>
+      {{if eq .Type "enum"}}<select id="{{.Input}}" name="{{.Input}}">
+        {{$v := .Value}}{{range .Values}}<option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>
+        {{end}}</select>{{else if .Secret}}<input id="{{.Input}}" type="password" name="{{.Input}}" autocomplete="new-password">{{else if eq .Type "int"}}<input id="{{.Input}}" type="number" name="{{.Input}}" value="{{.Value}}"{{if .Min}} min="{{.Min}}"{{end}}{{if .Max}} max="{{.Max}}"{{end}}>{{else}}<input id="{{.Input}}" type="text" name="{{.Input}}" value="{{.Value}}">{{end}}
+      {{if .Describe}}<p class="help">{{.Describe}}{{if .Secret}} It is sent to the stack and never shown again.{{end}}</p>{{else if .Secret}}<p class="help">It is sent to the stack and never shown again.</p>{{end}}
+    </div>
+    {{end}}{{end}}</div>
+  </fieldset>{{end}}
+  {{if .NeedFields}}<fieldset>
+    <legend>Credentials</legend>
+    <div class="form">{{template "needs" .}}</div>
+  </fieldset>{{end}}
+  {{range .Deps}}<p class="callout">{{.}}</p>
+  {{end}}
+  {{if .Blocked}}<p class="callout callout-warn">This app needs a credential your team does not have yet. Add one, then come back to install it.</p>{{end}}
+  <div class="btn-row">
+    <button type="submit"{{if .Blocked}} disabled{{end}}>Install {{.Recipe.Title}}</button>
+    <a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Back to the marketplace</a>
+  </div>
+</form>
+</section>{{end}}
