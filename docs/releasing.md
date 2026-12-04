@@ -32,7 +32,7 @@ before pushing anything; cut a new version instead.
    `hatchyard up` knows which gateway to install.
 4. It writes `SHA256SUMS`, signs it (`SHA256SUMS.sigstore.json`), and creates a
    GitHub release with the two binaries, `SHA256SUMS` and the signature. The
-   release notes carry the commands below.
+   release notes carry the two file checks (`sha256sum` and `cosign verify-blob`). The image check is in this page and in [Install](install.md).
 
 ## Check a release
 

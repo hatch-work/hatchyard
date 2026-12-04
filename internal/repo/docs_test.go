@@ -90,13 +90,16 @@ func TestNoPrivatePatterns(t *testing.T) {
 	defer pf.Close()
 	var res []*regexp.Regexp
 	sc := bufio.NewScanner(pf)
+	n := 0
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		n++
+		line := strings.TrimSpace(strings.TrimRight(sc.Text(), ""))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		re, err := regexp.Compile(line)
 		if err != nil {
+			t.Errorf("pattern on line %d of the patterns file does not compile", n)
 			continue
 		}
 		res = append(res, re)

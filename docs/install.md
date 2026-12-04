@@ -81,7 +81,14 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 
 The first command checks each file against `SHA256SUMS`. The second checks that
 `SHA256SUMS` was signed by this repository's release workflow. The gateway
-image is signed too; see [Releasing](releasing.md).
+image is signed too. To check it, take its digest (`hatchyard up` prints the
+image it installs):
+
+```sh
+cosign verify ghcr.io/hatch-work/hatchyard@<digest>   --certificate-identity-regexp '^https://github\.com/hatch-work/hatchyard/\.github/workflows/release\.yml@refs/tags/v'   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+More in [Releasing](releasing.md).
 
 ## Build from source
 

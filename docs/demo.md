@@ -70,16 +70,24 @@ see the [sample's README](../demo/site/README.md)). Then:
 1. "Create a repository called `site` in the `yard` organisation on Gitea."
    Tool: `gitea.create_org_repo`. Check with "Search Gitea for a repository
    called site" (`gitea.repo_search`).
-2. "Push the files of this folder to that repository." The AI uses
-   `gitea.repo_create_file` for each file.
-3. "Build it with Jenkins." `jenkins.build_start`, then `jenkins.build_status`
-   and `jenkins.build_log`. Jenkins builds the image, pushes it to Gitea's
-   registry and scans it.
-4. "What did the scan find?" `scans.latest` for `yard/site`. If the policy blocks
-   the image, the AI explains why and nothing is deployed.
-5. "Create an ArgoCD application for it, path `deploy`, and deploy it."
-   `argocd.deploy_and_wait`. Check with `argocd.app_get`.
-6. Open `https://site.example.com` in a browser. The page answers over HTTPS.
+2. "Create an ArgoCD application called `site` for that repository, path
+   `deploy`, namespace `site`." Tool: `argocd.app_create` (automatic sync is on;
+   the repository is still empty). The application must exist before the first
+   build, because the build's deploy step updates it. Check with `argocd.app_get`.
+3. "Push the files of this folder to that repository." The AI uses
+   `gitea.repo_create_file` for each file. For the first few minutes the
+   application shows an image pull error. That is expected: the manifests name
+   an image that no build has made yet. It goes away in step 4.
+4. "Build it with Jenkins." `jenkins.build_start`, then `jenkins.build_status`
+   and `jenkins.build_log`. Jenkins audits the commit, builds the image, pushes
+   it to Gitea's registry as `gitea.example.com/yard/site:<commit>` and scans it.
+   When the policy allows, its deploy step sets that image on the ArgoCD
+   application and syncs it.
+5. "What did the scan find?" `scans.latest` for `yard/site`. If the policy blocks
+   the image, the AI explains why and nothing is deployed (the pull error stays).
+6. "Is the application healthy?" `argocd.app_get` until it shows Healthy; the
+   pull error is gone.
+7. Open `https://site.example.com` in a browser. The page answers over HTTPS.
 
 ## 6. Check the log
 
@@ -104,6 +112,6 @@ key to show the AI loses access at once: `hatchyard keys revoke claude`.
 - Take 1: steps 1 and 2 (install and add). Cut the waiting; keep the start of
   each and the final "ready" lines.
 - Take 2: steps 3 and 4 (key and connect). Blur or skip the key.
-- Take 3: step 5 in one go. Cut the Jenkins wait down to a few seconds, but
+- Take 3: steps 1 to 6 in one go. Cut the Jenkins wait down to a few seconds, but
   keep the scan answer in full.
-- Take 4: the browser showing the site, then `hatchyard logs`.
+- Take 4: step 7, the browser showing the site, then `hatchyard logs`.
