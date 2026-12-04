@@ -119,6 +119,13 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		t.Fatalf("create key: %d", rec.Code)
 	}
 	newInvite(t, a, "")
+	if rec := a.do("POST", "/team/invites", url.Values{"csrf": {a.csrf("/team")}, "role": {"developer"}}); rec.Code != http.StatusCreated {
+		t.Fatalf("team invite: %d", rec.Code)
+	}
+	var teamInvite int64
+	if err := e.store.db.QueryRow(`SELECT id FROM invites WHERE team_id IS NOT NULL AND created_by = ?`, acctA).Scan(&teamInvite); err != nil {
+		t.Fatal(err)
+	}
 	credID := a.mustAddCredential("github.token", firstCred, "team", url.Values{"f_token": {"ghp_first" + strings.Repeat("F", 36)}})
 	unknownToken, _ := randomToken()
 	do := newFakeDO()
@@ -138,6 +145,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
 			"/team/members/{id}", "/team/members/"+itoa(acctA),
+			"/team/invites/{id}", "/team/invites/"+itoa(teamInvite),
 			"/credentials/{id}", "/credentials/"+credID,
 			"{id}", id,
 			"{rid}", rid,

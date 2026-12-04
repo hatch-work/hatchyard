@@ -37,7 +37,7 @@
     <select id="role" name="role">
       <option value="developer">developer</option>
       <option value="contributor">contributor</option>
-      <option value="admin">admin</option>
+      <option value="admin">admin (link works 48 hours)</option>
     </select>
     <label for="days">Days of access (contributors, 1 to {{.MaxDays}})</label>
     <input id="days" name="days" type="number" min="1" max="{{.MaxDays}}">
@@ -46,8 +46,9 @@
   {{if .NewLink}}<p>Send this link to the person. It is shown only once:</p>
   <p><code>{{.NewLink}}</code></p>{{end}}
   {{if .Invites}}<table>
-    <tr><th>For</th><th>Role</th><th>Made</th><th>Expires</th><th>State</th></tr>
-    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Role}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td>{{.Status}}</td></tr>
+    <tr><th>For</th><th>Role</th><th>Made</th><th>Expires</th><th>State</th><th></th></tr>
+    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Role}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td>{{.Status}}</td>
+      <td>{{if .Open}}<form method="post" action="/team/invites/{{.ID}}/withdraw"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Withdraw</button></form>{{end}}</td></tr>
     {{end}}
   </table>{{end}}
 </section>{{end}}{{end}}

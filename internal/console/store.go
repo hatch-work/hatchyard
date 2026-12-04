@@ -169,6 +169,13 @@ INSERT INTO memberships (team_id, account_id, role, created_at) SELECT id, id, '
 
 -- The credential vault's tables follow (vault.SchemaV1, frozen).
 ` + vault.SchemaV1,
+	`
+-- A team admin can withdraw an invite; an invite also stops working when
+-- its maker leaves the team or stops being its admin.
+ALTER TABLE invites ADD COLUMN withdrawn_at TEXT;
+
+-- Bindings record who made them active (vault.SchemaV2, frozen).
+` + vault.SchemaV2,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -248,6 +255,9 @@ type Account struct {
 	Disabled     bool
 	CreatedAt    time.Time
 	LastSignInAt time.Time // zero until the first sign-in
+	// TeamRole is the role in the account's team for this request; empty
+	// when it is in no team or its access has ended. Not stored here.
+	TeamRole Role
 }
 
 // teamJoin is where a new account goes: an existing team with a role (and,

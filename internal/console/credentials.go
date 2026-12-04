@@ -282,6 +282,9 @@ func (s *Server) credentialEdit(w http.ResponseWriter, r *http.Request, c *vault
 	case errors.Is(err, vault.ErrInvalid):
 		s.renderCredentialEdit(w, r, http.StatusBadRequest, c, invalidMsg(err)+" Nothing was changed.", "")
 		return
+	case errors.Is(err, vault.ErrConflict):
+		s.renderCredentialEdit(w, r, http.StatusConflict, c, "Someone changed this credential at the same time, so nothing was changed. Try again.", "")
+		return
 	case errors.Is(err, vault.ErrForbidden):
 		s.credentialForbidden(w, c)
 		return

@@ -315,6 +315,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
 	handle("POST /team/invites", s.requireRole(s.teamInvite, RoleAdmin))
+	handle("POST /team/invites/{id}/withdraw", s.requireRole(s.withdrawInvite, RoleAdmin))
 	handle("GET /credentials", s.requireSession(s.credentialsPage))
 	handle("GET /credentials/new", s.requireSession(s.credentialNewPage))
 	handle("POST /credentials", s.requireSession(s.credentialCreate))
@@ -478,7 +479,7 @@ func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
 	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {
 		m := stateOf(r).member
 		if m == nil || m.Expired(s.now()) {
-			s.render(w, http.StatusForbidden, "ended", page{Title: "Your access has ended", CSRF: stateOf(r).session.CSRF})
+			s.render(w, http.StatusForbidden, "ended", page{Title: "Your access has ended", Account: stateOf(r).account, CSRF: stateOf(r).session.CSRF})
 			return
 		}
 		h(w, r)

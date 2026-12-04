@@ -28,6 +28,7 @@ type Invite struct {
 	TeamID     int64
 	Role       Role
 	MemberDays int
+	Withdrawn  bool
 }
 
 // CreateInvite stores the SHA-256 of a new invite token. The new account
@@ -40,15 +41,33 @@ func (s *Store) CreateInvite(tokenHash, emailLock string, createdBy int64, at, e
 
 // CreateTeamInvite stores the SHA-256 of a new invite token that joins the
 // team with the role; memberDays > 0 ends a contributor's access that many
-// days after sign-up.
+// days after sign-up. A team has at most maxOpenTeamInvites open invites.
 func (s *Store) CreateTeamInvite(tokenHash, emailLock string, createdBy, teamID int64, role Role, memberDays int, at, expires time.Time) error {
+	if !role.Valid() {
+		return errors.New("an invite needs a role")
+	}
 	var days any
 	if memberDays > 0 {
 		days = memberDays
 	}
-	_, err := s.db.Exec(`INSERT INTO invites (token_hash, email_lock, created_by, created_at, expires_at, team_id, role, member_days) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		tokenHash, normalizeEmail(emailLock), createdBy, ts(at), ts(expires), teamID, string(role), days)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var open int
+	if err := tx.QueryRow(`SELECT count(*) FROM invites WHERE team_id = ? AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?`,
+		teamID, ts(at)).Scan(&open); err != nil {
+		return err
+	}
+	if open >= maxOpenTeamInvites {
+		return ErrTooManyInvites
+	}
+	if _, err := tx.Exec(`INSERT INTO invites (token_hash, email_lock, created_by, created_at, expires_at, team_id, role, member_days) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		tokenHash, normalizeEmail(emailLock), createdBy, ts(at), ts(expires), teamID, string(role), days); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // OpenInvite returns the invite for a token hash when it is unused and has
@@ -66,7 +85,9 @@ func openInvite(q queryRower, tokenHash string, now time.Time) (Invite, error) {
 	var created, expires, role string
 	var team, days sql.NullInt64
 	err := q.QueryRow(`SELECT id, email_lock, created_at, expires_at, team_id, role, member_days FROM invites
-		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, tokenHash, ts(now)).
+		WHERE token_hash = ? AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+		AND (team_id IS NULL OR EXISTS (SELECT 1 FROM memberships m JOIN accounts a ON a.id = m.account_id
+			WHERE m.team_id = invites.team_id AND m.account_id = invites.created_by AND m.role = 'admin' AND a.disabled = 0))`, tokenHash, ts(now)).
 		Scan(&inv.ID, &inv.EmailLock, &created, &expires, &team, &role, &days)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Invite{}, ErrInviteInvalid
@@ -113,7 +134,7 @@ func (s *Store) RedeemInvite(tokenHash, email, passwordHash string, at time.Time
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL`, ts(at), id, inv.ID)
+	res, err := tx.Exec(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL AND withdrawn_at IS NULL`, ts(at), id, inv.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -10,7 +10,7 @@
 <body>
 <header class="top">
   <a class="brand" href="/">Hatchyard console</a>
-  {{if .Account}}<span class="who">Signed in as {{.Account.Email}}{{if .Account.Admin}} (admin){{end}} · <a href="/credentials">Credentials</a> · <a href="/team">Team</a> · <a href="/account">Account</a>{{if .Account.Admin}} · <a href="/admin">Admin</a>{{end}}</span>{{end}}
+  {{if .Account}}<span class="who">Signed in as {{.Account.Email}}{{if .Account.Admin}} (admin){{end}}{{if .Account.TeamRole}} · <a href="/credentials">Credentials</a>{{end}}{{if or (eq .Account.TeamRole "admin") (eq .Account.TeamRole "developer")}} · <a href="/team">Team</a>{{end}} · <a href="/account">Account</a>{{if .Account.Admin}} · <a href="/admin">Admin</a>{{end}}</span>{{end}}
 </header>
 <main>
 <h1>{{.Title}}</h1>

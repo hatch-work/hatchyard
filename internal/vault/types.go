@@ -102,17 +102,16 @@ type Binding struct {
 	AppRef       string
 	State        BindingState
 	RequestedBy  int64
+	BoundBy      int64 // who made it active: the binder, or the owner who approved; 0 while requested
 	CreatedAt    time.Time
 }
 
 // Ref names a credential for Resolve: by id, or by type and owner ("team",
-// or an account id in decimal). AppRef is the app asking; a personal
-// credential resolves only for an app its owner bound it to.
+// or an account id in decimal).
 type Ref struct {
 	CredentialID string
 	Type         string
 	Owner        string
-	AppRef       string
 }
 
 var (
@@ -130,6 +129,8 @@ var (
 	// ErrAmbiguous is a Ref by type and owner that matches more than one
 	// credential; bind by id instead.
 	ErrAmbiguous = errors.New("more than one credential matches; name it by id")
+	// ErrConflict is a credential changed by someone else at the same time.
+	ErrConflict = errors.New("the credential changed at the same time; try again")
 	// ErrUnseal is a stored value the master key does not open.
 	ErrUnseal = errors.New("the stored credential could not be opened with this master key")
 )

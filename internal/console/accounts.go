@@ -33,6 +33,8 @@ type inviteRow struct {
 	Expires string
 	Status  string
 	Role    string // team invites only
+	ID      int64  // team invites only, for withdrawing
+	Open    bool
 }
 
 func day(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
@@ -214,9 +216,12 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 // --- admin pages ---
 
 // requireAdmin sends a browser that is not signed in to the sign-in page and
-// refuses any signed-in account that is not an admin.
+// refuses any signed-in account that is not an admin of the console (a site
+// admin). It does not look at teams: being a site admin never depends on a
+// team membership, so nothing a team admin does can lock the console's
+// operator out of /admin.
 func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
-	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {
 		if !stateOf(r).account.Admin {
 			s.message(w, http.StatusForbidden, "Admins only", "Only an admin of this console can use this page.")
 			return

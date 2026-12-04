@@ -109,6 +109,9 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
 	st.session, st.account = &se, &acct
 	if m, err := s.store.MembershipOf(acct.ID); err == nil {
 		st.member = &m
+		if !m.Expired(now) {
+			acct.TeamRole = m.Role
+		}
 	}
 	return st
 }

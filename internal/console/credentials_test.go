@@ -203,7 +203,11 @@ func TestCredentialEditShowsOnlyHints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("replace: %d %s", rec.Code, rec.Body.String())
 	}
-	vals, err := f.e.srv.vault.Resolve(t.Context(), teamOf(t, f.e, f.adminID), vault.Ref{CredentialID: id})
+	am, _ := f.e.store.MembershipOf(f.adminID)
+	if err := f.e.srv.vault.Bind(t.Context(), am.vaultMember(), id, "mail-app"); err != nil {
+		t.Fatal(err)
+	}
+	vals, err := f.e.srv.vault.Resolve(t.Context(), teamOf(t, f.e, f.adminID), "mail-app", vault.Ref{CredentialID: id})
 	if err != nil || vals["password"] != "a new smtp password" || vals["host"] != "smtp.mail.example.test" {
 		t.Fatalf("after replace: %v", err)
 	}
@@ -315,7 +319,7 @@ func TestRemoveMemberOrphansCredentials(t *testing.T) {
 	if err := f.e.srv.vault.Bind(ctx, dm.vaultMember(), f.devP, "app-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.e.srv.vault.Resolve(ctx, team, vault.Ref{Type: "github.token", Owner: itoa(f.devID), AppRef: "app-1"}); err != nil {
+	if _, err := f.e.srv.vault.Resolve(ctx, team, "app-1", vault.Ref{Type: "github.token", Owner: itoa(f.devID)}); err != nil {
 		t.Fatalf("before removal: %v", err)
 	}
 	tok := f.admin.csrf("/team")
@@ -332,7 +336,7 @@ func TestRemoveMemberOrphansCredentials(t *testing.T) {
 	if rec := f.dev.do("GET", "/credentials", nil); rec.Code == http.StatusOK {
 		t.Fatal("the removed member still sees credentials")
 	}
-	if _, err := f.e.srv.vault.Resolve(ctx, team, vault.Ref{CredentialID: f.devP, AppRef: "app-1"}); !errors.Is(err, vault.ErrUnusable) {
+	if _, err := f.e.srv.vault.Resolve(ctx, team, "app-1", vault.Ref{CredentialID: f.devP}); !errors.Is(err, vault.ErrUnusable) {
 		t.Fatalf("an orphaned credential resolved: %v", err)
 	}
 	var sealed []byte

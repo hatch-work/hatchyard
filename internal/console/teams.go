@@ -142,12 +142,14 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 		}
 		now := s.now()
 		for _, inv := range invs {
-			row := inviteRow{Lock: inv.EmailLock, Created: day(inv.CreatedAt), Expires: day(inv.ExpiresAt), Status: "waiting", Role: string(inv.Role)}
+			row := inviteRow{ID: inv.ID, Lock: inv.EmailLock, Created: day(inv.CreatedAt), Expires: day(inv.ExpiresAt), Status: "waiting", Role: string(inv.Role), Open: true}
 			switch {
 			case inv.Used:
-				row.Status = "used"
+				row.Status, row.Open = "used", false
+			case inv.Withdrawn:
+				row.Status, row.Open = "withdrawn", false
 			case !inv.ExpiresAt.After(now):
-				row.Status = "expired"
+				row.Status, row.Open = "expired", false
 			}
 			if row.Lock == "" {
 				row.Lock = "any email"
@@ -192,11 +194,42 @@ func (s *Server) teamInvite(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	now := s.now()
-	if err := s.store.CreateTeamInvite(hashToken(tok), lock, st.account.ID, st.member.TeamID, role, days, now, now.Add(inviteLife)); err != nil {
+	life, lifeText := inviteLife, "7 days"
+	if role == RoleAdmin {
+		life, lifeText = adminInviteLife, "48 hours"
+	}
+	err = s.store.CreateTeamInvite(hashToken(tok), lock, st.account.ID, st.member.TeamID, role, days, now, now.Add(life))
+	if errors.Is(err, ErrTooManyInvites) {
+		s.renderTeam(w, r, http.StatusTooManyRequests, fmt.Sprintf("Your team already has %d open invites. Withdraw some first.", maxOpenTeamInvites), "", "")
+		return
+	}
+	if err != nil {
 		panic(err)
 	}
 	s.audit(st.account.ID, "team_invite_created", fmt.Sprintf("team %d role %s", st.member.TeamID, role))
-	s.renderTeam(w, r, http.StatusCreated, "", "The invite link is below. It is shown only now, works once and expires in 7 days.", s.publicURL+"/invite/"+tok)
+	s.renderTeam(w, r, http.StatusCreated, "", "The invite link is below. It is shown only now, works once and expires in "+lifeText+". It stops working if you leave the team or stop being its admin.", s.publicURL+"/invite/"+tok)
+}
+
+// adminInviteLife is how long an invite to join a team as admin works.
+const adminInviteLife = 48 * time.Hour
+
+func (s *Server) withdrawInvite(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err == nil && id > 0 {
+		err = s.store.WithdrawInvite(st.member.TeamID, id, s.now())
+	} else {
+		err = ErrNotFound
+	}
+	if errors.Is(err, ErrNotFound) {
+		s.message(w, http.StatusNotFound, "Invite not found", "There is no open invite at this address in your team. Go to the team page to see its invites.")
+		return
+	}
+	if err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "team_invite_withdrawn", fmt.Sprintf("team %d invite %d", st.member.TeamID, id))
+	s.renderTeam(w, r, http.StatusOK, "", "The invite was withdrawn. Its link no longer works.", "")
 }
 
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, m *Membership) {
@@ -235,7 +268,7 @@ func (s *Server) changeRole(w http.ResponseWriter, r *http.Request, m *Membershi
 	if days > 0 {
 		expires = s.now().Add(time.Duration(days) * 24 * time.Hour)
 	}
-	err := s.store.SetRole(m.TeamID, m.AccountID, role, expires)
+	err := s.store.SetRole(m.TeamID, m.AccountID, role, expires, s.now())
 	switch {
 	case errors.Is(err, ErrLastTeamAdmin):
 		s.renderTeam(w, r, http.StatusBadRequest, "That is the team's last admin. Make someone else an admin first.", "", "")

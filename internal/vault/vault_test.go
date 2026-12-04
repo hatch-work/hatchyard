@@ -56,7 +56,7 @@ func newEnv(t *testing.T) *env {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(`CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, account_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');` + SchemaV1); err != nil {
+	if _, err := db.Exec(`CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, account_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');` + SchemaV1 + SchemaV2); err != nil {
 		t.Fatal(err)
 	}
 	sl, _ := seal.New(bytes.Repeat([]byte{7}, 32))
@@ -174,7 +174,7 @@ func TestPersonalBindingNeedsOwner(t *testing.T) {
 	if err := e.v.RequestBind(e.ctx, admin, devP.ID, "app-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.v.Resolve(e.ctx, team1, Ref{CredentialID: devP.ID, AppRef: "app-1"}); !errors.Is(err, ErrUnusable) {
+	if _, err := e.v.Resolve(e.ctx, team1, "app-1", Ref{CredentialID: devP.ID}); !errors.Is(err, ErrUnusable) {
 		t.Fatalf("resolved before approval: %v", err)
 	}
 	// Another developer cannot approve it; the owner can.
@@ -187,15 +187,15 @@ func TestPersonalBindingNeedsOwner(t *testing.T) {
 	if err := e.v.ApproveBind(e.ctx, dev, devP.ID, "app-1"); err != nil {
 		t.Fatal(err)
 	}
-	vals, err := e.v.Resolve(e.ctx, team1, Ref{CredentialID: devP.ID, AppRef: "app-1"})
+	vals, err := e.v.Resolve(e.ctx, team1, "app-1", Ref{CredentialID: devP.ID})
 	if err != nil || vals["token"] != ghToken {
 		t.Fatalf("resolve after approval: %v", err)
 	}
 	// Bound to app-1 only.
-	if _, err := e.v.Resolve(e.ctx, team1, Ref{CredentialID: devP.ID, AppRef: "app-2"}); !errors.Is(err, ErrUnusable) {
+	if _, err := e.v.Resolve(e.ctx, team1, "app-2", Ref{CredentialID: devP.ID}); !errors.Is(err, ErrUnusable) {
 		t.Fatalf("resolved for another app: %v", err)
 	}
-	users, _ := e.v.UsersOf(e.ctx, devP.ID)
+	users, _ := e.v.UsersOf(e.ctx, team1, devP.ID)
 	if len(users) != 1 || users[0].AppRef != "app-1" || users[0].State != BindingActive {
 		t.Fatalf("users = %+v", users)
 	}
@@ -221,23 +221,50 @@ func TestPersonalBindingNeedsOwner(t *testing.T) {
 func TestResolve(t *testing.T) {
 	e := newEnv(t)
 	teamC := e.create(admin, false, "team")
-	vals, err := e.v.Resolve(e.ctx, team1, Ref{Type: "github.token", Owner: "team"})
+	// Not bound to anything: refused, by id or by type, with or without an app.
+	for _, app := range []string{"", "app"} {
+		for _, ref := range []Ref{{CredentialID: teamC.ID}, {Type: "github.token", Owner: "team"}} {
+			if _, err := e.v.Resolve(e.ctx, team1, app, ref); !errors.Is(err, ErrUnusable) {
+				t.Fatalf("unbound team credential, app %q: %v", app, err)
+			}
+		}
+	}
+	// A contributor cannot bind it; a developer can.
+	if err := e.v.Bind(e.ctx, con, teamC.ID, "app"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("contributor bound a team credential: %v", err)
+	}
+	if err := e.v.Bind(e.ctx, dev, teamC.ID, "app"); err != nil {
+		t.Fatal(err)
+	}
+	if users, _ := e.v.UsersOf(e.ctx, team1, teamC.ID); len(users) != 1 || users[0].BoundBy != dev.AccountID {
+		t.Fatalf("binding does not record who bound it: %+v", users)
+	}
+	if users, _ := e.v.UsersOf(e.ctx, team2, teamC.ID); len(users) != 0 {
+		t.Fatal("another team lists the bindings")
+	}
+	vals, err := e.v.Resolve(e.ctx, team1, "app", Ref{Type: "github.token", Owner: "team"})
 	if err != nil || vals["token"] != ghToken {
 		t.Fatalf("by type: %v", err)
+	}
+	if _, err := e.v.Resolve(e.ctx, team1, "", Ref{CredentialID: teamC.ID}); !errors.Is(err, ErrUnusable) {
+		t.Fatalf("empty app: %v", err)
+	}
+	if _, err := e.v.Resolve(e.ctx, team1, "other-app", Ref{CredentialID: teamC.ID}); !errors.Is(err, ErrUnusable) {
+		t.Fatalf("another app: %v", err)
 	}
 	c, _ := e.v.Get(e.ctx, admin, teamC.ID)
 	if !c.LastUsedAt.Equal(e.clock) {
 		t.Fatalf("last used = %v", c.LastUsedAt)
 	}
-	if _, err := e.v.Resolve(e.ctx, team2, Ref{CredentialID: teamC.ID}); !errors.Is(err, ErrNotFound) {
+	if _, err := e.v.Resolve(e.ctx, team2, "app", Ref{CredentialID: teamC.ID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another team resolved it: %v", err)
 	}
 	e.create(admin, false, "team 2")
-	if _, err := e.v.Resolve(e.ctx, team1, Ref{Type: "github.token", Owner: "team"}); !errors.Is(err, ErrAmbiguous) {
+	if _, err := e.v.Resolve(e.ctx, team1, "app", Ref{Type: "github.token", Owner: "team"}); !errors.Is(err, ErrAmbiguous) {
 		t.Fatalf("two matches: %v", err)
 	}
 	for _, owner := range []string{"", "x", "0", "-1", "011"} {
-		if _, err := e.v.Resolve(e.ctx, team1, Ref{Type: "github.token", Owner: owner}); !errors.Is(err, ErrNotFound) {
+		if _, err := e.v.Resolve(e.ctx, team1, "app", Ref{Type: "github.token", Owner: owner}); !errors.Is(err, ErrNotFound) {
 			t.Errorf("owner %q: %v", owner, err)
 		}
 	}
@@ -247,18 +274,18 @@ func TestResolve(t *testing.T) {
 	if err := e.v.Bind(e.ctx, dev, devP.ID, "app"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.v.Resolve(e.ctx, team1, Ref{Type: "github.token", Owner: itoa(dev.AccountID), AppRef: "app"}); err != nil {
+	if _, err := e.v.Resolve(e.ctx, team1, "app", Ref{Type: "github.token", Owner: itoa(dev.AccountID)}); err != nil {
 		t.Fatalf("bound personal: %v", err)
 	}
 	delete(e.dir, [2]int64{team1, dev.AccountID})
-	if _, err := e.v.Resolve(e.ctx, team1, Ref{CredentialID: devP.ID, AppRef: "app"}); !errors.Is(err, ErrUnusable) {
+	if _, err := e.v.Resolve(e.ctx, team1, "app", Ref{CredentialID: devP.ID}); !errors.Is(err, ErrUnusable) {
 		t.Fatalf("owner gone: %v", err)
 	}
 	// Orphaned: never resolves.
 	if _, err := e.db.Exec(`UPDATE credentials SET orphaned_at = 'x' WHERE id = ?`, teamC.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.v.Resolve(e.ctx, team1, Ref{CredentialID: teamC.ID}); !errors.Is(err, ErrUnusable) {
+	if _, err := e.v.Resolve(e.ctx, team1, "app", Ref{CredentialID: teamC.ID}); !errors.Is(err, ErrUnusable) {
 		t.Fatalf("orphaned: %v", err)
 	}
 }
@@ -359,7 +386,7 @@ func TestAuditHasNoValues(t *testing.T) {
 	c := e.create(admin, false, "team")
 	e.v.Replace(e.ctx, admin, c.ID, "renamed", map[string]string{"token": ghToken2})
 	e.v.Bind(e.ctx, admin, c.ID, "app")
-	e.v.Resolve(e.ctx, team1, Ref{CredentialID: c.ID, AppRef: "app"})
+	e.v.Resolve(e.ctx, team1, "app", Ref{CredentialID: c.ID})
 	e.v.ForApp(e.ctx, team1, "app")
 	e.v.Unbind(e.ctx, admin, c.ID, "app")
 	p := e.create(dev, true, "dev's")

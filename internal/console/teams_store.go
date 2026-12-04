@@ -71,21 +71,25 @@ func scanMembership(row rowScanner) (Membership, error) {
 
 const membershipFrom = ` FROM memberships m JOIN teams t ON t.id = m.team_id JOIN accounts a ON a.id = m.account_id `
 
+// Every member lookup treats a turned-off account as not a member: its
+// personal credentials stop resolving and it does not count as an admin.
+const activeMember = `WHERE a.disabled = 0 AND `
+
 // MembershipOf returns the account's membership, or ErrNotFound when it is in
-// no team (it was removed).
+// no team (it was removed) or is turned off.
 func (s *Store) MembershipOf(accountID int64) (Membership, error) {
-	return scanMembership(s.db.QueryRow(`SELECT `+membershipColumns+membershipFrom+`WHERE m.account_id = ?`, accountID))
+	return scanMembership(s.db.QueryRow(`SELECT `+membershipColumns+membershipFrom+activeMember+`m.account_id = ?`, accountID))
 }
 
-// TeamMember returns one member of the team; another team's member is
-// ErrNotFound.
+// TeamMember returns one member of the team; another team's member and a
+// turned-off account are ErrNotFound.
 func (s *Store) TeamMember(teamID, accountID int64) (Membership, error) {
-	return scanMembership(s.db.QueryRow(`SELECT `+membershipColumns+membershipFrom+`WHERE m.team_id = ? AND m.account_id = ?`, teamID, accountID))
+	return scanMembership(s.db.QueryRow(`SELECT `+membershipColumns+membershipFrom+activeMember+`m.team_id = ? AND m.account_id = ?`, teamID, accountID))
 }
 
-// TeamMembers lists the team's members by email.
+// TeamMembers lists the team's turned-on members by email.
 func (s *Store) TeamMembers(teamID int64) ([]Membership, error) {
-	rows, err := s.db.Query(`SELECT `+membershipColumns+membershipFrom+`WHERE m.team_id = ? ORDER BY a.email`, teamID)
+	rows, err := s.db.Query(`SELECT `+membershipColumns+membershipFrom+activeMember+`m.team_id = ? ORDER BY a.email`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -101,16 +105,28 @@ func (s *Store) TeamMembers(teamID int64) ([]Membership, error) {
 	return out, rows.Err()
 }
 
-// teamAdmins counts the team's admins inside tx.
+// teamAdmins counts the team's turned-on admins inside tx.
 func teamAdmins(tx *sql.Tx, teamID int64) (int, error) {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM memberships WHERE team_id = ? AND role = 'admin'`, teamID).Scan(&n)
+	err := tx.QueryRow(`SELECT count(*) FROM memberships m JOIN accounts a ON a.id = m.account_id
+		WHERE m.team_id = ? AND m.role = 'admin' AND a.disabled = 0`, teamID).Scan(&n)
 	return n, err
 }
 
+// withdrawInvitesBy withdraws the open invites an account made for the team,
+// inside tx: when it leaves the team or stops being its admin.
+func withdrawInvitesBy(tx *sql.Tx, teamID, accountID int64, at time.Time) error {
+	_, err := tx.Exec(`UPDATE invites SET withdrawn_at = ? WHERE team_id = ? AND created_by = ? AND used_at IS NULL AND withdrawn_at IS NULL`,
+		ts(at), teamID, accountID)
+	return err
+}
+
 // SetRole changes a member's role. A contributor needs an end date; other
-// roles have none. The last admin cannot be demoted.
-func (s *Store) SetRole(teamID, accountID int64, role Role, expires time.Time) error {
+// roles have none. The last admin cannot be demoted. A member who stops
+// being an admin loses the open invites they made; one who becomes a
+// contributor loses the bindings of their personal credentials, since
+// contributors do not bind.
+func (s *Store) SetRole(teamID, accountID int64, role Role, expires, at time.Time) error {
 	if !role.Valid() || (role == RoleContributor) == expires.IsZero() {
 		return errors.New("a contributor needs an end date, and only a contributor has one")
 	}
@@ -134,6 +150,17 @@ func (s *Store) SetRole(teamID, accountID int64, role Role, expires time.Time) e
 		return err
 	} else if n == 0 {
 		return ErrLastTeamAdmin
+	}
+	if role != RoleAdmin {
+		if err := withdrawInvitesBy(tx, teamID, accountID, at); err != nil {
+			return err
+		}
+	}
+	if role == RoleContributor {
+		if _, err := tx.Exec(`DELETE FROM credential_bindings WHERE credential_id IN
+			(SELECT id FROM credentials WHERE team_id = ? AND owner_account_id = ?)`, teamID, accountID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -163,6 +190,9 @@ func (s *Store) RemoveMember(teamID, accountID int64, at time.Time) (int, error)
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
 		return 0, err
 	}
+	if err := withdrawInvitesBy(tx, teamID, accountID, at); err != nil {
+		return 0, err
+	}
 	res, err = tx.Exec(`UPDATE credentials SET orphaned_at = ? WHERE team_id = ? AND owner_account_id = ? AND orphaned_at IS NULL`, ts(at), teamID, accountID)
 	if err != nil {
 		return 0, err
@@ -173,7 +203,7 @@ func (s *Store) RemoveMember(teamID, accountID int64, at time.Time) (int, error)
 
 // ListTeamInvites returns the team's most recent invites (newest first).
 func (s *Store) ListTeamInvites(teamID int64, limit int) ([]Invite, error) {
-	rows, err := s.db.Query(`SELECT id, email_lock, created_at, expires_at, used_at IS NOT NULL, role, COALESCE(member_days, 0)
+	rows, err := s.db.Query(`SELECT id, email_lock, created_at, expires_at, used_at IS NOT NULL, role, COALESCE(member_days, 0), withdrawn_at IS NOT NULL
 		FROM invites WHERE team_id = ? ORDER BY id DESC LIMIT ?`, teamID, limit)
 	if err != nil {
 		return nil, err
@@ -183,11 +213,32 @@ func (s *Store) ListTeamInvites(teamID int64, limit int) ([]Invite, error) {
 	for rows.Next() {
 		var inv Invite
 		var created, expires, role string
-		if err := rows.Scan(&inv.ID, &inv.EmailLock, &created, &expires, &inv.Used, &role, &inv.MemberDays); err != nil {
+		if err := rows.Scan(&inv.ID, &inv.EmailLock, &created, &expires, &inv.Used, &role, &inv.MemberDays, &inv.Withdrawn); err != nil {
 			return nil, err
 		}
 		inv.CreatedAt, inv.ExpiresAt, inv.TeamID, inv.Role = parseTS(created), parseTS(expires), teamID, Role(role)
 		out = append(out, inv)
 	}
 	return out, rows.Err()
+}
+
+// maxOpenTeamInvites is how many unused, unexpired, unwithdrawn invites a
+// team may have at once.
+const maxOpenTeamInvites = 20
+
+// ErrTooManyInvites is a team at maxOpenTeamInvites.
+var ErrTooManyInvites = errors.New("the team has too many open invites")
+
+// WithdrawInvite withdraws one of the team's open invites. Another team's
+// invite, a used one and an unknown id are ErrNotFound.
+func (s *Store) WithdrawInvite(teamID, inviteID int64, at time.Time) error {
+	res, err := s.db.Exec(`UPDATE invites SET withdrawn_at = ? WHERE id = ? AND team_id = ? AND used_at IS NULL AND withdrawn_at IS NULL`,
+		ts(at), inviteID, teamID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
 }

@@ -221,7 +221,7 @@ func (v *Vault) Replace(ctx context.Context, m Member, id, label string, values 
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, errors.New("the credential changed at the same time; try again")
+		return nil, ErrConflict
 	}
 	c.Label, c.Version, c.sealed, c.UpdatedAt = label, next, sealed, now
 	v.audit(ctx, m.AccountID, "credential_replaced", c, "")
@@ -335,8 +335,8 @@ func (v *Vault) Bind(ctx context.Context, m Member, id, app string) error {
 	if !v.can(m, ActionBind, c) {
 		return ErrForbidden
 	}
-	if _, err := v.db.ExecContext(ctx, `INSERT INTO credential_bindings (credential_id, app_ref, state, requested_by, created_at) VALUES (?, ?, 'active', ?, ?)
-		ON CONFLICT(credential_id, app_ref) DO UPDATE SET state = 'active'`, c.ID, app, m.AccountID, ts(v.now())); err != nil {
+	if _, err := v.db.ExecContext(ctx, `INSERT INTO credential_bindings (credential_id, app_ref, state, requested_by, bound_by, created_at) VALUES (?, ?, 'active', ?, ?, ?)
+		ON CONFLICT(credential_id, app_ref) DO UPDATE SET state = 'active', bound_by = excluded.bound_by`, c.ID, app, m.AccountID, m.AccountID, ts(v.now())); err != nil {
 		return err
 	}
 	v.audit(ctx, m.AccountID, "credential_bound", c, app)
@@ -394,7 +394,7 @@ func (v *Vault) ApproveBind(ctx context.Context, m Member, id, app string) error
 	if !v.can(m, ActionApproveBind, c) {
 		return ErrForbidden
 	}
-	res, err := v.db.ExecContext(ctx, `UPDATE credential_bindings SET state = 'active' WHERE credential_id = ? AND app_ref = ? AND state = 'requested'`, c.ID, app)
+	res, err := v.db.ExecContext(ctx, `UPDATE credential_bindings SET state = 'active', bound_by = ? WHERE credential_id = ? AND app_ref = ? AND state = 'requested'`, m.AccountID, c.ID, app)
 	if err != nil {
 		return err
 	}
@@ -405,11 +405,12 @@ func (v *Vault) ApproveBind(ctx context.Context, m Member, id, app string) error
 	return nil
 }
 
-// UsersOf lists the apps bound to a credential (active and requested), for
-// rotation fan-out. It returns references only, never values.
-func (v *Vault) UsersOf(ctx context.Context, credID string) ([]Binding, error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT credential_id, app_ref, state, COALESCE(requested_by, 0), created_at
-		FROM credential_bindings WHERE credential_id = ? ORDER BY app_ref`, credID)
+// UsersOf lists the apps bound to one of the team's credentials (active and
+// requested), for rotation fan-out. It returns references only, never values.
+func (v *Vault) UsersOf(ctx context.Context, teamID int64, credID string) ([]Binding, error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT b.credential_id, b.app_ref, b.state, COALESCE(b.requested_by, 0), COALESCE(b.bound_by, 0), b.created_at
+		FROM credential_bindings b JOIN credentials c ON c.id = b.credential_id
+		WHERE b.credential_id = ? AND c.team_id = ? ORDER BY b.app_ref`, credID, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +419,7 @@ func (v *Vault) UsersOf(ctx context.Context, credID string) ([]Binding, error) {
 	for rows.Next() {
 		var b Binding
 		var state, created string
-		if err := rows.Scan(&b.CredentialID, &b.AppRef, &state, &b.RequestedBy, &created); err != nil {
+		if err := rows.Scan(&b.CredentialID, &b.AppRef, &state, &b.RequestedBy, &b.BoundBy, &created); err != nil {
 			return nil, err
 		}
 		b.State, b.CreatedAt = BindingState(state), parseTS(created)
@@ -430,11 +431,17 @@ func (v *Vault) UsersOf(ctx context.Context, credID string) ([]Binding, error) {
 // --- the way out ---
 
 // Resolve returns the values of the credential ref names, for the engine to
-// deliver to an app. It is the only method besides ForApp that returns
-// values. The credential must be in the team and not orphaned; a personal
-// one also needs its owner still in the team with access that has not
-// ended, and an active binding to ref.AppRef. It marks the credential used.
-func (v *Vault) Resolve(ctx context.Context, teamID int64, ref Ref) (map[string]string, error) {
+// deliver to app. It is the only method besides ForApp that returns values.
+// The credential must be in the team, not orphaned, and actively bound to
+// app: bound by an Admin or Developer for a team credential, by its owner
+// (or approved by them) for a personal one. An empty app is refused. A
+// personal credential also needs its owner still in the team, turned on,
+// with access that has not ended. The engine passes only app references the
+// console recorded at install. It marks the credential used.
+func (v *Vault) Resolve(ctx context.Context, teamID int64, app string, ref Ref) (map[string]string, error) {
+	if err := checkAppRef(app); err != nil {
+		return nil, ErrUnusable
+	}
 	c, err := v.find(ctx, teamID, ref)
 	if err != nil {
 		return nil, err
@@ -447,14 +454,14 @@ func (v *Vault) Resolve(ctx context.Context, teamID int64, ref Ref) (map[string]
 		if err != nil || owner.TeamID != teamID || owner.Expired(v.now()) {
 			return nil, ErrUnusable
 		}
-		var n int
-		if err := v.db.QueryRowContext(ctx, `SELECT count(*) FROM credential_bindings WHERE credential_id = ? AND app_ref = ? AND state = 'active'`,
-			c.ID, ref.AppRef).Scan(&n); err != nil {
-			return nil, err
-		}
-		if n != 1 {
-			return nil, ErrUnusable
-		}
+	}
+	var n int
+	if err := v.db.QueryRowContext(ctx, `SELECT count(*) FROM credential_bindings WHERE credential_id = ? AND app_ref = ? AND state = 'active'`,
+		c.ID, app).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, ErrUnusable
 	}
 	vals, err := v.openAll(c)
 	if err != nil {
@@ -463,7 +470,7 @@ func (v *Vault) Resolve(ctx context.Context, teamID int64, ref Ref) (map[string]
 	if _, err := v.db.ExecContext(ctx, `UPDATE credentials SET last_used_at = ? WHERE id = ? AND team_id = ?`, ts(v.now()), c.ID, teamID); err != nil {
 		return nil, err
 	}
-	v.audit(ctx, 0, "credential_used", c, ref.AppRef)
+	v.audit(ctx, 0, "credential_used", c, app)
 	return vals, nil
 }
 
@@ -519,7 +526,7 @@ func (v *Vault) ForApp(ctx context.Context, teamID int64, app string) (map[strin
 	out := map[string]map[string]string{}
 	var errs []error
 	for _, id := range ids {
-		vals, err := v.Resolve(ctx, teamID, Ref{CredentialID: id, AppRef: app})
+		vals, err := v.Resolve(ctx, teamID, app, Ref{CredentialID: id})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("credential %s: %w", id, err))
 			continue

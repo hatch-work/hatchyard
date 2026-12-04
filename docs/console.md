@@ -145,7 +145,15 @@ members there:
 - A contributor's access always ends, at most 90 days after it is given. An
   admin can give more time by setting the role again. Once it ends, every page
   says so and the only thing left to do is sign out.
-- A team always keeps at least one admin.
+- A team always keeps at least one admin who is turned on.
+- Team invites are listed on the Team page and can be withdrawn there. A team
+  has at most 20 open invites. An invite to join as admin works for 48 hours,
+  others for 7 days. An invite stops working when the admin who made it leaves
+  the team or stops being an admin.
+- Team roles never affect the console's own admins: an account that is an
+  admin on the Admin page keeps it whatever its team does.
+- An account turned off on the Admin page counts as no member of its team:
+  its personal credentials stop working until it is turned on again.
 - Removing a member signs them out. Their personal credentials are kept,
   sealed, and can no longer be used by anything. The Credentials page tells
   admins about them: delete them, and revoke them at the provider, which
@@ -163,8 +171,11 @@ team's or yours; nobody sets them up per tool.
   whether each field is set and, for fields that are not secret, at most their
   last 4 characters. To change a value, type a new one.
 - Deleting a credential asks you to type its name.
-- Only you can let an app use your personal credential. If an admin wants an
-  app to use it, they ask, and you approve.
+- An app gets a credential only once it is bound to that app: a team
+  credential by an admin or developer, a personal one by its owner. If an
+  admin wants an app to use your personal credential, they ask, and you
+  approve. Contributors do not bind, and someone made a contributor loses the
+  bindings of their credentials.
 - Values are encrypted with the master key, each bound to its team,
   credential, version and field, so a value copied anywhere else does not
   open. Creating, changing, deleting and using a credential is written to the

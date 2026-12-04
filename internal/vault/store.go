@@ -44,6 +44,13 @@ CREATE TABLE credential_bindings (
 );
 `
 
+// SchemaV2 records who made each binding active. Like SchemaV1, the console
+// applies it in one of its migrations and the text is frozen.
+const SchemaV2 = `
+ALTER TABLE credential_bindings ADD COLUMN bound_by INTEGER;  -- the binder, or the owner who approved
+UPDATE credential_bindings SET bound_by = requested_by WHERE state = 'active';
+`
+
 // timeLayout matches the console's: fixed width UTC, compares as text.
 const timeLayout = "2006-01-02T15:04:05.000000000Z"
 
