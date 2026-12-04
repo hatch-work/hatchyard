@@ -1,6 +1,6 @@
 name: gitea
 version: 1.22.6
-revision: 2
+revision: 3
 summary: Git hosting with pull requests, issues and a package registry.
 requires: []
 
@@ -53,6 +53,16 @@ tools:
       - repoGetPullRequest
       - issueListIssues
       - issueGetIssue
+      - repoGetContentsList
+      - GetTree
+      - repoGetRawFile
+      - repoGetAllCommits
+      - repoGetSingleCommit
+      - repoGetBranch
+      - listForks
+      - repoGetPullRequestFiles
+      - repoListPullReviews
+      - repoGetCombinedStatusByRef
       # write
       - createOrgRepo
       - createCurrentUserRepo
@@ -63,6 +73,11 @@ tools:
       - repoMergePullRequest
       - issueCreateIssue
       - issueCreateComment
+      - repoChangeFiles
+      - repoDeleteFile
+      - createFork
+      - repoCreatePullReview
+      - repoEditPullRequest
       # admin
       - orgCreate
       - adminCreateUser
@@ -79,6 +94,16 @@ scopes:
     - repo_get_pull_request
     - issue_list_issues
     - issue_get_issue
+    - repo_get_contents_list
+    - get_tree
+    - repo_get_raw_file
+    - repo_get_all_commits
+    - repo_get_single_commit
+    - repo_get_branch
+    - list_forks
+    - repo_get_pull_request_files
+    - repo_list_pull_reviews
+    - repo_get_combined_status_by_ref
   write:
     - create_org_repo
     - create_current_user_repo
@@ -89,6 +114,11 @@ scopes:
     - repo_merge_pull_request
     - issue_create_issue
     - issue_create_comment
+    - repo_change_files
+    - repo_delete_file
+    - create_fork
+    - repo_create_pull_review
+    - repo_edit_pull_request
   admin:
     - org_create
     - admin_create_user
