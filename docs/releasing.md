@@ -74,11 +74,21 @@ built from [bundles/jenkins/image](../bundles/jenkins/image). It carries the
 scan tools and the pipelines, so it changes when those change, not on every
 Hatchyard release.
 
-When you publish a new Jenkins image:
+When you publish a new Jenkins image (the first one is tag `2.580.3-1`):
 
-1. Build and push it under a new tag. Tags are not overwritten.
-2. Take the image's digest from the push.
-3. Put that digest in [bundles/jenkins/values.yaml](../bundles/jenkins/values.yaml)
-   next to the tag, so an install pulls exactly the image you tested, the way the
-   Gitea bundle already pins its image by digest.
-4. Commit that change, then cut a Hatchyard release as above.
+1. On GitHub, run the `jenkins-image` workflow (Actions, then "Run workflow")
+   with `tag` set to `<jenkins-version>-<n>`, for example `2.580.3-1`. `<n>`
+   starts at 1 and goes up by hand when the image changes without a Jenkins
+   bump. Tags are never overwritten; the workflow refuses one that exists.
+2. Copy the digest from the job summary. It looks like `sha256:` followed by
+   64 hex characters.
+3. In [bundles/jenkins/values.yaml](../bundles/jenkins/values.yaml), set `tag`
+   to `2.580.3-1@sha256:<digest>`. The Jenkins chart has no separate digest
+   field; it renders `repository:tag`, so the digest goes in the tag, the way
+   the Gitea bundle pins its image.
+4. Delete the comment line above `tag:` that starts `# digest: pending`. The
+   test `TestJenkinsImageMatchesDockerfile` then requires the digest.
+5. Raise the `revision` of the jenkins bundle in
+   [bundles/jenkins/hatchyard.yaml](../bundles/jenkins/hatchyard.yaml) and in
+   [bundles/index.yaml](../bundles/index.yaml), commit, then cut a Hatchyard
+   release as above.
