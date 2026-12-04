@@ -26,7 +26,7 @@ import (
 //   - passwords: every value posted in a password, current or new field
 //   - operator keys: every value posted in a key field or sent as
 //     operator_key to /api/register, and every sealed key in the installs
-//     table in any common encoding
+//     table in any common encoding, and the overview's sealed read-only keys
 //   - registration tokens: every token sent to /api/register, and by hash
 //     every token_hash in the orders table, so a token is caught even if it
 //     only ever travelled in a droplet's user data
@@ -37,7 +37,7 @@ import (
 //   - invite tokens the same way: allowed in exactly one response, the one
 //     that made the invite
 //   - client keys from the fake gateway: allowed in exactly one response, the
-//     one that created the key
+//     one that created the key (the overview's read-only keys, in none)
 //   - server IPs: every pin_ip in the installs table. A server's IP shows
 //     only in the DNS record an admin or developer must create (an app's
 //     domains and the stack's settings), in an sslip.io MCP address on
@@ -262,6 +262,16 @@ func (sc *scanner) noteStore(s *Server) {
 	}
 	// The sealed keys of template installs.
 	if rows, err := db.Query(`SELECT key_sealed FROM template_installs WHERE key_sealed IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var b []byte
+			if rows.Scan(&b) == nil && len(b) > 0 {
+				blobs = append(blobs, b)
+			}
+		}
+		rows.Close()
+	}
+	// The overview's sealed read-only keys.
+	if rows, err := db.Query(`SELECT sealed_key FROM overview_keys`); err == nil {
 		for rows.Next() {
 			var b []byte
 			if rows.Scan(&b) == nil && len(b) > 0 {

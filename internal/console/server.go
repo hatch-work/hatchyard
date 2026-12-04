@@ -148,6 +148,9 @@ type Server struct {
 	lookupIP  func(ctx context.Context, host string) ([]netip.Addr, error)
 	probeCert func(ctx context.Context, host string) bool
 	lookupTXT func(ctx context.Context, name string) ([]string, error)
+	// overviewTimeout bounds one stack's read on the overview
+	// (overviewStackTimeout; tests shorten it).
+	overviewTimeout time.Duration
 	// certs caches certificate probe answers per host.
 	certs certCache
 }
@@ -196,6 +199,7 @@ func New(cfg Config) (*Server, error) {
 
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
 		orderGatewayURL: sslipGatewayURL,
+		overviewTimeout: overviewStackTimeout,
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -258,7 +262,7 @@ func New(cfg Config) (*Server, error) {
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
-		"template_new", "template_run", "templates"} {
+		"template_new", "template_run", "templates", "overview"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -641,6 +645,8 @@ type page struct {
 	MaxAppName   int
 	// Stack map.
 	Map *stackMap
+	// Overview is the team's start page.
+	Overview *overviewView
 	// TitleIcon is an icon drawn next to the page title.
 	TitleIcon string
 	// The marketplace: templates first, then building blocks (apps), and

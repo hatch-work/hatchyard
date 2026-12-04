@@ -82,8 +82,8 @@ func (g *Gateway) validateBundle(b Bundle) error {
 		if len(b.Scopes[scope]) == 0 && !grantOnly[scope] {
 			return fmt.Errorf("bundle %s: scope %s lists no tools; a scope needs tools unless it is named in grant_only", b.Name, scope)
 		}
-		if scope == OperatorGrant {
-			return fmt.Errorf("bundle %s: the scope name %q is reserved", b.Name, OperatorGrant)
+		if scope == OperatorGrant || scope == ObserverGrant {
+			return fmt.Errorf("bundle %s: the scope name %q is reserved", b.Name, scope)
 		}
 		if !namePattern.MatchString(scope) {
 			return fmt.Errorf("bundle %s: scope name %q must be lower-case letters, digits and dashes, starting with a letter", b.Name, scope)

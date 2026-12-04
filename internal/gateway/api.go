@@ -46,6 +46,10 @@ func (g *Gateway) newAPI() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, ok := keyFrom(r.Context())
+		if ok && !key.IsOperator() && key.IsObserver() && observerRoutes[r.Method+" "+r.URL.Path] {
+			mux.ServeHTTP(w, r)
+			return
+		}
 		if !ok || !key.IsOperator() {
 			_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRefused, Error: "not an operator key"})
 			writeError(w, http.StatusForbidden, "this key is not an operator key")
@@ -53,6 +57,17 @@ func (g *Gateway) newAPI() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// observerRoutes are the only requests an observer key may make: reads
+// that change nothing and carry no secret. Exact paths only, so no route
+// with an id or a name in it (an app's secrets, a bundle secret) can match.
+var observerRoutes = map[string]bool{
+	"GET /api/calls":        true,
+	"GET /api/scans/latest": true,
+	"GET /api/apps":         true,
+	"GET /api/bundles":      true,
+	"GET /api/install":      true,
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

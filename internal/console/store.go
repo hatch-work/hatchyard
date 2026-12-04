@@ -297,6 +297,29 @@ CREATE TABLE template_steps (
   PRIMARY KEY (install_id, idx)
 );
 `,
+	`
+-- The overview's read-only key for each install: made with the operator
+-- key, with the observer grant and bundle read scopes only, and sealed
+-- under the master key. The overview reads with it, never with the
+-- operator key.
+CREATE TABLE overview_keys (
+  install_id TEXT PRIMARY KEY REFERENCES installs(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  grants     TEXT NOT NULL,                 -- comma-separated
+  sealed_key BLOB NOT NULL,
+  created_at TEXT NOT NULL
+);
+-- What the overview last read from each install, so the page is quick and
+-- a stack that does not answer still shows its last data. body is the last
+-- good read (JSON); problem is why the newest try failed, '' when it did not.
+CREATE TABLE overview_cache (
+  install_id TEXT PRIMARY KEY REFERENCES installs(id) ON DELETE CASCADE,
+  tried_at   TEXT NOT NULL,
+  read_at    TEXT,
+  body       TEXT NOT NULL DEFAULT '',
+  problem    TEXT NOT NULL DEFAULT ''
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

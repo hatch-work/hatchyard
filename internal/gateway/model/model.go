@@ -45,7 +45,7 @@ type Bundle struct {
 type Key struct {
 	ID         int64     `json:"-"`
 	Name       string    `json:"name"`
-	Grants     []string  `json:"grants"` // "<bundle>:<scope>" or "operator"
+	Grants     []string  `json:"grants"` // "<bundle>:<scope>", "operator" or "observer"
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at,omitempty"`
 	Revoked    bool      `json:"revoked"`
@@ -116,6 +116,17 @@ func (e *UpstreamError) Error() string {
 func (k Key) IsOperator() bool {
 	for _, g := range k.Grants {
 		if g == "operator" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsObserver reports whether the key carries the observer grant, which
+// opens only the read-only part of the operator API.
+func (k Key) IsObserver() bool {
+	for _, g := range k.Grants {
+		if g == "observer" {
 			return true
 		}
 	}

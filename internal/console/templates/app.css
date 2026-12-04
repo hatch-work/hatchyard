@@ -769,6 +769,21 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
   .map-meta { grid-column: 1; grid-row: auto; margin-top: 0.75rem; }
 }
 
+/* ---------- the team overview ---------- */
+.filters { display: grid; gap: 0.75rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; margin: 0 0 1.25rem; }
+.filters .field > label { font-size: 0.75rem; color: var(--muted-foreground); }
+.filters select, .filters button, .filters .btn { height: 2.25rem; }
+.filters-go { display: flex; gap: 0.5rem; }
+.attn-list { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.attn-list li { display: flex; align-items: center; gap: 0.75rem; padding: 0.625rem 0.875rem; font-size: 0.875rem; }
+.attn-list li + li { border-top: 1px solid var(--border); }
+.attn-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.attn-list .btn { height: 2rem; padding: 0 0.625rem; }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0.75rem 0 0; color: var(--muted-foreground); font-size: var(--text-compact); font-variant-numeric: tabular-nums; }
+.pager-links { display: flex; gap: 0.25rem; }
+.pager .btn { height: 2rem; padding: 0 0.75rem; }
+div.stack-item { color: var(--foreground); }
+
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {
   .cols, .cols-even { grid-template-columns: minmax(0, 1fr); }
@@ -792,7 +807,7 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
   .main { padding: 1.5rem 1rem 3rem; }
   .card { padding: 1.125rem; }
   .card-foot { margin: 1.125rem -1.125rem -1.125rem; padding: 0.75rem 1.125rem; }
-  .compact-form { grid-template-columns: minmax(0, 1fr); }
+  .compact-form, .filters { grid-template-columns: minmax(0, 1fr); }
   .stat { border-left: 0; border-top: 1px solid var(--border); margin: -1px 0 0; }
 }
 @media (max-width: 480px) {

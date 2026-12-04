@@ -148,7 +148,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			method, path = "GET", pattern
 		}
 		r := strings.NewReplacer(
-			"{$}", "",
+			"{$}", "?stack=First%27s+box&repo=yard%2Ffirst&rp=2",
 			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
 			"/team/members/{id}", "/team/members/"+itoa(acctA),

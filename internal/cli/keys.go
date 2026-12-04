@@ -92,7 +92,7 @@ func expandGrants(in []string) []string {
 	var out []string
 	lastBundle := ""
 	for _, g := range in {
-		if strings.Contains(g, ":") || g == gateway.OperatorGrant {
+		if strings.Contains(g, ":") || g == gateway.OperatorGrant || g == gateway.ObserverGrant {
 			out = append(out, g)
 			lastBundle, _, _ = strings.Cut(g, ":")
 			continue

@@ -31,6 +31,7 @@ type navInfo struct {
 // pageSections maps each page to its sidebar item.
 var pageSections = map[string]string{
 	"home":              "overview",
+	"overview":          "overview",
 	"install":           "apps",
 	"install_new":       "apps",
 	"install_edit":      "apps",

@@ -1,0 +1,578 @@
+package console
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+// The overview reads every stack of the team. It never uses an operator key
+// to read: each install gets its own read-only key (the observer grant,
+// which opens only the audit log, scans, apps, bundles and install id, plus
+// the read scopes of Gitea, Jenkins and ArgoCD), made once with the
+// operator key and kept sealed.
+const (
+	// overviewFresh is how long a stack's read is used before it is read
+	// again.
+	overviewFresh = 60 * time.Second
+	// overviewStackTimeout bounds everything the overview asks one stack
+	// for on one page view.
+	overviewStackTimeout = 6 * time.Second
+	// overviewParallel is how many stacks are read at once.
+	overviewParallel = 8
+	// overviewDetail is how many repositories (and deploys) per stack get a
+	// second call for their newest commit (or version).
+	overviewDetail = 10
+	// overviewKeyPrefix names the overview's keys on each gateway.
+	overviewKeyPrefix = "console-overview"
+	// aiCommitter is the Gitea account the gateway's Gitea tools act as: a
+	// commit by it was made by an AI through the gateway.
+	aiCommitter = "hatchyard-admin"
+	// overviewCalls is how many of a stack's newest AI calls are kept.
+	overviewCalls = 60
+)
+
+// overviewTools are the bundles the overview reads through MCP, with the
+// scope its key gets on each.
+var overviewTools = []string{"gitea", "jenkins", "argocd"}
+
+// stackSnap is one stack's read, as cached. It holds nothing secret: names,
+// states, short commit ids and plain messages. Addresses that carry the
+// server's IP are dropped before it is stored.
+type stackSnap struct {
+	Repos   []snapRepo   `json:"repos"`
+	Builds  []snapBuild  `json:"builds"`
+	Deploys []snapDeploy `json:"deploys"`
+	Apps    []snapApp    `json:"apps"`
+	Calls   []snapCall   `json:"calls"`
+	// Missing names the parts that could not be read this time, in words.
+	Missing []string `json:"missing,omitempty"`
+}
+
+type snapRepo struct {
+	Name    string    `json:"name"` // org/name
+	Commit  string    `json:"commit,omitempty"`
+	Message string    `json:"message,omitempty"`
+	Author  string    `json:"author,omitempty"`
+	AI      bool      `json:"ai,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+}
+
+type snapBuild struct {
+	Repo     string              `json:"repo"`
+	Commit   string              `json:"commit,omitempty"`
+	State    string              `json:"state"` // passed, blocked, running, failed, stopped
+	Scanned  bool                `json:"scanned,omitempty"`
+	Verdict  string              `json:"verdict,omitempty"`
+	Sum      gateway.ScanSummary `json:"sum"`
+	By       string              `json:"by,omitempty"`
+	At       time.Time           `json:"at,omitzero"`
+	Blocking bool                `json:"blocking,omitempty"`
+}
+
+type snapDeploy struct {
+	Name      string `json:"name"`
+	Revision  string `json:"revision,omitempty"`
+	Health    string `json:"health,omitempty"`
+	Sync      string `json:"sync,omitempty"`
+	BlueGreen string `json:"blue_green,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+type snapApp struct {
+	Name    string    `json:"name"`
+	Recipe  string    `json:"recipe"`
+	Version string    `json:"version,omitempty"`
+	State   string    `json:"state"`
+	URL     string    `json:"url,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+}
+
+type snapCall struct {
+	At     time.Time `json:"at"`
+	Key    string    `json:"key"`
+	Tool   string    `json:"tool"`
+	Status string    `json:"status"`
+	Args   string    `json:"args,omitempty"`
+}
+
+// overviewProblem is why a stack could not be read, in words for the page.
+type overviewProblem struct{ msg string }
+
+func (p *overviewProblem) Error() string { return p.msg }
+
+var (
+	problemOldGateway = &overviewProblem{"its gateway is older than this console and has no read-only key for the overview yet. Update hatchyard on that server."}
+	problemNoKey      = &overviewProblem{"its stored operator key could not be opened."}
+	problemNoAnswer   = &overviewProblem{"it did not answer in time."}
+	problemRefused    = &overviewProblem{"its gateway no longer accepts the console's key."}
+	problemOdd        = &overviewProblem{"it answered in a way this console does not understand."}
+)
+
+func overviewProblemOf(err error) *overviewProblem {
+	var p *overviewProblem
+	if errors.As(err, &p) {
+		return p
+	}
+	switch client.StatusCode(err) {
+	case 0:
+		return problemNoAnswer
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return problemRefused
+	}
+	return problemOdd
+}
+
+// overviewGrants are the grants the overview key needs on a gateway with
+// these bundles: observer, and the read scope of each tool it reads.
+func overviewGrants(bundles []gateway.Bundle) []string {
+	out := []string{gateway.ObserverGrant}
+	for _, name := range overviewTools {
+		for _, b := range bundles {
+			if b.Name == name {
+				if _, ok := b.Scopes["read"]; ok {
+					out = append(out, name+":read")
+				}
+			}
+		}
+	}
+	return out
+}
+
+// overviewAAD is the sealing context of an install's overview key, so it
+// can never be opened as the install's operator key or the other way round.
+func overviewAAD(installID string) string { return installID + "/overview" }
+
+// mintOverviewKey makes the install's overview key with its operator key,
+// stores it sealed, and revokes the key it replaces.
+func (s *Server) mintOverviewKey(ctx context.Context, in *Install, old *overviewKey) (string, overviewKey, error) {
+	op, ok := s.installClient(in)
+	if !ok {
+		return "", overviewKey{}, problemNoKey
+	}
+	bundles, err := op.ListBundles(ctx)
+	if err != nil {
+		return "", overviewKey{}, err
+	}
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", overviewKey{}, err
+	}
+	name := overviewKeyPrefix + "-" + hex.EncodeToString(suffix[:])
+	plain, _, err := op.CreateKey(ctx, name, overviewGrants(bundles))
+	if client.StatusCode(err) == http.StatusBadRequest {
+		return "", overviewKey{}, problemOldGateway
+	}
+	if err != nil {
+		return "", overviewKey{}, err
+	}
+	sealed, err := s.sealer.Seal(overviewAAD(in.ID), []byte(plain))
+	if err != nil {
+		return "", overviewKey{}, err
+	}
+	k := overviewKey{Name: name, Grants: overviewGrants(bundles), Sealed: sealed}
+	if err := s.store.PutOverviewKey(in.ID, k, s.now()); err != nil {
+		return "", overviewKey{}, err
+	}
+	s.audit(in.AccountID, "overview_key_made", "install "+in.ID+" key "+name)
+	if old != nil && strings.HasPrefix(old.Name, overviewKeyPrefix+"-") {
+		_ = op.RevokeKey(ctx, old.Name) // best effort: a revoked or unknown key is fine
+	}
+	return plain, k, nil
+}
+
+// overviewReader is the install's read-only client, making its key first
+// when there is none.
+func (s *Server) overviewReader(ctx context.Context, in *Install) (string, overviewKey, error) {
+	k, err := s.store.OverviewKey(in.ID)
+	if errors.Is(err, ErrNotFound) {
+		return s.mintOverviewKey(ctx, in, nil)
+	}
+	if err != nil {
+		return "", overviewKey{}, err
+	}
+	plain, err := s.sealer.Open(overviewAAD(in.ID), k.Sealed)
+	if err != nil {
+		return s.mintOverviewKey(ctx, in, &k)
+	}
+	return string(plain), k, nil
+}
+
+// readStack reads one stack with its overview key.
+func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error) {
+	plain, k, err := s.overviewReader(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	rc := s.installGateway(in, plain)
+	bundles, err := rc.ListBundles(ctx)
+	if code := client.StatusCode(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
+		// The key was revoked on the box or on Connect your AI: make another.
+		if plain, k, err = s.mintOverviewKey(ctx, in, &k); err != nil {
+			return nil, err
+		}
+		rc = s.installGateway(in, plain)
+		bundles, err = rc.ListBundles(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A tool installed since the key was made needs a key that can read it.
+	for _, g := range overviewGrants(bundles) {
+		if !slices.Contains(k.Grants, g) {
+			if plain, k, err = s.mintOverviewKey(ctx, in, &k); err != nil {
+				return nil, err
+			}
+			rc = s.installGateway(in, plain)
+			break
+		}
+	}
+	snap := &stackSnap{}
+	scans, err := rc.LatestScans(ctx)
+	if err != nil {
+		return nil, err
+	}
+	apps, err := rc.ListApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	calls, err := rc.Calls(ctx, gateway.CallFilter{Limit: 4 * overviewCalls})
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range apps {
+		if a.State == "removed" {
+			continue
+		}
+		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt}
+		if a.State != "needs-setup" {
+			app.URL = shownURL(appURLs(a))
+		}
+		snap.Apps = append(snap.Apps, app)
+	}
+	for _, c := range calls {
+		if !aiCall(c) {
+			continue
+		}
+		snap.Calls = append(snap.Calls, snapCall{At: c.At, Key: shorten(c.KeyName), Tool: shorten(c.Tool), Status: shorten(string(c.Status)), Args: shorten(c.ArgsSummary)})
+		if len(snap.Calls) == overviewCalls {
+			break
+		}
+	}
+	builds := map[string]*snapBuild{}
+	for _, sc := range scans[:min(len(scans), 100)] {
+		b := &snapBuild{Repo: shorten(sc.Repo), Commit: shortCommit(sc.Commit), Scanned: true, Verdict: shorten(sc.Verdict), Sum: sc.Summary,
+			By: shorten(sc.KeyName), At: sc.ReceivedAt, Blocking: sc.Blocking}
+		builds[sc.Repo] = b
+	}
+	// The tools, through MCP with the same key.
+	has := func(b string) bool { return slices.Contains(k.Grants, b+":read") }
+	if has("gitea") || has("jenkins") || has("argocd") {
+		sess, err := s.overviewSession(ctx, in, plain)
+		if err != nil {
+			snap.Missing = append(snap.Missing, "repositories, builds and deploys")
+		} else {
+			defer sess.Close()
+			if has("gitea") {
+				if err := readRepos(ctx, sess, snap); err != nil {
+					snap.Missing = append(snap.Missing, "repositories")
+				}
+			}
+			if has("jenkins") {
+				if err := readBuilds(ctx, sess, builds); err != nil {
+					snap.Missing = append(snap.Missing, "running builds")
+				}
+			}
+			if has("argocd") {
+				if err := readDeploys(ctx, sess, snap); err != nil {
+					snap.Missing = append(snap.Missing, "deploys")
+				}
+			}
+		}
+	}
+	for _, b := range builds {
+		b.State = buildState(b)
+		snap.Builds = append(snap.Builds, *b)
+	}
+	sort.Slice(snap.Builds, func(i, j int) bool { return snap.Builds[i].At.After(snap.Builds[j].At) })
+	// With no Git hosting to ask, the repositories are the ones with builds.
+	if !has("gitea") {
+		for _, b := range snap.Builds {
+			snap.Repos = append(snap.Repos, snapRepo{Name: b.Repo, Commit: b.Commit, At: b.At})
+		}
+	}
+	return snap, nil
+}
+
+// aiCall reports whether an audited call was made by an AI key: not the
+// operator, the box's agent or the overview itself.
+func aiCall(c gateway.Call) bool {
+	switch {
+	case c.KeyName == "" || c.KeyName == gateway.OperatorGrant || c.KeyName == gateway.AgentKeyName:
+		return false
+	case strings.HasPrefix(c.KeyName, overviewKeyPrefix):
+		return false
+	case c.Status == gateway.StatusStarted:
+		return false
+	}
+	return true
+}
+
+// buildState sums up a repository's newest build and scan in one word.
+func buildState(b *snapBuild) string {
+	switch {
+	case b.State == "running":
+		return "running"
+	case b.Blocking:
+		return "blocked"
+	case b.State == "failed" || b.Verdict == "error":
+		return "failed"
+	case b.State == "stopped":
+		return "stopped"
+	}
+	return "passed"
+}
+
+func shortCommit(c string) string {
+	if len(c) > 8 {
+		c = c[:8]
+	}
+	return shorten(c)
+}
+
+// shownURL is the first address that does not carry the server's IP.
+func shownURL(urls []string) string {
+	for _, u := range urls {
+		if !ipLike.MatchString(u) {
+			return u
+		}
+	}
+	return ""
+}
+
+// overviewSession opens an MCP session to the stack's gateway with the
+// overview key, through the same checked (and, for an ordered server,
+// pinned) connection as every other gateway call.
+func (s *Server) overviewSession(ctx context.Context, in *Install, key string) (*mcp.ClientSession, error) {
+	base := s.gatewayHTTP
+	if ip, err := netip.ParseAddr(in.PinIP); err == nil {
+		base = s.pinnedHTTP(ip)
+	}
+	hc := *base
+	hc.Transport = bearerTransport{key: key, base: base.Transport}
+	mc := mcp.NewClient(&mcp.Implementation{Name: "hatchyard-console", Version: "0"}, nil)
+	return mc.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpURL(in.URL), HTTPClient: &hc, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
+}
+
+// callTool calls one tool and decodes its JSON answer into out. A tool
+// error is an error; what the tool said is never shown.
+func callTool(ctx context.Context, sess *mcp.ClientSession, name string, args map[string]any, out any) error {
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return err
+	}
+	if res.IsError || len(res.Content) == 0 {
+		return fmt.Errorf("the tool %s refused", name)
+	}
+	text, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		return fmt.Errorf("the tool %s answered without text", name)
+	}
+	return json.Unmarshal([]byte(text.Text), out)
+}
+
+// readRepos lists the repositories of the yard organisation, newest first,
+// and the newest commit of the first few.
+func readRepos(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) error {
+	var repos []struct {
+		Name      string    `json:"name"`
+		FullName  string    `json:"full_name"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Owner     struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	}
+	if err := callTool(ctx, sess, "gitea.org_list_repos", map[string]any{"org": "yard", "limit": 50}, &repos); err != nil {
+		return err
+	}
+	sort.SliceStable(repos, func(i, j int) bool { return repos[i].UpdatedAt.After(repos[j].UpdatedAt) })
+	for i, r := range repos {
+		row := snapRepo{Name: shorten(r.FullName), At: r.UpdatedAt}
+		if i < overviewDetail {
+			var commits []struct {
+				SHA    string `json:"sha"`
+				Commit struct {
+					Message string `json:"message"`
+					Author  struct {
+						Name string    `json:"name"`
+						Date time.Time `json:"date"`
+					} `json:"author"`
+				} `json:"commit"`
+				Author *struct {
+					Login string `json:"login"`
+				} `json:"author"`
+			}
+			args := map[string]any{"owner": r.Owner.Login, "repo": r.Name, "limit": 1, "stat": false, "verification": false, "files": false}
+			if callTool(ctx, sess, "gitea.repo_get_all_commits", args, &commits) == nil && len(commits) > 0 {
+				c := commits[0]
+				row.Commit = shortCommit(c.SHA)
+				row.Message = shorten(firstLine(c.Commit.Message))
+				row.Author = shorten(c.Commit.Author.Name)
+				if c.Author != nil && c.Author.Login != "" {
+					row.Author = shorten(c.Author.Login)
+				}
+				row.AI = row.Author == aiCommitter || c.Commit.Author.Name == aiCommitter
+				if !c.Commit.Author.Date.IsZero() {
+					row.At = c.Commit.Author.Date
+				}
+			}
+		}
+		snap.Repos = append(snap.Repos, row)
+	}
+	return nil
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(s)
+}
+
+// readBuilds reads the build job's recent runs. Each run's name is
+// "#<n> <org/repo> <commit>"; the newest run of a repository says whether
+// it is running, passed or failed.
+func readBuilds(ctx context.Context, sess *mcp.ClientSession, builds map[string]*snapBuild) error {
+	var job struct {
+		Builds []struct {
+			Number      int     `json:"number"`
+			Result      *string `json:"result"`
+			Timestamp   int64   `json:"timestamp"`
+			DisplayName string  `json:"displayName"`
+		} `json:"builds"`
+	}
+	if err := callTool(ctx, sess, "jenkins.builds_list", map[string]any{"job": "build"}, &job); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, run := range job.Builds { // newest first
+		f := strings.Fields(run.DisplayName)
+		if len(f) < 3 || !strings.Contains(f[1], "/") || seen[f[1]] {
+			continue
+		}
+		seen[f[1]] = true
+		state := "running"
+		if run.Result != nil {
+			switch *run.Result {
+			case "SUCCESS":
+				state = "passed"
+			case "ABORTED", "NOT_BUILT":
+				state = "stopped"
+			default:
+				state = "failed"
+			}
+		}
+		at := time.UnixMilli(run.Timestamp).UTC()
+		commit := shortCommit(f[2])
+		b := builds[f[1]]
+		switch {
+		case b == nil:
+			builds[f[1]] = &snapBuild{Repo: shorten(f[1]), Commit: commit, At: at, State: state}
+		case strings.EqualFold(b.Commit, commit):
+			// The run of the scanned commit.
+			b.State = state
+		case at.After(b.At):
+			// A newer commit than the last scan: its run is the latest
+			// build, and the old scan's counts are not about it.
+			*b = snapBuild{Repo: b.Repo, Commit: commit, At: at, State: state}
+		}
+	}
+	return nil
+}
+
+// readDeploys lists ArgoCD's applications, and for the first few their
+// version, address and blue/green Rollout.
+func readDeploys(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) error {
+	type appStatus struct {
+		Sync struct {
+			Status   string `json:"status"`
+			Revision string `json:"revision"`
+		} `json:"sync"`
+		Health struct {
+			Status string `json:"status"`
+		} `json:"health"`
+		Summary struct {
+			ExternalURLs []string `json:"externalURLs"`
+		} `json:"summary"`
+		Resources []struct {
+			Kind   string `json:"kind"`
+			Health *struct {
+				Status string `json:"status"`
+			} `json:"health"`
+		} `json:"resources"`
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status appStatus `json:"status"`
+		} `json:"items"`
+	}
+	if err := callTool(ctx, sess, "argocd.app_list", map[string]any{}, &list); err != nil {
+		return err
+	}
+	for i, it := range list.Items {
+		d := snapDeploy{Name: shorten(it.Metadata.Name), Health: shorten(it.Status.Health.Status), Sync: shorten(it.Status.Sync.Status)}
+		if i < overviewDetail {
+			var one struct {
+				Status appStatus `json:"status"`
+			}
+			if callTool(ctx, sess, "argocd.app_get", map[string]any{"name": it.Metadata.Name}, &one) == nil {
+				st := one.Status
+				d.Revision = shortCommit(st.Sync.Revision)
+				if st.Health.Status != "" {
+					d.Health = shorten(st.Health.Status)
+				}
+				if st.Sync.Status != "" {
+					d.Sync = shorten(st.Sync.Status)
+				}
+				d.URL = shownURL(st.Summary.ExternalURLs)
+				for _, r := range st.Resources {
+					if r.Kind == "Rollout" && r.Health != nil {
+						d.BlueGreen = blueGreen(r.Health.Status)
+					}
+				}
+			}
+		}
+		snap.Deploys = append(snap.Deploys, d)
+	}
+	return nil
+}
+
+// blueGreen says where a blue/green Rollout stands, from its health.
+func blueGreen(health string) string {
+	switch health {
+	case "Healthy":
+		return "new version live"
+	case "Suspended", "Paused":
+		return "waiting to switch"
+	case "Progressing":
+		return "switching"
+	case "Degraded":
+		return "switch failed"
+	}
+	return "unknown"
+}

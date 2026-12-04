@@ -36,15 +36,26 @@ type fakeGateway struct {
 	refuse    int // when set, POST /api/installs answers this status
 	refuseMsg string
 	// keys, calls and scans pages
-	keys       []gateway.Key
-	keyReqs    []gateway.Key // name and grants of each create request
-	keyRefuse  string        // when set, POST /api/keys answers 400 with this
+	keys    []gateway.Key
+	keyReqs []gateway.Key // name and grants of each create request
+	// overviewKeys are the observer keys the overview made (not in
+	// keyReqs); observers holds their plain values, which the fake accepts
+	// on the observer routes only, like a real gateway.
+	overviewKeys []gateway.Key
+	observers    map[string]bool
+	// mcp, when set, serves /mcp for observer keys.
+	mcp http.Handler
+	// slow, when set, delays every answer that long.
+	slow       time.Duration
+	keyRefuse  string // when set, POST /api/keys answers 400 with this
 	revoked    []string
 	revokeFail bool  // DELETE /api/keys answers 502
 	keyTTLs    []int // expires_in_seconds of each create request
-	calls      []gateway.Call
-	scans      []gateway.Scan
-	callsLimit string
+	// overviewTTLs are the expires_in_seconds of the overview keys.
+	overviewTTLs []int
+	calls        []gateway.Call
+	scans        []gateway.Scan
+	callsLimit   string
 	// apps
 	apps       []gateway.App
 	appInputs  []gateway.AppInput
@@ -77,7 +88,7 @@ type secretPut struct {
 }
 
 func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
-	g := &fakeGateway{t: t, key: key, installID: installID}
+	g := &fakeGateway{t: t, key: key, installID: installID, observers: map[string]bool{}}
 	g.bundles = []gateway.Bundle{{Name: "gitea", Revision: 3}, {Name: "plane", Revision: 1}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
@@ -91,14 +102,42 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			h(w, r)
 		}
 	}
+	// readable is a route an observer key may also read.
+	readable := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			ok := g.observers[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+			g.mu.Unlock()
+			if ok {
+				h(w, r)
+				return
+			}
+			authed(h)(w, r)
+		}
+	}
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		ok := g.observers[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		h := g.mcp
+		g.mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 	writeJSON := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v)
 	}
-	mux.HandleFunc("GET /api/install", authed(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/install", readable(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"id": g.installID})
 	}))
-	mux.HandleFunc("GET /api/bundles", authed(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.bundles) }))
+	mux.HandleFunc("GET /api/bundles", readable(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.bundles) }))
 	mux.HandleFunc("GET /api/installs", authed(func(w http.ResponseWriter, r *http.Request) {
 		if l := r.URL.Query().Get("limit"); l != "20" && l != "100" {
 			t.Errorf("the console asked for limit %q, want 20 or 100", l)
@@ -146,8 +185,13 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			json.NewEncoder(w).Encode(map[string]string{"error": g.keyRefuse})
 			return
 		}
-		g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants})
-		g.keyTTLs = append(g.keyTTLs, in.TTL)
+		if slices.Contains(in.Grants, gateway.ObserverGrant) {
+			g.overviewKeys = append(g.overviewKeys, gateway.Key{Name: in.Name, Grants: in.Grants})
+			g.overviewTTLs = append(g.overviewTTLs, in.TTL)
+		} else {
+			g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants})
+			g.keyTTLs = append(g.keyTTLs, in.TTL)
+		}
 		g.keys = append(g.keys, gateway.Key{Name: in.Name, Grants: in.Grants})
 		w.WriteHeader(http.StatusCreated)
 		// A fresh random key each time, so the response scanner can tell
@@ -155,6 +199,9 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		fresh, err := randomToken()
 		if err != nil {
 			t.Error(err)
+		}
+		if slices.Contains(in.Grants, gateway.ObserverGrant) {
+			g.observers["hy_CLIENTKEY"+fresh] = true
 		}
 		writeJSON(w, map[string]any{"key": "hy_CLIENTKEY" + fresh, "name": in.Name, "grants": in.Grants})
 	}))
@@ -176,7 +223,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.revoked = append(g.revoked, r.PathValue("name"))
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	mux.HandleFunc("GET /api/calls", authed(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/calls", readable(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		g.callsLimit = r.URL.Query().Get("limit")
 		g.mu.Unlock()
@@ -218,7 +265,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		a.SetupToken = "setup-token-of-" + id
 		writeJSON(w, a)
 	}))
-	mux.HandleFunc("GET /api/apps", authed(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/apps", readable(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		out := append([]gateway.App{}, g.apps...)
 		g.mu.Unlock()
@@ -374,7 +421,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.secretDels = append(g.secretDels, r.PathValue("id")+"/"+r.PathValue("name"))
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	mux.HandleFunc("GET /api/scans/latest", authed(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/scans/latest", readable(func(w http.ResponseWriter, r *http.Request) {
 		out := g.scans
 		if out == nil {
 			out = []gateway.Scan{}
@@ -386,7 +433,15 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.mu.Lock()
 		g.authSeen = append(g.authSeen, r.Header.Get("Authorization"))
 		g.paths = append(g.paths, r.URL.Path)
+		slow := g.slow
 		g.mu.Unlock()
+		if slow > 0 {
+			select {
+			case <-time.After(slow):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(g.srv.Close)

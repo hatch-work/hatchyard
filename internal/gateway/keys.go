@@ -27,6 +27,12 @@ var (
 // OperatorGrant is the grant that opens the operator API. It gives no tool access.
 const OperatorGrant = "operator"
 
+// ObserverGrant opens a read-only part of the operator API: the audit log,
+// the latest scans, the apps, the installed bundles and the install id
+// (observerRoutes). It changes nothing, reads no secret and gives no tool
+// access; the console's overview key pairs it with bundle read scopes.
+const ObserverGrant = "observer"
+
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // NewKey makes a fresh client key: the plain value shown once to the person,
@@ -49,8 +55,8 @@ func HashKey(plain string) string {
 // ParseGrant splits "<bundle>:<scope>" or "operator". Both parts are lower-case
 // names: letters, digits and dashes, starting with a letter.
 func ParseGrant(s string) (bundle, scope string, err error) {
-	if s == OperatorGrant {
-		return "", OperatorGrant, nil
+	if s == OperatorGrant || s == ObserverGrant {
+		return "", s, nil
 	}
 	bundle, scope, ok := strings.Cut(s, ":")
 	if !ok || !namePattern.MatchString(bundle) || !namePattern.MatchString(scope) {
@@ -75,7 +81,7 @@ func (g *Gateway) CreateKey(ctx context.Context, name string, grants []string) (
 			g.mu.RUnlock()
 			return "", Key{}, err
 		}
-		if scope == OperatorGrant {
+		if bundle == "" { // operator or observer
 			continue
 		}
 		valid, ok := g.scopesOf(bundle)
@@ -170,7 +176,7 @@ func (g *Gateway) allowed(key Key, tool string) bool {
 	}
 	for _, gr := range key.Grants {
 		bundle, scope, err := ParseGrant(gr)
-		if err != nil || scope == OperatorGrant {
+		if err != nil || bundle == "" {
 			continue
 		}
 		b, ok := g.bundles[bundle]

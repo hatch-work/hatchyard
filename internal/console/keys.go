@@ -57,6 +57,8 @@ type keyRow struct {
 	LastUsed string
 	Revoked  bool
 	Operator bool // never revoked from the console
+	// Overview is the console's own read-only key for the team overview.
+	Overview bool
 	// RevokeName is set only for a live key the console may revoke.
 	RevokeName string
 }
@@ -131,7 +133,8 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 	if errK == nil {
 		p.KeysRead = true
 		for _, k := range keys[:min(len(keys), maxListedKeys)] {
-			kr := keyRow{Name: shorten(k.Name), Grants: shorten(strings.Join(k.Grants, ", ")), Created: day(k.CreatedAt), Revoked: k.Revoked, Operator: k.IsOperator()}
+			kr := keyRow{Name: shorten(k.Name), Grants: shorten(strings.Join(k.Grants, ", ")), Created: day(k.CreatedAt), Revoked: k.Revoked, Operator: k.IsOperator(),
+				Overview: k.IsObserver() && strings.HasPrefix(k.Name, overviewKeyPrefix+"-")}
 			if !k.LastUsedAt.IsZero() {
 				kr.LastUsed = day(k.LastUsedAt)
 			}

@@ -182,31 +182,7 @@ func newRowID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// --- the list ---
-
-func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	st := stateOf(r)
-	ins, err := s.store.ListInstalls(st.account.ID)
-	if err != nil {
-		panic(err)
-	}
-	orders, err := s.store.ListOrders(st.account.ID)
-	if err != nil {
-		panic(err)
-	}
-	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
-	for _, in := range ins {
-		p.Installs = append(p.Installs, rowOf(in))
-	}
-	for _, o := range orders {
-		s.expireOrder(&o)
-		if o.State == orderDeleted {
-			continue
-		}
-		p.Orders = append(p.Orders, orderRowOf(o))
-	}
-	s.render(w, http.StatusOK, "home", p)
-}
+// The start page, home, is the team's overview (overview.go).
 
 // --- adding ---
 

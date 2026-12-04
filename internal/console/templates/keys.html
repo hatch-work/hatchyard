@@ -40,7 +40,7 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
   <h2>Keys on this stack</h2>
   {{if .Keys}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>May do</th><th>Made</th><th>Last used</th><th></th></tr>
-    {{range .Keys}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .RevokeName}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
+    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .RevokeName}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="btn-danger-ghost">Revoke</button>
     </form>{{end}}</td></tr>
