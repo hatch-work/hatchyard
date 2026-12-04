@@ -14,10 +14,15 @@ controller:
   JCasC:
     defaultConfig: false
     configScripts: {}
+    # The chart owns CASC_JENKINS_CONFIG (setting it again is a duplicate
+    # key the API refuses); this appends the image's own configuration.
+    configUrls: ["/usr/share/jenkins/ref/casc"]
+  sidecars:
+    configAutoReload:
+      # The configuration is baked into the image; nothing to watch.
+      enabled: false
   jenkinsUrl: https://{{ .Host }}/
   containerEnv:
-    - name: CASC_JENKINS_CONFIG
-      value: /usr/share/jenkins/ref/casc
     - name: JENKINS_ADMIN_USER
       value: admin
     - name: JENKINS_ADMIN_PASSWORD
