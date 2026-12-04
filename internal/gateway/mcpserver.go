@@ -60,20 +60,21 @@ func (g *Gateway) Handler() http.Handler {
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if setupHost != "" && strings.EqualFold(hostOnly(r.Host), setupHost) {
-			g.serveSetup(w, r)
+		if setupHost != "" && hostOnly(r.Host) == setupHost {
+			g.serveSetup(w, r, setupHost)
 			return
 		}
 		mux.ServeHTTP(w, r)
 	})
 }
 
-// hostOnly is a Host header without its port.
+// hostOnly is a Host header as a name to route by: lower case, without
+// its port and without a trailing dot.
 func hostOnly(h string) string {
 	if host, _, err := net.SplitHostPort(h); err == nil {
-		return host
+		h = host
 	}
-	return strings.TrimSuffix(h, ".")
+	return strings.ToLower(strings.TrimSuffix(h, "."))
 }
 
 // recordAnon audits an unauthenticated request at most once per address per

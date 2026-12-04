@@ -19,6 +19,8 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
 	// A private link to a manual app's own setup page (setup.go).
 	mux.HandleFunc("POST /api/apps/{id}/setup-session", g.apiCreateSetupSession)
+	// The stack's live setup session, for any app (at most one).
+	mux.HandleFunc("GET /api/setup-session", g.apiCurrentSetupSession)
 	// Whether a key is the live agent key (by hash; the key is never sent).
 	mux.HandleFunc("GET /api/agent-key", g.apiAgentKeyStatus)
 }
@@ -209,4 +211,13 @@ func (g *Gateway) apiCreateSetupSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusCreated, s)
+}
+
+func (g *Gateway) apiCurrentSetupSession(w http.ResponseWriter, r *http.Request) {
+	s, ok := g.CurrentSetupSession()
+	if !ok {
+		writeError(w, http.StatusNotFound, "no setup page is open")
+		return
+	}
+	writeJSON(w, http.StatusOK, s)
 }

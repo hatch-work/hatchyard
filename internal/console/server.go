@@ -36,7 +36,19 @@ var templateFS embed.FS
 var fontFS embed.FS
 
 // The console's Content-Security-Policy. No inline script or style anywhere.
-const csp = "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+var csp = cspWith()
+
+// cspWith is the console's Content-Security-Policy with forms also allowed
+// to go (or be redirected) to the given origins.
+func cspWith(formOrigins ...string) string {
+	form := append([]string{"'self'"}, formOrigins...)
+	return strings.Join([]string{
+		"default-src 'self'",
+		"frame-ancestors 'none'",
+		"form-action " + strings.Join(form, " "),
+		"base-uri 'none'",
+	}, "; ")
+}
 
 // maxFormBytes bounds every request body the console reads.
 const maxFormBytes = 64 << 10
@@ -625,6 +637,9 @@ type page struct {
 	Domains *domainsInfo
 	// Login is an app's admin login, on the one page that shows it.
 	Login *shownLogin
+	// SetupNotice says which app's private setup page is open on the
+	// stack, on an app page that shows Finish setup.
+	SetupNotice string
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
 	// Nav is the sidebar and page header; render fills it in.

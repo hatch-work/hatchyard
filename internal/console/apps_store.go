@@ -84,6 +84,22 @@ func (s *Store) SetRevealToken(teamID int64, stackID, appID string, sealed []byt
 	return err
 }
 
+// SetSetupToken keeps the app's sealed setup token.
+func (s *Store) SetSetupToken(teamID int64, stackID, appID string, sealed []byte) error {
+	_, err := s.db.Exec(`UPDATE stack_apps SET setup_sealed = ? WHERE team_id = ? AND stack_id = ? AND app_id = ?`, sealed, teamID, stackID, appID)
+	return err
+}
+
+// SetupToken is the app's sealed setup token, or nil.
+func (s *Store) SetupToken(teamID int64, stackID, appID string) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(`SELECT setup_sealed FROM stack_apps WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
 // RevealToken is the app's sealed reveal token, or nil.
 func (s *Store) RevealToken(teamID int64, stackID, appID string) ([]byte, error) {
 	var b []byte

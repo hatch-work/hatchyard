@@ -396,3 +396,31 @@ func policyOpensGateway(t *testing.T, h harness, i int) bool {
 	t.Fatalf("apply %d has no NetworkPolicy", i)
 	return false
 }
+
+// A run that leaves a manual app failed rather than waiting for its setup
+// closes the gateway's way to the setup port again; here the publish
+// passed its check but the apply that gives the address failed.
+func TestFailedRunClosesTheSetupPort(t *testing.T) {
+	app := testApp(t, "status", "uptime-kuma")
+	h := newHarness(t, app)
+	if _, err := h.e.Run(context.Background(), request("add", app)); err != nil {
+		t.Fatal(err)
+	}
+	if !policyOpensGateway(t, h, len(h.c.applies)-1) {
+		t.Fatal("the waiting app is closed to the gateway")
+	}
+	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer {
+		return cluster.AppAnswer{Status: 200, Body: []byte(`{"type":"entryPage","entryPage":"dashboard"}`)}
+	}
+	h.c.failKind = "Ingress"
+	if _, err := h.e.Run(context.Background(), request("publish", app)); err == nil {
+		t.Fatal("the publish did not fail")
+	}
+	if last := h.g.reports[len(h.g.reports)-1]; last.State != "failed" {
+		t.Fatalf("last report %+v", last)
+	}
+	last := len(h.c.applies) - 1
+	if k := kinds(h, last); len(k) != 1 || k[0] != "NetworkPolicy" || policyOpensGateway(t, h, last) {
+		t.Fatalf("last apply %v is not the closed policy", k)
+	}
+}

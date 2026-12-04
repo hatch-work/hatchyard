@@ -249,6 +249,11 @@ ALTER TABLE installs ADD COLUMN base_verified INTEGER NOT NULL DEFAULT 0;
 -- master key; NULL once the login was shown, or when there is none.
 ALTER TABLE stack_apps ADD COLUMN reveal_sealed BLOB;
 `,
+	`
+-- The token that asks the stack for an app's private setup page, sealed
+-- under the master key; NULL for an app installed before there was one.
+ALTER TABLE stack_apps ADD COLUMN setup_sealed BLOB;
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

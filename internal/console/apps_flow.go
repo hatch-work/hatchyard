@@ -326,7 +326,13 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 			err = s.store.SetRevealToken(m.TeamID, in.InstallID, a.ID, sealed)
 		}
 	}
-	a.RevealToken = ""
+	if err == nil && a.SetupToken != "" {
+		var sealed []byte
+		if sealed, err = s.sealer.raw().Seal([]byte(a.SetupToken), setupAAD(in.InstallID, a.ID)); err == nil {
+			err = s.store.SetSetupToken(m.TeamID, in.InstallID, a.ID, sealed)
+		}
+	}
+	a.RevealToken, a.SetupToken = "", ""
 	if errors.Is(err, errAppTaken) {
 		// The id is one the team already has a record of: this console
 		// touches neither that record nor the app behind it.

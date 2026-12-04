@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 // appSetup is the Finish setup button of an app whose first admin is made
@@ -39,9 +40,20 @@ func (s *Server) appSetup(w http.ResponseWriter, r *http.Request, in *Install) {
 		again(http.StatusConflict, "Only an app that waits for its setup has a setup page to open.")
 		return
 	}
+	sealed, err := s.store.SetupToken(st.member.TeamID, in.InstallID, a.ID)
+	if err != nil || sealed == nil {
+		again(http.StatusConflict, "This app was installed before private setup pages existed, so this console cannot open its setup page. Its setup was never finished, so it holds nothing to keep: remove it and install it again.")
+		return
+	}
+	token, err := s.sealer.raw().Open(sealed, setupAAD(in.InstallID, a.ID))
+	if err != nil {
+		again(http.StatusInternalServerError, "This console could not open the token for this app's setup page.")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	sess, err := c.CreateSetupSession(ctx, a.ID, st.account.Email)
+	sess, err := c.CreateSetupSession(ctx, a.ID, string(token), st.account.Email)
+	clear(token)
 	if err != nil {
 		status, msg := appGatewayProblem(err)
 		again(status, "The setup page could not be opened. "+msg)
@@ -52,10 +64,33 @@ func (s *Server) appSetup(w http.ResponseWriter, r *http.Request, in *Install) {
 		again(http.StatusBadGateway, "The stack answered with a setup link that is not on its own address, so the console did not open it.")
 		return
 	}
-	s.audit(st.account.ID, "app_setup_opened", "stack "+in.InstallID+" app "+a.ID+" until "+sess.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
+	detail := "stack " + in.InstallID + " app " + a.ID + " until " + sess.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
+	if sess.Ended != "" {
+		detail += "; closed the setup page of " + sess.Ended
+	}
+	s.audit(st.account.ID, "app_setup_opened", detail)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, sess.URL, http.StatusSeeOther)
+}
+
+// setupAAD binds a sealed setup token to its stack and app.
+func setupAAD(stackID, appID string) []byte { return []byte("setup/" + stackID + "/" + appID) }
+
+// setupNotice says which app's setup page is open on the stack, if any,
+// for an app page that shows Finish setup.
+func (s *Server) setupNotice(r *http.Request, c *client.Client, a gateway.App) string {
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	cur, err := c.SetupSession(ctx)
+	if err != nil || cur.AppID == "" {
+		return ""
+	}
+	until := cur.ExpiresAt.UTC().Format("15:04 UTC")
+	if cur.AppID == a.ID {
+		return "Its setup page is open until " + until + ". Finish setup again closes that one and opens a new one."
+	}
+	return "The setup page of " + shorten(cur.AppName) + " is open on this stack until " + until + ". A stack opens one setup page at a time: Finish setup here closes that one."
 }
 
 // setupURLFits says the setup link is an https address on the gateway's

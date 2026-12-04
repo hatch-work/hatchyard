@@ -255,6 +255,10 @@ type App struct {
 	// the answer to the create request carries it, to the console that
 	// made the app.
 	RevealToken string `json:"reveal_token,omitempty"`
+	// SetupToken is the app's token for private setup sessions
+	// (SetupSessionInput). Like RevealToken, only the create answer
+	// carries it.
+	SetupToken string `json:"setup_token,omitempty"`
 }
 
 // AppLogin is an app's admin login, given once to the console (RevealAppLogin).
@@ -265,18 +269,25 @@ type AppLogin struct {
 }
 
 // SetupSessionInput asks for a private link to a manual app's own setup
-// page. By names the person it is for, for the audit log.
+// page. Token is the app's setup token, which only the create answer
+// carried (App.SetupToken), so only the console that installed the app
+// can ask. By names the person it is for, for the audit log.
 type SetupSessionInput struct {
-	By string `json:"by"`
+	By    string `json:"by"`
+	Token string `json:"token"`
 }
 
-// SetupSession is a private, time-limited link to an app's own setup
-// page, served by the gateway on its setup host. URL carries the session's
-// one-time entry token: whoever has it can open the setup page until
-// ExpiresAt, so it goes to the person's browser and nowhere else.
+// SetupSession is a private, time-limited setup session: in the answer
+// that makes one, URL carries its one-time entry link, which goes to the
+// person's browser and nowhere else; GET /api/setup-session gives the live
+// one without it. A stack has at most one: making one ends the one before,
+// whose app's name is then in Ended.
 type SetupSession struct {
-	URL       string    `json:"url"`
+	URL       string    `json:"url,omitempty"`
+	AppID     string    `json:"app_id"`
+	AppName   string    `json:"app_name"`
 	ExpiresAt time.Time `json:"expires_at"`
+	Ended     string    `json:"ended,omitempty"`
 }
 
 // URLs are the app's public addresses.

@@ -892,8 +892,9 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		// stack's setup host; browsers check that redirect against this
 		// page's form-action.
 		if origin, ok := setupOrigin(in.URL); ok {
-			w.Header().Set("Content-Security-Policy", strings.Replace(csp, "form-action 'self'", "form-action 'self' "+origin, 1))
+			w.Header().Set("Content-Security-Policy", cspWith(origin))
 		}
+		p.SetupNotice = s.setupNotice(r, c, a)
 	}
 	rec := s.recipes[a.Recipe]
 	ref := appRef(in.InstallID, a.ID)

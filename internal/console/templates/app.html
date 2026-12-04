@@ -28,6 +28,7 @@
     {{if and $.CanDeploy .ManualSetup}}{{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/setup" target="_blank" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <p class="help">Opens {{.RecipeTitle}}'s own setup page privately for 30 minutes, in a new tab. Only you can open it. Create your admin there, then come back here and publish.</p>
+      {{if $.SetupNotice}}<p class="hint">{{$.SetupNotice}}</p>{{end}}
       <button type="submit">Finish setup</button>
     </form>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">

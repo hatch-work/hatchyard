@@ -94,8 +94,17 @@ func (c *Client) RevealAppLogin(ctx context.Context, id, token string) (gateway.
 // CreateSetupSession asks for a private link to a manual app's own setup
 // page, for the person named by (gateway/setup.go). The link is good for
 // 30 minutes and is meant for that person's browser only.
-func (c *Client) CreateSetupSession(ctx context.Context, id, by string) (gateway.SetupSession, error) {
+// token is the app's setup token from its create answer.
+func (c *Client) CreateSetupSession(ctx context.Context, id, token, by string) (gateway.SetupSession, error) {
 	var out gateway.SetupSession
-	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/setup-session", gateway.SetupSessionInput{By: by}, &out)
+	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/setup-session", gateway.SetupSessionInput{By: by, Token: token}, &out)
+	return out, err
+}
+
+// SetupSession is the stack's live setup session (at most one, for any
+// app), without its link; an error with status 404 when there is none.
+func (c *Client) SetupSession(ctx context.Context) (gateway.SetupSession, error) {
+	var out gateway.SetupSession
+	err := c.do(ctx, "GET", "/api/setup-session", nil, &out)
 	return out, err
 }

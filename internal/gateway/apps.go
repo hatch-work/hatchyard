@@ -186,6 +186,9 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if a.RevealToken, err = g.mintRevealToken(ctx, a.ID); err != nil {
 		return App{}, err
 	}
+	if a.SetupToken, err = g.mintSetupToken(ctx, a.ID); err != nil {
+		return App{}, err
+	}
 	g.audit(ctx, keyName, "apps.create", fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size), StatusOK, "")
 	return a, nil
 }

@@ -271,7 +271,7 @@ func (e *Engine) loadRecipe(app gateway.App) (map[string]*recipes.Recipe, *recip
 	return all, rec, nil
 }
 
-func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bool) (Result, error) {
+func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bool) (_ Result, retErr error) {
 	all, rec, err := e.loadRecipe(app)
 	if err != nil {
 		return Result{}, err
@@ -396,6 +396,18 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		}
 		l[cluster.AppIDLabel] = app.ID
 		closedPolicy.SetLabels(l)
+		// Whenever the run ends with the app anywhere but waiting for its
+		// setup (failed, or published but its last apply failed), the
+		// gateway's way to the setup port is closed again.
+		defer func() {
+			if retErr == nil {
+				return
+			}
+			if se, ok := isSetup(retErr); ok && se != nil {
+				return // still needs-setup: the setup page stays reachable
+			}
+			e.closeSetupPort(ctx, r, app, *closedPolicy)
+		}()
 	}
 	if err := generate.CheckNames(sets...); err != nil {
 		return Result{}, err
@@ -689,4 +701,21 @@ func (e *Engine) wait(ctx context.Context, r *run, ns string, n *node) error {
 		case <-t.C:
 		}
 	}
+}
+
+// closeSetupPort applies the app's NetworkPolicy without the gateway's way
+// to its setup port, on a context of its own so a cancelled run still
+// closes it. A failure is logged: the next run applies it again.
+func (e *Engine) closeSetupPort(ctx context.Context, r *run, app gateway.App, policy generate.Object) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	manifests, err := generate.YAML([]generate.Object{policy})
+	if err == nil {
+		err = e.Cluster.Apply(ctx, app.Namespace, manifests)
+	}
+	if err != nil {
+		r.logf("Could not close %s's setup page to the gateway: %v", app.Name, err)
+		return
+	}
+	r.logf("Closed %s's setup page to the gateway.", app.Name)
 }

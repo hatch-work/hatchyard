@@ -62,6 +62,8 @@ type fakeGateway struct {
 	// is the link the fake answers with.
 	setupBy  []string
 	setupURL string
+	// setupLive is the stack's live setup session (GET /api/setup-session).
+	setupLive *gateway.SetupSession
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -204,6 +206,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.apps = append(g.apps, a)
 		w.WriteHeader(http.StatusCreated)
 		a.RevealToken = "reveal-token-of-" + id
+		a.SetupToken = "setup-token-of-" + id
 		writeJSON(w, a)
 	}))
 	mux.HandleFunc("GET /api/apps", authed(func(w http.ResponseWriter, r *http.Request) {
@@ -296,17 +299,36 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				json.NewEncoder(w).Encode(map[string]string{"error": "only an app waiting for its setup has a setup page to open"})
 				return
 			}
+			if in.Token != "setup-token-of-"+g.apps[i].ID {
+				w.WriteHeader(http.StatusForbidden)
+				json.NewEncoder(w).Encode(map[string]string{"error": "only the console that installed it can open its setup page"})
+				return
+			}
 			g.setupBy = append(g.setupBy, in.By)
 			u := g.setupURL
 			if u == "" {
 				u = "https://hatchyard-setup.example.com/_hatchyard/setup/" + g.apps[i].ID + "/hys_" + strings.Repeat("T", 43)
 			}
+			live := gateway.SetupSession{AppID: g.apps[i].ID, AppName: g.apps[i].Name, ExpiresAt: time.Now().Add(30 * time.Minute)}
+			g.setupLive = &live
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(gateway.SetupSession{URL: u, ExpiresAt: time.Now().Add(30 * time.Minute)})
+			out := live
+			out.URL = u
+			json.NewEncoder(w).Encode(out)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("GET /api/setup-session", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.setupLive == nil {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "no setup page is open"})
+			return
+		}
+		writeJSON(w, *g.setupLive)
 	}))
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", authed(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

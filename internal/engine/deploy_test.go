@@ -50,6 +50,8 @@ type fakeCluster struct {
 	app      func(cluster.HTTPCall) cluster.AppAnswer
 	reqErr   error
 	requests []cluster.HTTPCall
+	// failKind makes an apply holding an object of that kind fail.
+	failKind string
 }
 
 func (c *fakeCluster) AppRequest(ctx context.Context, ns, appID, app string, port int, call cluster.HTTPCall, maxBody int64) (cluster.AppAnswer, error) {
@@ -99,6 +101,11 @@ func (c *fakeCluster) Apply(ctx context.Context, ns string, manifests []byte) er
 		}
 		if len(d) > 0 {
 			docs = append(docs, d)
+		}
+	}
+	for _, d := range docs {
+		if c.failKind != "" && d["kind"] == c.failKind {
+			return errors.New("the cluster refused the " + c.failKind)
 		}
 	}
 	c.mu.Lock()
