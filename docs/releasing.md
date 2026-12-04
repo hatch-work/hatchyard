@@ -98,7 +98,9 @@ To check the console image, take its digest from the "Console image" line of
 the release notes:
 
 ```sh
-cosign verify ghcr.io/hatch-work/hatchyard-console@<digest> \n  --certificate-identity-regexp '^https://github\.com/hatch-work/hatchyard/\.github/workflows/release\.yml@refs/tags/v' \n  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/hatch-work/hatchyard-console@<digest> \
+  --certificate-identity-regexp '^https://github\.com/hatch-work/hatchyard/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Each `<digest>` looks like `sha256:` followed by 64 hex characters.
