@@ -58,10 +58,19 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+          if out=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
             echo "Image tag $TAG already exists; tags are never overwritten. Cut a new version."
             exit 1
           fi
+          # Only a clear "not found" means the tag is free. Any other error
+          # (network, registry outage, permissions) stops the release.
+          case "$out" in
+            *"not found"*|*MANIFEST_UNKNOWN*|*NAME_UNKNOWN*) ;;
+            *)
+              echo "Could not check whether $IMAGE:$TAG already exists, so nothing was pushed. Re-run the workflow. Registry said: $out"
+              exit 1
+              ;;
+          esac
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -70,7 +79,7 @@ jobs:
           file: deploy/gateway/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/hatch-work/hatchyard:${{ github.ref_name }}
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
           build-args: |
             VERSION=${{ github.ref_name }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -137,17 +146,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          notes=$(cat <<EOT
-          Hatchyard $TAG
+          notes=$(sed -e "s|@TAG@|$TAG|g" -e "s|@IMAGE@|$IMAGE|g" <<'EOT'
+          Hatchyard @TAG@
 
-          Gateway image: $IMAGE:$TAG
+          Gateway image: @IMAGE@:@TAG@
 
           Check what you downloaded before you run it. In the folder with the files:
 
               sha256sum -c SHA256SUMS --ignore-missing
 
               cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-                --certificate-identity-regexp '^https://github.com/hatch-work/hatchyard/.github/workflows/release.yml@refs/tags/v' \
+                --certificate-identity-regexp '^https://github\.com/hatch-work/hatchyard/\.github/workflows/release\.yml@refs/tags/v' \
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
                 SHA256SUMS
 

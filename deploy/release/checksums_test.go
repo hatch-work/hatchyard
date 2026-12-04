@@ -16,7 +16,7 @@ func TestChecksumsMatchSha256sumSorted(t *testing.T) {
 		t.Skip("sha256sum not available")
 	}
 	dir := t.TempDir()
-	// Created in reverse order so sorting is observable.
+	// Sorting is exercised by passing the names out of order below.
 	for name, body := range map[string]string{"b-file": "second\n", "a-file": "first\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
