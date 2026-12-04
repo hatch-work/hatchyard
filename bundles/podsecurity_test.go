@@ -66,9 +66,14 @@ func TestBundlePodsAreBaselineAndPinned(t *testing.T) {
 			if sc["allowPrivilegeEscalation"] != false {
 				t.Errorf("%s: container %s must set allowPrivilegeEscalation: false", f, name)
 			}
+			// kaniko keeps the runtime's default capabilities (it unpacks
+			// layers and writes into the agent's workspace); nobody adds any.
 			drops := asList(nested(sc, "capabilities", "drop"))
-			if len(drops) != 1 || drops[0] != "ALL" {
+			if !strings.Contains(f, "kaniko") && (len(drops) != 1 || drops[0] != "ALL") {
 				t.Errorf("%s: container %s must drop ALL capabilities", f, name)
+			}
+			if adds := asList(nested(sc, "capabilities", "add")); len(adds) != 0 {
+				t.Errorf("%s: container %s adds capabilities %v", f, name, adds)
 			}
 			if !seccompOK && nested(sc, "seccompProfile", "type") != "RuntimeDefault" {
 				t.Errorf("%s: container %s has no RuntimeDefault seccomp profile", f, name)

@@ -47,7 +47,9 @@ spec:
         hatchyard.dev/role: setup
     spec:
       serviceAccountName: hatchyard-setup
-      restartPolicy: OnFailure
+      # Never: a failed attempt keeps its pod until cleanup, so the installer
+      # can show the newest attempt's log; OnFailure recycles it in place.
+      restartPolicy: Never
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

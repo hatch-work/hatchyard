@@ -1,8 +1,13 @@
 # The pod the build pipeline runs the image build in. Baseline pod security:
 # no privileged flag, no host paths, no added capabilities, no Docker socket.
-# kaniko runs as root inside its own container only. The context comes from
-# Gitea over https (kaniko's git context), the credential from the config.json
-# the pipeline writes into the shared volume before the build starts.
+# kaniko runs as root inside its own container only, with the container
+# runtime's default capabilities and no more: it needs CHOWN, FOWNER and
+# DAC_OVERRIDE to unpack layers and to write into the workspace the agent
+# (uid 1000) owns. Seen live: with every capability dropped, the shell step
+# could not even create its control files there ("process apparently never
+# started"). The context comes from Gitea over https (kaniko's git context),
+# the credential from the config.json the pipeline writes into the shared
+# volume before the build starts.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -20,8 +25,6 @@ spec:
       args: ["infinity"]
       securityContext:
         allowPrivilegeEscalation: false
-        capabilities:
-          drop: ["ALL"]
       resources:
         requests: { cpu: "500m", memory: "1Gi" }
         limits: { cpu: "2", memory: "3Gi" }
