@@ -9,10 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -514,27 +512,14 @@ func (b *Builder) ephemeralUse(ctx context.Context) (float64, error) {
 	return float64(used) / float64(limit.Value()), nil
 }
 
-// NodeAddresses are the cluster nodes' own IP addresses (InternalIP and
-// ExternalIP; on a single-server stack, the server's public addresses),
-// for Builder.NodeIPs. It fails when it finds none: a build without them
-// could reach the node's Traefik.
+// NodeAddresses are the cluster nodes' own IP addresses, found the way the
+// recipe engine finds them (cluster.ListNodeIPs), for Builder.NodeIPs. It
+// fails when it finds none: a build without them could reach the node's
+// Traefik.
 func NodeAddresses(ctx context.Context, c kubernetes.Interface) ([]string, error) {
-	nodes, err := c.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	out, err := cluster.ListNodeIPs(ctx, c)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNoNodeIPs, err)
-	}
-	var out []string
-	for _, n := range nodes.Items {
-		for _, a := range n.Status.Addresses {
-			if a.Type != corev1.NodeInternalIP && a.Type != corev1.NodeExternalIP {
-				continue
-			}
-			ip, err := netip.ParseAddr(a.Address)
-			if err != nil || slices.Contains(out, ip.Unmap().String()) {
-				continue
-			}
-			out = append(out, ip.Unmap().String())
-		}
 	}
 	if len(out) == 0 {
 		return nil, ErrNoNodeIPs

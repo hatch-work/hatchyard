@@ -19,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 )
 
 // Labels on app objects. They match internal/engine/generate.
@@ -193,7 +194,13 @@ func (k *Kube) IngressHosts(ctx context.Context) ([]IngressHost, error) {
 // NodeIPs lists the addresses of the cluster's nodes (internal and
 // external), which app pods may not reach.
 func (k *Kube) NodeIPs(ctx context.Context) ([]string, error) {
-	list, err := k.typed.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	return ListNodeIPs(ctx, k.typed)
+}
+
+// ListNodeIPs is NodeIPs for any client: the recipe engine and the
+// builder share it, so both block the same addresses.
+func ListNodeIPs(ctx context.Context, c kubernetes.Interface) ([]string, error) {
+	list, err := c.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("could not list the cluster's nodes: %w", err)
 	}
