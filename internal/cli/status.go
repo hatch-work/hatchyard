@@ -61,6 +61,9 @@ func runStatus(args []string, io IO) int {
 		}
 		hs := hosts(m, env.cfg.Domain)
 		rows[i][2] = strings.Join(hs, ", ")
+		if len(hs) == 0 {
+			rows[i][2], hs = "inside the cluster", []string{""}
+		}
 		wg.Add(1)
 		go func(row []string, host string) {
 			defer wg.Done()

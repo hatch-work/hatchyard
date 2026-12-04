@@ -885,8 +885,12 @@ func (r *addRun) health() error {
 }
 
 // waitHealthy tries the rendered health address until it answers with a
-// 2xx status or health.timeout passes.
+// 2xx status or health.timeout passes. A cluster-only bundle (Internal) has
+// no address to try; its setup job is its readiness check.
 func (in *Installer) waitHealthy(ctx context.Context, m *Manifest, d Data) error {
+	if m.Internal() {
+		return nil
+	}
 	raw, err := Render("health.http", []byte(m.Health.HTTP), d)
 	if err != nil {
 		return err

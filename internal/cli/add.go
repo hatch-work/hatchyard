@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/cluster"
 )
 
 func init() {
@@ -74,13 +76,46 @@ func addBundle(start ctxFunc, io IO, dir, name string, set map[string]string) er
 	if err := env.addAndRecord(ctx, ops, m, env.target(env.savedSet(name, set))); err != nil {
 		return err
 	}
+	if name == registryBundle {
+		if err := env.pointNodeAtRegistry(ctx, io); err != nil {
+			return fmt.Errorf("%s It is safe to run hatchyard add %s again.", sentence(err), name)
+		}
+	}
 	for _, h := range hosts(m, env.cfg.Domain) {
 		fmt.Fprintf(io.Stdout, "%s is ready at https://%s\n", name, h)
+	}
+	if m.Internal() {
+		fmt.Fprintf(io.Stdout, "%s is ready inside the cluster\n", name)
 	}
 	if scopes := hintScopes(m); len(scopes) > 0 {
 		fmt.Fprintf(io.Stdout, "Give an AI access with: hatchyard keys create --name claude --grant %s:%s\n", name, strings.Join(scopes, ","))
 	}
 	return nil
+}
+
+// registryBundle is the in-cluster registry; after it is added, the node's
+// container runtime is pointed at it.
+const registryBundle = "registry"
+
+// pointNodeAtRegistry lets this machine's k3s pull from the in-cluster
+// registry. On a cluster that is not this machine's k3s it says what the
+// node needs instead and changes nothing.
+func (e *installEnv) pointNodeAtRegistry(ctx context.Context, io IO) error {
+	log := stepLogger(io.Stderr)
+	if e.cfg.Kubeconfig != cluster.K3sKubeconfig {
+		log(fmt.Sprintf("This cluster is not the k3s on this machine, so its nodes were not changed. Each node's container runtime must pull %s from the registry Service's cluster IP over HTTP, as user %s with the registry's pull-password.",
+			cluster.RegistryHost, cluster.RegistryPullUser))
+		return nil
+	}
+	pw, err := e.gw.GetSecret(ctx, registryBundle, "pull-password")
+	if err != nil {
+		return fmt.Errorf("could not read the registry's pull password from the gateway: %w", err)
+	}
+	kube, _, err := installDeps.connect(e.cfg.Kubeconfig)
+	if err != nil {
+		return err
+	}
+	return installDeps.nodeRegistry(ctx, kube, string(pw), log)
 }
 
 // hintScopes are the scopes to suggest granting: the bundle's scopes other

@@ -1,0 +1,67 @@
+# The registry's readiness check: waits up to ten minutes until /v2/ answers
+# 200 for the push user and for the pull user, which proves the volume is
+# mounted, the htpasswd file was made and both passwords work. It makes no
+# outputs, so it runs on every hatchyard add registry. No service account
+# token; the passwords come from the bundle's Secret, read from files.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hatchyard-setup
+  namespace: registry
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        hatchyard.dev/role: setup
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: httpd:2.4.71-alpine3.24@sha256:32bd0639bcc4917ef1fd9363a1d9dd2dd9c498565118b062a10d51e43a5c3a24
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              url=http://registry.registry.svc.cluster.local:5000/v2/
+              auth() { printf '%s:%s' "$1" "$(cat "/users/$1-password")" | base64 | tr -d '\n'; }
+              for user in push pull; do
+                header="Authorization: Basic $(auth "$user")"
+                i=0
+                until wget -q -T 10 -O /dev/null --header "$header" "$url"; do
+                  i=$((i + 1))
+                  if [ "$i" -ge 60 ]; then
+                    echo "the registry did not accept the $user user within ten minutes" >&2
+                    exit 1
+                  fi
+                  sleep 10
+                done
+                echo "the registry accepts the $user user"
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: "10m", memory: "16Mi" }
+            limits: { cpu: "200m", memory: "64Mi" }
+          volumeMounts:
+            - name: users
+              mountPath: /users
+              readOnly: true
+      volumes:
+        - name: users
+          secret:
+            secretName: registry-users
+            defaultMode: 0440

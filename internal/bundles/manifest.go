@@ -36,6 +36,13 @@ type Manifest struct {
 	Policy  map[string]any      `yaml:"policy"`
 }
 
+// Internal reports whether the bundle is reached only inside the cluster:
+// it has no hosts and no health address, so the installer makes no Ingress
+// and skips the public health check. The registry bundle is one.
+func (m *Manifest) Internal() bool {
+	return len(m.Hosts) == 0 && m.Health.HTTP == ""
+}
+
 // HelmSpec names the chart a bundle installs and its values template.
 type HelmSpec struct {
 	Repo    string `yaml:"repo"`

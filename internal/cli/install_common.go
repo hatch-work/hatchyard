@@ -228,6 +228,9 @@ var installDeps = struct {
 	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
 	isTerminal       func() bool
 	stdin            func() io.Reader
+	// nodeRegistry points this machine's k3s at the in-cluster registry
+	// (cluster.NodeRegistry); it runs after hatchyard add registry.
+	nodeRegistry func(ctx context.Context, k *cluster.Kube, pullPassword string, log func(string)) error
 }{
 	connect:          cluster.Connect,
 	newHelm:          func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
@@ -238,6 +241,18 @@ var installDeps = struct {
 	applyTraefikACME: cluster.ApplyTraefikACME,
 	isTerminal:       stdinIsTerminal,
 	stdin:            func() io.Reader { return os.Stdin },
+	nodeRegistry:     configureNodeRegistry,
+}
+
+// configureNodeRegistry writes the registry mirror into k3s's
+// registries.yaml and restarts k3s when it changed.
+func configureNodeRegistry(ctx context.Context, k *cluster.Kube, pullPassword string, log func(string)) error {
+	ip, err := k.RegistryClusterIP(ctx)
+	if err != nil {
+		return err
+	}
+	n := &cluster.NodeRegistry{Ready: cluster.WaitK3sReady, Log: log}
+	return n.Configure(ctx, ip, pullPassword)
 }
 
 // lockFile is the installer lock's file name in the config dir.
@@ -501,8 +516,12 @@ func (e *installEnv) installed() []string {
 	return out
 }
 
-// hosts are a bundle's public host names under the domain.
+// hosts are a bundle's public host names under the domain; none for a
+// cluster-only bundle.
 func hosts(m *bundles.Manifest, domain string) []string {
+	if m.Internal() {
+		return nil
+	}
 	var out []string
 	for _, h := range m.Hosts {
 		if h.Name != "" {

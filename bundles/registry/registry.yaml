@@ -1,0 +1,154 @@
+# The in-cluster registry: distribution (registry:3.1.3) with htpasswd auth,
+# its blobs on a volume, a ClusterIP Service and nothing public. Baseline pod
+# security and more: non-root, every capability dropped, read-only root file
+# system, no service account token.
+#
+# The passwords reach the pod only through this Secret. An init container
+# (Apache's htpasswd, pinned) turns them into bcrypt lines in a memory
+# volume, reading each password on stdin so it is never on a command line.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: registry-users
+  namespace: registry
+type: Opaque
+stringData:
+  push-password: {{ .Secret "push-password" | quote }}
+  pull-password: {{ .Secret "pull-password" | quote }}
+---
+# A StatefulSet, so the volume comes from a claim template: hatchyard remove
+# registry deletes this object but keeps the claim and the images on it;
+# only --purge deletes them. One replica owns the ReadWriteOnce volume, and
+# an update stops the old pod before it starts the new one.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: registry
+  namespace: registry
+  labels:
+    app.kubernetes.io/name: registry
+spec:
+  replicas: 1
+  serviceName: registry
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 20Gi
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: registry
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: registry
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: htpasswd
+          image: httpd:2.4.71-alpine3.24@sha256:32bd0639bcc4917ef1fd9363a1d9dd2dd9c498565118b062a10d51e43a5c3a24
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              /usr/local/apache2/bin/htpasswd -niB -C 10 push < /users/push-password > /auth/htpasswd
+              /usr/local/apache2/bin/htpasswd -niB -C 10 pull < /users/pull-password >> /auth/htpasswd
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: "50m", memory: "32Mi" }
+            limits: { cpu: "500m", memory: "64Mi" }
+          volumeMounts:
+            - name: users
+              mountPath: /users
+              readOnly: true
+            - name: auth
+              mountPath: /auth
+      containers:
+        - name: registry
+          image: registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+          ports:
+            - name: registry
+              containerPort: 5000
+          env:
+            - name: REGISTRY_HTTP_ADDR
+              value: ":5000"
+            - name: REGISTRY_AUTH
+              value: htpasswd
+            - name: REGISTRY_AUTH_HTPASSWD_REALM
+              value: hatchyard
+            - name: REGISTRY_AUTH_HTPASSWD_PATH
+              value: /auth/htpasswd
+            - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
+              value: /var/lib/registry
+            - name: REGISTRY_STORAGE_DELETE_ENABLED
+              value: "true"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # /v2/ answers 401 without credentials, so the probes only check
+          # that the port is open; the setup job checks the credentials.
+          readinessProbe:
+            tcpSocket: { port: registry }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: registry }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "1", memory: "512Mi", ephemeral-storage: "1Gi" }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/registry
+            - name: auth
+              mountPath: /auth
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: users
+          secret:
+            secretName: registry-users
+            defaultMode: 0440
+        - name: auth
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+---
+# Cluster-internal only: a ClusterIP Service and no Ingress. The node's
+# container runtime reaches this Service's cluster IP through kube-proxy;
+# hatchyard add registry points k3s at it (see README.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+  namespace: registry
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: registry
+  ports:
+    - name: registry
+      port: 5000
+      targetPort: registry
