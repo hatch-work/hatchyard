@@ -20,8 +20,6 @@ import (
 var (
 	// secretKey is a variable or setting name that says it holds a secret.
 	secretKey = regexp.MustCompile(`(?i)(PASSWORD|PASSWD|PASSPHRASE|_PASS$|^PASS$|_PW$|^PW$|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|(^|_)KEY$|CREDENTIALS?|COOKIE|DSN|SIGNING|SALT|(^|_)AUTH($|_)|BEARER|SESSION|CERT_KEY|LICEN[CS]E_?KEY|CONNECTION_?STRING)`)
-	// secretFlag is a command-line flag whose value is a secret.
-	secretFlag = regexp.MustCompile(`(?i)^--?(password|passwd|pass|requirepass|masterauth|auth|token|secret|api-?key|key|access-?key|secret-?key|a|p)$`)
 	// secretFlagEq is a flag and a secret in one argument: --password=x.
 	secretFlagEq = regexp.MustCompile(`(?i)^--?(password|passwd|pass|requirepass|masterauth|auth|token|secret|api-?key|key|access-?key|secret-?key)=(.+)$`)
 	secretVals   = []*regexp.Regexp{
@@ -64,7 +62,7 @@ func looksSecret(v string) bool {
 		if randomToken(tok) {
 			return true
 		}
-		if m := secretFlagEq.FindStringSubmatch(tok); m != nil && !strings.HasPrefix(m[2], "${") {
+		if m := secretFlagEq.FindStringSubmatch(tok); m != nil && !strings.HasPrefix(m[2], "${") && !strings.HasPrefix(m[2], "TODO") {
 			return true
 		}
 	}
@@ -156,7 +154,8 @@ type SecretFinding struct {
 
 // ScanSecrets walks a YAML document and reports every scalar that holds a
 // secret-looking literal: under a secret-sounding key, shaped like a
-// credential, or the value after a secret flag in a list (args, exec).
+// credential, or written on a command line, in a list (args, exec) or a
+// string (sh -c), the way secretArgs finds them.
 // Keys that hold names or prose (describe, summary, title) are checked for
 // credential shapes only.
 func ScanSecrets(data []byte) []SecretFinding {
@@ -188,15 +187,23 @@ func ScanSecrets(data []byte) []SecretFinding {
 				walk(n.Content[i+1], k, append(slices.Clone(loc), k))
 			}
 		case yaml.SequenceNode:
+			// A list of scalars may be a command line: look for secrets
+			// written on it (secretArgs).
+			words := make([]string, len(n.Content))
 			for i, c := range n.Content {
-				c = deref(c)
-				if i > 0 && c.Kind == yaml.ScalarNode {
-					if prev := deref(n.Content[i-1]); prev.Kind == yaml.ScalarNode && secretFlag.MatchString(prev.Value) && c.Value != "" && !isBoolOrSmallInt(c.Value) && !strings.HasPrefix(c.Value, "-") && !strings.HasPrefix(c.Value, "TODO") && !strings.HasPrefix(c.Value, "${") {
-						out = append(out, SecretFinding{c.Line, strings.Join(loc, ".") + " after " + prev.Value})
-						continue
-					}
+				if c = deref(c); c != nil && c.Kind == yaml.ScalarNode {
+					words[i] = c.Value
 				}
-				walk(c, key, append(slices.Clone(loc), strconv.Itoa(i)))
+			}
+			flagged := map[int]bool{}
+			for _, i := range secretArgs(words) {
+				flagged[i] = true
+				out = append(out, SecretFinding{deref(n.Content[i]).Line, strings.Join(loc, ".") + "." + strconv.Itoa(i) + " (on a command line)"})
+			}
+			for i, c := range n.Content {
+				if !flagged[i] {
+					walk(deref(c), key, append(slices.Clone(loc), strconv.Itoa(i)))
+				}
 			}
 		case yaml.ScalarNode:
 			k := key
@@ -204,7 +211,7 @@ func ScanSecrets(data []byte) []SecretFinding {
 			case "describe", "summary", "title", "name", "type", "env", "from", "as", "recipe", "image":
 				k = "" // shapes only
 			}
-			if literalSecret(k, n.Value) {
+			if literalSecret(k, n.Value) || len(secretArgs(strings.Fields(n.Value))) > 0 {
 				out = append(out, SecretFinding{n.Line, strings.Join(loc, ".")})
 			}
 		}

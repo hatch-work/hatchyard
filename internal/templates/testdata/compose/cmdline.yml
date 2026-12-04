@@ -1,0 +1,22 @@
+# The re-review's command-line attacks: secrets behind flags nobody lists,
+# glued to flags, in logins and in string-form health checks.
+services:
+  db:
+    image: mariadb:11
+    command: ["--innodb-buffer-pool-size=64M"]
+    healthcheck:
+      test: mysqladmin ping -h localhost -uroot -pmyRootPW9
+  api:
+    image: ghcr.io/acme/api:1
+    command: ./api --db-password hunter22 --smtp-pass=mailPW55 -u admin:cliPW88 serve
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-u", "admin:hcPW777", "-H", "X-Api-Key: hdrKey123", "http://localhost:8080/h"]
+  web:
+    image: ghcr.io/acme/web:1.0
+    command: ["sh", "-c", "./run --token=hunter2hunter2 --api-key ZZZsecretZZZ --port 8080"]
+    entrypoint: /bin/start --password=entryPW123
+    healthcheck:
+      test: curl -u admin:hcPW777 http://localhost:8080/health
+  w:
+    image: ghcr.io/acme/w:1
+    entrypoint: ["sh", "-c", "PGPASSWORD=inlinePW3 psql -h db"]

@@ -30,14 +30,15 @@ title: Web app with a database
 summary: A small web app backed by its own PostgreSQL database ...
 category: web-app
 listing:                         # internal/listing.Listing, as for recipes; never verified:
-  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }  # Hatch, Hatch Work, Hatchyard: shipped templates only
   source_url: https://...
 
 needs_platform: [gitea, jenkins, argocd, rollouts]
 
 source:                          # exactly one of starter / git
   starter: starter               # a folder next to template.yaml, embedded
-  # git: https://github.com/x/y.git  # https, public DNS name, no login, port, query or fragment
+  # git: https://github.com/x/y.git  # https, public DNS name, no login, port, query or fragment;
+                                     # cloned only with GitClient, which dials public addresses only
   # ref: <40-hex commit>             # never a branch
   repo_name: site                # default: the install's name
 
@@ -79,7 +80,7 @@ ai:
 
 References are the recipes' closed `${...}` grammar with the kinds a template needs: `${dep.<component>.<export>}` (an export of a recipe component), `${input.<name>}`, `${host.<component>}`, `${url.<component>}`. `$${` is a literal `${`. Anything else is a violation.
 
-Notable rules: the file is at most 64 KiB, with caps on title, summary, inputs, wiring and patterns; every scalar is scanned for secret-looking literals (known token shapes, URLs with a login or DSN key, long random base64, `--password`-style flags, values under names like COOKIE, SALT, SIGNING, AUTH); `listing.verified` is refused (only templates shipped in the binary are verified, via `LoadShipped`); every `FROM` in the starter's Dockerfiles is pinned by digest (or `scratch`, or an earlier stage), and the starter holds only folders and regular files, no links; a built component needs `needs_platform` to list gitea, jenkins, argocd (and rollouts for blue/green); a recipe component has no `expose`, `run`, `health` or env (the recipe owns them); a variable whose name says secret cannot hold a fixed value; values that look like real credentials (`sk_live_...`, `ghp_...`, a password in a URL) are refused; deploy needs scan and scan needs build; `www` is the one reserved host a template may take; any value starting `TODO` is refused (the importer's markers). `CheckCatalog` adds: the recipe exists and matches `version`, the export read exists, the setting set exists and is not secret, and a credential for a recipe component matches one of the recipe's needs.
+Notable rules: the file is at most 64 KiB, with caps on title, summary, inputs, wiring and patterns; every scalar is scanned for secret-looking literals (known token shapes, URLs with a login or DSN key, long random base64, values under names like COOKIE, SALT, SIGNING, AUTH, and secrets on command lines in lists or `sh -c` strings: the value of a flag whose name says pass/pwd/secret/token/key/auth/cred/cookie, `-u user:pass`, `-p<value>`); `listing.verified` is refused (only templates shipped in the binary are verified, via `LoadShipped`), and so is a publisher named Hatch, Hatch Work or Hatchyard in any case or spacing, unless the template ships with the binary; every `FROM` in the starter's Dockerfiles is pinned by digest (or `scratch`, or a stage an earlier `FROM ... AS` made, so `FROM node AS node` is checked as the image), and the starter holds only folders and regular files, no links; a built component needs `needs_platform` to list gitea, jenkins, argocd (and rollouts for blue/green); a recipe component has no `expose`, `run`, `health` or env (the recipe owns them); a variable whose name says secret cannot hold a fixed value; values that look like real credentials (`sk_live_...`, `ghp_...`, a password in a URL) are refused; deploy needs scan and scan needs build; `www` is the one reserved host a template may take; any value holding a `TODO` marker is refused (the importer's markers). `CheckCatalog` adds: the recipe exists and matches `version`, the export read exists, the setting set exists and is not secret, and a credential for a recipe component matches one of the recipe's needs.
 
 ## 3. Rulings
 **T1. A template composes bundles, recipes and a starter repo; it never carries Kubernetes objects.**
@@ -98,15 +99,19 @@ Notable rules: the file is at most 64 KiB, with caps on title, summary, inputs, 
 - Why: the database password is generated on the box and must not travel. ArgoCD deploys only what Git holds, so secrets cannot come from Git.
 - Cost if wrong: a change of wiring needs the agent, not a commit. Plain settings could live in Git later.
 
-**T5. Hatchyard writes `deploy/` (Rollout or Deployment, Services, Ingress, kustomization) into the repository on the first push; after that the team owns it.**
+**T5. Hatchyard writes `deploy/` (Rollout or Deployment, Services, kustomization, a README) into the repository on the first push; after that the team owns it. The Ingresses are not in it (T10).**
 - Why: the starter stays plain application code (any Dockerfile project works), and the AI can change replicas or probes with a commit.
 - Cost if wrong: a later template change does not reach an existing repository. Acceptable: the repository is the team's.
 
-**T8. A plan refuses what is taken.** `PlanInput.Taken` lists the stack's apps, served hosts, repositories and ArgoCD applications. The install name goes through the app-name rules (`IsReservedHost`, so `console`, `gitea`, `yard`, `www` are refused); every host the template produces, including the Ingresses ArgoCD will apply and extra domains (`CheckExtraHosts`), goes through the engine's `CheckHosts`. A template's fixed `repo_name` and `expose.host` (website's `site` and `www`) belong to the first install; a later one falls back to its own name and the plan says so in `Notes`.
+**T8. A plan refuses what is taken.** `PlanInput.Taken` lists the stack's apps, served hosts, repositories and ArgoCD applications. The install name goes through the app-name rules (`IsReservedHost`, so `console`, `gitea`, `yard`, `www` are refused); every host the template produces, including the Ingresses Hatchyard will apply (T10) and extra domains (`CheckExtraHosts`), goes through the engine's `CheckHosts`. A template's fixed `repo_name` and `expose.host` (website's `site` and `www`) belong to the first install; a later one falls back to its own name and the plan says so in `Notes`.
 - Cost if wrong: the second website on a stack is at `<name>.<domain>`, not `www`.
 
-**T9. The team owns `deploy/`, so ArgoCD is fenced, not the files.** Each install gets an AppProject `app-<install>`: its own repository as the only source, its own namespace as the only destination, no cluster-scoped kinds, and only Deployment, Rollout, Service, Ingress, ConfigMap and PersistentVolumeClaim. A commit that adds a ClusterRoleBinding is refused by ArgoCD. The namespace is made first, for every template, with the engine's hardening (EnsureAppNamespace: pod security labels, NetworkPolicy with Traefik let in on the exposed ports, ResourceQuota sized for the built components with blue/green copies, LimitRange); the engine adds each recipe component's own share.
+**T9. The team owns `deploy/`, so ArgoCD is fenced, not the files.** Each install gets an AppProject `app-<install>`: its own repository as the only source, its own namespace as the only destination, no cluster-scoped kinds, and only Deployment, Rollout, Service, ConfigMap and PersistentVolumeClaim. A commit that adds a ClusterRoleBinding or an Ingress is refused by ArgoCD. The namespace is made first, for every template, with the engine's hardening (EnsureAppNamespace: pod security labels, NetworkPolicy with Traefik let in on the exposed ports, ResourceQuota sized for the built components with blue/green copies, LimitRange); the engine adds each recipe component's own share.
 - Cost if wrong: a template needing another kind (a CronJob, say) waits for the list to grow.
+
+**T10. Hatchyard owns every public host of an install, the way the recipe engine does.** The plan's `hosts` step carries the Ingresses (`HostIngresses`: one per host, the stack's host first, then the team's own domains) for hosts that went through `CheckHosts`; the agent checks them again and applies them, outside Git. They carry no ArgoCD tracking label, so ArgoCD never prunes them, and the AppProject has no Ingress kind, so a commit to `deploy/` cannot claim `console.<domain>` or another app's host after install. The `deploy/README.md` says how to add a domain: the console's Domains page or the AI tool, never `deploy/`.
+- Why: hosts are checked once, at the one place that knows every host on the stack.
+- Cost if wrong: a team wanting a path-based route or another Ingress setting asks Hatchyard for it instead of committing it.
 
 **T6. Execution: the console runs the plan step by step over existing routes; the one step that needs the cluster (recipe components and the env Secret) is one queue request of a new kind, `template`, run by the agent with the engine.**
 - Why: every other step is already a route: bundles are queue kind `bundle`, the repository and first push are the gitea tools, the ArgoCD application is `argocd.app_create`, the first build is `jenkins.build_start`, credentials are vault bindings. A whole-plan queue kind would make the agent hold Gitea, Jenkins and ArgoCD tokens it does not hold today. The console shows progress per step and can resume after a failure.
@@ -124,7 +129,8 @@ Notable rules: the file is at most 64 KiB, with caps on title, summary, inputs, 
 4. `repo`: create `yard/<repo>` and push the starter plus the generated `deploy/` files. No per-repository Jenkins job: Gitea's organisation webhook already reaches Jenkins.
 5. `components`: one request for the namespace: recipe apps (recipe, size, config, setup) and each built component's env (values keep their `${dep...}` and `${input...}` references, resolved on the box; hosts are already filled in; a literal `$${` stays `$${`, so it can never turn into a live reference on the box).
 6. `deploy`: the ArgoCD application per built component in the install's project, automatic sync off.
-7. `build`: the first build per built component, which scans and hands the image to ArgoCD. It runs even with the pipeline off, since nothing is live without it.
+7. `hosts`: the Ingresses per exposed built component, applied by the agent after it checks the hosts again (T10).
+8. `build`: the first build per built component, which scans and hands the image to ArgoCD. It runs even with the pipeline off, since nothing is live without it.
 
 `hatchyard template plan website --name acme --domain acme.example` prints it.
 
@@ -146,13 +152,14 @@ The AI's key gets the template's tool groups. Asked that, it reads `index.html` 
 | `ports:` | `expose.port` of a built component (one public port), `run.ports` of a recipe |
 | named `volumes:` | recipe volumes (and `strategy: recreate`); on a built component, a note: keep data in a database |
 | `environment:` | a literal is copied only when it is a boolean, a small integer, a plain value under a well-known name (PORT, NODE_ENV, TZ, POSTGRES_DB, ...) or another service's host. Everything else becomes an input, a secret input or a credential. Addresses of other services get `${dep.<c>.host}` (or the postgres recipe's `${dep.<c>.url}`); a login in one is split into a user input and a secret password input. Compose's `$$` is a literal `$`; `${VAR:-default}` becomes an input |
-| `command:`, `entrypoint:`, `healthcheck:` | copied word by word; a word that is or follows a secret (`--requirepass x`, `-a x`, `--password=x`, any value that is secret elsewhere in the file) becomes `TODO-secret-removed`, which the check refuses |
+| `command:`, `entrypoint:`, `healthcheck:` | copied word by word, keeping only plainly safe words: executable names, subcommands, flags without values, small integers and booleans, paths in the container, localhost URLs without userinfo. Every other word (a flag's value, `-pPW`, `-u a:b`, `--flag=value`, anything read from the host) becomes `TODO-value-removed`, which the check refuses. `template check` also looks for secrets on command lines on its own: a flag whose name says pass/pwd/secret/token/key/auth/cred/cookie followed by a value, `-u user:pass`, `-p<value>`, URL userinfo |
 | `depends_on:` | wiring where values point at the service; otherwise a note |
 | `healthcheck:` | `health.path` when it is an HTTP GET of localhost; a recipe's `health.exec` otherwise |
 | `privileged`, `cap_add`, host networking, `env_file`, compose `secrets`, bind mounts, port ranges | not converted, with a note saying why |
 
 ## 7. Not done yet
-- The agent side of T9: apply the AppProject and the quota from the `namespace` step; ArgoCD's `app_create` tool must take a `project` (it uses `default` today).
+- The agent side of T9 and T10: apply the AppProject and the quota from the `namespace` step and the Ingresses from the `hosts` step (re-checking hosts); ArgoCD's `app_create` tool must take a `project` (it uses `default` today). The console's Domains page and AI tool must accept a template install's built components.
+- Cloning `source.git`: no code clones yet; the cloner must use `GitClient` (go-git: `client.InstallProtocol("https", githttp.NewClient(templates.GitClient()))`), never the `git` binary, so the public-address check runs at connect time.
 - Console: a Templates tab on the marketplace (listing shape shared with recipes), an install form for `inputs` and credentials, and a runner that executes the plan's steps against the routes in T6 and stores progress.
 - Queue kind `template` in the gateway and its agent handler: install the recipe components into `app-<install>` (the engine's requires path) and write each `<component>-env` Secret with references resolved.
 - Jenkins: the build job builds the repository's root `Dockerfile` and is started by a person or the AI; `on_push: [build, scan, deploy]` needs the audit job to start a build for repositories Hatchyard created, and `build:` with another dockerfile or context needs `DOCKERFILE`/`CONTEXT` parameters on `build_start`.

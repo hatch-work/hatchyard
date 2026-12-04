@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -603,7 +602,6 @@ var safeKeys = map[string]bool{
 
 var (
 	safeValueRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	safeArgRe   = regexp.MustCompile(`^[A-Za-z0-9._:/,+-]{1,128}$`)
 	safePathRe  = regexp.MustCompile(`^[/A-Za-z0-9._-]*$`)
 	inputClean  = regexp.MustCompile(`[^a-z0-9_]+`)
 	interpRe    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
@@ -926,41 +924,6 @@ func (im *importer) recipeConfig(s *service) map[string]string {
 		return nil
 	}
 	return cfg
-}
-
-// cleanArgs copies a command line or health check, replacing every secret
-// in it with a TODO marker the validators refuse.
-func (im *importer) cleanArgs(s *service, what string, args []string) []string {
-	out := make([]string, 0, len(args))
-	removed := false
-	if len(args) == 3 && args[0] == "sh" && args[1] == "-c" {
-		// A shell line: clean its words.
-		words := im.cleanArgs(s, what, strings.Fields(args[2]))
-		return []string{"sh", "-c", strings.Join(words, " ")}
-	}
-	for i, a := range args {
-		ct := readComposeText(a)
-		a2 := ct.literal
-		secret := ct.interp || looksSecret(a2) || !safeArgRe.MatchString(a2) ||
-			slices.ContainsFunc(im.secrets, func(sec string) bool { return strings.Contains(a2, sec) })
-		if i > 0 && secretFlag.MatchString(args[i-1]) && !strings.HasPrefix(a2, "-") && !isBoolOrSmallInt(a2) {
-			secret = true
-		}
-		if secret {
-			removed = true
-			if m := secretFlagEq.FindStringSubmatch(a2); m != nil {
-				out = append(out, strings.SplitN(a2, "=", 2)[0]+"=TODO-secret-removed")
-			} else {
-				out = append(out, "TODO-secret-removed")
-			}
-			continue
-		}
-		out = append(out, a2)
-	}
-	if removed {
-		im.note("%s: its %s held a secret or a value read from the host; it was replaced with TODO-secret-removed. Pass the secret in an environment variable from a secret setting instead.", s.key, what)
-	}
-	return out
 }
 
 // recipeEnv converts a drafted recipe's environment: allowlisted literals

@@ -110,7 +110,7 @@ func loadTemplate(arg string) (*templates.Template, string, error) {
 		return t, abs, err
 	}
 	if _, err := fs.Stat(templatesfs.FS, path.Join(arg, templates.FileName)); err == nil {
-		t, err := templates.Load(templatesfs.FS, arg, recipes.BuiltinTypes)
+		t, err := templates.LoadShippedTemplate(templatesfs.FS, arg, recipes.BuiltinTypes)
 		return t, "", err
 	}
 	names, _ := fs.Glob(templatesfs.FS, "*/"+templates.FileName)

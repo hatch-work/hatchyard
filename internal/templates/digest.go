@@ -131,28 +131,59 @@ func (r Registry) client() *http.Client {
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return errRegistryRedirect }
 		return &c
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		ip, err := netip.ParseAddr(host)
-		if err != nil || !isPublicAddr(ip) {
-			return fmt.Errorf("the importer does not connect to %s", host)
-		}
-		return nil
-	}}
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.Proxy = nil
-	t.DialContext = dialer.DialContext
-	t.DialTLSContext, t.DialTLS, t.Dial = nil, nil, nil
-	t.ResponseHeaderTimeout = registryTimeout
 	return &http.Client{
-		Transport: t,
+		Transport: publicTransport(registryTimeout),
 		Timeout:   registryTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 || req.URL.Scheme != "https" || !allowedHost(req.URL.Hostname(), "") {
 				return errRegistryRedirect
+			}
+			return nil
+		},
+	}
+}
+
+// publicDial refuses, at connect time, every address that is not public:
+// the check runs on the resolved IP, so a public name that resolves to a
+// private address (10.0.0.5.nip.io) is refused too.
+func publicDial(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !isPublicAddr(ip) {
+		return fmt.Errorf("hatchyard does not connect to %s: not a public address", host)
+	}
+	return nil
+}
+
+// publicTransport dials only public addresses (publicDial), with no proxy.
+func publicTransport(timeout time.Duration) *http.Transport {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: publicDial}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = dialer.DialContext
+	t.DialTLSContext, t.DialTLS, t.Dial = nil, nil, nil
+	t.ResponseHeaderTimeout = timeout
+	return t
+}
+
+// gitTimeout bounds a whole clone of a template's source.git.
+const gitTimeout = 5 * time.Minute
+
+// GitClient is the only HTTP client a template's source.git may be cloned
+// with (for go-git, client.InstallProtocol("https", githttp.NewClient(c))):
+// https only, every connection checked at dial time by publicDial, so a
+// name that passed checkGitURL but resolves to the stack's own network is
+// refused, and redirects stay on https and public addresses.
+func GitClient() *http.Client {
+	return &http.Client{
+		Transport: publicTransport(gitTimeout),
+		Timeout:   gitTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil {
+				return errors.New("the git source redirected off https")
 			}
 			return nil
 		},

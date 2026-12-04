@@ -21,9 +21,6 @@ type DeployInput struct {
 	Name      string // the install's name
 	App       string // the objects' name, which is the ArgoCD application's
 	Namespace string
-	// Hosts are the public hostnames, the stack's first; empty for a
-	// background worker.
-	Hosts []string
 	// Image is the image name without tag or digest; the Jenkins build
 	// sets the digest on the ArgoCD application's kustomize images.
 	Image string
@@ -47,9 +44,10 @@ const tmpLimit = "256Mi"
 
 // DeployFiles writes the deploy/ folder of a built component in Go: a
 // kustomization, an Argo Rollout (blue/green) or a Deployment (recreate, or
-// rolling for a worker), its Services and its Ingresses with automatic
-// TLS. ArgoCD deploys the folder within the install's AppProject; the files
-// belong to the team after the first push.
+// rolling for a worker), its Services and a README. ArgoCD deploys the
+// folder within the install's AppProject; the files belong to the team
+// after the first push. The Ingresses are not in the folder: Hatchyard
+// owns every public host (HostIngresses, Ruling T10).
 //
 // The pod is hardened like the recipe generator's (internal/engine/generate
 // security.go): seccomp RuntimeDefault, never root, never privileged, every
@@ -62,9 +60,6 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 		return nil, fmt.Errorf("component %s is not built", c.Name)
 	}
 	worker := c.Expose == nil
-	if !worker && len(in.Hosts) == 0 {
-		return nil, fmt.Errorf("component %s is exposed but has no host", c.Name)
-	}
 	size := c.Size
 	if size == "" {
 		size = "small"
@@ -212,25 +207,12 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 			docs = append(docs, string(b))
 		}
 		files[path.Join(in.Dir, "service.yaml")] = strings.Join(docs, "---\n")
-		docs = nil
-		for i, h := range in.Hosts {
-			name := app
-			if i > 0 {
-				name = fmt.Sprintf("%s-%d", app, i+1)
-			}
-			ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: "traefik"}))
-			if err != nil {
-				return nil, err
-			}
-			docs = append(docs, string(ing))
-		}
-		files[path.Join(in.Dir, "ingress.yaml")] = strings.Join(docs, "---\n")
-		resources = append(resources, "service.yaml", "ingress.yaml")
+		resources = append(resources, "service.yaml")
 	}
 	files[path.Join(in.Dir, "kustomization.yaml")] = fmt.Sprintf(`# Written by Hatchyard for the %s template; yours to edit.
 # ArgoCD deploys this folder into %s, within the install's AppProject:
-# only Deployments, Rollouts, Services, Ingresses, ConfigMaps and volume
-# claims, in this namespace. The Jenkins build sets the image it just
+# only Deployments, Rollouts, Services, ConfigMaps and volume claims, in
+# this namespace. Public hosts are not set here: see README.md. The Jenkins build sets the image it just
 # built and scanned, by digest, on the ArgoCD application (kustomize
 # images), so keep the image name in %s as it is.
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -238,7 +220,49 @@ kind: Kustomization
 resources:
   - %s
 `, t.Name, in.Namespace, workload, strings.Join(resources, "\n  - "))
+	files[path.Join(in.Dir, "README.md")] = fmt.Sprintf(deployReadme, in.Namespace)
 	return files, nil
+}
+
+// deployReadme is the deploy/ folder's README.
+const deployReadme = `# deploy
+
+ArgoCD deploys this folder into %s. It is yours: change replicas,
+probes or sizes with a commit, and the next build deploys it.
+
+ArgoCD accepts only Deployments, Rollouts, Services, ConfigMaps and
+volume claims here. An Ingress added to this folder is refused.
+
+## Adding a domain
+
+Public addresses belong to Hatchyard, not to this folder, so no commit
+can take another app's address. To add a domain, use the Domains page
+of the console, or ask your AI ("add shop.example.com to this app").
+Hatchyard checks the name is free, creates the Ingress and gets its
+certificate. Never add a host in deploy/.
+`
+
+// HostIngresses returns the Ingresses for a built component's public
+// hosts, the stack's own first: one per host, to the Service app on port
+// 80, with automatic TLS. Hatchyard applies them itself after checking
+// the hosts; they are not in Git, and the install's AppProject refuses an
+// Ingress from Git (Ruling T10). They carry no ArgoCD tracking label, so
+// ArgoCD never prunes them.
+func HostIngresses(install, app string, hosts []string) (string, error) {
+	labels := map[string]string{"app.kubernetes.io/name": app, "app.kubernetes.io/part-of": install, "app.kubernetes.io/managed-by": "hatchyard"}
+	var docs []string
+	for i, h := range hosts {
+		name := app
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", app, i+1)
+		}
+		ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: "traefik"}))
+		if err != nil {
+			return "", err
+		}
+		docs = append(docs, string(ing))
+	}
+	return strings.Join(docs, "---\n"), nil
 }
 
 func anyMap(m map[string]string) map[string]any {

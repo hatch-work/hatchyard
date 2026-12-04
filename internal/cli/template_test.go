@@ -9,7 +9,7 @@ import (
 
 func TestTemplateCheckShipped(t *testing.T) {
 	for _, n := range []string{"website", "web-app-postgres"} {
-		code, out, errs := runCLI("template", "check", filepath.Join("..", "..", "templates", n))
+		code, out, errs := runCLI("template", "check", n)
 		if code != 0 || !strings.Contains(out, "is a valid template") {
 			t.Errorf("%s: code %d\n%s%s", n, code, out, errs)
 		}
@@ -88,6 +88,7 @@ func TestTemplateCheckRefusesShadowAndSecrets(t *testing.T) {
 	}
 	tpl := strings.Replace(string(src), "name: web-app-postgres", "name: shop", 1)
 	tpl = strings.Replace(tpl, "starter: starter", "starter: .", 1)
+	tpl = strings.Replace(tpl, "name: Hatch Work", "name: Shop Co", 1)
 	files := map[string]string{
 		"template.yaml":                tpl,
 		"Dockerfile":                   "FROM x/y:1@sha256:" + strings.Repeat("a", 64) + "\n",

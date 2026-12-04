@@ -25,7 +25,7 @@ func catalog(t *testing.T) map[string]*recipes.Recipe {
 
 func shipped(t *testing.T) map[string]*templates.Template {
 	t.Helper()
-	all, err := templates.LoadAll(templatesfs.FS, catalog(t), recipes.BuiltinTypes)
+	all, err := templates.LoadShipped(templatesfs.FS, catalog(t), recipes.BuiltinTypes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestWebsitePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(kinds(p), " ")
-	want := "platform:jenkins platform:argocd platform:rollouts namespace repo deploy build"
+	want := "platform:jenkins platform:argocd platform:rollouts namespace repo deploy hosts build"
 	if got != want {
 		t.Fatalf("steps\n got %s\nwant %s", got, want)
 	}
@@ -203,9 +203,24 @@ func TestWebsitePlan(t *testing.T) {
 	if repo.Org != "yard" || repo.Name != "site" || repo.Starter != "starter" {
 		t.Errorf("repo %+v", repo)
 	}
-	for _, f := range []string{"deploy/kustomization.yaml", "deploy/rollout.yaml", "deploy/service.yaml", "deploy/ingress.yaml"} {
+	for _, f := range []string{"deploy/kustomization.yaml", "deploy/rollout.yaml", "deploy/service.yaml", "deploy/README.md"} {
 		if repo.Files[f] == "" {
 			t.Errorf("no %s in %v", f, keys(repo.Files))
+		}
+	}
+	// Hatchyard owns the hosts: no Ingress in Git, none allowed by the
+	// AppProject, and the README says how to add a domain.
+	for f, body := range repo.Files {
+		if strings.Contains(body, "kind: Ingress") {
+			t.Errorf("%s holds an Ingress", f)
+		}
+	}
+	if !strings.Contains(repo.Files["deploy/README.md"], "Domains page") {
+		t.Error("the deploy README does not say how to add a domain")
+	}
+	for _, k := range spec["namespaceResourceWhitelist"].([]any) {
+		if k.(map[string]any)["kind"] == "Ingress" {
+			t.Error("the AppProject lets Git make an Ingress")
 		}
 	}
 	var ro map[string]any
@@ -222,14 +237,16 @@ func TestWebsitePlan(t *testing.T) {
 			t.Errorf("rollout lacks %q:\n%s", s, rf)
 		}
 	}
-	if !strings.Contains(repo.Files["deploy/ingress.yaml"], "www.acme.example") {
-		t.Error("ingress lacks the host")
+	hs := p.Steps[6].Hosts
+	if hs == nil || hs.Service != "acme" || hs.Namespace != "app-acme" || len(hs.Hosts) != 1 || hs.Hosts[0] != "www.acme.example" ||
+		!strings.Contains(hs.Ingresses, "host: www.acme.example") || !strings.Contains(hs.Ingresses, "kind: Ingress") {
+		t.Errorf("hosts step %+v", hs)
 	}
 	d := p.Steps[5].Deploy
 	if d.App != "acme" || d.Project != "app-acme" || d.Path != "deploy" || d.Namespace != "app-acme" || d.RepoURL != "https://gitea.acme.example/yard/site.git" {
 		t.Errorf("deploy %+v", d)
 	}
-	if b := p.Steps[6].Build; b.Repo != "yard/site" || b.App != "acme" {
+	if b := p.Steps[7].Build; b.Repo != "yard/site" || b.App != "acme" {
 		t.Errorf("build %+v", b)
 	}
 	if !strings.HasPrefix(p.Done, "Your website is live at https://www.acme.example.") || !strings.Contains(p.Done, "homepage") {
@@ -244,7 +261,7 @@ func TestWebAppPostgresPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(kinds(p), " "); got != "namespace repo components deploy build" {
+	if got := strings.Join(kinds(p), " "); got != "namespace repo components deploy hosts build" {
 		t.Fatalf("steps %s", got)
 	}
 	cs := p.Steps[2].Components
@@ -376,10 +393,14 @@ func TestPlanExtraHostsChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, s := range p.Steps {
-		if s.Repo != nil && !strings.Contains(s.Repo.Files["deploy/ingress.yaml"], "shop.acme.org") {
-			t.Error("the extra host has no Ingress")
+		if s.Hosts != nil {
+			found = strings.Contains(s.Hosts.Ingresses, "host: shop.acme.org") && strings.Contains(s.Hosts.Ingresses, "name: acme-2")
 		}
+	}
+	if !found {
+		t.Error("the extra host has no Ingress")
 	}
 	for _, bad := range []string{"localhost", "x.acme.example", "*.acme.org"} {
 		in.ExtraHosts = map[string][]string{"web": {bad}}
@@ -430,8 +451,28 @@ func TestVerifiedOnlyWhenShipped(t *testing.T) {
 	if !all["website"].Verified() {
 		t.Error("a shipped template is not verified")
 	}
-	if shipped(t)["website"].Verified() {
-		t.Error("a template loaded with LoadAll is verified")
+	// The same files loaded as anyone's template: not verified, and the
+	// publisher name is refused.
+	if _, err := templates.LoadAll(templatesfs.FS, catalog(t), recipes.BuiltinTypes); err == nil || !strings.Contains(err.Error(), "kept for the templates that ship") {
+		t.Errorf("LoadAll took the shipped publisher: %v", err)
+	}
+}
+
+func TestReservedPublisher(t *testing.T) {
+	for _, n := range []string{"Hatch", "hatch work", "Hatch  Work", "hatch-work", "HatchWork", "Hatchyard", "HATCH YARD", " hatch_yard "} {
+		if !templates.ReservedPublisher(n) {
+			t.Errorf("%q is not reserved", n)
+		}
+	}
+	for _, n := range []string{"Hatchery Labs", "Acme", "Thatch", "Hatch Works Inc"} {
+		if templates.ReservedPublisher(n) {
+			t.Errorf("%q is reserved", n)
+		}
+	}
+	tpl := strings.Replace(base, "name: shop", "name: shop", 1) + "listing:\n  publisher: { name: Hatch-Work }\n"
+	fsys := fstest.MapFS{"shop/template.yaml": {Data: []byte(tpl)}, "shop/starter/Dockerfile": {Data: []byte("FROM scratch\n")}}
+	if _, err := templates.Load(fsys, "shop", recipes.BuiltinTypes); err == nil || !strings.Contains(err.Error(), "publisher") {
+		t.Errorf("a local template named its publisher Hatch-Work: %v", err)
 	}
 }
 
@@ -453,12 +494,12 @@ func TestStarterDockerfilesPinned(t *testing.T) {
 	tpl := strings.Replace(base, "name: shop", "name: shop", 1)
 	fsys := fstest.MapFS{
 		"shop/template.yaml":          {Data: []byte(tpl)},
-		"shop/starter/Dockerfile":     {Data: []byte("FROM node:22 AS build\nRUN make\nFROM build\nFROM scratch\n")},
+		"shop/starter/Dockerfile":     {Data: []byte("FROM node:22 AS build\nRUN make\nFROM build\nFROM scratch\nFROM node AS node\n")},
 		"shop/starter/api.Dockerfile": {Data: []byte("FROM ${BASE}\n")},
 	}
 	_, err := templates.Load(fsys, "shop", recipes.BuiltinTypes)
 	var vs templates.Violations
-	if !errors.As(err, &vs) || len(vs) != 2 || vs[0].Rule != templates.RuleBaseImage {
+	if !errors.As(err, &vs) || len(vs) != 3 || vs[0].Rule != templates.RuleBaseImage {
 		t.Fatalf("%v", err)
 	}
 	fsys["shop/starter/Dockerfile"] = &fstest.MapFile{Data: []byte("FROM node:22@sha256:" + strings.Repeat("b", 64) + " AS build\nFROM build\n")}
@@ -467,7 +508,7 @@ func TestStarterDockerfilesPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"website", "web-app-postgres"} {
-		if _, err := templates.Load(templatesfs.FS, name, recipes.BuiltinTypes); err != nil {
+		if _, err := templates.LoadShippedTemplate(templatesfs.FS, name, recipes.BuiltinTypes); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

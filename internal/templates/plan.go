@@ -43,6 +43,11 @@ const (
 	// StepDeploy creates the ArgoCD application of a built component from
 	// the repository's deploy/ folder: argocd.app_create.
 	StepDeploy StepKind = "deploy"
+	// StepHosts publishes a built component's hosts: Hatchyard checks them
+	// again against the stack (CheckHosts) and applies the Ingresses
+	// itself, in the install queue (kind template). Git never holds an
+	// Ingress, so a commit cannot claim a host (Ruling T10).
+	StepHosts StepKind = "hosts"
 	// StepBuild starts the first build of a built component, which scans
 	// the image and hands it to ArgoCD: jenkins.build_start, then
 	// jenkins.build_wait and argocd.deploy_and_wait.
@@ -121,7 +126,19 @@ type Step struct {
 	Repo       *RepoStep       `json:",omitempty"`
 	Components *ComponentsStep `json:",omitempty"`
 	Deploy     *DeployStep     `json:",omitempty"`
+	Hosts      *HostsStep      `json:",omitempty"`
 	Build      *BuildStep      `json:",omitempty"`
+}
+
+// HostsStep is the public hosts of one built component.
+type HostsStep struct {
+	Component string
+	Namespace string
+	Service   string
+	// Hosts are the stack's host first, then the team's own domains.
+	Hosts []string
+	// Ingresses is the YAML Hatchyard applies (HostIngresses).
+	Ingresses string
 }
 
 // CredentialStep binds one credential type to a component.
@@ -147,7 +164,7 @@ type NamespaceStep struct {
 	// Project is the AppProject the install's ArgoCD applications use:
 	// destination this namespace only, no cluster-scoped kinds, and only
 	// the namespaced kinds an app needs. A commit that adds a
-	// ClusterRoleBinding to deploy/ is refused by ArgoCD.
+	// ClusterRoleBinding or an Ingress to deploy/ is refused by ArgoCD.
 	Project map[string]any
 }
 
@@ -374,11 +391,7 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	if t.Source != nil {
 		files := map[string]string{}
 		for _, c := range built {
-			hosts := []string{}
-			if h, ok := p.Hosts[c.Name]; ok {
-				hosts = append([]string{h}, extra[c.Name]...)
-			}
-			fs, err := DeployFiles(t, c, DeployInput{Name: in.Name, App: argoApps[c.Name], Namespace: ns, Hosts: hosts,
+			fs, err := DeployFiles(t, c, DeployInput{Name: in.Name, App: argoApps[c.Name], Namespace: ns,
 				Image: fmt.Sprintf("gitea.%s/%s/%s", in.Domain, org, imageName(repoName, c, len(built))), Dir: deployDir(c, len(built))})
 			if err != nil {
 				return nil, err
@@ -457,13 +470,22 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		p.Steps = append(p.Steps, Step{Kind: StepComponents, Title: "Set up " + strings.Join(what, " and ") + " in " + ns, Components: cs})
 	}
 
-	// 6. ArgoCD applications (sync off), then 7. the first builds, which
-	// hand each application its image and sync it.
-	var deploys, builds []Step
+	// 6. ArgoCD applications (sync off), 7. the hosts, then 8. the first
+	// builds, which hand each application its image and sync it.
+	var deploys, hostSteps, builds []Step
 	for _, c := range built {
 		app := argoApps[c.Name]
 		deploys = append(deploys, Step{Kind: StepDeploy, Title: fmt.Sprintf("Create the ArgoCD application for %s (%s)", c.Name, strategyTitle[t.Pipeline.StrategyOrDefault()]),
 			Deploy: &DeployStep{Component: c.Name, App: app, Project: ns, RepoURL: cloneURL, Path: deployDir(c, len(built)), Namespace: ns}})
+		if h, ok := p.Hosts[c.Name]; ok {
+			hosts := append([]string{h}, extra[c.Name]...)
+			ing, err := HostIngresses(in.Name, app, hosts)
+			if err != nil {
+				return nil, err
+			}
+			hostSteps = append(hostSteps, Step{Kind: StepHosts, Title: "Publish " + c.Name + " at " + strings.Join(hosts, ", "),
+				Hosts: &HostsStep{Component: c.Name, Namespace: ns, Service: app, Hosts: hosts, Ingresses: ing}})
+		}
 		// The first build runs even with the pipeline off: without it
 		// nothing is live.
 		title := fmt.Sprintf("Build, scan and release %s", c.Name)
@@ -473,7 +495,7 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		builds = append(builds, Step{Kind: StepBuild, Title: title,
 			Build: &BuildStep{Component: c.Name, Repo: org + "/" + repoName, App: app, Ref: "refs/heads/main"}})
 	}
-	p.Steps = append(append(p.Steps, deploys...), builds...)
+	p.Steps = append(append(append(p.Steps, deploys...), hostSteps...), builds...)
 	p.Done = t.doneText(p)
 	return p, nil
 }
@@ -484,10 +506,11 @@ func takenHost(taken []string, host string) bool {
 }
 
 // projectKinds are the namespaced kinds an install's ArgoCD applications
-// may create.
+// may create. Ingress is not one: Hatchyard owns every public host
+// (Ruling T10).
 var projectKinds = [][2]string{
 	{"apps", "Deployment"}, {"argoproj.io", "Rollout"}, {"", "Service"},
-	{"networking.k8s.io", "Ingress"}, {"", "ConfigMap"}, {"", "PersistentVolumeClaim"},
+	{"", "ConfigMap"}, {"", "PersistentVolumeClaim"},
 }
 
 // namespaceStep sizes the namespace for the built components and writes

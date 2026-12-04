@@ -127,8 +127,34 @@ func Parse(file string, data []byte, types recipes.CredentialTypes) (*Template, 
 }
 
 // Load reads and validates <dir>/template.yaml in fsys, and checks the
-// starter folder it names exists.
+// starter folder it names exists. It is for templates that do not ship
+// with Hatchyard, so it refuses the publisher names kept for those
+// (ReservedPublisher).
 func Load(fsys fs.FS, dir string, types recipes.CredentialTypes) (*Template, error) {
+	return load(fsys, dir, types, false)
+}
+
+// LoadShippedTemplate is Load for one template built into the binary.
+func LoadShippedTemplate(fsys fs.FS, dir string, types recipes.CredentialTypes) (*Template, error) {
+	t, err := load(fsys, dir, types, true)
+	if err != nil {
+		return nil, err
+	}
+	t.shipped = true
+	return t, nil
+}
+
+// reservedPublisherRe matches Hatch, Hatch Work and Hatchyard in any case
+// or spacing: "hatch-work", "HatchWork", "Hatch  Yard".
+var reservedPublisherRe = regexp.MustCompile(`(?i)^hatch[\s._-]*(work|yard)?$`)
+
+// ReservedPublisher reports whether a publisher name is kept for the
+// templates that ship with the binary.
+func ReservedPublisher(name string) bool {
+	return reservedPublisherRe.MatchString(strings.TrimSpace(name))
+}
+
+func load(fsys fs.FS, dir string, types recipes.CredentialTypes, shipped bool) (*Template, error) {
 	file := path.Join(dir, FileName)
 	data, err := fs.ReadFile(fsys, file)
 	if err != nil {
@@ -139,6 +165,10 @@ func Load(fsys fs.FS, dir string, types recipes.CredentialTypes) (*Template, err
 		return nil, err
 	}
 	var vs Violations
+	if t.Listing != nil && !shipped && ReservedPublisher(t.Listing.Publisher.Name) {
+		vs = append(vs, Violation{file, t.line("listing", "publisher", "name"), RuleListing,
+			fmt.Sprintf("publisher %q is kept for the templates that ship with Hatchyard; use your own name", t.Listing.Publisher.Name)})
+	}
 	if t.Listing != nil {
 		for _, pr := range listing.CheckFiles(fsys, dir, t.Listing) {
 			vs = append(vs, Violation{file, t.line(append([]string{"listing"}, pr.Loc...)...), RuleListing, pr.Msg})
@@ -161,7 +191,7 @@ func Load(fsys fs.FS, dir string, types recipes.CredentialTypes) (*Template, err
 // LoadShipped is LoadAll for the templates built into the binary: only
 // these are verified.
 func LoadShipped(fsys fs.FS, catalog map[string]*recipes.Recipe, types recipes.CredentialTypes) (map[string]*Template, error) {
-	all, err := LoadAll(fsys, catalog, types)
+	all, err := loadAll(fsys, catalog, types, true)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +204,10 @@ func LoadShipped(fsys fs.FS, catalog map[string]*recipes.Recipe, types recipes.C
 // LoadAll loads every <name>/template.yaml at the top of fsys and checks
 // each against the recipe catalog.
 func LoadAll(fsys fs.FS, catalog map[string]*recipes.Recipe, types recipes.CredentialTypes) (map[string]*Template, error) {
+	return loadAll(fsys, catalog, types, false)
+}
+
+func loadAll(fsys fs.FS, catalog map[string]*recipes.Recipe, types recipes.CredentialTypes, shipped bool) (map[string]*Template, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, err
@@ -187,7 +221,7 @@ func LoadAll(fsys fs.FS, catalog map[string]*recipes.Recipe, types recipes.Crede
 		if _, err := fs.Stat(fsys, path.Join(e.Name(), FileName)); err != nil {
 			continue
 		}
-		t, err := Load(fsys, e.Name(), types)
+		t, err := load(fsys, e.Name(), types, shipped)
 		var vs Violations
 		switch {
 		case errors.As(err, &vs):
@@ -284,7 +318,7 @@ func (p *parser) todo(n *yaml.Node, loc []string) {
 			p.todo(c, append(slices.Clone(loc), strconv.Itoa(i)))
 		}
 	case yaml.ScalarNode:
-		if strings.HasPrefix(n.Value, "TODO") {
+		if strings.HasPrefix(n.Value, "TODO") || strings.Contains(n.Value, "TODO-") {
 			p.add(n.Line, RuleTODO, fmt.Sprintf("%s is still a TODO the importer left: %s", strings.Join(loc, "."), n.Value))
 		}
 	}
@@ -934,15 +968,17 @@ func CheckDockerfile(data []byte) []string {
 			continue
 		}
 		img := args[0]
-		if len(args) >= 3 && strings.EqualFold(args[1], "AS") {
-			stages[strings.ToLower(args[2])] = true
-		}
+		// A stage name counts only when an earlier FROM made it, so
+		// "FROM node AS node" is checked as the image node.
 		switch {
 		case strings.EqualFold(img, "scratch"), stages[strings.ToLower(img)] && !strings.Contains(img, "/"):
 		case strings.Contains(img, "$"):
 			out = append(out, fmt.Sprintf("line %d: FROM %s uses a variable; name the image pinned by digest", line, img))
 		case !digestPinRe.MatchString(img):
 			out = append(out, fmt.Sprintf("line %d: FROM %s is not pinned by digest; write image:tag@sha256:<digest>", line, img))
+		}
+		if len(args) >= 3 && strings.EqualFold(args[1], "AS") {
+			stages[strings.ToLower(args[2])] = true
 		}
 	}
 	return out

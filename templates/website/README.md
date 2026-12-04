@@ -11,8 +11,13 @@ What you get:
   next to the old one and takes over only when it answers;
 - `https://www.<your domain>` with a certificate from Let's Encrypt.
 
-Hatchyard adds a `deploy/` folder to the repository at install (a Rollout,
-its Services and the Ingress). It is yours to edit afterwards.
+Hatchyard adds a `deploy/` folder to the repository at install (a Rollout
+and its Services). It is yours to edit afterwards.
+
+Hatchyard owns the app's public addresses, not `deploy/`: to add a domain,
+use the Domains page of the console or ask your AI ("add shop.example.com
+to this app"). Hatchyard checks the name is free and gets its certificate.
+An Ingress committed to `deploy/` is refused.
 
 Ask your AI: "Change the homepage headline to the name of my business and
 deploy it." It edits `index.html` in Gitea, waits for the build and scan,

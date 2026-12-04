@@ -151,7 +151,7 @@ func TestImportRedisWorker(t *testing.T) {
 	}
 	for _, s := range p.Steps {
 		if s.Repo != nil {
-			if s.Repo.Files["deploy/deployment.yaml"] == "" || s.Repo.Files["deploy/ingress.yaml"] != "" {
+			if s.Repo.Files["deploy/deployment.yaml"] == "" || strings.Contains(s.Repo.Files["deploy/kustomization.yaml"], "ingress") {
 				t.Errorf("worker files %v", keys(s.Repo.Files))
 			}
 		}
@@ -251,7 +251,7 @@ func TestImportNeverCopiesSecrets(t *testing.T) {
 			t.Errorf("draft lacks %q", s)
 		}
 	}
-	if !strings.Contains(string(out.Recipes["cache"]), "--requirepass, TODO-secret-removed") || !strings.Contains(string(out.Recipes["cache"]), "- TODO-secret-removed") {
+	if !strings.Contains(string(out.Recipes["cache"]), "--requirepass, TODO-value-removed") || !strings.Contains(string(out.Recipes["cache"]), "- TODO-value-removed") {
 		t.Errorf("the redis password on the command line or health check was not removed:\n%s", out.Recipes["cache"])
 	}
 	tp, err := templates.Parse("draft/template.yaml", out.Template, recipes.BuiltinTypes)
@@ -261,7 +261,84 @@ func TestImportNeverCopiesSecrets(t *testing.T) {
 	if !tp.Inputs["amqp_url_password"].Secret || !tp.Inputs["sentry"].Secret || !tp.Inputs["jwt_signing"].Secret || !tp.Inputs["auth"].Secret {
 		t.Errorf("secret inputs not marked secret: %+v", tp.Inputs)
 	}
-	notesHave(t, out, "with a login in it", "TODO-secret-removed", "RABBITMQ_ERLANG_COOKIE holds a secret", "GREETING is an input now")
+	notesHave(t, out, "with a login in it", "TODO-value-removed", "RABBITMQ_ERLANG_COOKIE holds a secret", "GREETING is an input now")
+}
+
+// TestImportCommandLines runs the re-review's command lines: only plainly
+// safe words are copied, and check finds every password on its own too.
+func TestImportCommandLines(t *testing.T) {
+	out := importFile(t, "cmdline.yml", nil)
+	all := string(out.Template)
+	for _, r := range out.Recipes {
+		all += string(r)
+	}
+	for _, secret := range []string{"myRootPW9", "hunter22", "mailPW55", "cliPW88", "hcPW777", "hdrKey123", "hunter2hunter2", "ZZZsecretZZZ", "entryPW123", "inlinePW3", "-uroot", "64M"} {
+		if strings.Contains(all, secret) {
+			t.Errorf("%q reached the draft", secret)
+		}
+	}
+	for name, want := range map[string][]string{
+		"db":  {"--innodb-buffer-pool-size=TODO-value-removed", "mysqladmin ping -h localhost TODO-value-removed TODO-value-removed"},
+		"api": {"args: [./api, --db-password, TODO-value-removed, --smtp-pass=TODO-value-removed, -u, TODO-value-removed, serve]", "- curl", "- -f", "http://localhost:8080/h"},
+		"web": {"curl -u TODO-value-removed http://localhost:8080/health", "--port 8080", "--password=TODO-value-removed"},
+		"w":   {"TODO-value-removed psql -h TODO-value-removed"},
+	} {
+		for _, s := range want {
+			if !strings.Contains(string(out.Recipes[name]), s) {
+				t.Errorf("recipe %s lacks %q:\n%s", name, s, out.Recipes[name])
+			}
+		}
+	}
+	// The check, independently of the importer, on the same shapes.
+	for _, line := range []string{
+		"args: [./api, --db-password, hunter22]",
+		"args: [./api, --smtp-pass=mailPW55]",
+		"args: [curl, -u, 'admin:hcPW777', http://localhost/h]",
+		"args: [mysqladmin, ping, -pmyRootPW9]",
+		"exec: [sh, -c, 'mysqladmin ping -h localhost -uroot -pmyRootPW9']",
+		"exec: [sh, -c, 'curl -u admin:hcPW777 http://localhost:8080/health']",
+		"args: [x, --session-cookie, c00kieVal]",
+		"args: [x, --auth-key=abc]",
+		"args: [x, --url, 'https://u:pw@example.com/']",
+	} {
+		if len(templates.ScanSecrets([]byte(line+"\n"))) == 0 {
+			t.Errorf("check misses %s", line)
+		}
+	}
+	for _, line := range []string{
+		"args: [redis-server, --requirepass, '${config.password}', --port, '6379']",
+		"args: [mysqladmin, ping, '-p${config.password}']",
+		"args: [x, --token=TODO-value-removed]",
+		"args: [nginx, -g, 'daemon off;']",
+		"args: [x, -u, '${input.user}:${input.password}']",
+		"args: [x, --cookie-secure, 'true']",
+	} {
+		if got := templates.ScanSecrets([]byte(line + "\n")); len(got) > 0 {
+			t.Errorf("check flags %s: %+v", line, got)
+		}
+	}
+}
+
+// TestShippedFilesScanClean makes sure the command-line check has no false
+// alarms on the recipes and templates that ship.
+func TestShippedFilesScanClean(t *testing.T) {
+	for _, dir := range []string{"../../recipes", "../../templates"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			for _, f := range []string{"recipe.yaml", "template.yaml"} {
+				data, err := os.ReadFile(dir + "/" + e.Name() + "/" + f)
+				if err != nil {
+					continue
+				}
+				if got := templates.ScanSecrets(data); len(got) > 0 {
+					t.Errorf("%s/%s/%s: %+v", dir, e.Name(), f, got)
+				}
+			}
+		}
+	}
 }
 
 func TestImportLocalRecipeNeverShadowsCatalog(t *testing.T) {
