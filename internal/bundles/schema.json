@@ -12,6 +12,12 @@
     "revision": { "type": "integer", "minimum": 1 },
     "summary": { "type": "string", "minLength": 1 },
     "requires": { "$ref": "#/$defs/strings" },
+    "clusterAccess": {
+      "description": "Cluster-wide capabilities the installer grants, from a closed list. Bundle manifests may not hold cluster-wide objects; this is the only way to get access outside the bundle's namespace.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["app-pull-secrets"] }
+    },
     "install": {
       "type": "object",
       "additionalProperties": false,

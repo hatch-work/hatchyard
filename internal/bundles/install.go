@@ -262,6 +262,17 @@ func (in *Installer) Health(ctx context.Context, name string, t Target) error {
 	return in.waitHealthy(ctx, m, in.data(ctx, m, t, nil))
 }
 
+// systemNamespaces belong to Hatchyard or Kubernetes.
+var systemNamespaces = []string{"default", "hatchyard", "kube-node-lease", "kube-public", "kube-system"}
+
+// protectedNamespaces are the namespaces no cluster access may touch: the
+// system ones and every bundle's in the catalog, sorted.
+func (in *Installer) protectedNamespaces() []string {
+	out := append(slices.Clone(systemNamespaces), in.catalog().Names()...)
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
 func (in *Installer) catalog() *Catalog {
 	if in.Catalog == nil {
 		return &Catalog{}
@@ -506,11 +517,20 @@ func (r *addRun) secrets() error {
 	return nil
 }
 
-// install applies the bundle's own manifests first (the chart's pods may
-// read a Secret from them, and the chart install waits for those pods),
-// then installs or upgrades the chart (release and namespace are the
-// bundle name), then applies an Ingress for each hosts entry.
+// install grants the bundle's cluster access (or deletes any left from an
+// earlier revision when it asks for none), applies the bundle's own
+// manifests (the chart's pods may read a Secret from them, and the chart
+// install waits for those pods), then installs or upgrades the chart
+// (release and namespace are the bundle name), then applies an Ingress for
+// each hosts entry.
 func (r *addRun) install() error {
+	if len(r.m.ClusterAccess) > 0 {
+		if err := r.in.Kube.ApplyClusterAccess(r.ctx, r.m.Name, r.m.ClusterAccess, r.in.protectedNamespaces()); err != nil {
+			return err
+		}
+	} else if err := r.in.Kube.DeleteClusterAccess(r.ctx, r.m.Name); err != nil {
+		return err
+	}
 	for _, f := range r.m.Install.Manifests {
 		b, err := r.render(f)
 		if err != nil {
@@ -1014,6 +1034,11 @@ func validateBaseURL(raw string) error {
 // bundle's own manifests. Those are built only to learn their kinds and
 // names, so the domain and secrets stand in as placeholders.
 func (in *Installer) uninstall(ctx context.Context, m *Manifest, files fs.FS) error {
+	// The cluster-wide grant goes first, always: an earlier revision may
+	// have had one even when this one has none.
+	if err := in.Kube.DeleteClusterAccess(ctx, m.Name); err != nil {
+		return err
+	}
 	if m.Install.Helm != nil {
 		if err := in.Helm.Uninstall(ctx, m.Name, m.Name); err != nil {
 			return err

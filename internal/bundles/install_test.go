@@ -268,6 +268,8 @@ type fakeKube struct {
 	takeDeleteFails bool
 	// applied is every multi-document YAML given to Apply.
 	applied []string
+	// clusterAccessErr, when set, is what ApplyClusterAccess returns.
+	clusterAccessErr error
 }
 
 func (k *fakeKube) EnsureNamespace(_ context.Context, ns string) error {
@@ -335,6 +337,16 @@ func (k *fakeKube) DeleteNamespace(_ context.Context, ns string) error {
 
 func (k *fakeKube) DeletePVCs(_ context.Context, ns string) error {
 	k.rec.add("kube.DeletePVCs %s", ns)
+	return nil
+}
+
+func (k *fakeKube) ApplyClusterAccess(_ context.Context, bundle string, caps, protected []string) error {
+	k.rec.add("kube.ApplyClusterAccess %s %s protected=%s", bundle, strings.Join(caps, ","), strings.Join(protected, ","))
+	return k.clusterAccessErr
+}
+
+func (k *fakeKube) DeleteClusterAccess(_ context.Context, bundle string) error {
+	k.rec.add("kube.DeleteClusterAccess %s", bundle)
 	return nil
 }
 
@@ -638,6 +650,9 @@ func TestAddOrder(t *testing.T) {
 		"lock install",
 		"kube.EnsureNamespace git",
 		"gw.PutSecret git/admin-password",
+		// git asks for no cluster-wide access, so any left from an
+		// earlier revision goes.
+		"kube.DeleteClusterAccess git",
 		// The bundle's own manifests go first: the chart's pods may need
 		// them (a Secret they read) before they can become ready.
 		"kube.Apply git Ingress/git",
@@ -1371,4 +1386,66 @@ func TestAddGrantForUnregisteredBundleFails(t *testing.T) {
 	e.gw.bundles = map[string]model.Bundle{}
 	err := e.add("ci", "git")
 	wantErrContains(t, err, "step 2 (", "no bundle named")
+}
+
+// withClusterAccess gives the git bundle clusterAccess: [app-pull-secrets].
+func withClusterAccess(files map[string]string) {
+	files["git/hatchyard.yaml"] = strings.Replace(files["git/hatchyard.yaml"], "requires: []\n", "requires: []\nclusterAccess: [app-pull-secrets]\n", 1)
+}
+
+func TestAddAppliesClusterAccessBeforeManifests(t *testing.T) {
+	e := newEnv(t, testFS(withClusterAccess))
+	e.mustAdd("git")
+	calls := e.rec.all()
+	ns := slices.Index(calls, "kube.EnsureNamespace git")
+	// The protected list: Hatchyard's and Kubernetes' namespaces and every
+	// bundle in the catalog, sorted.
+	ca := slices.Index(calls, "kube.ApplyClusterAccess git app-pull-secrets protected=ci,default,git,hatchyard,kube-node-lease,kube-public,kube-system")
+	man := slices.Index(calls, "kube.Apply git Ingress/git")
+	if ns < 0 || ca < 0 || man < 0 || !(ns < ca && ca < man) {
+		t.Fatalf("want namespace, then cluster access, then manifests:\n%s", strings.Join(calls, "\n"))
+	}
+	if e.rec.has("kube.DeleteClusterAccess") {
+		t.Errorf("cluster access deleted during add:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestAddClusterAccessFailureStops(t *testing.T) {
+	e := newEnv(t, testFS(withClusterAccess))
+	e.kube.clusterAccessErr = errors.New("git needs Kubernetes 1.30 or newer (it uses a ValidatingAdmissionPolicy); this cluster does not have it.")
+	err := e.add("git")
+	wantErrContains(t, err, "git needs Kubernetes 1.30 or newer", "It is safe to run hatchyard add git again.")
+	if e.rec.has("kube.Apply git") || e.rec.has("helm.UpgradeInstall") {
+		t.Errorf("went on after the cluster access failed:\n%s", strings.Join(e.rec.all(), "\n"))
+	}
+}
+
+func TestAddNoClusterAccessAppliesNothing(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.mustAdd("git")
+	if e.rec.has("kube.ApplyClusterAccess") {
+		t.Errorf("cluster access applied for a bundle that asks for none:\n%s", strings.Join(e.rec.all(), "\n"))
+	}
+}
+
+func TestRemoveDeletesClusterAccess(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		// Always, even when the current revision asks for none: an earlier
+		// one may have.
+		for _, edit := range []func(map[string]string){nil, withClusterAccess} {
+			e := newEnv(t, testFS(edit))
+			e.mustAdd("git")
+			e.rec.calls = nil
+			if err := e.remove("git", purge, "git"); err != nil {
+				t.Fatal(err)
+			}
+			calls := e.rec.all()
+			del := slices.Index(calls, "kube.DeleteClusterAccess git")
+			un := slices.Index(calls, "helm.Uninstall git/git")
+			// The grant goes first, before anything else is taken down.
+			if del < 0 || un < 0 || del > un {
+				t.Errorf("purge=%v: want cluster access deleted before the chart:\n%s", purge, strings.Join(calls, "\n"))
+			}
+		}
+	}
 }

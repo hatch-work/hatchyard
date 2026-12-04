@@ -12,6 +12,12 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
   - one for each tool you plan to add: `gitea.example.com`,
     `jenkins.example.com`, `argocd.example.com`.
   - Or one wildcard record, `*.example.com`, which covers all of them.
+- Kubernetes 1.30 or newer (k3s installed by Hatchyard already is). This only
+  matters with `--kubeconfig` and a cluster of your own: Jenkins limits what
+  its build pipeline may do outside its namespace with a
+  ValidatingAdmissionPolicy, which older clusters do not have, and
+  `hatchyard add jenkins` stops there with
+  `jenkins needs Kubernetes 1.30 or newer (it uses a ValidatingAdmissionPolicy); this cluster does not have it.`
 
 Make the DNS records first. The certificates (HTTPS) can only be issued once
 the names point at the box.

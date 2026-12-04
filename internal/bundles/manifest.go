@@ -17,7 +17,11 @@ type Manifest struct {
 	Revision int      `yaml:"revision"`
 	Summary  string   `yaml:"summary"`
 	Requires []string `yaml:"requires"`
-	Install  struct {
+	// ClusterAccess names cluster-wide capabilities from the closed list the
+	// installer knows (see cluster.Capabilities). It is the only way a
+	// bundle gets access outside its namespace.
+	ClusterAccess []string `yaml:"clusterAccess"`
+	Install       struct {
 		Helm         *HelmSpec `yaml:"helm"`
 		Manifests    []string  `yaml:"manifests"`
 		IngressClass string    `yaml:"ingressClass"`

@@ -44,6 +44,15 @@ type Kube interface {
 	DeleteNamespace(ctx context.Context, ns string) error
 	// DeletePVCs deletes every PersistentVolumeClaim in ns.
 	DeletePVCs(ctx context.Context, ns string) error
+	// ApplyClusterAccess grants the bundle each named cluster-wide
+	// capability, never touching a namespace in protected, and deletes any
+	// it was granted before that is not named any more. An unknown
+	// capability, or a cluster too old to limit it, is an error and nothing
+	// is applied.
+	ApplyClusterAccess(ctx context.Context, bundle string, caps, protected []string) error
+	// DeleteClusterAccess deletes every cluster-wide capability granted to
+	// the bundle. Nothing to delete is not an error.
+	DeleteClusterAccess(ctx context.Context, bundle string) error
 }
 
 // Helm is what the installer needs from Helm. The cluster package implements

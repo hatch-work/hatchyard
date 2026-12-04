@@ -152,6 +152,16 @@ func TestParseRules(t *testing.T) {
 		{"host-port-range", "gitea/hatchyard.yaml",
 			func(t *testing.T) string { return replace(t, "    port: 3000", "    port: 70000") },
 			"host-port-range", 26},
+		{"schema clusterAccess unknown", "gitea/hatchyard.yaml",
+			func(t *testing.T) string {
+				return replace(t, "requires: []\n", "requires: []\nclusterAccess: [cluster-admin]\n")
+			},
+			"schema", 6},
+		{"schema clusterAccess duplicate", "gitea/hatchyard.yaml",
+			func(t *testing.T) string {
+				return replace(t, "requires: []\n", "requires: []\nclusterAccess:\n  - app-pull-secrets\n  - app-pull-secrets\n")
+			},
+			"schema", 6},
 		{"host-port-range zero", "gitea/hatchyard.yaml",
 			func(t *testing.T) string { return replace(t, "    port: 3000", "    port: 0") },
 			"host-port-range", 26},
@@ -421,5 +431,25 @@ func TestParseSecretNameAndLength(t *testing.T) {
 	vs = parseViolations(t, "gitea/hatchyard.yaml", replace(t, "    length: 32\n", "    length: 8\n"))
 	if len(vs) != 1 || vs[0].Rule != RuleSchema || vs[0].Line != 16 {
 		t.Fatalf("got %v, want one schema violation on line 16 for a short secret", vs)
+	}
+}
+
+func TestParseClusterAccess(t *testing.T) {
+	m, err := Parse("gitea/hatchyard.yaml", []byte(replace(t, "requires: []\n", "requires: []\nclusterAccess: [app-pull-secrets]\n")))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !reflect.DeepEqual(m.ClusterAccess, []string{"app-pull-secrets"}) {
+		t.Errorf("ClusterAccess = %q", m.ClusterAccess)
+	}
+}
+
+func TestParseClusterAccessUnknown(t *testing.T) {
+	vs := parseViolations(t, "gitea/hatchyard.yaml", replace(t, "requires: []\n", "requires: []\nclusterAccess:\n  - app-pull-secrets\n  - cluster-admin\n"))
+	if len(vs) != 1 || vs[0].Rule != RuleSchema || vs[0].Line != 8 {
+		t.Fatalf("got %v, want one schema violation at line 8", vs)
+	}
+	if !strings.Contains(vs[0].Msg, "clusterAccess") || !strings.Contains(vs[0].Msg, "app-pull-secrets") {
+		t.Errorf("message %q does not name the field and the allowed value", vs[0].Msg)
 	}
 }

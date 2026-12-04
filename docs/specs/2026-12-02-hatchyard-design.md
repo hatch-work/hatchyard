@@ -126,6 +126,7 @@ version: 1.22.6                  # the tool's version this bundle installs
 revision: 1                      # bundle revision; bump on any change to this folder
 summary: Git hosting with pull requests, issues and a package registry.
 requires: []                     # bundles that must be installed first (argocd requires: [gitea])
+clusterAccess: []                # cluster-wide capabilities from the installer's closed list (jenkins: [app-pull-secrets]); see bundles/README.md
 
 install:
   helm:
