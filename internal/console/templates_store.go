@@ -12,6 +12,7 @@ type templateInstall struct {
 	ID         string
 	TeamID     int64
 	StackID    string
+	StackURL   string
 	InstallRow string
 	AccountID  int64
 	Template   string
@@ -22,6 +23,7 @@ type templateInstall struct {
 	Reason     string
 	KeyName    string
 	KeySealed  []byte
+	StartedAt  time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
@@ -34,22 +36,27 @@ type templateStep struct {
 	State     string
 	Detail    string
 	Ref       string
+	StartedAt time.Time
 	UpdatedAt time.Time
 }
 
 var errTemplateTaken = errors.New("a template install of that name exists on the stack")
 
-const templateColumns = `id, team_id, stack_id, install_row, account_id, template, name, app_id, plan_json, state, reason, key_name, key_sealed, created_at, updated_at`
+// errTemplateMoved is a compare-and-set that lost: the install's state is
+// no longer the one the caller read.
+var errTemplateMoved = errors.New("the install changed in the meantime")
+
+const templateColumns = `id, team_id, stack_id, stack_url, install_row, account_id, template, name, app_id, plan_json, state, reason, key_name, key_sealed, started_at, created_at, updated_at`
 
 func scanTemplateInstall(row interface{ Scan(...any) error }) (templateInstall, error) {
 	var t templateInstall
-	var created, updated string
-	err := row.Scan(&t.ID, &t.TeamID, &t.StackID, &t.InstallRow, &t.AccountID, &t.Template, &t.Name, &t.AppID, &t.PlanJSON, &t.State,
-		&t.Reason, &t.KeyName, &t.KeySealed, &created, &updated)
+	var started, created, updated string
+	err := row.Scan(&t.ID, &t.TeamID, &t.StackID, &t.StackURL, &t.InstallRow, &t.AccountID, &t.Template, &t.Name, &t.AppID, &t.PlanJSON, &t.State,
+		&t.Reason, &t.KeyName, &t.KeySealed, &started, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
-	t.CreatedAt, t.UpdatedAt = parseTS(created), parseTS(updated)
+	t.StartedAt, t.CreatedAt, t.UpdatedAt = parseTS(started), parseTS(created), parseTS(updated)
 	return t, err
 }
 
@@ -60,9 +67,12 @@ func (s *Store) InsertTemplateInstall(t templateInstall, steps []templateStep) e
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO template_installs (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.TeamID, t.StackID, t.InstallRow, t.AccountID, t.Template, t.Name, t.AppID, t.PlanJSON, t.State, t.Reason, t.KeyName, t.KeySealed,
-		ts(t.CreatedAt), ts(t.UpdatedAt))
+	if t.StartedAt.IsZero() {
+		t.StartedAt = t.CreatedAt
+	}
+	_, err = tx.Exec(`INSERT INTO template_installs (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.TeamID, t.StackID, t.StackURL, t.InstallRow, t.AccountID, t.Template, t.Name, t.AppID, t.PlanJSON, t.State, t.Reason, t.KeyName, t.KeySealed,
+		ts(t.StartedAt), ts(t.CreatedAt), ts(t.UpdatedAt))
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return errTemplateTaken
@@ -85,22 +95,52 @@ func insertSteps(tx *sql.Tx, id string, steps []templateStep, at time.Time) erro
 	return nil
 }
 
-// ReplaceTemplateSteps sets the install's state and a new list of steps
-// (removal runs its own).
-func (s *Store) ReplaceTemplateSteps(id, state string, steps []templateStep, at time.Time) error {
+// ReplaceTemplateSteps moves the install from state from to state with a
+// new list of steps (removal runs its own), as one compare-and-set: when
+// the install is no longer in from, nothing changes and the answer is
+// errTemplateMoved.
+func (s *Store) ReplaceTemplateSteps(id, from, state string, steps []templateStep, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', started_at = ?, updated_at = ? WHERE id = ? AND state = ?`, state, ts(at), ts(at), id, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errTemplateMoved
+	}
 	if _, err := tx.Exec(`DELETE FROM template_steps WHERE install_id = ?`, id); err != nil {
 		return err
 	}
 	if err := insertSteps(tx, id, steps, at); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', updated_at = ? WHERE id = ?`, state, ts(at), id); err != nil {
+	return tx.Commit()
+}
+
+// RetryTemplate moves a failed install to state (running or removing),
+// setting each step in refs back to waiting with that ref, as one
+// compare-and-set on the failed state. The run's deadlines start again.
+func (s *Store) RetryTemplate(id, state string, refs map[int]string, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', started_at = ?, updated_at = ? WHERE id = ? AND state = 'failed'`, state, ts(at), ts(at), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errTemplateMoved
+	}
+	for idx, ref := range refs {
+		if _, err := tx.Exec(`UPDATE template_steps SET state = 'waiting', detail = '', ref = ?, started_at = '', updated_at = ? WHERE install_id = ? AND idx = ?`, ref, ts(at), id, idx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -120,9 +160,10 @@ func (s *Store) TemplateInstalls(teamID int64, stackID string) ([]templateInstal
 	return s.queryTemplates(`SELECT `+templateColumns+` FROM template_installs WHERE team_id = ? AND stack_id = ? ORDER BY created_at DESC`, teamID, stackID)
 }
 
-// ActiveTemplateInstalls are the installs the runner moves on.
+// ActiveTemplateInstalls are the installs the runner moves on, and every
+// other install that still holds a key to revoke.
 func (s *Store) ActiveTemplateInstalls() ([]templateInstall, error) {
-	return s.queryTemplates(`SELECT ` + templateColumns + ` FROM template_installs WHERE state IN ('running', 'removing') ORDER BY created_at`)
+	return s.queryTemplates(`SELECT ` + templateColumns + ` FROM template_installs WHERE state IN ('running', 'removing') OR key_name <> '' ORDER BY created_at`)
 }
 
 func (s *Store) queryTemplates(q string, args ...any) ([]templateInstall, error) {
@@ -144,7 +185,7 @@ func (s *Store) queryTemplates(q string, args ...any) ([]templateInstall, error)
 
 // TemplateSteps are the install's steps in order.
 func (s *Store) TemplateSteps(id string) ([]templateStep, error) {
-	rows, err := s.db.Query(`SELECT idx, kind, title, state, detail, ref, updated_at FROM template_steps WHERE install_id = ? ORDER BY idx`, id)
+	rows, err := s.db.Query(`SELECT idx, kind, title, state, detail, ref, started_at, updated_at FROM template_steps WHERE install_id = ? ORDER BY idx`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -152,27 +193,44 @@ func (s *Store) TemplateSteps(id string) ([]templateStep, error) {
 	var out []templateStep
 	for rows.Next() {
 		var st templateStep
-		var at string
-		if err := rows.Scan(&st.Idx, &st.Kind, &st.Title, &st.State, &st.Detail, &st.Ref, &at); err != nil {
+		var started, at string
+		if err := rows.Scan(&st.Idx, &st.Kind, &st.Title, &st.State, &st.Detail, &st.Ref, &started, &at); err != nil {
 			return nil, err
 		}
-		st.UpdatedAt = parseTS(at)
+		st.StartedAt, st.UpdatedAt = parseTS(started), parseTS(at)
 		out = append(out, st)
 	}
 	return out, rows.Err()
 }
 
-// SetTemplateStep records one step's state.
-func (s *Store) SetTemplateStep(id string, idx int, state, detail, ref string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE template_steps SET state = ?, detail = ?, ref = ?, updated_at = ? WHERE install_id = ? AND idx = ?`,
-		state, detail, ref, ts(at), id, idx)
-	return err
+// SetTemplateStep records one step's state, only while the install is
+// still in state installState (errTemplateMoved otherwise). A step's
+// started_at is set the first time it is written.
+func (s *Store) SetTemplateStep(id, installState string, idx int, state, detail, ref string, at time.Time) error {
+	res, err := s.db.Exec(`UPDATE template_steps SET state = ?, detail = ?, ref = ?, updated_at = ?,
+		started_at = CASE WHEN started_at = '' THEN ? ELSE started_at END
+		WHERE install_id = ? AND idx = ? AND EXISTS (SELECT 1 FROM template_installs WHERE id = ? AND state = ?)`,
+		state, detail, ref, ts(at), ts(at), id, idx, id, installState)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errTemplateMoved
+	}
+	return nil
 }
 
-// SetTemplateState records the install's state and its plain reason.
-func (s *Store) SetTemplateState(id, state, reason string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE template_installs SET state = ?, reason = ?, updated_at = ? WHERE id = ?`, state, reason, ts(at), id)
-	return err
+// SetTemplateState moves the install from state from to state with its
+// plain reason; errTemplateMoved when it is not in from any more.
+func (s *Store) SetTemplateState(id, from, state, reason string, at time.Time) error {
+	res, err := s.db.Exec(`UPDATE template_installs SET state = ?, reason = ?, updated_at = ? WHERE id = ? AND state = ?`, state, reason, ts(at), id, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errTemplateMoved
+	}
+	return nil
 }
 
 // SetTemplateKey keeps (or, with nil, drops) the install's sealed key.

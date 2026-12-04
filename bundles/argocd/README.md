@@ -12,9 +12,9 @@ through the gateway.
 |---|---|---|
 | `argocd.app_list` | read | every application with its sync and health state |
 | `argocd.app_get` | read | one application in detail |
-| `argocd.app_create` | deploy | create an application for a repository folder and a namespace |
+| `argocd.app_create` | deploy | create an application for a repository folder and a namespace, in a project that already allows that namespace; `source_repo` marks it as a repository's for the pipeline |
 | `argocd.app_sync` | deploy | apply the repository's state now |
-| `argocd.deploy_and_wait` | deploy | create if missing, sync, and wait until healthy (one call) |
+| `argocd.deploy_and_wait` | deploy | sync an application that exists and wait until healthy (one call); it never creates one |
 | `argocd.app_promote` | deploy | switch traffic to the new version now (Rollout action `promote-full`) |
 | `argocd.app_abort` | deploy | stop a rollout in progress; traffic stays on the live version |
 | `argocd.app_delete` | admin | remove an application |
@@ -44,7 +44,7 @@ traffic switches when they are ready, and the old pods stay 10 minutes.
   Rollout reuses the old, still-running version. Within the 10 minutes it is
   instant; after that it is a normal rollout of the old version. `app_rollback`
   turns automatic sync off and says so (`app_autosync` turns it back on).
-- Applications made by `app_create` and `deploy_and_wait` ignore differences in
+- Applications made by `app_create` ignore differences in
   `spec.selector` of every Service in the application (with
   `RespectIgnoreDifferences`), because the Rollout controller edits the live
   selectors while switching and ArgoCD would otherwise show OutOfSync and
@@ -54,6 +54,24 @@ traffic switches when they are ready, and the old pods stay 10 minutes.
 - Upgrading an existing install: `hatchyard add rollouts`, then
   `hatchyard upgrade argocd`; applications that still use a `Deployment` keep
   working but are not blue/green, and `app_promote`/`app_abort` say so.
+
+## Projects
+
+Every application lives in an ArgoCD project that names the namespaces it may
+deploy into. On every install and upgrade the bundle applies `projects.yaml`
+after the chart (`install.afterHelm`):
+
+- the `default` project is fenced: no repositories, no destinations, no
+  cluster-wide kinds, so nothing in it can deploy;
+- `yard-site` is the demo's project: the repository `yard/site` into the
+  namespace `site` only (see `docs/demo.md`).
+
+A template install gets a project of its own, named for its namespace, made by
+Hatchyard with that namespace as its only destination. `app_create` refuses the
+default project, a project that does not exist, and a project whose
+destinations do not name the namespace (a wildcard does not count). An
+application in a project that may not hold Namespaces is created without
+`CreateNamespace`.
 
 Applications may not target the system namespaces or the bundles' own
 namespaces. Pruning (deleting what the repository no longer lists) is off; an

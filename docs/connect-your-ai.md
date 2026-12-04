@@ -84,8 +84,8 @@ to see the bundles on this gateway and the tools its own key can call.
   with `build_wait`, which returns the result, the build number and the last 50
   log lines. It waits 50 seconds by default (at most 300); if it says the state is
   `running`, the AI calls it again with the same id.
-- **Deploys (ArgoCD):** list and read applications, create and sync them, and
-  `deploy_and_wait`, which waits (50 seconds by default, at most 600; call it
+- **Deploys (ArgoCD):** list and read applications, create them (in a project that allows their namespace) and sync them, and
+  `deploy_and_wait`, which syncs an application that exists and waits (50 seconds by default, at most 600; call it
   again if it says `in progress`) until the app is healthy and returns its
   public URLs. Deploys are blue/green: the new version starts beside the old
   one and takes traffic only once it is ready, and the old one stays 10 minutes.

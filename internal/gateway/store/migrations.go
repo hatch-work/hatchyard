@@ -179,5 +179,7 @@ ALTER TABLE apps ADD COLUMN extra_hosts_json TEXT NOT NULL DEFAULT '[]';
 -- and the cluster work a {kind: template} request carries (no secret).
 ALTER TABLE apps ADD COLUMN template TEXT NOT NULL DEFAULT '';
 ALTER TABLE install_requests ADD COLUMN payload_json TEXT NOT NULL DEFAULT '';
+-- A key may expire: after expires_at it is refused as revoked. NULL never.
+ALTER TABLE keys ADD COLUMN expires_at TEXT;
 `,
 }

@@ -74,9 +74,11 @@ see the [sample's README](../demo/site/README.md)). Then:
    Tool: `gitea.create_org_repo`. Check with "Search Gitea for a repository
    called site" (`gitea.repo_search`).
 2. "Create an ArgoCD application called `yard-site` for that repository, path
-   `deploy`, namespace `site`, with source_repo `yard/site`." The name is always
+   `deploy`, namespace `site`, project `yard-site`, with source_repo `yard/site`." The name is always
    `<org>-<repo>` and `source_repo` marks the application as that repository's: the
-   pipeline refuses any application that is not. Tool: `argocd.app_create` (automatic sync is on;
+   pipeline refuses any application that is not. The `yard-site` project comes with
+   the ArgoCD bundle and allows only this repository into `site`; the default
+   project allows nothing. Tool: `argocd.app_create` (automatic sync is on;
    the repository is still empty). The application must exist before the first
    build, because the build's deploy step updates it. Check with `argocd.app_get`.
 3. "Push the files of this folder to that repository." The AI uses

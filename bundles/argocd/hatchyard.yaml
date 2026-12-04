@@ -1,6 +1,6 @@
 name: argocd
 version: 3.1.0
-revision: 3
+revision: 4
 summary: "Deploys your applications to the cluster from Git: ArgoCD keeps what runs equal to what the repository says, every deploy is blue/green, and the gateway lets an AI create, sync and watch applications."
 requires: [gitea, rollouts]
 listing:
@@ -17,6 +17,7 @@ install:
     version: 8.3.0
     values: values.yaml
   manifests: []
+  afterHelm: [projects.yaml]   # fences the default project; the demo's yard-site project
   ingressClass: traefik
 
 secrets: []

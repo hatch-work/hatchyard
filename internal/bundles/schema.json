@@ -78,6 +78,7 @@
           }
         },
         "manifests": { "$ref": "#/$defs/strings" },
+        "afterHelm": { "$ref": "#/$defs/strings", "description": "Manifests applied after the chart on every install and upgrade, for kinds the chart defines" },
         "ingressClass": { "type": "string" }
       }
     },

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
@@ -99,7 +100,27 @@ func (g *Gateway) CreateKey(ctx context.Context, name string, grants []string) (
 	return plain, key, nil
 }
 
-// Authenticate resolves a bearer value to its key and records the use.
+// MaxKeyLifetime caps the lifetime asked of an expiring key.
+const MaxKeyLifetime = 30 * 24 * time.Hour
+
+// CreateKeyExpiring is CreateKey for a key that stops working after ttl;
+// 0 is never. The key is revoked again when its expiry cannot be stored.
+func (g *Gateway) CreateKeyExpiring(ctx context.Context, name string, grants []string, ttl time.Duration) (string, Key, error) {
+	plain, key, err := g.CreateKey(ctx, name, grants)
+	if err != nil || ttl <= 0 {
+		return plain, key, err
+	}
+	at := g.now().Add(ttl)
+	if err := g.store.SetKeyExpiry(name, at); err != nil {
+		_ = g.store.RevokeKey(name)
+		return "", Key{}, fmt.Errorf("the key's expiry could not be stored, so the key was revoked")
+	}
+	key.ExpiresAt = at
+	return plain, key, nil
+}
+
+// Authenticate resolves a bearer value to its key and records the use. A
+// key past its expiry is refused as revoked.
 func (g *Gateway) Authenticate(ctx context.Context, bearer string) (Key, error) {
 	bearer = strings.TrimSpace(bearer)
 	if bearer == "" {
@@ -112,7 +133,7 @@ func (g *Gateway) Authenticate(ctx context.Context, bearer string) (Key, error) 
 		}
 		return Key{}, err
 	}
-	if key.Revoked {
+	if key.Revoked || (!key.ExpiresAt.IsZero() && !g.now().Before(key.ExpiresAt)) {
 		return key, ErrRevoked
 	}
 	_ = g.store.TouchKey(key.ID)

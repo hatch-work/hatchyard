@@ -23,9 +23,13 @@ type Manifest struct {
 	// bundle gets access outside its namespace.
 	ClusterAccess []string `yaml:"clusterAccess"`
 	Install       struct {
-		Helm         *HelmSpec `yaml:"helm"`
-		Manifests    []string  `yaml:"manifests"`
-		IngressClass string    `yaml:"ingressClass"`
+		Helm      *HelmSpec `yaml:"helm"`
+		Manifests []string  `yaml:"manifests"`
+		// AfterHelm are manifests applied after the chart, every install
+		// and upgrade, for kinds the chart's own CRDs define. Same rules
+		// as manifests; they go with the bundle's namespace on remove.
+		AfterHelm    []string `yaml:"afterHelm"`
+		IngressClass string   `yaml:"ingressClass"`
 	} `yaml:"install"`
 	Secrets []SecretSpec        `yaml:"secrets"`
 	Shares  []string            `yaml:"shares"`
@@ -182,6 +186,9 @@ func (m *Manifest) renderedFiles() []renderedFile {
 	}
 	for i, f := range m.Install.Manifests {
 		add("install.manifests", []string{"install", "manifests", strconv.Itoa(i)}, f)
+	}
+	for i, f := range m.Install.AfterHelm {
+		add("install.afterHelm", []string{"install", "afterHelm", strconv.Itoa(i)}, f)
 	}
 	if m.Setup != nil {
 		add("setup.job", []string{"setup", "job"}, m.Setup.Job)

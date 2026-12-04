@@ -48,9 +48,10 @@ const (
 	// itself, in the install queue (kind template). Git never holds an
 	// Ingress, so a commit cannot claim a host (Ruling T10).
 	StepHosts StepKind = "hosts"
-	// StepBuild starts the first build of a built component, which scans
-	// the image and hands it to ArgoCD: jenkins.build_start, then
-	// jenkins.build_wait and argocd.deploy_and_wait.
+	// StepBuild is the first build of a built component: the starter push
+	// runs the pipeline (audit, build, scan, deploy to the component's
+	// application); the console follows the commit's statuses in Gitea and
+	// then argocd.app_get until that commit runs.
 	StepBuild StepKind = "build"
 )
 
@@ -89,9 +90,11 @@ type PlanInput struct {
 	Vault []string
 	// Taken is what exists already.
 	Taken Taken
-	// Org is the Gitea organisation; empty means yard.
-	Org string
 }
+
+// DefaultOrg is the Gitea organisation template repositories live in; the
+// stack refuses work naming another (CheckWork).
+const DefaultOrg = "yard"
 
 // Plan is an ordered install plan. It is data: the console shows it before
 // anything runs and runs it step by step.
@@ -214,18 +217,22 @@ type ComponentEnv struct {
 	Creds map[string]string
 }
 
-// DeployStep is one ArgoCD application, in the install's AppProject, made
-// with automatic sync off: the first build hands it its image and syncs.
+// DeployStep is one ArgoCD application, in the install's AppProject. It is
+// named <org>-<repo>[-<component>] and marked with SourceRepo, so the
+// build pipeline deploys each push of the repository to it and to nothing
+// else.
 type DeployStep struct {
-	Component string
-	App       string
-	Project   string
-	RepoURL   string
-	Path      string
-	Namespace string
+	Component  string
+	App        string
+	Project    string
+	RepoURL    string
+	Path       string
+	Namespace  string
+	SourceRepo string // org/repo
 }
 
-// BuildStep is one first build.
+// BuildStep is one first build: the starter push builds, scans and
+// deploys through the pipeline; the step waits for it.
 type BuildStep struct {
 	Component string
 	Repo      string // org/name
@@ -266,10 +273,7 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	if vs := CheckCatalog(t, in.Catalog); len(vs) > 0 {
 		return nil, vs
 	}
-	org := in.Org
-	if org == "" {
-		org = "yard"
-	}
+	org := DefaultOrg
 	ns := "app-" + in.Name
 	p := &Plan{Template: t.Name, Name: in.Name, Namespace: ns, Hosts: map[string]string{}, Tools: slices.Clone(t.AI.Tools), Prompts: slices.Clone(t.AI.Prompts)}
 	built := t.builtComponents()
@@ -281,24 +285,42 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 			return nil, fmt.Errorf("%s is already an app on this stack; choose another install name", dep)
 		}
 	}
-	argoApps := map[string]string{}
-	for _, c := range built {
-		a := appName(in.Name, c, len(built))
-		if slices.Contains(in.Taken.ArgoApps, a) {
-			return nil, fmt.Errorf("ArgoCD already has an application named %s; choose another install name", a)
-		}
-		argoApps[c.Name] = a
-	}
 	repoName := in.Name
 	if t.Source != nil && t.Source.RepoName != "" {
 		repoName = t.Source.RepoName
-		if slices.Contains(in.Taken.Repos, repoName) {
+		// The template's repository name is a default: when the repository
+		// or its ArgoCD application exists, the install's own name is used.
+		app, _ := PipelineApp(org, repoName, "")
+		taken := slices.Contains(in.Taken.Repos, repoName) || slices.ContainsFunc(in.Taken.ArgoApps, func(a string) bool {
+			return a == app || strings.HasPrefix(a, app+"-")
+		})
+		if taken {
 			p.Notes = append(p.Notes, fmt.Sprintf("Repository %s/%s exists already, so this install uses %s/%s.", org, repoName, org, in.Name))
 			repoName = in.Name
 		}
 	}
 	if t.Source != nil && slices.Contains(in.Taken.Repos, repoName) {
 		return nil, fmt.Errorf("repository %s/%s exists already; choose another install name", org, repoName)
+	}
+	// The ArgoCD applications and images are named for the repository, the
+	// way the build pipeline names them, so a push deploys only to its own.
+	argoApps, images := map[string]string{}, map[string]string{}
+	for _, c := range built {
+		comp := ""
+		if len(built) > 1 {
+			comp = c.Name
+		}
+		a, err := PipelineApp(org, repoName, comp)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(in.Taken.ArgoApps, a) {
+			return nil, fmt.Errorf("ArgoCD already has an application named %s; choose another install name", a)
+		}
+		if images[c.Name], err = PipelineImage(org, repoName, comp); err != nil {
+			return nil, err
+		}
+		argoApps[c.Name] = a
 	}
 
 	// Hosts: the template's label, or the install's name when that is
@@ -391,10 +413,10 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 
 	// 4. The starter repository, with deploy/ for each built component.
 	if t.Source != nil {
-		files := map[string]string{}
+		files := map[string]string{".hatchyard/pipeline.yaml": pipelineFile(built)}
 		for _, c := range built {
-			fs, err := DeployFiles(t, c, DeployInput{Name: in.Name, App: argoApps[c.Name], Namespace: ns,
-				Image: fmt.Sprintf("gitea.%s/%s/%s", in.Domain, org, imageName(repoName, c, len(built))), Dir: deployDir(c, len(built))})
+			fs, err := DeployFiles(t, c, DeployInput{Name: in.Name, App: appName(in.Name, c, len(built)), Namespace: ns,
+				Image: images[c.Name], Dir: deployDir(c, len(built))})
 			if err != nil {
 				return nil, err
 			}
@@ -426,17 +448,18 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	// builds, which hand each application its image and sync it.
 	var deploys, hostSteps, builds []Step
 	for _, c := range built {
-		app := argoApps[c.Name]
+		app, objects := argoApps[c.Name], appName(in.Name, c, len(built))
 		deploys = append(deploys, Step{Kind: StepDeploy, Title: fmt.Sprintf("Create the ArgoCD application for %s (%s)", c.Name, strategyTitle[t.Pipeline.StrategyOrDefault()]),
-			Deploy: &DeployStep{Component: c.Name, App: app, Project: ns, RepoURL: cloneURL, Path: deployDir(c, len(built)), Namespace: ns}})
+			Deploy: &DeployStep{Component: c.Name, App: app, Project: ns, RepoURL: cloneURL, Path: deployDir(c, len(built)), Namespace: ns,
+				SourceRepo: org + "/" + repoName}})
 		if h, ok := p.Hosts[c.Name]; ok {
 			hosts := append([]string{h}, extra[c.Name]...)
-			ing, err := HostIngresses(in.Name, app, hosts)
+			ing, err := HostIngresses(in.Name, objects, hosts)
 			if err != nil {
 				return nil, err
 			}
 			hostSteps = append(hostSteps, Step{Kind: StepHosts, Title: "Publish " + c.Name + " at " + strings.Join(hosts, ", "),
-				Hosts: &HostsStep{Component: c.Name, Namespace: ns, Service: app, Hosts: hosts, Ingresses: ing}})
+				Hosts: &HostsStep{Component: c.Name, Namespace: ns, Service: objects, Hosts: hosts, Ingresses: ing}})
 		}
 		// The first build runs even with the pipeline off: without it
 		// nothing is live.
@@ -619,13 +642,6 @@ func appName(install string, c Component, built int) string {
 		return install
 	}
 	return install + "-" + c.Name
-}
-
-func imageName(repo string, c Component, built int) string {
-	if built == 1 {
-		return repo
-	}
-	return repo + "-" + c.Name
 }
 
 func deployDir(c Component, built int) string {

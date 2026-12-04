@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -80,7 +81,10 @@ func (s *Server) templateDomain(in *Install) string {
 
 // planTemplate plans the template for the stack as it is now. blocked is a
 // plain sentence when the plan cannot run yet.
-func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install, c *client.Client, t *templates.Template, name string) (*templates.Plan, string, error) {
+// With readTools the plan also checks Gitea's repositories and ArgoCD's
+// applications (the install itself does; the form's preview does not, so
+// looking at the form makes no key).
+func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install, c *client.Client, t *templates.Template, name string, readTools bool) (*templates.Plan, string, error) {
 	bundles, err := c.ListBundles(ctx)
 	if err != nil {
 		return nil, "", err
@@ -95,6 +99,10 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	}
 	for _, a := range apps {
 		pin.Taken.Apps = append(pin.Taken.Apps, a.Name)
+		pin.Taken.Hosts = append(pin.Taken.Hosts, a.Hosts...)
+	}
+	if ops, ok := s.templateOpsOf(in); ok && readTools {
+		pin.Taken.Repos, pin.Taken.ArgoApps = s.takenByTools(ctx, ops, bundles)
 	}
 	all, err := s.vault.List(ctx, member(r))
 	if err != nil {
@@ -127,6 +135,60 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 		}
 	}
 	return p, "", nil
+}
+
+// takenByTools reads the repositories of the templates' Gitea organisation
+// and the names of ArgoCD's applications, with a read-only key made for
+// this and revoked at once (it expires on the stack within minutes
+// anyway). What cannot be read is left out: the steps themselves refuse a
+// repository or application that is someone else's.
+func (s *Server) takenByTools(ctx context.Context, ops templateOps, bundles []gateway.Bundle) (repos, argoApps []string) {
+	var grants []string
+	for _, b := range bundles {
+		if (b.Name == "gitea" || b.Name == "argocd") && b.Scopes["read"] != nil {
+			grants = append(grants, b.Name+":read")
+		}
+	}
+	if len(grants) == 0 {
+		return nil, nil
+	}
+	name := "tmpl-plan-" + newTemplateID()[:10]
+	key, _, err := ops.CreateKeyExpiring(ctx, name, grants, 10*time.Minute)
+	if err != nil {
+		return nil, nil
+	}
+	defer ops.RevokeKey(context.WithoutCancel(ctx), name)
+	if slices.Contains(grants, "gitea:read") {
+		for page := 1; page <= 20; page++ {
+			out, err := ops.CallTool(ctx, key, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "page": page, "limit": 50})
+			if err != nil {
+				break
+			}
+			items, _ := out["items"].([]any)
+			for _, it := range items {
+				m, _ := it.(map[string]any)
+				if n, _ := m["name"].(string); n != "" {
+					repos = append(repos, strings.ToLower(n))
+				}
+			}
+			if len(items) < 50 {
+				break
+			}
+		}
+	}
+	if slices.Contains(grants, "argocd:read") {
+		if out, err := ops.CallTool(ctx, key, "argocd.app_list", map[string]any{}); err == nil {
+			items, _ := out["items"].([]any)
+			for _, it := range items {
+				m, _ := it.(map[string]any)
+				meta, _ := m["metadata"].(map[string]any)
+				if n, _ := meta["name"].(string); n != "" {
+					argoApps = append(argoApps, n)
+				}
+			}
+		}
+	}
+	return repos, argoApps
 }
 
 func orName(bundle string) string {
@@ -203,7 +265,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		if templates.CheckInstallName(planName) != nil {
 			planName = t.Name
 		}
-		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName)
+		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName, false)
 		switch {
 		case err != nil:
 			v.Blocked = gatewayReadProblem(err)
@@ -305,7 +367,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*gatewayTimeout)
 	defer cancel()
-	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name)
+	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, true)
 	if err != nil {
 		again(http.StatusBadGateway, gatewayReadProblem(err)+" Nothing was installed.")
 		return
@@ -388,7 +450,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		panic(err)
 	}
 	now := s.now()
-	ti := templateInstall{ID: newTemplateID(), TeamID: m.TeamID, StackID: in.InstallID, InstallRow: in.ID, AccountID: m.AccountID,
+	ti := templateInstall{ID: newTemplateID(), TeamID: m.TeamID, StackID: in.InstallID, StackURL: in.URL, InstallRow: in.ID, AccountID: m.AccountID,
 		Template: t.Name, Name: name, AppID: a.ID, PlanJSON: string(planJSON), State: "running", CreatedAt: now, UpdatedAt: now}
 	if err := s.store.InsertTemplateInstall(ti, installSteps(plan)); err != nil {
 		if errors.Is(err, errTemplateTaken) {
@@ -414,8 +476,10 @@ const (
 
 // installSteps are the runner's steps for a plan: the cluster part first
 // (namespace, project, recipe components, settings, addresses: one
-// template request), then the repository, the ArgoCD applications and the
-// first builds.
+// template request), then the ArgoCD applications, then the repository
+// with its starter code, whose push starts the pipeline (audit, build,
+// scan, deploy to those applications), then the wait for each to run. The
+// applications come before the push so the pipeline finds them.
 func installSteps(p *templates.Plan) []templateStep {
 	var parts []string
 	for _, st := range p.Steps {
@@ -433,14 +497,11 @@ func installSteps(p *templates.Plan) []templateStep {
 	add := func(kind, title string) {
 		out = append(out, templateStep{Idx: len(out), Kind: kind, Title: title, State: "waiting"})
 	}
-	for _, st := range p.Steps {
-		switch st.Kind {
-		case templates.StepRepo:
-			add(runRepo, st.Title)
-		case templates.StepDeploy:
-			add(runDeploy, st.Title)
-		case templates.StepBuild:
-			add(runBuild, st.Title)
+	for _, kind := range []templates.StepKind{templates.StepDeploy, templates.StepRepo, templates.StepBuild} {
+		for _, st := range p.Steps {
+			if st.Kind == kind {
+				add(map[templates.StepKind]string{templates.StepDeploy: runDeploy, templates.StepRepo: runRepo, templates.StepBuild: runBuild}[kind], st.Title)
+			}
 		}
 	}
 	return out
@@ -540,26 +601,27 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 	if err != nil {
 		panic(err)
 	}
+	// A failed or stopped build or cluster request starts over; the other
+	// steps carry on from what they recorded.
+	refs := map[int]string{}
+	state := "running"
 	for _, sp := range steps {
-		if sp.State == "failed" {
-			// A failed build or cluster request starts over; the others
-			// carry on from what they recorded.
+		if sp.State == "failed" || sp.State == "running" {
 			ref := sp.Ref
 			if sp.Kind == runBuild || sp.Kind == runCluster || sp.Kind == runUncluster {
 				ref = keepPurge(sp)
 			}
-			if err := s.store.SetTemplateStep(ti.ID, sp.Idx, "waiting", "", ref, s.now()); err != nil {
-				panic(err)
-			}
+			refs[sp.Idx] = ref
 		}
-	}
-	state := "running"
-	for _, sp := range steps {
 		if sp.Kind == runUndeploy {
 			state = "removing"
 		}
 	}
-	if err := s.store.SetTemplateState(ti.ID, state, "", s.now()); err != nil {
+	if err := s.store.RetryTemplate(ti.ID, state, refs, s.now()); err != nil {
+		if errors.Is(err, errTemplateMoved) {
+			s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "The install changed while you asked; look at it again.")
+			return
+		}
 		panic(err)
 	}
 	s.audit(member(r).AccountID, "template_install_retried", "stack "+in.InstallID+" install "+ti.ID)
@@ -591,7 +653,11 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 		s.renderTemplateRun(w, r, in, ti, http.StatusBadRequest, "Nothing was removed. To remove "+ti.Name+", type its name, "+ti.Name+", exactly.")
 		return
 	}
-	if err := s.store.ReplaceTemplateSteps(ti.ID, "removing", removeSteps(purge), s.now()); err != nil {
+	if err := s.store.ReplaceTemplateSteps(ti.ID, ti.State, "removing", removeSteps(purge), s.now()); err != nil {
+		if errors.Is(err, errTemplateMoved) {
+			s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "The install changed while you asked, so nothing was removed; look at it again.")
+			return
+		}
 		panic(err)
 	}
 	s.audit(member(r).AccountID, "template_install_remove", fmt.Sprintf("stack %s install %s purge %t", in.InstallID, ti.ID, purge))

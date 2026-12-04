@@ -78,6 +78,9 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 type keyRequest struct {
 	Name   string   `json:"name"`
 	Grants []string `json:"grants"`
+	// ExpiresInSeconds, when above 0, makes the key stop working after that
+	// long (at most MaxKeyLifetime).
+	ExpiresInSeconds int `json:"expires_in_seconds"`
 }
 
 type keyCreated struct {
@@ -91,7 +94,11 @@ func (g *Gateway) apiCreateKey(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	plain, key, err := g.CreateKey(r.Context(), req.Name, req.Grants)
+	if req.ExpiresInSeconds < 0 || time.Duration(req.ExpiresInSeconds)*time.Second > MaxKeyLifetime {
+		writeError(w, http.StatusBadRequest, "expires_in_seconds must be between 0 (never) and "+strconv.Itoa(int(MaxKeyLifetime.Seconds())))
+		return
+	}
+	plain, key, err := g.CreateKeyExpiring(r.Context(), req.Name, req.Grants, time.Duration(req.ExpiresInSeconds)*time.Second)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

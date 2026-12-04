@@ -45,8 +45,10 @@ A push to a repository must not be able to reach anything but that repository.
   does not match gets "not this repository's to deploy to" and nothing is
   touched. The check is made in the build, before every patch and sync; ArgoCD's
   own role for the pipeline is still `update` and `sync` on all applications, so
-  ArgoCD itself does not yet enforce it (a project per organisation is the next
-  step).
+  ArgoCD itself does not enforce which repository updates which application.
+  What ArgoCD does enforce is where an application deploys: each lives in a
+  project that names its namespaces, and the default project allows nothing
+  (see the ArgoCD bundle's README).
 - **Order.** A build started by a push does not deploy over an application that
   already runs a descendant commit (recorded in the application's
   `hatchyard.dev/deployed-sha`), so two quick pushes finishing out of order leave

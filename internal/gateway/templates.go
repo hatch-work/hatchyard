@@ -192,11 +192,10 @@ func (g *Gateway) queueTemplate(in InstallInput, r *InstallRequest) error {
 	if w.Install != a.Name {
 		return refuse(http.StatusBadRequest, "the plan is for %s, but the app is %s", w.Install, a.Name)
 	}
+	// The stack's own domain, never one read from the request.
 	domain := g.opts.Domain
 	if domain == "" {
-		// The agent checks with the stack's own domain; here the shape is
-		// checked with the one the plan's repository names.
-		domain = strings.TrimPrefix(strings.SplitN(strings.TrimPrefix(w.RepoURL, "https://"), "/", 2)[0], "gitea.")
+		return refuse(http.StatusConflict, "this stack's gateway does not know its domain (HATCHYARD_DOMAIN), so it cannot check a template's addresses; run hatchyard up on the box again")
 	}
 	if err := templates.CheckWork(t, w, domain); err != nil {
 		return refuse(http.StatusBadRequest, "%s", sentenceOf(err))

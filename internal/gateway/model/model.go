@@ -49,6 +49,8 @@ type Key struct {
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at,omitempty"`
 	Revoked    bool      `json:"revoked"`
+	// ExpiresAt, when set, is when the key stops working.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
 }
 
 // Status is the outcome of one audited call.

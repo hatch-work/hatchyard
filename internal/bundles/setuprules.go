@@ -229,7 +229,7 @@ func roleRuleProblem(r *yaml.Node) string {
 // where they go.
 func (c *Catalog) checkSecretPlacement(n string) (Violations, error) {
 	m := c.manifests[n]
-	files := append([]string(nil), m.Install.Manifests...)
+	files := append(append([]string(nil), m.Install.Manifests...), m.Install.AfterHelm...)
 	if m.Setup != nil && m.Setup.Job != "" {
 		files = append(files, m.Setup.Job)
 	}

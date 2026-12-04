@@ -27,14 +27,14 @@
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: app_create
-  description: Create an application that deploys a Git repository's manifests (plain YAML or kustomize) into a namespace, with automatic sync and pruning off.
+  description: Create an application that deploys a Git repository's manifests (plain YAML or kustomize) into a namespace, in a project whose destinations already allow that namespace (never the default project), with automatic sync on and pruning off.
   input_schema:
     type: object
     properties:
       name: { type: string, description: "A short name, lower-case letters, digits and dashes" }
       repo_url: { type: string, description: "The https Git URL of the repository with the manifests" }
       path: { type: string, description: "The folder inside the repository, for example deploy" }
-      namespace: { type: string, description: "The namespace to deploy into; it is created if missing" }
+      namespace: { type: string, description: "The namespace to deploy into; the project must allow it" }
       revision: { type: string, description: "Branch or tag, default main" }
       source_repo: { type: string, description: "The Gitea repository whose pushes the Jenkins pipeline deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named <org>-<repo> (<org>-<repo>-<component> for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch." }
       project: { type: string, description: "The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace" }
@@ -60,7 +60,7 @@
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: app_delete
-  description: Remove an application from ArgoCD. What it deployed stays in the cluster unless cascade is asked for.
+  description: Remove an application from ArgoCD. What it deployed stays in the cluster unless cascade is asked for; with cascade, the application is gone only once what it ran has stopped.
   input_schema:
     type: object
     properties:
@@ -71,22 +71,20 @@
     kind: http
     method: DELETE
     url: "https://{{ .Host }}/api/v1/applications/{name}"
-    query: { cascade: "{cascade}" }
+    # foreground: with cascade, the application goes only after what it ran
+    # (its pods included) is gone, so a caller can wait for that.
+    query: { cascade: "{cascade}", propagationPolicy: foreground }
     body: none
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: deploy_and_wait
-  description: "Deploy a repository's manifests and wait until the application is healthy: creates the application if it does not exist, syncs it, and waits up to timeout_seconds (default 50, at most 600) for it to be healthy; if the state is in progress, call it again with the same arguments."
+  description: "Sync an application that exists and wait until it is healthy, up to timeout_seconds (default 50, at most 600); if the state is in progress, call it again with the same arguments. It never creates an application: make one first with app_create."
   input_schema:
     type: object
     properties:
-      name: { type: string, description: "A short name, lower-case letters, digits and dashes" }
-      repo_url: { type: string, description: "The https Git URL of the repository with the manifests" }
-      path: { type: string, description: "The folder inside the repository, for example deploy" }
-      namespace: { type: string, description: "The namespace to deploy into; created if missing" }
-      revision: { type: string, description: "Branch or tag, default main" }
+      name: { type: string, description: "The application name" }
       timeout_seconds: { type: integer, description: "Seconds to wait in this call, default 50, at most 600" }
-    required: [name, repo_url, path, namespace]
+    required: [name]
   upstream:
     kind: argocd
     op: deploy_and_wait

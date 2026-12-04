@@ -118,7 +118,10 @@ func (f *fakeArgo) handler() http.Handler {
 }
 
 func newFake(t *testing.T, healthyAt int) (*fakeArgo, *httptest.Server) {
-	f := &fakeArgo{apps: map[string]map[string]any{}, healthyAt: healthyAt}
+	// "site" exists, as app_create made it: deploy_and_wait never creates.
+	site := map[string]any{"metadata": map[string]any{"name": "site"}, "spec": map[string]any{"project": "site",
+		"source": map[string]any{"repoURL": "https://gitea.example/acme/site-deploy.git", "path": "deploy"}, "destination": map[string]any{"namespace": "acme-site"}}}
+	f := &fakeArgo{apps: map[string]map[string]any{"site": site}, healthyAt: healthyAt}
 	srv := httptest.NewServer(f.handler())
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -140,26 +143,17 @@ func deploy(t *testing.T, srv *httptest.Server, args string, timeout time.Durati
 
 const deployJSON = `{"name":"site","repo_url":"https://gitea.example/acme/site-deploy.git","path":"deploy","namespace":"acme-site","revision":"main"}`
 
-func TestDeployAndWaitCreatesSyncsAndWaits(t *testing.T) {
+func TestDeployAndWaitSyncsAndWaits(t *testing.T) {
 	f, srv := newFake(t, 3)
-	out, err := deploy(t, srv, deployJSON, 5*time.Second)
+	out, err := deploy(t, srv, `{"name":"site"}`, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["health"] != "Healthy" || out["sync"] != "Synced" || out["created"] != true || out["name"] != "site" {
+	if out["health"] != "Healthy" || out["sync"] != "Synced" || out["created"] != false || out["name"] != "site" || out["namespace"] != "acme-site" {
 		t.Fatalf("result = %v", out)
 	}
 	if f.syncs != 1 || len(f.apps) != 1 {
 		t.Fatalf("syncs=%d apps=%d", f.syncs, len(f.apps))
-	}
-	spec := f.apps["site"]["spec"].(map[string]any)
-	src := spec["source"].(map[string]any)
-	dest := spec["destination"].(map[string]any)
-	if src["repoURL"] != "https://gitea.example/acme/site-deploy.git" || src["path"] != "deploy" || src["targetRevision"] != "main" || dest["namespace"] != "acme-site" {
-		t.Fatalf("spec = %v", spec)
-	}
-	if spec["syncPolicy"] == nil {
-		t.Fatal("no sync policy: created namespaces and self-heal should be set")
 	}
 	for _, a := range f.auth {
 		if a != "Bearer tok-secret" {
@@ -213,7 +207,7 @@ func TestDeployAndWaitDoesNotSyncAgainWhileASyncIsRunning(t *testing.T) {
 
 func TestDeployAndWaitValidatesArguments(t *testing.T) {
 	_, srv := newFake(t, 1)
-	for _, args := range []string{`{}`, `{"name":"Bad Name","repo_url":"https://x/y.git","path":".","namespace":"n"}`, `{"name":"site","repo_url":"ftp://x/y.git","path":".","namespace":"n"}`, `{"name":"site","repo_url":"https://x/y.git","path":"../etc","namespace":"n"}`, `{"name":"site","repo_url":"https://x/y.git","path":".","namespace":"kube-system"}`} {
+	for _, args := range []string{`{}`, `{"name":"Bad Name"}`, `{"name":"../site"}`, `{"name":"nope"}`} {
 		if _, err := deploy(t, srv, args, time.Second); err == nil {
 			t.Fatalf("accepted %s", args)
 		}

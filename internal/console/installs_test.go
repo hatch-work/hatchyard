@@ -40,6 +40,8 @@ type fakeGateway struct {
 	keyReqs    []gateway.Key // name and grants of each create request
 	keyRefuse  string        // when set, POST /api/keys answers 400 with this
 	revoked    []string
+	revokeFail bool  // DELETE /api/keys answers 502
+	keyTTLs    []int // expires_in_seconds of each create request
 	calls      []gateway.Call
 	scans      []gateway.Scan
 	callsLimit string
@@ -134,6 +136,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		var in struct {
 			Name   string   `json:"name"`
 			Grants []string `json:"grants"`
+			TTL    int      `json:"expires_in_seconds"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		g.mu.Lock()
@@ -144,6 +147,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			return
 		}
 		g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants})
+		g.keyTTLs = append(g.keyTTLs, in.TTL)
 		g.keys = append(g.keys, gateway.Key{Name: in.Name, Grants: in.Grants})
 		w.WriteHeader(http.StatusCreated)
 		// A fresh random key each time, so the response scanner can tell
@@ -163,8 +167,13 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 	}))
 	mux.HandleFunc("DELETE /api/keys/{name}", authed(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.revokeFail {
+			w.WriteHeader(http.StatusBadGateway)
+			json.NewEncoder(w).Encode(map[string]string{"error": "the fake is down"})
+			return
+		}
 		g.revoked = append(g.revoked, r.PathValue("name"))
-		g.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("GET /api/calls", authed(func(w http.ResponseWriter, r *http.Request) {

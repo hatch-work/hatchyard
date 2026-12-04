@@ -163,6 +163,20 @@ func (c *Client) CreateKey(ctx context.Context, name string, grants []string) (s
 	return out.Key, gateway.Key{Name: out.Name, Grants: out.Grants}, nil
 }
 
+// CreateKeyExpiring is CreateKey for a key the gateway stops accepting after
+// ttl (whole seconds).
+func (c *Client) CreateKeyExpiring(ctx context.Context, name string, grants []string, ttl time.Duration) (string, gateway.Key, error) {
+	var out struct {
+		Key    string   `json:"key"`
+		Name   string   `json:"name"`
+		Grants []string `json:"grants"`
+	}
+	if err := c.do(ctx, "POST", "/api/keys", map[string]any{"name": name, "grants": grants, "expires_in_seconds": int(ttl.Seconds())}, &out); err != nil {
+		return "", gateway.Key{}, err
+	}
+	return out.Key, gateway.Key{Name: out.Name, Grants: out.Grants}, nil
+}
+
 // ListKeys lists keys without their values.
 func (c *Client) ListKeys(ctx context.Context) ([]gateway.Key, error) {
 	var out []gateway.Key

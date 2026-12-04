@@ -61,6 +61,20 @@ func TestTemplateInstallQueue(t *testing.T) {
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "template", "action": "add", "app": id}); code != http.StatusBadRequest {
 		t.Fatalf("no work: %d %s", code, raw)
 	}
+	// Without its own domain the gateway checks nothing against one it
+	// would read from the request: it refuses.
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "template", "action": "add", "app": id, "template": w}); code != http.StatusConflict || !strings.Contains(raw, "domain") {
+		t.Fatalf("no domain: %d %s", code, raw)
+	}
+	h.g.opts.Domain = "d.example"
+	// The repository is the plan's: the yard organisation, the install's name.
+	for _, repo := range []string{"https://gitea.d.example/other/guests.git", "https://gitea.d.example/yard/someone-else.git"} {
+		moved := *w
+		moved.RepoURL = repo
+		if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "template", "action": "add", "app": id, "template": moved}); code != http.StatusBadRequest {
+			t.Fatalf("repository %s: %d %s", repo, code, raw)
+		}
+	}
 	bad := *w
 	bad.Quota.CPU = "64"
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "template", "action": "add", "app": id, "template": bad}); code != http.StatusBadRequest || !strings.Contains(raw, "not what template") {
@@ -142,6 +156,7 @@ func TestTemplateInstallNeedsItsValues(t *testing.T) {
 		t.Fatalf("create: %d %s", code, raw)
 	}
 	w := workFor(t, h.g, "website", "acme")
+	h.g.opts.Domain = "d.example"
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "template", "action": "add", "app": m["id"], "template": w}); code != http.StatusCreated {
 		t.Fatalf("queue: %d %s", code, raw)
 	}

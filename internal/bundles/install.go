@@ -637,6 +637,15 @@ func (r *addRun) install() error {
 			return err
 		}
 	}
+	for _, f := range r.m.Install.AfterHelm {
+		b, err := r.render(f)
+		if err != nil {
+			return err
+		}
+		if err := r.in.Kube.Apply(r.ctx, r.m.Name, b); err != nil {
+			return err
+		}
+	}
 	routes, err := hostIngresses(r.m, r.d.Domain, r.d.IngressClass)
 	if err != nil {
 		return err

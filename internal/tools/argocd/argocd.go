@@ -1,8 +1,9 @@
-// Package argocd is the gateway's composite ArgoCD operation: deploy_and_wait
-// creates an application if it is missing, syncs it and waits until it is
-// healthy. The bundle's tools.yaml declares it with upstream kind "argocd"
-// (the installer fills in the host); the single-call tools (list, get, create,
-// sync, delete) are plain http upstreams there. Only the multi-step one needs Go.
+// Package argocd is the gateway's composite ArgoCD operations: deploy_and_wait
+// syncs an application that exists and waits until it is healthy; app_create
+// makes one, only in a project that already allows its namespace; history,
+// rollback, auto-sync and the Rollout actions. The bundle's tools.yaml
+// declares them with upstream kind "argocd" (the installer fills in the host);
+// the single-call tools (list, get, sync, delete) are plain http upstreams.
 package argocd
 
 import (
@@ -54,16 +55,49 @@ type deployArgs struct {
 	Path      string `json:"path"`
 	Namespace string `json:"namespace"`
 	Revision  string `json:"revision"`
-	// Project is the ArgoCD project (app_create); "" is the default one.
+	// Project is the ArgoCD project (app_create); never the default one.
 	Project string `json:"project"`
-	Timeout int    `json:"timeout_seconds"`
+	// SourceRepo marks the application as this Gitea org/repo's, for the
+	// build pipeline (annotation hatchyard.dev/source-repo).
+	SourceRepo string `json:"source_repo"`
+	Timeout    int    `json:"timeout_seconds"`
 	// OldTimeout is the former name of the argument.
 	OldTimeout int `json:"timeout"`
 }
 
+// validateWait checks deploy_and_wait's arguments: a name and a timeout.
+func (a *deployArgs) validateWait() error {
+	if !namePattern.MatchString(a.Name) || len(a.Name) > 63 {
+		return fmt.Errorf("name must be lower-case letters, digits and dashes, at most 63 characters")
+	}
+	a.timeout()
+	return nil
+}
+
+func (a *deployArgs) timeout() {
+	if a.Timeout <= 0 {
+		a.Timeout = a.OldTimeout
+	}
+	if a.Timeout <= 0 {
+		a.Timeout = int(defaultTimeout.Seconds())
+	}
+	if time.Duration(a.Timeout)*time.Second > maxTimeout {
+		a.Timeout = int(maxTimeout.Seconds())
+	}
+}
+
+// AnnotationSourceRepo marks an application as one repository's.
+const AnnotationSourceRepo = "hatchyard.dev/source-repo"
+
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// validate checks app_create's arguments.
 func (a *deployArgs) validate() error {
 	if !namePattern.MatchString(a.Name) || len(a.Name) > 63 {
 		return fmt.Errorf("name must be lower-case letters, digits and dashes, at most 63 characters")
+	}
+	if a.SourceRepo != "" && (!repoPattern.MatchString(a.SourceRepo) || len(a.SourceRepo) > 200) {
+		return fmt.Errorf("source_repo must be a Gitea repository as org/repo")
 	}
 	u, err := url.Parse(a.RepoURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -84,21 +118,13 @@ func (a *deployArgs) validate() error {
 	if strings.ContainsAny(a.Revision, " \t\n") || len(a.Revision) > 200 {
 		return fmt.Errorf("revision must be a branch or tag name")
 	}
-	if a.Project == "" {
-		a.Project = "default"
+	if a.Project == "" || a.Project == "default" {
+		return fmt.Errorf("project must name an ArgoCD project that allows namespace %s; the default project allows nothing", a.Namespace)
 	}
 	if !namePattern.MatchString(a.Project) || len(a.Project) > 63 {
 		return fmt.Errorf("project must be an ArgoCD project name: lower-case letters, digits and dashes, at most 63 characters")
 	}
-	if a.Timeout <= 0 {
-		a.Timeout = a.OldTimeout
-	}
-	if a.Timeout <= 0 {
-		a.Timeout = int(defaultTimeout.Seconds())
-	}
-	if time.Duration(a.Timeout)*time.Second > maxTimeout {
-		a.Timeout = int(maxTimeout.Seconds())
-	}
+	a.timeout()
 	return nil
 }
 
@@ -122,11 +148,8 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 		if err := decodeArgs(raw, &a); err != nil {
 			return nil, err
 		}
-		if err := a.validate(); err != nil {
+		if err := a.validateWait(); err != nil {
 			return nil, err
-		}
-		if a.Project != "default" {
-			return nil, fmt.Errorf("deploy_and_wait uses the default project; create an application in another project with app_create")
 		}
 		return c.deployAndWait(ctx, a)
 	case "app_create":
@@ -265,16 +288,20 @@ type appStatus struct {
 }
 
 // application is the ArgoCD application a validated deployArgs asks for.
-// In a project other than the default one the namespace is not created by
-// ArgoCD: a project's namespace is made by Hatchyard, and the project may
-// not hold cluster-wide kinds.
-func application(a deployArgs) map[string]any {
-	opts := []string{"CreateNamespace=true", "RespectIgnoreDifferences=true"}
-	if a.Project != "default" {
-		opts = []string{"RespectIgnoreDifferences=true"}
+// With makeNamespace ArgoCD creates the namespace when missing (only for a
+// project that may hold Namespaces; a template's namespace is made by
+// Hatchyard and its project may not).
+func application(a deployArgs, makeNamespace bool) map[string]any {
+	opts := []string{"RespectIgnoreDifferences=true"}
+	if makeNamespace {
+		opts = append([]string{"CreateNamespace=true"}, opts...)
+	}
+	meta := map[string]any{"name": a.Name}
+	if a.SourceRepo != "" {
+		meta["annotations"] = map[string]string{AnnotationSourceRepo: a.SourceRepo}
 	}
 	return map[string]any{
-		"metadata": map[string]any{"name": a.Name},
+		"metadata": meta,
 		"spec": map[string]any{
 			"project":           a.Project,
 			"source":            map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision},
@@ -285,16 +312,70 @@ func application(a deployArgs) map[string]any {
 	}
 }
 
-// create makes the application, once: the project must exist, and an
-// application already there with the same project, repository and
-// namespace is fine (a retry); one with others is refused.
+// mayMakeNamespaces reports whether a project's cluster-wide kinds include
+// Namespace.
+func mayMakeNamespaces(project []byte) bool {
+	var p struct {
+		Spec struct {
+			Cluster []struct {
+				Group string `json:"group"`
+				Kind  string `json:"kind"`
+			} `json:"clusterResourceWhitelist"`
+		} `json:"spec"`
+	}
+	if json.Unmarshal(project, &p) != nil {
+		return false
+	}
+	for _, k := range p.Spec.Cluster {
+		if k.Group == "" && k.Kind == "Namespace" {
+			return true
+		}
+	}
+	return false
+}
+
+// inCluster is the only cluster applications deploy to.
+const inCluster = "https://kubernetes.default.svc"
+
+// covers reports whether a project's destinations allow namespace on this
+// cluster. Only exact names count: a pattern such as "*" or "app-*" is not
+// taken as permission, so a project that names everything is refused.
+func covers(project []byte, namespace string) bool {
+	var p struct {
+		Spec struct {
+			Destinations []struct {
+				Server    string `json:"server"`
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"destinations"`
+		} `json:"spec"`
+	}
+	if json.Unmarshal(project, &p) != nil {
+		return false
+	}
+	for _, d := range p.Spec.Destinations {
+		onCluster := d.Server == inCluster || (d.Server == "" && d.Name == "in-cluster")
+		if onCluster && d.Namespace == namespace {
+			return true
+		}
+	}
+	return false
+}
+
+// create makes the application, once: the project must exist and name the
+// namespace among its destinations, and an application already there with
+// the same project, repository, namespace and source repository is fine (a
+// retry); one with others is refused.
 func (c *client) create(ctx context.Context, a deployArgs) (json.RawMessage, error) {
-	status, _, err := c.do(ctx, "GET", "/api/v1/projects/"+url.PathEscape(a.Project), nil)
+	status, project, err := c.do(ctx, "GET", "/api/v1/projects/"+url.PathEscape(a.Project), nil)
 	if err != nil {
 		return nil, err
 	}
 	if status == 404 {
 		return nil, fmt.Errorf("ArgoCD has no project called %s; it must exist before an application can use it", a.Project)
+	}
+	if !covers(project, a.Namespace) {
+		return nil, fmt.Errorf("project %s does not allow namespace %s; an application may only deploy where its project already allows", a.Project, a.Namespace)
 	}
 	path := "/api/v1/applications/" + url.PathEscape(a.Name)
 	status, existing, err := c.do(ctx, "GET", path, nil)
@@ -303,6 +384,9 @@ func (c *client) create(ctx context.Context, a deployArgs) (json.RawMessage, err
 	}
 	if status != 404 {
 		var cur struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 			Spec struct {
 				Project string `json:"project"`
 				Source  struct {
@@ -314,12 +398,16 @@ func (c *client) create(ctx context.Context, a deployArgs) (json.RawMessage, err
 			} `json:"spec"`
 		}
 		json.Unmarshal(existing, &cur)
-		if cur.Spec.Project != a.Project || cur.Spec.Source.RepoURL != a.RepoURL || cur.Spec.Destination.Namespace != a.Namespace {
+		if cur.Spec.Project != a.Project || cur.Spec.Source.RepoURL != a.RepoURL || cur.Spec.Destination.Namespace != a.Namespace ||
+			cur.Metadata.Annotations[AnnotationSourceRepo] != a.SourceRepo {
 			return nil, fmt.Errorf("ArgoCD already has an application called %s that deploys something else; choose another name", a.Name)
 		}
 		return json.Marshal(map[string]any{"name": a.Name, "created": false, "project": a.Project, "namespace": a.Namespace})
 	}
-	if _, _, err := c.do(ctx, "POST", "/api/v1/applications", application(a)); err != nil {
+	// validate=false: the repository may still be empty (a template install
+	// makes the application before its first push); the project still limits
+	// where it deploys.
+	if _, _, err := c.do(ctx, "POST", "/api/v1/applications?validate=false", application(a, mayMakeNamespaces(project))); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"name": a.Name, "created": true, "project": a.Project, "namespace": a.Namespace})
@@ -331,20 +419,25 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	created := false
-	// A second call after a wait ran out finds the application and, when its
-	// sync is still running, only waits for it.
-	syncing := false
-	if status != 404 {
-		var cur appStatus
-		json.Unmarshal(existing, &cur)
-		syncing = cur.Status.OperationState.Phase == "Running"
-	}
+	created := false // kept in the answer for callers that read it
 	if status == 404 {
-		if _, _, err := c.do(ctx, "POST", "/api/v1/applications", application(a)); err != nil {
-			return nil, err
+		return nil, fmt.Errorf("there is no application %q; create it first with argocd.app_create, in a project that allows its namespace", a.Name)
+	}
+	// A second call after a wait ran out finds the sync still running and
+	// only waits for it.
+	var cur appStatus
+	json.Unmarshal(existing, &cur)
+	syncing := cur.Status.OperationState.Phase == "Running"
+	if a.Namespace == "" {
+		var dst struct {
+			Spec struct {
+				Destination struct {
+					Namespace string `json:"namespace"`
+				} `json:"destination"`
+			} `json:"spec"`
 		}
-		created = true
+		json.Unmarshal(existing, &dst)
+		a.Namespace = dst.Spec.Destination.Namespace
 	}
 	if !syncing {
 		if _, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false}); err != nil {

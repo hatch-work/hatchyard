@@ -281,20 +281,36 @@ up where it stopped:
    each component's settings and its address. This is one request in the
    install queue, run by the installer agent, which checks the request
    against the template built into its own binary first.
-2. The repository is created in the stack's `yard` organisation and the
-   starter code pushed.
-3. ArgoCD gets one application per built component, limited to the
-   install's namespace by its project.
-4. Jenkins runs the first build, and the console waits until ArgoCD runs it.
+2. ArgoCD gets one application per built component, in the install's own
+   project, which lets it deploy into the install's namespace and nowhere
+   else. Each is named the way the build pipeline names a repository's
+   application (`<org>-<repo>`, or `<org>-<repo>-<component>`) and marked as
+   that repository's.
+3. The repository is created in the stack's `yard` organisation (its
+   description marks it as this install's, so a retry knows it) and the
+   starter code pushed, with a `.hatchyard/pipeline.yaml` saying what to
+   build. The push starts the pipeline, as any push does: audit, build,
+   scan, deploy. Nothing starts a build by hand.
+4. The console follows that commit's `hatchyard/audit` and `hatchyard/build`
+   statuses in Gitea, then waits until ArgoCD runs that very commit, healthy.
 
-The tool steps use a client key made for the install alone, sealed in the
-console's database and revoked when the install is done or stops. A step
-that fails stops the install with the reason in plain words; **Try again**
-resumes from that step. When it is done the page says where the site is
-live and what to ask your AI. **Remove** stops ArgoCD deploying it, removes
-its namespace (its data is kept for a week unless you ask to delete it now)
-and forgets its record; the repository stays in Gitea, since it is your
-code.
+The tool steps use a client key made for the install alone, with only the
+grants its steps need (deleting applications only while removing), sealed in
+the console's database. The stack stops accepting it after two hours in any
+case; the console revokes it when the install is done or stops, and tries
+again every 5 seconds until the stack says it is revoked. A step that runs
+longer than 30 minutes, or an install (or remove) that runs longer than two
+hours, stops with a plain reason. A step that fails stops the install with
+the reason in plain words; **Try again** resumes from that step (a build
+step follows the newest commit, so push a fix first). Installs on different
+stacks move at the same time; those on one stack take turns. When it is done
+the page says where the site is live and what to ask your AI. **Remove**
+deletes the ArgoCD applications with what they run and waits until their
+pods are gone, then removes the namespace (its data is kept for a week unless
+you ask to delete it now; the stack keeps a record of the kept data until
+then) and forgets the console's record; the page says what was kept. The
+repository always stays in Gitea, since it is your code. A removed install's
+name can be used again.
 
 ## Your own domain
 

@@ -57,7 +57,7 @@ func TestUpgradeGateway(t *testing.T) {
 	dir := t.TempDir()
 	writeInstallClass(t, dir, "nginx", map[string]config.Installed{
 		"gitea":  {Version: "1.21.0", Revision: 0},
-		"argocd": {Version: "3.1.0", Revision: 3},
+		"argocd": {Version: "3.1.0", Revision: 4},
 	})
 	policy := []byte("scans:\n  block_on: high\n")
 	if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), policy, 0o600); err != nil {

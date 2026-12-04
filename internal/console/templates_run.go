@@ -3,8 +3,13 @@ package console
 // The template runner: every TemplateTick it moves each running install on
 // by the steps that can finish now, and records each step's state in the
 // console's database, so a restart carries on where it stopped. Every step
-// is safe to run again: a request, commit or build already started is
-// recorded in the step's ref and waited for, not started twice.
+// is safe to run again: a request, repository or deletion already started
+// is recorded in the step's ref and waited for, not started twice.
+//
+// Installs on different stacks move at the same time; the installs of one
+// stack take turns, each turn at most templateTurn. A step that runs longer
+// than templateStepDeadline, or a run longer than templateRunDeadline,
+// stops the install with a plain reason; it can be tried again or removed.
 
 import (
 	"context"
@@ -14,8 +19,8 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,16 +33,31 @@ import (
 // TemplateTick is how often the runner moves installs on.
 const TemplateTick = 5 * time.Second
 
-// templateStepTimeout bounds one install's turn.
-const templateStepTimeout = 3 * time.Minute
+const (
+	// templateTurn bounds one install's turn.
+	templateTurn = 3 * time.Minute
+	// templateStepDeadline is the longest one step may run.
+	templateStepDeadline = 30 * time.Minute
+	// templateRunDeadline is the longest an install (or a remove) may run.
+	templateRunDeadline = 2 * time.Hour
+	// templateKeyTTL is how long the stack accepts an install's key, even
+	// if the console never revokes it.
+	templateKeyTTL = 2 * time.Hour
+)
 
 // maxStarterBytes caps the starter code pushed to a new repository.
 const maxStarterBytes = 4 << 20
 
-// templateKeyGrants are what the install's own key may do, and only while
-// it runs: create and fill its repository, create and remove its ArgoCD
-// applications, start and read its builds.
-var templateKeyGrants = []string{"argocd:admin", "argocd:deploy", "argocd:read", "gitea:read", "gitea:write", "jenkins:build", "jenkins:read"}
+// The install's own key may only do what its steps need: make and fill its
+// repository, make its ArgoCD applications and read their state. A
+// removing install's key may delete applications and nothing else.
+var (
+	templateInstallGrants = []string{"argocd:deploy", "argocd:read", "gitea:read", "gitea:write"}
+	templateRemoveGrants  = []string{"argocd:admin", "argocd:read"}
+)
+
+// removeKeyMark is in the name of a key made for removing.
+const removeKeyMark = "-rm-"
 
 var runnerMu sync.Mutex
 
@@ -48,8 +68,8 @@ type stepResult struct {
 	ref    string
 }
 
-// AdvanceTemplates moves every running install on. The console runs it
-// every TemplateTick.
+// AdvanceTemplates moves every running install on, and revokes the keys of
+// installs that stopped. The console runs it every TemplateTick.
 func (s *Server) AdvanceTemplates(ctx context.Context) {
 	runnerMu.Lock()
 	defer runnerMu.Unlock()
@@ -58,25 +78,69 @@ func (s *Server) AdvanceTemplates(ctx context.Context) {
 		fmt.Fprintf(s.log, "hatchyard console: template installs could not be read: %v\n", err)
 		return
 	}
+	byStack := map[string][]templateInstall{}
+	var order []string
 	for _, ti := range list {
-		if ctx.Err() != nil {
-			return
+		k := ti.StackID + " " + ti.StackURL
+		if _, ok := byStack[k]; !ok {
+			order = append(order, k)
 		}
-		tctx, cancel := context.WithTimeout(ctx, templateStepTimeout)
-		s.advanceTemplate(tctx, ti)
-		cancel()
+		byStack[k] = append(byStack[k], ti)
 	}
+	var wg sync.WaitGroup
+	for _, k := range order {
+		wg.Add(1)
+		go func(group []templateInstall) {
+			defer wg.Done()
+			for _, ti := range group {
+				if ctx.Err() != nil {
+					return
+				}
+				tctx, cancel := context.WithTimeout(ctx, templateTurn)
+				s.turnTemplate(tctx, ti)
+				cancel()
+			}
+		}(byStack[k])
+	}
+	wg.Wait()
 }
 
-func (s *Server) advanceTemplate(ctx context.Context, ti templateInstall) {
-	in, err := s.store.Install(ti.AccountID, ti.InstallRow)
+// templateStack is a connection to the install's stack: the row of the
+// person who started it, else another team member's row with the same
+// stack id and address whose key opens.
+func (s *Server) templateStack(ti templateInstall) (*Install, templateOps, bool) {
+	if in, err := s.store.Install(ti.AccountID, ti.InstallRow); err == nil && in.InstallID == ti.StackID && in.URL == ti.StackURL {
+		if ops, ok := s.templateOpsOf(&in); ok {
+			return &in, ops, true
+		}
+	}
+	rows, err := s.store.TeamInstallsAt(ti.TeamID, ti.StackID, ti.StackURL)
 	if err != nil {
-		s.stopTemplate(ctx, ti, nil, "The stack this was installed on is no longer in the console of the person who started it, so the install stopped. Add the stack again, then try again.")
+		return nil, nil, false
+	}
+	for i := range rows {
+		if ops, ok := s.templateOpsOf(&rows[i]); ok {
+			return &rows[i], ops, true
+		}
+	}
+	return nil, nil, false
+}
+
+func (s *Server) turnTemplate(ctx context.Context, ti templateInstall) {
+	in, ops, ok := s.templateStack(ti)
+	if ti.State != "running" && ti.State != "removing" {
+		// Stopped or finished, with a key the stack has not revoked yet.
+		if ok {
+			s.dropKey(ctx, ti, ops)
+		}
 		return
 	}
-	ops, ok := s.templateOpsOf(&in)
 	if !ok {
-		s.stopTemplate(ctx, ti, nil, keyUnreadable)
+		s.stopTemplate(ctx, ti, nil, "No one in your team has this stack in their console any more, so the install stopped. Add the stack again, then try again.")
+		return
+	}
+	if !ti.StartedAt.IsZero() && s.now().Sub(ti.StartedAt) > templateRunDeadline {
+		s.stopTemplate(ctx, ti, ops, "This did not finish within two hours, so it stopped. Try again from the failed step, or remove the install.")
 		return
 	}
 	var plan templates.Plan
@@ -89,7 +153,7 @@ func (s *Server) advanceTemplate(ctx context.Context, ti templateInstall) {
 		if err != nil {
 			return
 		}
-		i := slices_index(steps)
+		i := firstUndone(steps)
 		if i < 0 {
 			s.finishTemplate(ctx, ti, ops)
 			return
@@ -99,11 +163,21 @@ func (s *Server) advanceTemplate(ctx context.Context, ti templateInstall) {
 			s.stopTemplate(ctx, ti, ops, sp.Detail)
 			return
 		}
-		res := s.runStep(ctx, &in, &ti, ops, &plan, steps, sp)
+		if sp.State == "running" && !sp.StartedAt.IsZero() && s.now().Sub(sp.StartedAt) > templateStepDeadline {
+			why := "The step “" + sp.Title + "” did not finish within 30 minutes"
+			if sp.Detail != "" {
+				why += " (last news: " + strings.TrimSuffix(sp.Detail, ".") + ")"
+			}
+			_ = s.store.SetTemplateStep(ti.ID, ti.State, sp.Idx, "failed", why+".", sp.Ref, s.now())
+			s.stopTemplate(ctx, ti, ops, why+". Try again from the failed step, or remove the install.")
+			return
+		}
+		res := s.runStep(ctx, in, &ti, ops, &plan, steps, sp)
 		if ctx.Err() != nil && res.state != "done" {
 			return
 		}
-		if err := s.store.SetTemplateStep(ti.ID, sp.Idx, res.state, res.detail, res.ref, s.now()); err != nil {
+		if err := s.store.SetTemplateStep(ti.ID, ti.State, sp.Idx, res.state, res.detail, res.ref, s.now()); err != nil {
+			// Removed or retried meanwhile: the next turn reads it afresh.
 			return
 		}
 		switch res.state {
@@ -116,8 +190,8 @@ func (s *Server) advanceTemplate(ctx context.Context, ti templateInstall) {
 	}
 }
 
-// slices_index is the first step not done, or -1.
-func slices_index(steps []templateStep) int {
+// firstUndone is the first step not done, or -1.
+func firstUndone(steps []templateStep) int {
 	for i, sp := range steps {
 		if sp.State != "done" {
 			return i
@@ -127,40 +201,50 @@ func slices_index(steps []templateStep) int {
 }
 
 func (s *Server) finishTemplate(ctx context.Context, ti templateInstall, ops templateOps) {
-	s.dropKey(ctx, ti, ops)
+	to, event := "done", "template_install_done"
 	if ti.State == "removing" {
-		if err := s.store.SetTemplateState(ti.ID, "removed", "", s.now()); err == nil {
-			s.audit(ti.AccountID, "template_install_removed", "stack "+ti.StackID+" install "+ti.ID)
-		}
-		return
+		to, event = "removed", "template_install_removed"
 	}
-	if err := s.store.SetTemplateState(ti.ID, "done", "", s.now()); err == nil {
-		s.audit(ti.AccountID, "template_install_done", "stack "+ti.StackID+" install "+ti.ID)
+	if err := s.store.SetTemplateState(ti.ID, ti.State, to, "", s.now()); err == nil {
+		s.audit(ti.AccountID, event, "stack "+ti.StackID+" install "+ti.ID)
 	}
+	s.dropKey(ctx, ti, ops)
 }
 
 // stopTemplate marks the install failed with its plain reason and revokes
 // its key; Try again starts from the failed step.
 func (s *Server) stopTemplate(ctx context.Context, ti templateInstall, ops templateOps, reason string) {
-	if ops != nil {
-		s.dropKey(ctx, ti, ops)
-	}
 	if reason == "" {
 		reason = "A step failed."
 	}
-	if err := s.store.SetTemplateState(ti.ID, "failed", reason, s.now()); err == nil {
+	if err := s.store.SetTemplateState(ti.ID, ti.State, "failed", reason, s.now()); err == nil {
 		s.audit(ti.AccountID, "template_install_failed", "stack "+ti.StackID+" install "+ti.ID)
+	}
+	if ops != nil {
+		s.dropKey(ctx, ti, ops)
 	}
 }
 
-// installKey is the install's own client key, made on first use.
+// installKey is the install's own client key, made on first use with the
+// grants its state needs, expiring on the stack after templateKeyTTL. A
+// key made for installing is revoked before a removing install gets its
+// own.
 func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templateOps) (string, error) {
-	if ti.KeySealed != nil {
-		if plain, err := s.sealer.Open(templateKeyAAD(ti.ID), ti.KeySealed); err == nil {
-			return string(plain), nil
+	removing := ti.State == "removing"
+	if ti.KeyName != "" {
+		if removing == strings.Contains(ti.KeyName, removeKeyMark) {
+			if plain, err := s.sealer.Open(templateKeyAAD(ti.ID), ti.KeySealed); err == nil {
+				return plain2s(plain), nil
+			}
 		}
-		// A key that cannot be opened is revoked and a new one made.
-		_ = ops.RevokeKey(ctx, ti.KeyName)
+		// The wrong kind, or one that cannot be opened: revoked first.
+		if err := ops.RevokeKey(ctx, ti.KeyName); err != nil && client.StatusCode(err) != 404 {
+			return "", err
+		}
+		if err := s.store.SetTemplateKey(ti.ID, "", nil); err != nil {
+			return "", err
+		}
+		ti.KeyName, ti.KeySealed = "", nil
 	}
 	bundles, err := ops.ListBundles(ctx)
 	if err != nil {
@@ -172,23 +256,26 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 			have[b.Name+":"+sc] = true
 		}
 	}
+	want, mark := templateInstallGrants, "-"
+	if removing {
+		want, mark = templateRemoveGrants, removeKeyMark
+	}
 	var grants []string
-	for _, g := range templateKeyGrants {
+	for _, g := range want {
 		if have[g] {
 			grants = append(grants, g)
 		}
 	}
-	name := "tmpl-" + ti.ID[:12] + "-" + newTemplateID()[:6]
-	plain, _, err := ops.CreateKey(ctx, name, grants)
+	name := "tmpl-" + ti.ID[:12] + mark + newTemplateID()[:6]
+	plain, _, err := ops.CreateKeyExpiring(ctx, name, grants, templateKeyTTL)
 	if err != nil {
 		return "", err
 	}
 	sealed, err := s.sealer.Seal(templateKeyAAD(ti.ID), []byte(plain))
-	if err != nil {
-		_ = ops.RevokeKey(ctx, name)
-		return "", err
+	if err == nil {
+		err = s.store.SetTemplateKey(ti.ID, name, sealed)
 	}
-	if err := s.store.SetTemplateKey(ti.ID, name, sealed); err != nil {
+	if err != nil {
 		_ = ops.RevokeKey(ctx, name)
 		return "", err
 	}
@@ -196,10 +283,14 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 	return plain, nil
 }
 
+func plain2s(b []byte) string { return string(b) }
+
 // templateKeyAAD binds a sealed install key to its install.
 func templateKeyAAD(id string) string { return "template-key/" + id }
 
-// dropKey revokes the install's key and forgets it.
+// dropKey revokes the install's key and forgets it. When the stack does
+// not answer, the key stays recorded and the next tick tries again (it
+// expires on the stack by itself after templateKeyTTL).
 func (s *Server) dropKey(ctx context.Context, ti templateInstall, ops templateOps) {
 	if ti.KeyName == "" {
 		return
@@ -246,21 +337,22 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 	case runUncluster:
 		return s.stepUncluster(ctx, ti, ops, sp)
 	case runForget:
-		return s.stepForget(ctx, ti, ops)
+		return s.stepForget(ctx, ti, ops, steps)
 	}
 	key, err := s.installKey(ctx, ti, ops)
 	if err != nil {
-		return toolProblem("The console could not make a key for the install's steps", err)
+		return stepResult{state: "running", ref: sp.Ref, detail: "The console could not get a key for the install's steps from the stack yet; trying again."}
 	}
 	switch sp.Kind {
 	case runRepo:
-		return s.stepRepo(ctx, ops, key, p, sp)
+		return s.stepRepo(ctx, ti, ops, key, p, sp)
 	case runDeploy:
 		d := stepOf(p, templates.StepDeploy, nth(steps, sp), func(st templates.Step) *templates.DeployStep { return st.Deploy })
 		if d == nil {
 			return stepResult{state: "failed", detail: "The plan has no such deploy step; this is a bug in hatchyard."}
 		}
-		_, err := ops.CallTool(ctx, key, "argocd.app_create", map[string]any{"name": d.App, "repo_url": d.RepoURL, "path": d.Path, "namespace": d.Namespace, "project": d.Project})
+		_, err := ops.CallTool(ctx, key, "argocd.app_create", map[string]any{"name": d.App, "repo_url": d.RepoURL, "path": d.Path,
+			"namespace": d.Namespace, "project": d.Project, "source_repo": d.SourceRepo})
 		if err != nil {
 			return toolProblem("ArgoCD did not take the application "+d.App, err)
 		}
@@ -268,16 +360,7 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 	case runBuild:
 		return s.stepBuild(ctx, ops, key, p, steps, sp)
 	case runUndeploy:
-		for _, st := range p.Steps {
-			if st.Kind != templates.StepDeploy {
-				continue
-			}
-			_, err := ops.CallTool(ctx, key, "argocd.app_delete", map[string]any{"name": st.Deploy.App, "cascade": false})
-			if err != nil && !strings.Contains(strings.ToLower(err.Error()), "not found") {
-				return toolProblem("ArgoCD did not remove the application "+st.Deploy.App, err)
-			}
-		}
-		return stepResult{state: "done", detail: "ArgoCD no longer deploys the install."}
+		return s.stepUndeploy(ctx, ops, key, p, sp)
 	}
 	return stepResult{state: "failed", detail: "The step " + sp.Kind + " is not one this console knows; update the console."}
 }
@@ -290,6 +373,9 @@ func (s *Server) stepCluster(ctx context.Context, ti *templateInstall, ops templ
 			return stepResult{state: "failed", detail: "The plan could not be made ready for the stack: " + sentence(err.Error())}
 		}
 		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "template", Action: "add", App: ti.AppID, Template: w, RequestedBy: "console:template"})
+		if client.StatusCode(err) == 409 && strings.Contains(err.Error(), "domain") {
+			return toolProblem("The stack did not take the request", err)
+		}
 		if client.StatusCode(err) == 409 {
 			return stepResult{state: "running", detail: "Waiting for another change to this install to finish."}
 		}
@@ -333,6 +419,46 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 	return stepResult{state: "running", detail: "Waiting for the stack's queue.", ref: sp.Ref}
 }
 
+// stepUndeploy deletes the install's ArgoCD applications with cascade
+// (ArgoCD deletes what they deployed, pods included, before the
+// application itself goes), then waits until none is left: only then may
+// the server take the namespace's limits and network rules away. The ref
+// is "deleting" once the deletes were asked.
+func (s *Server) stepUndeploy(ctx context.Context, ops templateOps, key string, p *templates.Plan, sp templateStep) stepResult {
+	var ours []string
+	for _, st := range p.Steps {
+		if st.Kind == templates.StepDeploy {
+			ours = append(ours, st.Deploy.App)
+		}
+	}
+	out, err := ops.CallTool(ctx, key, "argocd.app_list", map[string]any{})
+	if err != nil {
+		return stepResult{state: "running", ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
+	}
+	present := map[string]bool{}
+	items, _ := out["items"].([]any)
+	for _, it := range items {
+		meta, _ := it.(map[string]any)["metadata"].(map[string]any)
+		if n, _ := meta["name"].(string); slices.Contains(ours, n) {
+			present[n] = true
+		}
+	}
+	if len(present) == 0 {
+		return stepResult{state: "done", ref: sp.Ref, detail: "ArgoCD no longer deploys the install, and what it ran has stopped."}
+	}
+	if sp.Ref != "deleting" {
+		for _, n := range ours {
+			if !present[n] {
+				continue
+			}
+			if _, err := ops.CallTool(ctx, key, "argocd.app_delete", map[string]any{"name": n, "cascade": true}); err != nil {
+				return toolProblem("ArgoCD did not remove the application "+n, err)
+			}
+		}
+	}
+	return stepResult{state: "running", ref: "deleting", detail: "ArgoCD is stopping what the install runs; waiting until it is gone."}
+}
+
 func (s *Server) stepUncluster(ctx context.Context, ti *templateInstall, ops templateOps, sp templateStep) stepResult {
 	purge := strings.HasPrefix(sp.Ref, "purge")
 	if sp.Ref == "" || sp.Ref == "purge" {
@@ -355,9 +481,22 @@ func (s *Server) stepUncluster(ctx context.Context, ti *templateInstall, ops tem
 	return s.waitRequest(ctx, ops, sp, "The server could not remove the install")
 }
 
-func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templateOps) stepResult {
+// stepForget drops the install's credentials and the team's record of it.
+// After a remove that kept the data, the stack keeps its own record of
+// the install, which holds the kept data, until it is purged.
+func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templateOps, steps []templateStep) stepResult {
+	purged := false
+	for _, x := range steps {
+		if x.Kind == runUncluster && strings.HasPrefix(x.Ref, "purge") {
+			purged = true
+		}
+	}
+	kept := false
 	if err := ops.DeleteApp(ctx, ti.AppID); err != nil && client.StatusCode(err) != 404 {
-		return toolProblem("The stack did not forget the install", err)
+		if purged || client.StatusCode(err) != 409 {
+			return toolProblem("The stack did not forget the install", err)
+		}
+		kept = true // the stack keeps the record of the kept data
 	}
 	creds, err := s.store.AppCreds(ti.TeamID, ti.StackID, ti.AppID)
 	if err == nil {
@@ -366,13 +505,26 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 		}
 	}
 	_ = s.store.SetAppCreds(ti.TeamID, ti.StackID, ti.AppID, nil)
-	_ = s.store.DeleteStackApp(ti.TeamID, ti.StackID, ti.AppID)
-	return stepResult{state: "done", detail: "The repository stays in Gitea: it is your code."}
+	if !kept {
+		_ = s.store.DeleteStackApp(ti.TeamID, ti.StackID, ti.AppID)
+	}
+	if kept {
+		return stepResult{state: "done", detail: "Removed. Kept: its data on the server for 7 days (the app's page on this stack can delete it sooner), and its repository in Gitea, which is your code."}
+	}
+	if purged {
+		return stepResult{state: "done", detail: "Removed with its data. Kept: its repository in Gitea, which is your code."}
+	}
+	return stepResult{state: "done", detail: "Removed. Kept: its repository in Gitea, which is your code."}
 }
 
+// repoMarker is in the description of a repository an install made, so a
+// retry knows the repository is its own.
+func repoMarker(ti *templateInstall) string { return "hatchyard-install:" + ti.ID[:16] }
+
 // stepRepo creates the repository once and pushes the starter once. The
-// ref records how far it got: "created", then the commit.
-func (s *Server) stepRepo(ctx context.Context, ops templateOps, key string, p *templates.Plan, sp templateStep) stepResult {
+// ref records how far it got: "created" (written as soon as the repository
+// exists), then the starter commit.
+func (s *Server) stepRepo(ctx context.Context, ti *templateInstall, ops templateOps, key string, p *templates.Plan, sp templateStep) stepResult {
 	rs := stepOf(p, templates.StepRepo, 0, func(st templates.Step) *templates.RepoStep { return st.Repo })
 	if rs == nil {
 		return stepResult{state: "failed", detail: "The plan has no repository step; this is a bug in hatchyard."}
@@ -380,23 +532,42 @@ func (s *Server) stepRepo(ctx context.Context, ops templateOps, key string, p *t
 	full := rs.Org + "/" + rs.Name
 	if sp.Ref == "" {
 		_, err := ops.CallTool(ctx, key, "gitea.create_org_repo", map[string]any{"org": rs.Org,
-			"body": map[string]any{"name": rs.Name, "private": true, "auto_init": true, "default_branch": "main"}})
+			"body": map[string]any{"name": rs.Name, "private": true, "auto_init": true, "default_branch": "main",
+				"description": "Starter code of the " + p.Template + " template (" + repoMarker(ti) + ")"}})
 		if err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "already exist") || strings.Contains(err.Error(), "409") {
-				return stepResult{state: "failed", detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone. Remove the install and choose another name."}
+			// Made by an earlier turn of this install that did not record it?
+			cur, gerr := ops.CallTool(ctx, key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
+			if desc, _ := cur["description"].(string); gerr != nil || !strings.Contains(desc, repoMarker(ti)) {
+				if gerr == nil {
+					return stepResult{state: "failed", detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone. Remove the install and choose another name."}
+				}
+				return toolProblem("Gitea did not create the repository "+full, err)
 			}
-			return toolProblem("Gitea did not create the repository "+full, err)
 		}
 		sp.Ref = "created"
+		if err := s.store.SetTemplateStep(ti.ID, ti.State, sp.Idx, "running", "Created "+full+".", sp.Ref, s.now()); err != nil {
+			return stepResult{state: "running", ref: sp.Ref}
+		}
 	}
 	if sp.Ref != "created" {
 		return stepResult{state: "done", ref: sp.Ref, detail: "The starter code is in " + full + "."}
+	}
+	message := "Starter code from the " + p.Template + " template"
+	// Pushed by an earlier turn that did not record it: the branch's head is
+	// the starter commit.
+	if b, err := ops.CallTool(ctx, key, "gitea.repo_get_branch", map[string]any{"owner": rs.Org, "repo": rs.Name, "branch": "main"}); err == nil {
+		c, _ := b["commit"].(map[string]any)
+		if msg, _ := c["message"].(string); strings.HasPrefix(strings.TrimSpace(msg), message) {
+			if sha := commitOf(b, "id"); sha != "" {
+				return stepResult{state: "done", ref: sha, detail: "The starter code is in " + full + "."}
+			}
+		}
 	}
 	files, err := s.starterFiles(p.Template, rs)
 	if err != nil {
 		return stepResult{state: "failed", ref: sp.Ref, detail: sentence(err.Error())}
 	}
-	var ops_ []map[string]any
+	var changes []map[string]any
 	for _, f := range files {
 		op := map[string]any{"operation": "create", "path": f.path, "content": base64.StdEncoding.EncodeToString(f.data)}
 		if f.path == "README.md" {
@@ -406,40 +577,39 @@ func (s *Server) stepRepo(ctx context.Context, ops templateOps, key string, p *t
 				op["operation"], op["sha"] = "update", sha
 			}
 		}
-		ops_ = append(ops_, op)
+		changes = append(changes, op)
 	}
 	out, err := ops.CallTool(ctx, key, "gitea.repo_change_files", map[string]any{"owner": rs.Org, "repo": rs.Name,
-		"body": map[string]any{"files": ops_, "branch": "main", "message": "Starter code from the " + p.Template + " template"}})
+		"body": map[string]any{"files": changes, "branch": "main", "message": message}})
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "already exist") {
-			// A turn that pushed but did not record it: read the commit.
-			if b, err := ops.CallTool(ctx, key, "gitea.repo_get_branch", map[string]any{"owner": rs.Org, "repo": rs.Name, "branch": "main"}); err == nil {
-				if sha := commitOf(b, "id"); sha != "" {
-					return stepResult{state: "done", ref: sha, detail: "The starter code is in " + full + "."}
-				}
-			}
-		}
 		return stepResult{state: "failed", ref: sp.Ref, detail: "Gitea did not take the starter code: " + shorten(sentence(err.Error()))}
 	}
 	sha := commitOf(out, "sha")
 	if sha == "" {
 		return stepResult{state: "failed", ref: sp.Ref, detail: "Gitea took the starter code but did not say which commit it made."}
 	}
-	return stepResult{state: "done", ref: sha, detail: "The starter code is in " + full + "."}
+	return stepResult{state: "done", ref: sha, detail: "The starter code is in " + full + "; its push started the build."}
 }
 
 func commitOf(m map[string]any, field string) string {
 	c, _ := m["commit"].(map[string]any)
 	v, _ := c[field].(string)
-	if len(v) != 40 {
+	if !isSHA(v) {
 		return ""
+	}
+	return v
+}
+
+func isSHA(v string) bool {
+	if len(v) != 40 {
+		return false
 	}
 	for _, r := range v {
 		if !strings.ContainsRune("0123456789abcdef", r) {
-			return ""
+			return false
 		}
 	}
-	return v
+	return true
 }
 
 type starterFile struct {
@@ -486,56 +656,88 @@ func (s *Server) starterFiles(tmpl string, rs *templates.RepoStep) ([]starterFil
 	return out, nil
 }
 
-// stepBuild starts the first build once, waits for it, then waits for
-// ArgoCD to have the new version healthy. The ref is "q:<queue id>", then
-// "built".
+// statusOf is one commit status context's state and description.
+func statusOf(out map[string]any, context string) (string, string) {
+	list, _ := out["statuses"].([]any)
+	for _, x := range list {
+		st, _ := x.(map[string]any)
+		if c, _ := st["context"].(string); c == context {
+			state, _ := st["status"].(string)
+			if state == "" {
+				state, _ = st["state"].(string)
+			}
+			desc, _ := st["description"].(string)
+			return state, desc
+		}
+	}
+	return "", ""
+}
+
+// stepBuild follows the pipeline the push started: no build is started
+// here. It reads the head commit of main once (ref "sha:<commit>"), so a
+// retry after a fix follows the newest push; waits for that commit's
+// hatchyard/audit and hatchyard/build statuses in Gitea; then (ref
+// "built:<commit>") for the ArgoCD application to run that commit
+// (hatchyard.dev/deployed-sha) Healthy and Synced.
 func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
 	b := stepOf(p, templates.StepBuild, nth(steps, sp), func(st templates.Step) *templates.BuildStep { return st.Build })
-	if b == nil {
+	d := stepOf(p, templates.StepDeploy, nth(steps, sp), func(st templates.Step) *templates.DeployStep { return st.Deploy })
+	if b == nil || d == nil {
 		return stepResult{state: "failed", detail: "The plan has no such build step; this is a bug in hatchyard."}
 	}
-	sha := ""
-	for _, x := range steps {
-		if x.Kind == runRepo {
-			sha = x.Ref
-		}
-	}
+	owner, repo, _ := strings.Cut(b.Repo, "/")
 	switch {
 	case sp.Ref == "":
-		out, err := ops.CallTool(ctx, key, "jenkins.build_start", map[string]any{"REPO_FULL_NAME": b.Repo, "SHA": sha, "REF": b.Ref, "APP": b.App})
+		br, err := ops.CallTool(ctx, key, "gitea.repo_get_branch", map[string]any{"owner": owner, "repo": repo, "branch": "main"})
+		sha := commitOf(br, "id")
+		if err != nil || sha == "" {
+			return stepResult{state: "running", detail: "Gitea could not be read just now; trying again."}
+		}
+		return stepResult{state: "running", detail: "Waiting for the pipeline to check the code…", ref: "sha:" + sha}
+	case strings.HasPrefix(sp.Ref, "sha:"):
+		sha := strings.TrimPrefix(sp.Ref, "sha:")
+		out, err := ops.CallTool(ctx, key, "gitea.repo_get_combined_status_by_ref", map[string]any{"owner": owner, "repo": repo, "ref": sha})
 		if err != nil {
-			return toolProblem("Jenkins did not start the build of "+b.Component, err)
+			return stepResult{state: "running", ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}
 		}
-		id, ok := out["queue_id"].(float64)
-		if !ok || id <= 0 {
-			return stepResult{state: "failed", detail: "Jenkins started the build but did not say how to follow it."}
+		audit, auditWhy := statusOf(out, "hatchyard/audit")
+		build, buildWhy := statusOf(out, "hatchyard/build")
+		switch {
+		case audit == "failure" || audit == "error":
+			return stepResult{state: "failed", ref: sp.Ref, detail: "The security check of the code did not pass (" + shorten(strings.TrimSuffix(auditWhy, ".")) +
+				"). Ask your AI to read it with scans.latest and fix it, push the fix, then try again."}
+		case build == "failure" || build == "error":
+			return stepResult{state: "failed", ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + shorten(strings.TrimSuffix(buildWhy, ".")) +
+				"). Ask your AI to read the build log with jenkins.builds_list and jenkins.build_log, fix it and push, then try again."}
+		case build == "success":
+			return stepResult{state: "running", ref: "built:" + sha, detail: "Built and scanned. Waiting for ArgoCD to run " + b.Component + "…"}
+		case build != "":
+			return stepResult{state: "running", ref: sp.Ref, detail: "Building, scanning and releasing…"}
+		case audit == "success":
+			return stepResult{state: "running", ref: sp.Ref, detail: "The code passed its check; waiting for the build to start…"}
 		}
-		return stepResult{state: "running", detail: "Building " + b.Component + "…", ref: "q:" + strconv.Itoa(int(id))}
-	case strings.HasPrefix(sp.Ref, "q:"):
-		id, _ := strconv.Atoi(strings.TrimPrefix(sp.Ref, "q:"))
-		out, err := ops.CallTool(ctx, key, "jenkins.build_wait", map[string]any{"queue_id": id, "timeout_seconds": 20})
+		return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for the pipeline to check the code…"}
+	case strings.HasPrefix(sp.Ref, "built:"):
+		sha := strings.TrimPrefix(sp.Ref, "built:")
+		out, err := ops.CallTool(ctx, key, "argocd.app_get", map[string]any{"name": d.App})
 		if err != nil {
-			return stepResult{state: "running", detail: "Building " + b.Component + "… (Jenkins could not be read just now)", ref: sp.Ref}
+			return stepResult{state: "running", ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
 		}
-		if out["state"] != "finished" {
-			return stepResult{state: "running", detail: "Building " + b.Component + "…", ref: sp.Ref}
+		meta, _ := out["metadata"].(map[string]any)
+		notes, _ := meta["annotations"].(map[string]any)
+		status, _ := out["status"].(map[string]any)
+		health, _ := status["health"].(map[string]any)
+		syncSt, _ := status["sync"].(map[string]any)
+		h, _ := health["status"].(string)
+		sy, _ := syncSt["status"].(string)
+		if notes["hatchyard.dev/deployed-sha"] == sha && h == "Healthy" && sy == "Synced" {
+			return stepResult{state: "done", ref: sp.Ref, detail: b.Component + " runs."}
 		}
-		if r, _ := out["result"].(string); r != "SUCCESS" {
-			return stepResult{state: "failed", ref: sp.Ref, detail: "The first build of " + b.Component + " did not pass (" + shorten(strings.ToLower(r)) +
-				"). Ask your AI to read the build log with jenkins.build_log and fix it, then try again."}
+		detail := "Waiting for ArgoCD to run the new version…"
+		if h == "Degraded" {
+			detail = "ArgoCD reports " + b.Component + " as not healthy yet; waiting. Ask your AI to look with argocd.app_get if this stays."
 		}
-		return stepResult{state: "running", detail: "Built. Waiting for ArgoCD to run the new version…", ref: "built"}
+		return stepResult{state: "running", ref: sp.Ref, detail: detail}
 	}
-	d := stepOf(p, templates.StepDeploy, nth(steps, sp), func(st templates.Step) *templates.DeployStep { return st.Deploy })
-	if d == nil {
-		return stepResult{state: "done", ref: sp.Ref}
-	}
-	out, err := ops.CallTool(ctx, key, "argocd.deploy_and_wait", map[string]any{"name": d.App, "repo_url": d.RepoURL, "path": d.Path, "namespace": d.Namespace, "timeout_seconds": 20})
-	if err != nil {
-		return toolProblem("ArgoCD could not run "+b.Component, err)
-	}
-	if out["state"] != "healthy" {
-		return stepResult{state: "running", detail: "Waiting for ArgoCD to run the new version…", ref: sp.Ref}
-	}
-	return stepResult{state: "done", detail: b.Component + " runs.", ref: sp.Ref}
+	return stepResult{state: "running", detail: "Waiting for the pipeline to check the code…"}
 }

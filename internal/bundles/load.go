@@ -348,6 +348,9 @@ func (p *parser) checkPaths(m *Manifest) {
 	for i, f := range m.Install.Manifests {
 		check("install.manifests", []string{"install", "manifests", strconv.Itoa(i)}, f)
 	}
+	for i, f := range m.Install.AfterHelm {
+		check("install.afterHelm", []string{"install", "afterHelm", strconv.Itoa(i)}, f)
+	}
 	if m.Setup != nil {
 		check("setup.job", []string{"setup", "job"}, m.Setup.Job)
 	}

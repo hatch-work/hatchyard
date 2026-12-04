@@ -257,26 +257,31 @@ ALTER TABLE stack_apps ADD COLUMN setup_sealed BLOB;
 	`
 -- Template installs the console runs step by step. The plan (no values) and
 -- each step's state live here, so a restart carries on where it stopped.
--- The key the steps call tools with is made for the install, sealed under
--- the master key, and revoked when the install is done or fails for good.
+-- The key the steps call tools with is made for the install, expires on the
+-- stack after two hours, is sealed under the master key, and is revoked
+-- when the install is done or fails (retried every tick until the stack
+-- says so).
 CREATE TABLE template_installs (
   id          TEXT PRIMARY KEY,             -- 32 hex, the console's own
   team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   stack_id    TEXT NOT NULL,                -- the gateway's install id
-  install_row TEXT NOT NULL,                -- the account's installs.id
-  account_id  INTEGER NOT NULL,             -- who started it; its install row is used
+  stack_url   TEXT NOT NULL,                -- the gateway's address: with stack_id, any team member's row reaches it
+  install_row TEXT NOT NULL,                -- the account's installs.id, tried first
+  account_id  INTEGER NOT NULL,             -- who started it
   template    TEXT NOT NULL,
   name        TEXT NOT NULL,
   app_id      TEXT NOT NULL,                -- the gateway's app id
   plan_json   TEXT NOT NULL,
   state       TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done', 'removing', 'removed')),
   reason      TEXT NOT NULL DEFAULT '',
-  key_name    TEXT NOT NULL DEFAULT '',
+  key_name    TEXT NOT NULL DEFAULT '',     -- made on stack_id; revoked there
   key_sealed  BLOB,
+  started_at  TEXT NOT NULL,                -- this run (install, retry or remove) began
   created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL,
-  UNIQUE (stack_id, name)
+  updated_at  TEXT NOT NULL
 );
+-- A removed install frees its name.
+CREATE UNIQUE INDEX template_installs_name ON template_installs(stack_id, name) WHERE state <> 'removed';
 CREATE TABLE template_steps (
   install_id TEXT NOT NULL REFERENCES template_installs(id) ON DELETE CASCADE,
   idx        INTEGER NOT NULL,
@@ -285,6 +290,7 @@ CREATE TABLE template_steps (
   state      TEXT NOT NULL CHECK (state IN ('waiting', 'running', 'done', 'failed')),
   detail     TEXT NOT NULL DEFAULT '',
   ref        TEXT NOT NULL DEFAULT '',      -- a request id, commit or build queue id; never a value
+  started_at TEXT NOT NULL DEFAULT '',      -- when it first ran this time
   updated_at TEXT NOT NULL,
   PRIMARY KEY (install_id, idx)
 );

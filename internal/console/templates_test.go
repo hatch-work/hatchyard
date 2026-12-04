@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
@@ -34,14 +36,20 @@ func addTemplateInstallRow(t *testing.T, e *testEnv, accountID int64, installRow
 }
 
 // fakeTools is the stack's tools for the runner: the fake gateway for the
-// queue and keys, and answers of Gitea, ArgoCD and Jenkins made here.
+// queue and keys, and a Gitea, ArgoCD and pipeline made here. A push to
+// main runs the pipeline at once: buildRes decides its outcome, and a
+// passing build deploys the commit to every application.
 type fakeTools struct {
 	templateOps
 	mu       sync.Mutex
 	calls    []string
 	keys     []string
-	buildRes string
-	buildErr error
+	buildRes string            // SUCCESS, FAILURE or "" (still running)
+	repos    map[string]string // name -> description
+	head     string            // main's head commit
+	headMsg  string
+	apps     map[string]map[string]any // ArgoCD applications by name
+	pushes   int
 }
 
 func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[string]any) (map[string]any, error) {
@@ -49,32 +57,111 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, name)
 	f.keys = append(f.keys, key)
+	if f.repos == nil {
+		f.repos, f.apps = map[string]string{}, map[string]map[string]any{}
+	}
 	switch name {
+	case "gitea.org_list_repos":
+		var items []any
+		for n := range f.repos {
+			items = append(items, map[string]any{"name": n})
+		}
+		return map[string]any{"items": items}, nil
 	case "gitea.create_org_repo":
-		return map[string]any{"name": args["body"].(map[string]any)["name"]}, nil
+		body := args["body"].(map[string]any)
+		n := body["name"].(string)
+		if _, ok := f.repos[n]; ok {
+			return nil, errors.New("The repository with the same name already exists.")
+		}
+		f.repos[n], _ = body["description"].(string)
+		f.head, f.headMsg = strings.Repeat("a", 40), "Initial commit"
+		return map[string]any{"name": n}, nil
+	case "gitea.repo_get":
+		d, ok := f.repos[args["repo"].(string)]
+		if !ok {
+			return nil, errors.New("not found")
+		}
+		return map[string]any{"description": d}, nil
+	case "gitea.repo_get_branch":
+		return map[string]any{"commit": map[string]any{"id": f.head, "message": f.headMsg + "\n"}}, nil
+	case "gitea.repo_get_contents":
+		return nil, errors.New("not found")
 	case "gitea.repo_change_files":
-		return map[string]any{"commit": map[string]any{"sha": strings.Repeat("c", 40)}}, nil
+		f.pushes++
+		f.head = strings.Repeat("c", 39) + string(rune('0'+f.pushes))
+		f.headMsg = args["body"].(map[string]any)["message"].(string)
+		return map[string]any{"commit": map[string]any{"sha": f.head}}, nil
+	case "gitea.repo_get_combined_status_by_ref":
+		var st []any
+		if args["ref"] == f.head && f.buildRes != "" {
+			st = append(st, map[string]any{"context": "hatchyard/audit", "status": "success"})
+			res := map[string]string{"SUCCESS": "success", "FAILURE": "failure"}[f.buildRes]
+			st = append(st, map[string]any{"context": "hatchyard/build", "status": res, "description": "Not built: the Dockerfile has no FROM line"})
+		}
+		return map[string]any{"statuses": st}, nil
 	case "argocd.app_create":
-		if args["project"] != "app-guests" {
-			return nil, errors.New("wrong project")
+		if args["project"] != "app-guests" || args["source_repo"] != "yard/guests" || args["name"] != "yard-guests" {
+			return nil, errors.New("wrong application")
 		}
+		f.apps[args["name"].(string)] = map[string]any{"metadata": map[string]any{"name": args["name"], "annotations": map[string]any{"hatchyard.dev/source-repo": args["source_repo"]}}}
 		return map[string]any{"created": true}, nil
-	case "jenkins.build_start":
-		if args["SHA"] != strings.Repeat("c", 40) {
-			return nil, errors.New("wrong commit")
+	case "argocd.app_list":
+		var items []any
+		for _, a := range f.apps {
+			items = append(items, a)
 		}
-		return map[string]any{"queue_id": float64(7)}, nil
-	case "jenkins.build_wait":
-		if f.buildErr != nil {
-			return nil, f.buildErr
+		return map[string]any{"items": items}, nil
+	case "argocd.app_get":
+		a, ok := f.apps[args["name"].(string)]
+		if !ok {
+			return nil, errors.New("not found")
 		}
-		return map[string]any{"state": "finished", "result": f.buildRes}, nil
-	case "argocd.deploy_and_wait":
-		return map[string]any{"state": "healthy"}, nil
+		if f.buildRes == "SUCCESS" {
+			// The pipeline deployed main's head.
+			a["metadata"].(map[string]any)["annotations"].(map[string]any)["hatchyard.dev/deployed-sha"] = f.head
+		}
+		return map[string]any{"metadata": a["metadata"], "status": map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}}, nil
 	case "argocd.app_delete":
+		if args["cascade"] != true {
+			return nil, errors.New("not with cascade")
+		}
+		delete(f.apps, args["name"].(string))
 		return map[string]any{}, nil
 	}
 	return nil, errors.New("no tool " + name)
+}
+
+func (f *fakeTools) called(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
+}
+
+// runKeys are the keys the runner made (not the plan's read keys).
+func runKeys(g *fakeGateway) []gateway.Key {
+	var out []gateway.Key
+	for _, k := range g.keyReqs {
+		if !strings.HasPrefix(k.Name, "tmpl-plan-") {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func runRevoked(g *fakeGateway) []string {
+	var out []string
+	for _, k := range g.revoked {
+		if !strings.HasPrefix(k, "tmpl-plan-") {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func templateSetup(t *testing.T) (*testEnv, *browser, *fakeGateway, *fakeTools, string) {
@@ -87,7 +174,7 @@ func templateSetup(t *testing.T) (*testEnv, *browser, *fakeGateway, *fakeTools, 
 		{Name: "rollouts", Revision: 1},
 	}
 	e.srv.stackDomain = func(*Install) string { return "example.com" }
-	f := &fakeTools{buildRes: "SUCCESS"}
+	f := &fakeTools{buildRes: "SUCCESS", repos: map[string]string{}, apps: map[string]map[string]any{}}
 	e.srv.templateOpsFor = func(in *Install) (templateOps, bool) {
 		c, ok := e.srv.installClient(in)
 		if !ok {
@@ -142,6 +229,17 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 		t.Fatalf("puts %+v", g.secretPuts)
 	}
 
+	// The plan read what the stack has, with a read-only key it revoked.
+	for _, k := range g.keyReqs {
+		if strings.HasPrefix(k.Name, "tmpl-plan-") && strings.Join(k.Grants, ",") != "gitea:read,argocd:read" {
+			t.Fatalf("plan key %+v", k)
+		}
+	}
+	if len(g.keyReqs) == 0 || len(g.revoked) != len(g.keyReqs) || f.called("gitea.org_list_repos") == 0 || f.called("argocd.app_list") == 0 {
+		t.Fatalf("plan keys %+v revoked %v calls %v", g.keyReqs, g.revoked, f.calls)
+	}
+	f.calls = nil
+
 	ctx := context.Background()
 	e.srv.AdvanceTemplates(ctx)
 	if len(g.queued) != 1 || g.queued[0].Kind != "template" || g.queued[0].Template == nil || g.queued[0].Template.Namespace != "app-guests" {
@@ -159,27 +257,32 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 	}
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
-	want := []string{"gitea.create_org_repo", "gitea.repo_change_files", "argocd.app_create", "jenkins.build_start"}
-	if strings.Join(f.calls, ",") != strings.Join(want, ",") {
+	// The application first, named and marked for the repository; then the
+	// repository and the push, which runs the pipeline; nothing starts a
+	// build by hand.
+	calls := strings.Join(f.calls, ",")
+	if !strings.HasPrefix(calls, "argocd.app_create,gitea.create_org_repo,") || !strings.Contains(calls, "gitea.repo_change_files") || strings.Contains(calls, "jenkins.") {
 		t.Fatalf("calls %v", f.calls)
 	}
-	// The install's own key, never the operator key.
-	if len(g.keyReqs) != 1 || !strings.HasPrefix(g.keyReqs[0].Name, "tmpl-") || strings.Contains(strings.Join(g.keyReqs[0].Grants, ","), "operator") {
-		t.Fatalf("keys %+v", g.keyReqs)
+	// The install's own key, never the operator key, and no more than it needs.
+	keys := runKeys(g)
+	if len(keys) != 1 || !strings.HasPrefix(keys[0].Name, "tmpl-") || strings.Join(keys[0].Grants, ",") != "argocd:deploy,argocd:read,gitea:read,gitea:write" {
+		t.Fatalf("keys %+v", keys)
 	}
 	for _, k := range f.keys {
 		if k == gwKeyA || k == "" {
 			t.Fatal("a tool was called with the operator key")
 		}
 	}
-	e.srv.AdvanceTemplates(ctx)
-	e.srv.AdvanceTemplates(ctx)
+	for range 3 {
+		e.srv.AdvanceTemplates(ctx)
+	}
 	page = a.do("GET", loc, nil).Body.String()
 	if !strings.Contains(page, "live at https://guests.example.com") || !strings.Contains(page, "Ask your AI") {
 		t.Fatalf("done page: %s", page)
 	}
-	if len(g.revoked) != 1 || g.revoked[0] != g.keyReqs[0].Name {
-		t.Fatalf("revoked %v", g.revoked)
+	if r := runRevoked(g); len(r) != 1 || r[0] != keys[0].Name {
+		t.Fatalf("revoked %v", r)
 	}
 	// No id or address of the server on the page.
 	for _, hidden := range []string{gwInstallID, g.apps[0].ID, "127.0.0.1"} {
@@ -192,19 +295,110 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 		t.Fatalf("list: %s", list)
 	}
 
-	// Remove: ArgoCD first, then the server's part, then the record.
-	rec := a.do("POST", loc+"/remove", url.Values{"csrf": {a.csrf(loc)}, "confirm": {"guests"}})
+	// Remove: ArgoCD first, with cascade, and only once its applications
+	// are gone the server's part, then the record.
+	rec := a.do("POST", loc+"/remove", url.Values{"csrf": {a.csrf(loc)}, "confirm": {"guests"}, "purge": {"1"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("remove: %d %s", rec.Code, rec.Body.String())
 	}
+	queued := len(g.queued)
 	e.srv.AdvanceTemplates(ctx)
-	if last := g.queued[len(g.queued)-1]; last.Kind != "template" || last.Action != "remove" || last.Template != nil {
+	if len(g.queued) != queued || f.called("argocd.app_delete") != 1 {
+		t.Fatalf("the server's part ran before ArgoCD's: %v", f.calls)
+	}
+	// A removing install's key may delete applications; the install's may not.
+	keys = runKeys(g)
+	if len(keys) != 2 || !strings.Contains(keys[1].Name, "-rm-") || strings.Join(keys[1].Grants, ",") != "argocd:admin,argocd:read" {
+		t.Fatalf("remove key %+v", keys)
+	}
+	e.srv.AdvanceTemplates(ctx)
+	if last := g.queued[len(g.queued)-1]; last.Kind != "template" || last.Action != "remove" || last.Template != nil || !last.Purge {
 		t.Fatalf("remove request %+v", last)
 	}
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
-	if !strings.Contains(a.do("GET", loc, nil).Body.String(), "removed") || len(g.appDeletes) != 1 {
+	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "removed") || len(g.appDeletes) != 1 {
 		t.Fatalf("not removed; deletes %v", g.appDeletes)
+	}
+	// A removed install frees its name.
+	f.repos = map[string]string{}
+	installGuests(t, e, a, id)
+}
+
+// A remove that keeps the data finishes, and says what was kept.
+func TestTemplateRemoveKeepsTheData(t *testing.T) {
+	e, a, g, _, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	for range 4 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if rec := a.do("POST", loc+"/remove", url.Values{"csrf": {a.csrf(loc)}, "confirm": {"guests"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	g.appDeleteRefuse = http.StatusConflict
+	for range 2 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	g.finishRequests("done", "")
+	e.srv.AdvanceTemplates(ctx)
+	page := a.do("GET", loc, nil).Body.String()
+	if !strings.Contains(page, "removed") || !strings.Contains(page, "Kept: its data on the server for 7 days") {
+		t.Fatalf("page: %s", page)
+	}
+}
+
+// A step that runs too long stops the install with a plain reason, and
+// one install that is stuck does not stop the others.
+func TestTemplateStepDeadline(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	f.buildRes = "" // the pipeline never reports
+	e.srv.AdvanceTemplates(ctx)
+	e.srv.AdvanceTemplates(ctx)
+	e.clock.Advance(31 * time.Minute)
+	e.srv.AdvanceTemplates(ctx)
+	page := a.do("GET", loc, nil).Body.String()
+	if !strings.Contains(page, "did not finish within 30 minutes") || !strings.Contains(page, "Try again") {
+		t.Fatalf("page: %s", page)
+	}
+	if len(runRevoked(g)) != 1 {
+		t.Fatalf("revoked %v", g.revoked)
+	}
+}
+
+// A key the stack would not revoke is tried again on every tick.
+func TestTemplateKeyRevokeIsRetried(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	f.buildRes = "FAILURE"
+	g.revokeFail = true
+	for range 3 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	var keyName string
+	e.store.db.QueryRow(`SELECT key_name FROM template_installs`).Scan(&keyName)
+	if keyName == "" {
+		t.Fatal("the key was forgotten without being revoked")
+	}
+	g.revokeFail = false
+	e.srv.AdvanceTemplates(ctx)
+	e.store.db.QueryRow(`SELECT key_name FROM template_installs`).Scan(&keyName)
+	if keyName != "" || !slices.Contains(g.revoked, runKeys(g)[0].Name) {
+		t.Fatalf("not revoked: %q %v", keyName, g.revoked)
+	}
+	for _, k := range g.keyTTLs {
+		if k <= 0 || k > 7200 {
+			t.Fatalf("a key without a short expiry: %v", g.keyTTLs)
+		}
 	}
 }
 
@@ -221,13 +415,14 @@ func TestTemplateInstallStopsWithAPlainReasonAndRetries(t *testing.T) {
 	if !strings.Contains(page, "did not pass") || !strings.Contains(page, "Try again from the failed step") || strings.Contains(page, `http-equiv="refresh"`) {
 		t.Fatalf("failed page: %s", page)
 	}
-	if len(g.revoked) != 1 {
+	if len(runRevoked(g)) != 1 {
 		t.Fatalf("the key of a stopped install was not revoked: %v", g.revoked)
 	}
 	f.buildRes = "SUCCESS"
 	if rec := a.do("POST", loc+"/retry", url.Values{"csrf": {a.csrf(loc)}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("retry: %d", rec.Code)
 	}
+	e.srv.AdvanceTemplates(ctx)
 	e.srv.AdvanceTemplates(ctx)
 	e.srv.AdvanceTemplates(ctx)
 	e.srv.AdvanceTemplates(ctx)

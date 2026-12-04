@@ -118,6 +118,7 @@ func TestRules(t *testing.T) {
 		{"fixed secret by name", "${input.stripe_key}", "hunter2", templates.RuleSecret, 19},
 		{"credential type", "type: smtp", "type: stripe.key", templates.RuleCredential, 22},
 		{"credential field", "SMTP_PASSWORD: password", "SMTP_PASSWORD: pass", templates.RuleCredential, 22},
+		{"credential type twice", "SMTP_PASSWORD: password } }", "SMTP_PASSWORD: password } }\n  - { type: smtp, for: web, env: { MAIL_HOST: host } }", templates.RuleCredential, 0},
 		{"pipeline", "credentials:", "pipeline: { on_push: [deploy] }\ncredentials:", templates.RulePipeline, 21},
 		{"ai tool", "[gitea, jenkins, argocd, apps]", "[gitea, shell]", templates.RuleAI, 24},
 		{"todo", "recipe: postgres", "recipe: TODO-pick-a-recipe", templates.RuleTODO, 12},
@@ -231,7 +232,7 @@ func TestWebsitePlan(t *testing.T) {
 		t.Errorf("kind %v", ro["kind"])
 	}
 	rf := repo.Files["deploy/rollout.yaml"]
-	for _, s := range []string{"image: gitea.acme.example/yard/site", "runAsUser: 65532", "readOnlyRootFilesystem: true", "mountPath: /var/log/nginx", "previewService: acme-preview", "name: web-env",
+	for _, s := range []string{"image: registry.registry.svc.cluster.local:5000/yard/site", "runAsUser: 65532", "readOnlyRootFilesystem: true", "mountPath: /var/log/nginx", "previewService: acme-preview", "name: web-env",
 		"ephemeral-storage: 1Gi", "sizeLimit: 256Mi", "livenessProbe:", "privileged: false", "runAsNonRoot: true", "drop:"} {
 		if !strings.Contains(rf, s) {
 			t.Errorf("rollout lacks %q:\n%s", s, rf)
@@ -243,10 +244,10 @@ func TestWebsitePlan(t *testing.T) {
 		t.Errorf("hosts step %+v", hs)
 	}
 	d := p.Steps[5].Deploy
-	if d.App != "acme" || d.Project != "app-acme" || d.Path != "deploy" || d.Namespace != "app-acme" || d.RepoURL != "https://gitea.acme.example/yard/site.git" {
+	if d.App != "yard-site" || d.SourceRepo != "yard/site" || d.Project != "app-acme" || d.Path != "deploy" || d.Namespace != "app-acme" || d.RepoURL != "https://gitea.acme.example/yard/site.git" {
 		t.Errorf("deploy %+v", d)
 	}
-	if b := p.Steps[7].Build; b.Repo != "yard/site" || b.App != "acme" {
+	if b := p.Steps[7].Build; b.Repo != "yard/site" || b.App != "yard-site" {
 		t.Errorf("build %+v", b)
 	}
 	if !strings.HasPrefix(p.Done, "Your website is live at https://www.acme.example.") || !strings.Contains(p.Done, "homepage") {
@@ -350,7 +351,11 @@ func TestPlanRefusesReservedAndTakenNames(t *testing.T) {
 	if _, err := tp.Plan(in); err == nil {
 		t.Error("an install over an existing app was accepted")
 	}
-	in.Taken = templates.Taken{ArgoApps: []string{"acme"}}
+	in.Taken = templates.Taken{ArgoApps: []string{"yard-site"}}
+	if p, err := tp.Plan(in); err != nil || len(p.Notes) == 0 {
+		t.Errorf("a taken application of the template's repository did not fall back to the install's own: %v", err)
+	}
+	in.Taken = templates.Taken{ArgoApps: []string{"yard-site", "yard-acme"}}
 	if _, err := tp.Plan(in); err == nil {
 		t.Error("an existing ArgoCD application was reused")
 	}

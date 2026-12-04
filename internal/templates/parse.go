@@ -630,8 +630,16 @@ func (p *parser) checkWiring(t *Template) {
 }
 
 func (p *parser) checkCredentials(t *Template) {
+	// An install binds one credential per type, and stores its values as
+	// <type>.<field>: two entries of one type would share (and overwrite)
+	// those values, so a type is listed once.
+	seenType := map[string]int{}
 	for i, cr := range t.Credentials {
 		loc := []string{"credentials", strconv.Itoa(i)}
+		if j, dup := seenType[cr.Type]; dup {
+			p.at(RuleCredential, fmt.Sprintf("credentials[%d] is a second %s credential (credentials[%d] is the first); an install binds one credential per type, so list it once", i, cr.Type, j), append(loc, "type")...)
+		}
+		seenType[cr.Type] = i
 		fields, ok := p.types.Fields(cr.Type)
 		if !ok {
 			p.at(RuleCredential, fmt.Sprintf("%s is not a credential type this Hatchyard knows", cr.Type), append(loc, "type")...)

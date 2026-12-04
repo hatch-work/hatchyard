@@ -20,8 +20,8 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
-// toolTimeout bounds one tool call; build_wait and deploy_and_wait are
-// called with shorter waits of their own.
+// toolTimeout bounds one tool call; the runner never asks a tool to wait
+// (it polls instead).
 const toolTimeout = 90 * time.Second
 
 // templateOps is the stack as a template install's steps see it.
@@ -31,7 +31,7 @@ type templateOps interface {
 	ListApps(ctx context.Context) ([]gateway.App, error)
 	ListBundles(ctx context.Context) ([]gateway.Bundle, error)
 	DeleteApp(ctx context.Context, id string) error
-	CreateKey(ctx context.Context, name string, grants []string) (string, gateway.Key, error)
+	CreateKeyExpiring(ctx context.Context, name string, grants []string, ttl time.Duration) (string, gateway.Key, error)
 	RevokeKey(ctx context.Context, name string) error
 	// CallTool calls one gateway tool (<bundle>.<operation>) with key and
 	// returns its JSON answer.
@@ -96,11 +96,25 @@ func (o liveOps) CallTool(ctx context.Context, key, name string, args map[string
 	if res.IsError {
 		return nil, errors.New(text)
 	}
+	return toolAnswer(text), nil
+}
+
+// toolAnswer is a tool's JSON answer as a map: a list comes as {"items":
+// [...]}, and text that is not JSON as {"text": ...}.
+func toolAnswer(text string) map[string]any {
 	out := map[string]any{}
-	if strings.TrimSpace(text) != "" {
-		if err := json.Unmarshal([]byte(text), &out); err != nil {
-			out = map[string]any{"text": text}
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return out
+	}
+	if strings.HasPrefix(t, "[") {
+		var list []any
+		if json.Unmarshal([]byte(t), &list) == nil {
+			return map[string]any{"items": list}
 		}
 	}
-	return out, nil
+	if err := json.Unmarshal([]byte(t), &out); err != nil {
+		out = map[string]any{"text": text}
+	}
+	return out
 }

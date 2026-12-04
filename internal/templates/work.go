@@ -186,6 +186,14 @@ func CheckWork(t *Template, w *model.TemplateWork, domain string) error {
 	if !ok || !gitNameRe.MatchString(org) || !gitNameRe.MatchString(repo) {
 		return fmt.Errorf("the repository address is not <org>/<name> in lower-case letters, digits and dashes")
 	}
+	// The plan puts the repository in the stack's organisation, named for
+	// the install or as the template names it: nothing else.
+	if org != DefaultOrg {
+		return fmt.Errorf("the repository must be in the %s organisation, not %s", DefaultOrg, org)
+	}
+	if repo != w.Install && (t.Source == nil || repo != t.Source.RepoName) {
+		return fmt.Errorf("the repository must be named %s (or the template's own name for it), not %s", w.Install, repo)
+	}
 
 	built := t.builtComponents()
 	hosts := map[string][]string{}

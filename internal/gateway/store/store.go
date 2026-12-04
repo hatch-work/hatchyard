@@ -126,9 +126,9 @@ func (s *Store) InsertKey(name, hash string, grants []string) (model.Key, error)
 func scanKey(row interface{ Scan(...any) error }) (model.Key, error) {
 	var k model.Key
 	var grants, created string
-	var lastUsed sql.NullString
+	var lastUsed, expires sql.NullString
 	var revoked int
-	if err := row.Scan(&k.ID, &k.Name, &grants, &created, &lastUsed, &revoked); err != nil {
+	if err := row.Scan(&k.ID, &k.Name, &grants, &created, &lastUsed, &revoked, &expires); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return k, ErrNotFound
 		}
@@ -140,10 +140,11 @@ func scanKey(row interface{ Scan(...any) error }) (model.Key, error) {
 	k.CreatedAt, _ = time.Parse(timeLayout, created)
 	k.LastUsedAt = parseTime(lastUsed)
 	k.Revoked = revoked == 1
+	k.ExpiresAt = parseTime(expires)
 	return k, nil
 }
 
-const keyColumns = `id, name, grants, created_at, last_used_at, revoked`
+const keyColumns = `id, name, grants, created_at, last_used_at, revoked, expires_at`
 
 // KeyByHash finds a key by the hash of its plain value, revoked or not.
 func (s *Store) KeyByHash(hash string) (model.Key, error) {
@@ -185,6 +186,18 @@ func (s *Store) HasOperatorKey() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// SetKeyExpiry makes an active key expire at t.
+func (s *Store) SetKeyExpiry(name string, t time.Time) error {
+	res, err := s.db.Exec(`UPDATE keys SET expires_at = ? WHERE name = ? AND revoked = 0`, t.UTC().Format(timeLayout), name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // RevokeKey marks a key revoked. The row stays so the audit log can name it.
