@@ -30,7 +30,7 @@ It is a client of each install's gateway, the same way Hatch is. It never holds 
 Requests are stored and served, never executed. The gateway still has no cluster power.
 
 - `POST /api/installs`, operator key: queue a request. The body is `{action: add|upgrade|remove, bundle, set: {k: v}, purge: bool, requested_by: string}`. The gateway assigns `id`, a random nonce, and `state: pending`. It refuses a second pending request for the same bundle with 409 and a plain message.
-- `GET /api/installs?state=pending&wait=30s`, operator key: the agent's long-poll. It returns the oldest pending request and moves it to `running` under a lease. While working, the agent sends `PATCH /api/installs/{id}` with `{state: running, progress}` every minute, and each heartbeat extends the lease by 5 minutes. A running request goes back to `pending` only after 5 minutes without a heartbeat. Installs can take a long time (Jenkins alone took over ten minutes on the test droplet, and a first k3s install on a slow box can pass thirty), so the lease expires on silence, not on duration.
+- `GET /api/installs/next?wait=60s`, operator key: the agent's long-poll. It returns the oldest pending request and moves it to `running` under a lease. While working, the agent sends `PATCH /api/installs/{id}` with `{state: running, progress}` every minute, and each heartbeat extends the lease by 5 minutes. A running request goes back to `pending` only after 5 minutes without a heartbeat. Installs can take a long time (Jenkins alone took over ten minutes on the test droplet, and a first k3s install on a slow box can pass thirty), so the lease expires on silence, not on duration.
 - `PATCH /api/installs/{id}`, operator key: `{state: done|failed, message}`. The message is scrubbed and limited to 4 KB.
 - `GET /api/installs`, operator key: the last 100 requests, newest first.
 - Every change writes an audit row: who queued it (`requested_by` and the key name), and what the agent reported.
@@ -48,7 +48,7 @@ Requests are stored and served, never executed. The gateway still has no cluster
   3. report the result
 - The bundle must be in this binary's embedded catalog. The request can't choose a version: the agent installs its own catalog's revision. If the console's catalog is newer, the agent reports "update hatchyard on the box" and fails the request.
 - It is idempotent by request id: it keeps the last 100 finished ids in the config dir, and a repeat is acknowledged, not re-run.
-- Nothing is accepted from the request except `action`, `bundle`, `set` and `purge`. `set` keys and values go through the same checks as `--set`, and keys the bundle doesn't declare are refused.
+- Nothing is accepted from the request except `action`, `bundle`, `set` and `purge`. `set` keys and values go through the same checks as `--set`, and keys the bundle doesn't declare are refused. No secret ever goes through `set`, because `set` values are stored and listed in plain text; secrets come from the bundle's `secrets:` block.
 - Every request carries the gateway's install id. The agent refuses a request whose install id doesn't match its own config, so an operator key copied between installs can't queue work across them.
 
 **Ruling C2:** a pull-only agent, not install RBAC on the gateway pod.
