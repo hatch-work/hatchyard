@@ -55,7 +55,10 @@ type Recipe struct {
 	Health      Health            `yaml:"health"`
 	Hosts       []Host            `yaml:"hosts"`
 	Upgrade     Upgrade           `yaml:"upgrade"`
-	Tools       Tools             `yaml:"tools"`
+	// Backup says how the app's data is copied consistently (backup.go);
+	// nil means a file copy of every volume.
+	Backup *Backup `yaml:"backup"`
+	Tools  Tools   `yaml:"tools"`
 	// Listing is what the marketplace shows beyond the fields above: icon,
 	// screenshots, publisher, links and the last image scan. Optional.
 	Listing *listing.Listing `yaml:"listing"`
@@ -265,8 +268,10 @@ type Host struct {
 
 // Upgrade is how new versions roll out.
 type Upgrade struct {
-	Strategy     string `yaml:"strategy"` // bluegreen or recreate; see Strategy
-	Auto         string `yaml:"auto"`     // none, patch or minor
+	Strategy string `yaml:"strategy"` // bluegreen or recreate; see Strategy
+	Auto     string `yaml:"auto"`     // none, patch or minor
+	// Backup true makes a snapshot before an upgrade mandatory: with no
+	// backup target, or a failed snapshot, the upgrade is refused.
 	Backup       bool   `yaml:"backup"`
 	SharedVolume string `yaml:"sharedVolume"` // "safe" lets bluegreen share a volume
 }

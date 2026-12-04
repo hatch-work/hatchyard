@@ -48,6 +48,35 @@ type Manifest struct {
 	ClusterOnly bool `yaml:"internal"`
 	// Listing is what the marketplace shows: icon, publisher and links.
 	Listing *listing.Listing `yaml:"listing"`
+	// Backup is how the tool's data is backed up; nil means it keeps
+	// nothing worth a backup.
+	Backup *BackupSpec `yaml:"backup"`
+}
+
+// BackupSpec says how a platform tool's data is backed up: a dump from a
+// command run in its pod (Hook), or a file copy of one of its volumes
+// (Files). Pod is the pod's label selector (key=value) in the bundle's
+// namespace; Container is the container the hook runs in.
+type BackupSpec struct {
+	Pod       string           `yaml:"pod"`
+	Container string           `yaml:"container"`
+	Hook      *BackupHookSpec  `yaml:"hook"`
+	Files     *BackupFilesSpec `yaml:"files"`
+}
+
+// BackupHookSpec is a command that writes a consistent dump to stdout, and
+// the dump's file name in a snapshot.
+type BackupHookSpec struct {
+	Command []string `yaml:"command"`
+	Name    string   `yaml:"name"`
+}
+
+// BackupFilesSpec is a volume (by claim name) copied file by file as User,
+// leaving out the Exclude patterns (paths relative to the volume).
+type BackupFilesSpec struct {
+	Claim   string   `yaml:"claim"`
+	User    int64    `yaml:"user"`
+	Exclude []string `yaml:"exclude"`
 }
 
 // Internal reports whether the bundle says it is reached only inside the

@@ -1,7 +1,7 @@
 recipe: 1
 name: postgres
 version: "17.12"
-revision: 1
+revision: 2
 title: PostgreSQL
 summary: The PostgreSQL database, for apps that require one. Not reachable from the internet.
 category: database
@@ -45,6 +45,14 @@ health:
 upgrade:
   strategy: recreate
   auto: none         # a major version needs a dump and restore
+  backup: true       # no upgrade without a fresh dump first
+backup:
+  # Run inside the postgres container over its local socket, where the
+  # image trusts local connections; the variables are the container's own.
+  hook:
+    command: [sh, -c, 'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"']
+    restore: [sh, -c, 'exec pg_restore --clean --if-exists --no-owner --single-transaction --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"']
+    name: postgres.dump
 tools: none
 listing:
   icon: icon.svg     # a plain database glyph, not the PostgreSQL elephant; see ASSETS.md

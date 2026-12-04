@@ -54,6 +54,7 @@ const (
 	RuleListingFile       = "listing-file"
 	RuleListingVerified   = "listing-verified"
 	RuleBootstrap         = "bootstrap"
+	RuleBackup            = "backup"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -143,6 +144,7 @@ func (p *parser) checkRules(r *Recipe) {
 	p.checkHealth(r)
 	p.checkHosts(r)
 	p.checkUpgrade(r)
+	p.checkBackup(r)
 	p.checkTools(r)
 	p.checkListing(r)
 	p.checkBootstrap(r)

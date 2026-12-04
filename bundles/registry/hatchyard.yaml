@@ -38,3 +38,11 @@ setup:
 # The CI pipeline's gateway key may hold registry:push: a build token for its own
 # image only (POST /api/registry/build-tokens). The gateway checks it itself.
 grantOnly: [push]
+
+# Backups: the images. They can be rebuilt from Gitea, but rebuilding every
+# app after a disaster takes hours; layers deduplicate, so keeping them is cheap.
+backup:
+  pod: app.kubernetes.io/name=registry
+  files:
+    claim: data-registry-0
+    user: 1000

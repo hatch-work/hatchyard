@@ -52,3 +52,13 @@ scopes:
 policy:
   scans:
     block_on: critical
+
+# Backups: Jenkins home without what is rebuilt on start (plugins come from
+# the image, pipelines from the repositories). What is left is credentials,
+# secrets, users and job settings.
+backup:
+  pod: app.kubernetes.io/component=jenkins-controller
+  files:
+    claim: jenkins
+    user: 1000
+    exclude: [workspace, caches, war, plugins, logs, .cache, "jobs/*/builds"]

@@ -171,6 +171,36 @@
     "policy": {
       "description": "Defaults this bundle contributes to policy.yaml; checked against the policy format, not here.",
       "type": "object"
+    },
+    "backup": {
+      "description": "How the tool's data is backed up (docs/specs/2026-12-05-hatchyard-backups.md): a dump from a command in its pod, or a file copy of one of its volumes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pod"],
+      "properties": {
+        "pod": { "description": "Label selector of the pod, key=value.", "type": "string", "pattern": "^[a-z0-9./-]{1,100}=[a-z0-9.-]{1,63}$" },
+        "container": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" },
+        "hook": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "name"],
+          "properties": {
+            "command": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "minLength": 1, "maxLength": 300 } },
+            "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" }
+          }
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["claim", "user"],
+          "properties": {
+            "claim": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+            "user": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+            "exclude": { "type": "array", "maxItems": 30, "items": { "type": "string", "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/*-]{0,99}$" } }
+          }
+        }
+      },
+      "oneOf": [ { "required": ["hook"] }, { "required": ["files"] } ]
     }
   },
   "$defs": {

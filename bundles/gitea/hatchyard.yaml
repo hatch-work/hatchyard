@@ -129,3 +129,12 @@ scopes:
     - org_create
     - admin_create_user
     - repo_delete
+
+# Backups (docs/specs/2026-12-05-hatchyard-backups.md): Gitea's own dump, which
+# holds the database lock while it reads, so the copy is consistent.
+backup:
+  pod: app.kubernetes.io/name=gitea
+  container: gitea
+  hook:
+    command: [gitea, dump, --type, tar, --skip-log, --file, "-"]
+    name: gitea-dump.tar
