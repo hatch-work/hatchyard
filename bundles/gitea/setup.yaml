@@ -7,7 +7,8 @@
 # - team deploy (read code in every yard repository) with user
 #   hatchyard-deploy;
 # - tokens api-token (hatchyard-admin, for the gateway), ci-token
-#   (hatchyard-ci) and argocd-token (hatchyard-deploy), written to the Secret
+#   (hatchyard-ci), argocd-token (hatchyard-deploy) and pull-token
+#   (hatchyard-deploy, read:package only), written to the Secret
 #   hatchyard-setup-output, which the installer reads once and deletes;
 # - an organisation webhook on yard that tells Jenkins about every push.
 #
@@ -289,10 +290,10 @@ spec:
                   "https://kubernetes.default.svc/api/v1/namespaces/$NAMESPACE/secrets${2:-}" 2>/dev/null || true
               }
               output() {
-                printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{"api-token":"%s","ci-token":"%s","argocd-token":"%s"}}' \
-                  "$1" "$2" "$3" > "$W/body"
+                printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{"api-token":"%s","ci-token":"%s","argocd-token":"%s","pull-token":"%s"}}' \
+                  "$1" "$2" "$3" "$4" > "$W/body"
               }
-              output "" "" ""
+              output "" "" "" ""
               code=$(kube "$W/body" "?dryRun=All")
               case $code in
                 201) ;;
@@ -320,6 +321,8 @@ spec:
                 '"write:repository","write:package","read:organization","read:user"'
               token "$W/auth-hatchyard-deploy" hatchyard-deploy argocd-token \
                 '"read:repository","read:organization"'
+              token "$W/auth-hatchyard-deploy" hatchyard-deploy pull-token \
+                '"read:package"'
 
               # The push webhook to Jenkins. The token goes in the
               # Authorization header Gitea sends, never in the URL.
@@ -345,7 +348,7 @@ spec:
               # when its reply is lost, the Secret may hold these tokens, so
               # they must not be deleted. If the Secret was not made after
               # all, the next run's revoke deletes them as old tokens.
-              output "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")"
+              output "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")" "$(b64 "$W/token-pull-token")"
               DONE=1
               code=$(kube "$W/body")
               : > "$W/body"
@@ -360,4 +363,5 @@ spec:
               revoke hatchyard-admin api-token
               revoke hatchyard-ci ci-token
               revoke hatchyard-deploy argocd-token
+              revoke hatchyard-deploy pull-token
               say "setup finished"

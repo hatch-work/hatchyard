@@ -24,6 +24,19 @@ or deployed.
 service inside the cluster; its deliveries fail until you install the Jenkins
 bundle, which is expected.
 
+## The pull token
+
+`pull-token` belongs to `hatchyard-deploy` and has the scope `read:package`
+and nothing else. The Jenkins pipeline copies it into each app namespace as
+the `gitea-registry` pull Secret, so the cluster can pull your images. It can
+only read packages: it cannot push, and it cannot read code. Older tokens of
+the same name are revoked each time the setup job runs, and `hatchyard remove
+gitea --purge` deletes the stored copy.
+
+Revision 2 of this bundle added the pull token. On a box that installed
+revision 1, run `hatchyard upgrade gitea` to run the setup job again and make
+it.
+
 ## What the AI can do
 
 The gateway uses an admin token. A client key sees only the tools of the
@@ -57,7 +70,7 @@ Give `admin` only to a key you trust to delete repositories.
 - `hosts` in `hatchyard.yaml`: the route for `gitea.<domain>`. The installer
   makes a Traefik Ingress from it (service `gitea-http`, port 3000).
 - `setup.yaml`: the job that runs once Gitea is up. It makes `yard`, the two
-  teams and users, the webhook, and the three tokens, and hands the tokens to
+  teams and users, the webhook, and the four tokens, and hands the tokens to
   the installer. Tokens from earlier or failed runs are revoked, so one of
   each kind is valid at a time. It may only create Secrets in its namespace,
   runs without root, and never prints a secret. Running it again is safe.

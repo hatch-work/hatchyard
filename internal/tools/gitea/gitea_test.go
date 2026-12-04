@@ -145,7 +145,7 @@ func TestGiteaSharesAndOutputs(t *testing.T) {
 	if m.Setup == nil {
 		t.Fatal("the gitea manifest has no setup job")
 	}
-	want := []string{"api-token", "ci-token", "argocd-token"}
+	want := []string{"api-token", "ci-token", "argocd-token", "pull-token"}
 	if got := slices.Sorted(slices.Values(m.Setup.Outputs)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 		t.Errorf("setup.outputs = %v, want %v", m.Setup.Outputs, want)
 	}
@@ -161,7 +161,7 @@ func TestGiteaSharesAndOutputs(t *testing.T) {
 			t.Errorf("shares lists %s, which is neither an output nor a secret", s)
 		}
 	}
-	for _, s := range []string{"ci-token", "argocd-token", "webhook-token"} {
+	for _, s := range []string{"ci-token", "argocd-token", "webhook-token", "pull-token"} {
 		if !slices.Contains(m.Shares, s) {
 			t.Errorf("shares does not list %s: %v", s, m.Shares)
 		}
@@ -479,5 +479,31 @@ func TestGiteaSetupScriptRevokesTokens(t *testing.T) {
 	}
 	if between := script[done:post]; strings.Count(between, "\n") != 1 {
 		t.Errorf("DONE=1 is not on the line right before the final POST:\n%s", between)
+	}
+}
+
+// pull-token is copied into every app namespace as a pull Secret, so it is
+// made for the deploy user with read:package and nothing else, revoked like
+// the other tokens, and handed over in the output Secret.
+func TestGiteaPullTokenReadPackageOnly(t *testing.T) {
+	_, script := setupScript(t)
+	lines := strings.Split(script, "\n")
+	made := 0
+	for i, l := range lines {
+		if strings.Contains(l, "hatchyard-deploy pull-token") && strings.Contains(l, "token ") && !strings.Contains(l, "revoke") {
+			made++
+			if i+1 >= len(lines) || strings.TrimSpace(lines[i+1]) != `'"read:package"'` {
+				t.Errorf("pull-token scopes are %q, want only read:package", lines[i+1])
+			}
+		}
+	}
+	if made != 1 {
+		t.Errorf("pull-token is made %d times for hatchyard-deploy, want once", made)
+	}
+	if !strings.Contains(script, "revoke hatchyard-deploy pull-token") {
+		t.Error("the setup script does not revoke older pull-token tokens")
+	}
+	if !strings.Contains(script, `"pull-token":"%s"`) || !strings.Contains(script, `"$(b64 "$W/token-pull-token")"`) {
+		t.Error("the setup script does not write pull-token to the output Secret")
 	}
 }

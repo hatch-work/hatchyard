@@ -13,7 +13,7 @@ import (
 func TestUpgradeNoop(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 1}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "gitea is already up to date") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
@@ -28,13 +28,13 @@ func TestUpgradeNewerRevision(t *testing.T) {
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.21.0", Revision: 0}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
-	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 1)") {
+	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 2)") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
 	if strings.Join(f.ops.calls, ",") != "add gitea" {
 		t.Fatalf("calls %v", f.ops.calls)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 1 {
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 2 {
 		t.Fatalf("record %+v", got)
 	}
 }

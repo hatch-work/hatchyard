@@ -5,7 +5,7 @@ bundles:
     summary: 'Deploys your applications to the cluster from Git: ArgoCD keeps what runs equal to what the repository says, and the gateway lets an AI create, sync and watch applications.'
   - name: gitea
     version: 1.22.6
-    revision: 1
+    revision: 2
     summary: Git hosting with pull requests, issues and a package registry.
   - name: jenkins
     version: 2.580.3

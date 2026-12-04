@@ -1,6 +1,6 @@
 name: gitea
 version: 1.22.6
-revision: 1
+revision: 2
 summary: Git hosting with pull requests, issues and a package registry.
 requires: []
 
@@ -23,11 +23,11 @@ secrets:
 
 # Bundles that require gitea may read these with .Shared. Each token belongs
 # to its own limited account, never to the admin.
-shares: [ci-token, argocd-token, webhook-token]
+shares: [ci-token, argocd-token, webhook-token, pull-token]
 
 setup:
   job: setup.yaml
-  outputs: [api-token, ci-token, argocd-token]
+  outputs: [api-token, ci-token, argocd-token, pull-token]
 
 health:
   http: https://{{ .Host }}/api/healthz
