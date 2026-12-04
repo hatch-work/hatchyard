@@ -63,9 +63,10 @@ weekly in `.github/workflows/live.yml`, and you can start it from the Actions ta
    `hatchyard up` knows which gateway to install.
 4. It writes `SHA256SUMS`, signs it (`SHA256SUMS.sigstore.json`), and creates a
    GitHub release with the two binaries, `SHA256SUMS` and the signature. The
-   release notes carry the gateway image by digest and the three checks
-   (`sha256sum`, `cosign verify-blob` and `cosign verify` for the image). They
-   are also in this page and in [Install](install.md).
+   release notes carry the gateway image and the console image, each by digest,
+   and the four checks (`sha256sum`, `cosign verify-blob`, and `cosign verify`
+   for each of the two images). They are also in this page and in
+   [Install](install.md).
 
 ## Check a release
 
@@ -93,7 +94,14 @@ cosign verify ghcr.io/hatch-work/hatchyard@<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`<digest>` looks like `sha256:` followed by 64 hex characters.
+To check the console image, take its digest from the "Console image" line of
+the release notes:
+
+```sh
+cosign verify ghcr.io/hatch-work/hatchyard-console@<digest>   --certificate-identity-regexp '^https://github\.com/hatch-work/hatchyard/\.github/workflows/release\.yml@refs/tags/v'   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Each `<digest>` looks like `sha256:` followed by 64 hex characters.
 
 ## The Jenkins image
 
