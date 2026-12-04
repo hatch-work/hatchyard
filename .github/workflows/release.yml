@@ -34,7 +34,19 @@ jobs:
             exit 1
           fi
       - name: Check shell scripts parse
-        run: find deploy bundles -name '*.sh' -print0 | xargs -0 -n1 sh -n
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            case "$(head -n 1 "$f")" in
+              '#!/bin/bash'*|'#!/usr/bin/env bash'*) shell='bash' ;;
+              *) shell='sh' ;;
+            esac
+            if ! "$shell" -n "$f"; then
+              echo "Syntax error in $f (checked with $shell -n)"
+              fail=1
+            fi
+          done < <(find deploy bundles -name '*.sh')
+          exit "$fail"
 
   image:
     needs: test
