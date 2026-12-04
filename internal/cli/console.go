@@ -27,12 +27,19 @@ func runConsole(args []string, io IO) int {
 }
 
 // consoleListen is the address to listen on: PORT (set by container hosts)
-// wins over HATCHYARD_CONSOLE_LISTEN, which defaults to :8080.
+// wins over the port of HATCHYARD_CONSOLE_LISTEN, which defaults to :8080.
+// The host part of HATCHYARD_CONSOLE_LISTEN is kept, so 127.0.0.1 stays on
+// this machine only (and a test never opens a port on every network).
 func consoleListen() string {
+	listen := envOr("HATCHYARD_CONSOLE_LISTEN", ":8080")
 	if port := os.Getenv("PORT"); port != "" {
-		return ":" + port
+		host, _, err := net.SplitHostPort(listen)
+		if err != nil {
+			host = ""
+		}
+		return net.JoinHostPort(host, port)
 	}
-	return envOr("HATCHYARD_CONSOLE_LISTEN", ":8080")
+	return listen
 }
 
 // consoleProxyHops is how many trusted proxies stand in front of the console:
