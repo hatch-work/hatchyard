@@ -28,6 +28,8 @@ metadata:
 apiVersion: v1
 data:
   DEFAULT_MODELS: gpt-4.1-mini
+  ENABLE_API_KEY: "true"
+  ENABLE_INITIAL_ADMIN_SIGNUP: "true"
   ENABLE_OLLAMA_API: "false"
   ENABLE_SIGNUP: "false"
   OPENAI_API_BASE_URL: https://api.openai.com/v1
@@ -132,7 +134,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 957062a86923b5677a3b04ff17661fa98d6a8cc287cdb62d994a510cf6f288ad
+        hatchyard.dev/config-hash: 9c072deec0dc956551ba7307423057a18e6fd9df47dea93b62ae9539b9faeb68
       labels:
         app.kubernetes.io/instance: chat
         app.kubernetes.io/managed-by: hatchyard
@@ -154,6 +156,16 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: DEFAULT_MODELS
+              name: chat-env
+        - name: ENABLE_API_KEY
+          valueFrom:
+            configMapKeyRef:
+              key: ENABLE_API_KEY
+              name: chat-env
+        - name: ENABLE_INITIAL_ADMIN_SIGNUP
+          valueFrom:
+            configMapKeyRef:
+              key: ENABLE_INITIAL_ADMIN_SIGNUP
               name: chat-env
         - name: ENABLE_OLLAMA_API
           valueFrom:

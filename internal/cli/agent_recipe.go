@@ -53,6 +53,9 @@ func (g appGateway) AppSecrets(ctx context.Context, id string) (gateway.AppSecre
 func (g appGateway) PutAppGenerated(ctx context.Context, id, name string, value []byte) error {
 	return g.agent.PutAppGenerated(ctx, id, name, value)
 }
+func (g appGateway) PutAppOutput(ctx context.Context, id, name string, value []byte) error {
+	return g.agent.PutAppOutput(ctx, id, name, value)
+}
 func (g appGateway) ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error) {
 	return g.agent.ReportApp(ctx, id, st)
 }
@@ -106,9 +109,9 @@ func agentKey(dir string) string {
 // size and settings come from the app record.
 func (a *agent) checkRecipe(req gateway.InstallRequest) string {
 	switch req.Action {
-	case "add", "upgrade", "remove":
+	case "add", "upgrade", "publish", "remove":
 	default:
-		return fmt.Sprintf("The action %q is not one this agent knows (add, upgrade or remove), so nothing was run.", req.Action)
+		return fmt.Sprintf("The action %q is not one this agent knows (add, upgrade, publish or remove), so nothing was run.", req.Action)
 	}
 	if req.Purge && req.Action != "remove" {
 		return "purge is only allowed with remove, so nothing was run."
@@ -152,9 +155,12 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 	if err != nil {
 		return err
 	}
-	if len(res.URLs) > 0 {
+	switch {
+	case len(res.URLs) > 0:
 		fmt.Fprintf(io.Stdout, "The app is ready at %s\n", strings.Join(res.URLs, ", "))
-	} else if req.Action != "remove" {
+	case res.Private:
+		fmt.Fprintln(io.Stdout, "The app runs, but stays private until its setup is done; its page in the console says how.")
+	case req.Action != "remove":
 		fmt.Fprintln(io.Stdout, "The app is ready.")
 	}
 	return nil

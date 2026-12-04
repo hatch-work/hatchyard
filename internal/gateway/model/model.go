@@ -223,6 +223,7 @@ type App struct {
 	Size           string            `json:"size"`
 	Config         map[string]string `json:"config"`
 	// State is new (recorded, never deployed), installing, running,
+	// needs-setup (deployed but private: its first-run setup is not done),
 	// failed, removing or removed.
 	State     string    `json:"state"`
 	Message   string    `json:"message,omitempty"`
@@ -241,6 +242,19 @@ type App struct {
 	// beside the names Hatchyard gives it once the next deploy applies them.
 	// Hosts lists what is served now.
 	ExtraHosts []string `json:"extra_hosts"`
+	// Outputs lists the names of the bootstrap outputs kept for the app
+	// (admin_username, api_token…), never their values.
+	Outputs []string `json:"outputs,omitempty"`
+	// Login is "ready" when the bootstrap made an admin login nobody has
+	// seen yet, "revealed" once it was shown, and "" when there is none.
+	Login string `json:"login,omitempty"`
+}
+
+// AppLogin is an app's admin login, given once to the console (RevealAppLogin).
+type AppLogin struct {
+	Username string   `json:"username"`
+	Password string   `json:"password"`
+	URLs     []string `json:"urls"`
 }
 
 // URLs are the app's public addresses.
@@ -277,11 +291,13 @@ type AppSecrets struct {
 	HashKey   string                       `json:"hash_key"`
 	Creds     map[string]map[string]string `json:"creds"`     // need -> field -> value
 	Generated map[string]string            `json:"generated"` // name -> value
+	// Outputs are the bootstrap outputs kept earlier: "<app>.<output>" -> value.
+	Outputs map[string]string `json:"outputs"`
 }
 
 // AppStatus is what the agent reports about an app it deploys.
 type AppStatus struct {
-	State   string   `json:"state"` // installing, running, failed, removing, removed
+	State   string   `json:"state"` // installing, running, needs-setup, failed, removing, removed
 	Message string   `json:"message,omitempty"`
 	Hosts   []string `json:"hosts,omitempty"`
 	// Purged, with state removed, says the app's data went too, so the

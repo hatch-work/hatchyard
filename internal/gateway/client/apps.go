@@ -75,3 +75,17 @@ func (c *Client) ReportApp(ctx context.Context, id string, st gateway.AppStatus)
 	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/status", st, &out)
 	return out, err
 }
+
+// PutAppOutput keeps an output of an app's bootstrap ("<app>.<output>").
+// Only the agent key may.
+func (c *Client) PutAppOutput(ctx context.Context, id, name string, value []byte) error {
+	return c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/outputs/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
+}
+
+// RevealAppLogin reads an app's admin login. The gateway gives it once;
+// after that the answer is an error with status 410 (Gone).
+func (c *Client) RevealAppLogin(ctx context.Context, id string) (gateway.AppLogin, error) {
+	var out gateway.AppLogin
+	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/login/reveal", nil, &out)
+	return out, err
+}

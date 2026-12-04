@@ -19,7 +19,11 @@ import (
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
-const credValue = "sk-test-the-bound-openai-key-0123456789"
+const (
+	credValue    = "sk-test-the-bound-openai-key-0123456789"
+	sessionValue = "jwt-session-of-the-new-admin-0123456789"
+	apiKeyValue  = "sk-the-new-api-key-of-the-admin-0123456789"
+)
 
 type applyCall struct {
 	ns   string
@@ -40,6 +44,26 @@ type fakeCluster struct {
 	nsAppID      string
 	nothingThere bool
 	kept         map[string]bool
+	// answers are the app's answers to bootstrap requests, by "METHOD
+	// path"; requests records them.
+	answers  map[string]cluster.AppAnswer
+	reqErr   error
+	requests []cluster.HTTPCall
+}
+
+func (c *fakeCluster) AppRequest(ctx context.Context, ns, appID, app string, port int, call cluster.HTTPCall, maxBody int64) (cluster.AppAnswer, error) {
+	c.note("request " + call.Method + " " + call.Path)
+	c.mu.Lock()
+	c.requests = append(c.requests, call)
+	c.mu.Unlock()
+	if c.reqErr != nil {
+		return cluster.AppAnswer{}, c.reqErr
+	}
+	a, ok := c.answers[call.Method+" "+call.Path]
+	if !ok {
+		return cluster.AppAnswer{Status: 404, Body: []byte(`{"detail":"not found"}`)}, nil
+	}
+	return a, nil
 }
 
 func (c *fakeCluster) note(s string) {
@@ -118,8 +142,19 @@ type fakeGateway struct {
 	apps        map[string]gateway.App
 	secrets     gateway.AppSecrets
 	generated   map[string]string
+	outputs     map[string]string
 	reports     []gateway.AppStatus
 	failReports int
+}
+
+func (g *fakeGateway) PutAppOutput(ctx context.Context, id, name string, value []byte) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.outputs == nil {
+		g.outputs = map[string]string{}
+	}
+	g.outputs[name] = string(value)
+	return nil
 }
 
 func (g *fakeGateway) App(ctx context.Context, id string) (gateway.App, error) {
@@ -181,7 +216,10 @@ type harness struct {
 
 func newHarness(t *testing.T, app gateway.App) harness {
 	t.Helper()
-	c := &fakeCluster{ready: true}
+	c := &fakeCluster{ready: true, answers: map[string]cluster.AppAnswer{
+		"POST /api/v1/auths/signup":  {Status: 200, Body: []byte(`{"id":"u1","token":"` + sessionValue + `","role":"admin"}`)},
+		"POST /api/v1/auths/api_key": {Status: 200, Body: []byte(`{"api_key":"` + apiKeyValue + `"}`)},
+	}}
 	g := &fakeGateway{apps: map[string]gateway.App{app.ID: app}, secrets: gateway.AppSecrets{
 		HashKey: "private-hash-key-of-the-app", Creds: map[string]map[string]string{"openai": {"key": credValue}}, Generated: map[string]string{},
 	}}
@@ -219,8 +257,9 @@ func TestDeployAppWithDependencyAndCredential(t *testing.T) {
 		t.Fatalf("first call %q, want the namespace", h.c.calls[0])
 	}
 
-	// Dependency first, then the app; nothing cluster-wide through Apply.
-	if len(h.c.applies) != 2 {
+	// Dependency first, then the app, then (after its bootstrap) its
+	// Ingress; nothing cluster-wide through Apply.
+	if len(h.c.applies) != 3 {
 		t.Fatalf("%d applies", len(h.c.applies))
 	}
 	for i, want := range []string{"chat-d-db", "chat"} {
@@ -280,6 +319,7 @@ func TestDeployKeepsGeneratedValues(t *testing.T) {
 	app := testApp(t, "chat", "open-webui")
 	h := newHarness(t, app)
 	h.g.secrets.Generated = map[string]string{"chat.session_key": "kept-session-key-value", "chat-d-db.password": "kept-db-password-value"}
+	h.g.secrets.Outputs = setUp("chat")
 	if _, err := h.e.Run(context.Background(), request("upgrade", app)); err != nil {
 		t.Fatal(err)
 	}

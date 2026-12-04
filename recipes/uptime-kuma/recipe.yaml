@@ -31,6 +31,11 @@ hosts:
 upgrade:
   strategy: recreate
   auto: patch
+# Uptime Kuma makes its first admin only through its web page (over
+# socket.io); there is no HTTP request that does it. So it stays private,
+# with no public address, until a person finished the setup through a
+# private tunnel and confirmed it in the console.
+bootstrap: manual
 tools: none
 listing:
   icon: icon.svg     # from louislam/uptime-kuma (MIT); see ASSETS.md

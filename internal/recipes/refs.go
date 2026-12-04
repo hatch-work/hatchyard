@@ -15,6 +15,7 @@ import (
 //	${dep.<alias>.<export>}   an export of a required recipe
 //	${size.cpu|memory|storage}
 //	${app.name|namespace|host|url}
+//	${boot.<name>}            a bootstrap value (only inside bootstrap)
 //
 // "$${" writes a literal "${". References are replaced in Go, as text; the
 // result is always one whole string in one object field, so no value can
@@ -28,12 +29,12 @@ func (r Ref) String() string { return "${" + r.Kind + "." + strings.Join(r.Path,
 
 // Sensitive reports whether the reference can carry a secret value. Dep
 // exports are sensitive only when the export is; Resolve knows which.
-func (r Ref) Sensitive() bool { return r.Kind == "secret" || r.Kind == "cred" }
+func (r Ref) Sensitive() bool { return r.Kind == "secret" || r.Kind == "cred" || r.Kind == "boot" }
 
 var refBodyRe = regexp.MustCompile(`^[a-z]+(\.[A-Za-z0-9_-]+)+$`)
 
 // refArity is the number of path parts after the kind.
-var refArity = map[string]int{"config": 1, "secret": 1, "cred": 2, "dep": 2, "size": 1, "app": 1}
+var refArity = map[string]int{"config": 1, "secret": 1, "cred": 2, "dep": 2, "size": 1, "app": 1, "boot": 1}
 
 var sizeFields = map[string]bool{"cpu": true, "memory": true, "storage": true}
 var appFields = map[string]bool{"name": true, "namespace": true, "host": true, "url": true}
@@ -115,6 +116,7 @@ var refShape = map[string]string{
 	"dep":    "${dep.<alias>.<export>}",
 	"size":   "${size.cpu|memory|storage}",
 	"app":    "${app.name|namespace|host|url}",
+	"boot":   "${boot.<name>}",
 }
 
 // refsOf returns the references in s, or the parse error.

@@ -78,6 +78,10 @@ type Kube struct {
 	// when opts.Previous is set. Nil means the cluster's API. Tests replace it,
 	// because the fake client does not tell which pod a log request is for.
 	podLog func(ctx context.Context, ns, pod string, opts *corev1.PodLogOptions) ([]byte, error)
+	// cfg is the connection's settings, for port-forward streams; nil in
+	// tests. podStream, when set, replaces those streams (tests).
+	cfg       *rest.Config
+	podStream func(ctx context.Context, ns, pod string, port int) (io.ReadWriteCloser, error)
 }
 
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
@@ -111,7 +115,9 @@ func Connect(kubeconfig string) (*Kube, string, error) {
 		return nil, path, fmt.Errorf("Found %s, but Hatchyard could not use it to connect: %v", path, err)
 	}
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(typed.Discovery()))
-	return newKube(typed, dyn, mapper), path, nil
+	k := newKube(typed, dyn, mapper)
+	k.cfg = cfg
+	return k, path, nil
 }
 
 // probe asks the API server for its version, with a short timeout.

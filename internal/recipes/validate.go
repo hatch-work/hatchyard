@@ -53,6 +53,7 @@ const (
 	RuleListing           = "listing"
 	RuleListingFile       = "listing-file"
 	RuleListingVerified   = "listing-verified"
+	RuleBootstrap         = "bootstrap"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -144,6 +145,7 @@ func (p *parser) checkRules(r *Recipe) {
 	p.checkUpgrade(r)
 	p.checkTools(r)
 	p.checkListing(r)
+	p.checkBootstrap(r)
 }
 
 func (p *parser) checkListing(r *Recipe) {
@@ -782,9 +784,15 @@ func (p *parser) checkTools(r *Recipe) {
 		p.at(RulePortRef, fmt.Sprintf("tools.openapi names port %q, which is not in run.ports", o.Port), "tools", "openapi", "port")
 	}
 	if o.Auth != nil {
+		if name, ok := strings.CutPrefix(o.Auth.From, "output."); ok {
+			if b := r.Bootstrap; !b.Automatic() || b.Outputs[name] == "" {
+				p.at(RuleTools, fmt.Sprintf("tools.openapi.auth.from %q names no output of the bootstrap", o.Auth.From), "tools", "openapi", "auth", "from")
+			}
+			return
+		}
 		name, ok := strings.CutPrefix(o.Auth.From, "secret.")
 		if _, declared := r.secret(name); !ok || !declared {
-			p.at(RuleTools, fmt.Sprintf("tools.openapi.auth.from %q must be secret.<name> of a declared secret", o.Auth.From), "tools", "openapi", "auth", "from")
+			p.at(RuleTools, fmt.Sprintf("tools.openapi.auth.from %q must be secret.<name> of a declared secret or output.<name> of a bootstrap output", o.Auth.From), "tools", "openapi", "auth", "from")
 		}
 	}
 }

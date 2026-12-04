@@ -5,7 +5,9 @@ import (
 )
 
 // registerAppRoutes adds the operator's app routes to the operator API.
-// None of them returns a value: credential values go in, never out.
+// None of them returns a value: credential values go in, never out. The
+// one exception is an app's admin login, which the reveal route gives once
+// (RevealAppLogin) so the console can show it to the app's installer.
 func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps", g.apiCreateApp)
 	mux.HandleFunc("GET /api/apps", g.apiListApps)
@@ -14,6 +16,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
+	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
 	// Whether a key is the live agent key (by hash; the key is never sent).
 	mux.HandleFunc("GET /api/agent-key", g.apiAgentKeyStatus)
 }
@@ -25,6 +28,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 func (g *Gateway) registerAgentRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/apps/{id}/secrets", g.authenticate(g.agentOnly(g.apiAppSecrets)))
 	mux.Handle("PUT /api/apps/{id}/generated/{name}", g.authenticate(g.agentOnly(g.apiPutAppGenerated)))
+	mux.Handle("PUT /api/apps/{id}/outputs/{name}", g.authenticate(g.agentOnly(g.apiPutAppOutput)))
 	mux.Handle("POST /api/apps/{id}/status", g.authenticate(g.agentOnly(g.apiReportApp)))
 }
 
@@ -143,6 +147,32 @@ func (g *Gateway) apiPutAppGenerated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiPutAppOutput(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var body struct {
+		Value string `json:"value"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := g.PutAppOutput(r.Context(), key.Name, r.PathValue("id"), r.PathValue("name"), []byte(body.Value)); err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiRevealAppLogin(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	l, err := g.RevealAppLogin(r.Context(), key.Name, r.PathValue("id"))
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, l)
 }
 
 func (g *Gateway) apiReportApp(w http.ResponseWriter, r *http.Request) {

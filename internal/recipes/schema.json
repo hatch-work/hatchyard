@@ -236,6 +236,7 @@
         "sharedVolume": { "enum": ["safe"] }
       }
     },
+    "bootstrap": { "$ref": "#/$defs/bootstrap" },
     "tools": {
       "oneOf": [
         { "const": "none" },
@@ -270,6 +271,53 @@
     }
   },
   "$defs": {
+    "bootstrap": {
+      "oneOf": [
+        { "const": "manual" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["port", "steps", "outputs"],
+          "properties": {
+            "port": { "type": "string" },
+            "generate": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "length": { "type": "integer" },
+                  "value": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["method", "path"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+                  "path": { "type": "string", "pattern": "^/" },
+                  "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "json": { "type": ["object", "array"] },
+                  "expect": {
+                    "oneOf": [
+                      { "type": "integer" },
+                      { "type": "array", "minItems": 1, "items": { "type": "integer" } }
+                    ]
+                  },
+                  "capture": { "type": "object", "additionalProperties": { "type": "string" } }
+                }
+              }
+            },
+            "outputs": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        }
+      ]
+    },
     "text": { "type": "string", "minLength": 1 },
     "strings": { "type": "array", "items": { "type": "string" } },
     "scalar": { "type": ["string", "number", "boolean"] },

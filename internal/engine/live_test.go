@@ -1,8 +1,9 @@
 //go:build live
 
 // The live deploy test installs uptime-kuma on a real cluster through the
-// engine and an in-process gateway, waits for it to be ready, removes it
-// keeping its volume, and purges it. It needs a cluster you can throw
+// engine and an in-process gateway, checks it stays private (no Ingress)
+// until its setup is confirmed, reaches it through a port-forward stream,
+// publishes it, upgrades it, removes it keeping its volume, and purges it. It needs a cluster you can throw
 // apps at (k3s or k3d with Traefik and local-path storage):
 //
 //	HATCHYARD_LIVE_KUBECONFIG=~/.kube/config HATCHYARD_LIVE_DOMAIN=127.0.0.1.sslip.io \
@@ -37,6 +38,9 @@ func (p inProcess) AppSecrets(ctx context.Context, id string) (gateway.AppSecret
 }
 func (p inProcess) PutAppGenerated(ctx context.Context, id, name string, v []byte) error {
 	return p.g.PutAppGenerated(ctx, "live-agent", id, name, v)
+}
+func (p inProcess) PutAppOutput(ctx context.Context, id, name string, v []byte) error {
+	return p.g.PutAppOutput(ctx, "live-agent", id, name, v)
 }
 func (p inProcess) ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error) {
 	return p.g.ReportApp(ctx, "live-agent", id, st)
@@ -82,6 +86,32 @@ func TestLiveUptimeKuma(t *testing.T) {
 	res, err := e.Run(ctx, req)
 	if err != nil {
 		t.Fatalf("install: %v", err)
+	}
+	// Uptime Kuma is set up by hand: it stays private until published.
+	if len(res.URLs) != 0 {
+		t.Fatalf("urls before publish %v", res.URLs)
+	}
+	if got, _ := g.GetApp(ctx, app.ID); got.State != "needs-setup" {
+		t.Fatalf("state %q: %s", got.State, got.Message)
+	}
+	hosts, err := kube.IngressHosts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hosts {
+		if h.Namespace == app.Namespace {
+			t.Fatalf("the private app has an Ingress for %s", h.Host)
+		}
+	}
+	// The engine reaches it in the cluster all the same.
+	ans, err := kube.AppRequest(ctx, app.Namespace, app.ID, name, 3001, cluster.HTTPCall{Method: "GET", Path: "/"}, 1<<16)
+	if err != nil || ans.Status >= 400 {
+		t.Fatalf("in-cluster request: %d %v", ans.Status, err)
+	}
+	req.ID, req.Action = "live-1b", "publish"
+	res, err = e.Run(ctx, req)
+	if err != nil {
+		t.Fatalf("publish: %v", err)
 	}
 	if len(res.URLs) != 1 || res.URLs[0] != "https://status."+domain {
 		t.Fatalf("urls %v", res.URLs)

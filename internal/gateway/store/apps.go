@@ -80,7 +80,7 @@ func (s *Store) GetApp(id string) (model.App, string, error) {
 	if err != nil {
 		return a, "", err
 	}
-	a.Credentials, err = s.credentialNames(a.ID)
+	err = s.fillFacts(&a)
 	return a, key, err
 }
 
@@ -90,7 +90,7 @@ func (s *Store) AppByName(name string) (model.App, error) {
 	if err != nil {
 		return a, err
 	}
-	a.Credentials, err = s.credentialNames(a.ID)
+	err = s.fillFacts(&a)
 	return a, err
 }
 
@@ -114,7 +114,7 @@ func (s *Store) ListApps() ([]model.App, error) {
 		return nil, err
 	}
 	for i := range out {
-		if out[i].Credentials, err = s.credentialNames(out[i].ID); err != nil {
+		if err = s.fillFacts(&out[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -154,7 +154,7 @@ func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, 
 	if err := tx.Commit(); err != nil {
 		return a, err
 	}
-	a.Credentials, err = s.credentialNames(a.ID)
+	err = s.fillFacts(&a)
 	return a, err
 }
 
@@ -187,6 +187,10 @@ func AppSecretScope(id string) string { return "app/" + id }
 const (
 	AppCredentialPrefix = "cred."
 	AppGeneratedPrefix  = "gen."
+	// AppOutputPrefix starts a bootstrap output ("out.<app>.<output>").
+	AppOutputPrefix = "out."
+	// AppLoginRevealed marks an app whose admin login was shown once.
+	AppLoginRevealed = "meta.login_revealed"
 )
 
 // SecretNames lists the names of the secrets kept under bundle, sorted.
@@ -214,19 +218,39 @@ func (s *Store) DeleteSecretsWithPrefix(bundle, prefix string) error {
 	return err
 }
 
-// credentialNames lists an app's stored credential fields without the prefix.
-func (s *Store) credentialNames(id string) ([]string, error) {
-	names, err := s.SecretNames(AppSecretScope(id))
+// fillFacts sets what the names of an app's stored values say: its
+// credential fields, its bootstrap outputs and whether its login was shown.
+func (s *Store) fillFacts(a *model.App) error {
+	names, err := s.SecretNames(AppSecretScope(a.ID))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := []string{}
+	a.Credentials, a.Outputs, a.Login = []string{}, nil, ""
+	revealed := false
 	for _, n := range names {
 		if rest, ok := strings.CutPrefix(n, AppCredentialPrefix); ok {
-			out = append(out, rest)
+			a.Credentials = append(a.Credentials, rest)
+		} else if rest, ok := strings.CutPrefix(n, AppOutputPrefix+a.Name+"."); ok {
+			a.Outputs = append(a.Outputs, rest)
+		} else if n == AppLoginRevealed {
+			revealed = true
 		}
 	}
-	return out, nil
+	has := func(n string) bool {
+		for _, o := range a.Outputs {
+			if o == n {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case revealed:
+		a.Login = "revealed"
+	case has("admin_username") && has("admin_password"):
+		a.Login = "ready"
+	}
+	return nil
 }
 
 // boolInt is 1 for true, 0 for false.

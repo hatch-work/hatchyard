@@ -10,8 +10,11 @@ package gateway
 //
 //   - operator keys (the console, the box's CLI): create, list, read and
 //     delete records; write and delete credential values; never read one.
-//   - the agent key: read an app's values, store values it generated,
-//     report state. It reaches nothing else on /api.
+//   - the agent key: read an app's values, store values it generated and
+//     the outputs of the app's bootstrap, report state. It reaches nothing
+//     else on /api.
+//   - an operator key may read an app's admin login once
+//     (apps_bootstrap.go), for the console to show its installer.
 //   - AI keys: the apps.* tools, which show no value and cannot bind one.
 
 import (
@@ -59,7 +62,7 @@ var (
 	appIDRe        = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	appGeneratedRe = regexp.MustCompile(appGeneratedName)
 	hostRe         = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	appStates      = map[string]bool{"installing": true, "running": true, "failed": true, "removing": true, "removed": true}
+	appStates      = map[string]bool{"installing": true, "running": true, "needs-setup": true, "failed": true, "removing": true, "removed": true}
 )
 
 // IsAgent reports whether the key carries the agent grant.
@@ -419,7 +422,7 @@ func (g *Gateway) AppSecretsFor(ctx context.Context, keyName, id string) (AppSec
 	if err != nil {
 		return AppSecrets{}, err
 	}
-	out := AppSecrets{HashKey: hashKey, Creds: map[string]map[string]string{}, Generated: map[string]string{}}
+	out := AppSecrets{HashKey: hashKey, Creds: map[string]map[string]string{}, Generated: map[string]string{}, Outputs: map[string]string{}}
 	for _, n := range names {
 		v, err := g.secrets.Get(ctx, store.AppSecretScope(id), n)
 		if err != nil {
@@ -434,6 +437,8 @@ func (g *Gateway) AppSecretsFor(ctx context.Context, keyName, id string) (AppSec
 			out.Creds[need][field] = string(v)
 		} else if rest, ok := strings.CutPrefix(n, store.AppGeneratedPrefix); ok {
 			out.Generated[rest] = string(v)
+		} else if rest, ok := strings.CutPrefix(n, store.AppOutputPrefix); ok {
+			out.Outputs[rest] = string(v)
 		}
 	}
 	g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q,"names":%q}`, id, strings.Join(names, ",")), StatusOK, "")
@@ -476,7 +481,7 @@ func (g *Gateway) PutAppGenerated(ctx context.Context, keyName, id, name string,
 // a purged one loses the generated values too, since its data is gone.
 func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatus) (App, error) {
 	if !appStates[st.State] {
-		return App{}, refuse(http.StatusBadRequest, "state must be installing, running, failed, removing or removed")
+		return App{}, refuse(http.StatusBadRequest, "state must be installing, running, needs-setup, failed, removing or removed")
 	}
 	if len(st.Hosts) > maxAppHosts {
 		return App{}, refuse(http.StatusBadRequest, "at most %d hosts", maxAppHosts)
@@ -499,7 +504,7 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		switch {
 		case st.State == "removed":
 			a.Placed, a.DataKept = false, st.DataKept && !st.Purged
-		case st.Placed || st.State == "running":
+		case st.Placed || st.State == "running" || st.State == "needs-setup":
 			a.Placed, a.DataKept = true, false
 		}
 		a.UpdatedAt = now
@@ -520,6 +525,14 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 			return a, fmt.Errorf("the app's values could not be dropped: %w", err)
 		}
 		a.Credentials = []string{}
+		if st.Purged {
+			// The app's data is gone, and with it the account its outputs
+			// were for.
+			if err := g.store.DeleteSecretsWithPrefix(AppToolBundle(a.Name), ""); err != nil {
+				return a, fmt.Errorf("the app's tool values could not be dropped: %w", err)
+			}
+			a.Outputs, a.Login = nil, ""
+		}
 	}
 	g.audit(ctx, keyName, "apps.status", fmt.Sprintf(`{"app":%q,"state":%q,"purged":%t}`, id, st.State, st.Purged), StatusOK, "")
 	return a, nil
@@ -609,6 +622,18 @@ func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 	a, err := g.GetApp(context.Background(), in.App)
 	if err != nil {
 		return err
+	}
+	if in.Action == "publish" {
+		r, err := g.recipe(a.Recipe)
+		if err != nil {
+			return err
+		}
+		if r.Bootstrap == nil || !r.Bootstrap.Manual {
+			return refuse(http.StatusBadRequest, "%s sets itself up; only an app whose setup is done by hand is published this way", a.Recipe)
+		}
+		if a.State != "needs-setup" {
+			return refuse(http.StatusConflict, "app %s is %s; only an app waiting for its setup can be published", a.Name, a.State)
+		}
 	}
 	if in.Action != "remove" {
 		if a.State == "removing" {

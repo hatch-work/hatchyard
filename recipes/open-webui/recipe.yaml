@@ -20,6 +20,10 @@ run:
     WEBUI_URL: ${app.url}
     ENABLE_OLLAMA_API: "false"
     ENABLE_SIGNUP: ${config.enable_signup}
+    # The first account becomes the admin, even with sign-up off. The
+    # bootstrap below makes it before the app gets a public address.
+    ENABLE_INITIAL_ADMIN_SIGNUP: "true"
+    ENABLE_API_KEY: "true"
 config:
   openai_base_url: { type: string, default: "https://api.openai.com/v1", env: OPENAI_API_BASE_URL, describe: "An OpenAI-compatible API." }
   enable_signup:   { type: bool, default: false, describe: "Let people create their own accounts. The first account is the admin." }
@@ -46,6 +50,30 @@ health:
 upgrade:
   strategy: recreate
   auto: patch
+# First run: make the admin account and an API key for the gateway, inside
+# the cluster, before the app gets its public address.
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+  steps:
+    - name: create the admin
+      method: POST
+      path: /api/v1/auths/signup
+      json: { name: Admin, email: "${boot.admin_email}", password: "${boot.admin_password}" }
+      expect: 200
+      capture: { session: token }
+    - name: create an API key
+      method: POST
+      path: /api/v1/auths/api_key
+      headers: { Authorization: "Bearer ${boot.session}" }
+      expect: 200
+      capture: { key: api_key }
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.admin_password}
+    api_token: ${boot.key}
 tools: none
 listing:
   icon: icon.svg     # the Open WebUI logo, unaltered, drawn as a vector; see ASSETS.md

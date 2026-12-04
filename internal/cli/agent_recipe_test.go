@@ -84,6 +84,23 @@ func TestAgentRunsARecipeRequest(t *testing.T) {
 	}
 }
 
+func TestAgentRunsPublishAndSaysWhenAnAppStaysPrivate(t *testing.T) {
+	h := newAgentHarness(t, nil)
+	os.WriteFile(filepath.Join(h.dir, agentKeyFile), []byte(fakeAgentKeyVal), 0o600)
+	f := &fakeRunner{res: engine.Result{Private: true}}
+	useFakeRunner(t, f)
+	h.q.pending = []gateway.InstallRequest{recipeRequest("r1", "add"), recipeRequest("r2", "publish")}
+	h.q.wantFinals = 2
+	h.run(t)
+	finals := h.q.finalUpdates()
+	if len(finals) != 2 || finals[0].State != "done" || !strings.Contains(finals[0].Message, "stays private") {
+		t.Fatalf("finals %+v", finals)
+	}
+	if len(f.got) != 2 || f.got[1].Action != "publish" {
+		t.Fatalf("runner got %+v", f.got)
+	}
+}
+
 func TestAgentRecipeFailureIsReported(t *testing.T) {
 	h := newAgentHarness(t, nil)
 	os.WriteFile(filepath.Join(h.dir, agentKeyFile), []byte(fakeAgentKeyVal), 0o600)

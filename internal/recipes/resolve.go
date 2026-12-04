@@ -125,6 +125,9 @@ type Resolved struct {
 	Settings map[string]string // secret settings: they go only to the Secret
 	Secrets  map[string]string // generated secrets, kept in the Secret
 	Exports  map[string]Export
+
+	// lookup resolves a reference to the app's values, for the bootstrap.
+	lookup func(Ref) (string, bool, error)
 }
 
 // Defaults for health timing.
@@ -378,6 +381,7 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 		}
 		return "", false, fmt.Errorf("%s is not a reference a recipe can use", ref)
 	}
+	out.lookup = lookup
 	plain := func(what, s string) (string, error) {
 		v, secret, err := expand(s, lookup)
 		if err != nil {
@@ -558,15 +562,24 @@ func NewSecrets(r *Recipe, have map[string]string) (map[string]string, error) {
 		if out[s.Name] != "" {
 			continue
 		}
-		var b strings.Builder
-		for range s.Length {
-			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(secretAlphabet))))
-			if err != nil {
-				return nil, errors.New("could not make a random secret: " + err.Error())
-			}
-			b.WriteByte(secretAlphabet[n.Int64()])
+		v, err := randomText(s.Length)
+		if err != nil {
+			return nil, err
 		}
-		out[s.Name] = b.String()
+		out[s.Name] = v
 	}
 	return out, nil
+}
+
+// randomText is n random letters and digits.
+func randomText(n int) (string, error) {
+	var b strings.Builder
+	for range n {
+		i, err := rand.Int(rand.Reader, big.NewInt(int64(len(secretAlphabet))))
+		if err != nil {
+			return "", errors.New("could not make a random secret: " + err.Error())
+		}
+		b.WriteByte(secretAlphabet[i.Int64()])
+	}
+	return b.String(), nil
 }

@@ -139,6 +139,11 @@ func (g *Gateway) withInstallID(r InstallRequest) InstallRequest {
 func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallInput) (InstallRequest, error) {
 	switch in.Action {
 	case "add", "upgrade", "remove":
+	case "publish":
+		// Publishing an app whose setup was done by hand: recipe requests only.
+		if in.Kind != "recipe" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "publish is only for apps")
+		}
 	default:
 		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade or remove")
 	}

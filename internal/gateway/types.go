@@ -46,4 +46,5 @@ type (
 	AppHostsInput  = model.AppHostsInput
 	AppSecrets     = model.AppSecrets
 	AppStatus      = model.AppStatus
+	AppLogin       = model.AppLogin
 )

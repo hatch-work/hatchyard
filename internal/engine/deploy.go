@@ -36,15 +36,19 @@ type Cluster interface {
 	RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (kept bool, err error)
 	KeepAppData(ctx context.Context, ns, appID string) error
 	PruneApp(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error)
+	// AppRequest sends one HTTP request to a ready pod of the app, for
+	// its bootstrap.
+	AppRequest(ctx context.Context, ns, appID, app string, port int, call cluster.HTTPCall, maxBody int64) (cluster.AppAnswer, error)
 }
 
 // Gateway is what the engine asks of the gateway. App comes through the
-// operator key; AppSecrets, PutAppGenerated and ReportApp only answer the
-// agent key.
+// operator key; AppSecrets, PutAppGenerated, PutAppOutput and ReportApp
+// only answer the agent key.
 type Gateway interface {
 	App(ctx context.Context, id string) (gateway.App, error)
 	AppSecrets(ctx context.Context, id string) (gateway.AppSecrets, error)
 	PutAppGenerated(ctx context.Context, id, name string, value []byte) error
+	PutAppOutput(ctx context.Context, id, name string, value []byte) error
 	ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error)
 }
 
@@ -88,6 +92,9 @@ type Engine struct {
 type Result struct {
 	Hosts []string
 	URLs  []string
+	// Private says the app runs but has no public address yet: its setup
+	// is to be done by hand (bootstrap: manual).
+	Private bool
 }
 
 // node is one app to deploy: the app itself or a dependency.
@@ -156,11 +163,20 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 	if req.Action == "remove" {
 		return Result{}, e.remove(ctx, r, app, req.Purge)
 	}
-	if req.Action != "add" && req.Action != "upgrade" {
-		return Result{}, fmt.Errorf("the action %q is not add, upgrade or remove", req.Action)
+	if req.Action != "add" && req.Action != "upgrade" && req.Action != "publish" {
+		return Result{}, fmt.Errorf("the action %q is not add, upgrade, publish or remove", req.Action)
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: req.Action + " started"})
-	res, err := e.deploy(ctx, r, app)
+	res, err := e.deploy(ctx, r, app, req.Action == "publish")
+	if se, ok := isSetup(err); ok {
+		msg := r.scrub(se.Msg)
+		e.report(ctx, r, app.ID, gateway.AppStatus{State: "needs-setup", Message: msg, Hosts: []string{}})
+		r.logf("%s", msg)
+		if se.Failed {
+			return Result{}, errors.New(msg)
+		}
+		return Result{Hosts: []string{}, URLs: []string{}, Private: true}, nil
+	}
 	if err != nil {
 		msg := r.scrub(err.Error())
 		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
@@ -255,10 +271,13 @@ func (e *Engine) loadRecipe(app gateway.App) (map[string]*recipes.Recipe, *recip
 	return all, rec, nil
 }
 
-func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, error) {
+func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bool) (Result, error) {
 	all, rec, err := e.loadRecipe(app)
 	if err != nil {
 		return Result{}, err
+	}
+	if publish && (rec.Bootstrap == nil || !rec.Bootstrap.Manual) {
+		return Result{}, fmt.Errorf("%s sets itself up; publish is only for an app whose setup is done by hand", rec.Name)
 	}
 	if err := recipes.CheckInputs(rec, app.Size, app.Config); err != nil {
 		return Result{}, err
@@ -269,6 +288,9 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 	secrets, err := e.Gateway.AppSecrets(ctx, app.ID)
 	if err != nil {
 		return Result{}, fmt.Errorf("could not read the app's values from the gateway: %w", err)
+	}
+	if secrets.Generated == nil {
+		secrets.Generated = map[string]string{}
 	}
 	if secrets.HashKey == "" {
 		return Result{}, errors.New("the gateway sent no hash key for the app")
@@ -281,6 +303,20 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 	for _, v := range secrets.Generated {
 		r.remember(v)
 	}
+	for _, v := range secrets.Outputs {
+		r.remember(v)
+	}
+	if publish && secrets.Generated[app.Name+"."+recipes.SetupConfirmed] == "" {
+		at := e.now().UTC().Format(time.RFC3339)
+		if err := e.Gateway.PutAppGenerated(ctx, app.ID, app.Name+"."+recipes.SetupConfirmed, []byte(at)); err != nil {
+			return Result{}, fmt.Errorf("could not keep in the gateway that the setup was done: %w", err)
+		}
+		secrets.Generated[app.Name+"."+recipes.SetupConfirmed] = at
+		r.logf("The setup of %s was confirmed; it gets its public address now.", app.Name)
+	}
+	// Until its setup is done the app gets no public address: its Ingress
+	// is held back.
+	pending := bootPending(rec, app, secrets)
 
 	// Plan: dependencies first, then the app.
 	var nodes []*node
@@ -363,6 +399,19 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 	if nsLabels == nil {
 		return Result{}, errors.New("the generator made no namespace for the app")
 	}
+	var held []generate.Object
+	if pending {
+		topNode := nodes[len(nodes)-1]
+		kept := topNode.objects[:0:0]
+		for _, o := range topNode.objects {
+			if o.GetKind() == "Ingress" {
+				held = append(held, o)
+				continue
+			}
+			kept = append(kept, o)
+		}
+		topNode.objects = kept
+	}
 	r.logf("Preparing namespace %s…", app.Namespace)
 	if err := e.Cluster.EnsureAppNamespace(ctx, app.Namespace, app.ID, nsLabels); err != nil {
 		return Result{}, err
@@ -387,6 +436,28 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, e
 		}
 		if err := e.wait(ctx, r, app.Namespace, n); err != nil {
 			return Result{}, err
+		}
+	}
+	if pending {
+		topNode := nodes[len(nodes)-1]
+		if rec.Bootstrap.Manual {
+			return Result{}, &SetupError{Msg: manualMessage(rec, topNode.resolved)}
+		}
+		if err := e.bootstrap(ctx, r, app, topNode, secrets); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return Result{}, err
+			}
+			return Result{}, &SetupError{Failed: true, Msg: fmt.Sprintf("%s runs, but its first-run setup failed, so it stays private with no public address: %s. Fix the cause and choose Upgrade to try the setup again.", app.Name, r.scrub(err.Error()))}
+		}
+		if len(held) > 0 {
+			manifests, err := generate.YAML(held)
+			if err != nil {
+				return Result{}, err
+			}
+			r.logf("Giving %s its public address…", app.Name)
+			if err := e.Cluster.Apply(ctx, app.Namespace, manifests); err != nil {
+				return Result{}, err
+			}
 		}
 	}
 	// Prune what this render no longer has (an upgrade that dropped an
@@ -424,6 +495,9 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 		dep, ok := all[q.Recipe]
 		if !ok {
 			return nil, fmt.Errorf("%s requires %s, which is not built into hatchyard on this box", rec.Name, q.Recipe)
+		}
+		if dep.Bootstrap != nil {
+			return nil, fmt.Errorf("%s requires %s, which has a first-run setup of its own; that is not supported yet", rec.Name, q.Recipe)
 		}
 		if len(dep.RequiredCredentialFields()) > 0 {
 			return nil, fmt.Errorf("%s requires %s, which needs a credential of its own; that is not supported yet", rec.Name, q.Recipe)

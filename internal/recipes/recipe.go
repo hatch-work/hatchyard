@@ -59,6 +59,9 @@ type Recipe struct {
 	// Listing is what the marketplace shows beyond the fields above: icon,
 	// screenshots, publisher, links and the last image scan. Optional.
 	Listing *listing.Listing `yaml:"listing"`
+	// Bootstrap is the app's first-run setup (bootstrap.go); nil when the
+	// app has none.
+	Bootstrap *Bootstrap `yaml:"bootstrap"`
 
 	// file and root are where the recipe was read from, for violations
 	// found after Parse (CheckCatalog).
@@ -311,7 +314,8 @@ type OpenAPI struct {
 	Include []string     `yaml:"include"`
 }
 
-// OpenAPIAuth is the header the gateway sends.
+// OpenAPIAuth is the header the gateway sends. From is "secret.<name>" of
+// a generated secret or "output.<name>" of a bootstrap output.
 type OpenAPIAuth struct {
 	Header string `yaml:"header"`
 	Prefix string `yaml:"prefix"`
