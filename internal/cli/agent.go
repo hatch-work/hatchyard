@@ -1,0 +1,730 @@
+package cli
+
+// hatchyard agent: the installer agent. It long-polls the gateway's install
+// queue, runs each request through the same code as add, upgrade and remove,
+// and reports the result. It only ever calls out to the install's own
+// gateway. hatchyard agent install sets it up as a systemd service.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+func init() {
+	Register(Command{Name: "agent", Summary: "Run the installs queued in the console on this box (agent install: set it up as a service)", Run: runAgent})
+}
+
+const (
+	// agentWait is how long one long-poll waits. It stays under the 60
+	// seconds many proxies allow an idle request.
+	agentWait = 50 * time.Second
+	// agentHeartbeat is how often a running request is reported, well
+	// inside the gateway's 5-minute lease.
+	agentHeartbeat  = 60 * time.Second
+	agentBackoffMin = 2 * time.Second
+	agentBackoffMax = 60 * time.Second
+	// agentReportTimeout bounds one report to the gateway.
+	agentReportTimeout = 30 * time.Second
+	// agentReportTries is how often a final report is tried before giving up.
+	agentReportTries = 5
+
+	// agentDoneFile keeps the ids of the last agentDoneKeep finished
+	// requests, so a request handed out again is not run twice.
+	agentDoneFile = "agent-done.json"
+	agentDoneKeep = 100
+
+	// The gateway keeps at most this much progress and message text.
+	agentMaxProgress = 500
+	agentMaxMessage  = 4096
+	// agentTailLines is how many output lines a final message holds at most.
+	agentTailLines = 40
+
+	agentUnitName = "hatchyard-agent"
+
+	// agentBusyMessage is reported when a person's hatchyard command holds
+	// the installer lock. The agent does not wait for it: that command may
+	// run for many minutes, and a lock left by a command that died would
+	// hold the agent forever. The person can queue the request again.
+	agentBusyMessage = "another hatchyard command is running on the box; try again"
+)
+
+// installQueue is what the agent needs from the gateway client.
+type installQueue interface {
+	InstallID(ctx context.Context) (string, error)
+	NextInstall(ctx context.Context, wait time.Duration) (gateway.InstallRequest, bool, error)
+	ReportInstall(ctx context.Context, id string, u gateway.InstallUpdate) (gateway.InstallRequest, error)
+}
+
+// agentDeps is everything the agent does to the outside world besides the
+// install itself. Tests replace it.
+var agentDeps = struct {
+	newQueue func(url, key string) installQueue
+	// signalContext is cancelled on Ctrl-C or SIGTERM.
+	signalContext func() (context.Context, context.CancelFunc)
+	ticker        func(d time.Duration) (<-chan time.Time, func())
+	sleep         func(ctx context.Context, d time.Duration)
+	goos          func() string
+	euid          func() int
+	executable    func() (string, error)
+	// systemctl runs systemctl with fixed arguments; nothing a person or a
+	// request typed is ever passed to it.
+	systemctl func(args ...string) error
+	unitPath  string
+}{
+	newQueue: func(url, key string) installQueue { return client.New(url, key) },
+	signalContext: func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	},
+	ticker: func(d time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTicker(d)
+		return t.C, t.Stop
+	},
+	sleep: func(ctx context.Context, d time.Duration) {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		}
+	},
+	goos: func() string { return runtime.GOOS },
+	euid: os.Geteuid,
+	executable: func() (string, error) {
+		p, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(p)
+	},
+	systemctl: func(args ...string) error {
+		out, err := exec.Command("systemctl", args...).CombinedOutput()
+		if err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return fmt.Errorf("%v: %s", err, msg)
+			}
+			return err
+		}
+		return nil
+	},
+	unitPath: "/etc/systemd/system/" + agentUnitName + ".service",
+}
+
+func runAgent(args []string, io IO) int {
+	if len(args) > 0 && args[0] == "install" {
+		return agentInstall(args[1:], io)
+	}
+	fs := newFlagSet("agent", io)
+	var f installFlags
+	f.bind(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		return fail2(io, fmt.Sprintf("agent does not take %q. Run the agent with: hatchyard agent, or set it up as a service with: sudo hatchyard agent install", fs.Arg(0)))
+	}
+	ctx, stop := agentDeps.signalContext()
+	defer stop()
+	a, err := newAgent(ctx, io, f.dir)
+	if err != nil {
+		return fail(io, err)
+	}
+	if a == nil { // stopped while starting
+		return 0
+	}
+	a.loop(ctx)
+	return 0
+}
+
+// agent is one running installer agent.
+type agent struct {
+	dir       string
+	url       string
+	key       string
+	installID string
+	q         installQueue
+	// mu guards writing to out and errOut, and every capture.
+	mu     sync.Mutex
+	out    io.Writer
+	errOut io.Writer
+}
+
+// newAgent loads the install and, when the config has no install id yet,
+// asks the gateway for it and saves it. It returns nil when ctx ends first.
+func newAgent(ctx context.Context, io IO, dir string) (*agent, error) {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	cfg, err := config.LoadInstall(dir)
+	if err != nil {
+		return nil, err
+	}
+	key, err := operatorKey(dir)
+	if err != nil {
+		return nil, err
+	}
+	a := &agent{dir: dir, url: cfg.Gateway.URL, key: key, installID: cfg.Gateway.InstallID,
+		q: agentDeps.newQueue(cfg.Gateway.URL, key), out: io.Stdout, errOut: io.Stderr}
+	if a.installID != "" {
+		return a, nil
+	}
+	b := backoff{}
+	for {
+		id, err := a.q.InstallID(ctx)
+		if ctx.Err() != nil {
+			return nil, nil
+		}
+		if err == nil && id != "" {
+			a.installID = id
+			break
+		}
+		if err == nil {
+			err = errors.New("the gateway sent an empty install id")
+		}
+		d := b.next()
+		a.logf("could not reach the gateway at %s to read its install id: %s Trying again in %s.", a.url, sentence(err), d)
+		agentDeps.sleep(ctx, d)
+	}
+	if err := saveAgentInstallID(dir, a.installID); err != nil {
+		a.logf("%s The install id is kept in memory for now.", sentence(err))
+	} else {
+		a.logf("saved the gateway's install id in %s", filepath.Join(dir, "hatchyard.yaml"))
+	}
+	return a, nil
+}
+
+func saveAgentInstallID(dir, id string) error {
+	in, err := config.LoadInstall(dir)
+	if err != nil {
+		return err
+	}
+	in.Gateway.InstallID = id
+	return config.SaveInstall(dir, in)
+}
+
+// logf writes one line of the agent's own to stderr (the journal under
+// systemd). It is never handed the operator key.
+func (a *agent) logf(format string, args ...any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fmt.Fprintf(a.errOut, "hatchyard agent: "+format+"\n", args...)
+}
+
+// scrub takes the operator key and secret-looking tokens out of text the
+// agent passes on.
+func (a *agent) scrub(s string) string {
+	if a.key != "" {
+		s = strings.ReplaceAll(s, a.key, "[redacted]")
+	}
+	return cluster.ScrubLog(s)
+}
+
+// loop takes requests until ctx ends.
+func (a *agent) loop(ctx context.Context) {
+	a.logf("waiting for install requests from %s", a.url)
+	b := backoff{}
+	for ctx.Err() == nil {
+		req, ok, err := a.q.NextInstall(ctx, agentWait)
+		if ctx.Err() != nil {
+			break
+		}
+		if err != nil {
+			d := b.next()
+			a.logf("could not reach the gateway at %s: %s Trying again in %s.", a.url, sentence(err), d)
+			agentDeps.sleep(ctx, d)
+			continue
+		}
+		b.reset()
+		if ok {
+			a.handle(ctx, req)
+		}
+	}
+	a.logf("stopping")
+}
+
+// handle checks, runs and reports one request.
+func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
+	a.logf("request %s: %s %s", req.ID, req.Action, req.Bundle)
+	if req.InstallID != a.installID {
+		a.finish(ctx, req.ID, "failed", "This request is for another Hatchyard install: its install id does not match this box's, so nothing was run.", true)
+		return
+	}
+	done, err := loadAgentDone(a.dir)
+	if err != nil {
+		a.logf("%s", sentence(err))
+	}
+	for _, e := range done {
+		if e.ID == req.ID {
+			state := e.State
+			if state != "done" {
+				state = "failed"
+			}
+			a.finish(ctx, req.ID, state, "This request was already handled on this box, so it was not run again.", false)
+			return
+		}
+	}
+	if reason := a.check(req); reason != "" {
+		a.finish(ctx, req.ID, "failed", reason, true)
+		return
+	}
+	state, msg, stopped := a.execute(ctx, req)
+	if stopped {
+		a.logf("stopping: request %s is left running; the gateway hands it out again when its lease ends", req.ID)
+		return
+	}
+	a.finish(ctx, req.ID, state, msg, true)
+}
+
+// check refuses a request this agent must not run, saying why. Nothing is
+// taken from the request but action, bundle, set and purge.
+func (a *agent) check(req gateway.InstallRequest) string {
+	switch req.Action {
+	case "add", "upgrade", "remove":
+	default:
+		return fmt.Sprintf("The action %q is not one this agent knows (add, upgrade or remove), so nothing was run.", req.Action)
+	}
+	if req.Purge && req.Action != "remove" {
+		return "purge is only allowed with remove, so nothing was run."
+	}
+	cat, err := bundles.NewCatalog(catalogFS)
+	if err != nil {
+		return fmt.Sprintf("The tool catalog built into hatchyard is broken (%v); this is a bug in hatchyard.", err)
+	}
+	if _, _, err := cat.Get(req.Bundle); err != nil {
+		return fmt.Sprintf("There is no tool called %q in the hatchyard on this box. If the console's catalog is newer, update hatchyard on the box, then queue the request again.", req.Bundle)
+	}
+	if len(req.Set) == 0 {
+		return ""
+	}
+	if req.Action != "add" {
+		return fmt.Sprintf("Settings are only taken with add; %s uses the settings %s was installed with. Nothing was run.", req.Action, req.Bundle)
+	}
+	declared, err := cat.SetKeys(req.Bundle)
+	if err != nil {
+		return fmt.Sprintf("The settings of %s could not be read (%v); this is a bug in hatchyard.", req.Bundle, err)
+	}
+	keys := make([]string, 0, len(req.Set))
+	for k := range req.Set {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		// The same checks as --set: the flag's own, then Render's.
+		one := setFlag{}
+		if err := one.Set(k + "=" + req.Set[k]); err != nil {
+			return sentence(err) + " Nothing was run."
+		}
+		if _, ok := one[k]; !ok || !bundles.ValidSetKey(k) {
+			return fmt.Sprintf("invalid --set key %q: keys start with a letter and use only letters, digits, '.', '_' and '-'. Nothing was run.", k)
+		}
+		if !slices.Contains(declared, k) {
+			known := "none"
+			if len(declared) > 0 {
+				known = strings.Join(declared, ", ")
+			}
+			return fmt.Sprintf("%s has no setting called %s, so nothing was run. Its settings: %s.", req.Bundle, k, known)
+		}
+	}
+	return ""
+}
+
+// execute runs a checked request, sending a heartbeat with the latest
+// output line every agentHeartbeat. stopped is true when ctx ended during
+// the run: the request is then left for its lease.
+func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state, msg string, stopped bool) {
+	c := newCapture(&a.mu, a.scrub)
+	runIO := IO{Stdout: c.writer(a.out), Stderr: c.writer(a.errOut)}
+	start := func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
+
+	tick, stopTick := agentDeps.ticker(agentHeartbeat)
+	quit := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-tick:
+				u := gateway.InstallUpdate{State: "running", Progress: capHead(c.lastLine(), agentMaxProgress)}
+				rctx, cancel := context.WithTimeout(ctx, agentReportTimeout)
+				_, err := a.q.ReportInstall(rctx, req.ID, u)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					a.logf("could not send a heartbeat for request %s: %s", req.ID, sentence(err))
+				}
+			}
+		}
+	}()
+
+	var err error
+	switch req.Action {
+	case "add":
+		err = addBundle(start, runIO, a.dir, req.Bundle, req.Set)
+	case "upgrade":
+		err = upgradeOne(start, runIO, a.dir, req.Bundle)
+	case "remove":
+		err = removeBundle(start, runIO, a.dir, req.Bundle, req.Purge, true)
+	}
+	close(quit)
+	wg.Wait()
+	stopTick()
+
+	if err != nil && ctx.Err() != nil {
+		c.flush()
+		return "", "", true
+	}
+	if err != nil {
+		if errors.Is(err, errInstallerBusy) {
+			c.flush()
+			a.logf("%s", sentence(err))
+			return "failed", agentBusyMessage, false
+		}
+		fmt.Fprintln(runIO.Stderr, "hatchyard: "+err.Error())
+		c.flush()
+		return "failed", c.tail(), false
+	}
+	c.flush()
+	return "done", c.tail(), false
+}
+
+// finish records a finished request (when record) and reports its final
+// state. A 409 means the request was already finished elsewhere, after its
+// lease ran out; it stays recorded here.
+func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) {
+	if record {
+		if err := recordAgentDone(a.dir, agentDoneEntry{ID: id, State: state}); err != nil {
+			a.logf("%s", sentence(err))
+		}
+	}
+	u := gateway.InstallUpdate{State: state, Message: capTail(msg, agentMaxMessage)}
+	b := backoff{}
+	for try := 1; ; try++ {
+		// The report is sent even when the agent is stopping.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentReportTimeout)
+		_, err := a.q.ReportInstall(rctx, id, u)
+		cancel()
+		switch {
+		case err == nil:
+			a.logf("request %s: %s", id, state)
+			return
+		case errors.Is(err, client.ErrConflict):
+			a.logf("request %s was already handled elsewhere (the gateway says: %s); it is recorded here as finished", id, strings.TrimSuffix(sentence(err), "."))
+			return
+		case errors.Is(err, client.ErrNotFound):
+			a.logf("the gateway no longer knows request %s, so its result (%s) was not reported", id, state)
+			return
+		case try >= agentReportTries || ctx.Err() != nil:
+			a.logf("could not report request %s as %s: %s If the gateway hands it out again, it is acknowledged without running again.", id, state, sentence(err))
+			return
+		}
+		d := b.next()
+		a.logf("could not report request %s as %s: %s Trying again in %s.", id, state, sentence(err), d)
+		agentDeps.sleep(ctx, d)
+	}
+}
+
+// backoff is 2s doubling to 60s.
+type backoff struct{ d time.Duration }
+
+func (b *backoff) next() time.Duration {
+	if b.d == 0 {
+		b.d = agentBackoffMin
+	} else {
+		b.d = min(2*b.d, agentBackoffMax)
+	}
+	return b.d
+}
+
+func (b *backoff) reset() { b.d = 0 }
+
+// capHead is s cut to at most n bytes, on a character boundary.
+func capHead(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// capTail is the last n bytes of s at most, on a character boundary.
+func capTail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[len(s)-n:]
+	for !utf8.ValidString(s) {
+		s = s[1:]
+	}
+	return s
+}
+
+// capture passes an install's output through, line by line and scrubbed,
+// and keeps its last line (the heartbeat's progress) and its tail (the
+// final message).
+type capture struct {
+	mu      *sync.Mutex
+	scrub   func(string) string
+	last    string
+	lines   []string
+	writers []*captureWriter
+}
+
+type captureWriter struct {
+	c    *capture
+	sink io.Writer
+	buf  []byte
+}
+
+func newCapture(mu *sync.Mutex, scrub func(string) string) *capture {
+	return &capture{mu: mu, scrub: scrub}
+}
+
+// writer is a writer whose lines go, scrubbed, to sink.
+func (c *capture) writer(sink io.Writer) io.Writer {
+	w := &captureWriter{c: c, sink: sink}
+	c.writers = append(c.writers, w)
+	return w
+}
+
+func (w *captureWriter) Write(p []byte) (int, error) {
+	w.c.mu.Lock()
+	defer w.c.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		w.c.line(w.sink, string(w.buf[:i]))
+		w.buf = w.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+// line handles one whole line; the caller holds mu.
+func (c *capture) line(sink io.Writer, s string) {
+	s = c.scrub(strings.TrimRight(s, "\r"))
+	fmt.Fprintln(sink, s)
+	if strings.TrimSpace(s) == "" {
+		return
+	}
+	c.last = s
+	c.lines = append(c.lines, s)
+	if len(c.lines) > agentTailLines {
+		c.lines = c.lines[len(c.lines)-agentTailLines:]
+	}
+}
+
+// flush passes on what is left of unfinished lines.
+func (c *capture) flush() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, w := range c.writers {
+		if len(w.buf) > 0 {
+			c.line(w.sink, string(w.buf))
+			w.buf = nil
+		}
+	}
+}
+
+func (c *capture) lastLine() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.last
+}
+
+func (c *capture) tail() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.lines, "\n")
+}
+
+// agentDoneEntry is one finished request.
+type agentDoneEntry struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
+
+type agentDoneList struct {
+	Finished []agentDoneEntry `json:"finished"`
+}
+
+// loadAgentDone reads the finished requests, oldest first. A missing file
+// is an empty list.
+func loadAgentDone(dir string) ([]agentDoneEntry, error) {
+	path := filepath.Join(dir, agentDoneFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not read %s: %v", path, err)
+	}
+	var l agentDoneList
+	if err := json.Unmarshal(b, &l); err != nil {
+		return nil, fmt.Errorf("%s is not valid, so requests run before may run again; it is rewritten after the next request", path)
+	}
+	return l.Finished, nil
+}
+
+// recordAgentDone adds e to the finished requests, keeping the newest
+// agentDoneKeep, in a file only its owner can read.
+func recordAgentDone(dir string, e agentDoneEntry) error {
+	list, _ := loadAgentDone(dir)
+	list = slices.DeleteFunc(list, func(x agentDoneEntry) bool { return x.ID == e.ID })
+	list = append(list, e)
+	if len(list) > agentDoneKeep {
+		list = list[len(list)-agentDoneKeep:]
+	}
+	b, err := json.MarshalIndent(agentDoneList{Finished: list}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("could not encode the finished requests: %v", err)
+	}
+	return writeFile0600(filepath.Join(dir, agentDoneFile), append(b, '\n'))
+}
+
+// agentInstall writes the systemd unit and enables it. Running it again is
+// safe: an unchanged unit is left alone, a changed one is replaced and the
+// service restarted.
+func agentInstall(args []string, io IO) int {
+	fs := newFlagSet("agent install", io)
+	var f installFlags
+	f.bind(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		return fail2(io, fmt.Sprintf("agent install does not take %q; for example: sudo hatchyard agent install", fs.Arg(0)))
+	}
+	unitPath := agentDeps.unitPath
+	if agentDeps.goos() != "linux" {
+		return fail(io, errors.New("hatchyard agent install sets up a systemd service, which needs Linux. On this machine, run the agent in the foreground instead: hatchyard agent"))
+	}
+	if agentDeps.euid() != 0 {
+		return fail(io, fmt.Errorf("hatchyard agent install writes %s and starts a service, so it needs root. Run: sudo hatchyard agent install", unitPath))
+	}
+	dir := f.dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	cfg, err := config.LoadInstall(dir)
+	if err != nil {
+		return fail(io, err)
+	}
+	if _, err := operatorKey(dir); err != nil {
+		return fail(io, err)
+	}
+	// The service cannot see home folders (ProtectHome).
+	for _, p := range []string{dir, cfg.Kubeconfig} {
+		if underHome(p) {
+			return fail(io, fmt.Errorf("the agent service cannot read %s, because it runs without access to home folders. Keep the install's files outside /home and /root (for example in /etc/hatchyard), then run again: sudo hatchyard agent install", p))
+		}
+	}
+	exe, err := agentDeps.executable()
+	if err != nil {
+		return fail(io, fmt.Errorf("could not find where this hatchyard program is (%v). Run it by its full path, for example: sudo /usr/local/bin/hatchyard agent install", err))
+	}
+	for _, p := range []string{exe, dir} {
+		if strings.ContainsAny(p, "\n\r$") {
+			return fail(io, fmt.Errorf("the path %q has a character a systemd unit cannot hold. Move it to a plain path, then run again: sudo hatchyard agent install", p))
+		}
+	}
+	unit := agentUnit(exe, dir)
+
+	old, readErr := os.ReadFile(unitPath)
+	changed := readErr != nil || string(old) != unit
+	if changed {
+		if err := writeFile0600(unitPath, []byte(unit)); err != nil {
+			return fail(io, fmt.Errorf("%s Then run again: sudo hatchyard agent install", sentence(err)))
+		}
+		if err := os.Chmod(unitPath, 0o644); err != nil {
+			return fail(io, fmt.Errorf("could not make %s readable: %v. Then run again: sudo hatchyard agent install", unitPath, err))
+		}
+		fmt.Fprintf(io.Stdout, "Wrote %s.\n", unitPath)
+	} else {
+		fmt.Fprintf(io.Stdout, "%s is already up to date.\n", unitPath)
+	}
+	steps := [][]string{{"daemon-reload"}, {"enable", "--now", agentUnitName}}
+	if changed && readErr == nil {
+		// enable --now leaves a running service alone; the new unit needs a restart.
+		steps = append(steps, []string{"restart", agentUnitName})
+	}
+	for _, argv := range steps {
+		if err := agentDeps.systemctl(argv...); err != nil {
+			return fail(io, fmt.Errorf("systemctl %s failed: %s Check that systemd runs on this box, then run again: sudo hatchyard agent install", strings.Join(argv, " "), sentence(err)))
+		}
+	}
+	fmt.Fprintf(io.Stdout, "%s is enabled and running, and starts again after a reboot.\nIt runs the installs queued in the console, as root, and only connects to %s.\nSee what it does with: journalctl -u %s -f\n", agentUnitName, cfg.Gateway.URL, agentUnitName)
+	return 0
+}
+
+// agentUnit is the systemd unit that runs the agent.
+func agentUnit(exe, dir string) string {
+	return fmt.Sprintf(`[Unit]
+Description=Hatchyard installer agent (runs the installs queued in the console)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=%s agent --config-dir %s
+Restart=always
+RestartSec=10
+User=root
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=%s
+Environment=XDG_CACHE_HOME=/var/cache
+
+[Install]
+WantedBy=multi-user.target
+`, systemdArg(exe), systemdArg(dir), systemdArg(dir))
+}
+
+// systemdArg writes s as one word of a systemd unit line: % and $ doubled
+// so they are not expanded, and quoted when it holds a space, a quote or a
+// backslash.
+func systemdArg(s string) string {
+	s = strings.NewReplacer("%", "%%", "$", "$$").Replace(s)
+	if !strings.ContainsAny(s, " \t\"'\\;") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// underHome reports whether p is inside a folder the service cannot see.
+func underHome(p string) bool {
+	p = filepath.ToSlash(p)
+	for _, h := range []string{"/home", "/root", "/run/user"} {
+		if p == h || strings.HasPrefix(p, h+"/") {
+			return true
+		}
+	}
+	return false
+}

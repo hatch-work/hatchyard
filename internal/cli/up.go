@@ -16,6 +16,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 func init() {
@@ -41,6 +42,8 @@ var upDeps = struct {
 	euid             func() int
 	bootstrapHash    func(ctx context.Context, k *cluster.Kube) (string, error)
 	goos             func() string
+	// installID asks the gateway at url for its install id (GET /api/install).
+	installID func(ctx context.Context, url, key string) (string, error)
 }{
 	connect:          cluster.Connect,
 	ensureK3s:        cluster.EnsureK3s,
@@ -51,6 +54,9 @@ var upDeps = struct {
 	euid:             os.Geteuid,
 	bootstrapHash:    func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },
 	goos:             func() string { return runtime.GOOS },
+	installID: func(ctx context.Context, url, key string) (string, error) {
+		return client.New(url, key).InstallID(ctx)
+	},
 }
 
 // errNoRecord is what up says when the cluster already has a gateway this
@@ -231,14 +237,45 @@ func runUp(args []string, io IO) int {
 		fmt.Fprintf(io.Stdout, "Gateway: %s\nYour operator key was shown when it was made. It is saved at %s.\n", url, keyPath)
 	}
 	printNextSteps(io, cfgDir, keyPath, url)
+	fmt.Fprintln(io.Stdout, "\n"+agentLine)
 
 	// 8. Wait for the gateway to answer over HTTPS.
 	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
 	if err := upDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
 		return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway cannot be reached yet. Point yard.%s at this machine's public IP address, wait a few minutes, then check with: hatchyard status", sentence(err), *domain))
 	}
+	saveInstallID(ctx, io, cfgDir, url)
 	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. To add your first tool, run: hatchyard add gitea\n", url)
 	return 0
+}
+
+// agentLine is how up tells the person about the installer agent. Up does
+// not install it on its own (ruling C3).
+const agentLine = "To let the console install tools on this box, run: sudo hatchyard agent install"
+
+// saveInstallID asks the gateway for its install id and saves it in the
+// install config, for the agent. It never stops up: the agent fetches the
+// id itself when it is missing.
+func saveInstallID(ctx context.Context, io IO, dir, url string) {
+	err := func() error {
+		key, err := operatorKey(dir)
+		if err != nil {
+			return err
+		}
+		id, err := upDeps.installID(ctx, url, key)
+		if err != nil {
+			return err
+		}
+		in, err := config.LoadInstall(dir)
+		if err != nil {
+			return err
+		}
+		in.Gateway.InstallID = id
+		return config.SaveInstall(dir, in)
+	}()
+	if err != nil {
+		fmt.Fprintf(io.Stderr, "Could not save the gateway's install id yet (%s); hatchyard agent fetches it when it starts.\n", strings.TrimSuffix(sentence(err), "."))
+	}
 }
 
 // checkSavedKey makes sure the operator key saved at keyPath belongs to

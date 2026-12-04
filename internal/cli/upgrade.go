@@ -49,33 +49,40 @@ func runUpgrade(args []string, io IO) int {
 
 // upgradeBundle re-applies one bundle when the catalog has a newer revision.
 func upgradeBundle(io IO, f installFlags, name string) int {
-	env, err := openInstall(f.dir)
+	return exitCode(io, upgradeOne(installContext, io, f.dir, name))
+}
+
+// upgradeOne re-applies one bundle, with its saved settings, when the
+// catalog has a newer revision. hatchyard upgrade <tool> and the agent both
+// run it; start gives the context the install runs under.
+func upgradeOne(start ctxFunc, io IO, dir, name string) error {
+	env, err := openInstall(dir)
 	if err != nil {
-		return fail(io, err)
+		return err
 	}
 	rec, ok := env.cfg.Bundles[name]
 	if !ok {
-		return fail(io, fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name))
+		return fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name)
 	}
 	m, _, err := env.catalog.Get(name)
 	if err != nil {
-		return fail(io, err)
+		return err
 	}
 	if m.Revision <= rec.Revision {
 		fmt.Fprintf(io.Stdout, "%s is already up to date\n", name)
-		return 0
+		return nil
 	}
 	ops, err := env.installer(io, true)
 	if err != nil {
-		return fail(io, fmt.Errorf("%s Check the kubeconfig at %s, then run again: hatchyard upgrade %s", sentence(err), env.cfg.Kubeconfig, name))
+		return fmt.Errorf("%s Check the kubeconfig at %s, then run again: hatchyard upgrade %s", sentence(err), env.cfg.Kubeconfig, name)
 	}
-	ctx, stop := installContext()
+	ctx, stop := start()
 	defer stop()
 	if err := env.addAndRecord(ctx, ops, m, env.target(rec.Set)); err != nil {
-		return fail(io, err)
+		return err
 	}
 	fmt.Fprintf(io.Stdout, "%s upgraded to %s (revision %d)\n", name, m.Version, m.Revision)
-	return 0
+	return nil
 }
 
 // rotateBundle issues every setup output of an installed bundle again (the

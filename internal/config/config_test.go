@@ -233,3 +233,28 @@ func TestLoadInstallParentIsFileMeansNotInstalled(t *testing.T) {
 		t.Fatalf("got %v, want ErrNotInstalled", err)
 	}
 }
+
+func TestInstallIDRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	in := &Install{Domain: "example.com", Gateway: GatewayConf{URL: "https://yard.example.com", Namespace: "hatchyard", InstallID: "0123abcd"}}
+	if err := SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
+	if !strings.Contains(string(raw), "installID: 0123abcd") {
+		t.Fatalf("saved %q", raw)
+	}
+	got, err := LoadInstall(dir)
+	if err != nil || got.Gateway.InstallID != "0123abcd" {
+		t.Fatalf("loaded %+v, %v", got, err)
+	}
+	// A config written before the id was saved has none, and saving keeps it out.
+	in.Gateway.InstallID = ""
+	if err := SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
+	if strings.Contains(string(raw), "installID") {
+		t.Fatalf("empty id was written: %q", raw)
+	}
+}

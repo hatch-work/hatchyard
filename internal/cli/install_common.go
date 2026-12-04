@@ -395,12 +395,51 @@ func (e *installEnv) lock() func(name string) (func(), error) {
 	}
 }
 
-// explain adds what to do about a stuck lock to an installer error.
+// explain adds what to do about a stuck lock to an installer error. An
+// error from a busy lock matches errInstallerBusy, so the agent can tell it
+// apart.
 func (e *installEnv) explain(err error) error {
-	if e.busyPath != "" && !strings.Contains(err.Error(), e.busyPath) {
-		return errors.New(sentence(err) + " " + lockAdvice(e.busyPath))
+	if e.busyPath == "" {
+		return err
 	}
-	return err
+	msg := err.Error()
+	if !strings.Contains(msg, e.busyPath) {
+		msg = sentence(err) + " " + lockAdvice(e.busyPath)
+	}
+	return &busyError{msg: msg}
+}
+
+// errInstallerBusy is matched by an install that stopped because another
+// hatchyard command held the installer lock.
+var errInstallerBusy = errors.New("another hatchyard command holds the installer lock")
+
+// busyError is an installer error caused by a busy lock.
+type busyError struct{ msg string }
+
+func (e *busyError) Error() string        { return e.msg }
+func (e *busyError) Is(target error) bool { return target == errInstallerBusy }
+
+// ctxFunc starts the context an install runs under and returns the
+// function that releases it: installContext for a person at the terminal,
+// the agent's own context for the agent.
+type ctxFunc func() (context.Context, context.CancelFunc)
+
+// usageError is an error the verbs report with exit code 2, as fail2 does.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+// exitCode prints err the way the verbs always have and returns the exit
+// code: 0 for nil, 2 for a usageError, 1 otherwise.
+func exitCode(io IO, err error) int {
+	if err == nil {
+		return 0
+	}
+	var u usageError
+	if errors.As(err, &u) {
+		return fail2(io, string(u))
+	}
+	return fail(io, err)
 }
 
 // ingressClass is the class up saved, or the default for a config written

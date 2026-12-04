@@ -40,24 +40,29 @@ func runAdd(args []string, io IO) int {
 	if len(pos) != 1 {
 		return fail2(io, "add needs the name of one tool, for example: hatchyard add gitea")
 	}
-	name := pos[0]
+	return exitCode(io, addBundle(installContext, io, f.dir, pos[0], set))
+}
 
-	env, err := openInstall(f.dir)
+// addBundle installs one bundle with the --set values laid over its saved
+// ones, records it and says where it answers. hatchyard add and the agent
+// both run it; start gives the context the install runs under.
+func addBundle(start ctxFunc, io IO, dir, name string, set map[string]string) error {
+	env, err := openInstall(dir)
 	if err != nil {
-		return fail(io, err)
+		return err
 	}
 	m, _, err := env.catalog.Get(name)
 	if err != nil {
-		return fail(io, err)
+		return err
 	}
 	ops, err := env.installer(io, true)
 	if err != nil {
-		return fail(io, fmt.Errorf("%s Check the kubeconfig at %s, then run again: hatchyard add %s", sentence(err), env.cfg.Kubeconfig, name))
+		return fmt.Errorf("%s Check the kubeconfig at %s, then run again: hatchyard add %s", sentence(err), env.cfg.Kubeconfig, name)
 	}
-	ctx, stop := installContext()
+	ctx, stop := start()
 	defer stop()
 	if err := env.addAndRecord(ctx, ops, m, env.target(env.savedSet(name, set))); err != nil {
-		return fail(io, err)
+		return err
 	}
 	for _, h := range hosts(m, env.cfg.Domain) {
 		fmt.Fprintf(io.Stdout, "%s is ready at https://%s\n", name, h)
@@ -65,7 +70,7 @@ func runAdd(args []string, io IO) int {
 	if scopes := hintScopes(m); len(scopes) > 0 {
 		fmt.Fprintf(io.Stdout, "Give an AI access with: hatchyard keys create --name claude --grant %s:%s\n", name, strings.Join(scopes, ","))
 	}
-	return 0
+	return nil
 }
 
 // hintScopes are the scopes to suggest granting: the bundle's scopes other

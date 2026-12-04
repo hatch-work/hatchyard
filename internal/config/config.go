@@ -36,6 +36,10 @@ type Install struct {
 type GatewayConf struct {
 	URL       string `yaml:"url"`
 	Namespace string `yaml:"namespace"`
+	// InstallID is the gateway's install id (GET /api/install), saved by up
+	// or by the agent at its first start. The agent refuses queued requests
+	// that carry another id. Empty in configs written before it was saved.
+	InstallID string `yaml:"installID,omitempty"`
 }
 
 type Installed struct {

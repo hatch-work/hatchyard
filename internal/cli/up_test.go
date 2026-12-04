@@ -36,6 +36,9 @@ type fakeUpCluster struct {
 	existsErr    error
 	hash         string // the bootstrap Secret's hash; "" when absent
 	goos         string
+	// installIDURL and installIDKey are what GET /api/install was asked with.
+	installIDURL, installIDKey string
+	installIDErr               error
 }
 
 func (f *fakeUpCluster) called(name string) bool {
@@ -111,6 +114,13 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 	upDeps.euid = func() int {
 		f.calls = append(f.calls, "euid")
 		return 0
+	}
+	upDeps.installID = func(ctx context.Context, url, key string) (string, error) {
+		f.installIDURL, f.installIDKey = url, key
+		if f.installIDErr != nil {
+			return "", f.installIDErr
+		}
+		return "inst-from-up", nil
 	}
 	return f
 }

@@ -644,6 +644,10 @@ func scrubLog(s string) string {
 	return hexRun.ReplaceAllString(s, "[redacted]")
 }
 
+// ScrubLog takes secret-looking tokens (key prefixes, JWTs, long hex runs)
+// out of text, the same way setup job logs are scrubbed.
+func ScrubLog(s string) string { return scrubLog(s) }
+
 // hexRun matches a bare run of 32 or more hex characters, the shape of
 // Gitea's (40) and Jenkins' (34) API tokens.
 var hexRun = regexp.MustCompile(`[0-9a-fA-F]{32,}`)
