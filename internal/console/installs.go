@@ -447,6 +447,9 @@ func (s *Server) installRemovePage(w http.ResponseWriter, r *http.Request, in *I
 
 func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
+	// Its overview key goes first, while the operator key is still here
+	// to revoke it with.
+	s.dropOverview(in)
 	if err := s.store.DeleteInstall(st.account.ID, in.ID); errors.Is(err, ErrNotFound) {
 		s.installNotFound(w)
 		return

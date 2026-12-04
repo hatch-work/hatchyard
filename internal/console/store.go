@@ -319,6 +319,19 @@ CREATE TABLE overview_cache (
   body       TEXT NOT NULL DEFAULT '',
   problem    TEXT NOT NULL DEFAULT ''
 );
+-- Overview keys still to revoke on their gateway: replaced keys, and the
+-- keys of removed installs and of members who left. The operator key that
+-- revokes one is sealed here under the key's name, so the revoke still
+-- works after the install row is gone. Tried every tick until the gateway
+-- says the key is gone, or the key has expired there anyway.
+CREATE TABLE overview_revokes (
+  key_name   TEXT PRIMARY KEY,
+  url        TEXT NOT NULL,
+  pin_ip     TEXT NOT NULL DEFAULT '',
+  sealed_op  BLOB NOT NULL,
+  expires_at TEXT NOT NULL,
+  tried_at   TEXT NOT NULL DEFAULT ''
+);
 `,
 }
 

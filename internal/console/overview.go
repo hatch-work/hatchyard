@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -20,79 +18,6 @@ import (
 // apps one by one today, so a contributor sees the team's stacks like
 // everyone else, read-only, without the AI calls' details and without the
 // team admin's to-dos.
-
-// overviewPage is how many rows a section of the overview shows at once.
-const overviewPage = 20
-
-// stackRead is one stack as the overview has it this time.
-type stackRead struct {
-	In      Install
-	Snap    *stackSnap
-	ReadAt  time.Time // when Snap was read; zero when never
-	Problem string    // why the newest try failed, "" when it did not
-	Own     bool      // the signed-in account's own install: its pages may be linked
-}
-
-// gatherOverview reads every stack, from the cache when it is fresh, and
-// otherwise from the gateway, overviewParallel at a time, each within
-// overviewStackTimeout. A stack that fails keeps its last good read.
-func (s *Server) gatherOverview(ctx context.Context, ins []Install, viewer int64) []stackRead {
-	out := make([]stackRead, len(ins))
-	sem := make(chan struct{}, overviewParallel)
-	var wg sync.WaitGroup
-	for i := range ins {
-		out[i] = stackRead{In: ins[i], Own: ins[i].AccountID == viewer}
-		c, err := s.store.OverviewCache(ins[i].ID)
-		if err == nil {
-			out[i].Snap, out[i].ReadAt, out[i].Problem = decodeSnap(c.Body), c.ReadAt, c.Problem
-			if s.now().Sub(c.TriedAt) < overviewFresh && s.now().Sub(c.TriedAt) >= 0 {
-				continue
-			}
-		}
-		wg.Add(1)
-		go func(sr *stackRead) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			snap, problem := s.readStackSafely(ctx, &sr.In)
-			now := s.now()
-			if problem != nil {
-				sr.Problem = problem.msg
-				if err := s.store.PutOverviewProblem(sr.In.ID, problem.msg, now); err != nil {
-					fmt.Fprintf(s.log, "hatchyard console: the overview could not note a stack it could not read: %v\n", err)
-				}
-				return
-			}
-			body, _ := json.Marshal(snap)
-			sr.Snap, sr.ReadAt, sr.Problem = snap, now, ""
-			if err := s.store.PutOverviewRead(sr.In.ID, string(body), now); err != nil {
-				fmt.Fprintf(s.log, "hatchyard console: the overview could not keep what it read: %v\n", err)
-			}
-		}(&out[i])
-	}
-	wg.Wait()
-	return out
-}
-
-// readStackSafely reads one stack within its time limit. A panic in the
-// read is a failed read, not a crashed console.
-func (s *Server) readStackSafely(ctx context.Context, in *Install) (snap *stackSnap, problem *overviewProblem) {
-	ctx, cancel := context.WithTimeout(ctx, s.overviewTimeout)
-	defer cancel()
-	defer func() {
-		if v := recover(); v != nil {
-			snap, problem = nil, problemOdd
-		}
-	}()
-	snap, err := s.readStack(ctx, in)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, problemNoAnswer
-		}
-		return nil, overviewProblemOf(err)
-	}
-	return snap, nil
-}
 
 func decodeSnap(body string) *stackSnap {
 	if body == "" {
@@ -148,6 +73,7 @@ type attentionRow struct {
 type ovRepo struct {
 	Name, Stack, Commit, Message, Author, When string
 	AI                                         bool
+	at                                         time.Time
 }
 
 type ovBuild struct {
@@ -198,24 +124,39 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		s.render(w, http.StatusOK, "home", p)
 		return
 	}
-	p.Overview = s.overviewOf(r, dedupeStacks(ins, st.account.ID))
+	p.Overview = s.overviewOf(r, s.dedupeStacks(ins, st.account.ID))
 	s.render(w, http.StatusOK, "overview", p)
 }
 
-// dedupeStacks keeps one install per gateway: two members who both added a
-// server see it once, through the viewer's own install when there is one.
-func dedupeStacks(ins []Install, viewer int64) []Install {
-	byGW := map[string]int{}
+// stackIdentity is what makes two installs the same stack: the gateway's
+// install id, its address and the operator key's fingerprint. The install
+// id alone is what the gateway says of itself, so it proves nothing.
+func (s *Server) stackIdentity(in Install) string {
+	fp, ok := s.keyFingerprint(&in)
+	if !ok {
+		return "row " + in.ID // cannot tell: never merged with another
+	}
+	return in.InstallID + " " + in.URL + " " + fp
+}
+
+// dedupeStacks keeps one install per stack: two members who both added the
+// same server with the same key see it once, through the viewer's own
+// install when there is one, else the earliest added.
+func (s *Server) dedupeStacks(ins []Install, viewer int64) []Install {
+	byID := map[string]int{}
 	var out []Install
 	for _, in := range ins {
-		if j, ok := byGW[in.InstallID]; ok {
-			if in.AccountID == viewer && out[j].AccountID != viewer {
-				out[j] = in
-			}
+		id := s.stackIdentity(in)
+		j, ok := byID[id]
+		if !ok {
+			byID[id] = len(out)
+			out = append(out, in)
 			continue
 		}
-		byGW[in.InstallID] = len(out)
-		out = append(out, in)
+		mine, theirs := in.AccountID == viewer, out[j].AccountID == viewer
+		if (mine && !theirs) || (mine == theirs && in.CreatedAt.Before(out[j].CreatedAt)) {
+			out[j] = in
+		}
 	}
 	return out
 }
@@ -224,7 +165,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	st := stateOf(r)
 	q := r.URL.Query()
 	v := &overviewView{Stack: q.Get("stack"), Repo: q.Get("repo"), ReadOnly: st.member.Role == RoleContributor}
-	reads := s.gatherOverview(r.Context(), ins, st.account.ID)
+	reads := s.gatherOverview(r.Context(), st.member.TeamID, ins, st.account.ID)
 
 	// Filter choices come from everything, before filtering.
 	stackNames, repoNames := map[string]bool{}, map[string]bool{}
@@ -293,7 +234,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 			if !stackRepo(rp.Name) {
 				continue
 			}
-			repos = append(repos, ovRepo{Name: rp.Name, Stack: sr.In.Name, Commit: rp.Commit, Message: rp.Message, Author: rp.Author, AI: rp.AI, When: when(rp.At)})
+			repos = append(repos, ovRepo{Name: rp.Name, Stack: sr.In.Name, Commit: rp.Commit, Message: rp.Message, Author: rp.Author, AI: rp.AI, When: when(rp.At), at: rp.At})
 		}
 		for _, b := range sn.Builds {
 			if !stackRepo(b.Repo) {
@@ -340,18 +281,21 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 			}
 			for _, c := range sn.Calls {
 				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
-				if !v.ReadOnly {
-					act.Detail = c.Args
+				if v.ReadOnly {
+					// A contributor sees the tool, not whose key or what it touched.
+					act.Who = "a teammate's AI key"
+				} else {
+					act.Detail = c.Target
 				}
 				activity = append(activity, act)
 			}
 		}
 	}
 	if v.Repo == "" {
-		activity = append(activity, s.peopleActivity(st.member.TeamID, byRowID, byGatewayID, v.Stack)...)
+		activity = append(activity, s.peopleActivity(r, byRowID, byGatewayID, v.Stack)...)
 		v.Attention = append(v.Attention, s.teamAttention(r, ins, v.Stack)...)
 	}
-	sort.SliceStable(repos, func(i, j int) bool { return repos[i].When > repos[j].When })
+	sort.SliceStable(repos, func(i, j int) bool { return repos[i].at.After(repos[j].at) })
 	sort.SliceStable(activity, func(i, j int) bool { return activity[i].at.After(activity[j].at) })
 	sort.SliceStable(v.Attention, func(i, j int) bool { return v.Attention[i].Tone == "bad" && v.Attention[j].Tone != "bad" })
 
@@ -549,21 +493,36 @@ var peopleActions = map[string]string{
 	"member_removed":               "removed someone from the team",
 }
 
-// peopleActivity is what the team's members did in the console, newest
-// first. A row names a stack only by its name; ids in the log stay there.
-func (s *Server) peopleActivity(teamID int64, byRowID, byGatewayID map[string]string, stack string) []ovActivity {
-	members, err := s.store.TeamMembers(teamID)
+// adminAction is a team admin's action, which a contributor never sees.
+func adminAction(a string) bool {
+	return strings.HasPrefix(a, "team_") || strings.HasPrefix(a, "member_")
+}
+
+// peopleActivity is what the team's members did in the console since they
+// joined it, newest first. A row names a stack only by its name; ids in
+// the log stay there. A contributor sees only their own actions, as
+// "You", and no team admin action.
+func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string]string, stack string) []ovActivity {
+	st := stateOf(r)
+	readOnly := st.member.Role == RoleContributor
+	members, err := s.store.TeamMembers(st.member.TeamID)
 	if err != nil {
 		panic(err)
 	}
-	emails := map[int64]string{}
+	emails, joined := map[int64]string{}, map[int64]time.Time{}
 	var ids []int64
 	for _, m := range members {
-		emails[m.AccountID] = m.Email
+		if readOnly && m.AccountID != st.account.ID {
+			continue
+		}
+		emails[m.AccountID], joined[m.AccountID] = m.Email, m.CreatedAt
 		ids = append(ids, m.AccountID)
 	}
 	actions := make([]string, 0, len(peopleActions))
 	for a := range peopleActions {
+		if readOnly && adminAction(a) {
+			continue
+		}
 		actions = append(actions, a)
 	}
 	sort.Strings(actions)
@@ -573,6 +532,9 @@ func (s *Server) peopleActivity(teamID int64, byRowID, byGatewayID map[string]st
 	}
 	var out []ovActivity
 	for _, a := range rows {
+		if a.At.Before(joined[a.AccountID]) {
+			continue // before they were in this team
+		}
 		name := ""
 		f := strings.Fields(a.Detail)
 		if len(f) >= 2 {
@@ -586,7 +548,11 @@ func (s *Server) peopleActivity(teamID int64, byRowID, byGatewayID map[string]st
 		if stack != "" && name != stack {
 			continue
 		}
-		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: emails[a.AccountID], What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
+		who := emails[a.AccountID]
+		if readOnly {
+			who = "You"
+		}
+		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: who, What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
 	}
 	return out
 }

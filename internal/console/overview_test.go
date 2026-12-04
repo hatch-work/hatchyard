@@ -52,7 +52,7 @@ func stackFixture(t *testing.T, key, installID, prefix string, now time.Time) *f
 		{ID: strings.Repeat("2", 32), Name: prefix + "-wiki", Recipe: "uptime-kuma", RecipeVersion: "1.23", State: "needs-setup", Hosts: []string{prefix + "-wiki.example.org"}, UpdatedAt: now},
 	}
 	g.calls = []gateway.Call{
-		{At: now.Add(-10 * time.Minute), KeyName: "claude-laptop", Tool: "gitea.repo_create_file", ArgsSummary: `{"repo":"` + prefix + `-web","path":"README.md"}`, Status: "ok"},
+		{At: now.Add(-10 * time.Minute), KeyName: "claude-laptop", Tool: "gitea.repo_create_file", ArgsSummary: `{"owner":"yard","repo":"` + prefix + `-web","path":"README.md","content":"DB_PASSWORD=hunter2 203.0.113.9"}`, Status: "ok"},
 		{At: now.Add(-5 * time.Minute), KeyName: "console-overview-0badc0de", Tool: "gitea.org_list_repos", Status: "ok"},
 		{At: now.Add(-4 * time.Minute), KeyName: "operator", Tool: "/api/keys", Status: "ok"},
 	}
@@ -292,9 +292,28 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 	if !strings.Contains(adminBody, "apps.acme.org on Alpha is not checked yet") || !strings.Contains(devBody, "apps.acme.org on Alpha is not checked yet") || strings.Contains(conBody, "apps.acme.org") {
 		t.Error("the unchecked base domain is not for admins and developers only")
 	}
-	// AI call details: not for contributors.
-	if !strings.Contains(adminBody, "README.md") || strings.Contains(conBody, "README.md") {
-		t.Error("AI call details are shown to a contributor (or not to an admin)")
+	// AI calls: the tool and what it touched for admins and developers,
+	// never the other arguments; the tool alone for a contributor.
+	for who, body := range map[string]string{"admin": adminBody, "developer": devBody, "contributor": conBody} {
+		if strings.Contains(body, "README.md") || strings.Contains(body, "203.0.113.9") || strings.Contains(body, "hunter2") {
+			t.Errorf("the %s sees an AI call's arguments", who)
+		}
+		if !strings.Contains(body, "gitea.repo_create_file") {
+			t.Errorf("the %s does not see the AI's tool", who)
+		}
+	}
+	if !strings.Contains(adminBody, `<span class="sub">yard/alpha-web</span>`) || !strings.Contains(adminBody, "AI key claude-laptop") {
+		t.Error("the admin does not see what the AI call touched, or its key")
+	}
+	if strings.Contains(conBody, `<span class="sub">yard/alpha-web</span>`) || strings.Contains(conBody, "claude-laptop") || !strings.Contains(conBody, "a teammate&#39;s AI key") {
+		t.Error("the contributor sees the AI call's target or key")
+	}
+	// People: a contributor sees only their own actions, and no admin's.
+	if !strings.Contains(adminBody, "invited someone to the team") || !strings.Contains(adminBody, "lead@example.test") {
+		t.Error("the admin does not see the team's activity")
+	}
+	if strings.Contains(conBody, "invited someone") || strings.Contains(conBody, "connected a stack") || strings.Contains(conBody, "dev@example.test") {
+		t.Error("the contributor sees a teammate's activity or email")
 	}
 	if !strings.Contains(conBody, "You can look at all of it") {
 		t.Error("the contributor is not told the overview is read-only for them")

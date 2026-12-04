@@ -221,6 +221,11 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			return
 		}
 		g.revoked = append(g.revoked, r.PathValue("name"))
+		for i := range g.keys {
+			if g.keys[i].Name == r.PathValue("name") {
+				g.keys[i].Revoked = true
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("GET /api/calls", readable(func(w http.ResponseWriter, r *http.Request) {

@@ -271,7 +271,11 @@ func (sc *scanner) noteStore(s *Server) {
 		rows.Close()
 	}
 	// The overview's sealed read-only keys.
-	if rows, err := db.Query(`SELECT sealed_key FROM overview_keys`); err == nil {
+	for _, q := range []string{`SELECT sealed_key FROM overview_keys`, `SELECT sealed_op FROM overview_revokes`} {
+		rows, err := db.Query(q)
+		if err != nil {
+			continue
+		}
 		for rows.Next() {
 			var b []byte
 			if rows.Scan(&b) == nil && len(b) > 0 {

@@ -9,19 +9,21 @@ import (
 
 // overviewKey is an install's stored read-only key for the overview.
 type overviewKey struct {
-	Name   string
-	Grants []string
-	Sealed []byte
+	Name    string
+	Grants  []string
+	Sealed  []byte
+	Created time.Time
 }
 
 // OverviewKey loads the overview key of an install.
 func (s *Store) OverviewKey(installID string) (overviewKey, error) {
 	var k overviewKey
-	var grants string
-	err := s.db.QueryRow(`SELECT name, grants, sealed_key FROM overview_keys WHERE install_id = ?`, installID).Scan(&k.Name, &grants, &k.Sealed)
+	var grants, created string
+	err := s.db.QueryRow(`SELECT name, grants, sealed_key, created_at FROM overview_keys WHERE install_id = ?`, installID).Scan(&k.Name, &grants, &k.Sealed, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return overviewKey{}, ErrNotFound
 	}
+	k.Created = parseTS(created)
 	if grants != "" {
 		k.Grants = strings.Split(grants, ",")
 	}
@@ -36,9 +38,60 @@ func (s *Store) PutOverviewKey(installID string, k overviewKey, at time.Time) er
 	return err
 }
 
-// DeleteOverviewKey forgets the overview key of an install.
-func (s *Store) DeleteOverviewKey(installID string) error {
-	_, err := s.db.Exec(`DELETE FROM overview_keys WHERE install_id = ?`, installID)
+// DeleteOverview forgets the overview key and cache of an install.
+func (s *Store) DeleteOverview(installID string) error {
+	if _, err := s.db.Exec(`DELETE FROM overview_keys WHERE install_id = ?`, installID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM overview_cache WHERE install_id = ?`, installID)
+	return err
+}
+
+// overviewRevoke is an overview key still to revoke on its gateway.
+type overviewRevoke struct {
+	KeyName  string
+	URL      string
+	PinIP    string
+	SealedOp []byte
+	Expires  time.Time
+}
+
+// QueueOverviewRevoke records a key to revoke; a key already queued stays.
+func (s *Store) QueueOverviewRevoke(r overviewRevoke) error {
+	_, err := s.db.Exec(`INSERT INTO overview_revokes (key_name, url, pin_ip, sealed_op, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key_name) DO NOTHING`,
+		r.KeyName, r.URL, r.PinIP, r.SealedOp, ts(r.Expires))
+	return err
+}
+
+// OverviewRevokes lists keys still to revoke, the least recently tried first.
+func (s *Store) OverviewRevokes(limit int) ([]overviewRevoke, error) {
+	rows, err := s.db.Query(`SELECT key_name, url, pin_ip, sealed_op, expires_at FROM overview_revokes ORDER BY tried_at, key_name LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []overviewRevoke
+	for rows.Next() {
+		var r overviewRevoke
+		var exp string
+		if err := rows.Scan(&r.KeyName, &r.URL, &r.PinIP, &r.SealedOp, &exp); err != nil {
+			return nil, err
+		}
+		r.Expires = parseTS(exp)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DoneOverviewRevoke drops a key that is gone from its gateway.
+func (s *Store) DoneOverviewRevoke(name string) error {
+	_, err := s.db.Exec(`DELETE FROM overview_revokes WHERE key_name = ?`, name)
+	return err
+}
+
+// TriedOverviewRevoke notes a failed try.
+func (s *Store) TriedOverviewRevoke(name string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE overview_revokes SET tried_at = ? WHERE key_name = ?`, ts(at), name)
 	return err
 }
 

@@ -2,13 +2,13 @@ package console
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -32,8 +32,6 @@ const (
 	// overviewStackTimeout bounds everything the overview asks one stack
 	// for on one page view.
 	overviewStackTimeout = 6 * time.Second
-	// overviewParallel is how many stacks are read at once.
-	overviewParallel = 8
 	// overviewDetail is how many repositories (and deploys) per stack get a
 	// second call for their newest commit (or version).
 	overviewDetail = 10
@@ -107,7 +105,9 @@ type snapCall struct {
 	Key    string    `json:"key"`
 	Tool   string    `json:"tool"`
 	Status string    `json:"status"`
-	Args   string    `json:"args,omitempty"`
+	// Target is the repository or app the call touched, from known
+	// fields only; never the call's other arguments.
+	Target string `json:"target,omitempty"`
 }
 
 // overviewProblem is why a stack could not be read, in words for the page.
@@ -153,67 +153,11 @@ func overviewGrants(bundles []gateway.Bundle) []string {
 	return out
 }
 
-// overviewAAD is the sealing context of an install's overview key, so it
-// can never be opened as the install's operator key or the other way round.
-func overviewAAD(installID string) string { return installID + "/overview" }
-
-// mintOverviewKey makes the install's overview key with its operator key,
-// stores it sealed, and revokes the key it replaces.
-func (s *Server) mintOverviewKey(ctx context.Context, in *Install, old *overviewKey) (string, overviewKey, error) {
-	op, ok := s.installClient(in)
-	if !ok {
-		return "", overviewKey{}, problemNoKey
-	}
-	bundles, err := op.ListBundles(ctx)
-	if err != nil {
-		return "", overviewKey{}, err
-	}
-	var suffix [4]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return "", overviewKey{}, err
-	}
-	name := overviewKeyPrefix + "-" + hex.EncodeToString(suffix[:])
-	plain, _, err := op.CreateKey(ctx, name, overviewGrants(bundles))
-	if client.StatusCode(err) == http.StatusBadRequest {
-		return "", overviewKey{}, problemOldGateway
-	}
-	if err != nil {
-		return "", overviewKey{}, err
-	}
-	sealed, err := s.sealer.Seal(overviewAAD(in.ID), []byte(plain))
-	if err != nil {
-		return "", overviewKey{}, err
-	}
-	k := overviewKey{Name: name, Grants: overviewGrants(bundles), Sealed: sealed}
-	if err := s.store.PutOverviewKey(in.ID, k, s.now()); err != nil {
-		return "", overviewKey{}, err
-	}
-	s.audit(in.AccountID, "overview_key_made", "install "+in.ID+" key "+name)
-	if old != nil && strings.HasPrefix(old.Name, overviewKeyPrefix+"-") {
-		_ = op.RevokeKey(ctx, old.Name) // best effort: a revoked or unknown key is fine
-	}
-	return plain, k, nil
-}
-
-// overviewReader is the install's read-only client, making its key first
-// when there is none.
-func (s *Server) overviewReader(ctx context.Context, in *Install) (string, overviewKey, error) {
-	k, err := s.store.OverviewKey(in.ID)
-	if errors.Is(err, ErrNotFound) {
-		return s.mintOverviewKey(ctx, in, nil)
-	}
-	if err != nil {
-		return "", overviewKey{}, err
-	}
-	plain, err := s.sealer.Open(overviewAAD(in.ID), k.Sealed)
-	if err != nil {
-		return s.mintOverviewKey(ctx, in, &k)
-	}
-	return string(plain), k, nil
-}
-
 // readStack reads one stack with its overview key.
 func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error) {
+	lock := s.stackLock(in.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	plain, k, err := s.overviewReader(ctx, in)
 	if err != nil {
 		return nil, err
@@ -222,7 +166,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	bundles, err := rc.ListBundles(ctx)
 	if code := client.StatusCode(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
 		// The key was revoked on the box or on Connect your AI: make another.
-		if plain, k, err = s.mintOverviewKey(ctx, in, &k); err != nil {
+		if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
 			return nil, err
 		}
 		rc = s.installGateway(in, plain)
@@ -234,7 +178,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	// A tool installed since the key was made needs a key that can read it.
 	for _, g := range overviewGrants(bundles) {
 		if !slices.Contains(k.Grants, g) {
-			if plain, k, err = s.mintOverviewKey(ctx, in, &k); err != nil {
+			if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
 				return nil, err
 			}
 			rc = s.installGateway(in, plain)
@@ -268,7 +212,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		if !aiCall(c) {
 			continue
 		}
-		snap.Calls = append(snap.Calls, snapCall{At: c.At, Key: shorten(c.KeyName), Tool: shorten(c.Tool), Status: shorten(string(c.Status)), Args: shorten(c.ArgsSummary)})
+		snap.Calls = append(snap.Calls, snapCall{At: c.At, Key: shorten(c.KeyName), Tool: shorten(c.Tool), Status: shorten(string(c.Status)), Target: callTarget(c.ArgsSummary)})
 		if len(snap.Calls) == overviewCalls {
 			break
 		}
@@ -355,13 +299,60 @@ func shortCommit(c string) string {
 }
 
 // shownURL is the first address that does not carry the server's IP.
+// Only https addresses with a plain host name are kept, and only as
+// https://<host>: no other scheme, no user, port, path or query.
 func shownURL(urls []string) string {
-	for _, u := range urls {
-		if !ipLike.MatchString(u) {
-			return u
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+			continue
 		}
+		host := strings.ToLower(u.Hostname())
+		if len(host) > 253 || !hostShownRe.MatchString(host) || ipLike.MatchString(host) {
+			continue
+		}
+		return "https://" + host
 	}
 	return ""
+}
+
+// targetFields are the only arguments of an AI call the overview shows,
+// and only as a short plain name.
+var targetFields = []string{"owner", "repo", "name", "app", "job"}
+
+var targetValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// callTarget is the repository or app an AI call touched, from its
+// argument summary's known fields, or "" when there is none to show.
+func callTarget(args string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(args), &m) != nil {
+		return ""
+	}
+	val := func(k string) string {
+		v, _ := m[k].(string)
+		if !targetValue.MatchString(v) || ipLike.MatchString(v) {
+			return ""
+		}
+		return v
+	}
+	var t string
+	switch owner, repo := val("owner"), val("repo"); {
+	case owner != "" && repo != "":
+		t = owner + "/" + repo
+	case repo != "":
+		t = repo
+	default:
+		for _, k := range targetFields[2:] {
+			if t = val(k); t != "" {
+				break
+			}
+		}
+	}
+	if len(t) > 64 {
+		return ""
+	}
+	return t
 }
 
 // overviewSession opens an MCP session to the stack's gateway with the

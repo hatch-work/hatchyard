@@ -27,6 +27,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/vault"
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
+	"golang.org/x/sync/singleflight"
 )
 
 //go:embed templates/*
@@ -151,6 +152,14 @@ type Server struct {
 	// overviewTimeout bounds one stack's read on the overview
 	// (overviewStackTimeout; tests shorten it).
 	overviewTimeout time.Duration
+	// The overview's refreshes (overview_refresh.go) and key locks
+	// (overview_keys.go). overviewMu guards the maps.
+	overviewMu      sync.Mutex
+	overviewLocks   map[string]*sync.Mutex
+	overviewLast    map[int64]time.Time
+	overviewFlights map[string]<-chan struct{}
+	overviewFlight  singleflight.Group
+	overviewSem     chan struct{}
 	// certs caches certificate probe answers per host.
 	certs certCache
 }
@@ -200,6 +209,7 @@ func New(cfg Config) (*Server, error) {
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
 		orderGatewayURL: sslipGatewayURL,
 		overviewTimeout: overviewStackTimeout,
+		overviewSem:     make(chan struct{}, overviewGlobal),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)

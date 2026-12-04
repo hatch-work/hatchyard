@@ -286,6 +286,8 @@ func runTemplates(ctx context.Context, srv *console.Server) {
 	defer t.Stop()
 	for {
 		srv.AdvanceTemplates(ctx)
+		// Overview keys still to revoke are tried on the same tick.
+		srv.RetryOverviewRevokes(ctx)
 		select {
 		case <-ctx.Done():
 			return
