@@ -34,6 +34,10 @@ type Options struct {
 	// RecipeFS is the recipe catalog apps may use; nil means the recipes
 	// built into the binary.
 	RecipeFS fs.FS
+	// Domain is the stack's own domain (HATCHYARD_DOMAIN). An app domain
+	// equal to it or under it is refused, as the engine refuses it; empty
+	// leaves that check to the engine alone.
+	Domain string
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,

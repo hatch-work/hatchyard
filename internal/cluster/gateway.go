@@ -163,6 +163,8 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			{Name: "HATCHYARD_DB", Value: "/var/lib/hatchyard/gateway.db"},
 			{Name: "HATCHYARD_POLICY", Value: "/etc/hatchyard/policy.yaml"},
 			{Name: "HATCHYARD_MASTER_KEY_FILE", Value: "/run/secrets/master/key"},
+			// The stack's domain: the gateway refuses an app domain under it.
+			{Name: "HATCHYARD_DOMAIN", Value: o.Domain},
 			{Name: "HATCHYARD_BOOTSTRAP_KEY_SHA256", ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: gatewayBootSecret},

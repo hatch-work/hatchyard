@@ -46,6 +46,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	policyPath := fs.String("policy", envOr("HATCHYARD_POLICY", filepath.Join(config.Dir(), "policy.yaml")), "policy file (or HATCHYARD_POLICY); absent means the defaults")
 	devFake := fs.Bool("dev-fake-bundle", false, "development only: register the fake bundle (fake.echo, fake.upper) so an AI has something to call")
 	devPrint := fs.Bool("dev-print-key", false, "development only: with no bootstrap hash and an empty store, make an operator key and print it once")
+	domain := fs.String("domain", envOr("HATCHYARD_DOMAIN", ""), "the stack's domain (or HATCHYARD_DOMAIN); app domains under it are refused")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
@@ -80,7 +81,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, OnAuditError: func(err error) {
 		fmt.Fprintln(io.Stderr, "hatchyard: the audit log could not be written: "+err.Error())
 	}})
 	if err != nil {

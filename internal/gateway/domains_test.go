@@ -60,3 +60,25 @@ func TestAppExtraHosts(t *testing.T) {
 		t.Fatalf("unknown app: %d", code)
 	}
 }
+
+// With the stack's domain known, the gateway refuses it and every name
+// under it (the gateway and the platform tools live there), on create and
+// on PUT, as the engine does.
+func TestAppExtraHostsRefuseThePlatformDomain(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.opts.Domain = "box.acme.org"
+	id := h.createApp(t, "status", "uptime-kuma")
+	for _, host := range []string{"box.acme.org", "yard.box.acme.org", "gitea.box.acme.org", "x.status.box.acme.org"} {
+		code, _, raw := h.do(t, h.operator, "PUT", "/api/apps/"+id+"/extra-hosts", map[string]any{"extra_hosts": []string{host}})
+		if code != http.StatusBadRequest || !strings.Contains(raw, "stack's own domain") {
+			t.Errorf("PUT %s: %d %s", host, code, raw)
+		}
+		code, _, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "other", "recipe": "uptime-kuma", "extra_hosts": []string{host}})
+		if code != http.StatusBadRequest {
+			t.Errorf("create with %s: %d %s", host, code, raw)
+		}
+	}
+	if code, _, raw := h.do(t, h.operator, "PUT", "/api/apps/"+id+"/extra-hosts", map[string]any{"extra_hosts": []string{"status.acme.org"}}); code != http.StatusOK {
+		t.Fatalf("a name beside the stack's domain: %d %s", code, raw)
+	}
+}

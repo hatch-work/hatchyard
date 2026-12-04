@@ -158,7 +158,7 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if len(existing) >= MaxApps {
 		return App{}, refuse(http.StatusConflict, "this stack already has %d apps, the most it may hold; remove one and delete its record first", MaxApps)
 	}
-	extra, err := checkExtraHosts(in.ExtraHosts, "", existing)
+	extra, err := checkExtraHosts(in.ExtraHosts, g.opts.Domain, "", existing)
 	if err != nil {
 		return App{}, err
 	}
@@ -181,15 +181,18 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 
 // checkExtraHosts checks the domains of an app's own: each a public name
 // recipes.CheckExtraHost accepts, none twice, and none another app (any
-// in others but the one with id self) serves or has asked for. The
-// gateway does not know the stack's domain or the cluster's Ingresses;
-// the engine checks both again before it applies anything.
-func checkExtraHosts(hosts []string, self string, others []App) ([]string, error) {
+// in others but the one with id self) serves or has asked for. platform is
+// the stack's domain (Options.Domain): nothing equal to it or under it,
+// where the gateway and the platform tools live, and no "hatchyard" name.
+// The console checks the same before it calls, and proves the team owns
+// the name; the gateway does not, so the proof is the console's alone.
+// The engine checks against every Ingress before it applies anything.
+func checkExtraHosts(hosts []string, platform, self string, others []App) ([]string, error) {
 	out := []string{}
 	for _, h := range hosts {
 		out = append(out, strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), ".")))
 	}
-	if err := recipes.CheckExtraHosts(out, ""); err != nil {
+	if err := recipes.CheckExtraHosts(out, platform); err != nil {
 		return nil, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
 	}
 	for _, o := range others {
@@ -217,7 +220,7 @@ func (g *Gateway) SetAppExtraHosts(ctx context.Context, keyName, id string, host
 	if err != nil {
 		return App{}, fmt.Errorf("the apps could not be read: %w", err)
 	}
-	extra, err := checkExtraHosts(hosts, id, all)
+	extra, err := checkExtraHosts(hosts, g.opts.Domain, id, all)
 	if err != nil {
 		return App{}, err
 	}
