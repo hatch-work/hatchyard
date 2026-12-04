@@ -1,0 +1,197 @@
+# Writing a recipe
+
+A recipe is one short YAML file that tells Hatchyard how to run one open-source project well: which image, which settings, how much CPU and memory, which credentials it needs and how to know it is healthy. Write it once and anyone can run the project on their own stack in about five minutes, with TLS, blue/green upgrades and their own keys.
+
+You never write Kubernetes YAML, Helm charts or templates. Hatchyard builds every Kubernetes object itself, hardened the same way for every recipe. The design is in [specs/2026-12-04-hatchyard-engine.md](specs/2026-12-04-hatchyard-engine.md), section 2.
+
+## Quick start
+
+1. Make a folder named after the project, with a `recipe.yaml` (and later a `README.md` and an optional `icon.svg`).
+2. Pin the image by digest:
+
+   ```
+   docker buildx imagetools inspect docker.io/louislam/uptime-kuma:2.5.13
+   ```
+
+   Copy the `Digest:` line into `image: docker.io/louislam/uptime-kuma:2.5.13@sha256:<digest>`.
+3. Check it, and see exactly what it would install:
+
+   ```
+   hatchyard recipe check ./uptime-kuma
+   hatchyard recipe render ./uptime-kuma --name status --domain example.com --size small
+   hatchyard recipe render ./open-webui --set enable_signup=true
+   ```
+
+   `check` prints each problem as `file:line: rule: message`. `render` prints the Kubernetes objects; generated secrets, credentials and dependency values show as `<placeholders>`.
+
+The recipes Hatchyard ships with are in [`recipes/`](../recipes): `uptime-kuma` (one container with a volume), `open-webui` (an API key and a Postgres dependency) and `postgres` (internal only, exports a connection URL). Start from the closest one.
+
+## A complete example
+
+```yaml
+recipe: 1                     # format version
+name: uptime-kuma             # lower-case, digits, dashes; same as the folder
+version: "2.5.13"             # the upstream version
+revision: 1                   # bump when you change the recipe at the same version
+title: Uptime Kuma
+summary: Self-hosted status pages and uptime checks.
+category: monitoring          # optional
+homepage: https://github.com/louislam/uptime-kuma
+license: MIT                  # the upstream licence, SPDX
+maintainers: [your-github-handle]
+source:
+  image: docker.io/louislam/uptime-kuma:2.5.13@sha256:d4cc60d8...   # always with a digest
+run:
+  user: 0                     # uid; 0 runs as root and is shown on the card
+  ports:
+    - { name: http, port: 3001, public: true }
+  volumes:
+    - { name: data, path: /app/data, size: "${size.storage}" }
+  env:
+    UPTIME_KUMA_PORT: "3001"
+sizes:
+  small:  { cpu: 250m, memory: 256Mi, storage: 1Gi }
+  medium: { cpu: 500m, memory: 512Mi, storage: 5Gi }
+  large:  { cpu: "1",  memory: 1Gi,   storage: 20Gi }
+health:
+  http: { port: http, path: / }
+  start: 90s
+hosts:
+  - { port: http, prefix: status }   # status.<the stack's domain>
+upgrade:
+  strategy: recreate
+  auto: patch
+tools: none
+```
+
+## Field reference
+
+### Identity
+| Field | Required | Notes |
+|---|---|---|
+| `recipe` | yes | Always `1` for now. |
+| `name` | yes | DNS label, at most 40 characters, the same as the folder. Not `hatchyard`, `default` or `kube-*`. |
+| `version` | yes | The upstream version. Quote it: `"1.0"`. |
+| `revision` | yes | 1 or more. Bump it for recipe changes at the same upstream version. |
+| `title`, `summary`, `homepage` (https), `license` | yes | Shown on the marketplace card. |
+| `category`, `maintainers` | no | |
+
+### `source`
+Exactly one of:
+- `image: <registry>/<repo>:<tag>@sha256:<64 hex>`. The tag is for people; the digest is what runs. A tag without a digest is refused, because a tag can change under you.
+- `build: { git: https://..., ref: <40-hex commit>, dockerfile: Dockerfile, context: . }`. A commit, never a branch or tag. Hatchyard builds it on the stack (coming with the builder; `recipe render` uses a stand-in image).
+
+### `run`
+| Field | Notes |
+|---|---|
+| `user` | Required. The uid the program runs as. `0` is allowed but shown as "runs as root" and can't get the verified badge. A non-zero uid also owns the volumes (fsGroup). |
+| `command`, `args` | Optional overrides of the image's entrypoint and arguments. They may use `${config...}`, `${size...}` and `${app...}` only, since they are visible in the pod spec. |
+| `env` | Plain settings: `KEY: value`. Values may use `${...}` (below). Never put a secret here: use `secrets` or `needs`. |
+| `ports` | `{ name, port, public }`. Names are short DNS labels (at most 15 characters). Public ports get an HTTPS hostname. A port below 1024 gets `NET_BIND_SERVICE`, the only capability ever added. |
+| `volumes` | `{ name, path, size }`. Persistent, ReadWriteOnce. `size` is a quantity (`5Gi`) or `${size.storage}`. A volume forces one replica and, by default, `recreate` upgrades. |
+| `tmp` | Extra writable empty directories that last as long as the pod. `/tmp` is always there. |
+| `readOnlyRoot` | `true` makes the root filesystem read-only; list every other place the program writes in `tmp` or `volumes`. Do this whenever the program allows it. |
+| `replicas` | 1 to 10. A volume forces 1. |
+
+Paths must be absolute and clean, not `/`, and not under `/proc`, `/sys` or `/dev`.
+
+### `config`
+Settings the user tunes, shown as a form at install. Each one is:
+
+```yaml
+config:
+  max_upload_mb: { type: int, default: 10, min: 1, max: 200, env: MAX_UPLOAD_MB, describe: "Largest upload in MB." }
+  default_model: { type: enum, values: [gpt-4.1-mini, gpt-4.1], default: gpt-4.1-mini }
+  enable_signup: { type: bool, default: false }
+```
+
+`type` is `string`, `int`, `bool` or `enum` (with `values`). `min`/`max` are for `int` only. `env` sets a variable directly; or use `${config.<name>}` in `run.env`. A setting without a default must be filled in by the user.
+
+### `sizes`
+Tuning presets. `small` is required; `medium` and `large` are optional. Each has `cpu` (at most 4), `memory` (at most 16Gi), optional `storage` (at most 100Gi) and optional `config` overrides. The user's own config beats the size, which beats the default. Requests equal limits.
+
+### `secrets`
+Random values Hatchyard makes once and keeps, such as a session key or a database password: `{ name, length (16-128), env }`. Use them in other values as `${secret.<name>}`.
+
+### `needs`: credentials, by type
+```yaml
+needs:
+  - type: openai.api_key
+    as: openai                      # the name used in ${cred.openai.<field>}
+    optional: false
+    env: { OPENAI_API_KEY: key }    # variable <- field
+    # files: { /run/creds/key: key }  # or a read-only file
+```
+You name the type, never a value. The user binds one of their own (or their team's) credentials at install. Types this release knows: `openai.api_key` (`key`, `org`), `github.token` (`token`, `user`), `smtp` (`host`, `port`, `username`, `password`, `from`). New types are added to the registry by pull request.
+
+### `requires` and `exports`: dependencies
+```yaml
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env: { DATABASE_URL: "${dep.db.url}" }
+```
+Each app gets its own instance of what it requires, in its own namespace. The dependency's recipe says what it offers:
+
+```yaml
+exports:
+  url: postgres://${config.user}:${secret.password}@${app.name}.${app.namespace}.svc:5432/${config.database}?sslmode=disable
+```
+An export built from a secret stays secret: the consumer gets it through its Secret, never as a plain setting.
+
+### `health`
+One of `http: { port: <port name>, path: /... }`, `tcp: { port: <port name> }` or `exec: [command, args...]`, plus `start` (how long the first start may take, up to 30m, default 60s) and `interval` (default 10s). Hatchyard makes startup, readiness and liveness probes from it, and an upgrade only switches over once the new version is healthy.
+
+### `hosts`
+`{ port: <public port name>, prefix: <label> }` gives a public port the hostname `<prefix>.<stack domain>`. Without one, the first public port gets `<app name>.<domain>`.
+
+### `upgrade`
+`strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own.
+
+### `tools`
+`none`, or `openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.<name> }, include: [] }` to offer the app's API to AI agents through the Hatchyard gateway. Recorded now; imported in a later release.
+
+## References: `${...}`
+
+Values can use only these:
+
+| Reference | Value |
+|---|---|
+| `${config.<name>}` | A config value. |
+| `${secret.<name>}` | A generated secret. |
+| `${cred.<as>.<field>}` | A field of a bound credential. |
+| `${dep.<as>.<export>}` | An export of a required recipe. |
+| `${size.cpu}`, `${size.memory}`, `${size.storage}` | From the chosen size. |
+| `${app.name}`, `${app.namespace}`, `${app.host}`, `${app.url}` | The app; `host` and `url` need a public port. |
+
+Write `$${` for a literal `${`. Anything else is an error. There are no functions, conditions or loops; if you need one, ask for a format change. References are replaced as plain text and the result always fills one whole field, so a value can never inject YAML, keys or other objects. A value that reads a secret or credential is stored in the app's Secret, never in a ConfigMap or the pod spec.
+
+## What Hatchyard does for you
+
+Every app gets, without you asking: its own namespace at pod security baseline; seccomp `RuntimeDefault`; every capability dropped; no privilege escalation; no service account token; resource requests and limits from the size; a NetworkPolicy that lets in only Traefik (to public ports) and pods in the same namespace, and lets out DNS and the internet but not the cluster, private networks or the metadata address; a quota for the namespace; TLS certificates from Let's Encrypt; a config hash on the pods, so a changed setting or credential restarts them.
+
+So the format has no field for privileged mode, host paths, host networking, capabilities, security contexts, namespaces, storage classes, node selectors, Kubernetes kinds or Helm. Writing one gets a plain refusal, as does any `x-` field.
+
+## Checklist before you open a pull request
+
+- [ ] `hatchyard recipe check <dir>` passes.
+- [ ] The image is pinned by digest, and the tag next to it matches `version`.
+- [ ] `run.user` is the image's own non-root user if it has one. Use `0` only when the upstream image can't run without root, and say why in a comment.
+- [ ] `readOnlyRoot: true` if the program allows it, with its write paths in `tmp` or `volumes`.
+- [ ] No secret, key or password anywhere in the file: generated values go in `secrets`, the user's keys in `needs`.
+- [ ] `small` really runs the program; `medium` and `large` are worth their cost.
+- [ ] `health` checks something that fails when the program is broken, and `start` covers a cold first start (migrations, model downloads).
+- [ ] You ran it: `hatchyard recipe render` looks right, and the app comes up on a test stack.
+- [ ] `README.md` says what the app is, what the user must do after install (first admin account, for example) and anything surprising.
+
+## How recipes are reviewed
+
+Recipes are untrusted input that runs on other people's servers, so every pull request to the recipe registry gets:
+
+1. **Automatic checks** in CI: the validator (the same rules as `recipe check`), an image scan, and a smoke test that installs the recipe on a throwaway k3s stack and waits for it to be healthy.
+2. **A human read** of the one file: does the image come from the project's official publisher; does the recipe ask for only the credentials it needs; do the sizes and health check make sense; is running as root justified.
+3. **Signing** on merge: the registry index is signed, and every Hatchyard console checks the signature before showing a recipe.
+
+Recipes from the project's own maintainers, with a non-root user and a clean scan, can earn the **verified** badge. Updates go through the same review; bump `revision` for changes at the same upstream version.
