@@ -180,6 +180,12 @@ func ScanSecrets(data []byte) []SecretFinding {
 					walk(n.Content[i+1], "", append(slices.Clone(loc), k))
 					continue
 				}
+				if len(loc) > 0 && loc[len(loc)-1] == "capture" {
+					// bootstrap capture: output name -> JSON field of the
+					// answer, never a value; still checked for shapes.
+					walk(n.Content[i+1], "", append(slices.Clone(loc), k))
+					continue
+				}
 				if len(loc) > 0 && (loc[len(loc)-1] == "env" || loc[len(loc)-1] == "files") && key == "" {
 					walk(n.Content[i+1], "", append(slices.Clone(loc), k))
 					continue
