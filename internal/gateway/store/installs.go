@@ -25,16 +25,16 @@ func (s *Store) InstallID(newID string) (string, error) {
 	return id, err
 }
 
-const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at`
+const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at`
 
 func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, error) {
 	var r model.InstallRequest
 	var set, created, updated string
 	var purge int
 	var lease sql.NullInt64
-	var finished sql.NullString
+	var finished, started, beat sql.NullString
 	if err := row.Scan(&r.ID, &r.Nonce, &r.Action, &r.Bundle, &set, &purge, &r.RequestedBy, &r.KeyName, &r.State,
-		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished); err != nil {
+		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished, &started, &beat); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r, ErrNotFound
 		}
@@ -51,6 +51,8 @@ func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, err
 		r.LeaseUntil = time.Unix(0, lease.Int64).UTC()
 	}
 	r.FinishedAt = parseTime(finished)
+	r.StartedAt = parseTime(started)
+	r.HeartbeatAt = parseTime(beat)
 	return r, nil
 }
 
@@ -120,9 +122,9 @@ func (s *Store) NextInstallRequest(now, leaseUntil time.Time) (model.InstallRequ
 	if err := rows.Err(); err != nil {
 		return model.InstallRequest{}, nil, err
 	}
-	next, err := scanInstall(tx.QueryRow(`UPDATE install_requests SET state = 'running', lease_until_ns = ?, heartbeats = 0, updated_at = ?
+	next, err := scanInstall(tx.QueryRow(`UPDATE install_requests SET state = 'running', lease_until_ns = ?, heartbeats = 0, updated_at = ?, started_at = ?, heartbeat_at = NULL
 		WHERE seq = (SELECT seq FROM install_requests WHERE state = 'pending' ORDER BY seq LIMIT 1)
-		RETURNING `+installColumns, leaseUntil.UnixNano(), fmtTime(now)))
+		RETURNING `+installColumns, leaseUntil.UnixNano(), fmtTime(now), fmtTime(now)))
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return model.InstallRequest{}, nil, err
 	}
@@ -148,8 +150,8 @@ func (s *Store) UpdateInstallRequest(id string, change func(*model.InstallReques
 	if err := change(&r); err != nil {
 		return r, err
 	}
-	if _, err := tx.Exec(`UPDATE install_requests SET state = ?, progress = ?, message = ?, heartbeats = ?, updated_at = ?, lease_until_ns = ?, finished_at = ? WHERE id = ?`,
-		r.State, r.Progress, r.Message, r.Heartbeats, fmtTime(r.UpdatedAt), leaseValue(r.LeaseUntil), finishedValue(r.FinishedAt), r.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE install_requests SET state = ?, progress = ?, message = ?, heartbeats = ?, updated_at = ?, lease_until_ns = ?, finished_at = ?, heartbeat_at = ? WHERE id = ?`,
+		r.State, r.Progress, r.Message, r.Heartbeats, fmtTime(r.UpdatedAt), leaseValue(r.LeaseUntil), finishedValue(r.FinishedAt), finishedValue(r.HeartbeatAt), r.ID); err != nil {
 		return r, err
 	}
 	return r, tx.Commit()

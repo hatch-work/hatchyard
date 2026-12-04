@@ -171,7 +171,6 @@ func runUp(args []string, io IO) int {
 
 	// 5. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
 	if onK3s {
-		log("Setting up HTTPS certificates (Let's Encrypt) in Traefik…")
 		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}

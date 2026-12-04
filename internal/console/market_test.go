@@ -192,3 +192,42 @@ func TestMarketIsolation(t *testing.T) {
 	}
 	_ = a
 }
+
+func TestRequestPageRunningQuietSaysAgentStopped(t *testing.T) {
+	e, a, g, id := marketSetup(t)
+	now := e.clock.Now()
+	g.requests = []gateway.InstallRequest{
+		{ID: "run1", Action: "add", Bundle: "jenkins", State: "running", CreatedAt: now, StartedAt: now, HeartbeatAt: now, UpdatedAt: now},
+		{ID: "pend1", Action: "add", Bundle: "argocd", State: "pending", CreatedAt: now, UpdatedAt: now},
+	}
+	const stopped = "The agent on the box stopped reporting on this request. Check it with: journalctl -u hatchyard-agent"
+	if body := a.do("GET", "/installs/"+id+"/requests/run1", nil).Body.String(); strings.Contains(body, "stopped reporting") {
+		t.Error("the hint shows while the agent is reporting")
+	}
+	e.clock.Advance(3 * time.Minute)
+	body := a.do("GET", "/installs/"+id+"/requests/run1", nil).Body.String()
+	if !strings.Contains(body, stopped) || strings.Contains(body, "No agent has picked this up yet") {
+		t.Errorf("running and quiet: %s", body)
+	}
+	body = a.do("GET", "/installs/"+id+"/requests/pend1", nil).Body.String()
+	if strings.Contains(body, "stopped reporting") || !strings.Contains(body, "No agent has picked this up yet") {
+		t.Errorf("pending and quiet: %s", body)
+	}
+	// A recent heartbeat keeps a long-running request quiet of hints.
+	g.requests[0].HeartbeatAt = e.clock.Now().Add(-30 * time.Second)
+	if body := a.do("GET", "/installs/"+id+"/requests/run1", nil).Body.String(); strings.Contains(body, "stopped reporting") {
+		t.Error("the hint shows after a recent heartbeat")
+	}
+}
+
+func TestQueueRequestUnreadableKeyIs500(t *testing.T) {
+	e, a, g, id := marketSetup(t)
+	tok := a.csrf("/installs/" + id + "/market")
+	if _, err := e.store.db.Exec(`UPDATE installs SET sealed_key = x'00'`); err != nil {
+		t.Fatal(err)
+	}
+	rec := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"jenkins"}})
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "could not be opened") || len(g.queued) != 0 {
+		t.Fatalf("status %d queued %d body %s", rec.Code, len(g.queued), rec.Body.String())
+	}
+}

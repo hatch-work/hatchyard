@@ -164,7 +164,7 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusOK, keyUnreadable)
+		again(http.StatusInternalServerError, keyUnreadable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
@@ -249,12 +249,22 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 		switch q.State {
 		case "pending", "running":
 			p.Refresh = true
-			seen := q.UpdatedAt
+			seen := q.HeartbeatAt
+			if seen.IsZero() {
+				seen = q.StartedAt
+			}
+			if seen.IsZero() {
+				seen = q.UpdatedAt
+			}
 			if seen.IsZero() {
 				seen = q.CreatedAt
 			}
 			if s.now().Sub(seen) > agentQuiet {
-				rr.Hint = "No agent has picked this up yet. On the box, run: sudo hatchyard agent install"
+				if q.State == "running" {
+					rr.Hint = "The agent on the box stopped reporting on this request. Check it with: journalctl -u hatchyard-agent"
+				} else {
+					rr.Hint = "No agent has picked this up yet. On the box, run: sudo hatchyard agent install"
+				}
 			}
 		}
 		p.Request = &rr

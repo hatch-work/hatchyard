@@ -5,6 +5,7 @@
 #   docker build -f deploy/gateway/Dockerfile -t hatchyard-gateway .
 #   docker run -p 8080:8080 -v hatchyard-data:/data \
 #     -e HATCHYARD_BOOTSTRAP_KEY_SHA256=<sha256 of your operator key> hatchyard-gateway
+ARG BUILDPLATFORM=linux/amd64
 FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS build
 ARG VERSION=dev
 ARG TARGETOS

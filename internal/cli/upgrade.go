@@ -264,7 +264,6 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 	defer stop()
 	log := stepLogger(io.Stderr)
 	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
-		log("Refreshing HTTPS settings in Traefik…")
 		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}

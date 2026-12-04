@@ -125,4 +125,9 @@ CREATE TABLE install_requests (
 CREATE UNIQUE INDEX install_requests_open ON install_requests(bundle) WHERE state IN ('pending', 'running');
 CREATE INDEX install_requests_state ON install_requests(state, seq);
 `,
+	`
+-- When an agent was handed the request, and when it last reported.
+ALTER TABLE install_requests ADD COLUMN started_at TEXT;
+ALTER TABLE install_requests ADD COLUMN heartbeat_at TEXT;
+`,
 }

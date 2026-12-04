@@ -442,3 +442,38 @@ func TestQueueAuditRows(t *testing.T) {
 		t.Fatalf("the create row must say who asked: %s", rows[0].ArgsSummary)
 	}
 }
+
+func TestQueueHandOutSetsStartedAt(t *testing.T) {
+	h, clk := queueHarness(t)
+	req := queue(t, h, "add", "gitea")
+	id := req["id"].(string)
+	if _, ok := req["started_at"]; ok {
+		t.Fatalf("a pending request has started_at: %v", req)
+	}
+	clk.Add(7 * time.Minute)
+	code, m, raw := h.do(t, h.operator, "GET", "/api/installs/next", nil)
+	if code != 200 {
+		t.Fatalf("next: %d %s", code, raw)
+	}
+	started, err := time.Parse(time.RFC3339Nano, m["started_at"].(string))
+	if err != nil || !started.Equal(clk.Now()) {
+		t.Fatalf("started_at = %v (%v), want the claim time %v", m["started_at"], err, clk.Now())
+	}
+	if _, ok := m["heartbeat_at"]; ok {
+		t.Fatalf("heartbeat_at before any heartbeat: %v", m)
+	}
+	clk.Add(time.Minute)
+	code, m, raw = h.do(t, h.operator, "PATCH", "/api/installs/"+id, map[string]any{"state": "running", "progress": "x"})
+	if code != 200 {
+		t.Fatalf("heartbeat: %d %s", code, raw)
+	}
+	beat, _ := time.Parse(time.RFC3339Nano, m["heartbeat_at"].(string))
+	if !beat.Equal(clk.Now()) || !started.Equal(clk.Now().Add(-time.Minute)) {
+		t.Fatalf("heartbeat_at %v, started_at %v", beat, started)
+	}
+	// the list shows both
+	_, _, raw = h.do(t, h.operator, "GET", "/api/installs", nil)
+	if !strings.Contains(raw, `"started_at"`) || !strings.Contains(raw, `"heartbeat_at"`) {
+		t.Fatalf("list lacks started_at or heartbeat_at: %s", raw)
+	}
+}

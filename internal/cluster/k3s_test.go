@@ -743,7 +743,7 @@ func TestApplyTraefikACMESkipsWaitWhenUnchanged(t *testing.T) {
 	if got := atomic.LoadInt32(n); got != 1 {
 		t.Fatalf("looked at the Deployment %d times for settings already in effect, want one look at a settled Deployment", got)
 	}
-	if len(logs) != 0 {
+	if len(logs) != 1 || logs[0] != "HTTPS settings in Traefik are unchanged." {
 		t.Fatalf("logs = %q for a rerun with the same settings", logs)
 	}
 }

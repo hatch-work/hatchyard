@@ -476,6 +476,7 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(strin
 		// Already in effect: applying again restarts nothing. A run that was
 		// cut off mid-restart may have left Traefik unsettled, so wait that
 		// out too.
+		log("HTTPS settings in Traefik are unchanged.")
 		if err := k.applySystemObject(ctx, u); err != nil {
 			return err
 		}

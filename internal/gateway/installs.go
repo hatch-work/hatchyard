@@ -246,6 +246,7 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 		}
 		if u.State == "running" {
 			r.Heartbeats++
+			r.HeartbeatAt = now
 			r.LeaseUntil = now.Add(InstallLease)
 			return nil
 		}

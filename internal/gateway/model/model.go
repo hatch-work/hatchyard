@@ -192,6 +192,8 @@ type InstallRequest struct {
 	Message     string            `json:"message,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at"`
+	StartedAt   time.Time         `json:"started_at,omitzero"`   // when an agent was handed the request
+	HeartbeatAt time.Time         `json:"heartbeat_at,omitzero"` // the agent's last report
 	LeaseUntil  time.Time         `json:"lease_until,omitzero"`
 	FinishedAt  time.Time         `json:"finished_at,omitzero"`
 	Heartbeats  int               `json:"-"`

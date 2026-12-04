@@ -161,7 +161,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusOK, keyUnreadable)
+		again(http.StatusInternalServerError, keyUnreadable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
@@ -225,7 +225,7 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusOK, keyUnreadable)
+		again(http.StatusInternalServerError, keyUnreadable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
