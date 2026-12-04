@@ -1,0 +1,13 @@
+{{define "content"}}<p>Your installs will be listed here.</p>
+<section class="card">
+  <h2>Sign out</h2>
+  <form method="post" action="/signout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Sign out</button>
+  </form>
+  <form method="post" action="/signout-everywhere">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="secondary">Sign out everywhere</button>
+  </form>
+  <p class="hint">Signing out everywhere ends this account's sessions on every browser.</p>
+</section>{{end}}

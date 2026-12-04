@@ -1,0 +1,351 @@
+// Package console is the hosted web console: server-rendered HTML, no
+// JavaScript, backed by its own SQLite file. A signed-in person manages only
+// their own Hatchyard installs; every query is scoped by account id in the SQL.
+package console
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ErrNotFound is a row that does not exist (or belongs to someone else).
+var ErrNotFound = errors.New("not found")
+
+// ErrEmailTaken is an account with that email already existing.
+var ErrEmailTaken = errors.New("an account with that email already exists")
+
+// ErrSetupClosed is a setup attempt when the token is wrong or gone, or an
+// admin already exists.
+var ErrSetupClosed = errors.New("setup is closed")
+
+// Store is the console's database. It is separate from any gateway's.
+type Store struct {
+	db *sql.DB
+}
+
+// migrations run in order inside one transaction each; schema_version records
+// the last one applied. Add a new entry, never edit an old one.
+var migrations = []string{
+	`
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+INSERT INTO schema_version (version) VALUES (0);
+
+CREATE TABLE accounts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  email         TEXT NOT NULL UNIQUE,      -- lower case
+  password_hash TEXT NOT NULL,             -- argon2id PHC string
+  admin         INTEGER NOT NULL DEFAULT 0,
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL              -- RFC 3339 UTC
+);
+
+-- At most one row: the SHA-256 of the first-admin setup token.
+CREATE TABLE setup_token (
+  only       INTEGER PRIMARY KEY CHECK (only = 1),
+  hash       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE sessions (
+  id_hash      TEXT PRIMARY KEY,           -- SHA-256 of the cookie value
+  account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  csrf         TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL
+);
+CREATE INDEX sessions_account ON sessions(account_id);
+
+-- Who did what and when. Never key material, passwords or tokens.
+CREATE TABLE audit (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  at         TEXT NOT NULL,
+  account_id INTEGER,                      -- NULL when nobody is signed in
+  action     TEXT NOT NULL,
+  detail     TEXT NOT NULL DEFAULT ''
+);
+`,
+}
+
+// OpenStore opens (creating if needed) the database at path and applies
+// migrations. One connection with a busy timeout, like the gateway's store.
+func OpenStore(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate() error {
+	var exists int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_version'`).Scan(&exists); err != nil {
+		return fmt.Errorf("read schema: %w", err)
+	}
+	version := 0
+	if exists == 1 {
+		if err := s.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil {
+			return fmt.Errorf("read schema version: %w", err)
+		}
+	}
+	if version > len(migrations) {
+		return fmt.Errorf("the console database is from a newer hatchyard (schema %d, this binary knows %d)", version, len(migrations))
+	}
+	for i := version; i < len(migrations); i++ {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[i]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(`UPDATE schema_version SET version = ?`, i+1); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("record migration %d: %w", i+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// timeLayout is fixed width in UTC, so stored times also compare as text.
+const timeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func ts(t time.Time) string { return t.UTC().Format(timeLayout) }
+
+func parseTS(s string) time.Time {
+	t, _ := time.Parse(timeLayout, s)
+	return t
+}
+
+// normalizeEmail is how emails are stored and looked up.
+func normalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
+
+// --- accounts ---
+
+// Account is one person who can sign in.
+type Account struct {
+	ID           int64
+	Email        string
+	PasswordHash string
+	Admin        bool
+	Disabled     bool
+	CreatedAt    time.Time
+}
+
+func insertAccount(q interface {
+	Exec(string, ...any) (sql.Result, error)
+}, email, passwordHash string, admin bool, at time.Time) (int64, error) {
+	res, err := q.Exec(`INSERT INTO accounts (email, password_hash, admin, created_at) VALUES (?, ?, ?, ?)`,
+		normalizeEmail(email), passwordHash, boolInt(admin), ts(at))
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return 0, ErrEmailTaken
+		}
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// CreateAccount adds an account with an already hashed password.
+func (s *Store) CreateAccount(email, passwordHash string, admin bool, at time.Time) (int64, error) {
+	return insertAccount(s.db, email, passwordHash, admin, at)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+const accountColumns = `id, email, password_hash, admin, disabled, created_at`
+
+func scanAccount(row *sql.Row) (Account, error) {
+	var a Account
+	var admin, disabled int
+	var created string
+	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Account{}, ErrNotFound
+		}
+		return Account{}, err
+	}
+	a.Admin, a.Disabled, a.CreatedAt = admin == 1, disabled == 1, parseTS(created)
+	return a, nil
+}
+
+// AccountByEmail finds an account for sign-in.
+func (s *Store) AccountByEmail(email string) (Account, error) {
+	return scanAccount(s.db.QueryRow(`SELECT `+accountColumns+` FROM accounts WHERE email = ?`, normalizeEmail(email)))
+}
+
+// AccountByID loads the signed-in account itself.
+func (s *Store) AccountByID(id int64) (Account, error) {
+	return scanAccount(s.db.QueryRow(`SELECT `+accountColumns+` FROM accounts WHERE id = ?`, id))
+}
+
+// HasAdmin reports whether any admin account exists.
+func (s *Store) HasAdmin() (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM accounts WHERE admin = 1`).Scan(&n)
+	return n > 0, err
+}
+
+// --- first-admin setup ---
+
+// PutSetupToken stores the SHA-256 of a new setup token, replacing any older
+// one (which stops working).
+func (s *Store) PutSetupToken(hash string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO setup_token (only, hash, created_at) VALUES (1, ?, ?)
+		ON CONFLICT(only) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at`, hash, ts(at))
+	return err
+}
+
+// SetupTokenHash returns the stored token hash, or ErrNotFound.
+func (s *Store) SetupTokenHash() (string, error) {
+	var h string
+	err := s.db.QueryRow(`SELECT hash FROM setup_token WHERE only = 1`).Scan(&h)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return h, err
+}
+
+// CompleteSetup burns the setup token and creates the first admin in one
+// transaction. The token is checked again inside the transaction, so two
+// racing requests cannot both use it. check compares the stored hash with the
+// caller's in constant time.
+func (s *Store) CompleteSetup(check func(storedHash string) bool, email, passwordHash string, at time.Time) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var stored string
+	if err := tx.QueryRow(`SELECT hash FROM setup_token WHERE only = 1`).Scan(&stored); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrSetupClosed
+		}
+		return 0, err
+	}
+	if !check(stored) {
+		return 0, ErrSetupClosed
+	}
+	var admins int
+	if err := tx.QueryRow(`SELECT count(*) FROM accounts WHERE admin = 1`).Scan(&admins); err != nil {
+		return 0, err
+	}
+	if admins > 0 {
+		return 0, ErrSetupClosed
+	}
+	if _, err := tx.Exec(`DELETE FROM setup_token`); err != nil {
+		return 0, err
+	}
+	id, err := insertAccount(tx, email, passwordHash, true, at)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// DeleteSetupToken removes any setup token.
+func (s *Store) DeleteSetupToken() error {
+	_, err := s.db.Exec(`DELETE FROM setup_token`)
+	return err
+}
+
+// --- sessions ---
+
+// Session is a signed-in browser. Only the hash of its id is stored.
+type Session struct {
+	IDHash     string
+	AccountID  int64
+	CSRF       string
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+}
+
+// CreateSession stores a new session by the hash of its id.
+func (s *Store) CreateSession(idHash string, accountID int64, csrf string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO sessions (id_hash, account_id, csrf, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)`,
+		idHash, accountID, csrf, ts(at), ts(at))
+	return err
+}
+
+// SessionByHash loads a session by the hash of the cookie value.
+func (s *Store) SessionByHash(idHash string) (Session, error) {
+	var se Session
+	var created, seen string
+	err := s.db.QueryRow(`SELECT id_hash, account_id, csrf, created_at, last_seen_at FROM sessions WHERE id_hash = ?`, idHash).
+		Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	se.CreatedAt, se.LastSeenAt = parseTS(created), parseTS(seen)
+	return se, nil
+}
+
+// TouchSession records activity on the account's session.
+func (s *Store) TouchSession(idHash string, accountID int64, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE sessions SET last_seen_at = ? WHERE id_hash = ? AND account_id = ?`, ts(at), idHash, accountID)
+	return err
+}
+
+// DeleteSession ends one of the account's sessions.
+func (s *Store) DeleteSession(idHash string, accountID int64) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE id_hash = ? AND account_id = ?`, idHash, accountID)
+	return err
+}
+
+// DeleteAccountSessions ends every session of the account.
+func (s *Store) DeleteAccountSessions(accountID int64) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE account_id = ?`, accountID)
+	return err
+}
+
+// CountSessions is the number of the account's sessions.
+func (s *Store) CountSessions(accountID int64) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM sessions WHERE account_id = ?`, accountID).Scan(&n)
+	return n, err
+}
+
+// DeleteExpiredSessions removes sessions idle since before idleBefore or
+// created before createdBefore.
+func (s *Store) DeleteExpiredSessions(idleBefore, createdBefore time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE last_seen_at < ? OR created_at < ?`, ts(idleBefore), ts(createdBefore))
+	return err
+}
+
+// --- audit ---
+
+// Audit records an action. accountID 0 means nobody signed in. detail must
+// never hold key material, passwords or tokens.
+func (s *Store) Audit(accountID int64, action, detail string, at time.Time) error {
+	var acct any
+	if accountID != 0 {
+		acct = accountID
+	}
+	_, err := s.db.Exec(`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, ts(at), acct, action, detail)
+	return err
+}

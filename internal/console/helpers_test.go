@@ -1,0 +1,183 @@
+package console
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const testPublicURL = "https://console.example.test"
+
+// fakeClock is the injectable clock the tests move by hand.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+type testEnv struct {
+	t     *testing.T
+	srv   *Server
+	store *Store
+	clock *fakeClock
+	log   *bytes.Buffer
+	h     http.Handler
+}
+
+// cheapParams keep the tests fast; TestPasswordHashArgon2idParams checks the
+// real ones.
+var cheapParams = argonParams{time: 1, memory: 8 * 1024, threads: 1, saltLen: 16, keyLen: 32}
+
+func newEnv(t *testing.T, adminEmail string) *testEnv {
+	t.Helper()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "console.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sealer, err := NewSealer(bytes.Repeat([]byte{4}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{t: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
+	log := &bytes.Buffer{}
+	srv, err := New(Config{
+		Store:      st,
+		Sealer:     sealer,
+		PublicURL:  testPublicURL,
+		AdminEmail: adminEmail,
+		Now:        clock.Now,
+		Log:        log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.params = cheapParams
+	return &testEnv{t: t, srv: srv, store: st, clock: clock, log: log, h: srv.Handler()}
+}
+
+// addAccount creates an account directly in the store.
+func (e *testEnv) addAccount(email, password string, admin bool) int64 {
+	e.t.Helper()
+	hash, err := hashPasswordWith(cheapParams, password)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	id, err := e.store.CreateAccount(email, hash, admin, e.clock.Now())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// browser carries cookies between requests like a browser would, and sends
+// requests from one IP address.
+type browser struct {
+	e       *testEnv
+	ip      string
+	header  http.Header
+	cookies map[string]*http.Cookie
+	last    *httptest.ResponseRecorder
+}
+
+func (e *testEnv) browser(ip string) *browser {
+	return &browser{e: e, ip: ip, header: http.Header{}, cookies: map[string]*http.Cookie{}}
+}
+
+func (b *browser) do(method, path string, form url.Values) *httptest.ResponseRecorder {
+	b.e.t.Helper()
+	var body *strings.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	} else {
+		body = strings.NewReader("")
+	}
+	req := httptest.NewRequest(method, testPublicURL+path, body)
+	req.RemoteAddr = b.ip + ":40000"
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for k, v := range b.header {
+		req.Header[k] = v
+	}
+	for _, c := range b.cookies {
+		req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	rec := httptest.NewRecorder()
+	b.e.h.ServeHTTP(rec, req)
+	for _, c := range rec.Result().Cookies() {
+		if c.MaxAge < 0 || c.Value == "" {
+			delete(b.cookies, c.Name)
+		} else {
+			b.cookies[c.Name] = c
+		}
+	}
+	b.last = rec
+	return rec
+}
+
+var csrfField = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+// csrf fetches path and returns the CSRF token in its form.
+func (b *browser) csrf(path string) string {
+	b.e.t.Helper()
+	rec := b.do("GET", path, nil)
+	m := csrfField.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		b.e.t.Fatalf("no csrf field on %s (status %d): %s", path, rec.Code, rec.Body.String())
+	}
+	return m[1]
+}
+
+// signIn signs in through the form and returns the response.
+func (b *browser) signIn(email, password string) *httptest.ResponseRecorder {
+	b.e.t.Helper()
+	tok := b.csrf("/signin")
+	return b.do("POST", "/signin", url.Values{"csrf": {tok}, "email": {email}, "password": {password}})
+}
+
+func (b *browser) mustSignIn(email, password string) {
+	b.e.t.Helper()
+	rec := b.signIn(email, password)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		b.e.t.Fatalf("sign in: status %d location %q body %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if b.cookies[sessionCookie] == nil {
+		b.e.t.Fatal("sign in set no session cookie")
+	}
+}
+
+// signedIn reports whether GET / shows the signed-in page.
+func (b *browser) signedIn() bool {
+	b.e.t.Helper()
+	rec := b.do("GET", "/", nil)
+	switch rec.Code {
+	case http.StatusOK:
+		return true
+	case http.StatusSeeOther:
+		if rec.Header().Get("Location") != "/signin" {
+			b.e.t.Fatalf("GET / redirected to %q", rec.Header().Get("Location"))
+		}
+		return false
+	}
+	b.e.t.Fatalf("GET / status %d", rec.Code)
+	return false
+}

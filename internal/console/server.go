@@ -1,0 +1,480 @@
+package console
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed templates/*
+var templateFS embed.FS
+
+// The console's Content-Security-Policy. No inline script or style anywhere.
+const csp = "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+
+// maxFormBytes bounds every request body the console reads.
+const maxFormBytes = 64 << 10
+
+// Config is what the console needs to run.
+type Config struct {
+	Store  *Store
+	Sealer *Sealer
+	// PublicURL is the https address people reach the console at. It is used
+	// for links and is the only Origin a form may be posted from.
+	PublicURL string
+	// AdminEmail is HATCHYARD_CONSOLE_ADMIN_EMAIL: the first admin's email.
+	AdminEmail string
+	// TrustProxy takes the client address from X-Forwarded-For's first hop
+	// (HATCHYARD_CONSOLE_TRUST_PROXY=1); only behind a proxy that sets it.
+	TrustProxy bool
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Log receives operational lines (and the setup token, once). Never
+	// passwords, session ids or keys.
+	Log io.Writer
+}
+
+// Server is the console's HTTP side.
+type Server struct {
+	store      *Store
+	sealer     *Sealer
+	publicURL  string
+	origin     string
+	adminEmail string
+	trustProxy bool
+	now        func() time.Time
+	log        io.Writer
+	limits     *limits
+	pages      map[string]*template.Template
+	css        []byte
+
+	params    argonParams
+	dummyOnce sync.Once
+	dummy     string
+}
+
+// New checks the configuration and builds the server.
+func New(cfg Config) (*Server, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("the console needs its database")
+	}
+	u, err := parsePublicURL(cfg.PublicURL)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{
+		store:      cfg.Store,
+		sealer:     cfg.Sealer,
+		publicURL:  strings.TrimRight(u.String(), "/"),
+		origin:     u.Scheme + "://" + u.Host,
+		adminEmail: normalizeEmail(cfg.AdminEmail),
+		trustProxy: cfg.TrustProxy,
+		now:        cfg.Now,
+		log:        cfg.Log,
+		limits:     newLimits(),
+		pages:      map[string]*template.Template{},
+		params:     passwordParams,
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	if s.log == nil {
+		s.log = io.Discard
+	}
+	for _, page := range []string{"signin", "setup", "home", "message"} {
+		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
+		if err != nil {
+			return nil, fmt.Errorf("console template %s: %w", page, err)
+		}
+		s.pages[page] = t
+	}
+	if s.css, err = templateFS.ReadFile("templates/app.css"); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// CheckPublicURL reports whether u can be the console's public address: an
+// absolute https URL.
+func CheckPublicURL(u string) error {
+	_, err := parsePublicURL(u)
+	return err
+}
+
+func parsePublicURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("HATCHYARD_CONSOLE_PUBLIC_URL must be the console's https address, such as https://console.example.com (got %q)", raw)
+	}
+	return u, nil
+}
+
+// PrepareSetup runs at start. With no admin yet and an admin email set, it
+// makes a one-time setup token, stores only its SHA-256 (replacing any older
+// token) and prints the token once to the log. With an admin, it does nothing.
+func (s *Server) PrepareSetup() error {
+	has, err := s.store.HasAdmin()
+	if err != nil {
+		return err
+	}
+	if has {
+		return s.store.DeleteSetupToken()
+	}
+	if s.adminEmail == "" {
+		fmt.Fprintln(s.log, "hatchyard console: there is no admin account yet. Set HATCHYARD_CONSOLE_ADMIN_EMAIL and restart the console to get a one-time setup token.")
+		return nil
+	}
+	tok, err := randomToken()
+	if err != nil {
+		return err
+	}
+	if err := s.store.PutSetupToken(hashToken(tok), s.now()); err != nil {
+		return err
+	}
+	fmt.Fprintf(s.log, "Console setup token (shown once): %s\n", tok)
+	fmt.Fprintf(s.log, "Open %s/setup, paste the token and choose a password for %s. A restart before then makes a new token.\n", s.publicURL, s.adminEmail)
+	return nil
+}
+
+// Handler is the console's whole HTTP surface.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("GET /static/app.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Write(s.css)
+	})
+	mux.HandleFunc("GET /setup", s.setupPage)
+	mux.HandleFunc("POST /setup", s.setupSubmit)
+	mux.HandleFunc("GET /signin", s.signInPage)
+	mux.HandleFunc("POST /signin", s.signInSubmit)
+	mux.HandleFunc("POST /signout", s.requireSession(s.signOut))
+	mux.HandleFunc("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
+	mux.HandleFunc("GET /{$}", s.requireSession(s.home))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
+	})
+	return s.wrap(mux)
+}
+
+// wrap puts every response behind the security headers, panic recovery, the
+// session lookup and the CSRF check, in that order.
+func (s *Server) wrap(h http.Handler) http.Handler {
+	return s.headers(s.recovery(s.sessionAndCSRF(h)))
+}
+
+// headers sets the security headers on every response before anything runs.
+func (s *Server) headers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		h.Set("X-Frame-Options", "DENY")
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// recovery turns a panic into a plain 500 page and one log line that names
+// only the path.
+func (s *Server) recovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				fmt.Fprintf(s.log, "hatchyard console: a request to %s failed unexpectedly\n", r.URL.Path)
+				s.message(w, http.StatusInternalServerError, "Something went wrong", "Something went wrong on our side. Try again in a moment.")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sessionAndCSRF loads the session, then refuses any state-changing request
+// (anything but GET, HEAD and OPTIONS) unless its form carries the right CSRF
+// token and it does not come from another site.
+func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st := s.loadSession(w, r)
+		r = withState(r, st)
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		if !s.sameOrigin(r) || r.ParseForm() != nil || !s.csrfOK(r, st) {
+			s.message(w, http.StatusForbidden, "Please try again",
+				"This page was out of date or came from another site, so nothing was changed. Go back, reload the page and try again.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin refuses a request whose Origin (when the browser sends one) is
+// not the console's own, or that the browser marks as cross-site.
+func (s *Server) sameOrigin(r *http.Request) bool {
+	if o := r.Header.Get("Origin"); o != "" && o != s.origin {
+		return false
+	}
+	return r.Header.Get("Sec-Fetch-Site") != "cross-site"
+}
+
+func (s *Server) csrfOK(r *http.Request, st *reqState) bool {
+	got := r.PostForm.Get("csrf")
+	if st.session != nil {
+		return equalTokens(got, st.session.CSRF)
+	}
+	c, err := r.Cookie(csrfCookie)
+	if err != nil {
+		return false
+	}
+	return equalTokens(got, c.Value)
+}
+
+// requireSession sends a browser that is not signed in to the sign-in page.
+func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if stateOf(r).session == nil {
+			http.Redirect(w, r, "/signin", http.StatusSeeOther)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// page is what every template sees.
+type page struct {
+	Title   string
+	Account *Account
+	CSRF    string
+	Error   string
+	Message string
+	Email   string
+}
+
+// render executes a page into a buffer first, so a template error is a clean
+// 500 rather than half a page.
+func (s *Server) render(w http.ResponseWriter, status int, name string, p page) {
+	var buf bytes.Buffer
+	if err := s.pages[name].ExecuteTemplate(&buf, "base", p); err != nil {
+		fmt.Fprintf(s.log, "hatchyard console: the %s page could not be drawn: %v\n", name, err)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "Something went wrong on our side. Try again in a moment.\n")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	w.Write(buf.Bytes())
+}
+
+// message answers with a plain page: a title and what to do next.
+func (s *Server) message(w http.ResponseWriter, status int, title, msg string) {
+	s.render(w, status, "message", page{Title: title, Message: msg})
+}
+
+func (s *Server) audit(accountID int64, action, detail string) {
+	if err := s.store.Audit(accountID, action, detail, s.now()); err != nil {
+		fmt.Fprintf(s.log, "hatchyard console: the audit log could not be written: %v\n", err)
+	}
+}
+
+// --- pages ---
+
+func (s *Server) home(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	s.render(w, http.StatusOK, "home", page{Title: "Your console", Account: st.account, CSRF: st.session.CSRF})
+}
+
+func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
+	if stateOf(r).session != nil {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	tok, err := anonCSRF(w, r)
+	if err != nil {
+		panic(err)
+	}
+	s.render(w, http.StatusOK, "signin", page{Title: "Sign in", CSRF: tok})
+}
+
+func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
+	email := normalizeEmail(r.PostForm.Get("email"))
+	password := r.PostForm.Get("password")
+	ip := clientIP(r, s.trustProxy)
+	now := s.now()
+	again := func(status int, msg string) {
+		tok, err := anonCSRF(w, r)
+		if err != nil {
+			panic(err)
+		}
+		if st := stateOf(r); st.session != nil {
+			tok = st.session.CSRF
+		}
+		s.render(w, status, "signin", page{Title: "Sign in", CSRF: tok, Error: msg, Email: email})
+	}
+	// The limits are checked before the password, so the right password is
+	// refused too while either limit is reached.
+	if s.limits.account.Blocked(email, now) || s.limits.ip.Blocked(ip, now) {
+		s.audit(0, "signin_limited", "")
+		again(http.StatusTooManyRequests, "Too many failed sign-ins. Please wait and try again later; the limit lifts within 15 minutes.")
+		return
+	}
+	acct, err := s.store.AccountByEmail(email)
+	ok := false
+	switch {
+	case err == nil && len(password) <= maxPasswordLen:
+		ok = VerifyPassword(acct.PasswordHash, password)
+	case errors.Is(err, ErrNotFound) || err == nil:
+		// Spend the same time as a real check, so timing does not tell
+		// which emails have accounts.
+		VerifyPassword(s.dummyHash(), password[:min(len(password), maxPasswordLen)])
+	default:
+		panic(err)
+	}
+	if !ok {
+		s.limits.account.Fail(email, now)
+		s.limits.ip.Fail(ip, now)
+		s.audit(0, "signin_failed", "")
+		again(http.StatusUnauthorized, "That email and password do not match. Check them and try again.")
+		return
+	}
+	if acct.Disabled {
+		again(http.StatusForbidden, "This account is turned off. Ask an admin of this console to turn it back on.")
+		return
+	}
+	// A correct password clears the account's count, never the address's.
+	s.limits.account.Reset(email)
+	if err := s.startSession(w, r, acct.ID); err != nil {
+		panic(err)
+	}
+	s.audit(acct.ID, "signin", "")
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// dummyHash is a hash of a random password, checked against when the email
+// has no account.
+func (s *Server) dummyHash() string {
+	s.dummyOnce.Do(func() {
+		tok, err := randomToken()
+		if err != nil {
+			panic(err)
+		}
+		if s.dummy, err = hashPasswordWith(s.params, tok); err != nil {
+			panic(err)
+		}
+	})
+	return s.dummy
+}
+
+func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	if err := s.store.DeleteSession(st.session.IDHash, st.session.AccountID); err != nil {
+		panic(err)
+	}
+	setCookie(w, sessionCookie, "", -1)
+	s.audit(st.session.AccountID, "signout", "")
+	http.Redirect(w, r, "/signin", http.StatusSeeOther)
+}
+
+func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	if err := s.store.DeleteAccountSessions(st.session.AccountID); err != nil {
+		panic(err)
+	}
+	setCookie(w, sessionCookie, "", -1)
+	s.audit(st.session.AccountID, "signout_everywhere", "")
+	http.Redirect(w, r, "/signin", http.StatusSeeOther)
+}
+
+// setupOpen reports whether first-admin setup can still happen.
+func (s *Server) setupOpen() bool {
+	if s.adminEmail == "" {
+		return false
+	}
+	if has, err := s.store.HasAdmin(); err != nil || has {
+		return false
+	}
+	_, err := s.store.SetupTokenHash()
+	return err == nil
+}
+
+func (s *Server) setupClosed(w http.ResponseWriter) {
+	s.message(w, http.StatusNotFound, "Setup is not open",
+		"The first admin account already exists, or no setup token was made. Sign in instead; if nobody can, set HATCHYARD_CONSOLE_ADMIN_EMAIL on an empty console and restart it.")
+}
+
+func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
+	if !s.setupOpen() {
+		s.setupClosed(w)
+		return
+	}
+	tok, err := anonCSRF(w, r)
+	if err != nil {
+		panic(err)
+	}
+	if st := stateOf(r); st.session != nil {
+		tok = st.session.CSRF
+	}
+	s.render(w, http.StatusOK, "setup", page{Title: "Set up the console", CSRF: tok, Email: s.adminEmail})
+}
+
+func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
+	if !s.setupOpen() {
+		s.setupClosed(w)
+		return
+	}
+	csrf := r.PostForm.Get("csrf")
+	again := func(status int, msg string) {
+		s.render(w, status, "setup", page{Title: "Set up the console", CSRF: csrf, Email: s.adminEmail, Error: msg})
+	}
+	given := hashToken(r.PostForm.Get("token"))
+	stored, err := s.store.SetupTokenHash()
+	if err != nil || !equalTokens(given, stored) {
+		again(http.StatusForbidden, "That setup token is not right. Use the token printed in the console's log when it started.")
+		return
+	}
+	password := r.PostForm.Get("password")
+	if len([]rune(password)) < minPasswordLen || len(password) > maxPasswordLen {
+		again(http.StatusBadRequest, "Choose a password of at least 12 characters (and at most 1024).")
+		return
+	}
+	hash, err := hashPasswordWith(s.params, password)
+	if err != nil {
+		panic(err)
+	}
+	id, err := s.store.CompleteSetup(func(stored string) bool { return equalTokens(given, stored) }, s.adminEmail, hash, s.now())
+	if errors.Is(err, ErrSetupClosed) {
+		s.setupClosed(w)
+		return
+	}
+	if err != nil {
+		panic(err)
+	}
+	if err := s.startSession(w, r, id); err != nil {
+		panic(err)
+	}
+	s.audit(id, "setup_admin", "")
+	fmt.Fprintf(s.log, "hatchyard console: the first admin account (%s) was created; the setup token no longer works.\n", s.adminEmail)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
