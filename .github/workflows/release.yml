@@ -19,6 +19,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Check the Jenkins image is pinned
+        run: |
+          if grep -qF '# digest: pending the first jenkins-image workflow run (docs/releasing.md)' bundles/jenkins/values.yaml; then
+            echo "The Jenkins image is not pinned yet. Run the jenkins-image workflow and pin its digest (docs/releasing.md), then tag again."
+            exit 1
+          fi
       - name: Build
         run: go build ./...
       - name: Vet

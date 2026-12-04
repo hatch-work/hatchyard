@@ -22,7 +22,12 @@ images, and `hatchyard up` cannot pull the gateway.
 ## Cut a release
 
 1. Make sure `main` is what you want to ship and its checks are green.
-2. Tag it with the version, `vX.Y.Z`, and push the tag:
+2. Make sure the Jenkins image is published and pinned in
+   `bundles/jenkins/values.yaml` (see [The Jenkins image](#the-jenkins-image)).
+   While the line `# digest: pending` is still in that file, the release
+   workflow stops at its first job with "The Jenkins image is not pinned yet",
+   and nothing is published.
+3. Tag it with the version, `vX.Y.Z`, and push the tag:
 
    ```sh
    git checkout main
