@@ -18,8 +18,8 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: site
-          # <your Gitea host>/yard/<repository name>; the build replaces it by digest.
-          image: registry.example/yard/site
+          # gitea.<your domain>/yard/site; the build replaces it by digest.
+          image: gitea.example.com/yard/site
           ports:
             - containerPort: 8080
           securityContext:

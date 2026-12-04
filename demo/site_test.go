@@ -29,7 +29,7 @@ func read(t *testing.T, rel string) string {
 }
 
 func TestRequiredFilesExist(t *testing.T) {
-	for _, f := range []string{"Dockerfile", "index.html", "deploy/kustomization.yaml", "deploy/deployment.yaml", "deploy/service.yaml"} {
+	for _, f := range []string{"Dockerfile", "index.html", "deploy/kustomization.yaml", "deploy/deployment.yaml", "deploy/service.yaml", "deploy/ingress.yaml", "README.md"} {
 		read(t, f)
 	}
 }
@@ -114,8 +114,8 @@ func TestDeploymentRunsNonRoot(t *testing.T) {
 	}
 	// The deploy step overrides the image named <registry>/yard/<repo>.
 	img, _ := dig(c, "image").(string)
-	if !regexp.MustCompile(`^[^/\s]+/yard/site(:[^/\s@]+)?$`).MatchString(img) {
-		t.Errorf("image must be <registry>/yard/site, got %q", img)
+	if !regexp.MustCompile(`^gitea\.example\.com/yard/site(:[^/\s@]+)?$`).MatchString(img) {
+		t.Errorf("image must be gitea.example.com/yard/site, got %q", img)
 	}
 }
 
@@ -126,7 +126,7 @@ func TestKustomizationListsTheManifests(t *testing.T) {
 	for _, r := range res {
 		got[r.(string)] = true
 	}
-	for _, f := range []string{"deployment.yaml", "service.yaml"} {
+	for _, f := range []string{"deployment.yaml", "service.yaml", "ingress.yaml"} {
 		if !got[f] {
 			t.Errorf("kustomization must list %s", f)
 		}
@@ -134,5 +134,47 @@ func TestKustomizationListsTheManifests(t *testing.T) {
 	s := parse(t, "deploy/service.yaml")
 	if s["kind"] != "Service" {
 		t.Errorf("service kind = %v", s["kind"])
+	}
+}
+
+func TestIngressMirrorsTheInstallers(t *testing.T) {
+	i := parse(t, "deploy/ingress.yaml")
+	if i["kind"] != "Ingress" {
+		t.Fatalf("kind = %v", i["kind"])
+	}
+	if dig(i, "spec", "ingressClassName") != "traefik" {
+		t.Error("ingressClassName must be traefik")
+	}
+	if dig(i, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.entrypoints") != "websecure" {
+		t.Error("entrypoints annotation must be websecure")
+	}
+	if dig(i, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.tls.certresolver") != "letsencrypt" {
+		t.Error("certresolver annotation must be letsencrypt")
+	}
+	tls, _ := dig(i, "spec", "tls").([]any)
+	if len(tls) != 1 {
+		t.Fatalf("want one tls block, got %d", len(tls))
+	}
+	hosts, _ := dig(tls[0], "hosts").([]any)
+	if len(hosts) != 1 || hosts[0] != "site.example.com" {
+		t.Errorf("tls hosts = %v, want [site.example.com]", hosts)
+	}
+	rules, _ := dig(i, "spec", "rules").([]any)
+	if len(rules) != 1 || dig(rules[0], "host") != "site.example.com" {
+		t.Fatalf("rule host must be site.example.com")
+	}
+	paths, _ := dig(rules[0], "http", "paths").([]any)
+	if len(paths) != 1 {
+		t.Fatalf("want one path")
+	}
+	svc := dig(paths[0], "backend", "service")
+	if dig(svc, "name") != "site" || dig(svc, "port", "number") != float64(80) {
+		t.Errorf("backend must be service site port 80, got %v", svc)
+	}
+	// The ingress must point at the service's port.
+	s := parse(t, "deploy/service.yaml")
+	ports, _ := dig(s, "spec", "ports").([]any)
+	if len(ports) != 1 || dig(ports[0], "port") != float64(80) {
+		t.Error("service must expose port 80")
 	}
 }
