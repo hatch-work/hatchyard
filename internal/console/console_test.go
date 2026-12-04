@@ -2,17 +2,22 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -505,19 +510,236 @@ func TestSignInRateLimits(t *testing.T) {
 	w.mustSignIn("b@example.test", "password-for-b-1")
 }
 
-func TestClientIPTrustsForwardedForOnlyWhenTold(t *testing.T) {
+func TestClientIPTrustsOnlyTheProxysOwnHop(t *testing.T) {
 	r, _ := http.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "10.0.0.5:5555"
-	r.Header.Set("X-Forwarded-For", "203.0.113.4, 10.0.0.1")
-	if got := clientIP(r, false); got != "10.0.0.5" {
-		t.Fatalf("untrusted: %q", got)
+	// The client sent the first two entries; the one trusted proxy appended
+	// the address it saw.
+	r.Header.Set("X-Forwarded-For", "203.0.113.4, 198.51.100.77, 192.0.2.200")
+	if got := clientIP(r, 0); got != "10.0.0.5" {
+		t.Fatalf("no trusted proxy: %q", got)
 	}
-	if got := clientIP(r, true); got != "203.0.113.4" {
-		t.Fatalf("trusted: %q", got)
+	if got := clientIP(r, 1); got != "192.0.2.200" {
+		t.Fatalf("one proxy: %q, want the rightmost entry", got)
 	}
-	r.Header.Set("X-Forwarded-For", "not-an-ip")
-	if got := clientIP(r, true); got != "10.0.0.5" {
-		t.Fatalf("trusted with a junk header: %q", got)
+	if got := clientIP(r, 2); got != "198.51.100.77" {
+		t.Fatalf("two proxies: %q", got)
+	}
+	// Several header lines form one list.
+	r.Header.Del("X-Forwarded-For")
+	r.Header.Add("X-Forwarded-For", "203.0.113.4")
+	r.Header.Add("X-Forwarded-For", "192.0.2.201")
+	if got := clientIP(r, 1); got != "192.0.2.201" {
+		t.Fatalf("two header lines: %q", got)
+	}
+	// A chain shorter than the hop count, or junk, falls back to the peer.
+	if got := clientIP(r, 3); got != "10.0.0.5" {
+		t.Fatalf("short chain: %q", got)
+	}
+	r.Header.Set("X-Forwarded-For", "203.0.113.4, not-an-ip")
+	if got := clientIP(r, 1); got != "10.0.0.5" {
+		t.Fatalf("junk entry: %q", got)
+	}
+}
+
+func TestSpoofedForwardedForDoesNotDodgeTheIPLimit(t *testing.T) {
+	e := newEnv(t, "")
+	e.srv.proxyHops = 1
+	e.addAccount("b@example.test", "password-for-b-1", false)
+	b := e.browser("10.0.0.5")
+	for i := 0; i < 20; i++ {
+		// A fresh made-up address on the left every time; the proxy appends
+		// the real one.
+		b.header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d, 198.51.100.9", i+1))
+		email := fmt.Sprintf("nobody%d@example.test", i/4)
+		if rec := b.signIn(email, "wrong password"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("failure %d: %d", i+1, rec.Code)
+		}
+	}
+	b.header.Set("X-Forwarded-For", "203.0.113.250, 198.51.100.9")
+	if rec := b.signIn("b@example.test", "password-for-b-1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed left entries got past the IP limit: %d", rec.Code)
+	}
+	// Another real client behind the same proxy is not affected.
+	b.header.Set("X-Forwarded-For", "203.0.113.250, 198.51.100.10")
+	b.mustSignIn("b@example.test", "password-for-b-1")
+}
+
+func TestSignInLimitsHoldUnderConcurrency(t *testing.T) {
+	e := newEnv(t, "")
+	e.addAccount("a@example.test", "password-for-a-1", false)
+	var verified atomic.Int32
+	e.srv.onVerify = func() {
+		verified.Add(1)
+		time.Sleep(20 * time.Millisecond) // widen the window a racy check would lose
+	}
+	b := e.browser("192.0.2.99")
+	tok := b.csrf("/signin")
+	cookie := b.cookies[csrfCookie]
+	form := url.Values{"csrf": {tok}, "email": {"a@example.test"}, "password": {"wrong password"}}.Encode()
+	const n = 30
+	codes := make(chan int, n)
+	bodies := make(chan string, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("POST", testPublicURL+"/signin", strings.NewReader(form))
+			req.RemoteAddr = "192.0.2.99:40000"
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+			<-start
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+			codes <- rec.Code
+			bodies <- rec.Body.String()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+	close(bodies)
+	count := map[int]int{}
+	for c := range codes {
+		count[c]++
+	}
+	limited := 0
+	for b := range bodies {
+		if strings.Contains(b, "try again later") {
+			limited++
+		}
+	}
+	if got := verified.Load(); got > 5 {
+		t.Fatalf("%d attempts reached the password check, want at most 5", got)
+	}
+	if count[http.StatusUnauthorized] > 5 || count[http.StatusTooManyRequests] != n-count[http.StatusUnauthorized] || limited != count[http.StatusTooManyRequests] {
+		t.Fatalf("status counts %v, %d try-again-later pages", count, limited)
+	}
+}
+
+func TestPasswordCheckGivesUpWhenBusy(t *testing.T) {
+	old := hashWait
+	hashWait = 50 * time.Millisecond
+	t.Cleanup(func() { hashWait = old })
+	for i := 0; i < cap(hashSlots); i++ {
+		hashSlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for i := 0; i < cap(hashSlots); i++ {
+			<-hashSlots
+		}
+	})
+	h := "$argon2id$v=19$m=8192,t=1,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if _, err := verifyPassword(context.Background(), h, "x"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("full slots: %v, want ErrBusy", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	hashWait = time.Hour
+	if _, err := hashPasswordWith(ctx, cheapParams, "x"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("ended request: %v, want ErrBusy", err)
+	}
+
+	// Through the sign-in page: a plain "busy" page, and the attempt is not
+	// counted against the account.
+	for i := 0; i < cap(hashSlots); i++ {
+		<-hashSlots
+	}
+	e := newEnv(t, "")
+	e.addAccount("a@example.test", "password-for-a-1", false)
+	for i := 0; i < cap(hashSlots); i++ {
+		hashSlots <- struct{}{}
+	}
+	hashWait = 50 * time.Millisecond
+	b := e.browser("192.0.2.98")
+	for i := 0; i < 6; i++ {
+		rec := b.signIn("a@example.test", "password-for-a-1")
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "try again in a moment") {
+			t.Fatalf("busy sign-in %d: %d %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	for i := 0; i < cap(hashSlots); i++ {
+		<-hashSlots
+	}
+	b.mustSignIn("a@example.test", "password-for-a-1")
+	for i := 0; i < cap(hashSlots); i++ {
+		hashSlots <- struct{}{}
+	}
+}
+
+func TestLimiterMapsStayBounded(t *testing.T) {
+	l := newLimits()
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	for i := 0; i < maxTrackedKeys+10; i++ {
+		l.ip.add(fmt.Sprintf("ip-%d", i), start.Add(time.Duration(i)*time.Millisecond))
+	}
+	if n := len(l.ip.events); n > maxTrackedKeys {
+		t.Fatalf("%d keys tracked, cap %d", n, maxTrackedKeys)
+	}
+	if _, ok := l.ip.events["ip-0"]; ok {
+		t.Fatal("the oldest key was kept")
+	}
+	if _, ok := l.ip.events[fmt.Sprintf("ip-%d", maxTrackedKeys+9)]; !ok {
+		t.Fatal("the newest key was dropped")
+	}
+	long := strings.Repeat("x", 5000) + "@example.test"
+	if _, ok, _ := l.reserve(long, "192.0.2.1", start); !ok {
+		t.Fatal("first attempt refused")
+	}
+	for k := range l.account.events {
+		if len(k) > maxEmailKeyLen {
+			t.Fatalf("an account key of %d bytes was stored", len(k))
+		}
+	}
+}
+
+func TestBlockedSignInsAuditedOncePerMinute(t *testing.T) {
+	e := newEnv(t, "")
+	e.addAccount("a@example.test", "password-for-a-1", false)
+	b := e.browser("192.0.2.97")
+	for i := 0; i < 5; i++ {
+		b.signIn("a@example.test", "wrong password")
+	}
+	limitedRows := func() int {
+		var n int
+		if err := e.store.db.QueryRow(`SELECT count(*) FROM audit WHERE action = 'signin_limited'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i := 0; i < 10; i++ {
+		if rec := b.signIn("a@example.test", "wrong password"); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("attempt %d: %d", i+6, rec.Code)
+		}
+	}
+	if n := limitedRows(); n != 1 {
+		t.Fatalf("%d audit rows for refused sign-ins within a minute, want 1", n)
+	}
+	e.clock.Advance(time.Minute)
+	b.signIn("a@example.test", "wrong password")
+	b.signIn("a@example.test", "wrong password")
+	if n := limitedRows(); n != 2 {
+		t.Fatalf("%d audit rows after a minute, want 2", n)
+	}
+}
+
+func TestSetupWithAnEmailThatHasAnAccount(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	e.addAccount("admin@example.test", "password-for-a-1", false)
+	if err := e.srv.PrepareSetup(); err != nil {
+		t.Fatal(err)
+	}
+	token := setupLine.FindStringSubmatch(e.log.String())[1]
+	b := e.browser("192.0.2.96")
+	csrf := b.csrf("/setup")
+	rec := b.do("POST", "/setup", url.Values{"csrf": {csrf}, "token": {token}, "password": {"a long enough password"}})
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("setup with a taken email: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := e.store.SetupTokenHash(); err != nil {
+		t.Fatal("the token was burned although setup did not happen")
 	}
 }
 
@@ -528,6 +750,9 @@ func TestCookieFlags(t *testing.T) {
 	pre := b.do("GET", "/signin", nil)
 	check := func(stage string, c *http.Cookie) {
 		t.Helper()
+		if !strings.HasPrefix(c.Name, "__Host-") || c.Domain != "" {
+			t.Errorf("%s: cookie %s must use the __Host- prefix with no Domain", stage, c.Name)
+		}
 		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
 			t.Errorf("%s: cookie %s has HttpOnly=%v Secure=%v SameSite=%v Path=%q", stage, c.Name, c.HttpOnly, c.Secure, c.SameSite, c.Path)
 		}
@@ -544,12 +769,12 @@ func TestCookieFlags(t *testing.T) {
 	var session *http.Cookie
 	for _, c := range rec.Result().Cookies() {
 		check("sign-in", c)
-		if c.Name == "hy_session" {
+		if c.Name == "__Host-hy_session" {
 			session = c
 		}
 	}
 	if session == nil {
-		t.Fatal("no hy_session cookie")
+		t.Fatal("no __Host-hy_session cookie")
 	}
 	if raw, err := base64.RawURLEncoding.DecodeString(session.Value); err != nil || len(raw) != 32 {
 		t.Fatalf("session id is not 32 random bytes: %v", err)
@@ -569,7 +794,7 @@ func TestCookieFlags(t *testing.T) {
 	cleared := false
 	for _, c := range rec.Result().Cookies() {
 		check("sign-out", c)
-		if c.Name == "hy_session" && c.MaxAge < 0 {
+		if c.Name == "__Host-hy_session" && c.MaxAge < 0 {
 			cleared = true
 		}
 	}

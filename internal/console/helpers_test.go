@@ -2,6 +2,7 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -77,7 +78,7 @@ func newEnv(t *testing.T, adminEmail string) *testEnv {
 // addAccount creates an account directly in the store.
 func (e *testEnv) addAccount(email, password string, admin bool) int64 {
 	e.t.Helper()
-	hash, err := hashPasswordWith(cheapParams, password)
+	hash, err := hashPasswordWith(context.Background(), cheapParams, password)
 	if err != nil {
 		e.t.Fatal(err)
 	}

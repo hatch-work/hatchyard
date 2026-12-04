@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -65,11 +66,30 @@ func LoadOrCreateMasterKey(path string) ([]byte, error) {
 		os.Remove(path)
 		return nil, fmt.Errorf("the master key file %s could not be written: %w", path, err)
 	}
+	// Flush the key, then the directory entry, so a crash right after first
+	// start cannot leave an empty key file behind.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(path)
+		return nil, fmt.Errorf("the master key file %s could not be written: %w", path, err)
+	}
 	if err := f.Close(); err != nil {
 		os.Remove(path)
 		return nil, fmt.Errorf("the master key file %s could not be written: %w", path, err)
 	}
+	syncDir(filepath.Dir(path))
 	return key, nil
+}
+
+// syncDir flushes a directory's entries. It is best effort: Windows cannot
+// sync a directory, and the file itself is already flushed.
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	d.Sync()
+	d.Close()
 }
 
 func parseKey(path string, raw []byte) ([]byte, error) {

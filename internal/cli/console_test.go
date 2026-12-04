@@ -105,3 +105,29 @@ func TestConsoleServesWithPortWinningAndPrintsTheSetupTokenOnce(t *testing.T) {
 		t.Fatalf("master key file: %v", err)
 	}
 }
+
+func TestConsoleProxyHops(t *testing.T) {
+	consoleEnv(t)
+	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY_HOPS", "")
+	if n, err := consoleProxyHops(); n != 0 || err != nil {
+		t.Fatalf("untrusted: %d %v", n, err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY", "1")
+	if n, err := consoleProxyHops(); n != 1 || err != nil {
+		t.Fatalf("default: %d %v", n, err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY_HOPS", "2")
+	if n, err := consoleProxyHops(); n != 2 || err != nil {
+		t.Fatalf("two: %d %v", n, err)
+	}
+	for _, bad := range []string{"0", "-1", "x", "11"} {
+		t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY_HOPS", bad)
+		if _, err := consoleProxyHops(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_TRUST_PROXY_HOPS") {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "TRUST_PROXY_HOPS") {
+		t.Fatalf("bad hops at start: exit=%d stderr=%q", code, stderr.String())
+	}
+}

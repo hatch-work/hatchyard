@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -34,6 +35,21 @@ func consoleListen() string {
 	return envOr("HATCHYARD_CONSOLE_LISTEN", ":8080")
 }
 
+// consoleProxyHops is how many trusted proxies stand in front of the console:
+// 0 unless HATCHYARD_CONSOLE_TRUST_PROXY=1, then HATCHYARD_CONSOLE_TRUST_PROXY_HOPS
+// (default 1).
+func consoleProxyHops() (int, error) {
+	if os.Getenv("HATCHYARD_CONSOLE_TRUST_PROXY") != "1" {
+		return 0, nil
+	}
+	raw := envOr("HATCHYARD_CONSOLE_TRUST_PROXY_HOPS", "1")
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 10 {
+		return 0, fmt.Errorf("HATCHYARD_CONSOLE_TRUST_PROXY_HOPS must be the number of proxies in front of the console, from 1 to 10 (got %q)", raw)
+	}
+	return n, nil
+}
+
 // runConsoleContext is console with a caller-controlled lifetime (tests).
 // Configuration comes from the environment, so a container host can set it.
 func runConsoleContext(ctx context.Context, args []string, io IO) int {
@@ -47,8 +63,10 @@ Runs the hosted web console. It is configured by environment variables:
   HATCHYARD_CONSOLE_DB                 SQLite file (default /var/lib/hatchyard/console.db)
   HATCHYARD_CONSOLE_MASTER_KEY_FILE    master key file, created if missing (default next to the database)
   HATCHYARD_CONSOLE_ADMIN_EMAIL        the first admin's email; a setup token is printed once
-  HATCHYARD_CONSOLE_TRUST_PROXY        1 to take the client address from X-Forwarded-For's first hop;
-                                       set it only when your container host's proxy sets that header
+  HATCHYARD_CONSOLE_TRUST_PROXY        1 when the console sits behind your container host's proxy:
+                                       the client address is then the X-Forwarded-For entry that
+                                       proxy appended (the rightmost), never one the client sent
+  HATCHYARD_CONSOLE_TRUST_PROXY_HOPS   proxies in that chain (default 1): the entry this many from the right
 `)
 	}
 	if err := fs.Parse(args); err != nil {
@@ -65,6 +83,10 @@ Runs the hosted web console. It is configured by environment variables:
 	keyFile := envOr("HATCHYARD_CONSOLE_MASTER_KEY_FILE", filepath.Join(filepath.Dir(dbPath), "console-master.key"))
 	// Check the configuration before touching the volume.
 	if err := console.CheckPublicURL(publicURL); err != nil {
+		return fail(io, err)
+	}
+	hops, err := consoleProxyHops()
+	if err != nil {
 		return fail(io, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
@@ -88,7 +110,7 @@ Runs the hosted web console. It is configured by environment variables:
 		Sealer:     sealer,
 		PublicURL:  publicURL,
 		AdminEmail: os.Getenv("HATCHYARD_CONSOLE_ADMIN_EMAIL"),
-		TrustProxy: os.Getenv("HATCHYARD_CONSOLE_TRUST_PROXY") == "1",
+		ProxyHops:  hops,
 		Log:        io.Stderr,
 	})
 	if err != nil {

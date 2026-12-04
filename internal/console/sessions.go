@@ -13,10 +13,13 @@ import (
 )
 
 const (
-	sessionCookie = "hy_session"
+	// The __Host- prefix makes browsers refuse these cookies unless they are
+	// Secure, Path=/ and carry no Domain, so a sibling subdomain cannot plant
+	// them.
+	sessionCookie = "__Host-hy_session"
 	// csrfCookie carries the CSRF token for forms shown before sign-in (sign
 	// in, setup); after sign-in the token lives on the session row.
-	csrfCookie  = "hy_csrf"
+	csrfCookie  = "__Host-hy_csrf"
 	sessionIdle = 12 * time.Hour
 	sessionMax  = 7 * 24 * time.Hour
 )

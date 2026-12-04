@@ -2,6 +2,7 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"errors"
 	"fmt"
@@ -32,9 +33,11 @@ type Config struct {
 	PublicURL string
 	// AdminEmail is HATCHYARD_CONSOLE_ADMIN_EMAIL: the first admin's email.
 	AdminEmail string
-	// TrustProxy takes the client address from X-Forwarded-For's first hop
-	// (HATCHYARD_CONSOLE_TRUST_PROXY=1); only behind a proxy that sets it.
-	TrustProxy bool
+	// ProxyHops is how many trusted proxies stand in front of the console
+	// (HATCHYARD_CONSOLE_TRUST_PROXY=1 with HATCHYARD_CONSOLE_TRUST_PROXY_HOPS,
+	// default 1). 0 means none: the client address is the TCP peer. With n,
+	// it is the X-Forwarded-For entry n from the right.
+	ProxyHops int
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Log receives operational lines (and the setup token, once). Never
@@ -49,22 +52,26 @@ type Server struct {
 	publicURL  string
 	origin     string
 	adminEmail string
-	trustProxy bool
+	proxyHops  int
 	now        func() time.Time
 	log        io.Writer
 	limits     *limits
 	pages      map[string]*template.Template
 	css        []byte
 
-	params    argonParams
-	dummyOnce sync.Once
-	dummy     string
+	params   argonParams
+	dummyMu  sync.Mutex
+	dummy    string
+	onVerify func() // tests: called before each real password check
 }
 
 // New checks the configuration and builds the server.
 func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("the console needs its database")
+	}
+	if cfg.ProxyHops < 0 {
+		return nil, errors.New("the number of trusted proxies cannot be negative")
 	}
 	u, err := parsePublicURL(cfg.PublicURL)
 	if err != nil {
@@ -76,7 +83,7 @@ func New(cfg Config) (*Server, error) {
 		publicURL:  strings.TrimRight(u.String(), "/"),
 		origin:     u.Scheme + "://" + u.Host,
 		adminEmail: normalizeEmail(cfg.AdminEmail),
-		trustProxy: cfg.TrustProxy,
+		proxyHops:  cfg.ProxyHops,
 		now:        cfg.Now,
 		log:        cfg.Log,
 		limits:     newLimits(),
@@ -321,7 +328,7 @@ func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 	email := normalizeEmail(r.PostForm.Get("email"))
 	password := r.PostForm.Get("password")
-	ip := clientIP(r, s.trustProxy)
+	ip := clientIP(r, s.proxyHops)
 	now := s.now()
 	again := func(status int, msg string) {
 		tok, err := anonCSRF(w, r)
@@ -333,38 +340,61 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		s.render(w, status, "signin", page{Title: "Sign in", CSRF: tok, Error: msg, Email: email})
 	}
-	// The limits are checked before the password, so the right password is
-	// refused too while either limit is reached.
-	if s.limits.account.Blocked(email, now) || s.limits.ip.Blocked(ip, now) {
-		s.audit(0, "signin_limited", "")
+	busy := func() {
+		w.Header().Set("Retry-After", "10")
+		again(http.StatusServiceUnavailable, "The console is busy right now, so your password was not checked. Please try again in a moment.")
+	}
+	// The attempt is counted before the password is checked, in one step with
+	// the limit check, so the right password is refused too while a limit is
+	// reached and parallel requests cannot get past it.
+	res, ok, auditIt := s.limits.reserve(email, ip, now)
+	if !ok {
+		if auditIt {
+			s.audit(0, "signin_limited", "")
+		}
 		again(http.StatusTooManyRequests, "Too many failed sign-ins. Please wait and try again later; the limit lifts within 15 minutes.")
 		return
 	}
 	acct, err := s.store.AccountByEmail(email)
-	ok := false
-	switch {
-	case err == nil && len(password) <= maxPasswordLen:
-		ok = VerifyPassword(acct.PasswordHash, password)
-	case errors.Is(err, ErrNotFound) || err == nil:
-		// Spend the same time as a real check, so timing does not tell
-		// which emails have accounts.
-		VerifyPassword(s.dummyHash(), password[:min(len(password), maxPasswordLen)])
-	default:
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		s.limits.release(res)
 		panic(err)
 	}
-	if !ok {
-		s.limits.account.Fail(email, now)
-		s.limits.ip.Fail(ip, now)
+	good := false
+	if err == nil && len(password) <= maxPasswordLen {
+		if s.onVerify != nil {
+			s.onVerify()
+		}
+		good, err = verifyPassword(r.Context(), acct.PasswordHash, password)
+	} else {
+		// Spend the same time as a real check, so timing does not tell which
+		// emails have accounts.
+		var dummy string
+		if dummy, err = s.dummyHash(r.Context()); err == nil {
+			_, err = verifyPassword(r.Context(), dummy, password[:min(len(password), maxPasswordLen)])
+		}
+	}
+	if errors.Is(err, ErrBusy) {
+		s.limits.release(res)
+		busy()
+		return
+	}
+	if err != nil {
+		s.limits.release(res)
+		panic(err)
+	}
+	if !good {
 		s.audit(0, "signin_failed", "")
 		again(http.StatusUnauthorized, "That email and password do not match. Check them and try again.")
 		return
 	}
+	// A correct password takes back this attempt's reservation only; the
+	// failures already counted for the account and the address stay.
+	s.limits.release(res)
 	if acct.Disabled {
 		again(http.StatusForbidden, "This account is turned off. Ask an admin of this console to turn it back on.")
 		return
 	}
-	// A correct password clears the account's count, never the address's.
-	s.limits.account.Reset(email)
 	if err := s.startSession(w, r, acct.ID); err != nil {
 		panic(err)
 	}
@@ -373,18 +403,23 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 // dummyHash is a hash of a random password, checked against when the email
-// has no account.
-func (s *Server) dummyHash() string {
-	s.dummyOnce.Do(func() {
-		tok, err := randomToken()
-		if err != nil {
-			panic(err)
-		}
-		if s.dummy, err = hashPasswordWith(s.params, tok); err != nil {
-			panic(err)
-		}
-	})
-	return s.dummy
+// has no account. It is made on first use.
+func (s *Server) dummyHash(ctx context.Context) (string, error) {
+	s.dummyMu.Lock()
+	defer s.dummyMu.Unlock()
+	if s.dummy != "" {
+		return s.dummy, nil
+	}
+	tok, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	h, err := hashPasswordWith(ctx, s.params, tok)
+	if err != nil {
+		return "", err
+	}
+	s.dummy = h
+	return h, nil
 }
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
@@ -424,6 +459,13 @@ func (s *Server) setupClosed(w http.ResponseWriter) {
 		"The first admin account already exists, or no setup token was made. Sign in instead; if nobody can, set HATCHYARD_CONSOLE_ADMIN_EMAIL on an empty console and restart it.")
 }
 
+// emailTaken answers a setup whose admin email already has an account that
+// is not an admin. The setup token is not burned.
+func (s *Server) emailTaken(w http.ResponseWriter) {
+	s.message(w, http.StatusConflict, "That email already has an account",
+		"An account with "+s.adminEmail+" already exists but is not an admin, so setup cannot create it. Set HATCHYARD_CONSOLE_ADMIN_EMAIL to another address and restart the console.")
+}
+
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
 	if !s.setupOpen() {
 		s.setupClosed(w)
@@ -459,13 +501,26 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "Choose a password of at least 12 characters (and at most 1024).")
 		return
 	}
-	hash, err := hashPasswordWith(s.params, password)
+	if _, err := s.store.AccountByEmail(s.adminEmail); err == nil {
+		s.emailTaken(w)
+		return
+	}
+	hash, err := hashPasswordWith(r.Context(), s.params, password)
+	if errors.Is(err, ErrBusy) {
+		w.Header().Set("Retry-After", "10")
+		again(http.StatusServiceUnavailable, "The console is busy right now. Please try again in a moment.")
+		return
+	}
 	if err != nil {
 		panic(err)
 	}
 	id, err := s.store.CompleteSetup(func(stored string) bool { return equalTokens(given, stored) }, s.adminEmail, hash, s.now())
 	if errors.Is(err, ErrSetupClosed) {
 		s.setupClosed(w)
+		return
+	}
+	if errors.Is(err, ErrEmailTaken) {
+		s.emailTaken(w)
 		return
 	}
 	if err != nil {
