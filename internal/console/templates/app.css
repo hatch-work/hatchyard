@@ -51,7 +51,7 @@ a { color: var(--accent); }
 }
 form.card { display: grid; gap: 0.5rem; }
 label { font-weight: 500; }
-input[type="email"], input[type="password"], input[type="text"] {
+input[type="email"], input[type="password"], input[type="text"], input[type="url"] {
   width: 100%;
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--line);

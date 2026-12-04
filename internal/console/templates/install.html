@@ -1,0 +1,27 @@
+{{define "content"}}<section class="card">
+  <h2>Gateway</h2>
+  <p><code>{{.Install.URL}}</code></p>
+  <p class="hint">Install id {{.Install.Install}} · added {{.Install.Added}}</p>
+  <p><a href="/installs/{{.Install.ID}}/edit">Rename</a> · <a href="/installs/{{.Install.ID}}/remove">Remove from the console</a></p>
+</section>
+<section class="card">
+  <h2>Installer agent</h2>
+  {{if .RequestsRead}}<p>Last contact: {{.LastContact}}</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Installed tools</h2>
+  {{if .Bundles}}<table>
+    <tr><th>Tool</th><th>Revision</th></tr>
+    {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
+    {{end}}
+  </table>{{else if .BundlesRead}}<p class="hint">No tools are installed on this gateway yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Recent install requests</h2>
+  {{if .Requests}}<table>
+    <tr><th>Asked</th><th>Action</th><th>Tool</th><th>State</th><th>Last change</th></tr>
+    {{range .Requests}}<tr><td>{{.Created}}</td><td>{{.Action}}</td><td>{{.Bundle}}</td><td>{{.State}}{{if .Progress}}: {{.Progress}}{{end}}{{if .Message}}<br><span class="hint">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
+    {{end}}
+  </table>{{else if .RequestsRead}}<p class="hint">No install requests yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>
+<p><a href="/">Back to your installs</a></p>{{end}}

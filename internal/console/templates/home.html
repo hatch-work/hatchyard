@@ -1,4 +1,12 @@
-{{define "content"}}<p>Your installs will be listed here.</p>
+{{define "content"}}<section class="card">
+  <h2>Installs</h2>
+  {{if .Installs}}<table>
+    <tr><th>Name</th><th>Gateway</th><th>Added</th></tr>
+    {{range .Installs}}<tr><td><a href="/installs/{{.ID}}">{{.Name}}</a></td><td><code>{{.URL}}</code></td><td>{{.Added}}</td></tr>
+    {{end}}
+  </table>{{else}}<p>You have not added an install yet. Add one with its gateway address and operator key.</p>{{end}}
+  <p><a href="/installs/new">Add an install</a></p>
+</section>
 <section class="card">
   <h2>Sign out</h2>
   <form method="post" action="/signout">

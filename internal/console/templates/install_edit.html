@@ -1,0 +1,8 @@
+{{define "content"}}<form method="post" action="/installs/{{.Install.ID}}/edit" class="card">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" required maxlength="100" value="{{.Name}}">
+  <button type="submit">Save</button>
+</form>
+<p class="hint">To change the gateway address or operator key, remove the install and add it again.</p>
+<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>{{end}}

@@ -1,0 +1,7 @@
+{{define "content"}}<form method="post" action="/installs/{{.Install.ID}}/remove" class="card">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <p>Remove {{.Install.Name}} (<code>{{.Install.URL}}</code>) from your console?</p>
+  <p class="hint">This only forgets the install and its stored operator key here. Nothing on the box or its gateway changes, and you can add it again later.</p>
+  <button type="submit">Remove from the console</button>
+</form>
+<p><a href="/installs/{{.Install.ID}}">Keep it</a></p>{{end}}

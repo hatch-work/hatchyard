@@ -84,6 +84,20 @@ CREATE TABLE invites (
   used_by    INTEGER REFERENCES accounts(id) ON DELETE SET NULL
 );
 `,
+	`
+-- An account's installs: a gateway address and its operator key, sealed with
+-- AES-256-GCM under the master key with the row id as additional data.
+CREATE TABLE installs (
+  id         TEXT PRIMARY KEY,             -- 32 random hex characters
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  url        TEXT NOT NULL,
+  install_id TEXT NOT NULL,                -- the gateway's own install id
+  sealed_key BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (account_id, install_id)
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

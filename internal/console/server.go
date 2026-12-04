@@ -43,6 +43,10 @@ type Config struct {
 	// Log receives operational lines (and the setup token, once). Never
 	// passwords, session ids or keys.
 	Log io.Writer
+	// GatewayHTTP is the HTTP client for talking to gateways; nil means one
+	// that dials only public addresses. Either way it never follows a
+	// redirect and gives up after 10 seconds.
+	GatewayHTTP *http.Client
 }
 
 // Server is the console's HTTP side.
@@ -63,12 +67,21 @@ type Server struct {
 	dummyMu  sync.Mutex
 	dummy    string
 	onVerify func() // tests: called before each real password check
+
+	gatewayHTTP *http.Client
+	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
+	// Only tests set it, for their httptest gateways; there is no flag or
+	// environment variable for it.
+	allowLoopbackHTTP bool
 }
 
 // New checks the configuration and builds the server.
 func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("the console needs its database")
+	}
+	if cfg.Sealer == nil {
+		return nil, errors.New("the console needs its master key to seal operator keys")
 	}
 	if cfg.ProxyHops < 0 {
 		return nil, errors.New("the number of trusted proxies cannot be negative")
@@ -89,6 +102,8 @@ func New(cfg Config) (*Server, error) {
 		limits:     newLimits(),
 		pages:      map[string]*template.Template{},
 		params:     passwordParams,
+
+		gatewayHTTP: newGatewayHTTPClient(cfg.GatewayHTTP),
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -96,7 +111,8 @@ func New(cfg Config) (*Server, error) {
 	if s.log == nil {
 		s.log = io.Discard
 	}
-	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin"} {
+	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
+		"install_new", "install", "install_edit", "install_remove"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -178,6 +194,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /signout", s.requireSession(s.signOut))
 	mux.HandleFunc("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
 	mux.HandleFunc("GET /{$}", s.requireSession(s.home))
+	mux.HandleFunc("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}))
+	mux.HandleFunc("GET /installs/new", s.requireSession(s.installNewPage))
+	mux.HandleFunc("POST /installs", s.requireSession(s.installAdd))
+	for _, rt := range installRoutes(s) {
+		mux.HandleFunc(rt.pattern, s.withInstall(rt.h))
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
 	})
@@ -302,6 +326,16 @@ type page struct {
 	Accounts []accountRow
 	Invites  []inviteRow
 	NewLink  string
+	// Installs.
+	Installs     []installRow
+	Install      *installRow
+	Name         string
+	GatewayURL   string
+	Bundles      []bundleRow
+	BundlesRead  bool
+	Requests     []requestRow
+	RequestsRead bool
+	LastContact  string
 }
 
 // render executes a page into a buffer first, so a template error is a clean
@@ -332,11 +366,6 @@ func (s *Server) audit(accountID int64, action, detail string) {
 }
 
 // --- pages ---
-
-func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	st := stateOf(r)
-	s.render(w, http.StatusOK, "home", page{Title: "Your console", Account: st.account, CSRF: st.session.CSRF})
-}
 
 func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
 	if stateOf(r).session != nil {

@@ -1,0 +1,366 @@
+package console
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const (
+	maxInstallName = 100
+	maxGatewayURL  = 2048
+	maxOperatorKey = 4096
+	// overviewRequests is how many recent install requests the overview shows.
+	overviewRequests = 20
+)
+
+// installRow is what the pages draw for an install. It has no key field, so
+// a template cannot show the stored key even by mistake.
+type installRow struct {
+	ID      string
+	Name    string
+	URL     string
+	Added   string
+	Install string // the gateway's install id
+}
+
+type bundleRow struct {
+	Name     string
+	Revision int
+}
+
+type requestRow struct {
+	Action   string
+	Bundle   string
+	State    string
+	Progress string
+	Message  string
+	Created  string
+	Updated  string
+}
+
+func rowOf(in Install) installRow {
+	return installRow{ID: in.ID, Name: in.Name, URL: in.URL, Added: day(in.CreatedAt), Install: in.InstallID}
+}
+
+// installHandler serves a route that takes an install id. It only ever gets
+// an install that withInstall loaded for the signed-in account.
+type installHandler func(w http.ResponseWriter, r *http.Request, in *Install)
+
+type installRoute struct {
+	pattern string
+	h       installHandler
+}
+
+// installRoutes are every route that takes an install id. Handler registers
+// them only through withInstall, and the isolation test walks this same list,
+// so a new install route cannot skip the account check.
+func installRoutes(s *Server) []installRoute {
+	return []installRoute{
+		{"GET /installs/{id}", s.installOverview},
+		{"GET /installs/{id}/edit", s.installEditPage},
+		{"POST /installs/{id}/edit", s.installEdit},
+		{"GET /installs/{id}/remove", s.installRemovePage},
+		{"POST /installs/{id}/remove", s.installRemove},
+	}
+}
+
+// withInstall signs the request in and loads the install named by {id} for
+// the signed-in account. Another account's install, an unknown id and a
+// malformed one all get the same 404.
+func (s *Server) withInstall(h installHandler) http.HandlerFunc {
+	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		in, err := s.loadInstall(r.Context(), stateOf(r).account.ID, r.PathValue("id"))
+		if errors.Is(err, ErrNotFound) {
+			s.installNotFound(w)
+			return
+		}
+		if err != nil {
+			panic(err)
+		}
+		h(w, r, &in)
+	})
+}
+
+// loadInstall is the only way a handler gets an install: by id and account
+// id together, in the query.
+func (s *Server) loadInstall(_ context.Context, accountID int64, id string) (Install, error) {
+	if !isInstallID(id) {
+		return Install{}, ErrNotFound
+	}
+	return s.store.Install(accountID, id)
+}
+
+func (s *Server) installNotFound(w http.ResponseWriter) {
+	s.message(w, http.StatusNotFound, "Install not found",
+		"There is no install at this address in your account. Go to the start page to see your installs.")
+}
+
+// newRowID is a console install row id: 16 random bytes as hex.
+func newRowID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// --- the list ---
+
+func (s *Server) home(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	ins, err := s.store.ListInstalls(st.account.ID)
+	if err != nil {
+		panic(err)
+	}
+	p := page{Title: "Your installs", Account: st.account, CSRF: st.session.CSRF}
+	for _, in := range ins {
+		p.Installs = append(p.Installs, rowOf(in))
+	}
+	s.render(w, http.StatusOK, "home", p)
+}
+
+// --- adding ---
+
+func (s *Server) installNewPage(w http.ResponseWriter, r *http.Request) {
+	s.renderInstallNew(w, r, http.StatusOK, "", "", "")
+}
+
+// renderInstallNew draws the add form. The key field always comes back empty.
+func (s *Server) renderInstallNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name, gwURL string) {
+	st := stateOf(r)
+	s.render(w, status, "install_new", page{Title: "Add an install", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, GatewayURL: gwURL})
+}
+
+// cleanName checks an install name: 1 to 100 characters, no control
+// characters.
+func cleanName(raw string) (string, bool) {
+	name := strings.TrimSpace(raw)
+	if name == "" || len([]rune(name)) > maxInstallName {
+		return "", false
+	}
+	for _, c := range name {
+		if unicode.IsControl(c) {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+const nameRule = "Give the install a name of up to 100 characters, such as Home server."
+
+// gatewayURL checks the gateway address and returns it in the form it is
+// stored: https only, with no user, query or fragment and no trailing slash.
+// Plain http is allowed only to 127.0.0.1 and only when a test turned on
+// allowLoopbackHTTP.
+func (s *Server) gatewayURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > maxGatewayURL {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return "", false
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && s.allowLoopbackHTTP && u.Hostname() == "127.0.0.1":
+	default:
+		return "", false
+	}
+	return u.Scheme + "://" + u.Host + strings.TrimRight(u.EscapedPath(), "/"), true
+}
+
+const urlRule = "Enter the gateway's https:// address, such as https://gateway.example.com. The console only talks to gateways over https."
+
+func operatorKeyOK(key string) bool {
+	if key == "" || len(key) > maxOperatorKey {
+		return false
+	}
+	for _, c := range key {
+		if c <= ' ' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	rawName := r.PostForm.Get("name")
+	rawURL := r.PostForm.Get("url")
+	key := strings.TrimSpace(r.PostForm.Get("key"))
+	again := func(status int, msg string) {
+		s.renderInstallNew(w, r, status, msg, strings.TrimSpace(rawName), strings.TrimSpace(rawURL))
+	}
+	name, ok := cleanName(rawName)
+	if !ok {
+		again(http.StatusBadRequest, nameRule)
+		return
+	}
+	gwURL, ok := s.gatewayURL(rawURL)
+	if !ok {
+		again(http.StatusBadRequest, urlRule)
+		return
+	}
+	if !operatorKeyOK(key) {
+		again(http.StatusBadRequest, "Paste the gateway's operator key. It is the key printed when the gateway was set up, and has no spaces.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+	gwID, problem := s.checkGateway(ctx, gwURL, key)
+	if problem != nil {
+		s.audit(st.account.ID, "install_check_failed", "")
+		again(problem.status, problem.msg+" Nothing was saved.")
+		return
+	}
+	taken := func() {
+		msg := "You have already added this install."
+		if old, err := s.store.InstallByGatewayID(st.account.ID, gwID); err == nil {
+			msg = "You have already added this install, as " + old.Name + "."
+		}
+		again(http.StatusConflict, msg+" Open it from your list of installs; nothing was saved.")
+	}
+	if _, err := s.store.InstallByGatewayID(st.account.ID, gwID); err == nil {
+		taken()
+		return
+	} else if !errors.Is(err, ErrNotFound) {
+		panic(err)
+	}
+	id, err := newRowID()
+	if err != nil {
+		panic(err)
+	}
+	sealed, err := s.sealer.Seal(id, []byte(key))
+	if err != nil {
+		panic(err)
+	}
+	err = s.store.CreateInstall(Install{ID: id, AccountID: st.account.ID, Name: name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now()})
+	if errors.Is(err, ErrInstallTaken) {
+		taken()
+		return
+	}
+	if err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "install_added", "install "+id)
+	http.Redirect(w, r, "/installs/"+id, http.StatusSeeOther)
+}
+
+// --- the overview ---
+
+func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row}
+	key, err := s.sealer.Open(in.ID, in.SealedKey)
+	if err != nil {
+		p.Error = "The stored operator key for this install could not be opened, so the console cannot reach its gateway. Remove the install and add it again with its operator key."
+		s.render(w, http.StatusOK, "install", p)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
+	defer cancel()
+	c := s.gatewayClient(in.URL, string(key))
+	bundles, errB := c.ListBundles(ctx)
+	reqs, errR := c.ListInstalls(ctx, overviewRequests)
+	if errB != nil || errR != nil {
+		p.Error = gatewayReadProblem(errB, errR)
+	}
+	if errB == nil {
+		p.BundlesRead = true
+		for _, b := range bundles {
+			p.Bundles = append(p.Bundles, bundleRow{Name: b.Name, Revision: b.Revision})
+		}
+	}
+	if errR == nil {
+		p.RequestsRead = true
+		var last time.Time
+		for _, q := range reqs {
+			p.Requests = append(p.Requests, requestRow{Action: q.Action, Bundle: q.Bundle, State: q.State, Progress: q.Progress,
+				Message: q.Message, Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)})
+			// A request leaves pending only when an agent takes it, so the
+			// newest change to a taken request is the agent's last contact.
+			if q.State != "pending" && q.UpdatedAt.After(last) {
+				last = q.UpdatedAt
+			}
+		}
+		if last.IsZero() {
+			p.LastContact = "No agent has picked up a request yet."
+		} else {
+			p.LastContact = day(last)
+		}
+	}
+	s.render(w, http.StatusOK, "install", p)
+}
+
+// gatewayReadProblem is the plain sentence for an overview whose gateway
+// could not be read. What the gateway said is never shown.
+func gatewayReadProblem(errs ...error) string {
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		switch gatewayProblem(err) {
+		case problemKey:
+			return "The gateway no longer accepts the stored operator key. If the key was changed on the box, remove this install and add it again with the new key."
+		case problemUnreachable:
+			return "The console could not reach this install's gateway just now. Check that the gateway is running, then reload this page."
+		}
+	}
+	return "The gateway answered in a way this console does not understand. Update the gateway if it is older than this console, then reload this page."
+}
+
+// --- editing and removing ---
+
+func (s *Server) installEditPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.renderInstallEdit(w, r, http.StatusOK, in, "", in.Name)
+}
+
+func (s *Server) renderInstallEdit(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, name string) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	s.render(w, status, "install_edit", page{Title: "Rename " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Name: name})
+}
+
+func (s *Server) installEdit(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	name, ok := cleanName(r.PostForm.Get("name"))
+	if !ok {
+		s.renderInstallEdit(w, r, http.StatusBadRequest, in, nameRule, strings.TrimSpace(r.PostForm.Get("name")))
+		return
+	}
+	if err := s.store.RenameInstall(st.account.ID, in.ID, name); errors.Is(err, ErrNotFound) {
+		s.installNotFound(w)
+		return
+	} else if err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "install_renamed", "install "+in.ID)
+	http.Redirect(w, r, "/installs/"+in.ID, http.StatusSeeOther)
+}
+
+func (s *Server) installRemovePage(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	s.render(w, http.StatusOK, "install_remove", page{Title: "Remove " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row})
+}
+
+func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	if err := s.store.DeleteInstall(st.account.ID, in.ID); errors.Is(err, ErrNotFound) {
+		s.installNotFound(w)
+		return
+	} else if err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "install_removed", "install "+in.ID)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}

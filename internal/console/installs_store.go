@@ -1,0 +1,103 @@
+package console
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// ErrInstallTaken is an account adding the same gateway install twice.
+var ErrInstallTaken = errors.New("that install is already added to this account")
+
+// Install is one of an account's installs as stored. SealedKey is the
+// operator key sealed for this row; it never leaves the server.
+type Install struct {
+	ID        string
+	AccountID int64
+	Name      string
+	URL       string
+	InstallID string
+	SealedKey []byte
+	CreatedAt time.Time
+}
+
+const installColumns = `id, account_id, name, url, install_id, sealed_key, created_at`
+
+func scanInstall(row rowScanner) (Install, error) {
+	var in Install
+	var created string
+	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Install{}, ErrNotFound
+		}
+		return Install{}, err
+	}
+	in.CreatedAt = parseTS(created)
+	return in, nil
+}
+
+// CreateInstall stores a checked install. ErrInstallTaken when the account
+// already has that gateway install.
+func (s *Store) CreateInstall(in Install) error {
+	_, err := s.db.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt))
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return ErrInstallTaken
+	}
+	return err
+}
+
+// Install loads one of the account's installs. Another account's install is
+// ErrNotFound, exactly like one that does not exist.
+func (s *Store) Install(accountID int64, id string) (Install, error) {
+	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE id = ? AND account_id = ?`, id, accountID))
+}
+
+// InstallByGatewayID finds the account's install of a gateway install id.
+func (s *Store) InstallByGatewayID(accountID int64, installID string) (Install, error) {
+	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE install_id = ? AND account_id = ?`, installID, accountID))
+}
+
+// ListInstalls returns the account's installs by name.
+func (s *Store) ListInstalls(accountID int64) ([]Install, error) {
+	rows, err := s.db.Query(`SELECT `+installColumns+` FROM installs WHERE account_id = ? ORDER BY name, created_at`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Install
+	for rows.Next() {
+		in, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, rows.Err()
+}
+
+// RenameInstall changes the name of one of the account's installs.
+func (s *Store) RenameInstall(accountID int64, id, name string) error {
+	res, err := s.db.Exec(`UPDATE installs SET name = ? WHERE id = ? AND account_id = ?`, name, id, accountID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteInstall removes one of the account's installs from the console. The
+// gateway and its box are not touched.
+func (s *Store) DeleteInstall(accountID int64, id string) error {
+	res, err := s.db.Exec(`DELETE FROM installs WHERE id = ? AND account_id = ?`, id, accountID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}

@@ -1,0 +1,12 @@
+{{define "content"}}<form method="post" action="/installs" class="card" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" required maxlength="100" value="{{.Name}}">
+  <label for="url">Gateway address</label>
+  <input id="url" name="url" type="url" required placeholder="https://gateway.example.com" value="{{.GatewayURL}}">
+  <label for="key">Operator key</label>
+  <input id="key" name="key" type="password" autocomplete="off" required>
+  <p class="hint">The console checks the gateway with this key before saving. The key is stored encrypted, is only ever sent to this gateway and is never shown again.</p>
+  <button type="submit">Check and add</button>
+</form>
+<p><a href="/">Back to your installs</a></p>{{end}}

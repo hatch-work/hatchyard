@@ -105,8 +105,18 @@ func TestClientWithWrongKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("health is open: %v", err)
 	}
-	if _, err := bad.ListKeys(context.Background()); err == nil || !strings.Contains(err.Error(), "valid key") {
+	_, err = bad.ListKeys(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "valid key") {
 		t.Fatalf("wrong key error = %v", err)
+	}
+	if got := client.StatusCode(err); got != 401 {
+		t.Fatalf("StatusCode = %d, want 401", got)
+	}
+	if _, err := c.GetSecret(context.Background(), "nobundle", "nothing"); client.StatusCode(err) != 404 {
+		t.Fatalf("StatusCode of a missing secret = %d", client.StatusCode(err))
+	}
+	if got := client.StatusCode(errors.New("not from the gateway")); got != 0 {
+		t.Fatalf("StatusCode of another error = %d", got)
 	}
 }
 

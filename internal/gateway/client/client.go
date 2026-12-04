@@ -60,6 +60,22 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.Message }
 
+// StatusCode is the HTTP status of a gateway's refusal (401 for a key it does
+// not accept, for example), or 0 when the error did not come from a gateway
+// answer: the gateway could not be reached, or the error is from elsewhere.
+func StatusCode(err error) int {
+	var e *apiError
+	switch {
+	case errors.As(err, &e):
+		return e.Status
+	case errors.Is(err, ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrConflict):
+		return http.StatusConflict
+	}
+	return 0
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	_, err := c.doWith(ctx, c.http, method, path, in, out)
 	return err
