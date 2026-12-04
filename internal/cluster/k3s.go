@@ -359,6 +359,12 @@ type traefikPorts struct {
 }
 
 type traefikWebPort struct {
+	HTTP traefikWebHTTP `json:"http"`
+}
+
+// traefikWebHTTP is the ports.<name>.http block of the Traefik chart, where
+// the redirect lives since chart 34 (k3s 1.37 ships 41.x).
+type traefikWebHTTP struct {
 	Redirections traefikRedirections `json:"redirections"`
 }
 
@@ -409,9 +415,9 @@ func TraefikACME(email string) ([]byte, error) {
 			}},
 		},
 		Persistence: traefikPersistence{Enabled: true, Path: "/data", Size: "128Mi"},
-		Ports: traefikPorts{Web: traefikWebPort{Redirections: traefikRedirections{
+		Ports: traefikPorts{Web: traefikWebPort{HTTP: traefikWebHTTP{Redirections: traefikRedirections{
 			EntryPoint: traefikRedirect{To: "websecure", Scheme: "https", Permanent: true},
-		}}},
+		}}}},
 		// fsGroup makes the volume writable for Traefik's user. Only fixing
 		// ownership when the volume root does not match keeps Kubernetes
 		// from re-opening acme.json's mode on every restart, which Traefik

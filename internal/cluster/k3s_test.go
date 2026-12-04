@@ -81,9 +81,9 @@ func TestTraefikACMEIsStructured(t *testing.T) {
 		{[]string{"persistence", "enabled"}, true},
 		{[]string{"persistence", "path"}, "/data"},
 		{[]string{"persistence", "size"}, "128Mi"},
-		{[]string{"ports", "web", "redirections", "entryPoint", "to"}, "websecure"},
-		{[]string{"ports", "web", "redirections", "entryPoint", "scheme"}, "https"},
-		{[]string{"ports", "web", "redirections", "entryPoint", "permanent"}, true},
+		{[]string{"ports", "web", "http", "redirections", "entryPoint", "to"}, "websecure"},
+		{[]string{"ports", "web", "http", "redirections", "entryPoint", "scheme"}, "https"},
+		{[]string{"ports", "web", "http", "redirections", "entryPoint", "permanent"}, true},
 		{[]string{"podSecurityContext", "fsGroup"}, float64(65532)},
 	}
 	for _, c := range checks {
