@@ -55,5 +55,6 @@ EXPOSE 8080
 
 # Runs as the jenkins user from the start; the chart's fsGroup makes the
 # volume writable. Nothing in this image needs root at run time.
-COPY --chown=jenkins:jenkins --chmod=0755 entrypoint.sh /usr/local/bin/hatchyard-entrypoint.sh
+COPY --chown=jenkins:jenkins entrypoint.sh /usr/local/bin/hatchyard-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/hatchyard-entrypoint.sh
 ENTRYPOINT ["/usr/local/bin/hatchyard-entrypoint.sh"]
