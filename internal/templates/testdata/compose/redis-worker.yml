@@ -1,0 +1,23 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      start_period: 10s
+    user: "999"
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      QUEUES: default,mail
+    depends_on:
+      redis:
+        condition: service_healthy
+    privileged: true
+volumes:
+  redis-data: {}

@@ -1,0 +1,21 @@
+services:
+  app:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+      args:
+        NODE_ENV: production
+    ports:
+      - "3000:3000"
+      - "9229:9229"
+    environment:
+      - NODE_ENV=production
+      - PORT=${PORT:-3000}
+      - SESSION_SECRET=keyboard-cat-please-change
+      - STRIPE_API_KEY=sk_test_51Habcdefghijklmnopqrstuv
+      - SMTP_HOST=smtp.example.com
+      - SMTP_PASSWORD
+    volumes:
+      - ./uploads:/app/uploads
+    user: node
+    env_file: .env
