@@ -320,4 +320,3 @@ func (k *Kube) ScaleTo(ctx context.Context, ns string, replicas map[string]int32
 	}
 	return errors.Join(errs...)
 }
-

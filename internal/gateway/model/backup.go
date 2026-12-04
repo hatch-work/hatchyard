@@ -14,11 +14,11 @@ type BackupStatus struct {
 	Target string `json:"target,omitempty"`
 	// KeyFingerprint names the repository key without giving it away, so
 	// an admin can tell which saved key opens these backups.
-	KeyFingerprint string    `json:"key_fingerprint,omitempty"`
-	NextRun        time.Time `json:"next_run,omitzero"`
-	LastPrune      time.Time `json:"last_prune,omitzero"`
-	LastCheck      time.Time `json:"last_check,omitzero"`
-	CheckError     string    `json:"check_error,omitempty"`
+	KeyFingerprint string       `json:"key_fingerprint,omitempty"`
+	NextRun        time.Time    `json:"next_run,omitzero"`
+	LastPrune      time.Time    `json:"last_prune,omitzero"`
+	LastCheck      time.Time    `json:"last_check,omitzero"`
+	CheckError     string       `json:"check_error,omitempty"`
 	Items          []BackupItem `json:"items"`
 	ReportedAt     time.Time    `json:"reported_at,omitzero"`
 }
