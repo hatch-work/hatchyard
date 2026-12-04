@@ -41,8 +41,8 @@ type Template struct {
 
 	// NeedsPlatform are the platform bundles the template runs on. Missing
 	// ones are installed first.
-	NeedsPlatform []string `yaml:"needs_platform"`
-	Source        *Source  `yaml:"source"`
+	NeedsPlatform []string         `yaml:"needs_platform"`
+	Source        *Source          `yaml:"source"`
 	Inputs        map[string]Input `yaml:"inputs"`
 	Components    []Component      `yaml:"components"`
 	// Wiring sets a component's environment or a recipe's settings:
@@ -120,8 +120,8 @@ type Input struct {
 // Component is one running part: a recipe from the catalog, or an image
 // built from the starter repository and deployed by ArgoCD.
 type Component struct {
-	Name   string            `yaml:"name"`
-	Recipe string            `yaml:"recipe"`
+	Name   string `yaml:"name"`
+	Recipe string `yaml:"recipe"`
 	// Version constrains the recipe's version, like a recipe's requires.
 	Version string            `yaml:"version"`
 	Build   *ComponentBuild   `yaml:"build"`

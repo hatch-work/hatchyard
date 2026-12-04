@@ -45,9 +45,12 @@ var builtSizes = map[string][3]string{
 // Hatchyard writes on the box from the wiring and credentials (optional, so
 // a component with no wiring still starts).
 func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, error) {
-	if !c.Built() || c.Expose == nil {
+	if !c.Built() {
 		return nil, fmt.Errorf("component %s is not built", c.Name)
 	}
+	// A component with no expose is a background worker: a Deployment
+	// that rolls, with no Service and no host.
+	worker := c.Expose == nil
 	size := c.Size
 	if size == "" {
 		size = "small"
@@ -63,10 +66,15 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 	if replicas == 0 {
 		replicas = 1
 	}
-	port := int32(c.Expose.Port)
-	healthPath := "/"
-	if c.Health != nil {
-		healthPath = c.Health.Path
+	var ports []corev1.ContainerPort
+	var probe *corev1.Probe
+	if !worker {
+		ports = []corev1.ContainerPort{{Name: "http", ContainerPort: int32(c.Expose.Port)}}
+		healthPath := "/"
+		if c.Health != nil {
+			healthPath = c.Health.Path
+		}
+		probe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: healthPath, Port: intstr.FromString("http")}}, PeriodSeconds: 10}
 	}
 
 	run := c.Run
@@ -83,7 +91,6 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 		mounts = append(mounts, corev1.VolumeMount{Name: n, MountPath: d})
 		vols = append(vols, corev1.Volume{Name: n, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	}
-	probe := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: healthPath, Port: intstr.FromString("http")}}, PeriodSeconds: 10}
 	tmpl := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels},
 		Spec: corev1.PodSpec{
@@ -95,7 +102,7 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 			Containers: []corev1.Container{{
 				Name:    c.Name,
 				Image:   in.Image,
-				Ports:   []corev1.ContainerPort{{Name: "http", ContainerPort: port}},
+				Ports:   ports,
 				EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.Name + "-env"}, Optional: ptr.To(true)}}},
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(run.ReadOnlyRoot),
@@ -134,9 +141,20 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 	}
 	md := map[string]any{"name": app, "labels": anyMap(labels)}
 	strategy := t.Pipeline.StrategyOrDefault()
+	var err2 error
 	workload := "rollout.yaml"
-	if strategy == "bluegreen" {
-		err = put(workload, map[string]any{
+	switch {
+	case worker:
+		workload = "deployment.yaml"
+		err2 = put(workload, map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md,
+			"spec": map[string]any{
+				"replicas": replicas, "revisionHistoryLimit": 3,
+				"selector": map[string]any{"matchLabels": sel}, "template": tm,
+			},
+		})
+	case strategy == "bluegreen":
+		err2 = put(workload, map[string]any{
 			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "metadata": md,
 			"spec": map[string]any{
 				"replicas": replicas, "revisionHistoryLimit": 3,
@@ -147,9 +165,9 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 				}},
 			},
 		})
-	} else {
+	default:
 		workload = "deployment.yaml"
-		err = put(workload, map[string]any{
+		err2 = put(workload, map[string]any{
 			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md,
 			"spec": map[string]any{
 				"replicas": replicas, "revisionHistoryLimit": 3,
@@ -158,36 +176,40 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 			},
 		})
 	}
-	if err != nil {
-		return nil, err
+	if err2 != nil {
+		return nil, err2
 	}
-	svc := func(name string) map[string]any {
-		return map[string]any{
-			"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": name, "labels": anyMap(labels)},
-			"spec": map[string]any{"selector": sel, "ports": []any{map[string]any{"name": "http", "port": 80, "targetPort": "http"}}},
+	resources := []string{workload}
+	if !worker {
+		svc := func(name string) map[string]any {
+			return map[string]any{
+				"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": name, "labels": anyMap(labels)},
+				"spec": map[string]any{"selector": sel, "ports": []any{map[string]any{"name": "http", "port": 80, "targetPort": "http"}}},
+			}
 		}
-	}
-	services := []any{svc(app)}
-	if strategy == "bluegreen" {
-		services = append(services, svc(app+"-preview"))
-	}
-	var sb strings.Builder
-	for i, s := range services {
-		b, err := yaml.Marshal(s)
+		services := []any{svc(app)}
+		if strategy == "bluegreen" {
+			services = append(services, svc(app+"-preview"))
+		}
+		var sb strings.Builder
+		for i, s := range services {
+			b, err := yaml.Marshal(s)
+			if err != nil {
+				return nil, err
+			}
+			if i > 0 {
+				sb.WriteString("---\n")
+			}
+			sb.Write(b)
+		}
+		files[path.Join(in.Dir, "service.yaml")] = sb.String()
+		ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: app, Labels: labels, Host: in.Host, Service: app, Port: 80, Class: "traefik"}))
 		if err != nil {
 			return nil, err
 		}
-		if i > 0 {
-			sb.WriteString("---\n")
-		}
-		sb.Write(b)
+		files[path.Join(in.Dir, "ingress.yaml")] = string(ing)
+		resources = append(resources, "service.yaml", "ingress.yaml")
 	}
-	files[path.Join(in.Dir, "service.yaml")] = sb.String()
-	ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: app, Labels: labels, Host: in.Host, Service: app, Port: 80, Class: "traefik"}))
-	if err != nil {
-		return nil, err
-	}
-	files[path.Join(in.Dir, "ingress.yaml")] = string(ing)
 	files[path.Join(in.Dir, "kustomization.yaml")] = fmt.Sprintf(`# Written by Hatchyard for the %s template; yours to edit.
 # ArgoCD deploys this folder into %s. The Jenkins build sets the image it
 # just built and scanned, by digest, on the ArgoCD application (kustomize
@@ -196,9 +218,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - %s
-  - service.yaml
-  - ingress.yaml
-`, t.Name, in.Namespace, workload, workload)
+`, t.Name, in.Namespace, workload, strings.Join(resources, "\n  - "))
 	return files, nil
 }
 

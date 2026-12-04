@@ -70,7 +70,7 @@ var (
 		regexp.MustCompile(`^AKIA[0-9A-Z]{16}$`),
 		regexp.MustCompile(`^xox[baprs]-`),
 		regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-		regexp.MustCompile(`://[^/\s:@]+:[^@\s$]+@`), // a password in a URL
+		regexp.MustCompile(`://[^/\s:@]*:[^@\s$]+@`), // a password in a URL
 	}
 )
 
@@ -390,8 +390,8 @@ func (p *parser) checkComponents(t *Template) {
 			if c.Replicas < 0 || c.Replicas > MaxReplicas {
 				at(RuleComponent, fmt.Sprintf("replicas must be 1 to %d", MaxReplicas), "replicas")
 			}
-			if c.Expose == nil {
-				at(RuleExpose, fmt.Sprintf("built component %s needs expose.port: the port its program listens on", c.Name))
+			if c.Expose == nil && c.Health != nil {
+				at(RuleComponent, fmt.Sprintf("%s has no expose, so it is a background worker; health checks the exposed port, so leave health out", c.Name), "health")
 			}
 		} else {
 			if c.Recipe != "" && !nameRe.MatchString(c.Recipe) {
@@ -429,7 +429,11 @@ func (p *parser) checkComponents(t *Template) {
 				}
 			}
 			if hosts[h] {
-				at(RuleExpose, fmt.Sprintf("two components ask for the host %q", h), "expose", "host")
+				what := h
+				if h == "" {
+					what = "of the install's name (set expose.host on one of them)"
+				}
+				at(RuleExpose, fmt.Sprintf("two components ask for the host %s", what), "expose", "host")
 			}
 			hosts[h] = true
 		}

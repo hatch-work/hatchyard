@@ -180,7 +180,7 @@ func TestWebsitePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(kinds(p), " ")
-	want := "platform:registry platform:jenkins platform:argocd platform:rollouts repo components deploy build"
+	want := "platform:registry platform:jenkins platform:argocd platform:rollouts repo deploy build"
 	if got != want {
 		t.Fatalf("steps\n got %s\nwant %s", got, want)
 	}
@@ -215,11 +215,11 @@ func TestWebsitePlan(t *testing.T) {
 	if !strings.Contains(repo.Files["deploy/ingress.yaml"], "www.acme.example") {
 		t.Error("ingress lacks the host")
 	}
-	d := p.Steps[6].Deploy
+	d := p.Steps[5].Deploy
 	if d.App != "acme" || d.Path != "deploy" || d.Namespace != "app-acme" || d.RepoURL != "https://gitea.acme.example/yard/site.git" {
 		t.Errorf("deploy %+v", d)
 	}
-	if b := p.Steps[7].Build; b.Repo != "yard/site" || b.App != "acme" {
+	if b := p.Steps[6].Build; b.Repo != "yard/site" || b.App != "acme" {
 		t.Errorf("build %+v", b)
 	}
 	if !strings.HasPrefix(p.Done, "Your website is live at https://www.acme.example.") || !strings.Contains(p.Done, "homepage") {

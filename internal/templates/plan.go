@@ -86,12 +86,12 @@ type Step struct {
 	// Blocked says why the step cannot run yet; empty means it can.
 	Blocked string
 
-	Bundle     string           `json:",omitempty"`
-	Credential *CredentialStep  `json:",omitempty"`
-	Repo       *RepoStep        `json:",omitempty"`
-	Components *ComponentsStep  `json:",omitempty"`
-	Deploy     *DeployStep      `json:",omitempty"`
-	Build      *BuildStep       `json:",omitempty"`
+	Bundle     string          `json:",omitempty"`
+	Credential *CredentialStep `json:",omitempty"`
+	Repo       *RepoStep       `json:",omitempty"`
+	Components *ComponentsStep `json:",omitempty"`
+	Deploy     *DeployStep     `json:",omitempty"`
+	Build      *BuildStep      `json:",omitempty"`
 }
 
 // CredentialStep binds one credential type to a component.
@@ -184,6 +184,9 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	// Hosts first: wiring and the summary read them.
 	built := t.builtComponents()
 	for _, c := range built {
+		if c.Expose == nil {
+			continue // a background worker has no host
+		}
 		label := c.Expose.Host
 		if label == "" {
 			label = in.Name
@@ -290,7 +293,9 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 				}
 			}
 		}
-		cs.Env = append(cs.Env, e)
+		if len(e.Env)+len(e.Creds) > 0 {
+			cs.Env = append(cs.Env, e)
+		}
 	}
 	if len(cs.Apps) > 0 || len(cs.Env) > 0 {
 		var what []string
@@ -311,7 +316,11 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 			Deploy: &DeployStep{Component: c.Name, App: app, RepoURL: cloneURL, Path: deployDir(c, len(built)), Namespace: ns}})
 		// The first build runs even with the pipeline off: without it
 		// nothing is live.
-		builds = append(builds, Step{Kind: StepBuild, Title: fmt.Sprintf("Build, scan and release %s at https://%s", c.Name, p.Hosts[c.Name]),
+		title := fmt.Sprintf("Build, scan and release %s", c.Name)
+		if h, ok := p.Hosts[c.Name]; ok {
+			title += " at https://" + h
+		}
+		builds = append(builds, Step{Kind: StepBuild, Title: title,
 			Build: &BuildStep{Component: c.Name, Repo: org + "/" + repoName, App: app, Ref: "refs/heads/main"}})
 	}
 	p.Steps = append(append(p.Steps, deploys...), builds...)
