@@ -364,7 +364,7 @@ func TestInviteTokenNeverLogged(t *testing.T) {
 	path := "/invite/" + token
 	rec := e.browser("192.0.2.80").do("GET", path, nil)
 	body := rec.Body.String()
-	if rec.Header().Get("Referrer-Policy") != "no-referrer" || rec.Header().Get("Cache-Control") != "no-store" {
+	if rec.Header().Get("Referrer-Policy") != "same-origin" || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("headers: %v", rec.Header())
 	}
 	if regexp.MustCompile(`(?i)(src|href)="https?://`).MatchString(body) || strings.Contains(body, "<script") {
@@ -470,5 +470,51 @@ func TestCannotDisableLastAdmin(t *testing.T) {
 	}
 	if n, _ := e.store.CountSessions(a1.ID); n != 1 {
 		t.Fatalf("sessions %d", n)
+	}
+}
+
+func TestSameOriginTable(t *testing.T) {
+	s := &Server{origin: testPublicURL}
+	cases := []struct {
+		name, origin, site string
+		want               bool
+	}{
+		{"configured origin, same-origin", testPublicURL, "same-origin", true},
+		{"null origin, same-origin", "null", "same-origin", true},
+		{"null origin, no fetch metadata", "null", "", false},
+		{"null origin, cross-site", "null", "cross-site", false},
+		{"null origin, same-site", "null", "same-site", false},
+		{"foreign origin", "https://evil.example", "same-origin", false},
+		{"foreign origin, no fetch metadata", "https://evil.example", "", false},
+		{"no origin, same-origin", "", "same-origin", true},
+		{"configured origin, cross-site", testPublicURL, "cross-site", false},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("POST", testPublicURL+"/signin", nil)
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		if c.site != "" {
+			r.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		if got := s.sameOrigin(r); got != c.want {
+			t.Errorf("%s: sameOrigin = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSignInWithNullOrigin(t *testing.T) {
+	e := newEnv(t, "")
+	e.addAccount("a@example.test", "password-for-a-1", false)
+	b := e.browser("192.0.2.77")
+	b.header.Set("Origin", "null")
+	b.header.Set("Sec-Fetch-Site", "same-origin")
+	rec := b.signIn("a@example.test", "password-for-a-1")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("sign in with Origin null: %d %s", rec.Code, rec.Body.String())
+	}
+	b.header.Del("Sec-Fetch-Site")
+	if rec := b.do("POST", "/signin", url.Values{"csrf": {"x"}}); rec.Code != http.StatusForbidden {
+		t.Fatalf("Origin null without fetch metadata: %d", rec.Code)
 	}
 }

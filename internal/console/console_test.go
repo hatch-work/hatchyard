@@ -357,7 +357,7 @@ func checkHeaders(t *testing.T, name string, h http.Header, static bool) {
 	want := map[string]string{
 		"Content-Security-Policy":   wantCSP,
 		"X-Content-Type-Options":    "nosniff",
-		"Referrer-Policy":           "no-referrer",
+		"Referrer-Policy":           "same-origin",
 		"Strict-Transport-Security": "max-age=31536000",
 	}
 	for k, v := range want {

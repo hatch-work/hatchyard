@@ -262,7 +262,7 @@ func (s *Server) headers(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 		h.Set("X-Frame-Options", "DENY")
 		if !strings.HasPrefix(r.URL.Path, "/static/") {
@@ -321,12 +321,22 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 }
 
 // sameOrigin refuses a request whose Origin (when the browser sends one) is
-// not the console's own, or that the browser marks as cross-site.
+// not the console's own, or that the browser marks as cross-site. Browsers
+// serialize Origin as "null" on form posts from pages that sent no Referer,
+// so "null" is accepted only when Sec-Fetch-Site says same-origin.
 func (s *Server) sameOrigin(r *http.Request) bool {
-	if o := r.Header.Get("Origin"); o != "" && o != s.origin {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site == "cross-site" {
 		return false
 	}
-	return r.Header.Get("Sec-Fetch-Site") != "cross-site"
+	switch o := r.Header.Get("Origin"); o {
+	case "", s.origin:
+		return true
+	case "null":
+		return site == "same-origin"
+	default:
+		return false
+	}
 }
 
 func (s *Server) csrfOK(r *http.Request, st *reqState) bool {

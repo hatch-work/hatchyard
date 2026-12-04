@@ -171,7 +171,7 @@ protects passwords from guessing, at the cost of that delay.
 - Sessions are random ids kept only as hashes, in cookies that are
   `HttpOnly; Secure; SameSite=Strict`. Sessions end after 12 hours idle and 7
   days at most. Every form has a CSRF token. Pages run no script and have a
-  strict Content-Security-Policy.
+  strict Content-Security-Policy. The Referrer-Policy is `same-origin`, so an invite link is sent only to the console itself.
 - Every action is written to an audit log in the console's database: who, what
   and when, never keys or passwords.
 - The agent widens nothing: it does what `hatchyard` on the box could already
