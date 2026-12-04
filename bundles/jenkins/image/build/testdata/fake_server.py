@@ -6,6 +6,7 @@ Every request is appended to the log as one JSON line {"method", "path",
 document, 200 with {} for everything else, and stops on POST /__stop.
 """
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -47,6 +48,10 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
         self._record()
+        if self.path.endswith("/sync") and os.environ.get("FAKE_SYNC_BUSY"):
+            # ArgoCD when its automated sync already picked the change up.
+            self._answer({"error": "another operation is already in progress", "code": 9}, 400)
+            return
         self._answer({}, 201 if self.path.startswith("/api/scans") else 200)
 
     def do_PATCH(self):

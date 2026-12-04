@@ -75,6 +75,16 @@ start_fake "$tmp/err.jsonl"
 stop_fake
 grep -q '"state": "error"' "$tmp/err.jsonl" || { echo "build_test: missing scan state"; cat "$tmp/err.jsonl"; exit 1; }
 
+# Automated sync already running: ArgoCD answers the explicit sync with 400
+# "another operation is already in progress"; that is success, not failure.
+cp testdata/trivy-image-clean.json "$tmp/out/trivy-image.json"
+export FAKE_SYNC_BUSY=1
+start_fake "$tmp/busy.jsonl"
+unset FAKE_SYNC_BUSY
+( cd "$tmp" && env "${base[@]}" GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt-secret-1 ARGOCD_URL="http://127.0.0.1:$port" ARGOCD_TOKEN=at-secret-4 POLICY_BLOCK_ON=critical     bash "$here/build.sh" report deploy > "$tmp/busy.log" 2>&1 ) || { echo "build_test: a sync already in progress must not fail the deploy"; cat "$tmp/busy.log"; stop_fake; exit 1; }
+stop_fake
+grep -q "already" "$tmp/busy.log" || { echo "build_test: the busy sync was not explained"; cat "$tmp/busy.log"; exit 1; }
+
 # pull-secret: the app's namespace (from the ArgoCD application) gets the
 # registry credential as gitea-registry and its default service account uses
 # it. The Kubernetes API is the fake too; the token never reaches the output.

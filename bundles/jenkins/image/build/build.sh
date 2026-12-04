@@ -102,9 +102,17 @@ print(json.dumps({"patch": json.dumps(patch), "patchType": "merge"}))
 PYEOF
   curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @"$OUT/argocd-patch.json" "$ARGOCD_URL/api/v1/applications/$app" || die "ArgoCD did not accept the image for application $app"
-  curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \
-    --data '{"prune":false}' "$ARGOCD_URL/api/v1/applications/$app/sync" || die "ArgoCD did not start the sync of application $app"
-  echo "build: application $app is being updated to the new image"
+  # Applications with automated sync often start on the patch itself; ArgoCD
+  # then answers the explicit sync with 400 "another operation is already in
+  # progress", which is the outcome wanted, not a failure.
+  local code
+  code=$(curl -sS -o "$OUT/argocd-sync.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json'     --data '{"prune":false}' "$ARGOCD_URL/api/v1/applications/$app/sync" || echo 000)
+  case "$code" in
+    2*) echo "build: application $app is being updated to the new image" ;;
+    400) grep -q "already in progress" "$OUT/argocd-sync.json" || die "ArgoCD did not start the sync of application $app (status 400)"
+         echo "build: application $app is already syncing to the new image" ;;
+    *) die "ArgoCD did not start the sync of application $app (status $code)" ;;
+  esac
 }
 
 # pull-secret: the application's namespace (read from ArgoCD) gets the
