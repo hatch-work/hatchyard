@@ -66,6 +66,36 @@ hatchyard logs --client claude --since 1h
 
 Every call is there: when, which tool, whether it was allowed, how long it took.
 
+## What your AI can do
+
+What it can use depends on the key's grants. Ask it to call `hatchyard.installed`
+to see the bundles on this gateway and the tools its own key can call.
+
+- **Gitea, read:** find repositories and branches; list a repository's root, read a
+  file as raw text, or walk the whole tree; read commits and a branch's head
+  commit; see forks; read pull requests, their changed files and reviews; read
+  issues; read the combined CI status of a commit.
+- **Gitea, write:** create repositories, files and branches; commit many files in
+  one commit, including deletions; delete a file; fork a repository; open, edit
+  and merge pull requests; review a pull request; create issues and comments.
+- **Builds (Jenkins):** list jobs and runs, read a run and its console log,
+  start a build for a commit (it returns a `queue_id`), and wait for that build
+  to finish with `build_wait`, which returns the result, the build number and the
+  last 50 log lines.
+- **Deploys (ArgoCD):** list and read applications, create and sync them, and
+  `deploy_and_wait`, which waits until the app is healthy and returns its public
+  URLs. `app_history` lists past deployments; `app_rollback` redeploys one and
+  turns auto-sync off, because ArgoCD refuses a rollback while it is on;
+  `app_autosync` turns it back on.
+- **Cluster:** list namespaces and workloads, read a pod's log, restart a
+  deployment, and `kube.ingress_hosts` for the public URLs in a namespace.
+- **Scans:** read the newest scan of a repository and its findings.
+- **Gateway:** `hatchyard.installed` lists the installed bundles and your tools.
+
+After `hatchyard upgrade` of a bundle, its new tools appear without a new key.
+The cluster tools for URLs need the gateway's cluster role to be re-applied (run
+`hatchyard up` again) so it may read Ingresses.
+
 ## If the AI should lose access
 
 ```sh
