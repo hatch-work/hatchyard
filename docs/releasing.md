@@ -2,6 +2,23 @@
 
 This page is for maintainers: how to cut a release, and how anyone can check one.
 
+## Before the first release
+
+Step 0: make the repository and both image packages public. While they are
+private, strangers get a 404 on `install.sh`, on the release files and on the
+images, and `hatchyard up` cannot pull the gateway.
+
+1. Make the repository public. On GitHub, open the repository, then Settings,
+   scroll to the Danger Zone at the bottom, and choose "Change visibility".
+2. Make both image packages public. A package exists only after its first
+   workflow run, so do this once after the first `release` run and the first
+   `jenkins-image` run. On GitHub, open your organisation's Packages tab, open
+   `hatchyard`, then Package settings, scroll to the Danger Zone, and choose
+   "Change visibility" then Public. Do the same for `hatchyard-jenkins`.
+3. Check from a machine that is not signed in to GitHub:
+   `curl -fsSI https://github.com/hatch-work/hatchyard/releases/latest/download/SHA256SUMS`
+   and `docker pull ghcr.io/hatch-work/hatchyard:vX.Y.Z`.
+
 ## Cut a release
 
 1. Make sure `main` is what you want to ship and its checks are green.
