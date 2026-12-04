@@ -3,13 +3,13 @@ automountServiceAccountToken: false
 kind: ServiceAccount
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db
+  name: chat-d-db
   namespace: chat
 ---
 apiVersion: v1
@@ -20,26 +20,26 @@ data:
 kind: ConfigMap
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db-env
+  name: chat-d-db-env
   namespace: chat
 ---
 apiVersion: v1
 kind: Secret
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db
+  name: chat-d-db
   namespace: chat
 stringData:
   POSTGRES_PASSWORD: generated-password
@@ -50,13 +50,13 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db-data
+  name: chat-d-db-v-data
   namespace: chat
 spec:
   accessModes:
@@ -69,13 +69,13 @@ apiVersion: v1
 kind: Service
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db
+  name: chat-d-db
   namespace: chat
 spec:
   ports:
@@ -84,39 +84,39 @@ spec:
     protocol: TCP
     targetPort: postgres
   selector:
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
   type: ClusterIP
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db
+  name: chat-d-db
   namespace: chat
 spec:
   replicas: 1
   revisionHistoryLimit: 3
   selector:
     matchLabels:
-      hatchyard.dev/app: chat-db
+      hatchyard.dev/app: chat-d-db
   strategy:
     type: Recreate
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 16cbb348314b15ac39666aaff317525f0bffb019d7d7a23940fd3a25cc14cc73
+        hatchyard.dev/config-hash: 96be1f705f7374fa5bcd985a54a51d87542a093758b195005aa27e7897bdc79e
       labels:
-        app.kubernetes.io/instance: chat-db
+        app.kubernetes.io/instance: chat-d-db
         app.kubernetes.io/managed-by: hatchyard
         app.kubernetes.io/name: postgres
         app.kubernetes.io/version: "17.12"
-        hatchyard.dev/app: chat-db
+        hatchyard.dev/app: chat-d-db
         hatchyard.dev/recipe: postgres
     spec:
       automountServiceAccountToken: false
@@ -126,22 +126,22 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: PGDATA
-              name: chat-db-env
+              name: chat-d-db-env
         - name: POSTGRES_DB
           valueFrom:
             configMapKeyRef:
               key: POSTGRES_DB
-              name: chat-db-env
+              name: chat-d-db-env
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
               key: POSTGRES_PASSWORD
-              name: chat-db
+              name: chat-d-db
         - name: POSTGRES_USER
           valueFrom:
             configMapKeyRef:
               key: POSTGRES_USER
-              name: chat-db-env
+              name: chat-d-db-env
         image: docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -164,9 +164,11 @@ spec:
         resources:
           limits:
             cpu: 250m
+            ephemeral-storage: 1Gi
             memory: 256Mi
           requests:
             cpu: 250m
+            ephemeral-storage: 1Gi
             memory: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
@@ -200,27 +202,29 @@ spec:
         runAsUser: 999
         seccompProfile:
           type: RuntimeDefault
-      serviceAccountName: chat-db
+      serviceAccountName: chat-d-db
       volumes:
       - name: data-data
         persistentVolumeClaim:
-          claimName: chat-db-data
-      - emptyDir: {}
+          claimName: chat-d-db-v-data
+      - emptyDir:
+          sizeLimit: 1Gi
         name: tmp-0
-      - emptyDir: {}
+      - emptyDir:
+          sizeLimit: 1Gi
         name: tmp-1
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   labels:
-    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/instance: chat-d-db
     app.kubernetes.io/managed-by: hatchyard
     app.kubernetes.io/name: postgres
     app.kubernetes.io/version: "17.12"
-    hatchyard.dev/app: chat-db
+    hatchyard.dev/app: chat-d-db
     hatchyard.dev/recipe: postgres
-  name: chat-db
+  name: chat-d-db
   namespace: chat
 spec:
   egress:
@@ -242,12 +246,14 @@ spec:
     - ipBlock:
         cidr: 0.0.0.0/0
         except:
+        - 0.0.0.0/8
         - 10.0.0.0/8
         - 100.64.0.0/10
         - 127.0.0.0/8
         - 169.254.0.0/16
         - 172.16.0.0/12
         - 192.168.0.0/16
+        - 240.0.0.0/4
     - ipBlock:
         cidr: ::/0
         except:
@@ -259,7 +265,7 @@ spec:
     - podSelector: {}
   podSelector:
     matchLabels:
-      hatchyard.dev/app: chat-db
+      hatchyard.dev/app: chat-d-db
   policyTypes:
   - Ingress
   - Egress

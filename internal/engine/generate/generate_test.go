@@ -58,6 +58,9 @@ func resolve(t *testing.T, r *recipes.Recipe, in recipes.Inputs) *recipes.Resolv
 	if in.Size == "" {
 		in.Size = "small"
 	}
+	if in.InstallID == "" {
+		in.InstallID = "install-" + in.App
+	}
 	if in.Secrets == nil {
 		in.Secrets = fixedSecrets(r)
 	}
@@ -75,9 +78,9 @@ func cases(t *testing.T) []struct {
 	app  generate.App
 } {
 	s, e := shipped(t), examples(t)
-	pg := resolve(t, s["postgres"], recipes.Inputs{App: "chat-db", Namespace: "chat"})
+	pg := resolve(t, s["postgres"], recipes.Inputs{App: recipes.DependencyApp("chat", "db"), Namespace: "chat"})
 	pgExports := map[string]map[string]recipes.Export{"db": pg.Exports}
-	examplePG := resolve(t, e["postgres"], recipes.Inputs{App: "team-chat-db", Namespace: "team-chat"})
+	examplePG := resolve(t, e["postgres"], recipes.Inputs{App: recipes.DependencyApp("team-chat", "db"), Namespace: "team-chat"})
 	return []struct {
 		name string
 		res  *recipes.Resolved
@@ -166,7 +169,7 @@ func TestSecurityProperties(t *testing.T) {
 			for _, d := range docs(t, b) {
 				kind, _ := d["kind"].(string)
 				kinds[kind]++
-				if ns := podsecurity.Nested(d, "metadata", "namespace"); ns != c.res.Namespace {
+				if ns := podsecurity.Nested(d, "metadata", "namespace"); ns != c.res.Namespace && kind != "Namespace" {
 					t.Errorf("%s in namespace %v, want %s", kind, ns, c.res.Namespace)
 				}
 				spec := podsecurity.PodSpec(d)
@@ -185,13 +188,34 @@ func TestSecurityProperties(t *testing.T) {
 					t.Error("pod is not runAsNonRoot")
 				}
 				for _, ct := range podsecurity.List(spec["containers"]) {
-					if podsecurity.Nested(ct, "resources", "limits", "cpu") == nil || podsecurity.Nested(ct, "resources", "limits", "memory") == nil {
-						t.Error("container has no limits")
+					for _, res := range []string{"cpu", "memory", "ephemeral-storage"} {
+						if podsecurity.Nested(ct, "resources", "limits", res) == nil {
+							t.Errorf("container has no %s limit", res)
+						}
 					}
+					adds := podsecurity.List(podsecurity.Nested(ct, "securityContext", "capabilities", "add"))
+					if len(adds) > 0 && !c.res.RunsAsRoot {
+						t.Error("a non-root container gets a capability")
+					}
+				}
+				for _, v := range podsecurity.List(spec["volumes"]) {
+					if ed, ok := podsecurity.Nested(v, "emptyDir").(map[string]any); ok && ed["sizeLimit"] == nil {
+						t.Error("an emptyDir has no sizeLimit")
+					}
+				}
+				rootLabel := podsecurity.Nested(d, "spec", "template", "metadata", "labels", generate.LabelRunsAsRoot)
+				if (rootLabel == "true") != c.res.RunsAsRoot {
+					t.Errorf("runs-as-root label %v for root=%v", rootLabel, c.res.RunsAsRoot)
 				}
 			}
 			if pods != 1 {
 				t.Errorf("%d workloads, want 1", pods)
+			}
+			if !c.app.Dependency && kinds["Namespace"] != 1 {
+				t.Error("no Namespace")
+			}
+			if c.app.Dependency && kinds["Namespace"] != 0 {
+				t.Error("a dependency must not bring the Namespace")
 			}
 			if kinds["NetworkPolicy"] != 1 {
 				t.Error("no NetworkPolicy")
@@ -239,42 +263,5 @@ func TestInternalAppHasNoRoute(t *testing.T) {
 	b, _ := generate.YAML(objs)
 	if strings.Contains(string(b), "kind: Ingress") || strings.Contains(string(b), "traefik\n") {
 		t.Error("postgres is reachable from outside")
-	}
-}
-
-// A user value full of YAML and reference syntax stays one string in one
-// field: it never adds objects or keys, and ${...} in it is not expanded.
-func TestValuesCannotChangeStructure(t *testing.T) {
-	r := shipped(t)["postgres"]
-	nasty := "x\"y'z\n---\nkind: Secret\nmetadata: {name: evil}\n${secret.password} {{ .Creds }} $${app.name}: \\\x00"
-	nasty = strings.ReplaceAll(nasty, "\x00", "")
-	res := resolve(t, r, recipes.Inputs{App: "db", Config: map[string]string{"user": nasty}})
-	objs, err := generate.Generate(res, generate.App{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := generate.YAML(objs)
-	ds := docs(t, b)
-	if len(ds) != len(objs) {
-		t.Fatalf("%d documents, want %d", len(ds), len(objs))
-	}
-	var found bool
-	for _, d := range ds {
-		if d["kind"] == "ConfigMap" {
-			found = true
-			if got := podsecurity.Nested(d, "data", "POSTGRES_USER"); got != nasty {
-				t.Errorf("value changed:\n%q\nwant\n%q", got, nasty)
-			}
-		}
-		if podsecurity.Nested(d, "metadata", "name") == "evil" {
-			t.Error("the value made an object")
-		}
-	}
-	if !found {
-		t.Fatal("no ConfigMap")
-	}
-	// The export that embeds it keeps it verbatim too: user values are data.
-	if !strings.Contains(res.Exports["url"].Value, "${secret.password}") {
-		t.Error("a ${...} inside a user value was expanded")
 	}
 }

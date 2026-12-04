@@ -1,4 +1,16 @@
 apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: hatchyard
+    hatchyard.dev/app: status
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  name: status
+spec: {}
+---
+apiVersion: v1
 automountServiceAccountToken: false
 kind: ServiceAccount
 metadata:
@@ -9,6 +21,7 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: status
   namespace: status
 ---
@@ -25,6 +38,7 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: status-env
   namespace: status
 ---
@@ -38,7 +52,8 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
-  name: status-data
+    hatchyard.dev/runs-as-root: "true"
+  name: status-v-data
   namespace: status
 spec:
   accessModes:
@@ -57,6 +72,7 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: status
   namespace: status
 spec:
@@ -79,6 +95,7 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: status
   namespace: status
 spec:
@@ -92,7 +109,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 5cdb6dd1a08dddb352860562071a37fbe16bbc9924f43b104916fbdf0ec251ee
+        hatchyard.dev/config-hash: 130ddc0d38d313530be6bdcb0a9aef5d1604d24eb7dc4c03717815631501e525
       labels:
         app.kubernetes.io/instance: status
         app.kubernetes.io/managed-by: hatchyard
@@ -100,6 +117,7 @@ spec:
         app.kubernetes.io/version: 2.5.13
         hatchyard.dev/app: status
         hatchyard.dev/recipe: uptime-kuma
+        hatchyard.dev/runs-as-root: "true"
     spec:
       automountServiceAccountToken: false
       containers:
@@ -138,9 +156,11 @@ spec:
         resources:
           limits:
             cpu: 250m
+            ephemeral-storage: 1Gi
             memory: 256Mi
           requests:
             cpu: 250m
+            ephemeral-storage: 1Gi
             memory: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
@@ -171,8 +191,9 @@ spec:
       volumes:
       - name: data-data
         persistentVolumeClaim:
-          claimName: status-data
-      - emptyDir: {}
+          claimName: status-v-data
+      - emptyDir:
+          sizeLimit: 1Gi
         name: tmp-0
 ---
 apiVersion: networking.k8s.io/v1
@@ -188,7 +209,8 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
-  name: status-http
+    hatchyard.dev/runs-as-root: "true"
+  name: status-h-http
   namespace: status
 spec:
   ingressClassName: traefik
@@ -217,6 +239,7 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: status
   namespace: status
 spec:
@@ -239,12 +262,14 @@ spec:
     - ipBlock:
         cidr: 0.0.0.0/0
         except:
+        - 0.0.0.0/8
         - 10.0.0.0/8
         - 100.64.0.0/10
         - 127.0.0.0/8
         - 169.254.0.0/16
         - 172.16.0.0/12
         - 192.168.0.0/16
+        - 240.0.0.0/4
     - ipBlock:
         cidr: ::/0
         except:
@@ -281,15 +306,18 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: hatchyard
   namespace: status
 spec:
   hard:
     limits.cpu: 250m
+    limits.ephemeral-storage: 1Gi
     limits.memory: 256Mi
     persistentvolumeclaims: "1"
     pods: "1"
     requests.cpu: 250m
+    requests.ephemeral-storage: 1Gi
     requests.memory: 256Mi
     requests.storage: 1Gi
 ---
@@ -303,17 +331,21 @@ metadata:
     app.kubernetes.io/version: 2.5.13
     hatchyard.dev/app: status
     hatchyard.dev/recipe: uptime-kuma
+    hatchyard.dev/runs-as-root: "true"
   name: hatchyard
   namespace: status
 spec:
   limits:
   - default:
       cpu: 100m
+      ephemeral-storage: 1Gi
       memory: 128Mi
     defaultRequest:
       cpu: 100m
+      ephemeral-storage: 1Gi
       memory: 128Mi
     max:
       cpu: "4"
+      ephemeral-storage: 8Gi
       memory: 16Gi
     type: Container

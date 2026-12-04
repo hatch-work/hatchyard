@@ -1,12 +1,16 @@
 package generate
 
 import (
+	"fmt"
+	"net/netip"
+
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
+	"github.com/hatch-work/hatchyard/internal/ingress"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -17,12 +21,14 @@ const (
 	dnsLabel        = "kube-dns"
 )
 
-// privateV4 and privateV6 are the ranges an app may not reach: cluster pod
-// and service ranges, private networks, link-local (169.254.169.254, the
-// metadata address) and loopback. Section 6 of the engine spec.
+// BlockedV4 and BlockedV6 are the ranges an app may never reach: "this"
+// network, cluster pod and service ranges, private networks, CGNAT,
+// link-local (169.254.169.254, the metadata address), loopback and reserved
+// space. Section 6 of the engine spec. The node's own addresses are added
+// per app (App.NodeIPs).
 var (
-	privateV4 = []string{"10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
-	privateV6 = []string{"::1/128", "fc00::/7", "fe80::/10"}
+	BlockedV4 = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "240.0.0.0/4"}
+	BlockedV6 = []string{"::1/128", "fc00::/7", "fe80::/10"}
 )
 
 // services is the app's Service, plus the -preview Service blue/green
@@ -47,53 +53,55 @@ func services(r *recipes.Resolved, labels, selector map[string]string) []*corev1
 	}
 	out := []*corev1.Service{mk(r.App)}
 	if r.Strategy == "bluegreen" {
-		out = append(out, mk(r.App+"-preview"))
+		out = append(out, mk(previewName(r.App)))
 	}
 	return out
 }
 
 // ingresses routes https://<host>/ to the app's Service for each public
-// port, with a Let's Encrypt certificate from Traefik: the same shape as
-// the bundles' hosts (internal/bundles/ingress.go).
+// port, with the Ingress the bundles use too (internal/ingress).
 func ingresses(r *recipes.Resolved, labels map[string]string, class string) []*networkingv1.Ingress {
 	var out []*networkingv1.Ingress
 	for _, h := range r.Hosts {
-		m := meta(r.App+"-"+h.Port, r.Namespace, labels)
-		m.Annotations = map[string]string{
-			"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",
-			"traefik.ingress.kubernetes.io/router.entrypoints":      "websecure",
-		}
-		out = append(out, &networkingv1.Ingress{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
-			ObjectMeta: m,
-			Spec: networkingv1.IngressSpec{
-				IngressClassName: ptr.To(class),
-				TLS:              []networkingv1.IngressTLS{{Hosts: []string{h.Host}}},
-				Rules: []networkingv1.IngressRule{{
-					Host: h.Host,
-					IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
-						Paths: []networkingv1.HTTPIngressPath{{
-							Path:     "/",
-							PathType: ptr.To(networkingv1.PathTypePrefix),
-							Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
-								Name: r.App, Port: networkingv1.ServiceBackendPort{Number: int32(h.Number)},
-							}},
-						}},
-					}},
-				}},
-			},
-		})
+		out = append(out, ingress.Build(ingress.Spec{
+			Name: ingressName(r.App, h.Port), Namespace: r.Namespace, Labels: meta("", "", labels).Labels,
+			Host: h.Host, Service: r.App, Port: int32(h.Number), Class: class,
+		}))
 	}
 	return out
+}
+
+// blockedRanges is BlockedV4/BlockedV6 plus each node address as a single
+// host.
+func blockedRanges(nodeIPs []string) (v4, v6 []string, err error) {
+	v4 = append([]string{}, BlockedV4...)
+	v6 = append([]string{}, BlockedV6...)
+	for _, s := range nodeIPs {
+		a, perr := netip.ParseAddr(s)
+		if perr != nil {
+			return nil, nil, fmt.Errorf("node address %q is not an IP address", s)
+		}
+		a = a.Unmap()
+		if a.Is4() {
+			v4 = append(v4, netip.PrefixFrom(a, 32).String())
+		} else {
+			v6 = append(v6, netip.PrefixFrom(a, 128).String())
+		}
+	}
+	return v4, v6, nil
 }
 
 // networkPolicy denies ingress except from pods in the same namespace (the
 // app and the dependencies installed with it) and from Traefik to the
 // public ports. Egress may reach those pods, cluster DNS and the internet,
-// but no private, cluster, link-local or loopback range: so not the
-// gateway, other namespaces, the Kubernetes service or the metadata
-// address.
-func networkPolicy(r *recipes.Resolved, labels, selector map[string]string) *networkingv1.NetworkPolicy {
+// but none of the blocked ranges or the node's own addresses: so not the
+// gateway, other namespaces, the Kubernetes API, the kubelet or the
+// metadata address.
+func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, nodeIPs []string) (*networkingv1.NetworkPolicy, error) {
+	v4, v6, err := blockedRanges(nodeIPs)
+	if err != nil {
+		return nil, err
+	}
 	sameNamespace := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}
 	system := func(app string, key string) networkingv1.NetworkPolicyPeer {
 		return networkingv1.NetworkPolicyPeer{
@@ -101,13 +109,13 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string) *net
 			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{key: app}},
 		}
 	}
-	ingress := []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{sameNamespace}}}
+	in := []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{sameNamespace}}}
 	if len(r.Hosts) > 0 {
 		var ports []networkingv1.NetworkPolicyPort
 		for _, h := range r.Hosts {
 			ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(int32(h.Number)))})
 		}
-		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+		in = append(in, networkingv1.NetworkPolicyIngressRule{
 			From:  []networkingv1.NetworkPolicyPeer{system(traefikLabel, "app.kubernetes.io/name")},
 			Ports: ports,
 		})
@@ -123,8 +131,8 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string) *net
 			},
 		},
 		{To: []networkingv1.NetworkPolicyPeer{
-			{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: privateV4}},
-			{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: privateV6}},
+			{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: v4}},
+			{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: v6}},
 		}},
 	}
 	return &networkingv1.NetworkPolicy{
@@ -133,8 +141,8 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string) *net
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: selector},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			Ingress:     ingress,
+			Ingress:     in,
 			Egress:      egress,
 		},
-	}
+	}, nil
 }

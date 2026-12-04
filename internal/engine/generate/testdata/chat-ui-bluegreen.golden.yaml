@@ -1,4 +1,16 @@
 apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: hatchyard
+    hatchyard.dev/app: team-chat
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  name: team-chat
+spec: {}
+---
+apiVersion: v1
 automountServiceAccountToken: false
 kind: ServiceAccount
 metadata:
@@ -42,7 +54,7 @@ metadata:
   name: team-chat
   namespace: team-chat
 stringData:
-  DATABASE_URL: postgres://app:generated-password@team-chat-db.team-chat.svc:5432/app?sslmode=disable
+  DATABASE_URL: postgres://app:generated-password@team-chat-d-db.team-chat.svc:5432/app?sslmode=disable
   OPENAI_API_KEY: sk-test-placeholder
   SESSION_SECRET: generated-session_key
   secret.session_key: generated-session_key
@@ -115,11 +127,12 @@ spec:
       activeService: team-chat
       autoPromotionEnabled: true
       previewService: team-chat-preview
+      scaleDownDelayRevisionLimit: 1
       scaleDownDelaySeconds: 600
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 218874a4d2e7080d5f3282c5f67c3cfc5d03e6aa4ab9659f76e1a386bba86794
+        hatchyard.dev/config-hash: 17272476688698c489fea9d511635c4e86b02cdf21832c244eb404e83dec617c
       labels:
         app.kubernetes.io/instance: team-chat
         app.kubernetes.io/managed-by: hatchyard
@@ -185,9 +198,11 @@ spec:
         resources:
           limits:
             cpu: "1"
+            ephemeral-storage: 2Gi
             memory: 1Gi
           requests:
             cpu: "1"
+            ephemeral-storage: 2Gi
             memory: 1Gi
         securityContext:
           allowPrivilegeEscalation: false
@@ -222,9 +237,11 @@ spec:
           type: RuntimeDefault
       serviceAccountName: team-chat
       volumes:
-      - emptyDir: {}
+      - emptyDir:
+          sizeLimit: 2Gi
         name: tmp-0
-      - emptyDir: {}
+      - emptyDir:
+          sizeLimit: 2Gi
         name: tmp-1
 ---
 apiVersion: networking.k8s.io/v1
@@ -240,7 +257,7 @@ metadata:
     app.kubernetes.io/version: 0.9.4
     hatchyard.dev/app: team-chat
     hatchyard.dev/recipe: chat-ui
-  name: team-chat-http
+  name: team-chat-h-http
   namespace: team-chat
 spec:
   ingressClassName: traefik
@@ -291,12 +308,14 @@ spec:
     - ipBlock:
         cidr: 0.0.0.0/0
         except:
+        - 0.0.0.0/8
         - 10.0.0.0/8
         - 100.64.0.0/10
         - 127.0.0.0/8
         - 169.254.0.0/16
         - 172.16.0.0/12
         - 192.168.0.0/16
+        - 240.0.0.0/4
     - ipBlock:
         cidr: ::/0
         except:
@@ -338,10 +357,12 @@ metadata:
 spec:
   hard:
     limits.cpu: 4250m
+    limits.ephemeral-storage: 9Gi
     limits.memory: 4352Mi
     persistentvolumeclaims: "1"
     pods: "5"
     requests.cpu: 4250m
+    requests.ephemeral-storage: 9Gi
     requests.memory: 4352Mi
     requests.storage: 2Gi
 ---
@@ -361,11 +382,14 @@ spec:
   limits:
   - default:
       cpu: 100m
+      ephemeral-storage: 1Gi
       memory: 128Mi
     defaultRequest:
       cpu: 100m
+      ephemeral-storage: 1Gi
       memory: 128Mi
     max:
       cpu: "4"
+      ephemeral-storage: 8Gi
       memory: 16Gi
     type: Container

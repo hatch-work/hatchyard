@@ -74,6 +74,16 @@ func recipeCheck(args []string, io IO) int {
 	return 0
 }
 
+// stringList collects a repeated flag.
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
 // setList collects --set key=value flags.
 type setList map[string]string
 
@@ -96,6 +106,8 @@ func recipeRender(args []string, io IO) int {
 	size := fs.String("size", "small", "small, medium or large")
 	sets := setList{}
 	fs.Var(sets, "set", "a config value, key=value; repeat for more")
+	var nodeIPs stringList
+	fs.Var(&nodeIPs, "node-ip", "a public address of the node, blocked for the app's egress; repeat for IPv4 and IPv6")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -114,7 +126,7 @@ func recipeRender(args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	in := recipes.Inputs{App: *name, Namespace: *ns, Domain: *domain, Size: *size, Config: sets}
+	in := recipes.Inputs{App: *name, Namespace: *ns, Domain: *domain, Size: *size, Config: sets, InstallID: "render"}
 	if in.App == "" {
 		in.App = r.Name
 	}
@@ -151,7 +163,7 @@ func recipeRender(args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	objs, err := generate.Generate(res, generate.App{})
+	objs, err := generate.Generate(res, generate.App{NodeIPs: nodeIPs})
 	if err != nil {
 		return fail(io, err)
 	}

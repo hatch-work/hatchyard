@@ -1,4 +1,16 @@
 apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: hatchyard
+    hatchyard.dev/app: links
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  name: links
+spec: {}
+---
+apiVersion: v1
 automountServiceAccountToken: false
 kind: ServiceAccount
 metadata:
@@ -55,7 +67,7 @@ metadata:
     app.kubernetes.io/version: 1.36.0
     hatchyard.dev/app: links
     hatchyard.dev/recipe: linkding
-  name: links-data
+  name: links-v-data
   namespace: links
 spec:
   accessModes:
@@ -109,7 +121,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 7daabf1fb7ba755fc8e617fb84f836083282d512009dd79a7e48b69470346d8a
+        hatchyard.dev/config-hash: 953bf48642c90282c32c339ea542ff083492c4f24af0d7fd5cb5bee9eb69ed21
       labels:
         app.kubernetes.io/instance: links
         app.kubernetes.io/managed-by: hatchyard
@@ -160,9 +172,11 @@ spec:
         resources:
           limits:
             cpu: 250m
+            ephemeral-storage: 1Gi
             memory: 256Mi
           requests:
             cpu: 250m
+            ephemeral-storage: 1Gi
             memory: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
@@ -199,8 +213,9 @@ spec:
       volumes:
       - name: data-data
         persistentVolumeClaim:
-          claimName: links-data
-      - emptyDir: {}
+          claimName: links-v-data
+      - emptyDir:
+          sizeLimit: 1Gi
         name: tmp-0
 ---
 apiVersion: networking.k8s.io/v1
@@ -216,7 +231,7 @@ metadata:
     app.kubernetes.io/version: 1.36.0
     hatchyard.dev/app: links
     hatchyard.dev/recipe: linkding
-  name: links-http
+  name: links-h-http
   namespace: links
 spec:
   ingressClassName: traefik
@@ -267,12 +282,14 @@ spec:
     - ipBlock:
         cidr: 0.0.0.0/0
         except:
+        - 0.0.0.0/8
         - 10.0.0.0/8
         - 100.64.0.0/10
         - 127.0.0.0/8
         - 169.254.0.0/16
         - 172.16.0.0/12
         - 192.168.0.0/16
+        - 240.0.0.0/4
     - ipBlock:
         cidr: ::/0
         except:
@@ -314,10 +331,12 @@ metadata:
 spec:
   hard:
     limits.cpu: 250m
+    limits.ephemeral-storage: 1Gi
     limits.memory: 256Mi
     persistentvolumeclaims: "1"
     pods: "1"
     requests.cpu: 250m
+    requests.ephemeral-storage: 1Gi
     requests.memory: 256Mi
     requests.storage: 1Gi
 ---
@@ -337,11 +356,14 @@ spec:
   limits:
   - default:
       cpu: 100m
+      ephemeral-storage: 1Gi
       memory: 128Mi
     defaultRequest:
       cpu: 100m
+      ephemeral-storage: 1Gi
       memory: 128Mi
     max:
       cpu: "4"
+      ephemeral-storage: 8Gi
       memory: 16Gi
     type: Container

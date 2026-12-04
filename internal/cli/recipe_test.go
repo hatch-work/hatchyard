@@ -43,7 +43,8 @@ func TestRecipeCheckViolations(t *testing.T) {
 
 func TestRecipeRender(t *testing.T) {
 	code, out, errs := runCLI("recipe", "render", filepath.Join("..", "..", "recipes", "open-webui"),
-		"--name", "chat", "--domain", "yard.example.com", "--size", "small", "--set", "enable_signup=true")
+		"--name", "chat", "--domain", "yard.example.com", "--size", "small", "--set", "enable_signup=true",
+		"--node-ip", "203.0.113.7", "--node-ip", "2001:db8::7")
 	if code != 0 {
 		t.Fatalf("code %d: %s", code, errs)
 	}
@@ -51,6 +52,7 @@ func TestRecipeRender(t *testing.T) {
 		"kind: Deployment", "host: chat.yard.example.com", "OPENAI_API_KEY: <openai.api_key key>",
 		"DATABASE_URL: <postgres url>", "ENABLE_SIGNUP: \"true\"", "kind: NetworkPolicy",
 		"Installed with it, as their own apps: postgres (as db)",
+		"- 203.0.113.7/32", "- 2001:db8::7/128", "kind: Namespace",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("render output lacks %q", want)

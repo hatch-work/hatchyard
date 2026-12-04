@@ -28,11 +28,13 @@ func podSecurity(r *recipes.Resolved) *corev1.PodSecurityContext {
 // containerSecurity is the container-level security context: never
 // privileged, no privilege escalation, every capability dropped, and the
 // root filesystem read-only when the recipe says readOnlyRoot. The only
-// capability ever added is NET_BIND_SERVICE, for a port below 1024.
+// capability ever added is NET_BIND_SERVICE, for a root program on a port
+// below 1024. A non-root program could not use it anyway (no privilege
+// escalation and no ambient capabilities), so it does not get it.
 func containerSecurity(r *recipes.Resolved) *corev1.SecurityContext {
 	caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
 	for _, p := range r.Ports {
-		if p.Port < 1024 {
+		if p.Port < 1024 && r.User == 0 {
 			caps.Add = []corev1.Capability{"NET_BIND_SERVICE"}
 			break
 		}

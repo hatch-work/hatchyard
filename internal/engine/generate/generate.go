@@ -12,6 +12,7 @@
 package generate
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -46,16 +47,35 @@ type App struct {
 	Deps []*recipes.Resolved
 	// IngressClass defaults to traefik.
 	IngressClass string
+	// NodeIPs are the node's own public IPv4 and IPv6 addresses (from
+	// Node.status.addresses). Egress to them is denied: traffic from a pod
+	// to its node never passes the cloud firewall.
+	NodeIPs []string
+	// UserNamespaces sets hostUsers: false, so root in the container is not
+	// root on the node. It needs Kubernetes 1.33+ with containerd 2 (a
+	// recent k3s) and is off until Hatchyard checks the stack supports it.
+	UserNamespaces bool
 }
 
 // Label keys.
 const (
 	LabelApp        = "hatchyard.dev/app"
 	LabelRecipe     = "hatchyard.dev/recipe"
+	LabelRunsAsRoot = "hatchyard.dev/runs-as-root"
 	AnnotConfigHash = "hatchyard.dev/config-hash"
 	// Names of the namespace-wide objects.
 	QuotaName = "hatchyard"
+	// MaxName is the longest generated object name: a DNS label.
+	MaxName = 63
 )
+
+// Names of an app's objects. Each suffix starts with a part no other
+// starts with, so an app's objects and its dependencies'
+// (recipes.DependencyApp: <app>-d-<alias>) never share a name.
+func configMapName(app string) string     { return app + "-env" }
+func previewName(app string) string       { return app + "-preview" }
+func volumeName(app, vol string) string   { return app + "-v-" + vol }
+func ingressName(app, port string) string { return app + "-h-" + port }
 
 var labelValueRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -76,6 +96,9 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 		LabelRecipe:                    r.Recipe.Name,
 		LabelApp:                       r.App,
 	}
+	if r.RunsAsRoot {
+		labels[LabelRunsAsRoot] = "true"
+	}
 	selector := map[string]string{LabelApp: r.App}
 
 	var out []Object
@@ -86,6 +109,9 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 			addErr = err
 		}
 		out = append(out, u)
+	}
+	if !app.Dependency {
+		add(namespace(r))
 	}
 	add(&corev1.ServiceAccount{
 		TypeMeta:                     metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
@@ -110,7 +136,7 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 	if len(plain) > 0 {
 		add(&corev1.ConfigMap{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-			ObjectMeta: meta(r.App+"-env", r.Namespace, labels),
+			ObjectMeta: meta(configMapName(r.App), r.Namespace, labels),
 			Data:       plain,
 		})
 	}
@@ -129,7 +155,7 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 		}
 		add(&corev1.PersistentVolumeClaim{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"},
-			ObjectMeta: meta(r.App+"-"+v.Name, r.Namespace, labels),
+			ObjectMeta: meta(volumeName(r.App, v.Name), r.Namespace, labels),
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: q}},
@@ -140,7 +166,7 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 		add(s)
 	}
 
-	tmpl, err := podTemplate(r, labels, plain, secret)
+	tmpl, err := podTemplate(r, app, labels, plain, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +192,11 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 	for _, i := range ingresses(r, labels, class) {
 		add(i)
 	}
-	add(networkPolicy(r, labels, selector))
+	np, err := networkPolicy(r, labels, selector, app.NodeIPs)
+	if err != nil {
+		return nil, err
+	}
+	add(np)
 	if !app.Dependency {
 		q, lr, err := quota(r, app.Deps, labels)
 		if err != nil {
@@ -178,7 +208,48 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 	if addErr != nil {
 		return nil, addErr
 	}
+	if err := CheckNames(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// CheckNames refuses object names that are too long or used twice by the
+// same kind, across every set given: an app and the dependencies installed
+// with it into one namespace. The engine calls it before applying.
+func CheckNames(sets ...[]Object) error {
+	seen := map[string]bool{}
+	for _, objs := range sets {
+		for _, o := range objs {
+			name := o.GetName()
+			if len(name) > MaxName {
+				return fmt.Errorf("the %s name %s is longer than %d characters; choose a shorter app name", o.GetKind(), name, MaxName)
+			}
+			key := o.GetKind() + "/" + o.GetNamespace() + "/" + name
+			if seen[key] {
+				return fmt.Errorf("two objects would both be %s %s; choose another app name or alias", o.GetKind(), name)
+			}
+			seen[key] = true
+		}
+	}
+	return nil
+}
+
+// namespace is the app's Namespace with pod security enforcing baseline
+// and warning at restricted. cluster.EnsureNamespace sets the same enforce
+// level; Kube.Apply refuses pod-security labels from bundles, so the
+// engine creates this object through its own path.
+func namespace(r *recipes.Resolved) *corev1.Namespace {
+	return &corev1.Namespace{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: metav1.ObjectMeta{Name: r.Namespace, Labels: map[string]string{
+			"pod-security.kubernetes.io/enforce": "baseline",
+			"pod-security.kubernetes.io/warn":    "restricted",
+			"pod-security.kubernetes.io/audit":   "restricted",
+			"app.kubernetes.io/managed-by":       "hatchyard",
+			LabelApp:                             r.App,
+		}},
+	}
 }
 
 // YAML writes objects as one multi-document YAML stream for Kube.Apply.
@@ -214,10 +285,12 @@ func labelValue(s string) string {
 	return strings.Trim(s, "-_.")
 }
 
-// configHash is a digest of every setting and secret, set on the pod
-// template so a change restarts the pods.
-func configHash(plain, secret map[string]string) string {
-	h := sha256.New()
+// configHash is an HMAC of every setting and secret, keyed by the app's
+// random install id, set on the pod template so a change restarts the pods.
+// Without the key, someone who can read pods cannot test guesses of a
+// low-entropy credential against it.
+func configHash(key string, plain, secret map[string]string) string {
+	h := hmac.New(sha256.New, []byte(key))
 	for _, m := range []map[string]string{plain, secret} {
 		keys := make([]string, 0, len(m))
 		for k := range m {
@@ -232,7 +305,7 @@ func configHash(plain, secret map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func podTemplate(r *recipes.Resolved, labels map[string]string, plain, secret map[string]string) (corev1.PodTemplateSpec, error) {
+func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, secret map[string]string) (corev1.PodTemplateSpec, error) {
 	cpu, err := resource.ParseQuantity(r.CPU)
 	if err != nil {
 		return corev1.PodTemplateSpec{}, fmt.Errorf("cpu %q: %v", r.CPU, err)
@@ -241,7 +314,11 @@ func podTemplate(r *recipes.Resolved, labels map[string]string, plain, secret ma
 	if err != nil {
 		return corev1.PodTemplateSpec{}, fmt.Errorf("memory %q: %v", r.Memory, err)
 	}
-	res := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem}
+	eph, err := resource.ParseQuantity(r.Ephemeral)
+	if err != nil {
+		return corev1.PodTemplateSpec{}, fmt.Errorf("ephemeral %q: %v", r.Ephemeral, err)
+	}
+	res := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem, corev1.ResourceEphemeralStorage: eph}
 
 	c := corev1.Container{
 		Name:            "app",
@@ -262,7 +339,7 @@ func podTemplate(r *recipes.Resolved, labels map[string]string, plain, secret ma
 				LocalObjectReference: corev1.LocalObjectReference{Name: r.App}, Key: e.Name}}
 		} else {
 			v.ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: r.App + "-env"}, Key: e.Name}}
+				LocalObjectReference: corev1.LocalObjectReference{Name: configMapName(r.App)}, Key: e.Name}}
 		}
 		c.Env = append(c.Env, v)
 	}
@@ -271,12 +348,14 @@ func podTemplate(r *recipes.Resolved, labels map[string]string, plain, secret ma
 	for _, v := range r.Volumes {
 		name := "data-" + v.Name
 		vols = append(vols, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: r.App + "-" + v.Name}}})
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volumeName(r.App, v.Name)}}})
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: name, MountPath: v.Path})
 	}
 	for i, t := range r.Tmp {
 		name := fmt.Sprintf("tmp-%d", i)
-		vols = append(vols, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		// Every scratch directory is capped; together they also count
+		// against the container's ephemeral-storage limit.
+		vols = append(vols, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(eph.DeepCopy())}}})
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: name, MountPath: t})
 	}
 	for i, f := range r.Files {
@@ -298,10 +377,15 @@ func podTemplate(r *recipes.Resolved, labels map[string]string, plain, secret ma
 		c.LivenessProbe = &corev1.Probe{ProbeHandler: *h, PeriodSeconds: interval, TimeoutSeconds: timeout, FailureThreshold: 3}
 	}
 
-	m := metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{AnnotConfigHash: configHash(plain, secret)}}
+	m := metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{AnnotConfigHash: configHash(r.InstallID, plain, secret)}}
+	var hostUsers *bool
+	if app.UserNamespaces {
+		hostUsers = ptr.To(false)
+	}
 	return corev1.PodTemplateSpec{
 		ObjectMeta: m,
 		Spec: corev1.PodSpec{
+			HostUsers:                    hostUsers,
 			ServiceAccountName:           r.App,
 			AutomountServiceAccountToken: ptr.To(false),
 			EnableServiceLinks:           ptr.To(false),
@@ -353,9 +437,12 @@ func rollout(r *recipes.Resolved, labels, selector map[string]string, tmpl corev
 			"template":             t,
 			"strategy": map[string]any{"blueGreen": map[string]any{
 				"activeService":         r.App,
-				"previewService":        r.App + "-preview",
+				"previewService":        previewName(r.App),
 				"autoPromotionEnabled":  true,
 				"scaleDownDelaySeconds": int64(600),
+				// Keep at most one old version scaled up, so a second
+				// rollout within ten minutes still fits the quota.
+				"scaleDownDelayRevisionLimit": int64(1),
 			}},
 		},
 	}}, nil
@@ -363,12 +450,16 @@ func rollout(r *recipes.Resolved, labels, selector map[string]string, tmpl corev
 
 // footprint is what one app may use at most: during a blue/green switch
 // two copies run.
-func footprint(r *recipes.Resolved) (cpu, mem, storage resource.Quantity, pods, pvcs int64, err error) {
+func footprint(r *recipes.Resolved) (cpu, mem, eph, storage resource.Quantity, pods, pvcs int64, err error) {
 	c, err := resource.ParseQuantity(r.CPU)
 	if err != nil {
 		return
 	}
 	m, err := resource.ParseQuantity(r.Memory)
+	if err != nil {
+		return
+	}
+	e, err := resource.ParseQuantity(r.Ephemeral)
 	if err != nil {
 		return
 	}
@@ -379,6 +470,7 @@ func footprint(r *recipes.Resolved) (cpu, mem, storage resource.Quantity, pods, 
 	for range copies {
 		cpu.Add(c)
 		mem.Add(m)
+		eph.Add(e)
 	}
 	for _, v := range r.Volumes {
 		q, perr := resource.ParseQuantity(v.Size)
@@ -388,33 +480,36 @@ func footprint(r *recipes.Resolved) (cpu, mem, storage resource.Quantity, pods, 
 		}
 		storage.Add(q)
 	}
-	return cpu, mem, storage, copies, int64(len(r.Volumes)), nil
+	return cpu, mem, eph, storage, copies, int64(len(r.Volumes)), nil
 }
 
 // quota caps the namespace at what the app and its dependencies need, and
 // the LimitRange caps any one container at the v1 bounds.
 func quota(r *recipes.Resolved, deps []*recipes.Resolved, labels map[string]string) (*corev1.ResourceQuota, *corev1.LimitRange, error) {
-	var cpu, mem, storage resource.Quantity
+	var cpu, mem, eph, storage resource.Quantity
 	var pods, pvcs int64
 	for _, x := range append([]*recipes.Resolved{r}, deps...) {
-		c, m, s, p, v, err := footprint(x)
+		c, m, e, s, p, v, err := footprint(x)
 		if err != nil {
 			return nil, nil, fmt.Errorf("quota for %s: %v", x.App, err)
 		}
 		cpu.Add(c)
 		mem.Add(m)
+		eph.Add(e)
 		storage.Add(s)
 		pods += p
 		pvcs += v
 	}
 	hard := corev1.ResourceList{
-		corev1.ResourceRequestsCPU:            cpu,
-		corev1.ResourceLimitsCPU:              cpu.DeepCopy(),
-		corev1.ResourceRequestsMemory:         mem,
-		corev1.ResourceLimitsMemory:           mem.DeepCopy(),
-		corev1.ResourceRequestsStorage:        storage,
-		corev1.ResourcePods:                   *resource.NewQuantity(pods, resource.DecimalSI),
-		corev1.ResourcePersistentVolumeClaims: *resource.NewQuantity(pvcs, resource.DecimalSI),
+		corev1.ResourceRequestsCPU:              cpu,
+		corev1.ResourceLimitsCPU:                cpu.DeepCopy(),
+		corev1.ResourceRequestsMemory:           mem,
+		corev1.ResourceLimitsMemory:             mem.DeepCopy(),
+		corev1.ResourceRequestsEphemeralStorage: eph,
+		corev1.ResourceLimitsEphemeralStorage:   eph.DeepCopy(),
+		corev1.ResourceRequestsStorage:          storage,
+		corev1.ResourcePods:                     *resource.NewQuantity(pods, resource.DecimalSI),
+		corev1.ResourcePersistentVolumeClaims:   *resource.NewQuantity(pvcs, resource.DecimalSI),
 	}
 	q := &corev1.ResourceQuota{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ResourceQuota"},
@@ -425,10 +520,13 @@ func quota(r *recipes.Resolved, deps []*recipes.Resolved, labels map[string]stri
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "LimitRange"},
 		ObjectMeta: meta(QuotaName, r.Namespace, labels),
 		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
-			Type:           corev1.LimitTypeContainer,
-			Max:            corev1.ResourceList{corev1.ResourceCPU: recipes.MaxCPU, corev1.ResourceMemory: recipes.MaxMemory},
-			Default:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
-			DefaultRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+			Type: corev1.LimitTypeContainer,
+			Max: corev1.ResourceList{corev1.ResourceCPU: recipes.MaxCPU, corev1.ResourceMemory: recipes.MaxMemory,
+				corev1.ResourceEphemeralStorage: recipes.MaxEphemeral},
+			Default: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")},
+			DefaultRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")},
 		}}},
 	}
 	return q, lr, nil

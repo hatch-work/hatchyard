@@ -88,12 +88,12 @@ Exactly one of:
 | `command`, `args` | Optional overrides of the image's entrypoint and arguments. They may use `${config...}`, `${size...}` and `${app...}` only, since they are visible in the pod spec. |
 | `env` | Plain settings: `KEY: value`. Values may use `${...}` (below). Never put a secret here: use `secrets` or `needs`. |
 | `ports` | `{ name, port, public }`. Names are short DNS labels (at most 15 characters). Public ports get an HTTPS hostname. A port below 1024 gets `NET_BIND_SERVICE`, the only capability ever added. |
-| `volumes` | `{ name, path, size }`. Persistent, ReadWriteOnce. `size` is a quantity (`5Gi`) or `${size.storage}`. A volume forces one replica and, by default, `recreate` upgrades. |
+| `volumes` | `{ name, path, size }`. Persistent, ReadWriteOnce. Names are at most 20 characters. `size` is a quantity (`5Gi`) or `${size.storage}`. A volume forces one replica and, by default, `recreate` upgrades. Today's stacks use the local-path provisioner, which does **not** enforce the size: treat it as what the app should need, not a hard cap. Watching disk use per app is a later engine task. |
 | `tmp` | Extra writable empty directories that last as long as the pod. `/tmp` is always there. |
 | `readOnlyRoot` | `true` makes the root filesystem read-only; list every other place the program writes in `tmp` or `volumes`. Do this whenever the program allows it. |
 | `replicas` | 1 to 10. A volume forces 1. |
 
-Paths must be absolute and clean, not `/`, and not under `/proc`, `/sys` or `/dev`.
+Paths must be absolute and clean, not `/`, and not under `/proc`, `/sys` or `/dev`. A volume, tmp dir or credential file may not cover a whole system folder (`/tmp`, `/etc`, `/usr`, `/var`, `/run` and the like); mount a folder below it, such as `/etc/linkding/data`.
 
 ### `config`
 Settings the user tunes, shown as a form at install. Each one is:
@@ -105,10 +105,10 @@ config:
   enable_signup: { type: bool, default: false }
 ```
 
-`type` is `string`, `int`, `bool` or `enum` (with `values`). `min`/`max` are for `int` only. `env` sets a variable directly; or use `${config.<name>}` in `run.env`. A setting without a default must be filled in by the user.
+`type` is `string`, `int`, `bool` or `enum` (with `values`). `min`/`max` are for `int` only; `pattern` (a regular expression the whole value must match) and `maxLength` are for `string` only. Give a `pattern` to any string you build a URL or command line from, so a value can't change what it points at (the postgres recipe does this for `user` and `database`). `env` sets a variable directly; or use `${config.<name>}` in `run.env`. A setting without a default must be filled in by the user.
 
 ### `sizes`
-Tuning presets. `small` is required; `medium` and `large` are optional. Each has `cpu` (at most 4), `memory` (at most 16Gi), optional `storage` (at most 100Gi) and optional `config` overrides. The user's own config beats the size, which beats the default. Requests equal limits.
+Tuning presets. `small` is required; `medium` and `large` are optional. Each has `cpu` and `memory`, optional `storage` (at most 100Gi), optional `ephemeral` (scratch disk for tmp dirs, a writable root and logs; 1Gi, 2Gi and 4Gi by default, at most 8Gi) and optional `config` overrides. CPU and memory times `run.replicas` must stay within 4 CPU and 16Gi per app. The user's own config beats the size, which beats the default. Requests equal limits. Every tmp dir is capped at the size's `ephemeral`.
 
 ### `secrets`
 Random values Hatchyard makes once and keeps, such as a session key or a database password: `{ name, length (16-128), env }`. Use them in other values as `${secret.<name>}`.
@@ -133,7 +133,7 @@ requires:
     size: inherit
     env: { DATABASE_URL: "${dep.db.url}" }
 ```
-Each app gets its own instance of what it requires, in its own namespace. The dependency's recipe says what it offers:
+Each app gets its own instance of what it requires, in the app's namespace, installed as the app `<app>-d-<as>`. `as` may not be `preview`, `env`, `v`, `h` or `d`, which Hatchyard uses in the app's own object names (`<app>-preview`, `<app>-env`, `<app>-v-<volume>`, `<app>-h-<port>`). The dependency's recipe says what it offers:
 
 ```yaml
 exports:
@@ -146,6 +146,8 @@ One of `http: { port: <port name>, path: /... }`, `tcp: { port: <port name> }` o
 
 ### `hosts`
 `{ port: <public port name>, prefix: <label> }` gives a public port the hostname `<prefix>.<stack domain>`. Without one, the first public port gets `<app name>.<domain>`.
+
+Some hosts belong to Hatchyard and no recipe or app may take them: `yard` (the gateway), the platform tools (`gitea`, `jenkins`, `argocd`, `rollouts`, `registry`, `console`), common service names (`www`, `api`, `admin`, `mail`, `auth`, `login`, `sso` and a few more) and anything starting with `hatchyard`. The same goes for recipe names, since an app's name is its default host. At install, Hatchyard also refuses a host another app already serves.
 
 ### `upgrade`
 `strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own.
@@ -170,7 +172,7 @@ Write `$${` for a literal `${`. Anything else is an error. There are no function
 
 ## What Hatchyard does for you
 
-Every app gets, without you asking: its own namespace at pod security baseline; seccomp `RuntimeDefault`; every capability dropped; no privilege escalation; no service account token; resource requests and limits from the size; a NetworkPolicy that lets in only Traefik (to public ports) and pods in the same namespace, and lets out DNS and the internet but not the cluster, private networks or the metadata address; a quota for the namespace; TLS certificates from Let's Encrypt; a config hash on the pods, so a changed setting or credential restarts them.
+Every app gets, without you asking: its own namespace enforcing pod security baseline (and warning at restricted); seccomp `RuntimeDefault`; every capability dropped; no privilege escalation; no service account token; CPU, memory and scratch-disk requests and limits from the size; a NetworkPolicy that lets in only Traefik (to public ports) and pods in the same namespace, and lets out DNS and the internet but not the cluster, private networks, the node's own addresses or the metadata address; a quota for the namespace; TLS certificates from Let's Encrypt; a keyed config hash on the pods, so a changed setting or credential restarts them. A root recipe's objects carry the label `hatchyard.dev/runs-as-root: "true"`.
 
 So the format has no field for privileged mode, host paths, host networking, capabilities, security contexts, namespaces, storage classes, node selectors, Kubernetes kinds or Helm. Writing one gets a plain refusal, as does any `x-` field.
 
