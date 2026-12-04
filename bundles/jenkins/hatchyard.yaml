@@ -20,7 +20,7 @@ install:
     chart: jenkins
     version: 5.8.44
     values: values.yaml
-  manifests: [secrets.yaml]
+  manifests: [secrets.yaml, network.yaml]
   ingressClass: traefik
 
 secrets:

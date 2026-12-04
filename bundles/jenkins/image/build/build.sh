@@ -210,7 +210,9 @@ deploy() {
     return 0
   fi
   ref=$(cat "$OUT/image-ref.txt")
-  local name=${ref%%:*}; name=${name%%@*}
+  # Name and tag: drop the digest, then a :tag only when it comes after the last / (a registry host may have a :port).
+  local name=${ref%%@*}
+  [[ ${name##*/} != *:* ]] || name=${name%:*}
   # Merge-patch the kustomize image override, keeping the application's other
   # overrides: "<name>=<ref>" replaces only the entry for the same name. An
   # application that is not a kustomize or plain-manifest source is refused.

@@ -31,8 +31,10 @@ A push to a repository must not be able to reach anything but that repository.
   stays on the Jenkins controller: kaniko is handed a copy of the checkout, not a
   clone, so no Gitea credential is ever in the build pod.
 - **Application.** The ArgoCD application is always named `<org>-<repo>`
-  (`<org>-<repo>-<component>` for a component), lower-cased, every run of other
-  characters becoming one `-`, cut to 63 characters with a hash when longer.
+  (`<org>-<repo>-<component>` for a component), lower-cased, `_` written `--u-` and
+  `.` written `--d-`, so different Gitea names never share a name (`a_b`, `a.b` and
+  `a-b` stay apart); a name that already holds `--` is refused. Cut to 63
+  characters with a hash when longer.
   The repository cannot name another one. The application must also carry the
   annotation `hatchyard.dev/source-repo` naming exactly this `org/repo` (set when it
   was created: `argocd.app_create` takes `source_repo`), must not be one of the
@@ -49,6 +51,13 @@ A push to a repository must not be able to reach anything but that repository.
   already runs a descendant commit (recorded in the application's
   `hatchyard.dev/deployed-sha`), so two quick pushes finishing out of order leave
   the newer one running. A build started by hand always deploys.
+
+- **Network.** The kaniko pods (label `hatchyard.dev/role: image-build`, set only by
+  the image's pod template) get the engine's build policy in `network.yaml`: no
+  ingress; egress to DNS, the Jenkins controller's agent ports, the registry and the
+  public internet on 80 and 443, minus private, link-local, metadata and reserved
+  ranges. A static manifest cannot also list this node's own public addresses, as
+  the engine's policy does. The controller keeps its own access.
 
 ## Configuring a repository: `.hatchyard/pipeline.yaml`
 
@@ -78,20 +87,19 @@ components:
 
 One build starts per component, each deploying to its own application
 (`<org>-<repo>-<component>`) and pushing
-`<registry>/<org>/<repo>-<component>:<commit>`, with its own commit status
+`<registry>/<org>/<repo>--c-<component>:<commit>`, with its own commit status
 `hatchyard/build-<name>`. `hatchyard/build` stays as the summary of them all
 (pending until every component is done, red when one failed), so a branch
-protection rule on `hatchyard/build` works either way. A component whose image
-name would also be another repository's (`site` with component `web` and a
-repository `site-web`) is refused. With a single image the application is
+protection rule on `hatchyard/build` works either way. A component's image can
+never be another repository's, whether or not that repository exists yet: the
+`--c-` marker is a `--`, which no repository's image name holds. With a single image the application is
 `<org>-<repo>`. Paths must be relative, without `..`, and exist in the
 checkout; the Dockerfile path is from the repository root, and kaniko is given
 it, and the context, as absolute paths inside the checkout copy, so it does not
 depend on how kaniko joins a sub-path to a Dockerfile. The `build` job also takes
 `DOCKERFILE` and `CONTEXT` parameters, and `jenkins.build_start` the optional
 `dockerfile` and `context`; what is passed wins over the file, even when it
-spells the default. Repository names with `_` or `.` work: the application and
-image names turn them into `-`. The branches that build are the container
+spells the default. Repository names with `_` or `.` work, written as above. The branches that build are the container
 variable `AUTO_BUILD_BRANCHES` (default `main,master`).
 
 Changing the pipelines or this behaviour changes the image: rebuild it with the

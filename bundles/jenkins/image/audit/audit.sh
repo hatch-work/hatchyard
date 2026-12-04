@@ -138,18 +138,10 @@ plan() {
     [ -z "${GITEA_TOKEN:-}" ] || STATUS_CONTEXT=hatchyard/build status error "Not built: $why" || true
     die "the repository's .hatchyard/pipeline.yaml is not usable; fix it and push again"
   fi
-  # An image named <repo>-<component> would also be the image of a repository
-  # with that name: refuse rather than let two repositories share one image.
+  # A component's image is <org>/<repo>--c-<component>. No repository's image
+  # holds "--" (pipeline.py refuses such names), so it can never be another
+  # repository's image, whether that repository exists yet or not.
   if [ -n "${GITEA_TOKEN:-}" ]; then
-    while IFS=$'\t' read -r comp _; do
-      [ -n "$comp" ] || continue
-      if curl -fsS -o /dev/null -H "Authorization: token $GITEA_TOKEN" "$GITEA_URL/api/v1/repos/${REPO_FULL_NAME}-$comp" 2>/dev/null; then
-        why="the image of component $comp would be the image of the repository ${REPO_FULL_NAME##*/}-$comp; rename the component"
-        : > "$OUT/plan.tsv"
-        STATUS_CONTEXT=hatchyard/build status error "Not built: $why" || true
-        die "$why"
-      fi
-    done < "$OUT/plan.tsv"
     # With components, each one's own status starts pending, so the summary
     # (hatchyard/build) cannot turn green before they have all built.
     local multi=no

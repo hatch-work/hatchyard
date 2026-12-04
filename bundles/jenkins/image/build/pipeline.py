@@ -124,6 +124,7 @@ def load(src):
 
 
 def plan(src, repo):
+    image_repository(repo)  # refuses a repository name that cannot be mapped one to one
     cfg = load(src)
     on_push = cfg.get("on_push", ON_PUSH[0])
     if on_push not in ON_PUSH:
@@ -175,9 +176,21 @@ def check_repo(repo):
     return repo
 
 
+LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+
+
 def dns(part):
-    """A DNS label from a Gitea name: lower-case, every run of other characters one '-'."""
-    return re.sub(r"[^a-z0-9]+", "-", part.lower()).strip("-") or "x"
+    """A DNS label from a Gitea name, one to one: Gitea names are case-insensitive, so
+    lower-case is safe; '_' becomes '--u-' and '.' becomes '--d-'. A name that already
+    holds '--' is refused, so no two Gitea names map to the same label (a_b, a.b and a-b
+    stay three different labels), and a plain '-' can never be taken for an escape."""
+    low = part.lower()
+    if "--" in low:
+        raise Refused(f"{part!r} holds '--'; Hatchyard cannot name an application or image for it without mixing it up with another repository")
+    out = low.replace("_", "--u-").replace(".", "--d-")
+    if not LABEL.fullmatch(out):
+        raise Refused(f"{part!r} cannot be used in an application or image name (it must start and end with a letter or digit)")
+    return out
 
 
 def app_name(repo, component=""):
@@ -191,8 +204,11 @@ def app_name(repo, component=""):
 
 
 def image_repository(repo, component=""):
+    """<org>/<repo>, or <org>/<repo>--c-<component>: the marker holds '--', which no
+    repository's mapped name does, so a component's image can never be the image of
+    another repository, whether or not that repository exists yet."""
     org, name = check_repo(repo).split("/", 1)
-    return f"{dns(org)}/{dns(name)}" + (f"-{component}" if component else "")
+    return f"{dns(org)}/{dns(name)}" + (f"--c-{component}" if component else "")
 
 
 def is_platform(name):

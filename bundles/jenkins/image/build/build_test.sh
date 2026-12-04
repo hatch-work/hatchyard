@@ -134,7 +134,7 @@ grep -q "unknown key 'bogus'" "$chk/err.txt" || { echo "build_test: unknown key 
 
 # image-ref per component, and the component's own commit status context.
 ref=$(cd "$tmp" && env "${base[@]}" COMPONENT=web GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref | tail -1)
-[ "$ref" = "gitea.example/acme/site-web:$sha" ] || { echo "build_test: component image-ref = $ref"; exit 1; }
+[ "$ref" = "gitea.example/acme/site--c-web:$sha" ] || { echo "build_test: component image-ref = $ref"; exit 1; }
 ( cd "$tmp" && env "${base[@]}" COMPONENT='Bad;x' GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref >/dev/null 2>&1 ) && { echo "build_test: bad COMPONENT accepted"; exit 1; }
 ( cd "$tmp" && env "${base[@]}" APP='other-app' GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref >/dev/null 2>&1 ) && { echo "build_test: an APP that is not the repository's was accepted"; exit 1; }
 ( cd "$tmp" && env "${base[@]}" APP='acme-site' GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref >/dev/null 2>&1 ) || { echo "build_test: the repository's own APP name was refused"; exit 1; }
@@ -206,7 +206,7 @@ reqs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 r = next(r for r in reqs if r["path"] == "/api/registry/build-tokens")
 assert r["auth"] == "Bearer hy_k-secret-7", r
 b = r["body"] if isinstance(r["body"], dict) else json.loads(r["body"])
-assert b["repository"] == "acme/site-web" and b["actions"] == ["push", "pull"] and b["ttl_seconds"] <= 3600, b
+assert b["repository"] == "acme/site--c-web" and b["actions"] == ["push", "pull"] and b["ttl_seconds"] <= 3600, b
 cfg = json.load(open(sys.argv[2]))
 assert cfg == {"auths": {"gitea.example": {"registrytoken": "reg-tok-1"}}}, cfg
 print("build_test: registry-token request and config ok")
@@ -219,7 +219,7 @@ grep -qE 'hy_k-secret-7|reg-tok-1' "$tmp/regtok.log" && { echo "build_test: a to
 # <org>-<repo>[-<component>], and must be marked with exactly this org/repo.
 deploy_with() { # <env...> -> status of deploy; log in $tmp/dep.log, requests in $tmp/dep.jsonl
   cp testdata/trivy-image-clean.json "$tmp/out/trivy-image.json"
-  echo "gitea.example/acme/site@sha256:$(printf '0%.0s' {1..64})" > "$tmp/out/image-ref.txt"
+  echo "${deploy_ref:-gitea.example/acme/site@sha256:$(printf '0%.0s' {1..64})}" > "$tmp/out/image-ref.txt"
   rm -f "$tmp/dep.jsonl" "$tmp/out/status-posted"
   local a
   for a in "$@"; do case $a in FAKE_*) export "$a" ;; esac; done
@@ -253,7 +253,7 @@ done
 grep -q 'deploys to application acme-site, not gitea' "$tmp/dep.log" || { echo "build_test: the refusal does not say why"; cat "$tmp/dep.log"; exit 1; }
 # A repository called gitea still gets <org>-gitea, never the platform's gitea.
 [ "$(python3 "$here/pipeline.py" appname yard/gitea | tr -d '\r')" = "yard-gitea" ] || { echo "build_test: appname"; exit 1; }
-[ "$(python3 "$here/pipeline.py" appname Acme/My_Repo.x web | tr -d '\r')" = "acme-my-repo-x-web" ] || { echo "build_test: appname with _ and ."; exit 1; }
+[ "$(python3 "$here/pipeline.py" appname Acme/My_Repo.x web | tr -d '\r')" = "acme-my--u-repo--d-x-web" ] || { echo "build_test: appname with _ and ."; exit 1; }
 long=$(python3 "$here/pipeline.py" appname Acme/$(printf 'r%.0s' {1..70}) | tr -d '\r')
 [ ${#long} -le 63 ] && [ "$long" = "$(python3 "$here/pipeline.py" appname Acme/$(printf 'r%.0s' {1..70}) | tr -d '\r')" ] || { echo "build_test: long appname"; exit 1; }
 # pull-secret refuses an application that is not this repository's, before writing anything.
@@ -299,12 +299,52 @@ start_fake "$tmp/badplan.jsonl"
 stop_fake
 grep -q '"context": "hatchyard/build"' "$tmp/badplan.jsonl" && grep -q '"state": "error"' "$tmp/badplan.jsonl" && grep -q "unknown key" "$tmp/badplan.jsonl" || { echo "build_test: no red build status with the reason"; cat "$tmp/badplan.jsonl"; exit 1; }
 [ ! -e "$chk/out/status-posted" ] || { echo "build_test: the plan's status touched the audit's bookkeeping"; exit 1; }
-# Component images that would collide with another repository are refused (the fake knows every repository).
-printf 'components:\n  - name: web\n  - name: api\n' > "$chk/src/.hatchyard/pipeline.yaml"
-start_fake "$tmp/collide.jsonl"
-( cd "$chk" && rm -rf out && env "${base[@]}" REF=refs/heads/main GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt SRC=src bash "$audit/audit.sh" plan >/dev/null 2>&1 ) && { echo "build_test: an image name collision was accepted"; stop_fake; exit 1; }
+# N2: the name mapping is one to one. a_b, a.b and a-b (orgs or repos) stay three
+# different images and applications; names holding "--" are refused; a component's
+# image can never be another repository's, existing or not.
+imgs=""; apps=""
+for org in a_b a.b a-b A_B; do
+  imgs="$imgs $(python3 "$here/pipeline.py" image "$org/site" | tr -d '\r')"
+  apps="$apps $(python3 "$here/pipeline.py" appname "$org/site" | tr -d '\r')"
+done
+[ "$(echo $imgs | tr ' ' '\n' | sort | uniq | wc -l | tr -d ' ')" = 3 ] || { echo "build_test: image names collide: $imgs"; exit 1; }   # A_B is a_b
+[ "$(echo $apps | tr ' ' '\n' | sort | uniq | wc -l | tr -d ' ')" = 3 ] || { echo "build_test: app names collide: $apps"; exit 1; }
+[ "$(python3 "$here/pipeline.py" image a_b/x | tr -d '\r')" != "$(python3 "$here/pipeline.py" image a-b/x | tr -d '\r')" ] || { echo "build_test: a_b == a-b"; exit 1; }
+for bad in a--u-b/site acme/si--te "-a/site" "a_/site"; do
+  python3 "$here/pipeline.py" image "$bad" >/dev/null 2>&1 && { echo "build_test: image name accepted for $bad"; exit 1; }
+  python3 "$here/pipeline.py" appname "$bad" >/dev/null 2>&1 && { echo "build_test: app name accepted for $bad"; exit 1; }
+done
+# repository site + component web, and a repository literally called site-web or site--c-web.
+[ "$(python3 "$here/pipeline.py" image acme/site web | tr -d '\r')" = "acme/site--c-web" ] || { echo "build_test: component image"; exit 1; }
+[ "$(python3 "$here/pipeline.py" image acme/site-web | tr -d '\r')" = "acme/site-web" ] || { echo "build_test: repo site-web image"; exit 1; }
+python3 "$here/pipeline.py" image acme/site--c-web >/dev/null 2>&1 && { echo "build_test: a repository that imitates a component image was accepted"; exit 1; }
+# A repository name that cannot be mapped fails the plan visibly.
+printf 'on_push: build+scan+deploy\n' > "$chk/src/.hatchyard/pipeline.yaml"
+start_fake "$tmp/dashes.jsonl"
+( cd "$chk" && rm -rf out && env "${base[@]}" REPO_FULL_NAME=acme/si--te REF=refs/heads/main GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt SRC=src bash "$audit/audit.sh" plan >/dev/null 2>&1 ) && { echo "build_test: a repository holding -- must fail the plan"; stop_fake; exit 1; }
 stop_fake
-grep -q 'would be the image of the repository' "$tmp/collide.jsonl" || { echo "build_test: collision not explained"; exit 1; }
+grep -q '"state": "error"' "$tmp/dashes.jsonl" || { echo "build_test: no red status for a name that cannot be mapped"; exit 1; }
+
+# N1: deploy splits name and tag at the last colon after the last slash, never the
+# first colon: the registry host may have a :port.
+for r in "reg.example:5000/acme/site@sha256:$(printf '0%.0s' {1..64})" "reg.example:5000/acme/site:$sha" "reg.example:5000/acme/site:$sha@sha256:$(printf '1%.0s' {1..64})" "gitea.example/acme/site@sha256:$(printf '2%.0s' {1..64})"; do
+  deploy_ref="$r"
+  deploy_with FAKE_NONE=1 || { echo "build_test: deploy failed for ref $r"; cat "$tmp/dep.log"; exit 1; }
+  python3 - "$tmp/dep.jsonl" "$r" <<'PYEOF' || exit 1
+import json, sys
+ref = sys.argv[2]
+want = ref.split("@")[0]
+if want.rsplit("/", 1)[-1].count(":"):
+    want = want.rsplit(":", 1)[0]
+reqs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+p = next(r for r in reqs if r["method"] == "PATCH" and r["path"] == "/api/v1/applications/acme-site")
+body = p["body"] if isinstance(p["body"], dict) else json.loads(p["body"])
+imgs = json.loads(body["patch"])["spec"]["source"]["kustomize"]["images"]
+assert f"{want}={ref}" in imgs, (want, imgs)
+print("build_test: deploy override name ok for", ref[:40])
+PYEOF
+done
+deploy_ref=""
 rm -f "$chk/src/.hatchyard/pipeline.yaml"
 
 for f in "$here"/*.sh; do bash -n "$f" || { echo "build_test: $f does not parse"; exit 1; }; done

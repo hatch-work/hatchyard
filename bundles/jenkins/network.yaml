@@ -1,0 +1,85 @@
+# The kaniko build pods (label hatchyard.dev/role: image-build, set only by the
+# pod template in the image's kaniko-pod.yaml) run a Dockerfile's RUN steps and
+# can read their own registry token. Like the engine's build pods, they get:
+#   ingress: none
+#   egress:  DNS, the Jenkins controller (the agent connects out to it, nothing
+#            else of Jenkins), the in-cluster registry, and the public internet
+#            on 80 and 443 for base images, minus loopback, link-local and cloud
+#            metadata, private, shared and reserved ranges.
+# The Jenkins controller and the scanners are not selected: they keep their access.
+# A static manifest cannot list this node's own public addresses the way the
+# engine's policy does; the registry and every cluster address are private
+# ranges and so are refused.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: image-build
+  namespace: jenkins
+spec:
+  podSelector:
+    matchLabels:
+      hatchyard.dev/role: image-build
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: jenkins-controller
+      ports:
+        - { protocol: TCP, port: 8080 }
+        - { protocol: TCP, port: 50000 }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: registry
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: registry
+      ports:
+        - { protocol: TCP, port: 5000 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 100.100.100.200/32
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::/96
+              - 64:ff9b::/96
+              - 64:ff9b:1::/48
+              - 2001::/32
+              - 2001:db8::/32
+              - 2002::/16
+              - fc00::/7
+              - fd00:ec2::254/128
+              - fe80::/10
+              - ff00::/8
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 80 }
