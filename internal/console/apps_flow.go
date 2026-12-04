@@ -1,0 +1,795 @@
+package console
+
+// The writes of the app pages. Every handler checks everything it can
+// first (role, the team owns the app, the form, the credentials picked,
+// every value the push needs), and only then writes: to the vault, to the
+// stack, then the console's own rows, and releases old bindings last, once
+// the stack has the new values.
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/vault"
+)
+
+// undoTimeout bounds the clean-up after a failed install, on its own
+// context, so a request that ran out of time can still be undone.
+const undoTimeout = 2 * gatewayTimeout
+
+// choice is one need as posted.
+type choice struct {
+	need   recipes.Need
+	credID string
+	ask    bool // ask the owner (RequestBind); not approved yet
+	keep   bool // the credential the stack holds values of now
+	none   bool // an optional need left empty
+}
+
+// readNeeds checks the credential picked for each need: one the member may
+// bind, one they may ask for (or whose owner already approved it for ref),
+// the one in use now (still of the right type), or none for an optional
+// need. It writes nothing.
+func (s *Server) readNeeds(r *http.Request, rec *recipes.Recipe, ref string, current map[string]string) ([]choice, string, error) {
+	m := member(r)
+	ctx := r.Context()
+	var out []choice
+	for _, n := range rec.Needs {
+		v := r.PostForm.Get("cred." + n.As)
+		title := s.typeTitle(n.Type)
+		switch {
+		case v == "":
+			if !n.Optional {
+				return nil, "Choose which " + title + " this app uses, or add one on the Credentials page first.", nil
+			}
+			out = append(out, choice{need: n, none: true})
+		case current[n.As] != "" && v == current[n.As]:
+			f, err := s.vault.FactsOf(ctx, m.TeamID, v)
+			if err != nil || f.Type != n.Type || f.Orphaned {
+				return nil, "The credential this app uses for " + n.As + " was deleted or is no longer a " + title + ". Pick another.", nil
+			}
+			out = append(out, choice{need: n, credID: v, keep: true})
+		case strings.HasPrefix(v, "ask:"):
+			id := strings.TrimPrefix(v, "ask:")
+			asks, err := s.vault.Askable(ctx, m, n.Type)
+			if err != nil {
+				return nil, "", err
+			}
+			if !slices.ContainsFunc(asks, func(a vault.Askable) bool { return a.ID == id }) {
+				return nil, "That " + title + " cannot be asked for. Pick another.", nil
+			}
+			c := choice{need: n, credID: id, ask: true}
+			if ref != "" {
+				if b, err := s.vault.BindingOf(ctx, m.TeamID, id, ref); err == nil && b.State == vault.BindingActive {
+					c.ask = false // its owner approved it for this app
+				}
+			}
+			out = append(out, c)
+		default:
+			c, err := s.vault.Get(ctx, m, v)
+			if errors.Is(err, vault.ErrNotFound) {
+				return nil, "That " + title + " is not one you can use. Pick another.", nil
+			}
+			if err != nil {
+				return nil, "", err
+			}
+			if c.Type != n.Type || c.Orphaned() || !s.vault.Can(m, vault.ActionBind, c) {
+				return nil, "That " + title + " is not one you can use for this app. Pick another.", nil
+			}
+			out = append(out, choice{need: n, credID: c.ID})
+		}
+	}
+	return out, "", nil
+}
+
+// --- the push ---
+
+type pushItem struct{ name, value string }
+
+// pushPlan is every value the stack gets and every name it drops, worked
+// out before anything is sent.
+type pushPlan struct {
+	puts []pushItem
+	dels []string
+}
+
+func (p *pushPlan) wipe() {
+	for i := range p.puts {
+		p.puts[i].value = ""
+	}
+}
+
+// errUnusable is a picked credential the vault will not resolve: its owner
+// left, their access ended, it was deleted, or it changed type.
+type errUnusable struct{ need string }
+
+func (e errUnusable) Error() string { return "the credential for " + e.need + " cannot be used" }
+
+// planPush resolves the credentials chosen per need (each must be actively
+// bound to ref) and the secret settings given, into the values to PUT. It
+// returns the required needs (and secret settings) that would have
+// nothing. It writes nothing.
+func (s *Server) planPush(ctx context.Context, teamID int64, ref string, rec *recipes.Recipe, a gateway.App, chosen, settings map[string]string) (pushPlan, []string, error) {
+	var plan pushPlan
+	var missing []string
+	fields := rec.CredentialFields()
+	drop := func(need string) {
+		for _, f := range fields[need] {
+			if hasName(a.Credentials, need+"."+f) {
+				plan.dels = append(plan.dels, need+"."+f)
+			}
+		}
+	}
+	for _, n := range rec.Needs {
+		id, ok := chosen[n.As]
+		if ok {
+			b, err := s.vault.BindingOf(ctx, teamID, id, ref)
+			ok = err == nil && b.State == vault.BindingActive
+		}
+		if !ok {
+			if n.Optional {
+				drop(n.As)
+			} else {
+				missing = append(missing, n.As)
+			}
+			continue
+		}
+		f, err := s.vault.FactsOf(ctx, teamID, id)
+		if err != nil || f.Type != n.Type {
+			plan.wipe()
+			return pushPlan{}, nil, errUnusable{n.As}
+		}
+		vals, err := s.vault.Resolve(ctx, teamID, ref, vault.Ref{CredentialID: id})
+		if errors.Is(err, vault.ErrUnusable) || errors.Is(err, vault.ErrNotFound) {
+			plan.wipe()
+			return pushPlan{}, nil, errUnusable{n.As}
+		}
+		if err != nil {
+			plan.wipe()
+			return pushPlan{}, nil, err
+		}
+		for _, fl := range fields[n.As] {
+			name := n.As + "." + fl
+			if v := vals[fl]; v != "" {
+				plan.puts = append(plan.puts, pushItem{name, v})
+			} else if hasName(a.Credentials, name) {
+				plan.dels = append(plan.dels, name)
+			}
+		}
+		clear(vals)
+	}
+	for _, k := range rec.SecretSettings() {
+		name := recipes.SettingsNeed + "." + k
+		if v, ok := settings[k]; ok {
+			plan.puts = append(plan.puts, pushItem{name, v})
+		} else if !hasName(a.Credentials, name) {
+			missing = append(missing, "the setting "+k)
+		}
+	}
+	return plan, missing, nil
+}
+
+// execPush sends a plan to the stack. It returns the names the stack took
+// before an error, and wipes the values either way.
+func execPush(ctx context.Context, c *client.Client, appID string, plan *pushPlan) ([]string, error) {
+	defer plan.wipe()
+	var done []string
+	for _, p := range plan.puts {
+		if err := c.PutAppCredential(ctx, appID, p.name, []byte(p.value)); err != nil {
+			return done, err
+		}
+		done = append(done, p.name)
+	}
+	for _, name := range plan.dels {
+		if err := c.DeleteAppCredential(ctx, appID, name); err != nil && client.StatusCode(err) != http.StatusNotFound {
+			return done, err
+		}
+		done = append(done, name)
+	}
+	return done, nil
+}
+
+// appInput is a recipe request for the gateway's queue.
+func appInput(action, appID string, purge bool, email string) gateway.InstallInput {
+	return gateway.InstallInput{Kind: "recipe", Action: action, App: appID, Purge: purge, RequestedBy: "console:" + normalizeEmail(email)}
+}
+
+// appGatewayProblem is the sentence for a gateway that refused an app call.
+func appGatewayProblem(err error) (int, string) {
+	switch client.StatusCode(err) {
+	case http.StatusConflict:
+		return http.StatusConflict, "The gateway refused: " + shorten(strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": "))
+	case http.StatusBadRequest:
+		return http.StatusBadRequest, "The gateway refused: " + shorten(err.Error())
+	}
+	return http.StatusBadGateway, gatewayReadProblem(err)
+}
+
+// pushProblem is the sentence for a plan that could not be made.
+func pushProblem(err error, missing []string) (int, string) {
+	var unusable errUnusable
+	switch {
+	case errors.As(err, &unusable):
+		return http.StatusConflict, "The credential for " + unusable.need + " cannot be used any more. Pick another under Update credentials."
+	case err != nil:
+		return appGatewayProblem(err)
+	}
+	return http.StatusConflict, "This app has nothing usable for " + strings.Join(missing, ", ") + ". Pick it under Update credentials, or wait for its owner to approve."
+}
+
+// --- installing ---
+
+func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canDeploy(r) {
+		s.deployRefused(w)
+		return
+	}
+	st := stateOf(r)
+	m := member(r)
+	rec, ok := s.recipes[r.PostForm.Get("recipe")]
+	if !ok {
+		s.message(w, http.StatusBadRequest, "App not in the marketplace", "There is no app by that name in the marketplace. Nothing was installed.")
+		return
+	}
+	again := func(status int, msg string) { s.renderAppNew(w, r, in, rec, status, msg, r.PostForm) }
+	// Check everything first.
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	if err := gateway.CheckAppName(name); err != nil {
+		again(http.StatusBadRequest, sentence(err.Error())+" Nothing was installed.")
+		return
+	}
+	size := r.PostForm.Get("size")
+	cfg, settings, bad := readSettings(rec, r.PostForm, true)
+	if bad != "" {
+		again(http.StatusBadRequest, bad+" Nothing was installed.")
+		return
+	}
+	if err := recipes.CheckInputs(rec, size, cfg); err != nil {
+		again(http.StatusBadRequest, sentence(err.Error())+" Nothing was installed.")
+		return
+	}
+	picks, bad, err := s.readNeeds(r, rec, "", nil)
+	if err != nil {
+		panic(err)
+	}
+	if bad != "" {
+		again(http.StatusBadRequest, bad+" Nothing was installed.")
+		return
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		again(http.StatusInternalServerError, keyUnreadable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+
+	// Then write: the app record on the stack, the team's record, the
+	// bindings, the values, the console's rows, the queue.
+	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: rec.Name, Size: size, Config: cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email)})
+	if err != nil {
+		status, msg := appGatewayProblem(err)
+		again(status, msg+" Nothing was installed.")
+		return
+	}
+	if !isInstallID(a.ID) {
+		again(http.StatusBadGateway, "The gateway recorded the app but answered in a way this console does not understand. Look at the stack's apps.")
+		return
+	}
+	ref := appRef(in.InstallID, a.ID)
+	var bound []string
+	fail := func(status int, msg string) {
+		again(status, msg+" "+s.undoCreate(r, in, c, a, bound))
+	}
+	if err := s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()}); err != nil {
+		fail(http.StatusConflict, "The stack gave an app id this console already has.")
+		return
+	}
+	chosen := map[string]string{}
+	asked := map[string]bool{}
+	for _, p := range picks {
+		switch {
+		case p.none:
+			continue
+		case p.ask:
+			err = s.vault.RequestBind(r.Context(), m, p.credID, ref)
+			asked[p.need.As] = true
+		default:
+			err = s.vault.Bind(r.Context(), m, p.credID, ref)
+			chosen[p.need.As] = p.credID
+		}
+		if err != nil {
+			fail(http.StatusForbidden, "A credential you picked cannot be used for this app.")
+			return
+		}
+		bound = append(bound, p.credID)
+	}
+	plan, missing, err := s.planPush(ctx, m.TeamID, ref, rec, a, chosen, settings)
+	clear(settings)
+	if err == nil {
+		for _, n := range missing {
+			if !asked[n] {
+				err = errors.New("missing")
+			}
+		}
+	}
+	if err != nil {
+		status, msg := pushProblem(err, missing)
+		fail(status, msg)
+		return
+	}
+	if _, err := execPush(ctx, c, a.ID, &plan); err != nil {
+		status, msg := appGatewayProblem(err)
+		fail(status, msg)
+		return
+	}
+	if err := s.store.SetAppCreds(m.TeamID, in.InstallID, a.ID, credRows(chosen, m.AccountID, s.now())); err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "app_created", "stack "+in.InstallID+" app "+a.ID+" recipe "+rec.Name)
+	if len(missing) == 0 {
+		if _, err := c.QueueInstall(ctx, appInput("add", a.ID, false, st.account.Email)); err != nil {
+			// The app and its values are on the stack; only the request is
+			// missing. Keep them and say so.
+			_, msg := appGatewayProblem(err)
+			s.renderApp(w, r, in, c, a, http.StatusBadGateway, "The app is recorded and its credentials are on the stack, but the install was not queued. "+msg+" Use Install again below.", "")
+			return
+		}
+		s.audit(st.account.ID, "app_request_queued", "stack "+in.InstallID+" app "+a.ID+" add")
+	}
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
+}
+
+func credRows(chosen map[string]string, by int64, at time.Time) []appCred {
+	var out []appCred
+	for need, id := range chosen {
+		out = append(out, appCred{Need: need, CredentialID: id, CreatedBy: by, CreatedAt: at})
+	}
+	return out
+}
+
+// undoCreate takes back a failed install on a context of its own, so a
+// request that ran out of time is still cleaned up. It says what is left.
+func (s *Server) undoCreate(r *http.Request, in *Install, c *client.Client, a gateway.App, bound []string) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), undoTimeout)
+	defer cancel()
+	m := member(r)
+	ref := appRef(in.InstallID, a.ID)
+	for _, id := range bound {
+		_ = s.vault.ReleaseApp(ctx, m.TeamID, id, ref)
+	}
+	_ = s.store.SetAppCreds(m.TeamID, in.InstallID, a.ID, nil)
+	if err := c.DeleteApp(ctx, a.ID); err != nil && client.StatusCode(err) != http.StatusNotFound {
+		// The team keeps its record, so it can delete the app from its page.
+		s.audit(m.AccountID, "app_create_undo_failed", "stack "+in.InstallID+" app "+a.ID)
+		return "The app record " + a.Name + " could not be taken back from the stack, so the name stays taken; any values sent were deleted with it or will be when you delete the record. Open it under the stack's apps and use Delete the record."
+	}
+	_ = s.store.DeleteStackApp(m.TeamID, in.InstallID, a.ID)
+	s.audit(m.AccountID, "app_create_undone", "stack "+in.InstallID+" app "+a.ID)
+	return "Nothing was installed."
+}
+
+// --- upgrade, reinstall, remove ---
+
+func (s *Server) appRequest(w http.ResponseWriter, r *http.Request, in *Install) {
+	c, a, ok := s.loadOurApp(w, r, in)
+	if !ok {
+		return
+	}
+	st := stateOf(r)
+	action := r.PostForm.Get("action")
+	again := func(status int, msg string) { s.renderApp(w, r, in, c, a, status, msg, "") }
+	purge := r.PostForm.Get("purge") != ""
+	switch action {
+	case "add", "upgrade":
+		if purge {
+			again(http.StatusBadRequest, "Deleting an app's data only goes with removing it. Nothing was queued.")
+			return
+		}
+	case "remove":
+		if purge && r.PostForm.Get("confirm") != a.Name {
+			again(http.StatusBadRequest, "Nothing was queued. To delete "+a.Name+"'s data too, type its name, "+a.Name+", exactly. The data cannot be brought back.")
+			return
+		}
+	default:
+		again(http.StatusBadRequest, "Choose upgrade or remove. Nothing was queued.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+	if action != "remove" {
+		rec, ok := s.recipes[a.Recipe]
+		if !ok {
+			again(http.StatusConflict, "This console does not know the recipe "+shorten(a.Recipe)+", so it cannot send its credentials. Nothing was queued.")
+			return
+		}
+		rows, err := s.store.AppCreds(st.member.TeamID, in.InstallID, a.ID)
+		if err != nil {
+			panic(err)
+		}
+		chosen := map[string]string{}
+		for _, cr := range rows {
+			chosen[cr.Need] = cr.CredentialID
+		}
+		plan, missing, err := s.planPush(ctx, st.member.TeamID, appRef(in.InstallID, a.ID), rec, a, chosen, nil)
+		if err != nil || len(missing) > 0 {
+			plan.wipe()
+			status, msg := pushProblem(err, missing)
+			again(status, msg+" Nothing was sent or queued.")
+			return
+		}
+		if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
+			status, msg := appGatewayProblem(err)
+			again(status, msg+" "+pushedSoFar(done)+"Nothing was queued.")
+			return
+		}
+	}
+	s.queueApp(w, r, in, c, a, action, purge, again)
+}
+
+// pushedSoFar says which values the stack took before an error.
+func pushedSoFar(done []string) string {
+	if len(done) == 0 {
+		return "The stack got no new values. "
+	}
+	return "The stack already took fresh values for " + strings.Join(done, ", ") + ", the same credentials as before. "
+}
+
+func (s *Server) queueApp(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, action string, purge bool, again func(int, string)) {
+	st := stateOf(r)
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	if _, err := c.QueueInstall(ctx, appInput(action, a.ID, purge, st.account.Email)); err != nil {
+		status, msg := appGatewayProblem(err)
+		again(status, msg+" Nothing was queued.")
+		return
+	}
+	detail := "stack " + in.InstallID + " app " + a.ID + " " + action
+	if purge {
+		detail += " purge"
+	}
+	s.audit(st.account.ID, "app_request_queued", detail)
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
+}
+
+// --- changing credentials ---
+
+// appCredentials changes the credentials and secret settings an app uses
+// (or refreshes them), sends them to the stack and queues a deploy. It is
+// all or nothing as far as the console can make it: the old bindings are
+// released only after the stack took the new values, and a failure says
+// exactly what the stack already has.
+func (s *Server) appCredentials(w http.ResponseWriter, r *http.Request, in *Install) {
+	c, a, ok := s.loadOurApp(w, r, in)
+	if !ok {
+		return
+	}
+	st := stateOf(r)
+	m := member(r)
+	again := func(status int, msg string) { s.renderApp(w, r, in, c, a, status, msg, "") }
+	rec, ok := s.recipes[a.Recipe]
+	if !ok {
+		again(http.StatusConflict, "This console does not know the recipe "+shorten(a.Recipe)+", so it cannot change its credentials. Nothing was changed.")
+		return
+	}
+	if a.State == "removing" {
+		again(http.StatusConflict, "This app is being removed. Nothing was changed.")
+		return
+	}
+	ref := appRef(in.InstallID, a.ID)
+	rows, err := s.store.AppCreds(m.TeamID, in.InstallID, a.ID)
+	if err != nil {
+		panic(err)
+	}
+	current := map[string]string{}
+	for _, cr := range rows {
+		current[cr.Need] = cr.CredentialID
+	}
+	// Check.
+	picks, bad, err := s.readNeeds(r, rec, ref, current)
+	if err != nil {
+		panic(err)
+	}
+	if bad == "" {
+		_, _, bad = readSettings(rec, onlySecrets(r), false)
+	}
+	if bad != "" {
+		again(http.StatusBadRequest, bad+" Nothing was changed.")
+		return
+	}
+	_, settings, _ := readSettings(rec, onlySecrets(r), false)
+	defer clear(settings)
+	chosen := map[string]string{}
+	for k, v := range current {
+		chosen[k] = v
+	}
+	asked := map[string]bool{}
+	var toBind []choice
+	for _, p := range picks {
+		switch {
+		case p.none:
+			delete(chosen, p.need.As)
+		case p.keep:
+		case p.ask:
+			asked[p.need.As] = true // the stack keeps what it has until the owner approves
+		default:
+			chosen[p.need.As] = p.credID
+			if b, err := s.vault.BindingOf(r.Context(), m.TeamID, p.credID, ref); err != nil || b.State != vault.BindingActive {
+				toBind = append(toBind, p)
+			}
+		}
+	}
+	// Write: new bindings (taken back on any failure), then the values.
+	var newly []string
+	rollback := func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), undoTimeout)
+		defer cancel()
+		for _, id := range newly {
+			_ = s.vault.ReleaseApp(ctx, m.TeamID, id, ref)
+		}
+	}
+	for _, p := range toBind {
+		if err := s.vault.Bind(r.Context(), m, p.credID, ref); err != nil {
+			rollback()
+			again(http.StatusForbidden, "A credential you picked cannot be used for this app. Nothing was changed.")
+			return
+		}
+		newly = append(newly, p.credID)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+	plan, missing, err := s.planPush(ctx, m.TeamID, ref, rec, a, chosen, settings)
+	var stillMissing []string
+	for _, n := range missing {
+		if !asked[n] {
+			stillMissing = append(stillMissing, n)
+		}
+	}
+	if err != nil || len(stillMissing) > 0 {
+		plan.wipe()
+		rollback()
+		status, msg := pushProblem(err, stillMissing)
+		again(status, msg+" Nothing was changed.")
+		return
+	}
+	if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
+		rollback()
+		status, msg := appGatewayProblem(err)
+		extra := "The stack got none of the new values."
+		if len(done) > 0 {
+			extra = "The stack already took the new values for " + strings.Join(done, ", ") + "; the app uses them the next time it is deployed or restarts. The console still lists the old credentials. Try again to finish."
+		}
+		again(status, msg+" Nothing was saved in the console. "+extra)
+		return
+	}
+	// The stack has the new values: record them, then let the old go.
+	if err := s.store.SetAppCreds(m.TeamID, in.InstallID, a.ID, credRows(chosen, m.AccountID, s.now())); err != nil {
+		panic(err)
+	}
+	for _, old := range current {
+		if !slices.Contains(mapValues(chosen), old) {
+			if err := s.vault.Release(r.Context(), m, old, ref); err != nil && !errors.Is(err, vault.ErrNotFound) {
+				_ = s.vault.ReleaseApp(r.Context(), m.TeamID, old, ref)
+			}
+		}
+	}
+	var askNote []string
+	for _, p := range picks {
+		if p.ask {
+			if err := s.vault.RequestBind(r.Context(), m, p.credID, ref); err == nil {
+				askNote = append(askNote, p.need.As)
+			}
+		}
+	}
+	s.audit(st.account.ID, "app_credentials_changed", "stack "+in.InstallID+" app "+a.ID)
+	if len(missing) > 0 {
+		s.renderApp(w, r, in, c, a, http.StatusOK, "", "Saved. The owner was asked to approve the credential for "+strings.Join(askNote, ", ")+
+			"; once they have, use Update credentials again to deploy. Nothing was queued yet.")
+		return
+	}
+	s.queueApp(w, r, in, c, a, installAction(a), false, func(status int, msg string) {
+		s.renderApp(w, r, in, c, a, status, "The new credentials are saved and on the stack, but the redeploy was not queued. "+msg+" Use Upgrade to try again.", "")
+	})
+}
+
+// onlySecrets is the posted form without its plain settings: the update
+// form sends only secret ones.
+func onlySecrets(r *http.Request) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range r.PostForm {
+		if strings.HasPrefix(k, "secret.") {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func mapValues(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
+
+// appForget deletes the record of an app with nothing on the box, and its
+// bindings.
+func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) {
+	c, a, ok := s.loadOurApp(w, r, in)
+	if !ok {
+		return
+	}
+	st := stateOf(r)
+	if r.PostForm.Get("confirm") != a.Name {
+		s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Type the app's name, "+a.Name+", exactly to delete its record. Nothing was deleted.", "")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	if err := c.DeleteApp(ctx, a.ID); err != nil && client.StatusCode(err) != http.StatusNotFound {
+		status, msg := appGatewayProblem(err)
+		s.renderApp(w, r, in, c, a, status, msg+" Nothing was deleted.", "")
+		return
+	}
+	s.forgetRecord(r.Context(), st.member.TeamID, in.InstallID, a.ID)
+	s.audit(st.account.ID, "app_forgotten", "stack "+in.InstallID+" app "+a.ID)
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps", http.StatusSeeOther)
+}
+
+// --- the owner's side: requests and apps using their credentials ---
+
+// waitRow is a request to use, or an app using, one of the member's own
+// credentials.
+type waitRow struct {
+	CredID string
+	Label  string
+	Asker  string
+	App    string
+	Stack  string
+	Ref    string
+	When   string
+}
+
+func (s *Server) ownerRows(r *http.Request, bs []vault.Binding) []waitRow {
+	m := member(r)
+	var out []waitRow
+	for _, b := range bs {
+		c, err := s.vault.Get(r.Context(), m, b.CredentialID)
+		if err != nil {
+			continue
+		}
+		row := waitRow{CredID: c.ID, Label: c.Label, Asker: "a former member", App: "an app", Stack: "a stack", Ref: b.AppRef, When: day(b.CreatedAt)}
+		who := b.RequestedBy
+		if acct, err := s.store.AccountByID(who); err == nil {
+			row.Asker = acct.Email
+		}
+		if stack, app, ok := parseAppRef(b.AppRef); ok {
+			if sa, err := s.store.StackApp(m.TeamID, stack, app); err == nil {
+				row.App = sa.AppName
+			}
+			if in, err := s.store.TeamInstallOfStack(m.TeamID, stack); err == nil {
+				row.Stack = in.Name + " (" + hostOf(in.URL) + ")"
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func hostOf(u string) string {
+	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+	if i := strings.IndexByte(u, '/'); i >= 0 {
+		u = u[:i]
+	}
+	return u
+}
+
+func (s *Server) credentialApprove(w http.ResponseWriter, r *http.Request, c *vault.Credential) {
+	err := s.vault.ApproveBind(r.Context(), member(r), c.ID, r.PostForm.Get("app"))
+	switch {
+	case errors.Is(err, vault.ErrForbidden):
+		s.credentialForbidden(w, c)
+		return
+	case errors.Is(err, vault.ErrNotFound):
+		s.message(w, http.StatusNotFound, "Request not found", "Nobody is waiting to use this credential for that app. Go to the Credentials page to see the requests.")
+		return
+	case err != nil:
+		panic(err)
+	}
+	s.renderCredentials(w, r, http.StatusOK, "Approved. Whoever asked can now finish installing the app with Update credentials on its page.")
+}
+
+func (s *Server) credentialDecline(w http.ResponseWriter, r *http.Request, c *vault.Credential) {
+	err := s.vault.Withdraw(r.Context(), member(r), c.ID, r.PostForm.Get("app"), vault.BindingRequested)
+	switch {
+	case errors.Is(err, vault.ErrNotFound), errors.Is(err, vault.ErrForbidden):
+		s.message(w, http.StatusNotFound, "Request not found", "Nobody is waiting to use this credential of yours for that app. Go to the Credentials page to see the requests.")
+		return
+	case err != nil:
+		panic(err)
+	}
+	s.renderCredentials(w, r, http.StatusOK, "Declined. The app cannot use "+c.Label+".")
+}
+
+// credentialRevoke is the owner taking an approval back: the binding goes,
+// the stack drops the values, and the app is redeployed without them.
+func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vault.Credential) {
+	m := member(r)
+	ref := r.PostForm.Get("app")
+	stackID, appID, refOK := parseAppRef(ref)
+	err := s.vault.Withdraw(r.Context(), m, c.ID, ref, vault.BindingActive)
+	switch {
+	case errors.Is(err, vault.ErrNotFound), errors.Is(err, vault.ErrForbidden):
+		s.message(w, http.StatusNotFound, "Not in use", "No app uses this credential of yours through that binding. Go to the Credentials page to see where it is used.")
+		return
+	case err != nil:
+		panic(err)
+	}
+	notice := "Revoked. No app can get " + c.Label + " through that binding any more."
+	if !refOK {
+		s.renderCredentials(w, r, http.StatusOK, notice)
+		return
+	}
+	rows, err := s.store.AppCreds(m.TeamID, stackID, appID)
+	if err != nil {
+		panic(err)
+	}
+	var needs []string
+	var keep []appCred
+	for _, cr := range rows {
+		if cr.CredentialID == c.ID {
+			needs = append(needs, cr.Need)
+		} else {
+			keep = append(keep, cr)
+		}
+	}
+	if err := s.store.SetAppCreds(m.TeamID, stackID, appID, keep); err != nil {
+		panic(err)
+	}
+	s.audit(m.AccountID, "app_credential_revoked", "stack "+stackID+" app "+appID)
+	if len(needs) == 0 {
+		s.renderCredentials(w, r, http.StatusOK, notice)
+		return
+	}
+	in, err := s.store.TeamInstallOfStack(m.TeamID, stackID)
+	cl, ok := s.installClient(&in)
+	if err != nil || !ok {
+		s.renderCredentials(w, r, http.StatusOK, notice+" The console could not reach the stack, so its copy of the values stays there until someone on the team updates the app's credentials.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+	a, err := cl.App(ctx, appID)
+	rec, known := s.recipes[a.Recipe]
+	if err != nil || !known {
+		s.renderCredentials(w, r, http.StatusOK, notice+" The console could not read the app on the stack, so its copy of the values stays there until someone on the team updates the app's credentials.")
+		return
+	}
+	fields := rec.CredentialFields()
+	var failed bool
+	for _, n := range needs {
+		for _, f := range fields[n] {
+			if err := cl.DeleteAppCredential(ctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
+				failed = true
+			}
+		}
+	}
+	if failed {
+		s.renderCredentials(w, r, http.StatusOK, notice+" The stack did not delete every value; someone on the team should update the app's credentials.")
+		return
+	}
+	notice += " The stack deleted its copy for " + a.Name + "."
+	if _, err := cl.QueueInstall(ctx, appInput(installAction(a), appID, false, stateOf(r).account.Email)); err != nil {
+		notice += " " + a.Name + " now needs a credential: it keeps the old value only until it restarts, and someone on the team must pick another."
+	} else {
+		notice += " " + a.Name + " is being redeployed without it."
+	}
+	s.renderCredentials(w, r, http.StatusOK, notice)
+}

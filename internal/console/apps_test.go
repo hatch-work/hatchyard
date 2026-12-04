@@ -129,11 +129,11 @@ func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 	}
 	// The vault binding is active for this app, and the console records the need.
 	m, _ := f.e.store.MembershipOf(f.adminID)
-	b, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, credID, appRef(f.adminIn, appID))
+	b, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, credID, appRef(gwInstallID, appID))
 	if err != nil || b.State != vault.BindingActive {
 		t.Fatalf("binding %+v %v", b, err)
 	}
-	rows, _ := f.e.store.AppCreds(f.adminIn, appID)
+	rows, _ := f.e.store.AppCreds(m.TeamID, gwInstallID, appID)
 	if len(rows) != 1 || rows[0].Need != "openai" || rows[0].CredentialID != credID {
 		t.Fatalf("app creds %+v", rows)
 	}
@@ -330,7 +330,7 @@ func TestPersonalCredentialNeedsItsOwner(t *testing.T) {
 		t.Fatalf("pushed %v or queued before approval", f.g.secretPuts)
 	}
 	m, _ := f.e.store.MembershipOf(f.devID)
-	ref := appRef(f.devIn, appID)
+	ref := appRef(gwInstallID, appID)
 	if b, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, bossCred, ref); err != nil || b.State != vault.BindingRequested {
 		t.Fatalf("binding %+v %v", b, err)
 	}
@@ -361,11 +361,11 @@ func TestPersonalCredentialNeedsItsOwner(t *testing.T) {
 
 	// Update credentials keeps the approved one, pushes it and installs.
 	page = f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+appID, nil).Body.String()
-	if !strings.Contains(page, `value="`+bossCred+`" selected>Keep the one it uses now`) {
+	if !strings.Contains(page, `value="ask:`+bossCred+`" selected>Use boss@example.test&#39;s (approved)`) {
 		t.Fatalf("update form: %s", page)
 	}
 	tok = f.dev.csrf("/installs/" + f.devIn + "/apps/" + appID)
-	rec := f.dev.do("POST", "/installs/"+f.devIn+"/apps/"+appID+"/credentials", url.Values{"csrf": {tok}, "cred.openai": {bossCred}})
+	rec := f.dev.do("POST", "/installs/"+f.devIn+"/apps/"+appID+"/credentials", url.Values{"csrf": {tok}, "cred.openai": {"ask:" + bossCred}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("update credentials: %d %s", rec.Code, rec.Body.String())
 	}
@@ -449,10 +449,10 @@ func TestAppRemoveUpgradeAndForget(t *testing.T) {
 		t.Fatalf("forget: %d", c)
 	}
 	m, _ := f.e.store.MembershipOf(f.adminID)
-	if _, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, credID, appRef(f.adminIn, appID)); err == nil {
+	if _, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, credID, appRef(gwInstallID, appID)); err == nil {
 		t.Error("the binding outlived the app")
 	}
-	if rows, _ := f.e.store.AppCreds(f.adminIn, appID); len(rows) != 0 {
+	if rows, _ := f.e.store.AppCreds(m.TeamID, gwInstallID, appID); len(rows) != 0 {
 		t.Error("the console still records the app's credentials")
 	}
 	if rec := f.admin.do("GET", path, nil); rec.Code != http.StatusNotFound {
@@ -507,7 +507,7 @@ run:
     - { name: http, port: 8080, public: true }
 config:
   site_name:      { type: string, default: "Wiki", env: SITE_NAME, describe: "The site's name." }
-  admin_password: { type: string, env: ADMIN_PASSWORD, describe: "The first admin's password." }
+  admin_password: { type: string, secret: true, env: ADMIN_PASSWORD, describe: "The first admin's password." }
 sizes:
   small:  { cpu: 250m, memory: 256Mi }
   medium: { cpu: 500m, memory: 512Mi }
@@ -539,8 +539,8 @@ tools: none
 	if code != http.StatusSeeOther {
 		t.Fatalf("install: %d %s", code, appID)
 	}
-	if f.g.appInputs[0].Config["admin_password"] != pw {
-		t.Fatalf("the gateway got %+v", f.g.appInputs[0].Config)
+	if _, inConfig := f.g.appInputs[0].Config["admin_password"]; inConfig || len(f.g.secretPuts) != 1 || f.g.secretPuts[0] != (secretPut{App: appID, Name: "settings.admin_password", Value: pw}) {
+		t.Fatalf("the gateway got config %v and puts %d", f.g.appInputs[0].Config, len(f.g.secretPuts))
 	}
 	page := f.admin.do("GET", "/installs/"+f.adminIn+"/apps/"+appID, nil).Body.String()
 	if strings.Contains(page, pw) || !strings.Contains(page, "<dt>admin_password</dt><dd>set</dd>") {

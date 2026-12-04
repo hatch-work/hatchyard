@@ -579,6 +579,7 @@ type page struct {
 	Scope       string
 	OrphanCreds int
 	Waits       []waitRow
+	InUse       []waitRow
 	// Apps from recipes.
 	Recipes      []recipeRow
 	Recipe       *recipeRow

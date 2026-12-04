@@ -70,6 +70,8 @@ func credentialRoutes(s *Server) []credRoute {
 		{"GET /credentials/{id}/delete", s.credentialDeletePage},
 		{"POST /credentials/{id}/delete", s.credentialDelete},
 		{"POST /credentials/{id}/approve", s.credentialApprove},
+		{"POST /credentials/{id}/decline", s.credentialDecline},
+		{"POST /credentials/{id}/revoke", s.credentialRevoke},
 	}
 }
 
@@ -180,9 +182,15 @@ func (s *Server) renderCredentials(w http.ResponseWriter, r *http.Request, statu
 	if orphans > 0 && p.TeamAdmin {
 		p.OrphanCreds = orphans
 	}
-	if p.Waits, err = s.waitingRows(r); err != nil {
+	waiting, err := s.vault.Waiting(r.Context(), member(r))
+	if err != nil {
 		panic(err)
 	}
+	inUse, err := s.vault.InUse(r.Context(), member(r))
+	if err != nil {
+		panic(err)
+	}
+	p.Waits, p.InUse = s.ownerRows(r, waiting), s.ownerRows(r, inUse)
 	s.render(w, status, "credentials", p)
 }
 

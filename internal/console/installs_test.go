@@ -50,6 +50,10 @@ type fakeGateway struct {
 	secretPuts []secretPut
 	secretDels []string // <app>/<name>
 	appDeletes []string
+	// putFailAfter, when set to n, lets n-1 more secret PUTs through and
+	// fails the next ones; appDeleteRefuse fails DELETE /api/apps/{id}.
+	putFailAfter    int
+	appDeleteRefuse int
 }
 
 // secretPut is one PUT /api/apps/{id}/secrets/{name} the fake saw.
@@ -211,6 +215,11 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 	mux.HandleFunc("DELETE /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.appDeleteRefuse != 0 {
+			w.WriteHeader(g.appDeleteRefuse)
+			json.NewEncoder(w).Encode(map[string]string{"error": "refused by the fake"})
+			return
+		}
 		for i, a := range g.apps {
 			if a.ID == r.PathValue("id") {
 				g.apps = append(g.apps[:i], g.apps[i+1:]...)
@@ -229,6 +238,14 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		json.NewDecoder(r.Body).Decode(&body)
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.putFailAfter != 0 {
+			if g.putFailAfter == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				json.NewEncoder(w).Encode(map[string]string{"error": "the secret store is down"})
+				return
+			}
+			g.putFailAfter--
+		}
 		g.secretPuts = append(g.secretPuts, secretPut{App: r.PathValue("id"), Name: r.PathValue("name"), Value: body.Value})
 		for i := range g.apps {
 			if g.apps[i].ID == r.PathValue("id") && !slices.Contains(g.apps[i].Credentials, r.PathValue("name")) {

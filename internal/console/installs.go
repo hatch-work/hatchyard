@@ -326,10 +326,10 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	if apps, err := c.ListApps(ctx); err == nil {
 		p.AppsRead = true
 		for _, a := range apps[:min(len(apps), maxApps)] {
-			p.Apps = append(p.Apps, s.appRowOf(a))
+			p.Apps = append(p.Apps, s.appRowOf(r, in, a))
 		}
 	}
-	p.CanDeploy = canDeploy(r)
+	p.CanDeploy = s.canDeploy(r)
 	if errB == nil {
 		p.BundlesRead = true
 		for _, b := range bundles[:min(len(bundles), overviewBundles)] {

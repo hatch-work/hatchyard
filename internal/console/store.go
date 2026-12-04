@@ -177,20 +177,32 @@ ALTER TABLE invites ADD COLUMN withdrawn_at TEXT;
 -- Bindings record who made them active (vault.SchemaV2, frozen).
 ` + vault.SchemaV2,
 	`
--- Which credential each app installed from a recipe uses, per need: the
--- console's record of need -> credential id (never a value). The vault's
--- binding for the same credential and app reference says whether it is
--- active or waits for its owner.
+-- Apps a team installed from recipes, by stack: the gateway's own install
+-- id, so every console install of one gateway (one per account) sees the
+-- same record. Only the team that made the record may change the app.
+CREATE TABLE stack_apps (
+  team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  stack_id   TEXT NOT NULL,                 -- the gateway's install id
+  app_id     TEXT NOT NULL,                 -- the gateway's app id
+  app_name   TEXT NOT NULL,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, stack_id, app_id)
+);
+
+-- Which credential each of those apps uses, per need: need -> credential
+-- id, never a value. A row exists only once its values reached the stack;
+-- a request waiting for an owner lives in the vault's bindings alone.
 CREATE TABLE app_credentials (
-  install_id    TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
-  app_id        TEXT NOT NULL,              -- the gateway's app id
-  app_name      TEXT NOT NULL,
+  team_id       INTEGER NOT NULL,
+  stack_id      TEXT NOT NULL,
+  app_id        TEXT NOT NULL,
   need          TEXT NOT NULL,              -- the recipe's needs[].as
   credential_id TEXT NOT NULL,
-  team_id       INTEGER NOT NULL,
   created_by    INTEGER,
   created_at    TEXT NOT NULL,
-  PRIMARY KEY (install_id, app_id, need)
+  PRIMARY KEY (team_id, stack_id, app_id, need),
+  FOREIGN KEY (team_id, stack_id, app_id) REFERENCES stack_apps(team_id, stack_id, app_id) ON DELETE CASCADE
 );
 `,
 }

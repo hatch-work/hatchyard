@@ -1,4 +1,4 @@
-{{define "pill"}}{{if .App}}<span class="pill pill-{{appTone .App.State}}">{{.App.State}}</span>{{end}}{{end}}
+{{define "pill"}}{{if .App}}<span class="pill pill-{{appTone .App.State}}">{{.App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-bad">needs a credential</span>{{end}}{{end}}{{end}}
 {{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Open</a>{{break}}{{end}}{{end}}{{end}}
 {{define "content"}}{{template "stacktabs" .}}
 {{with .App}}<div class="cols">
@@ -10,6 +10,8 @@
       <dt>Address</dt><dd>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}<span class="muted">None yet. It appears once the app is running.</span>{{end}}</dd>
       <dt>Last change</dt><dd>{{.Updated}}</dd>
     </dl>
+    {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}
+    {{if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
     {{if $.Refresh}}<p class="hint">This page refreshes every 5 seconds while the app changes.</p>{{end}}
   </section>
@@ -28,10 +30,16 @@
       {{range .Creds}}<tr><td><code>{{.Need}}</code></td><td>{{.TypeTitle}}</td><td>{{.Label}}</td><td><span class="pill pill-{{appTone .State}}">{{.State}}</span></td></tr>
       {{end}}
     </table></div>{{else}}<p class="hint">This app uses no credentials from your team.</p>{{end}}
-    {{if and $.CanDeploy $.NeedFields}}<h3>Change or refresh</h3>
+    {{if and $.CanDeploy (or $.NeedFields $.ConfigFields)}}<h3>Change or refresh</h3>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/credentials" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       {{template "needs" $}}
+      {{range $.ConfigFields}}<div class="field">
+        <label for="{{.Input}}">{{.Name}}</label>
+        <input id="{{.Input}}" type="password" name="{{.Input}}" autocomplete="new-password">
+        <p class="help">Leave it empty to keep the value the app has. A new one goes straight to the stack and is never shown.</p>
+      </div>
+      {{end}}
       <p class="help">The console sends the values to the stack again and redeploys the app, so a replaced or newly approved credential takes effect.</p>
       <button type="submit" class="btn-secondary">Update credentials</button>
     </form>{{end}}
