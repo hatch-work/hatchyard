@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	defaultWait = 20 * time.Minute
+	defaultWait = 50 * time.Second
+	maxWait     = 300 * time.Second
+	logWindow   = 256 << 10
 	logLines    = 50
 	maxBody     = 1 << 20
 )
@@ -44,7 +46,7 @@ type Executor struct {
 	HTTP *http.Client
 	// Poll is how often Jenkins is asked while waiting; 0 means 5 s.
 	Poll time.Duration
-	// Wait caps build_wait; 0 means 20 minutes.
+	// Wait, when set, replaces the wait asked for by the caller (for tests).
 	Wait time.Duration
 }
 
@@ -59,6 +61,8 @@ type args struct {
 	QueueID      int    `json:"queue_id"`
 	Job          string `json:"job"`
 	Number       int    `json:"number"`
+	// TimeoutSeconds is how long build_wait waits in one call.
+	TimeoutSeconds int `json:"timeout_seconds"`
 }
 
 var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 60 * time.Second}
@@ -196,9 +200,12 @@ func (c *client) wait(ctx context.Context, a args) (json.RawMessage, error) {
 	if poll <= 0 {
 		poll = 5 * time.Second
 	}
-	limit := c.exec.Wait
-	if limit <= 0 {
-		limit = defaultWait
+	limit := defaultWait
+	if a.TimeoutSeconds > 0 {
+		limit = min(time.Duration(a.TimeoutSeconds)*time.Second, maxWait)
+	}
+	if c.exec.Wait > 0 {
+		limit = c.exec.Wait
 	}
 	deadline := time.Now().Add(limit)
 	sleep := func() error {
@@ -209,8 +216,17 @@ func (c *client) wait(ctx context.Context, a args) (json.RawMessage, error) {
 			return nil
 		}
 	}
-	timedOut := func(what string) error {
-		return fmt.Errorf("%s did not finish within %d minutes; ask again with jenkins.build_wait or read jenkins.build_status", what, int(limit.Minutes()))
+	// Still going when the time is up: say so, so the caller asks again with
+	// the same id instead of giving up.
+	running := func(extra map[string]any) (json.RawMessage, error) {
+		out := map[string]any{"state": "running", "hint": "call build_wait again with the same id"}
+		if a.QueueID > 0 {
+			out["queue_id"] = a.QueueID
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return json.Marshal(out)
 	}
 
 	number := a.Number
@@ -239,7 +255,7 @@ func (c *client) wait(ctx context.Context, a args) (json.RawMessage, error) {
 			break
 		}
 		if time.Now().After(deadline) {
-			return nil, timedOut("the build did not leave the queue and")
+			return running(map[string]any{"waiting_for": "an executor"})
 		}
 		if err := sleep(); err != nil {
 			return nil, err
@@ -264,12 +280,12 @@ func (c *client) wait(ctx context.Context, a args) (json.RawMessage, error) {
 		if !b.Building && b.Result != nil {
 			tail, _ := c.logTail(ctx, buildPath)
 			return json.Marshal(map[string]any{
-				"job": job, "number": number, "result": *b.Result, "duration_ms": b.Duration,
+				"state": "finished", "job": job, "number": number, "result": *b.Result, "duration_ms": b.Duration,
 				"url": c.base + buildPath + "/", "log_tail": tail,
 			})
 		}
 		if time.Now().After(deadline) {
-			return nil, timedOut(fmt.Sprintf("run %d of %s", number, job))
+			return running(map[string]any{"job": job, "number": number, "waiting_for": "the build to finish"})
 		}
 		if err := sleep(); err != nil {
 			return nil, err
@@ -277,13 +293,32 @@ func (c *client) wait(ctx context.Context, a args) (json.RawMessage, error) {
 	}
 }
 
-// logTail is the last lines of a run's console output.
+// logTail is the last lines of a run's console output. The log may be far
+// larger than the gateway reads, so only its final window is fetched: a first
+// request past the end learns the size from X-Text-Size, a second reads from
+// size minus the window.
 func (c *client) logTail(ctx context.Context, buildPath string) (string, error) {
-	_, _, data, err := c.do(ctx, "GET", buildPath+"/consoleText", nil)
+	path := buildPath + "/logText/progressiveText"
+	_, hdr, _, err := c.do(ctx, "GET", path, url.Values{"start": {strconv.FormatInt(1<<60, 10)}})
 	if err != nil {
 		return "", err
 	}
-	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	start := int64(0)
+	if size, err := strconv.ParseInt(hdr.Get("X-Text-Size"), 10, 64); err == nil && size > logWindow {
+		start = size - logWindow
+	}
+	_, _, data, err := c.do(ctx, "GET", path, url.Values{"start": {strconv.FormatInt(start, 10)}})
+	if err != nil {
+		return "", err
+	}
+	text := string(data)
+	if start > 0 {
+		// The window starts mid-line; drop the partial first line.
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			text = text[i+1:]
+		}
+	}
+	lines := strings.Split(strings.TrimRight(text, "\r\n"), "\n")
 	if len(lines) > logLines {
 		lines = lines[len(lines)-logLines:]
 	}

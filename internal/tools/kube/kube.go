@@ -15,13 +15,17 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"io/fs"
 	"os"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	bundlesfs "github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
@@ -95,7 +99,7 @@ func Bundle() gateway.Bundle {
 			{Name: "kube.workloads_list", Description: "List the deployments, stateful sets and pods in a namespace with their readiness.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `},"required":["namespace"]}`), Upstream: up("workloads_list")},
 			{Name: "kube.pod_logs", Description: "Read the last lines of a pod's log (at most 2000 lines).", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `,"pod":{"type":"string"},"container":{"type":"string","description":"Only when the pod has several"},"tail":{"type":"integer","description":"How many lines, default 200"}},"required":["namespace","pod"]}`), Upstream: up("pod_logs")},
 			{Name: "kube.deployment_restart", Description: "Restart a deployment by rolling its pods, the way kubectl rollout restart does.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `,"name":{"type":"string","description":"The deployment"}},"required":["namespace","name"]}`), Upstream: up("deployment_restart")},
-			{Name: "kube.ingress_hosts", Description: "List the public https URLs of what runs in a namespace, from its Ingress hosts.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `},"required":["namespace"]}`), Upstream: up("ingress_hosts")},
+			{Name: "kube.ingress_hosts", Description: "List the public URLs of what runs in an application namespace, from its Ingress hosts.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `},"required":["namespace"]}`), Upstream: up("ingress_hosts")},
 		},
 		Scopes: map[string][]string{
 			"read":    {"kube.namespaces_list", "kube.workloads_list", "kube.pod_logs", "kube.ingress_hosts"},
@@ -138,6 +142,9 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, _ strin
 	case "ingress_hosts":
 		if err := needName("namespace", a.Namespace); err != nil {
 			return nil, err
+		}
+		if systemNamespace(a.Namespace) {
+			return nil, fmt.Errorf("%s is one of the stack's own namespaces, not an application's; its addresses are not listed here", a.Namespace)
 		}
 		urls, err := e.IngressURLs(ctx, a.Namespace)
 		if err != nil {
@@ -360,8 +367,21 @@ func (e *Executor) workloads(ctx context.Context, ns string) (json.RawMessage, e
 	return json.Marshal(out)
 }
 
-// IngressURLs returns https://<host> for every host of every Ingress rule in
-// a namespace, sorted and without repeats; an empty list when there are none.
+// systemNamespace reports whether ns is the cluster's, the gateway's or the
+// namespace of a bundle in the catalog (each bundle installs into one named
+// after it).
+func systemNamespace(ns string) bool {
+	if ns == "hatchyard" || strings.HasPrefix(ns, "kube-") {
+		return true
+	}
+	_, err := fs.Stat(bundlesfs.FS, path.Join(ns, "hatchyard.yaml"))
+	return err == nil
+}
+
+// IngressURLs returns a URL for every host of every Ingress rule in a
+// namespace, sorted and without repeats: https when the Ingress has a TLS
+// entry for the host, http when it has none. An empty list when there are
+// no Ingresses.
 func (e *Executor) IngressURLs(ctx context.Context, ns string) ([]string, error) {
 	data, err := e.do(ctx, "GET", "/apis/networking.k8s.io/v1/namespaces/"+url.PathEscape(ns)+"/ingresses", "", nil, "")
 	if err != nil {
@@ -373,23 +393,35 @@ func (e *Executor) IngressURLs(ctx context.Context, ns string) ([]string, error)
 				Rules []struct {
 					Host string `json:"host"`
 				} `json:"rules"`
+				TLS []struct {
+					Hosts []string `json:"hosts"`
+				} `json:"tls"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, fmt.Errorf("the cluster's answer was not understood")
 	}
-	seen := map[string]bool{}
-	urls := []string{}
+	secure := map[string]bool{} // host -> some Ingress terminates TLS for it
 	for _, it := range list.Items {
 		for _, r := range it.Spec.Rules {
 			if r.Host == "" || strings.Contains(r.Host, "*") {
 				continue
 			}
-			if u := "https://" + r.Host; !seen[u] {
-				seen[u] = true
-				urls = append(urls, u)
+			secure[r.Host] = secure[r.Host]
+			for _, t := range it.Spec.TLS {
+				if len(t.Hosts) == 0 || slices.Contains(t.Hosts, r.Host) {
+					secure[r.Host] = true
+				}
 			}
+		}
+	}
+	urls := []string{}
+	for h, tls := range secure {
+		if tls {
+			urls = append(urls, "https://"+h)
+		} else {
+			urls = append(urls, "http://"+h)
 		}
 	}
 	sort.Strings(urls)

@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultTimeout = 300 * time.Second
+	defaultTimeout = 50 * time.Second
 	maxTimeout     = 600 * time.Second
 	maxBody        = 1 << 20
 )
@@ -54,7 +54,9 @@ type deployArgs struct {
 	Path      string `json:"path"`
 	Namespace string `json:"namespace"`
 	Revision  string `json:"revision"`
-	Timeout   int    `json:"timeout"`
+	Timeout   int    `json:"timeout_seconds"`
+	// OldTimeout is the former name of the argument.
+	OldTimeout int `json:"timeout"`
 }
 
 func (a *deployArgs) validate() error {
@@ -79,6 +81,9 @@ func (a *deployArgs) validate() error {
 	}
 	if strings.ContainsAny(a.Revision, " \t\n") || len(a.Revision) > 200 {
 		return fmt.Errorf("revision must be a branch or tag name")
+	}
+	if a.Timeout <= 0 {
+		a.Timeout = a.OldTimeout
 	}
 	if a.Timeout <= 0 {
 		a.Timeout = int(defaultTimeout.Seconds())
@@ -211,6 +216,9 @@ func (c *client) do(ctx context.Context, method, path string, body any) (int, []
 
 type appStatus struct {
 	Status struct {
+		OperationState struct {
+			Phase string `json:"phase"`
+		} `json:"operationState"`
 		Health struct {
 			Status string `json:"status"`
 		} `json:"health"`
@@ -223,11 +231,19 @@ type appStatus struct {
 
 func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessage, error) {
 	path := "/api/v1/applications/" + url.PathEscape(a.Name)
-	status, _, err := c.do(ctx, "GET", path, nil)
+	status, existing, err := c.do(ctx, "GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
 	created := false
+	// A second call after a wait ran out finds the application and, when its
+	// sync is still running, only waits for it.
+	syncing := false
+	if status != 404 {
+		var cur appStatus
+		json.Unmarshal(existing, &cur)
+		syncing = cur.Status.OperationState.Phase == "Running"
+	}
 	if status == 404 {
 		app := map[string]any{
 			"metadata": map[string]any{"name": a.Name},
@@ -243,8 +259,10 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		}
 		created = true
 	}
-	if _, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false}); err != nil {
-		return nil, err
+	if !syncing {
+		if _, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false}); err != nil {
+			return nil, err
+		}
 	}
 	poll := c.exec.Poll
 	if poll <= 0 {
@@ -259,7 +277,7 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		}
 		json.Unmarshal(data, &last)
 		if last.Status.Health.Status == "Healthy" && last.Status.Sync.Status == "Synced" {
-			out := map[string]any{"name": a.Name, "created": created, "health": "Healthy", "sync": "Synced", "revision": last.Status.Sync.Revision, "namespace": a.Namespace}
+			out := map[string]any{"state": "healthy", "name": a.Name, "created": created, "health": "Healthy", "sync": "Synced", "revision": last.Status.Sync.Revision, "namespace": a.Namespace}
 			if c.exec.URLs != nil {
 				if urls, err := c.exec.URLs(ctx, a.Namespace); err == nil && len(urls) > 0 {
 					out["urls"] = urls
@@ -271,7 +289,11 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 			return nil, fmt.Errorf("application %s is Degraded after the sync; read argocd.app_get for the resources that failed", a.Name)
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("application %s did not become healthy within %d seconds (last seen: health %s, sync %s)", a.Name, a.Timeout, orUnknown(last.Status.Health.Status), orUnknown(last.Status.Sync.Status))
+			return json.Marshal(map[string]any{
+				"state": "in progress", "name": a.Name, "created": created, "namespace": a.Namespace,
+				"health": orUnknown(last.Status.Health.Status), "sync": orUnknown(last.Status.Sync.Status),
+				"hint": "call deploy_and_wait again with the same arguments to keep waiting; it will not create or sync twice",
+			})
 		}
 		select {
 		case <-ctx.Done():

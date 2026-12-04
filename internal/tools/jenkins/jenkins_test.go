@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ type fakeJenkins struct {
 	result                  string
 	auth, queries           []string
 	queueGone, queueCancels bool
+	log                     string // the console text; default 80 short lines
 }
 
 func (f *fakeJenkins) handler() http.Handler {
@@ -58,12 +60,21 @@ func (f *fakeJenkins) handler() http.Handler {
 				return
 			}
 			w.Write([]byte(`{"number":7,"building":true,"result":null}`))
-		case r.URL.Path == "/job/build/7/consoleText":
-			var b strings.Builder
-			for i := 1; i <= 80; i++ {
-				fmt.Fprintf(&b, "line %d\n", i)
+		case r.URL.Path == "/job/build/7/logText/progressiveText":
+			text := f.log
+			if text == "" {
+				var b strings.Builder
+				for i := 1; i <= 80; i++ {
+					fmt.Fprintf(&b, "line %d\n", i)
+				}
+				text = b.String()
 			}
-			w.Write([]byte(b.String()))
+			start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+			w.Header().Set("X-Text-Size", strconv.Itoa(len(text)))
+			if start > int64(len(text)) {
+				start = int64(len(text))
+			}
+			w.Write([]byte(text[start:]))
 		default:
 			w.WriteHeader(404)
 		}
@@ -153,13 +164,41 @@ func TestBuildWaitByRunNumberSkipsTheQueue(t *testing.T) {
 	}
 }
 
-func TestBuildWaitGivesUpAfterTheLimit(t *testing.T) {
+func TestBuildWaitStillRunningAsksTheCallerToCallAgain(t *testing.T) {
 	f := &fakeJenkins{queuePolls: 1, buildPolls: 100000, result: "SUCCESS"}
 	srv := httptest.NewServer(f.handler())
 	defer srv.Close()
-	_, err := run(t, &Executor{Poll: time.Millisecond, Wait: 30 * time.Millisecond}, srv, "build_wait", `{"queue_id":42}`)
-	if err == nil || !strings.Contains(err.Error(), "did not finish") {
-		t.Fatalf("err = %v", err)
+	m, err := run(t, &Executor{Poll: time.Millisecond, Wait: 30 * time.Millisecond}, srv, "build_wait", `{"queue_id":42}`)
+	if err != nil || m["state"] != "running" || m["queue_id"] != float64(42) || m["number"] != float64(7) || !strings.Contains(m["hint"].(string), "call build_wait again") {
+		t.Fatalf("m=%v err=%v", m, err)
+	}
+	// Still queued: the same answer, with the queue id.
+	g := &fakeJenkins{queuePolls: 100000}
+	srv2 := httptest.NewServer(g.handler())
+	defer srv2.Close()
+	m, err = run(t, &Executor{Poll: time.Millisecond, Wait: 30 * time.Millisecond}, srv2, "build_wait", `{"queue_id":42}`)
+	if err != nil || m["state"] != "running" || m["queue_id"] != float64(42) {
+		t.Fatalf("queued: m=%v err=%v", m, err)
+	}
+}
+
+func TestBuildWaitTailComesFromTheEndOfAHugeLog(t *testing.T) {
+	var b strings.Builder
+	for b.Len() < 2<<20 {
+		b.WriteString("a long line of build output that goes on and on, line after line\n")
+	}
+	b.WriteString("ERROR: the push was refused\n")
+	f := &fakeJenkins{queuePolls: 1, buildPolls: 1, result: "FAILURE", log: b.String()}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	m, err := run(t, &Executor{Poll: time.Millisecond}, srv, "build_wait", `{"queue_id":42}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := m["log_tail"].(string)
+	lines := strings.Split(tail, "\n")
+	if len(lines) != 50 || lines[49] != "ERROR: the push was refused" {
+		t.Fatalf("tail has %d lines, last %q", len(lines), lines[len(lines)-1])
 	}
 }
 

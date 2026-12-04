@@ -74,16 +74,17 @@
     auth: { secret: admin-basic }
 
 - name: build_wait
-  description: Wait for a started build to finish (up to 20 minutes) and return its result, build number and the last 50 log lines; give the queue_id from build_start.
+  description: Wait up to timeout_seconds (default 50, at most 300) for a started build and return its result, build number and last 50 log lines, or state running, in which case call it again with the same id.
   input_schema:
     type: object
     properties:
       queue_id: { type: integer, description: "The queue_id that build_start returned" }
       job: { type: string, description: "The job, default build; only with number" }
       number: { type: integer, description: "A run number to wait for instead of a queue_id" }
+      timeout_seconds: { type: integer, description: "Seconds to wait in this call, default 50, at most 300" }
   upstream:
     kind: jenkins
     op: build_wait
     url: "https://{{ .Host }}"
     auth: { secret: admin-basic }
-    timeout_seconds: 1260
+    timeout_seconds: 330

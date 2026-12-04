@@ -77,14 +77,17 @@ to see the bundles on this gateway and the tools its own key can call.
   issues; read the combined CI status of a commit.
 - **Gitea, write:** create repositories, files and branches; commit many files in
   one commit, including deletions; delete a file; fork a repository; open, edit
-  and merge pull requests; review a pull request; create issues and comments.
+  and merge pull requests; comment on or request changes in a pull request (an AI
+  cannot approve one; a person does that); create issues and comments.
 - **Builds (Jenkins):** list jobs and runs, read a run and its console log,
   start a build for a commit (it returns a `queue_id`), and wait for that build
-  to finish with `build_wait`, which returns the result, the build number and the
-  last 50 log lines.
+  with `build_wait`, which returns the result, the build number and the last 50
+  log lines. It waits 50 seconds by default (at most 300); if it says the state is
+  `running`, the AI calls it again with the same id.
 - **Deploys (ArgoCD):** list and read applications, create and sync them, and
-  `deploy_and_wait`, which waits until the app is healthy and returns its public
-  URLs. `app_history` lists past deployments; `app_rollback` redeploys one and
+  `deploy_and_wait`, which waits (50 seconds by default, at most 600; call it
+  again if it says `in progress`) until the app is healthy and returns its
+  public URLs. `app_history` lists past deployments; `app_rollback` redeploys one and
   turns auto-sync off, because ArgoCD refuses a rollback while it is on;
   `app_autosync` turns it back on.
 - **Cluster:** list namespaces and workloads, read a pod's log, restart a

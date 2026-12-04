@@ -55,9 +55,9 @@ func fakeAPI(t *testing.T, log *[]seen) *httptest.Server {
 		w.WriteHeader(403)
 		w.Write([]byte(`{"kind":"Status","message":"pods \"x\" is forbidden: User \"system:serviceaccount:hatchyard:hatchyard-gateway\" cannot get resource \"pods/log\" in API group \"\" in the namespace \"locked\""}`))
 	})
-	mux.HandleFunc("/apis/networking.k8s.io/v1/namespaces/gitea/ingresses", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/apis/networking.k8s.io/v1/namespaces/acme-site/ingresses", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
-		w.Write([]byte(`{"items":[{"spec":{"rules":[{"host":"site.example.com"},{"host":"*.wild.example.com"}]}},{"spec":{"rules":[{"host":"api.example.com"},{"host":"site.example.com"},{}]}}]}`))
+		w.Write([]byte(`{"items":[{"spec":{"tls":[{"hosts":["site.example.com"]}],"rules":[{"host":"site.example.com"},{"host":"*.wild.example.com"}]}},{"spec":{"rules":[{"host":"api.example.com"},{"host":"site.example.com"},{}]}}]}`))
 	})
 	mux.HandleFunc("/apis/apps/v1/namespaces/gitea/deployments/gitea", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
@@ -194,16 +194,21 @@ func TestDeploymentRestartRefusesReservedNamespaces(t *testing.T) {
 
 func TestIngressHostsListsHttpsUrls(t *testing.T) {
 	e, log := newExec(t, "")
-	m, _, err := call(t, e, "ingress_hosts", `{"namespace":"gitea"}`)
+	m, _, err := call(t, e, "ingress_hosts", `{"namespace":"acme-site"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	urls, _ := m["urls"].([]any)
-	if len(urls) != 2 || urls[0] != "https://api.example.com" || urls[1] != "https://site.example.com" {
+	if len(urls) != 2 || urls[0] != "http://api.example.com" || urls[1] != "https://site.example.com" {
 		t.Fatalf("urls = %v", m)
 	}
-	if got := (*log)[len(*log)-1]; got.method != "GET" || got.path != "/apis/networking.k8s.io/v1/namespaces/gitea/ingresses" {
+	if got := (*log)[len(*log)-1]; got.method != "GET" || got.path != "/apis/networking.k8s.io/v1/namespaces/acme-site/ingresses" {
 		t.Fatalf("request = %+v", got)
+	}
+	for _, ns := range []string{"kube-system", "hatchyard", "gitea", "argocd", "jenkins"} {
+		if _, _, err := call(t, e, "ingress_hosts", `{"namespace":"`+ns+`"}`); err == nil || !strings.Contains(err.Error(), "stack's own") {
+			t.Errorf("%s: err = %v", ns, err)
+		}
 	}
 	if _, _, err := call(t, e, "ingress_hosts", `{}`); err == nil {
 		t.Fatal("missing namespace accepted")

@@ -122,6 +122,9 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 			}
 		}
 	}
+	if err := refuseApproval(up.Method, up.Path, body); err != nil {
+		return nil, err
+	}
 	if i := strings.Index(path, "{"); i >= 0 {
 		if j := strings.Index(path[i:], "}"); j > 0 {
 			return nil, fmt.Errorf("argument %q is required", path[i+1:i+j])
@@ -257,4 +260,23 @@ func scrub(s, secret string) string {
 		return s
 	}
 	return strings.ReplaceAll(s, secret, "[redacted]")
+}
+
+// refuseApproval stops an AI from approving a pull request: a review posted
+// to .../pulls/{index}/reviews may comment or request changes, but an approval
+// has to come from a person.
+func refuseApproval(method, path string, body []byte) error {
+	if method != http.MethodPost || !strings.HasSuffix(path, "/pulls/{index}/reviews") || body == nil {
+		return nil
+	}
+	var b struct {
+		Event string `json:"event"`
+	}
+	if json.Unmarshal(body, &b) != nil {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(b.Event)), "APPROVE") {
+		return errors.New("an AI may not approve a pull request; post a COMMENT or REQUEST_CHANGES review and ask a person to approve")
+	}
+	return nil
 }

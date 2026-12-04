@@ -143,11 +143,37 @@ func TestDeployAndWaitSkipsCreateForAnExistingApp(t *testing.T) {
 	}
 }
 
-func TestDeployAndWaitTimesOutWithTheLastHealth(t *testing.T) {
-	_, srv := newFake(t, 1000)
-	_, err := deploy(t, srv, `{"name":"site","repo_url":"https://gitea.example/a/b.git","path":".","namespace":"n","timeout":1}`, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "did not become healthy") || !strings.Contains(err.Error(), "Progressing") {
-		t.Fatalf("timeout error = %v", err)
+func TestDeployAndWaitTimesOutAsInProgressAndAskingAgainDoesNotRepeatWork(t *testing.T) {
+	f, srv := newFake(t, 1000)
+	args := `{"name":"site","repo_url":"https://gitea.example/a/b.git","path":".","namespace":"n","timeout_seconds":1}`
+	out, err := deploy(t, srv, args, 5*time.Second)
+	if err != nil || out["state"] != "in progress" || out["health"] != "Progressing" || !strings.Contains(out["hint"].(string), "again") {
+		t.Fatalf("first call = %v %v", out, err)
+	}
+	if len(f.apps) != 1 || f.syncs != 1 {
+		t.Fatalf("apps=%d syncs=%d", len(f.apps), f.syncs)
+	}
+	out, err = deploy(t, srv, args, 5*time.Second)
+	if err != nil || out["state"] != "in progress" || out["created"] != false || len(f.apps) != 1 {
+		t.Fatalf("second call = %v %v apps=%d", out, err, len(f.apps))
+	}
+}
+
+func TestDeployAndWaitDoesNotSyncAgainWhileASyncIsRunning(t *testing.T) {
+	syncs := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST":
+			syncs++
+			w.Write([]byte(`{}`))
+		default:
+			w.Write([]byte(`{"status":{"operationState":{"phase":"Running"},"health":{"status":"Progressing"},"sync":{"status":"OutOfSync"}}}`))
+		}
+	}))
+	defer srv.Close()
+	out, err := deploy(t, srv, `{"name":"site","repo_url":"https://gitea.example/a/b.git","path":".","namespace":"n","timeout_seconds":1}`, 5*time.Second)
+	if err != nil || out["state"] != "in progress" || syncs != 0 {
+		t.Fatalf("out=%v err=%v syncs=%d", out, err, syncs)
 	}
 }
 
