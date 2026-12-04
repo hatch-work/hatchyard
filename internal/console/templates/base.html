@@ -52,7 +52,7 @@
 <header class="page-head">
   <div class="page-head-text">
     {{if or .Nav.Team .Nav.Stack}}<p class="context">{{if .Nav.Team}}<span>Team {{.Nav.Team}}</span>{{end}}{{if and .Nav.Team .Nav.Stack}}<span class="sep" aria-hidden="true">·</span>{{end}}{{if .Nav.Stack}}<span>Stack {{.Nav.Stack}}</span>{{end}}</p>{{end}}
-    <div class="title-row"><h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>
+    <div class="title-row">{{if .TitleIcon}}<img class="app-icon app-icon-lg" src="{{.TitleIcon}}" alt="" width="48" height="48">{{end}}<h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>
   </div>
   <div class="page-actions">{{block "actions" .}}{{end}}</div>
 </header>
@@ -99,6 +99,10 @@
 {{end}}
 
 {{define "wordmark"}}<a class="wordmark" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.75C8.4 2.75 5.25 8.1 5.25 13.1C5.25 17.6 8.3 21.25 12 21.25C15.7 21.25 18.75 17.6 18.75 13.1C18.75 8.1 15.6 2.75 12 2.75Z"/><path d="M5.6 12.4L8.3 14.3L10.5 11.6L13 14.1L15.4 11.6L18.4 13.7"/></svg>Hatchyard</a>{{end}}
+
+{{define "appicon"}}{{if .Icon}}<img class="app-icon" src="{{.Icon}}" alt="" width="40" height="40" loading="lazy">{{else}}<span class="app-icon app-icon-blank" aria-hidden="true"></span>{{end}}{{end}}
+
+{{define "verified"}}<span class="badge-verified" title="Reviewed by Hatch Work and shipped inside Hatchyard: the project's own image, pinned by digest, running as its own non-root user."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5l2.4 1.7 2.9-.2.9 2.8 2.4 1.7-.9 2.8.9 2.8-2.4 1.7-.9 2.8-2.9-.2L12 21.5l-2.4-1.7-2.9.2-.9-2.8-2.4-1.7.9-2.8-.9-2.8 2.4-1.7.9-2.8 2.9.2z"/><path d="M8.5 12.2l2.3 2.3 4.7-4.9"/></svg>Verified</span>{{end}}
 
 {{define "check"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>{{end}}
 

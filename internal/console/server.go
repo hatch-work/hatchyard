@@ -102,7 +102,12 @@ type Server struct {
 	// recipeNames lists it sorted.
 	recipes     map[string]*recipes.Recipe
 	recipeNames []string
-	vault       *vault.Vault
+	// assetHashes version the marketplace's icon and screenshot addresses.
+	assetHashes map[string]string
+	// templates are the stack templates the marketplace lists first. The
+	// template format lands separately; until then the list is empty.
+	templates []marketItem
+	vault     *vault.Vault
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
@@ -137,7 +142,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the embedded marketplace is broken: %w", err)
 	}
-	recs, err := recipes.LoadAll(recipesfs.FS, recipes.BuiltinTypes)
+	recs, err := recipes.LoadShipped(recipesfs.FS, recipes.BuiltinTypes)
 	if err != nil {
 		return nil, fmt.Errorf("the embedded recipes are broken: %w", err)
 	}
@@ -167,6 +172,9 @@ func New(cfg Config) (*Server, error) {
 		s.recipeNames = append(s.recipeNames, n)
 	}
 	sort.Strings(s.recipeNames)
+	if err := s.loadAssetHashes(); err != nil {
+		return nil, fmt.Errorf("the embedded marketplace listings are broken: %w", err)
+	}
 	if cfg.Provision != nil {
 		if err := checkProvision(cfg.Provision); err != nil {
 			return nil, err
@@ -215,7 +223,7 @@ func New(cfg Config) (*Server, error) {
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
-		"apps", "app_new", "app", "apps_cleanup", "map"} {
+		"apps", "app_new", "app", "apps_cleanup", "map", "market_app"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -327,6 +335,10 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 			w.Write(body)
 		})
 	}
+	// Marketplace icons and screenshots, from the binary. They are the
+	// same for everyone, so they need no session and may be cached.
+	handle("GET /marketplace/assets/{recipe}/{file}", s.recipeAsset)
+	handle("GET /marketplace/assets/tools/{bundle}/{file}", s.toolAsset)
 	handle("GET /setup", s.setupPage)
 	handle("POST /setup", s.setupSubmit)
 	handle("GET /signin", s.signInPage)
@@ -594,6 +606,13 @@ type page struct {
 	MaxAppName   int
 	// Stack map.
 	Map *stackMap
+	// TitleIcon is an icon drawn next to the page title.
+	TitleIcon string
+	// The marketplace: templates first, then building blocks (apps), and
+	// one item's own page.
+	Templates []cardRow
+	Blocks    []cardRow
+	Item      *itemView
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
 	// Nav is the sidebar and page header; render fills it in.

@@ -1,0 +1,56 @@
+{{define "pill"}}{{if .Item.Verified}}{{template "verified"}}{{end}}{{end}}
+{{define "actions"}}<a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Back to the marketplace</a>{{if .CanDeploy}}<a class="btn" href="{{.Item.InstallHref}}">Install {{.Item.Title}}</a>{{end}}{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+{{with .Item}}<p class="lead">{{.Summary}}</p>
+<section class="card listing-facts" aria-label="About this listing">
+  <dl class="facts">
+    <div><dt>Publisher</dt><dd>{{if .PublisherURL}}<a href="{{.PublisherURL}}" rel="noopener noreferrer">{{.Publisher}}</a>{{else if .Publisher}}{{.Publisher}}{{else}}Community{{end}}</dd></div>
+    <div><dt>{{if eq .Kind "template"}}Template{{else}}App{{end}} version</dt><dd class="mono">{{.Version}}</dd></div>
+    <div><dt>Licence</dt><dd>{{.License}}</dd></div>
+    {{if .Category}}<div><dt>Category</dt><dd>{{.Category}}</dd></div>{{end}}
+    <div><dt>Links</dt><dd class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source code</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}{{if and .Homepage (ne .Homepage .SourceURL)}}<a href="{{.Homepage}}" rel="noopener noreferrer">Website</a>{{end}}</dd></div>
+  </dl>
+  {{if .Verified}}<p class="callout callout-ok">Verified: reviewed by {{.Publisher}} and shipped inside this Hatchyard release. It runs the project's own image, pinned by digest, as its own non-root user.</p>{{else}}<p class="callout">Not verified. {{if .AnyRoot}}Part of it runs as root, and only listings whose every part runs as its own user can be verified.{{else}}It has not been through the verified review yet.{{end}} Hatchyard's validator still checked it, and it gets the same hardening as everything else on your stack.</p>{{end}}
+</section>
+
+<section class="listing-shots" aria-label="Screenshots">
+  <h2>Screenshots</h2>
+  {{if .Shots}}<div class="shots">{{range .Shots}}<a class="shot" href="{{.URL}}"><img src="{{.URL}}" alt="{{.Alt}}" loading="lazy"></a>{{end}}</div>
+  {{else}}<p class="hint">{{if .Public}}No screenshots yet.{{else}}No screenshots: {{.Title}} has no screen of its own. Apps use it behind the scenes.{{end}}</p>{{end}}
+</section>
+
+<div class="cols cols-even">
+<section class="card" aria-labelledby="access-h">
+  <div class="card-head"><div><h2 id="access-h">What it can access</h2><p class="card-sub">Worked out from the {{if eq .Kind "template"}}template{{else}}recipe{{end}}, not taken from the publisher's word.</p></div></div>
+  <ul class="facts-list">
+    <li><span class="facts-k">Installs</span><span class="facts-v">{{range $i, $c := .Components}}{{if $i}}<br>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Title}}</a>{{else}}<strong>{{$c.Title}}</strong>{{end}} <span class="muted">{{$c.Role}}{{if $c.Note}}. {{$c.Note}}{{end}}</span>{{end}}</span></li>
+    <li><span class="facts-k">Your credentials</span><span class="facts-v">{{if .CredNeeds}}{{range $i, $c := .CredNeeds}}{{if $i}}; {{end}}{{$c.Title}} <code>{{$c.Type}}</code>{{if $c.Optional}} (optional){{end}}{{end}}. You pick which of your team's credentials at install; it goes into the secret store, never into settings.{{else}}None. It asks for no keys or passwords of yours.{{end}}</span></li>
+    {{if .SecretSettings}}<li><span class="facts-k">Secrets you choose</span><span class="facts-v">{{range $i, $k := .SecretSettings}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}}, sent write-only and never shown again.</span></li>{{end}}
+    <li><span class="facts-k">Internet-facing</span><span class="facts-v">{{range $i, $c := .Components}}{{if $c.Runs}}{{if $i}}<br>{{end}}{{$c.Title}}: {{if $c.Public}}yes, over HTTPS at {{range $j, $h := $c.Hosts}}{{if $j}}, {{end}}<code>{{$h}}.&lt;your domain&gt;</code>{{end}}{{else}}no, only reachable inside the stack{{end}}{{end}}{{end}}</span></li>
+    <li><span class="facts-k">Network</span><span class="facts-v">Can reach the internet. Cannot reach your other apps, the cluster's services, private networks or the cloud metadata address.</span></li>
+    {{if .Sizes}}<li><span class="facts-k">Resources</span><span class="facts-v">{{range $i, $z := .Sizes}}{{if $i}}<br>{{end}}<strong>{{$z.Name}}</strong>: {{$z.CPU}}, {{$z.Memory}} memory{{if $z.Storage}}, {{$z.Storage}} disk{{end}}{{end}}<br><span class="muted">Hard limits: it cannot use more than the size you pick.</span></span></li>{{end}}
+    <li><span class="facts-k">Data it keeps</span><span class="facts-v">{{range $i, $c := .Components}}{{if $c.Runs}}{{if $i}}<br>{{end}}{{$c.Title}}: {{if $c.Volumes}}{{range $j, $v := $c.Volumes}}{{if $j}}; {{end}}<code>{{$v.Path}}</code>, {{$v.Size}}{{end}}{{else}}nothing between restarts{{end}}{{if $c.Generated}} <span class="muted">(makes its own {{range $j, $g := $c.Generated}}{{if $j}}, {{end}}{{$g}}{{end}}, kept in the secret store)</span>{{end}}{{end}}{{end}}</span></li>
+    <li><span class="facts-k">AI tools</span><span class="facts-v">{{if .Tools}}{{range $i, $t := .Tools}}{{if $i}}<br>{{end}}{{$t}}{{end}}{{else}}None. It offers your AI no tools.{{end}}</span></li>
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="security-h">
+  <div class="card-head"><div><h2 id="security-h">Security</h2><p class="card-sub">What runs, and how it is fenced in.</p></div></div>
+  <ul class="facts-list">
+    {{range .Components}}{{if .Runs}}<li><span class="facts-k">{{.Title}}</span><span class="facts-v">
+      {{if .Build}}Built on your stack from a pinned commit.{{else}}<code>{{.Image}}</code><br><span class="pill pill-ok">Pinned by digest</span> <code title="{{.Digest}}">{{.DigestShort}}…</code>{{end}}<br>
+      {{with .Scan}}<span class="pill {{if .Clean}}pill-ok{{else}}pill-warn{{end}}">{{if .Clean}}Scan: no critical or high{{else}}Scan: {{.Critical}} critical, {{.High}} high{{end}}</span> <span class="muted">{{.Scanner}}, {{.Date}}: {{.Critical}} critical, {{.High}} high, {{.Medium}} medium, {{.Low}} low</span>{{else}}<span class="pill pill-plain">Not scanned yet</span> <span class="muted">No scan of this digest is recorded; release CI will add a Trivy result here.</span>{{end}}<br>
+      {{if .Root}}<span class="pill pill-warn">Runs as root</span>{{else if .User}}<span class="pill pill-ok">Runs as uid {{.User}}</span>{{end}} {{if .ReadOnlyRoot}}<span class="pill pill-ok">Read-only filesystem</span>{{else}}<span class="pill pill-plain">Writable filesystem</span>{{end}}
+    </span></li>{{end}}{{end}}
+    <li><span class="facts-k">Every app</span><span class="facts-v">Every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own namespace.</span></li>
+  </ul>
+  {{if .AnyRoot}}<p class="callout callout-warn">Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.</p>{{end}}
+</section>
+</div>
+
+<div class="btn-row">
+  {{if $.CanDeploy}}<a class="btn" href="{{.InstallHref}}">Install {{.Title}}</a>{{else}}<p class="hint">Only admins and developers of your team can install.</p>{{end}}
+  <a class="btn btn-ghost" href="/installs/{{$.Install.ID}}/market">Back to the marketplace</a>
+</div>
+{{if .IconCredit}}<p class="credit">{{if .IconCreditURL}}<a href="{{.IconCreditURL}}" rel="noopener noreferrer">{{.IconCredit}}</a>{{else}}{{.IconCredit}}{{end}}</p>{{end}}
+{{end}}{{end}}

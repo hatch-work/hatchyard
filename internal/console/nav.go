@@ -36,6 +36,7 @@ var pageSections = map[string]string{
 	"install_edit":      "apps",
 	"install_remove":    "apps",
 	"market":            "marketplace",
+	"market_app":        "marketplace",
 	"apps":              "apps",
 	"app":               "apps",
 	"app_new":           "marketplace",

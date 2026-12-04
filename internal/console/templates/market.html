@@ -1,37 +1,62 @@
-{{define "content"}}{{template "stacktabs" .}}
-<p class="lead">Open-source apps from community recipes, and the platform tools that build and deploy your code. Pick one and it runs on {{.Install.Name}} in minutes; the installer agent on the server does the work.</p>
-<h2>Apps</h2>
-<div class="app-grid">
-{{range .Recipes}}<section class="app-card" data-recipe="{{.Name}}">
-  <div class="app-card-head">
-    <h2>{{.Title}}</h2>
-    <span class="version">version {{.Version}}</span>
+{{define "itemcard"}}<article class="app-card" data-{{.Kind}}="{{.Name}}">
+  <div class="listing-head">
+    {{template "appicon" .}}
+    <div class="listing-id">
+      <h3><a href="{{.Href}}">{{.Title}}</a></h3>
+      <p class="listing-by">{{if .Publisher}}by {{.Publisher}}{{else}}Community{{end}}{{if .Verified}} {{template "verified"}}{{end}}</p>
+    </div>
   </div>
-  <p>{{if .Category}}<span class="pill pill-plain">{{.Category}}</span> {{end}}{{if .Root}}<span class="pill pill-warn">Runs as root</span>{{end}}</p>
   <p class="summary">{{.Summary}}</p>
-  <p class="requires">Sizes: {{range $i, $z := .Sizes}}{{if $i}}, {{end}}{{$z.Name}}{{end}}</p>
+  <p class="listing-tags">{{if .Category}}<span class="pill pill-plain">{{.Category}}</span>{{end}}<span class="version">v{{.Version}}</span>{{if .Root}}<span class="pill pill-warn">Runs as root</span>{{end}}</p>
   {{if .Needs}}<p class="requires">Needs {{range $i, $n := .Needs}}{{if $i}}, {{end}}{{$n}}{{end}} from your team's credentials</p>{{end}}
-  {{if .Requires}}<p class="requires">Also installs {{range $i, $n := .Requires}}{{if $i}}, {{end}}{{$n}}{{end}} for it</p>{{end}}
-  <div class="app-actions">
-  {{if $.CanDeploy}}<a class="btn btn-block" href="/installs/{{$.Install.ID}}/apps/new?recipe={{.Name}}">Install</a>{{else}}<p class="hint">Only admins and developers of your team can install apps.</p>{{end}}
-  </div>
+  {{if .Parts}}<p class="requires">{{if eq .Kind "template"}}Sets up {{else}}Also installs {{end}}{{range $i, $n := .Parts}}{{if $i}}, {{end}}{{$n}}{{end}}{{if ne .Kind "template"}} for it{{end}}</p>{{end}}
+</article>{{end}}
+
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">Start a whole stack from a template, or add single apps and platform tools to {{.Install.Name}}. Open any listing to see exactly what it can reach before you install it.</p>
+
+<section class="market-section" aria-labelledby="templates-h">
+<h2 id="templates-h">Templates</h2>
+<p class="section-lead">A whole stack in one install: starter code in your Git, builds and scans on every push, blue/green deploys, a database, a domain, credentials and AI tools.</p>
+{{if .Templates}}<div class="app-grid">
+{{range .Templates}}{{template "itemcard" .}}
+{{end}}</div>{{else}}<section class="card"><div class="empty">
+  <h2>No templates yet</h2>
+  <p>Stack templates are on their way. Until then, start with a building block below.</p>
+</div></section>{{end}}
 </section>
+
+<section class="market-section" aria-labelledby="blocks-h">
+<h2 id="blocks-h">Building blocks</h2>
+<p class="section-lead">Single open-source apps from reviewed recipes. Each runs with its own address and data.</p>
+<div class="app-grid">
+{{range .Blocks}}{{template "itemcard" .}}
 {{end}}</div>
-<h2>Platform</h2>
+{{if not .CanDeploy}}<p class="hint">Only admins and developers of your team can install apps.</p>{{end}}
+</section>
+
+<section class="market-section" aria-labelledby="platform-h">
+<h2 id="platform-h">Platform</h2>
+<p class="section-lead">Git hosting, builds and deploys for your own code. Installed once per stack, shared by every app.</p>
 {{if .BundlesRead}}<div class="app-grid">
-{{range .Tools}}<section class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
-  <div class="app-card-head">
-    <h2>{{.Name}}</h2>
-    <span class="version">version {{.Version}}</span>
+{{range .Tools}}<article class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
+  <div class="listing-head">
+    {{template "appicon" .}}
+    <div class="listing-id">
+      <h3>{{.Name}}</h3>
+      <p class="listing-by">{{if .Publisher}}by {{.Publisher}}{{else}}Platform tool{{end}}{{if .Verified}} {{template "verified"}}{{end}}</p>
+    </div>
   </div>
   {{if .Installed}}<p><span class="pill pill-ok">Installed · revision {{.Revision}}</span></p>{{end}}
   <p class="summary">{{.Summary}}</p>
+  <p class="listing-tags"><span class="pill pill-plain">platform</span><span class="version">v{{.Version}}</span>{{if .License}}<span class="version">{{.License}}</span>{{end}}</p>
   {{if .Requires}}<p class="requires">Requires {{.Requires}}</p>{{end}}
+  {{if or .SourceURL .DocsURL}}<p class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}</p>{{end}}
   <div class="app-actions">
   {{if .Installed}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="bundle" value="{{.Name}}">
-    <button type="submit" name="action" value="upgrade" class="btn-block">Upgrade</button>
+    <button type="submit" name="action" value="upgrade" class="btn-block btn-secondary">Upgrade</button>
   </form>
   <details>
     <summary>Remove {{.Name}}</summary>
@@ -57,9 +82,11 @@
     {{end}}<button type="submit" name="action" value="add" class="btn-block">Install</button>
   </form>{{end}}
   </div>
-</section>
+  {{if .IconCredit}}<p class="credit">{{if .IconCreditURL}}<a href="{{.IconCreditURL}}" rel="noopener noreferrer">{{.IconCredit}}</a>{{else}}{{.IconCredit}}{{end}}</p>{{end}}
+</article>
 {{end}}</div>{{else}}<section class="card">
   <div class="empty">
     <p>The console cannot read what is installed on this stack right now, so it cannot offer buttons. Try again in a moment.</p>
   </div>
-</section>{{end}}{{end}}
+</section>{{end}}
+</section>{{end}}

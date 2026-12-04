@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -55,11 +56,45 @@ type Recipe struct {
 	Hosts       []Host            `yaml:"hosts"`
 	Upgrade     Upgrade           `yaml:"upgrade"`
 	Tools       Tools             `yaml:"tools"`
+	// Listing is what the marketplace shows beyond the fields above: icon,
+	// screenshots, publisher, links and the last image scan. Optional.
+	Listing *listing.Listing `yaml:"listing"`
 
 	// file and root are where the recipe was read from, for violations
 	// found after Parse (CheckCatalog).
 	file string
 	root *yaml.Node
+	// shipped is true for recipes loaded with LoadShipped: those in the
+	// Hatchyard binary itself.
+	shipped bool
+}
+
+// Verified reports whether the marketplace may show the verified badge: the
+// listing says verified and the recipe ships in the Hatchyard binary. A
+// recipe from anywhere else (a folder, later the community index) never
+// gets the badge from its own say-so.
+func (r *Recipe) Verified() bool {
+	return r.shipped && r.Listing != nil && r.Listing.Verified
+}
+
+// Shipped reports whether the recipe was loaded from the Hatchyard binary.
+func (r *Recipe) Shipped() bool { return r.shipped }
+
+// ImageDigest is the sha256 digest the recipe's image is pinned to, or ""
+// for a recipe built from source.
+func (r *Recipe) ImageDigest() string {
+	_, d, ok := strings.Cut(r.Source.Image, "@")
+	if !ok {
+		return ""
+	}
+	return d
+}
+
+// ImageName is the recipe's image without its digest, such as
+// docker.io/louislam/uptime-kuma:2.5.13, or "" for a build.
+func (r *Recipe) ImageName() string {
+	n, _, _ := strings.Cut(r.Source.Image, "@")
+	return n
 }
 
 // File is the path the recipe was read from.

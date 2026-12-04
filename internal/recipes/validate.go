@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -49,6 +50,9 @@ const (
 	RuleVersionRange      = "version-range"
 	RuleHostReserved      = "host-reserved"
 	RuleAliasReserved     = "alias-reserved"
+	RuleListing           = "listing"
+	RuleListingFile       = "listing-file"
+	RuleListingVerified   = "listing-verified"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -139,6 +143,27 @@ func (p *parser) checkRules(r *Recipe) {
 	p.checkHosts(r)
 	p.checkUpgrade(r)
 	p.checkTools(r)
+	p.checkListing(r)
+}
+
+func (p *parser) checkListing(r *Recipe) {
+	l := r.Listing
+	if l == nil {
+		return
+	}
+	for _, pr := range listing.Check(l) {
+		p.at(RuleListing, pr.Msg, append([]string{"listing"}, pr.Loc...)...)
+	}
+	// The verified badge is for recipes that need no special trust.
+	if l.Verified && r.RunsAsRoot() {
+		p.at(RuleListingVerified, "a recipe that runs as root (run.user: 0) cannot be verified; run as the image's own user, or drop verified", "listing", "verified")
+	}
+	if l.Verified && r.Source.Image == "" {
+		p.at(RuleListingVerified, "a recipe built from source cannot be verified yet; only a pinned image from the project's own publisher can", "listing", "verified")
+	}
+	if s := l.Scan; s != nil && r.ImageDigest() != "" && s.Digest != "" && s.Digest != r.ImageDigest() {
+		p.at(RuleListing, fmt.Sprintf("the scan is of %s, but the recipe runs %s; scan the pinned image again", s.Digest, r.ImageDigest()), "listing", "scan", "digest")
+	}
 }
 
 func (p *parser) checkMeta(r *Recipe) {

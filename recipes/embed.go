@@ -5,7 +5,10 @@ package recipes
 
 import "embed"
 
-// FS holds recipes/<name>/recipe.yaml.
+// FS holds recipes/<name>/recipe.yaml and the listing files next to it: the
+// icon (icon.svg) and screenshots (*.png, *.webp) the console serves on the
+// marketplace. ASSETS.md, where each file's source and licence are
+// recorded, is embedded too and never served.
 //
-//go:embed */recipe.yaml
+//go:embed */*
 var FS embed.FS

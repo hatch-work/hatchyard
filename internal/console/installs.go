@@ -86,6 +86,8 @@ func installRoutes(s *Server) []installRoute {
 		{"GET /installs/{id}/remove", s.installRemovePage},
 		{"POST /installs/{id}/remove", s.installRemove},
 		{"GET /installs/{id}/market", s.marketPage},
+		{"GET /installs/{id}/market/{recipe}", s.marketAppPage},
+		{"GET /installs/{id}/market/templates/{template}", s.marketTemplatePage},
 		{"POST /installs/{id}/requests", s.queueRequest},
 		{"GET /installs/{id}/requests/{rid}", s.requestPage},
 		{"GET /installs/{id}/keys", s.keysPage},

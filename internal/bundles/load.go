@@ -23,6 +23,7 @@ import (
 	"golang.org/x/text/message"
 	"gopkg.in/yaml.v3"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/tools/openapi"
 )
 
@@ -48,6 +49,9 @@ const (
 	RuleSecretShape       = "secret-shape"
 	RuleSecretName        = "secret-name"
 	RuleInternalShape     = "internal-shape"
+	RuleListing           = "listing"
+	// NewCatalog checks RuleListingFile: the icon a listing names.
+	RuleListingFile = "listing-file"
 	// NewCatalog checks these two, because they need other files.
 	RuleGrantNotAllowed = "grant-not-allowed"
 	RuleSecretInTools   = "secret-in-tools"
@@ -124,6 +128,14 @@ func Parse(file string, data []byte) (*Manifest, error) {
 	}
 
 	p.checkRules(&m)
+	if m.Listing != nil {
+		for _, pr := range listing.Check(m.Listing) {
+			p.add(lineAt(p.root, append([]string{"listing"}, pr.Loc...)), RuleListing, pr.Msg)
+		}
+		if len(m.Listing.Screenshots) > 0 || m.Listing.Scan != nil {
+			p.add(lineAt(p.root, []string{"listing"}), RuleListing, "a bundle listing has an icon, publisher and links; screenshots and scans are for recipes")
+		}
+	}
 
 	if len(p.vs) > 0 {
 		sort.SliceStable(p.vs, func(i, j int) bool { return p.vs[i].Line < p.vs[j].Line })

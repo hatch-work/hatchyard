@@ -31,6 +31,7 @@ type toolRow struct {
 	Installed bool
 	Revision  int
 	SetKeys   []string
+	listingInfo
 }
 
 // linkableRequestID returns id when it is safe to put in a link, else "".
@@ -79,7 +80,14 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 	st := stateOf(r)
 	row := rowOf(*in)
 	p := page{Title: "Marketplace", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
-		Recipes: s.recipeRows(), CanDeploy: s.canDeploy(r)}
+		CanDeploy: s.canDeploy(r)}
+	for _, t := range s.templates {
+		p.Templates = append(p.Templates, s.cardOf(t, in.ID))
+	}
+	for _, rr := range s.recipeRows() {
+		it, _ := s.marketItemOf(kindApp, rr.Name)
+		p.Blocks = append(p.Blocks, s.cardOf(it, in.ID))
+	}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable
@@ -111,7 +119,8 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 		}
 		rev, installed := have[n]
 		p.Tools = append(p.Tools, toolRow{Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
-			Installed: installed, Revision: rev, SetKeys: keys})
+			Installed: installed, Revision: rev, SetKeys: keys,
+			listingInfo: s.listingInfoOf(m.Listing, "tools/"+n+"/", m.Listing != nil && m.Listing.Verified)})
 	}
 	s.render(w, status, "market", p)
 }

@@ -102,6 +102,7 @@ const firstCred = "First's token"
 // account's gateway and changes no row in any table.
 func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	e := newInstallEnv(t)
+	e.srv.templates = []marketItem{stubTemplate(e.srv)}
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
 	g.bundles = []gateway.Bundle{
 		{Name: "gitea", Revision: 3, Scopes: map[string][]string{"read": {"gitea.list"}, "write": {"gitea.make"}}},
@@ -156,6 +157,10 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"{rid}", rid,
 			"{name}", "claude",
 			"{token}", unknownToken,
+			"{recipe}", "uptime-kuma",
+			"{template}", "website",
+			"{file}", "icon.svg",
+			"{bundle}", "gitea",
 		)
 		path = r.Replace(path)
 		if pattern == "/" {
@@ -181,6 +186,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		// The ordered server's API: a form post is not JSON.
 		"POST /api/register":          http.StatusUnsupportedMediaType,
 		"POST /api/register/progress": http.StatusUnsupportedMediaType,
+		// Marketplace icons, the same for everyone.
+		"GET /marketplace/assets/{recipe}/{file}":       http.StatusOK,
+		"GET /marketplace/assets/tools/{bundle}/{file}": http.StatusOK,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -193,6 +201,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true,
 		"POST /api/register": true, "POST /api/register/progress": true,
+		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 

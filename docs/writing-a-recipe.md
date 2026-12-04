@@ -6,7 +6,7 @@ You never write Kubernetes YAML, Helm charts or templates. Hatchyard builds ever
 
 ## Quick start
 
-1. Make a folder named after the project, with a `recipe.yaml` (and later a `README.md` and an optional `icon.svg`).
+1. Make a folder named after the project, with a `recipe.yaml` (and later a `README.md`, and an `icon.svg` and screenshots for its [`listing`](#listing-the-marketplace-page)).
 2. Pin the image by digest:
 
    ```
@@ -164,6 +164,38 @@ Some hosts belong to Hatchyard and no recipe or app may take them: `yard` (the g
 ### `tools`
 `none`, or `openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.<name> }, include: [] }` to offer the app's API to AI agents through the Hatchyard gateway. Recorded now; imported in a later release.
 
+### `listing`: the marketplace page
+Optional, but every recipe Hatchyard ships has one. It is what people read before they trust your recipe with their server.
+
+```yaml
+listing:
+  icon: icon.svg                       # SVG, in the recipe's folder
+  screenshots: [dashboard.png, monitor.png]   # PNG or WebP, in the folder, at most 4
+  publisher: { name: Your Name, url: "https://github.com/you/recipes" }   # who maintains the recipe
+  verified: false                      # see below
+  source_url: https://github.com/louislam/uptime-kuma
+  docs_url: https://github.com/louislam/uptime-kuma/wiki
+  license: MIT                         # optional: overrides the top-level license on the page
+  icon_credit: { name: "Logo: the X project, CC BY-SA 3.0", url: "https://x.example" }   # when the icon's licence asks for attribution
+  # scan: filled in by CI, never by hand
+  # scan: { scanner: trivy, date: 2026-12-04, digest: "sha256:<the pinned digest>", critical: 0, high: 0, medium: 3, low: 9 }
+```
+
+| Field | Rules |
+|---|---|
+| `icon` | A plain file name in the recipe's folder, ending in `.svg`, at most 64 KiB. It must pass the icon check: one `<svg>` root in the SVG namespace; only shapes, groups, gradients, clips, masks, text and simple filters; no `<script>`, `<style>`, `<foreignObject>`, `<image>`, `<a>` or animation; no `on*` handlers; `href` and `url()` only to `#ids` in the same file; no DOCTYPE or entities; no editor metadata (Inkscape, Sketch, RDF). Strip editor metadata before you commit. |
+| `screenshots` | Up to 4 plain file names in the folder, `.png` or `.webp`, each at most 1 MiB and 4096 px on a side. Take them of the recipe's own pinned image, at 1280x800. |
+| `publisher` | Required in a listing. `name` is who maintains the recipe (not the upstream project); `url` is https. |
+| `verified` | Shows the Verified badge, but only for recipes shipped inside Hatchyard (and later the signed index): a recipe loaded from anywhere else never gets the badge from its own say-so. A recipe that runs as root or builds from source cannot be verified; `hatchyard recipe check` refuses it. |
+| `source_url`, `docs_url` | https. |
+| `scan` | The last image scan, written by CI: `scanner` (`trivy`), `date` (YYYY-MM-DD), `digest` (must be the recipe's pinned digest), and counts by severity. Without it the page says **Not scanned yet**. |
+
+The console serves the icon and screenshots itself from the binary, at `/marketplace/assets/<recipe>/<file>` (its Content-Security-Policy is `default-src 'self'`, so a listing never loads anything from another site). Only the files the listing names are served. Record where each file came from and its licence in an `ASSETS.md` next to them; use a project's official logo only when its licence or trademark policy allows it, and a plain glyph otherwise.
+
+The same `listing:` block is used by platform bundles (`bundles/<name>/hatchyard.yaml`: icon, publisher and links; no screenshots or scans) and by stack templates.
+
+From the rest of the recipe, the app's page works out **What it can access**: the credential types it needs, whether it is public and at which host, its network reach, its sizes, what it installs with it, the data it keeps and the AI tools it offers. Its **Security** box shows the pinned image and digest, the scan, the user it runs as and whether its filesystem is read-only. You don't write any of that: it comes from the fields above, so it can't drift from what actually runs.
+
 ## References: `${...}`
 
 Values can use only these:
@@ -195,6 +227,7 @@ So the format has no field for privileged mode, host paths, host networking, cap
 - [ ] `small` really runs the program; `medium` and `large` are worth their cost.
 - [ ] `health` checks something that fails when the program is broken, and `start` covers a cold first start (migrations, model downloads).
 - [ ] You ran it: `hatchyard recipe render` looks right, and the app comes up on a test stack.
+- [ ] `listing` has an icon that passes `recipe check`, a publisher, links, and an `ASSETS.md` with each file's source and licence.
 - [ ] `README.md` says what the app is, what the user must do after install (first admin account, for example) and anything surprising.
 
 ## How recipes are reviewed
@@ -205,4 +238,4 @@ Recipes are untrusted input that runs on other people's servers, so every pull r
 2. **A human read** of the one file: does the image come from the project's official publisher; does the recipe ask for only the credentials it needs; do the sizes and health check make sense; is running as root justified.
 3. **Signing** on merge: the registry index is signed, and every Hatchyard console checks the signature before showing a recipe.
 
-Recipes from the project's own maintainers, with a non-root user and a clean scan, can earn the **verified** badge. Updates go through the same review; bump `revision` for changes at the same upstream version.
+Recipes that run the project's own image, pinned by digest, as a non-root user can earn the **verified** badge (`listing.verified`); the badge shows only for recipes shipped inside Hatchyard or, later, the signed index. Updates go through the same review; bump `revision` for changes at the same upstream version.

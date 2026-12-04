@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -38,6 +39,8 @@ type Manifest struct {
 	// cluster. The loader requires it to have no hosts and no health
 	// address, and every other bundle to have a health address.
 	ClusterOnly bool `yaml:"internal"`
+	// Listing is what the marketplace shows: icon, publisher and links.
+	Listing *listing.Listing `yaml:"listing"`
 }
 
 // Internal reports whether the bundle says it is reached only inside the

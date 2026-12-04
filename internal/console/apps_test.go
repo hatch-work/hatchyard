@@ -66,17 +66,21 @@ func installApp(b *browser, installID string, form url.Values) (int, string) {
 func TestMarketplaceShowsRecipesThenPlatform(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
-	apps, platform := strings.Index(body, "<h2>Apps</h2>"), strings.Index(body, "<h2>Platform</h2>")
+	apps, platform := strings.Index(body, ">Building blocks</h2>"), strings.Index(body, ">Platform</h2>")
 	if apps < 0 || platform < 0 || apps > platform {
-		t.Fatalf("want the Apps section before the Platform section (%d, %d)", apps, platform)
+		t.Fatalf("want the Building blocks section before the Platform section (%d, %d)", apps, platform)
 	}
-	for _, want := range []string{`data-recipe="open-webui"`, `data-recipe="uptime-kuma"`, "Open WebUI", "OpenAI API key", "Also installs PostgreSQL",
-		"Sizes: small, medium, large", "Runs as root", "/installs/" + id + "/apps/new?recipe=open-webui", `data-tool="gitea"`} {
+	for _, want := range []string{`data-app="open-webui"`, `data-app="uptime-kuma"`, "Open WebUI", "OpenAI API key", "Also installs PostgreSQL",
+		"Runs as root", "/installs/" + id + "/market/open-webui", `data-tool="gitea"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the marketplace lacks %q", want)
 		}
 	}
-	if strings.Index(body, `data-recipe="open-webui"`) > platform {
+	// The install form is one click from the app's own page.
+	if page := a.do("GET", "/installs/"+id+"/market/open-webui", nil).Body.String(); !strings.Contains(page, "/installs/"+id+"/apps/new?recipe=open-webui") {
+		t.Error("the app page has no install link")
+	}
+	if strings.Index(body, `data-app="open-webui"`) > platform {
 		t.Error("a recipe is drawn in the platform section")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 	"golang.org/x/text/language"
@@ -138,7 +139,52 @@ func LoadWith(fsys fs.FS, p string, types CredentialTypes) (*Recipe, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not read %s: %w", file, err)
 	}
-	return Parse(file, data, types)
+	r, err := Parse(file, data, types)
+	if err != nil {
+		return nil, err
+	}
+	if vs := r.checkListingFiles(fsys, path.Dir(file)); len(vs) > 0 {
+		return nil, vs
+	}
+	return r, nil
+}
+
+// checkListingFiles checks the icon and screenshots the listing names in
+// the recipe's folder dir.
+func (r *Recipe) checkListingFiles(fsys fs.FS, dir string) Violations {
+	if r.Listing == nil {
+		return nil
+	}
+	var vs Violations
+	for _, pr := range listing.CheckFiles(fsys, dir, r.Listing) {
+		vs = append(vs, Violation{r.file, r.line(append([]string{"listing"}, pr.Loc...)...), RuleListingFile, pr.Msg})
+	}
+	return vs
+}
+
+// LoadShipped is LoadAll for the recipes in the Hatchyard binary
+// (recipes.FS at the top of the module). Only these may show the verified
+// badge (Recipe.Verified).
+func LoadShipped(fsys fs.FS, types CredentialTypes) (map[string]*Recipe, error) {
+	all, err := LoadAll(fsys, types)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range all {
+		r.shipped = true
+	}
+	return all, nil
+}
+
+// ListingFile returns the bytes of one listing file of a recipe in fsys
+// (its icon or a screenshot). Any name the listing does not declare is
+// fs.ErrNotExist, so a caller serving these can never be led to another
+// file.
+func ListingFile(fsys fs.FS, r *Recipe, name string) ([]byte, error) {
+	if r.Listing == nil || !r.Listing.Declares(name) || listing.ContentType(name) == "" {
+		return nil, fs.ErrNotExist
+	}
+	return fs.ReadFile(fsys, path.Join(r.Name, name))
 }
 
 // LoadAll parses every <name>/recipe.yaml at the top of fsys, such as the

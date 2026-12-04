@@ -46,3 +46,9 @@ upgrade:
   strategy: recreate
   auto: none         # a major version needs a dump and restore
 tools: none
+listing:
+  icon: icon.svg     # a plain database glyph, not the PostgreSQL elephant; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/postgres" }
+  verified: true     # the official image, its own non-root user, a read-only root
+  source_url: https://github.com/postgres/postgres
+  docs_url: https://www.postgresql.org/docs/17/

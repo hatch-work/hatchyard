@@ -14,6 +14,7 @@ import (
 	"text/template"
 	"text/template/parse"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -111,6 +112,11 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 			return nil, err
 		}
 		vs = append(append(vs, rvs...), pvs...)
+		if l := c.manifests[n].Listing; l != nil {
+			for _, pr := range listing.CheckFiles(c.fsys, n, l) {
+				vs = append(vs, Violation{File: files[n], Line: lineAt(roots[n], append([]string{"listing"}, pr.Loc...)), Rule: RuleListingFile, Msg: pr.Msg})
+			}
+		}
 	}
 	if len(vs) > 0 {
 		return nil, vs
@@ -335,6 +341,17 @@ func (c *Catalog) checkShared(n, manifestFile string, root *yaml.Node) (Violatio
 		}
 	}
 	return vs, nil
+}
+
+// ListingFile returns the bytes of one listing file of a bundle (its icon
+// or a screenshot). Any name the listing does not declare is
+// fs.ErrNotExist.
+func (c *Catalog) ListingFile(name, file string) ([]byte, error) {
+	m, ok := c.manifests[name]
+	if !ok || m.Listing == nil || !m.Listing.Declares(file) || listing.ContentType(file) == "" {
+		return nil, fs.ErrNotExist
+	}
+	return fs.ReadFile(c.fsys, path.Join(name, file))
 }
 
 // Names returns the bundle names, sorted.

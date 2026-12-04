@@ -94,6 +94,7 @@ type recipeRow struct {
 	Needs    []string
 	Requires []string
 	Root     bool
+	listingInfo
 }
 
 // appRow is an app as the pages draw it. It has no value field.
@@ -226,9 +227,13 @@ func (s *Server) recipeTitle(name string) string {
 
 func (s *Server) recipeRowOf(rec *recipes.Recipe, size string) recipeRow {
 	row := recipeRow{Name: rec.Name, Title: rec.Title, Version: rec.Version, Summary: rec.Summary, Category: rec.Category,
-		Sizes: sizeRowsOf(rec, size), Root: rec.RunsAsRoot()}
+		Sizes: sizeRowsOf(rec, size), Root: rec.RunsAsRoot(), listingInfo: s.listingInfoOf(rec.Listing, rec.Name+"/", rec.Verified())}
 	if row.Title == "" {
 		row.Title = rec.Name
+	}
+	row.Homepage = rec.Homepage
+	if row.License == "" {
+		row.License = rec.License
 	}
 	for _, n := range rec.Needs {
 		t := s.typeTitle(n.Type)

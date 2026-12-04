@@ -11,6 +11,46 @@
     "version": { "type": ["string", "number"] },
     "revision": { "type": "integer", "minimum": 1 },
     "summary": { "type": "string", "minLength": 1 },
+    "listing": {
+      "description": "What the marketplace shows: icon, screenshots, publisher, links and the last image scan. See docs/writing-a-recipe.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["publisher"],
+      "properties": {
+        "icon": { "type": "string", "minLength": 1 },
+        "icon_credit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": { "name": { "type": "string", "minLength": 1 }, "url": { "type": "string", "pattern": "^https://" } }
+        },
+        "screenshots": { "type": "array", "maxItems": 4, "items": { "type": "string", "minLength": 1 } },
+        "publisher": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": { "name": { "type": "string", "minLength": 1 }, "url": { "type": "string", "pattern": "^https://" } }
+        },
+        "verified": { "type": "boolean" },
+        "source_url": { "type": "string", "pattern": "^https://" },
+        "license": { "type": "string", "minLength": 1 },
+        "docs_url": { "type": "string", "pattern": "^https://" },
+        "scan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scanner", "date", "digest"],
+          "properties": {
+            "scanner": { "enum": ["trivy"] },
+            "date": { "type": "string" },
+            "digest": { "type": "string" },
+            "critical": { "type": "integer", "minimum": 0 },
+            "high": { "type": "integer", "minimum": 0 },
+            "medium": { "type": "integer", "minimum": 0 },
+            "low": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
     "requires": { "$ref": "#/$defs/strings" },
     "internal": {
       "description": "The bundle is reached only inside the cluster: no hosts, no health address. The loader checks both.",

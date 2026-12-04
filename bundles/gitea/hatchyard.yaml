@@ -3,6 +3,12 @@ version: 1.22.6
 revision: 3
 summary: Git hosting with pull requests, issues and a package registry.
 requires: []
+listing:
+  icon: icon.svg     # from go-gitea/gitea (MIT); see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/bundles/gitea" }
+  source_url: https://github.com/go-gitea/gitea
+  license: MIT
+  docs_url: https://docs.gitea.com
 
 install:
   helm:
