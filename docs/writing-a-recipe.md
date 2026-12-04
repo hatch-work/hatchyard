@@ -79,7 +79,7 @@ tools: none
 ### `source`
 Exactly one of:
 - `image: <registry>/<repo>:<tag>@sha256:<64 hex>`. The tag is for people; the digest is what runs. A tag without a digest is refused, because a tag can change under you.
-- `build: { git: https://..., ref: <40-hex commit>, dockerfile: Dockerfile, context: . }`. A commit, never a branch or tag. Hatchyard builds it on the stack (coming with the builder; `recipe render` uses a stand-in image).
+- `build: { git: https://..., ref: <40-hex commit>, dockerfile: Dockerfile, context: . }`. A commit, never a branch or tag. Hatchyard builds it on the stack, scans it and runs the digest; see [builds.md](builds.md) for what a build may do (`recipe render` uses a stand-in image).
 
 ### `run`
 | Field | Notes |

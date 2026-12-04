@@ -38,16 +38,28 @@ again.
 
 ## What the build does
 
-Each build is one Kubernetes Job in the namespace `hatchyard-build`:
+Before anything runs, the engine checks that the stack's registry is installed
+and ready and that the node pulls from it; if not, it stops with "add the
+registry first: run hatchyard add registry". It also refuses to build while
+the registry's disk is more than 80% full.
 
-1. An init container (alpine/git, pinned by digest) fetches exactly that commit
-   at depth 1 and checks that the context and the Dockerfile are inside the
-   checkout. Symlinks are checked out as plain files, so no path in the
-   repository can point outside it. Git may use https only.
-2. kaniko (pinned by digest) builds the Dockerfile and pushes the image to the
-   stack's own registry as
-   `registry.registry.svc.cluster.local:5000/<team>/<app>:<tag>`. The pushed
-   digest comes back through the container's termination message.
+Then each build is two Kubernetes Jobs in the namespace `hatchyard-build`:
+
+1. The build. An init container (alpine/git, pinned by digest) fetches exactly
+   that commit at depth 1 and checks that the context and the Dockerfile are
+   inside the checkout. Symlinks are checked out as plain files, so no path in
+   the repository can point outside it. Git may use https only. Then kaniko
+   (pinned by digest) builds the Dockerfile and pushes the image to the stack's
+   own registry as `registry.registry.svc.cluster.local:5000/<team>/<app>:<tag>`.
+   The pushed digest comes back through the container's termination message.
+2. The scan. trivy (pinned by digest) pulls the image by that digest and scans
+   it for known vulnerabilities and secrets. The install's policy decides what
+   blocks (`scans.block_on` in [policy.md](policy.md)): `critical` (the
+   default) blocks on a CRITICAL finding, `high` on HIGH or CRITICAL, `none`
+   never blocks and only reports. A blocked image is not deployed, and the
+   findings are in the build log. Because the scan pulls by digest from the
+   build's own repository, it also proves the digest is the image this build
+   pushed.
 
 The only code from the repository that runs is the Dockerfile, inside kaniko.
 Nothing runs `make`, scripts, hooks or package managers outside the
@@ -57,42 +69,52 @@ Dockerfile's own `RUN` steps.
 
 | | |
 |---|---|
-| Time | 20 minutes by default, 60 at most; the Job's `activeDeadlineSeconds` stops it. |
-| CPU and memory | kaniko: 2 CPUs and 3 GiB; the clone: 1 CPU and 512 MiB. |
-| Disk | 4 GiB for the checkout; 10 GiB of scratch space for kaniko. |
-| Network | DNS, the stack's registry, and the public internet on ports 80 and 443. Every private, loopback, link-local and metadata range is blocked, so a build reaches no other pod, node, the Kubernetes API, the gateway or `169.254.169.254`. |
-| Credentials | No service account token. No app secrets: the build namespace holds only the registry's push credential. |
+| Time | 20 minutes by default, 60 at most; the Job's `activeDeadlineSeconds` stops it. The scan has 15 minutes. |
+| CPU and memory | kaniko: 2 CPUs and 3 GiB; the clone: 1 CPU and 512 MiB; trivy: 1 CPU and 2 GiB. The namespace's quota allows about two builds at once. |
+| Disk | 4 GiB for the checkout; 10 GiB of scratch space for kaniko. The registry is not bounded by its volume's size (local-path does not enforce it); the 80% check above is the bound. |
+| Network | DNS, the stack's registry, and the public internet on ports 80 and 443. Every private, loopback, link-local and metadata range is blocked, and so are the node's own public addresses, so a build reaches no other pod, the node's Traefik, the Kubernetes API, the gateway or `169.254.169.254`. |
+| Credentials | No service account token. No app secrets and no standing credential: each Job gets a Secret it owns, deleted with it, holding a registry token for its own `<team>/<app>` until its deadline (push and pull for the build, pull for the scan), and the git token if there is one. |
 
-Pod security is `baseline`: the clone runs as a non-root user with every
-capability dropped and a read-only root file system; kaniko runs as root in
-its own container with the runtime's default capabilities (it unpacks layers
-and changes owners), never privileged and without privilege escalation.
+Pod security is `baseline`: the clone and trivy run as a non-root user with
+every capability dropped and a read-only root file system. kaniko runs as
+root in its own container, never privileged and without privilege
+escalation, with every capability dropped except CHOWN, DAC_OVERRIDE, FOWNER,
+SETUID and SETGID, which it needs to unpack layers and to run `RUN` steps as
+the image's `USER`. Without FSETID, a setgid bit on a file whose group is not
+root may be cleared in the built image.
 
-A Dockerfile that needs more (a GPU, a bigger disk, a private network) is not
-a recipe Hatchyard can build. Publish an image and use `source: image`.
+A Dockerfile that needs more (a GPU, a bigger disk, a private network, raw
+sockets) is not a recipe Hatchyard can build. Publish an image and use
+`source: image`.
 
 ## Private repositories
 
-A team can bind a git token to the app. The token goes into a Secret that only
-the clone container mounts, is sent as HTTP basic auth to the repository's
-host only (redirects are not followed when a token is set), and is deleted
-when the build ends. kaniko never sees it, and it is taken out of the build
-log.
+A team can bind a git token to the app, together with the host it was issued
+for. The recipe's URL is untrusted, so the token is used only when the URL's
+host is that host; otherwise the build is refused. The token goes into the
+build's own Secret, which only the clone container mounts (kaniko never sees
+it), is sent as HTTP basic auth to the repository's host only (redirects are
+not followed when a token is set), and is deleted with the build's Job. A
+token that is mounted but cannot be read stops the clone with that message.
+It is taken out of the build log, in its plain and base64 forms.
 
 ## Where the image goes
 
 The `registry` bundle is a container registry inside the cluster with no
 public address (see [bundles/registry/README.md](../bundles/registry/README.md)).
-The agent installs it the first time an app needs a build. App pods pull from
-it with a per-namespace pull Secret the engine creates.
+App pods pull from it with a per-namespace pull Secret the engine creates;
+that credential can only get pull tokens.
 
 ## Named risks
 
-- A Dockerfile's `RUN` steps run inside kaniko, which also holds the
-  registry's push credential, and they can reach the internet and the
-  registry. A malicious build could read that credential and push to other
-  repositories in the stack's registry. Apps always run a recorded digest, so
-  a tag pushed over does not change what runs; scoping the push credential to
-  one repository per build is planned.
+- A Dockerfile's `RUN` steps run inside kaniko, which holds the build's
+  registry token. A malicious build can read it, but it allows push to its own
+  repository only and expires with the build; no token can delete. Apps always
+  run a recorded digest, so a tag pushed over does not change what runs.
+- A malicious build can still fill its own repository with data until its
+  deadline. The 80% disk check stops the next build, not that one.
 - `RUN` steps may download anything from the internet. Review the Dockerfile
   as part of the recipe.
+- Builds assume a single node: registry traffic is plain HTTP inside the
+  machine. Several nodes need TLS on the registry first.
+- Images are never deleted yet; garbage collection is planned.

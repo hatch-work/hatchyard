@@ -1,6 +1,8 @@
 package build
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -20,10 +22,22 @@ var (
 	passwordRe  = regexp.MustCompile(`^[A-Za-z0-9]{16,128}$`)
 )
 
+// basicDockerConfig is a config.json with a user and password for the
+// in-cluster registry; the runtime trades them at the gateway's token
+// endpoint for a pull-only token.
+func basicDockerConfig(user, password string) []byte {
+	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
+	b, _ := json.Marshal(map[string]any{"auths": map[string]any{
+		cluster.RegistryHost: map[string]string{"username": user, "password": password, "auth": auth},
+	}})
+	return b
+}
+
 // PullSecret renders the kubernetes.io/dockerconfigjson Secret that lets
-// pods in namespace pull from the in-cluster registry as its read user
-// (cluster.RegistryPullUser). The engine creates it in every app namespace
-// that runs a built image and lists it in the pods' imagePullSecrets.
+// pods in namespace pull from the in-cluster registry as its pull user
+// (cluster.RegistryPullUser). That user can only get pull tokens: it cannot
+// push or delete. The engine creates it in every app namespace that runs a
+// built image and lists it in the pods' imagePullSecrets.
 //
 // On k3s the node's containerd reaches the registry through the mirror in
 // registries.yaml (see internal/cluster/registries.go), which carries the
@@ -45,6 +59,6 @@ func PullSecret(namespace, pullPassword string) (*corev1.Secret, error) {
 			Labels: map[string]string{"app.kubernetes.io/managed-by": "hatchyard"},
 		},
 		Type: corev1.SecretTypeDockerConfigJson,
-		Data: map[string][]byte{corev1.DockerConfigJsonKey: dockerConfig(cluster.RegistryPullUser, pullPassword)},
+		Data: map[string][]byte{corev1.DockerConfigJsonKey: basicDockerConfig(cluster.RegistryPullUser, pullPassword)},
 	}, nil
 }

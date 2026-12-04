@@ -166,10 +166,46 @@ func TestValidateTimeoutAndToken(t *testing.T) {
 	}
 	for _, tok := range []string{"a b", "line\nbreak", strings.Repeat("x", 2000)} {
 		r := okRequest()
-		r.GitToken = tok
+		r.GitToken, r.GitTokenHost = tok, "github.com"
 		if _, err := Validate(r); err == nil {
 			t.Errorf("token %q accepted", tok)
 		}
+	}
+}
+
+// A git token goes only to the host it was given for: the recipe's URL is
+// untrusted, and a new revision could point it anywhere.
+func TestValidateTokenHost(t *testing.T) {
+	ok := []struct{ repo, host string }{
+		{okRepo, "github.com"},
+		{okRepo, "GitHub.com"},
+		{"https://github.com:443/example/app.git", "github.com"},
+	}
+	for _, c := range ok {
+		r := okRequest()
+		r.Repo, r.GitToken, r.GitTokenHost = c.repo, "ghp_x", c.host
+		if _, err := Validate(r); err != nil {
+			t.Errorf("%s for %s: %v", c.repo, c.host, err)
+		}
+	}
+	bad := []struct{ repo, host string }{
+		{okRepo, ""},
+		{okRepo, "gitlab.com"},
+		{"https://attacker.example/x.git", "github.com"},
+		{"https://github.com.attacker.example/x.git", "github.com"},
+		{"https://api.github.com/x/y.git", "github.com"},
+	}
+	for _, c := range bad {
+		r := okRequest()
+		r.Repo, r.GitToken, r.GitTokenHost = c.repo, "ghp_x", c.host
+		if _, err := Validate(r); err == nil {
+			t.Errorf("token for %q sent to %s", c.host, c.repo)
+		}
+	}
+	r := okRequest()
+	r.GitTokenHost = "anything" // no token: the host does not matter
+	if _, err := Validate(r); err != nil {
+		t.Error(err)
 	}
 }
 

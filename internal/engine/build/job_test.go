@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -20,13 +22,14 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 func goldenRequest(t *testing.T) Request {
 	t.Helper()
 	r, err := Validate(Request{
-		Repo:       "https://github.com/example/linkding.git",
-		Ref:        "2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812",
-		ContextDir: ".",
-		Dockerfile: "docker/default.Dockerfile",
-		Image:      "registry.registry.svc.cluster.local:5000/team-a/linkding:2f6c0a3e9d1b",
-		Timeout:    20 * time.Minute,
-		GitToken:   "ghp_example",
+		Repo:         "https://github.com/example/linkding.git",
+		Ref:          "2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812",
+		ContextDir:   ".",
+		Dockerfile:   "docker/default.Dockerfile",
+		Image:        "registry.registry.svc.cluster.local:5000/team-a/linkding:2f6c0a3e9d1b",
+		Timeout:      20 * time.Minute,
+		GitToken:     "ghp_example",
+		GitTokenHost: "github.com",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -34,13 +37,20 @@ func goldenRequest(t *testing.T) Request {
 	return r
 }
 
-// renderGolden is everything a build applies, as YAML documents: the
-// namespace, its NetworkPolicy and the Job. Secrets are left out: they
-// hold credentials.
+var goldenNodeIPs = []string{"203.0.113.7", "2001:db8::7"}
+
+// renderGolden is everything a build applies except Secrets (they hold
+// credentials): the namespace, its quota and NetworkPolicy, the build Job
+// and the scan Job.
 func renderGolden(t *testing.T) []byte {
 	t.Helper()
+	np, err := NetworkPolicy(goldenNodeIPs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := ScanJob("scan-0123456789ab", "registry.registry.svc.cluster.local:5000/team-a/linkding@sha256:"+strings.Repeat("0f", 32), "critical", 900)
 	var out bytes.Buffer
-	for i, obj := range []any{NamespaceObject(), NetworkPolicy(), Job(goldenRequest(t), "build-0123456789ab", true)} {
+	for i, obj := range []any{NamespaceObject(), Quota(), np, Job(goldenRequest(t), "build-0123456789ab", true), scan} {
 		b, err := sigsyaml.Marshal(obj)
 		if err != nil {
 			t.Fatal(err)
@@ -76,86 +86,98 @@ func TestJobGolden(t *testing.T) {
 	}
 }
 
+func checkPod(t *testing.T, j *batchv1.Job, deadline int64) {
+	t.Helper()
+	s := j.Spec
+	if s.Suspend == nil || !*s.Suspend {
+		t.Error("a Job is created suspended, so its Secret exists before it starts")
+	}
+	if s.ActiveDeadlineSeconds == nil || *s.ActiveDeadlineSeconds != deadline {
+		t.Errorf("activeDeadlineSeconds = %v, want %d", s.ActiveDeadlineSeconds, deadline)
+	}
+	if s.BackoffLimit == nil || *s.BackoffLimit != 0 {
+		t.Error("a failed Job must not be retried")
+	}
+	p := s.Template.Spec
+	if p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken || p.ServiceAccountName != "" {
+		t.Error("no service account token")
+	}
+	if p.HostNetwork || p.HostPID || p.HostIPC {
+		t.Error("host namespaces")
+	}
+	if p.SecurityContext == nil || p.SecurityContext.SeccompProfile == nil || p.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Error("seccomp RuntimeDefault missing")
+	}
+	if p.RestartPolicy != corev1.RestartPolicyNever {
+		t.Error("restartPolicy must be Never")
+	}
+	for _, v := range p.Volumes {
+		if v.HostPath != nil {
+			t.Errorf("volume %s is a hostPath", v.Name)
+		}
+		if v.EmptyDir != nil && v.EmptyDir.SizeLimit == nil {
+			t.Errorf("emptyDir %s has no size limit", v.Name)
+		}
+	}
+	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
+		if !strings.Contains(c.Image, "@sha256:") {
+			t.Errorf("%s: image %s not pinned by digest", c.Name, c.Image)
+		}
+		sc := c.SecurityContext
+		if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+			t.Errorf("%s: allowPrivilegeEscalation must be false", c.Name)
+		}
+		if sc != nil && sc.Privileged != nil && *sc.Privileged {
+			t.Errorf("%s: privileged", c.Name)
+		}
+		if sc == nil || sc.Capabilities == nil || !slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+			t.Errorf("%s: must drop ALL capabilities", c.Name)
+		}
+		for _, res := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
+			if _, ok := c.Resources.Limits[res]; !ok {
+				t.Errorf("%s: no %s limit", c.Name, res)
+			}
+			if _, ok := c.Resources.Requests[res]; !ok {
+				t.Errorf("%s: no %s request", c.Name, res)
+			}
+		}
+		if len(c.Ports) > 0 {
+			t.Errorf("%s: a build exposes no ports", c.Name)
+		}
+	}
+}
+
+func mounted(c corev1.Container, vol string) bool {
+	return slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == vol })
+}
+
 func TestJobHardening(t *testing.T) {
 	r := goldenRequest(t)
 	for _, withToken := range []bool{false, true} {
 		j := Job(r, "build-x", withToken)
-		s := j.Spec
-		if s.ActiveDeadlineSeconds == nil || *s.ActiveDeadlineSeconds != int64(r.Timeout.Seconds()) {
-			t.Errorf("activeDeadlineSeconds = %v, want %v", s.ActiveDeadlineSeconds, r.Timeout.Seconds())
+		checkPod(t, j, int64(r.Timeout.Seconds()))
+		p := j.Spec.Template.Spec
+		if len(p.InitContainers) != 1 || len(p.Containers) != 1 {
+			t.Fatalf("containers = %v %v", p.InitContainers, p.Containers)
 		}
-		if s.BackoffLimit == nil || *s.BackoffLimit != 0 {
-			t.Error("a failed build must not be retried")
+		clone, kaniko := p.InitContainers[0], p.Containers[0]
+		if sc := clone.SecurityContext; sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot || sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem {
+			t.Error("clone: must be non-root with a read-only root")
 		}
-		p := s.Template.Spec
-		if p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken {
-			t.Error("the build pod must not get a service account token")
+		if len(clone.SecurityContext.Capabilities.Add) != 0 {
+			t.Error("clone adds capabilities")
 		}
-		if p.ServiceAccountName != "" {
-			t.Errorf("serviceAccountName = %q, want the default", p.ServiceAccountName)
-		}
-		if p.HostNetwork || p.HostPID || p.HostIPC {
-			t.Error("host namespaces")
-		}
-		if p.SecurityContext == nil || p.SecurityContext.SeccompProfile == nil || p.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-			t.Error("seccomp RuntimeDefault missing")
-		}
-		if p.RestartPolicy != corev1.RestartPolicyNever {
-			t.Error("restartPolicy must be Never")
-		}
-		for _, v := range p.Volumes {
-			if v.HostPath != nil {
-				t.Errorf("volume %s is a hostPath", v.Name)
-			}
-			if v.EmptyDir != nil && v.EmptyDir.SizeLimit == nil {
-				t.Errorf("emptyDir %s has no size limit", v.Name)
-			}
-		}
-		all := append(slices.Clone(p.InitContainers), p.Containers...)
-		if len(all) != 2 || all[0].Name != "clone" || all[1].Name != "kaniko" {
-			t.Fatalf("containers = %v", all)
-		}
-		for _, c := range all {
-			if !strings.Contains(c.Image, "@sha256:") {
-				t.Errorf("%s: image %s not pinned by digest", c.Name, c.Image)
-			}
-			sc := c.SecurityContext
-			if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
-				t.Errorf("%s: allowPrivilegeEscalation must be false", c.Name)
-			}
-			if sc != nil && sc.Privileged != nil && *sc.Privileged {
-				t.Errorf("%s: privileged", c.Name)
-			}
-			if sc != nil && sc.Capabilities != nil && len(sc.Capabilities.Add) > 0 {
-				t.Errorf("%s: adds capabilities", c.Name)
-			}
-			for _, res := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
-				if _, ok := c.Resources.Limits[res]; !ok {
-					t.Errorf("%s: no %s limit", c.Name, res)
-				}
-				if _, ok := c.Resources.Requests[res]; !ok {
-					t.Errorf("%s: no %s request", c.Name, res)
-				}
-			}
-			if len(c.Ports) > 0 {
-				t.Errorf("%s: a build exposes no ports", c.Name)
-			}
-		}
-		clone, kaniko := all[0], all[1]
-		if sc := clone.SecurityContext; sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot || sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
-			sc.Capabilities == nil || !slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) {
-			t.Error("clone: must be non-root, read-only root, every capability dropped")
+		// kaniko keeps exactly KanikoCaps: no NET_RAW, no MKNOD.
+		if adds := kaniko.SecurityContext.Capabilities.Add; !slices.Equal(adds, KanikoCaps) || slices.Contains(adds, "NET_RAW") {
+			t.Errorf("kaniko adds %v, want %v", adds, KanikoCaps)
 		}
 		// The git token is mounted into the clone container only, and only
-		// when there is one; the push credential into kaniko only.
-		mounted := func(c corev1.Container, vol string) bool {
-			return slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == vol })
-		}
+		// when there is one; the registry token into kaniko only.
 		if mounted(clone, "git-token") != withToken || mounted(kaniko, "git-token") {
 			t.Errorf("git-token mounts: clone %v kaniko %v (withToken %v)", mounted(clone, "git-token"), mounted(kaniko, "git-token"), withToken)
 		}
 		if mounted(clone, "docker-config") || !mounted(kaniko, "docker-config") {
-			t.Error("the push credential must be mounted into kaniko only")
+			t.Error("the registry token must be mounted into kaniko only")
 		}
 		// No request value reaches a shell line: the clone script is a
 		// constant and the inputs are environment variables.
@@ -171,8 +193,74 @@ func TestJobHardening(t *testing.T) {
 	}
 }
 
+// The clone user can read the git token: the pod's fsGroup is the clone's
+// group and the token file is group-readable. And a token that cannot be
+// read stops the clone instead of sending an empty password.
+func TestCloneCanReadToken(t *testing.T) {
+	j := Job(goldenRequest(t), "build-x", true)
+	p := j.Spec.Template.Spec
+	clone := p.InitContainers[0]
+	if p.SecurityContext.FSGroup == nil || clone.SecurityContext.RunAsGroup == nil || *p.SecurityContext.FSGroup != *clone.SecurityContext.RunAsGroup {
+		t.Fatal("the pod's fsGroup must be the clone container's group")
+	}
+	var vol *corev1.Volume
+	for i := range p.Volumes {
+		if p.Volumes[i].Name == "git-token" {
+			vol = &p.Volumes[i]
+		}
+	}
+	if vol == nil || vol.Secret == nil || vol.Secret.DefaultMode == nil || *vol.Secret.DefaultMode&0o040 == 0 {
+		t.Fatal("the token file must be readable by the group")
+	}
+	if len(vol.Secret.Items) != 1 || vol.Secret.Items[0].Key != keyGitToken {
+		t.Error("the clone mounts the token key only")
+	}
+	for _, want := range []string{`if ! token=$(cat "$TOKEN_FILE"); then`, `if [ -z "$token" ]; then`} {
+		if !strings.Contains(cloneScript, want) {
+			t.Errorf("the clone script does not check the token: %s", want)
+		}
+	}
+}
+
+func TestScanJob(t *testing.T) {
+	ref := "registry.registry.svc.cluster.local:5000/team/app@sha256:" + strings.Repeat("ab", 32)
+	for _, c := range []struct {
+		blockOn, severity, exit string
+	}{{"", "CRITICAL", "1"}, {"critical", "CRITICAL", "1"}, {"high", "HIGH,CRITICAL", "1"}, {"none", "HIGH,CRITICAL", "0"}} {
+		j := ScanJob("scan-x", ref, c.blockOn, 900)
+		checkPod(t, j, 900)
+		trivy := j.Spec.Template.Spec.Containers[0]
+		for _, a := range []string{"--severity=" + c.severity, "--exit-code=" + c.exit, "--scanners=vuln,secret", ref} {
+			if !slices.Contains(trivy.Args, a) {
+				t.Errorf("block_on %q: trivy args %v lack %s", c.blockOn, trivy.Args, a)
+			}
+		}
+		if trivy.SecurityContext.RunAsNonRoot == nil || !*trivy.SecurityContext.RunAsNonRoot {
+			t.Error("trivy runs as root")
+		}
+	}
+}
+
+func TestCredsSecretIsOwnedByItsJob(t *testing.T) {
+	j := Job(goldenRequest(t), "build-x", true)
+	j.UID = types.UID("uid-1")
+	s := CredsSecret(j, "jwt", "ghp_x")
+	if len(s.OwnerReferences) != 1 || s.OwnerReferences[0].UID != "uid-1" || s.OwnerReferences[0].Kind != "Job" {
+		t.Errorf("owner = %+v", s.OwnerReferences)
+	}
+	if !strings.Contains(string(s.Data[keyDockerConfig]), `"registrytoken":"jwt"`) || string(s.Data[keyGitToken]) != "ghp_x" {
+		t.Errorf("data = %v", s.Data)
+	}
+	if strings.Contains(string(s.Data[keyDockerConfig]), "password") {
+		t.Error("a build holds a token, never a password")
+	}
+}
+
 func TestNetworkPolicy(t *testing.T) {
-	np := NetworkPolicy()
+	np, err := NetworkPolicy(goldenNodeIPs)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if np.Namespace != Namespace || len(np.Spec.PodSelector.MatchLabels) != 0 {
 		t.Fatal("the policy must cover every pod of the build namespace")
 	}
@@ -189,24 +277,41 @@ func TestNetworkPolicy(t *testing.T) {
 						t.Errorf("internet egress on port %d", p.Port.IntValue())
 					}
 				}
+				continue
+			}
+			// The other peers are cluster DNS on 53 and the registry on 5000.
+			ns := to.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
+			for _, p := range e.Ports {
+				switch {
+				case ns == "kube-system" && to.PodSelector.MatchLabels["k8s-app"] == "kube-dns" && p.Port.IntValue() == 53:
+				case ns == "registry" && to.PodSelector.MatchLabels["app.kubernetes.io/name"] == "registry" && p.Port.IntValue() == 5000:
+				default:
+					t.Errorf("unexpected egress to %s port %d", ns, p.Port.IntValue())
+				}
 			}
 		}
 	}
-	for _, must := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "fc00::/7", "fe80::/10"} {
-		if !slices.Contains(internet, must) {
+	for _, must := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "fc00::/7", "fe80::/10",
+		"203.0.113.7/32", "2001:db8::7/128"} {
+		inside := slices.Contains(internet, must)
+		// A node address inside a listed range is covered by that range.
+		if !inside && (must == "203.0.113.7/32" && slices.Contains(internet, "203.0.113.0/24") || must == "2001:db8::7/128" && slices.Contains(internet, "2001:db8::/32")) {
+			inside = true
+		}
+		if !inside {
 			t.Errorf("egress does not except %s", must)
 		}
 	}
-}
-
-func TestPushSecretHoldsOnlyThePushUser(t *testing.T) {
-	s := PushSecretObject("Abcdefghijklmnop0123456789")
-	if s.Namespace != Namespace {
-		t.Errorf("namespace = %s", s.Namespace)
+	np, err = NetworkPolicy([]string{"159.65.10.20", "2a03:b0c0::1"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	cfg := string(s.Data["config.json"])
-	if !strings.Contains(cfg, `"username":"push"`) || !strings.Contains(cfg, `"registry.registry.svc.cluster.local:5000"`) {
-		t.Errorf("config.json = %s", cfg)
+	ex := append(slices.Clone(np.Spec.Egress[2].To[0].IPBlock.Except), np.Spec.Egress[2].To[1].IPBlock.Except...)
+	if !slices.Contains(ex, "159.65.10.20/32") || !slices.Contains(ex, "2a03:b0c0::1/128") {
+		t.Errorf("the node's public addresses are not excepted: %v", ex)
+	}
+	if _, err := NetworkPolicy([]string{"not-an-ip"}); err == nil {
+		t.Error("a bad node address was accepted")
 	}
 }
 

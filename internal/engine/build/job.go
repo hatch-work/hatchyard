@@ -1,10 +1,11 @@
 package build
 
 import (
-	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"path"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -17,33 +18,39 @@ import (
 )
 
 const (
-	// Namespace is where every build runs. It holds the registry's push
-	// credential and nothing else of value: no app secrets.
+	// Namespace is where every build and scan runs. It holds no standing
+	// credential: each build's short-lived registry token and git token
+	// live in a Secret owned by its Job.
 	Namespace = "hatchyard-build"
-	// PushSecret holds kaniko's config.json with the registry push user.
-	PushSecret = "registry-push"
-	// PushUser is the registry's push user (see bundles/registry).
-	PushUser = "push"
 	// NetworkPolicyName is the build namespace's one NetworkPolicy.
 	NetworkPolicyName = "build-egress"
+	// QuotaName is the build namespace's ResourceQuota.
+	QuotaName = "builds"
 
 	// GitImage clones the commit. alpine/git v2.54.1.
 	GitImage = "alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7"
 	// KanikoImage builds and pushes. kaniko executor v1.23.2, the release
 	// the Jenkins bundle's build pod uses.
 	KanikoImage = "gcr.io/kaniko-project/executor:v1.23.2@sha256:9e69fd4330ec887829c780f5126dd80edc663df6def362cd22e79bcdf00ac53f"
+	// TrivyImage scans the pushed image. trivy 0.77.0.
+	TrivyImage = "aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 
 	labelRole  = "hatchyard.dev/role"
 	labelBuild = "hatchyard.dev/build"
 	roleBuild  = "image-build"
+	roleScan   = "image-scan"
 
 	// workspace is the shared volume the clone writes and kaniko reads.
 	workspace = "/workspace"
 	// srcDir is the checkout inside the workspace.
 	srcDir = workspace + "/src"
-	// tokenDir is where the clone container, and only it, mounts the git
+	// tokenFile is where the clone container, and only it, finds the git
 	// token.
-	tokenDir = "/git-token"
+	tokenDir  = "/git-token"
+	tokenFile = tokenDir + "/token"
+	// Keys of the per-build Secret.
+	keyDockerConfig = "config.json"
+	keyGitToken     = "token"
 	// terminationLog is where kaniko writes the pushed digest
 	// (--digest-file); the kubelet hands it back as the container's
 	// termination message.
@@ -51,15 +58,25 @@ const (
 	// gitUser is the user name sent with a git token. Git hosts read the
 	// token as the password and accept any user name with it.
 	gitUser = "x-access-token"
-	// cloneUID runs the clone container.
+	// cloneUID runs the clone and scan containers; the pod's fsGroup is the
+	// same, so the git token (mode 0440, group fsGroup) is readable to it.
 	cloneUID = 65532
 )
+
+// KanikoCaps are the only capabilities kaniko keeps: it unpacks base
+// image layers as root and must set owners (CHOWN, FOWNER), write files it
+// does not own (DAC_OVERRIDE) and run RUN steps as the image's USER
+// (SETUID, SETGID). Everything else is dropped, NET_RAW and MKNOD included.
+// Without FSETID, a setgid bit on a file whose group is not root may be
+// cleared when kaniko unpacks it.
+var KanikoCaps = []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"}
 
 // cloneScript fetches exactly one commit, at depth 1, and checks that the
 // context and Dockerfile are inside the checkout. Every input comes from the
 // environment, never from the script text. Symlinks are checked out as
 // plain files, so no path in the repository can point out of it, and only
-// https is allowed as a git transport.
+// https is allowed as a git transport. A token that is mounted but cannot be
+// read stops the clone with a plain message.
 const cloneScript = `set -eu
 export HOME=/tmp
 git config --global protocol.allow never
@@ -67,8 +84,17 @@ git config --global protocol.https.allow always
 git config --global core.symlinks false
 git config --global init.defaultBranch main
 git config --global advice.detachedHead false
-if [ -s ` + tokenDir + `/token ]; then
-  basic=$(printf '%s:%s' "$GIT_USER" "$(cat ` + tokenDir + `/token)" | base64 | tr -d '\n')
+if [ -e "$TOKEN_FILE" ]; then
+  if ! token=$(cat "$TOKEN_FILE"); then
+    echo "the git token is mounted but cannot be read" >&2
+    exit 1
+  fi
+  if [ -z "$token" ]; then
+    echo "the git token is empty" >&2
+    exit 1
+  fi
+  basic=$(printf '%s:%s' "$GIT_USER" "$token" | base64 | tr -d '\n')
+  unset token
   export GIT_CONFIG_COUNT=2
   export GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $basic"
   # The header goes to the repository's host only: no redirects.
@@ -108,17 +134,36 @@ func NamespaceObject() *corev1.Namespace {
 	}
 }
 
+// Quota bounds the build namespace to about two builds at once.
+func Quota() *corev1.ResourceQuota {
+	q := resource.MustParse
+	return &corev1.ResourceQuota{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ResourceQuota"},
+		ObjectMeta: metav1.ObjectMeta{Name: QuotaName, Namespace: Namespace},
+		Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{
+			corev1.ResourcePods:                     q("4"),
+			corev1.ResourceLimitsCPU:                q("6"),
+			corev1.ResourceLimitsMemory:             q("8Gi"),
+			corev1.ResourceLimitsEphemeralStorage:   q("30Gi"),
+			corev1.ResourceRequestsEphemeralStorage: q("10Gi"),
+			corev1.ResourceSecrets:                  q("20"),
+		}},
+	}
+}
+
 // NetworkPolicy is the build namespace's policy: nothing comes in; out goes
 // DNS to the cluster's resolver, the in-cluster registry on 5000, and the
 // public internet on 80 and 443 (base images, package mirrors, the git
-// host). Every private, loopback, link-local and metadata range is
-// excepted, so a build reaches no other pod, node, the Kubernetes API, the
-// gateway or 169.254.169.254, whatever its git host's name resolves to.
+// host, the vulnerability database). Every private, loopback, link-local
+// and metadata range is excepted, and so is each of the node's own
+// addresses (nodeIPs), so a build reaches no other pod, the node's Traefik,
+// the Kubernetes API, the gateway or 169.254.169.254, whatever its git
+// host's name resolves to.
 //
 // A NetworkPolicy cannot name hosts, so "the git host and public
 // registries" is enforced as "the public internet": the clone container
 // fetches only the validated URL, and kaniko pulls the Dockerfile's bases.
-func NetworkPolicy() *networkingv1.NetworkPolicy {
+func NetworkPolicy(nodeIPs []string) (*networkingv1.NetworkPolicy, error) {
 	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
 	port := func(p corev1.Protocol, n int) networkingv1.NetworkPolicyPort {
 		v := intstr.FromInt32(int32(n))
@@ -127,7 +172,10 @@ func NetworkPolicy() *networkingv1.NetworkPolicy {
 	nsSel := func(ns string) *metav1.LabelSelector {
 		return &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}}
 	}
-	v4, v6 := exceptLists()
+	v4, v6, err := exceptLists(nodeIPs)
+	if err != nil {
+		return nil, err
+	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Name: NetworkPolicyName, Namespace: Namespace},
@@ -159,17 +207,26 @@ func NetworkPolicy() *networkingv1.NetworkPolicy {
 				},
 			},
 		},
-	}
+	}, nil
 }
 
 // exceptLists splits the refused ranges by family, leaving out ranges
-// another listed range already holds.
-func exceptLists() (v4, v6 []string) {
+// another listed range already holds, and adds each node address as a
+// single host.
+func exceptLists(nodeIPs []string) (v4, v6 []string, err error) {
 	all := append(append([]netip.Prefix(nil), neverPrefixes...), privatePrefixes...)
+	for _, s := range nodeIPs {
+		a, perr := netip.ParseAddr(s)
+		if perr != nil {
+			return nil, nil, fmt.Errorf("node address %q is not an IP address", s)
+		}
+		a = a.Unmap()
+		all = append(all, netip.PrefixFrom(a, a.BitLen()))
+	}
 	for i, p := range all {
 		inside := false
 		for j, q := range all {
-			if i != j && q.Bits() < p.Bits() && q.Contains(p.Addr()) && q.Addr().Is4() == p.Addr().Is4() {
+			if i != j && q.Addr().Is4() == p.Addr().Is4() && q.Contains(p.Addr()) && (q.Bits() < p.Bits() || (q.Bits() == p.Bits() && j < i)) {
 				inside = true
 				break
 			}
@@ -183,76 +240,129 @@ func exceptLists() (v4, v6 []string) {
 			v6 = append(v6, p.String())
 		}
 	}
-	return v4, v6
+	return v4, v6, nil
 }
 
-// PushSecretObject is kaniko's config.json with the registry push user.
-func PushSecretObject(pushPassword string) *corev1.Secret {
-	return &corev1.Secret{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-		ObjectMeta: metav1.ObjectMeta{Name: PushSecret, Namespace: Namespace},
-		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{"config.json": dockerConfig(PushUser, pushPassword)},
-	}
-}
-
-// dockerConfig is a config.json for the in-cluster registry.
-func dockerConfig(user, password string) []byte {
-	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
+// dockerConfig is a config.json that hands a registry token for the
+// in-cluster registry to kaniko or trivy as a bearer token (registrytoken).
+func dockerConfig(registryToken string) []byte {
 	b, _ := json.Marshal(map[string]any{"auths": map[string]any{
-		cluster.RegistryHost: map[string]string{"username": user, "password": password, "auth": auth},
+		cluster.RegistryHost: map[string]string{"registrytoken": registryToken},
 	}})
 	return b
 }
 
-// tokenSecretName is the build's git token Secret.
-func tokenSecretName(build string) string { return build + "-git" }
+// credsSecretName is the per-build (or per-scan) credential Secret.
+func credsSecretName(job string) string { return job + "-creds" }
 
-// TokenSecretObject holds one build's git token.
-func TokenSecretObject(build, token string) *corev1.Secret {
+// CredsSecret holds one Job's short-lived registry token, and the git token
+// when there is one. It is owned by its Job, so it goes when the Job goes,
+// also when the agent stops in between.
+func CredsSecret(job *batchv1.Job, registryToken, gitToken string) *corev1.Secret {
+	data := map[string][]byte{keyDockerConfig: dockerConfig(registryToken)}
+	if gitToken != "" {
+		data[keyGitToken] = []byte(gitToken)
+	}
+	t := true
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name: tokenSecretName(build), Namespace: Namespace,
-			Labels: map[string]string{labelRole: roleBuild, labelBuild: build},
+			Name: credsSecretName(job.Name), Namespace: Namespace,
+			Labels: map[string]string{labelRole: job.Labels[labelRole], labelBuild: job.Labels[labelBuild]},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID,
+				Controller: &t, BlockOwnerDeletion: &t,
+			}},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{"token": []byte(token)},
+		Data: data,
 	}
 }
 
-// Job is the build Job for a validated request r, named build. withToken
-// mounts the git token Secret into the clone container.
+// podBase is what every build and scan pod shares.
+func podBase() corev1.PodSpec {
+	f := false
+	grace := int64(10)
+	gid := int64(cloneUID)
+	return corev1.PodSpec{
+		RestartPolicy:                 corev1.RestartPolicyNever,
+		AutomountServiceAccountToken:  &f,
+		EnableServiceLinks:            &f,
+		TerminationGracePeriodSeconds: &grace,
+		SecurityContext: &corev1.PodSecurityContext{
+			FSGroup:        &gid,
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		},
+	}
+}
+
+// jobFor wraps a pod spec in a suspended Job: the builder adds the Job's
+// credential Secret, owned by the Job, before it lets the Job start.
+func jobFor(name, role string, deadline int64, spec corev1.PodSpec) *batchv1.Job {
+	zero := int32(0)
+	ttl := int32(600)
+	t := true
+	labels := map[string]string{labelRole: role, labelBuild: name}
+	return &batchv1.Job{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace, Labels: labels},
+		Spec: batchv1.JobSpec{
+			Suspend:                 &t,
+			BackoffLimit:            &zero,
+			ActiveDeadlineSeconds:   &deadline,
+			TTLSecondsAfterFinished: &ttl,
+			Template:                corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: spec},
+		},
+	}
+}
+
+// nonRoot is the security context of the clone and scan containers.
+func nonRoot() *corev1.SecurityContext {
+	f, t := false, true
+	uid := int64(cloneUID)
+	return &corev1.SecurityContext{
+		RunAsUser:                &uid,
+		RunAsGroup:               &uid,
+		RunAsNonRoot:             &t,
+		AllowPrivilegeEscalation: &f,
+		ReadOnlyRootFilesystem:   &t,
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+}
+
+func emptyDir(name, size string) corev1.Volume {
+	s := resource.MustParse(size)
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &s}}}
+}
+
+// credsVolume mounts one key of the Job's credential Secret.
+func credsVolume(volume, job, key, path string, mode int32) corev1.Volume {
+	return corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName:  credsSecretName(job),
+		Items:       []corev1.KeyToPath{{Key: key, Path: path}},
+		DefaultMode: &mode,
+	}}}
+}
+
+// Job is the build Job for a validated request r, named build. It is
+// created suspended; withToken mounts the git token into the clone
+// container only.
 func Job(r Request, build string, withToken bool) *batchv1.Job {
 	q := resource.MustParse
 	f := false
-	t := true
-	zero := int32(0)
-	deadline := int64(r.Timeout.Seconds())
-	ttl := int32(600)
-	grace := int64(10)
-	cloneUser := int64(cloneUID)
-	labels := map[string]string{labelRole: roleBuild, labelBuild: build}
 
 	cloneMounts := []corev1.VolumeMount{
 		{Name: "workspace", MountPath: workspace},
 		{Name: "tmp", MountPath: "/tmp"},
 	}
 	volumes := []corev1.Volume{
-		{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr(q("4Gi"))}}},
-		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr(q("64Mi"))}}},
-		{Name: "docker-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  PushSecret,
-			Items:       []corev1.KeyToPath{{Key: "config.json", Path: "config.json"}},
-			DefaultMode: ptr(int32(0o400)),
-		}}},
+		emptyDir("workspace", "4Gi"),
+		emptyDir("tmp", "64Mi"),
+		credsVolume("docker-config", build, keyDockerConfig, "config.json", 0o400),
 	}
 	if withToken {
 		cloneMounts = append(cloneMounts, corev1.VolumeMount{Name: "git-token", MountPath: tokenDir, ReadOnly: true})
-		volumes = append(volumes, corev1.Volume{Name: "git-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  tokenSecretName(build),
-			DefaultMode: ptr(int32(0o440)),
-		}}})
+		volumes = append(volumes, credsVolume("git-token", build, keyGitToken, "token", 0o440))
 	}
 
 	clone := corev1.Container{
@@ -265,17 +375,11 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 			{Name: "CONTEXT_DIR", Value: r.ContextDir},
 			{Name: "DOCKERFILE", Value: r.Dockerfile},
 			{Name: "SRC", Value: srcDir},
+			{Name: "TOKEN_FILE", Value: tokenFile},
 			{Name: "GIT_USER", Value: gitUser},
 			{Name: "GIT_TERMINAL_PROMPT", Value: "0"},
 		},
-		SecurityContext: &corev1.SecurityContext{
-			RunAsUser:                &cloneUser,
-			RunAsGroup:               &cloneUser,
-			RunAsNonRoot:             &t,
-			AllowPrivilegeEscalation: &f,
-			ReadOnlyRootFilesystem:   &t,
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
+		SecurityContext: nonRoot(),
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: q("100m"), corev1.ResourceMemory: q("128Mi"), corev1.ResourceEphemeralStorage: q("256Mi")},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("512Mi"), corev1.ResourceEphemeralStorage: q("1Gi")},
@@ -283,10 +387,9 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 		VolumeMounts: cloneMounts,
 	}
 
-	// kaniko runs as root inside its own container with the runtime's
-	// default capabilities and no more (it unpacks base image layers and
-	// changes file owners); it is never privileged and cannot escalate.
-	// It mounts the push credential and the workspace, never the git token.
+	// kaniko runs as root inside its own container with KanikoCaps and
+	// nothing else; it is never privileged and cannot escalate. It mounts
+	// the build's registry token and the workspace, never the git token.
 	kaniko := corev1.Container{
 		Name:  "kaniko",
 		Image: KanikoImage,
@@ -306,6 +409,7 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: &f,
 			Privileged:               &f,
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}, Add: KanikoCaps},
 		},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: q("500m"), corev1.ResourceMemory: q("1Gi"), corev1.ResourceEphemeralStorage: q("2Gi")},
@@ -319,30 +423,65 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 		},
 	}
 
-	return &batchv1.Job{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
-		ObjectMeta: metav1.ObjectMeta{Name: build, Namespace: Namespace, Labels: labels},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:            &zero,
-			ActiveDeadlineSeconds:   &deadline,
-			TTLSecondsAfterFinished: &ttl,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{
-					RestartPolicy:                 corev1.RestartPolicyNever,
-					AutomountServiceAccountToken:  &f,
-					EnableServiceLinks:            &f,
-					TerminationGracePeriodSeconds: &grace,
-					SecurityContext: &corev1.PodSecurityContext{
-						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-					},
-					InitContainers: []corev1.Container{clone},
-					Containers:     []corev1.Container{kaniko},
-					Volumes:        volumes,
-				},
-			},
-		},
-	}
+	spec := podBase()
+	spec.InitContainers = []corev1.Container{clone}
+	spec.Containers = []corev1.Container{kaniko}
+	spec.Volumes = volumes
+	return jobFor(build, roleBuild, int64(r.Timeout.Seconds()), spec)
 }
 
-func ptr[T any](v T) *T { return &v }
+// Severities is what trivy reports for a block_on policy value.
+func Severities(blockOn string) (severity string, block bool) {
+	switch blockOn {
+	case "high":
+		return "HIGH,CRITICAL", true
+	case "none":
+		return "HIGH,CRITICAL", false
+	}
+	return "CRITICAL", true
+}
+
+// ScanJob scans image@digest with trivy (vulnerabilities and secrets). With
+// block it exits 1 on a finding of the policy's severities, so the Job
+// fails. Pulling the image by digest with a token for its own repository
+// also proves the digest is the one this build pushed there.
+func ScanJob(name, imageRef, blockOn string, deadline int64) *batchv1.Job {
+	q := resource.MustParse
+	severity, block := Severities(blockOn)
+	exit := "0"
+	if block {
+		exit = "1"
+	}
+	trivy := corev1.Container{
+		Name:  "trivy",
+		Image: TrivyImage,
+		Args: []string{
+			"image", "--image-src=remote", "--insecure", "--no-progress",
+			"--scanners=vuln,secret", "--severity=" + severity, "--exit-code=" + exit,
+			"--cache-dir=/tmp/trivy", "--timeout=10m", imageRef,
+		},
+		Env: []corev1.EnvVar{
+			{Name: "DOCKER_CONFIG", Value: "/creds"},
+			{Name: "HOME", Value: "/tmp"},
+		},
+		SecurityContext: nonRoot(),
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: q("250m"), corev1.ResourceMemory: q("512Mi"), corev1.ResourceEphemeralStorage: q("1Gi")},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("2Gi"), corev1.ResourceEphemeralStorage: q("1Gi")},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "tmp", MountPath: "/tmp"},
+			{Name: "docker-config", MountPath: "/creds", ReadOnly: true},
+		},
+	}
+	spec := podBase()
+	spec.Containers = []corev1.Container{trivy}
+	spec.Volumes = []corev1.Volume{
+		emptyDir("tmp", "4Gi"),
+		credsVolume("docker-config", name, keyDockerConfig, "config.json", 0o440),
+	}
+	return jobFor(name, roleScan, deadline, spec)
+}
+
+// scanName is the scan Job of a build.
+func scanName(build string) string { return strings.Replace(build, "build-", "scan-", 1) }

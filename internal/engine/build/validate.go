@@ -55,8 +55,12 @@ type Request struct {
 	Timeout time.Duration
 	// GitToken, when set, is the token for a private repository. It is put
 	// in a Secret that only the clone container mounts, sent as HTTP basic
-	// auth to the repository's host only, and deleted after the build.
+	// auth to the repository's host only, and deleted with the build's Job.
 	GitToken string
+	// GitTokenHost is the host the token was issued for, stored with it.
+	// The recipe's URL is untrusted, so a token is used only when Repo's
+	// host is this host; otherwise the build is refused.
+	GitTokenHost string
 }
 
 var (
@@ -112,8 +116,15 @@ func Validate(r Request) (Request, error) {
 	case r.Timeout < minTimeout || r.Timeout > MaxTimeout:
 		return r, fmt.Errorf("timeout %s is out of range: use %s to %s", r.Timeout, minTimeout, MaxTimeout)
 	}
-	if r.GitToken != "" && (len(r.GitToken) > 1024 || !tokenRe.MatchString(r.GitToken)) {
-		return r, errors.New("the git token has characters a token cannot have")
+	if r.GitToken != "" {
+		if len(r.GitToken) > 1024 || !tokenRe.MatchString(r.GitToken) {
+			return r, errors.New("the git token has characters a token cannot have")
+		}
+		u, _ := url.Parse(r.Repo)
+		want := strings.ToLower(strings.TrimSuffix(r.GitTokenHost, "."))
+		if want == "" || !strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), want) {
+			return r, fmt.Errorf("the git token was given for %q, not for the repo host %s; it is sent to no other host", r.GitTokenHost, u.Hostname())
+		}
 	}
 	return r, nil
 }
