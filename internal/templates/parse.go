@@ -1,11 +1,14 @@
 package templates
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -15,6 +18,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -46,6 +50,8 @@ const (
 	RuleRecipeVer   = "recipe-version"
 	RuleExport      = "dep-export"
 	RuleRecipeField = "recipe-field"
+	RuleStarter     = "starter"
+	RuleBaseImage   = "base-image"
 )
 
 // Limits of v1.
@@ -54,24 +60,21 @@ const (
 	MaxPrompts    = 5
 	MaxPromptLen  = 200
 	MaxReplicas   = 10
+	MaxFile       = 64 << 10
+	MaxTitle      = 80
+	MaxSummary    = 300
+	MaxInputs     = 30
+	MaxWiring     = 60
+	MaxValue      = 4096
+	MaxPattern    = 200
 )
 
 var (
-	nameRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
-	compRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
-	identRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-	envNameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	commitRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	secretKey  = regexp.MustCompile(`(?i)(PASSWORD|PASSWD|_PASS$|^PASS$|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|(^|_)KEY$|CREDENTIALS?)`)
-	secretVals = []*regexp.Regexp{
-		regexp.MustCompile(`^(sk|pk|rk)_(live|test)_[A-Za-z0-9]{10,}`),
-		regexp.MustCompile(`^sk-[A-Za-z0-9_-]{16,}`),
-		regexp.MustCompile(`^gh[pousr]_[A-Za-z0-9]{20,}`),
-		regexp.MustCompile(`^AKIA[0-9A-Z]{16}$`),
-		regexp.MustCompile(`^xox[baprs]-`),
-		regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-		regexp.MustCompile(`://[^/\s:@]*:[^@\s$]+@`), // a password in a URL
-	}
+	nameRe    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
+	compRe    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
+	identRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	commitRe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // Parse decodes and validates one template. file is its path, such as
@@ -80,6 +83,10 @@ var (
 // error is Violations and the template is nil.
 func Parse(file string, data []byte, types recipes.CredentialTypes) (*Template, error) {
 	p := &parser{file: file, types: types}
+	if len(data) > MaxFile {
+		p.add(1, RuleSchema, fmt.Sprintf("the template is %d bytes; at most %d", len(data), MaxFile))
+		return nil, p.vs
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		p.add(lineOf(err.Error()), RuleYAML, strings.TrimPrefix(err.Error(), "yaml: "))
@@ -110,6 +117,9 @@ func Parse(file string, data []byte, types recipes.CredentialTypes) (*Template, 
 	t.WiringOrder = mappingKeys(p.root, "wiring")
 	t.InputOrder = mappingKeys(p.root, "inputs")
 	p.check(&t)
+	for _, f := range ScanSecrets(data) {
+		p.vs = append(p.vs, secretFinding(file, f))
+	}
 	if len(p.vs) > 0 {
 		return nil, p.sorted()
 	}
@@ -128,12 +138,37 @@ func Load(fsys fs.FS, dir string, types recipes.CredentialTypes) (*Template, err
 	if err != nil {
 		return nil, err
 	}
-	if s := t.Source; s != nil && s.Starter != "" {
-		if st, err := fs.Stat(fsys, path.Join(dir, s.Starter)); err != nil || !st.IsDir() {
-			return nil, Violations{{file, t.line("source", "starter"), RuleSource, fmt.Sprintf("the starter folder %s is not next to the template", s.Starter)}}
+	var vs Violations
+	if t.Listing != nil {
+		for _, pr := range listing.CheckFiles(fsys, dir, t.Listing) {
+			vs = append(vs, Violation{file, t.line(append([]string{"listing"}, pr.Loc...)...), RuleListing, pr.Msg})
 		}
 	}
+	if s := t.Source; s != nil && s.Starter != "" {
+		starter := path.Join(dir, s.Starter)
+		if st, err := fs.Stat(fsys, starter); err != nil || !st.IsDir() {
+			vs = append(vs, Violation{file, t.line("source", "starter"), RuleSource, fmt.Sprintf("the starter folder %s is not next to the template", s.Starter)})
+		} else {
+			vs = append(vs, checkStarter(fsys, starter, t)...)
+		}
+	}
+	if len(vs) > 0 {
+		return nil, vs
+	}
 	return t, nil
+}
+
+// LoadShipped is LoadAll for the templates built into the binary: only
+// these are verified.
+func LoadShipped(fsys fs.FS, catalog map[string]*recipes.Recipe, types recipes.CredentialTypes) (map[string]*Template, error) {
+	all, err := LoadAll(fsys, catalog, types)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range all {
+		t.shipped = true
+	}
+	return all, nil
 }
 
 // LoadAll loads every <name>/template.yaml at the top of fsys and checks
@@ -207,6 +242,23 @@ func (p *parser) check(t *Template) {
 	if strings.TrimSpace(t.Summary) == "" {
 		p.at(RuleRequired, "summary is required: one sentence that says what the project is", "summary")
 	}
+	if len(t.Title) > MaxTitle {
+		p.at(RuleSchema, fmt.Sprintf("title is at most %d characters", MaxTitle), "title")
+	}
+	if len(t.Summary) > MaxSummary {
+		p.at(RuleSchema, fmt.Sprintf("summary is at most %d characters", MaxSummary), "summary")
+	}
+	if len(t.Inputs) > MaxInputs {
+		p.at(RuleInput, fmt.Sprintf("at most %d inputs", MaxInputs), "inputs")
+	}
+	if len(t.Wiring) > MaxWiring {
+		p.at(RuleWiring, fmt.Sprintf("at most %d wiring entries", MaxWiring), "wiring")
+	}
+	for _, k := range t.WiringOrder {
+		if len(t.Wiring[k]) > MaxValue {
+			p.at(RuleWiring, fmt.Sprintf("%s is longer than %d characters", k, MaxValue), "wiring", k)
+		}
+	}
 	p.checkListing(t)
 	p.checkSource(t)
 	p.checkInputs(t)
@@ -243,27 +295,11 @@ func (p *parser) checkListing(t *Template) {
 	if l == nil {
 		return
 	}
-	if l.Icon != "" && (!relPath(l.Icon) || path.Ext(l.Icon) != ".svg") {
-		p.at(RuleListing, "the icon must be an .svg file in the template's folder", "listing", "icon")
+	for _, pr := range listing.Check(l) {
+		p.at(RuleListing, pr.Msg, append([]string{"listing"}, pr.Loc...)...)
 	}
-	if len(l.Screenshots) > 4 {
-		p.at(RuleListing, "at most 4 screenshots", "listing", "screenshots")
-	}
-	for i, s := range l.Screenshots {
-		if ext := path.Ext(s); !relPath(s) || (ext != ".png" && ext != ".webp") {
-			p.at(RuleListing, "a screenshot must be a .png or .webp file in the template's folder", "listing", "screenshots", strconv.Itoa(i))
-		}
-	}
-	if strings.TrimSpace(l.Publisher.Name) == "" {
-		p.at(RuleListing, "listing.publisher.name is required: who maintains this template", "listing")
-	}
-	for k, u := range map[string]string{"source_url": l.SourceURL, "docs_url": l.DocsURL} {
-		if u != "" && !strings.HasPrefix(u, "https://") {
-			p.at(RuleListing, k+" must be an https address", "listing", k)
-		}
-	}
-	if u := l.Publisher.URL; u != "" && !strings.HasPrefix(u, "https://") {
-		p.at(RuleListing, "the publisher's url must be an https address", "listing", "publisher", "url")
+	if _, _, ok := find(p.root, "listing", "verified"); ok {
+		p.at(RuleListing, "a template cannot say it is verified: only templates shipped with Hatchyard are, and the marketplace marks them itself", "listing", "verified")
 	}
 }
 
@@ -293,8 +329,8 @@ func (p *parser) checkSource(t *Template) {
 			p.at(RuleSource, "source.ref goes with git, not starter", "source", "ref")
 		}
 	default:
-		if !strings.HasPrefix(s.Git, "https://") {
-			p.at(RuleSource, "source.git must be a public https address", "source", "git")
+		if err := checkGitURL(s.Git); err != nil {
+			p.at(RuleSource, "source.git "+err.Error(), "source", "git")
 		}
 		if !commitRe.MatchString(s.Ref) {
 			p.at(RuleSource, "source.ref must be a commit, 40 hex characters; a branch or tag can change under the template", "source", "ref")
@@ -320,7 +356,15 @@ func (p *parser) checkInputs(t *Template) {
 		if in.Default != nil && looksSecret(*in.Default) {
 			p.at(RuleSecret, fmt.Sprintf("input %s has a default that looks like a real credential", name), "inputs", name, "default")
 		}
-		if in.Pattern != "" {
+		if len(in.Describe) > MaxSummary {
+			p.at(RuleInput, fmt.Sprintf("input %s: describe is at most %d characters", name, MaxSummary), "inputs", name, "describe")
+		}
+		if in.Default != nil && len(*in.Default) > MaxValue {
+			p.at(RuleInput, fmt.Sprintf("input %s: default is at most %d characters", name, MaxValue), "inputs", name, "default")
+		}
+		if len(in.Pattern) > MaxPattern {
+			p.at(RuleInput, fmt.Sprintf("input %s: pattern is at most %d characters", name, MaxPattern), "inputs", name, "pattern")
+		} else if in.Pattern != "" {
 			if _, err := regexp.Compile(in.Pattern); err != nil {
 				p.at(RuleInput, fmt.Sprintf("input %s: pattern does not compile: %v", name, err), "inputs", name, "pattern")
 			}
@@ -551,15 +595,6 @@ func (p *parser) checkWiring(t *Template) {
 	}
 }
 
-func looksSecret(v string) bool {
-	for _, re := range secretVals {
-		if re.MatchString(v) {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *parser) checkCredentials(t *Template) {
 	for i, cr := range t.Credentials {
 		loc := []string{"credentials", strconv.Itoa(i)}
@@ -614,7 +649,12 @@ func (p *parser) checkPipeline(t *Template) {
 }
 
 func (p *parser) checkAI(t *Template) {
+	seenTool := map[string]bool{}
 	for i, g := range t.AI.Tools {
+		if seenTool[g] {
+			p.at(RuleDuplicate, fmt.Sprintf("%s is listed twice", g), "ai", "tools", strconv.Itoa(i))
+		}
+		seenTool[g] = true
 		if !slices.Contains(ToolGroups, g) {
 			p.at(RuleAI, fmt.Sprintf("%s is not a tool group; use %s", g, strings.Join(ToolGroups, ", ")), "ai", "tools", strconv.Itoa(i))
 		} else if g != "apps" && !slices.Contains(t.NeedsPlatform, g) {
@@ -792,4 +832,118 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// specialHosts are names that never reach a public server.
+var specialHosts = []string{"localhost", "local", "internal", "intranet", "lan", "home", "corp", "private", "arpa", "test", "invalid", "onion"}
+
+// checkGitURL accepts only https to a public DNS name, with no user name,
+// password, port, query or fragment: the box clones it, so it must not be
+// able to reach the stack's own network.
+func checkGitURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("must be an https address, such as https://github.com/owner/repo.git")
+	}
+	if u.User != nil {
+		return fmt.Errorf("must not hold a user name or password: the repository must be public")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.Port() != "" {
+		return fmt.Errorf("must have no port, query or fragment")
+	}
+	h := strings.ToLower(u.Hostname())
+	if _, err := netip.ParseAddr(h); err == nil {
+		return fmt.Errorf("must name its host, not an IP address")
+	}
+	if !strings.Contains(h, ".") {
+		return fmt.Errorf("must be a public host name with a domain, not %s", h)
+	}
+	for _, sp := range specialHosts {
+		if h == sp || strings.HasSuffix(h, "."+sp) {
+			return fmt.Errorf("must be a public host; %s is not", h)
+		}
+	}
+	return nil
+}
+
+// checkStarter refuses links and other non-regular files in a starter (a
+// link could push a file from outside the folder) and requires every FROM
+// in its Dockerfiles to be pinned by digest.
+func checkStarter(fsys fs.FS, starter string, t *Template) Violations {
+	file := t.file
+	var vs Violations
+	dockerfiles := map[string]bool{}
+	for _, c := range t.Components {
+		if c.Build != nil {
+			d := c.Build.Dockerfile
+			if d == "" {
+				d = "Dockerfile"
+			}
+			dockerfiles[path.Join(starter, d)] = true
+		}
+	}
+	_ = fs.WalkDir(fsys, starter, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			vs = append(vs, Violation{file, t.line("source", "starter"), RuleStarter, fmt.Sprintf("%s cannot be read: %v", p, err)})
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 || (!d.IsDir() && !d.Type().IsRegular()) {
+			vs = append(vs, Violation{file, t.line("source", "starter"), RuleStarter, fmt.Sprintf("%s is a link or a special file; a starter holds only folders and regular files", p)})
+			return nil
+		}
+		base := path.Base(p)
+		if !d.IsDir() && (base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.") || strings.HasSuffix(strings.ToLower(base), ".dockerfile")) {
+			dockerfiles[p] = true
+		}
+		return nil
+	})
+	for _, df := range sortedKeys(dockerfiles) {
+		data, err := fs.ReadFile(fsys, df)
+		if err != nil {
+			vs = append(vs, Violation{file, t.line("components"), RuleBaseImage, fmt.Sprintf("%s is named by a build but is not in the starter", df)})
+			continue
+		}
+		for _, pr := range CheckDockerfile(data) {
+			vs = append(vs, Violation{file, t.line("source", "starter"), RuleBaseImage, df + ": " + pr})
+		}
+	}
+	return vs
+}
+
+var digestPinRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+// CheckDockerfile requires every FROM to name an image pinned by digest,
+// an earlier stage, or scratch.
+func CheckDockerfile(data []byte) []string {
+	var out []string
+	stages := map[string]bool{}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	line := 0
+	for sc.Scan() {
+		line++
+		f := strings.Fields(sc.Text())
+		if len(f) == 0 || !strings.EqualFold(f[0], "FROM") {
+			continue
+		}
+		args := f[1:]
+		for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+			args = args[1:]
+		}
+		if len(args) == 0 {
+			out = append(out, fmt.Sprintf("line %d: FROM names no image", line))
+			continue
+		}
+		img := args[0]
+		if len(args) >= 3 && strings.EqualFold(args[1], "AS") {
+			stages[strings.ToLower(args[2])] = true
+		}
+		switch {
+		case strings.EqualFold(img, "scratch"), stages[strings.ToLower(img)] && !strings.Contains(img, "/"):
+		case strings.Contains(img, "$"):
+			out = append(out, fmt.Sprintf("line %d: FROM %s uses a variable; name the image pinned by digest", line, img))
+		case !digestPinRe.MatchString(img):
+			out = append(out, fmt.Sprintf("line %d: FROM %s is not pinned by digest; write image:tag@sha256:<digest>", line, img))
+		}
+	}
+	return out
 }

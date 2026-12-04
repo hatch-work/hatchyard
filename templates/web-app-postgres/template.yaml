@@ -7,7 +7,7 @@ listing:
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
   source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/web-app-postgres/starter
 
-needs_platform: [gitea, registry, jenkins, argocd, rollouts]
+needs_platform: [gitea, jenkins, argocd, rollouts]
 
 source:
   starter: starter        # a Python guest book; edit app.py

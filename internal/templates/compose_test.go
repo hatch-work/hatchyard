@@ -71,7 +71,7 @@ func TestImportWebPostgres(t *testing.T) {
 	if len(out.Recipes) != 0 {
 		t.Errorf("postgres is in the catalog; no recipe should be drafted: %v", out.Recipes)
 	}
-	notesHave(t, out, "POSTGRES_PASSWORD is not copied", "catalog recipe postgres", "DJANGO_SECRET_KEY had a value")
+	notesHave(t, out, "POSTGRES_PASSWORD is not copied", "catalog recipe postgres", "DJANGO_SECRET_KEY holds a secret. Its compose value was not copied", "ALLOWED_HOSTS is an input now")
 	tp, err := templates.Parse("draft/template.yaml", out.Template, recipes.BuiltinTypes)
 	if err != nil {
 		t.Fatalf("the draft does not validate:\n%v", err)
@@ -110,7 +110,7 @@ func TestImportRedisWorker(t *testing.T) {
 		return pinned, nil
 	})
 	src := string(out.Template)
-	for _, s := range []string{"recipe: redis", "worker.env.REDIS_URL: redis://${dep.redis.host}:6379/0", "worker.env.QUEUES: default,mail", "dockerfile: worker/Dockerfile"} {
+	for _, s := range []string{"recipe: redis", "worker.env.REDIS_URL: redis://${dep.redis.host}:6379/0", "worker.env.QUEUES: ${input.queues}", "dockerfile: worker/Dockerfile"} {
 		if !strings.Contains(src, s) {
 			t.Errorf("template lacks %q", s)
 		}
@@ -222,5 +222,130 @@ func TestSplitImage(t *testing.T) {
 		if [3]string{h, r, tg} != want {
 			t.Errorf("%s: %s %s %s", in, h, r, tg)
 		}
+	}
+}
+
+// TestImportNeverCopiesSecrets runs the review's compose file: passwords
+// with "$$", a DSN key, a base64 key under a plain name, a bearer header,
+// an Erlang cookie, and passwords on command lines and health checks.
+func TestImportNeverCopiesSecrets(t *testing.T) {
+	out := importFile(t, "secrets.yml", nil)
+	all := string(out.Template)
+	for _, r := range out.Recipes {
+		all += string(r)
+	}
+	for _, secret := range []string{"pa$word", "pa$$word", "0123456789abcdef0123456789abcdef", "Zm9vYmFy", "Bearer", "abc.def.ghi",
+		"cookievalue123", "s3cr3tpw", "guest", "hello-world"} {
+		if strings.Contains(all, secret) {
+			t.Errorf("%q reached the draft", secret)
+		}
+	}
+	for _, s := range []string{
+		"app.env.AMQP_URL: amqp://${input.amqp_url_user}:${input.amqp_url_password}@${dep.rabbit.host}:5672/",
+		"app.env.REDIS_URL: redis://:${input.redis_url_password}@${dep.cache.host}:6379/0",
+		"app.env.CACHE_HOST: ${dep.cache.host}",
+		"app.env.WORKERS: \"4\"", "app.env.NODE_ENV: production",
+		"app.env.SENTRY: ${input.sentry}", "app.env.JWT_SIGNING: ${input.jwt_signing}", "app.env.AUTH: ${input.auth}",
+	} {
+		if !strings.Contains(all, s) {
+			t.Errorf("draft lacks %q", s)
+		}
+	}
+	if !strings.Contains(string(out.Recipes["cache"]), "--requirepass, TODO-secret-removed") || !strings.Contains(string(out.Recipes["cache"]), "- TODO-secret-removed") {
+		t.Errorf("the redis password on the command line or health check was not removed:\n%s", out.Recipes["cache"])
+	}
+	tp, err := templates.Parse("draft/template.yaml", out.Template, recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatalf("the draft does not validate:\n%v", err)
+	}
+	if !tp.Inputs["amqp_url_password"].Secret || !tp.Inputs["sentry"].Secret || !tp.Inputs["jwt_signing"].Secret || !tp.Inputs["auth"].Secret {
+		t.Errorf("secret inputs not marked secret: %+v", tp.Inputs)
+	}
+	notesHave(t, out, "with a login in it", "TODO-secret-removed", "RABBITMQ_ERLANG_COOKIE holds a secret", "GREETING is an input now")
+}
+
+func TestImportLocalRecipeNeverShadowsCatalog(t *testing.T) {
+	compose := []byte("services:\n  postgres:\n    image: bitnami/postgresql:16\n")
+	out, err := templates.Import(context.Background(), templates.ImportInput{Name: "d", File: "c.yml", Compose: compose, Catalog: catalog(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.Recipes["postgres"]; ok {
+		t.Fatal("the draft replaces the catalog's postgres")
+	}
+	if out.Recipes["postgres-local"] == nil || !strings.Contains(string(out.Template), "recipe: postgres-local") {
+		t.Fatalf("recipes %v\n%s", keysB(out.Recipes), out.Template)
+	}
+}
+
+func keysB(m map[string][]byte) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestScanSecrets(t *testing.T) {
+	src := `run:
+  env:
+    RABBITMQ_ERLANG_COOKIE: cookievalue123
+    JWT: Zm9vYmFyYmF6cXV4cXV1eDEyMzQ1Njc4OTBhYmNkZWY=
+    DSN: https://0123456789abcdef@o1.ingest.sentry.io/1
+    MODE: production
+    PASSWORD_REF: ${secret.password}
+  args: [redis-server, --requirepass, hunter22, --port, "6379"]
+health:
+  exec: [mysqladmin, --password=topsecret, ping]
+needs:
+  - { type: smtp, env: { SMTP_PASSWORD: password } }
+source:
+  image: docker.io/library/redis:7@sha256:` + strings.Repeat("a", 64) + `
+`
+	got := templates.ScanSecrets([]byte(src))
+	lines := map[int]bool{}
+	for _, f := range got {
+		lines[f.Line] = true
+	}
+	for _, l := range []int{3, 4, 5, 8, 10} {
+		if !lines[l] {
+			t.Errorf("line %d not flagged: %+v", l, got)
+		}
+	}
+	for _, l := range []int{6, 7, 12, 14} {
+		if lines[l] {
+			t.Errorf("line %d flagged: %+v", l, got)
+		}
+	}
+}
+
+func TestRegistryRefusesPrivateAndUnknownHosts(t *testing.T) {
+	for _, img := range []string{"localhost:5000/x", "10.0.0.5/x:1", "169.254.169.254/x", "registry.corp.internal/x:1", "[::1]:5000/x"} {
+		if _, err := (templates.Registry{}).Resolve(context.Background(), img); err == nil || !strings.Contains(err.Error(), "not a public registry") {
+			t.Errorf("%s: %v", img, err)
+		}
+	}
+	if _, err := (templates.Registry{}).Resolve(context.Background(), "ghcr.io/../../x:1"); err == nil {
+		t.Error("a path-escaping repository resolved")
+	}
+}
+
+func TestRegistryRefusesForeignRealmAndRedirects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/library/a/manifests/1":
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://metadata.internal/token",service="x"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/v2/library/b/manifests/1":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+	reg := templates.Registry{Client: srv.Client(), Base: func(string) string { return srv.URL }}
+	if _, err := reg.Resolve(context.Background(), "a:1"); err == nil || !strings.Contains(err.Error(), "does not ask") {
+		t.Errorf("foreign realm: %v", err)
+	}
+	if _, err := reg.Resolve(context.Background(), "b:1"); err == nil {
+		t.Error("a redirect was followed")
 	}
 }

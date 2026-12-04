@@ -61,7 +61,10 @@ class Handler(BaseHTTPRequestHandler):
 <button>Sign</button></form><ul>{items}</ul></body></html>""")
 
     def do_POST(self):
-        length = min(int(self.headers.get("Content-Length", 0)), 4096)
+        try:
+            length = max(0, min(int(self.headers.get("Content-Length", 0)), 4096))
+        except ValueError:
+            length = 0
         form = urllib.parse.parse_qs(self.rfile.read(length).decode())
         msg = form.get("message", [""])[0].strip()[:500]
         if msg:

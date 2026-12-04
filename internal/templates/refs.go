@@ -95,7 +95,32 @@ func ParseRefs(s string) ([]Ref, error) {
 	return out, nil
 }
 
-// Expand replaces every reference in s using lookup.
+// Rewrite fills in the references fill knows and keeps the others, and
+// keeps literal text literal: a "${" that was written "$${" is written
+// "$${" again, so the result reads the same under the grammar and a
+// literal can never become a live reference later (Ruling I8).
+func Rewrite(s string, fill func(Ref) (string, bool)) (string, error) {
+	segs, err := parseValue(s)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, sg := range segs {
+		if sg.ref == nil {
+			b.WriteString(strings.ReplaceAll(sg.lit, "${", "$${"))
+			continue
+		}
+		if v, ok := fill(*sg.ref); ok {
+			b.WriteString(strings.ReplaceAll(v, "${", "$${"))
+			continue
+		}
+		b.WriteString(sg.ref.String())
+	}
+	return b.String(), nil
+}
+
+// Expand replaces every reference in s using lookup. The result is final
+// text, not a value in the grammar.
 func Expand(s string, lookup func(Ref) (string, error)) (string, error) {
 	segs, err := parseValue(s)
 	if err != nil {

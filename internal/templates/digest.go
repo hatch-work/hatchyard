@@ -3,25 +3,67 @@ package templates
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // Registry pins image tags by digest with the registry's own API
 // (distribution v2): a HEAD of the manifest, with an anonymous bearer token
-// when the registry asks for one. It reads public images only.
+// when the registry asks for one. The image names come from an untrusted
+// compose file, so it talks only to well-known public registries, over
+// https, to public addresses checked at dial time (no private, loopback,
+// link-local or metadata address, whatever DNS says), follows no redirect
+// off those hosts, and caps time and response size (Ruling I2). Any other
+// image is left as a TODO for a person to pin.
 type Registry struct {
+	// Client is used as given in tests only (with Base); otherwise the
+	// guarded client is built here.
 	Client *http.Client
-	// Base maps a registry host to its base URL; nil means https://<host>.
-	// Tests point it at a local server.
+	// Base maps a registry host to its base URL. Tests point it at a local
+	// server; it also lifts the address guard, so it is never set outside
+	// tests.
 	Base func(host string) string
 }
 
-var digestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+// PublicRegistries are the registries the importer asks for digests: host
+// as written in an image name -> the API host.
+var PublicRegistries = map[string]string{
+	"docker.io":           "registry-1.docker.io",
+	"ghcr.io":             "ghcr.io",
+	"quay.io":             "quay.io",
+	"cgr.dev":             "cgr.dev",
+	"registry.k8s.io":     "registry.k8s.io",
+	"gcr.io":              "gcr.io",
+	"public.ecr.aws":      "public.ecr.aws",
+	"mcr.microsoft.com":   "mcr.microsoft.com",
+	"registry.gitlab.com": "registry.gitlab.com",
+	"lscr.io":             "lscr.io",
+}
+
+// authHosts are token services a registry may send the importer to,
+// besides its own domain.
+var authHosts = []string{"auth.docker.io", "ghcr.io", "quay.io", "public.ecr.aws", "gitlab.com", "cgr.dev", "registry.k8s.io", "gcr.io", "mcr.microsoft.com", "lscr.io"}
+
+const (
+	registryTimeout = 20 * time.Second
+	maxTokenBody    = 64 << 10
+)
+
+var (
+	digestRe   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	repoPartRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+	tagRe      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+)
 
 // manifestTypes are the manifest kinds asked for: an index first, so a
 // multi-platform image is pinned by its index.
@@ -48,27 +90,128 @@ func SplitImage(image string) (host, repo, tag string) {
 	if i := strings.Index(ref, "/"); i >= 0 && (strings.ContainsAny(ref[:i], ".:") || ref[:i] == "localhost") {
 		host, ref = ref[:i], ref[i+1:]
 	}
+	if host == "index.docker.io" || host == "registry-1.docker.io" {
+		host = "docker.io"
+	}
 	if host == "docker.io" && !strings.Contains(ref, "/") {
 		ref = "library/" + ref
 	}
 	return host, ref, tag
 }
 
+// isPublicAddr reports whether ip is a public unicast address.
+func isPublicAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, p := range []netip.Prefix{
+		netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
+		netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+		netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
+		netip.MustParsePrefix("240.0.0.0/4"),   // reserved
+		netip.MustParsePrefix("64:ff9b::/96"),  // NAT64 can reach IPv4 private space
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	} {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+var errRegistryRedirect = errors.New("the registry redirected to a host the importer does not ask")
+
+// client is the guarded client: every dial is checked after name
+// resolution, redirects stay on allowed https hosts, no proxy.
+func (r Registry) client() *http.Client {
+	if r.Base != nil && r.Client != nil {
+		c := *r.Client
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return errRegistryRedirect }
+		return &c
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !isPublicAddr(ip) {
+			return fmt.Errorf("the importer does not connect to %s", host)
+		}
+		return nil
+	}}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = dialer.DialContext
+	t.DialTLSContext, t.DialTLS, t.Dial = nil, nil, nil
+	t.ResponseHeaderTimeout = registryTimeout
+	return &http.Client{
+		Transport: t,
+		Timeout:   registryTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL.Scheme != "https" || !allowedHost(req.URL.Hostname(), "") {
+				return errRegistryRedirect
+			}
+			return nil
+		},
+	}
+}
+
+// allowedHost reports whether host is one the importer may ask: a public
+// registry's API host or a known token service, or a name under registry's
+// own domain.
+func allowedHost(host, registry string) bool {
+	host = strings.ToLower(host)
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	if slices.Contains(authHosts, host) {
+		return true
+	}
+	for _, api := range PublicRegistries {
+		if host == api {
+			return true
+		}
+	}
+	if registry != "" {
+		parts := strings.Split(registry, ".")
+		if len(parts) >= 2 {
+			domain := strings.Join(parts[len(parts)-2:], ".")
+			return host == domain || strings.HasSuffix(host, "."+domain)
+		}
+	}
+	return false
+}
+
 // Resolve returns image pinned by digest: host/repo:tag@sha256:....
 func (r Registry) Resolve(ctx context.Context, image string) (string, error) {
 	host, repo, tag := SplitImage(image)
-	client := r.Client
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+	api, ok := PublicRegistries[host]
+	if !ok {
+		return "", fmt.Errorf("%s is not a public registry the importer asks; pin the image by hand", host)
 	}
-	base := "https://" + host
-	if host == "docker.io" {
-		base = "https://registry-1.docker.io"
+	for _, part := range strings.Split(repo, "/") {
+		if !repoPartRe.MatchString(part) {
+			return "", fmt.Errorf("%q is not a repository name", repo)
+		}
 	}
+	if !tagRe.MatchString(tag) {
+		return "", fmt.Errorf("%q is not a tag", tag)
+	}
+	base := "https://" + api
 	if r.Base != nil {
 		base = r.Base(host)
 	}
-	u := fmt.Sprintf("%s/v2/%s/manifests/%s", base, repo, url.PathEscape(tag))
+	escaped := make([]string, 0, 4)
+	for _, part := range strings.Split(repo, "/") {
+		escaped = append(escaped, url.PathEscape(part))
+	}
+	u := fmt.Sprintf("%s/v2/%s/manifests/%s", base, strings.Join(escaped, "/"), url.PathEscape(tag))
+	client := r.client()
+	ctx, cancel := context.WithTimeout(ctx, 2*registryTimeout)
+	defer cancel()
 	head := func(token string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
 		if err != nil {
@@ -78,22 +221,26 @@ func (r Registry) Resolve(ctx context.Context, image string) (string, error) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		return client.Do(req)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+		return resp, nil
 	}
 	resp, err := head("")
 	if err != nil {
 		return "", err
 	}
-	resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		token, err := r.token(ctx, client, resp.Header.Get("Www-Authenticate"), repo)
+		token, err := r.token(ctx, client, resp.Header.Get("Www-Authenticate"), api, repo)
 		if err != nil {
 			return "", err
 		}
 		if resp, err = head(token); err != nil {
 			return "", err
 		}
-		resp.Body.Close()
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("the registry answered %s for %s", resp.Status, image)
@@ -107,8 +254,9 @@ func (r Registry) Resolve(ctx context.Context, image string) (string, error) {
 
 var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-// token gets an anonymous pull token from the realm a 401 named.
-func (r Registry) token(ctx context.Context, client *http.Client, challenge, repo string) (string, error) {
+// token gets an anonymous pull token from the realm a 401 named, if the
+// realm is on the registry's own domain or a known token service.
+func (r Registry) token(ctx context.Context, client *http.Client, challenge, api, repo string) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
 		return "", fmt.Errorf("the registry wants a login; only public images can be pinned here")
 	}
@@ -117,18 +265,23 @@ func (r Registry) token(ctx context.Context, client *http.Client, challenge, rep
 		params[m[1]] = m[2]
 	}
 	realm, err := url.Parse(params["realm"])
-	if err != nil || (realm.Scheme != "https" && r.Base == nil) {
-		return "", fmt.Errorf("the registry named no https token address")
+	if err != nil || realm.Host == "" {
+		return "", fmt.Errorf("the registry named no token address")
+	}
+	testServer := false
+	if r.Base != nil {
+		if b, err := url.Parse(r.Base(api)); err == nil && b.Host == realm.Host {
+			testServer = true // the test's own server stands in for the registry
+		}
+	}
+	if !testServer && (realm.Scheme != "https" || realm.User != nil || !allowedHost(realm.Hostname(), api)) {
+		return "", fmt.Errorf("the registry sent the importer to %s for a token, which it does not ask", realm.Hostname())
 	}
 	q := realm.Query()
 	if s := params["service"]; s != "" {
 		q.Set("service", s)
 	}
-	scope := params["scope"]
-	if scope == "" {
-		scope = "repository:" + repo + ":pull"
-	}
-	q.Set("scope", scope)
+	q.Set("scope", "repository:"+repo+":pull")
 	realm.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
@@ -146,14 +299,14 @@ func (r Registry) token(ctx context.Context, client *http.Client, challenge, rep
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 64<<10)).Decode(&body); err != nil {
-		return "", err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenBody)).Decode(&body); err != nil {
+		return "", fmt.Errorf("the registry's token answer is not readable: %w", err)
 	}
 	if body.Token == "" {
 		body.Token = body.AccessToken
 	}
-	if body.Token == "" {
-		return "", fmt.Errorf("the registry gave an empty token")
+	if body.Token == "" || len(body.Token) > 8<<10 {
+		return "", fmt.Errorf("the registry gave no usable token")
 	}
 	return body.Token, nil
 }

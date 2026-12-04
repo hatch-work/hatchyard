@@ -3,6 +3,7 @@ package templates
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -156,11 +157,8 @@ type composeVolume struct {
 type kv struct{ k, v string }
 
 var (
-	interpRe   = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:?-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
-	httpURLRe  = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(/[^\s'"]*)?`)
-	compClean  = regexp.MustCompile(`[^a-z0-9-]+`)
-	dbURLRe    = regexp.MustCompile(`^postgres(ql)?://`)
-	inputClean = regexp.MustCompile(`[^a-z0-9_]+`)
+	httpURLRe = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(/[^\s'"]*)?`)
+	compClean = regexp.MustCompile(`[^a-z0-9-]+`)
 )
 
 // known service keys that need no conversion: Hatchyard does the same
@@ -264,6 +262,8 @@ func Import(ctx context.Context, in ImportInput) (*Imported, error) {
 	t := draftTemplate{Format: Format, Name: name, Title: titleOf(name),
 		Summary: fmt.Sprintf("Imported from %s.", path.Base(in.File)),
 		Inputs:  map[string]draftInput{}, Wiring: map[string]string{}}
+	im := &importer{t: &t, byKey: byKey, note: note}
+	im.collectSecrets(svcs)
 	anyBuilt := false
 	hostTaken := false
 	for _, s := range svcs {
@@ -304,18 +304,29 @@ func Import(ctx context.Context, in ImportInput) (*Imported, error) {
 			for _, v := range s.volumes {
 				note("%s keeps data in %s. Built components are replaced on every deploy and keep nothing; keep that data in a database component instead.", s.key, v.target)
 			}
-			convertBuiltEnv(s, byKey, &t, note)
+			if _, ok := s.raw["command"]; ok {
+				note("%s overrides its command; set CMD in its Dockerfile instead (the compose command was not copied).", s.key)
+			}
+			if _, ok := s.raw["entrypoint"]; ok {
+				note("%s overrides its entrypoint; set ENTRYPOINT in its Dockerfile instead (the compose entrypoint was not copied).", s.key)
+			}
+			im.convertBuiltEnv(s)
 		case s.recipe != nil:
 			c.Recipe = s.recipe.Name
-			c.Config = recipeConfig(s, note)
+			c.Config = im.recipeConfig(s)
 			note("%s runs %s, which is the catalog recipe %s: it uses the recipe (its own generated password, its volume, its health check) instead of the compose settings.", s.key, s.image, s.recipe.Name)
 		default:
-			r, err := draftRecipeFor(ctx, s, in.Resolve, note)
+			rname := s.name
+			if _, clash := in.Catalog[rname]; clash {
+				rname = s.name + "-local"
+				note("%s runs %s, not the catalog's %s recipe, so its drafted recipe is named %s; a local recipe may not replace a built-in one.", s.key, s.image, s.name, rname)
+			}
+			r, err := im.draftRecipeFor(ctx, s, rname, in.Resolve)
 			if err != nil {
 				return nil, err
 			}
-			out.Recipes[s.name] = r
-			c.Recipe = s.name
+			out.Recipes[rname] = r
+			c.Recipe = rname
 		}
 		t.Components = append(t.Components, c)
 		for _, d := range s.deps {
@@ -325,7 +336,7 @@ func Import(ctx context.Context, in ImportInput) (*Imported, error) {
 		}
 	}
 	if anyBuilt {
-		t.NeedsPlatform = slices.Clone(Platform)
+		t.NeedsPlatform = []string{"gitea", "jenkins", "argocd", "rollouts"}
 		t.Source = &draftSource{Starter: "."}
 		t.AI = map[string]any{"tools": ToolGroups}
 		note("The folder holding %s is the starter: it is pushed to the team's Gitea at install, and Hatchyard adds deploy/ to it.", path.Base(in.File))
@@ -576,9 +587,308 @@ func catalogRecipe(image string, catalog map[string]*recipes.Recipe) *recipes.Re
 	return nil
 }
 
+// The importer copies a literal from the compose file only when it is on a
+// short allowlist (Ruling I1): a boolean, a small integer, a plain value
+// under a well-known non-secret name, or a host that is another service in
+// the same file. Everything else becomes an input, a secret input, a
+// credential, or a TODO marker the validators refuse.
+
+// safeKeys are names whose plain values are copied.
+var safeKeys = map[string]bool{
+	"PORT": true, "NODE_ENV": true, "TZ": true, "LANG": true, "LC_ALL": true, "LOG_LEVEL": true,
+	"DEBUG": true, "APP_ENV": true, "RAILS_ENV": true, "RACK_ENV": true, "FLASK_ENV": true, "GIN_MODE": true,
+	"PYTHONUNBUFFERED": true, "PYTHONDONTWRITEBYTECODE": true, "ENVIRONMENT": true,
+	"POSTGRES_DB": true, "POSTGRES_USER": true, "MYSQL_DATABASE": true, "MYSQL_USER": true,
+}
+
+var (
+	safeValueRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	safeArgRe   = regexp.MustCompile(`^[A-Za-z0-9._:/,+-]{1,128}$`)
+	safePathRe  = regexp.MustCompile(`^[/A-Za-z0-9._-]*$`)
+	inputClean  = regexp.MustCompile(`[^a-z0-9_]+`)
+	interpRe    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+)
+
+// safeLiteral reports whether the value under key may be copied as is.
+func safeLiteral(key, v string) bool {
+	if isBoolOrSmallInt(v) {
+		return true
+	}
+	return safeKeys[key] && safeValueRe.MatchString(v) && !looksSecret(v)
+}
+
+// composeText is an environment value after compose's own rules: "$$" is a
+// literal "$", and ${VAR}, ${VAR:-default} and $VAR read the host's
+// environment.
+type composeText struct {
+	literal string // the value with "$$" undone; meaningful when !interp
+	interp  bool
+	// whole is set when the value is exactly one interpolation.
+	whole        string
+	wholeDefault *string
+}
+
+func readComposeText(v string) composeText {
+	masked := strings.ReplaceAll(v, "$$", "\x00")
+	locs := interpRe.FindAllStringSubmatchIndex(masked, -1)
+	ct := composeText{literal: strings.ReplaceAll(masked, "\x00", "$")}
+	if len(locs) == 0 {
+		return ct
+	}
+	ct.interp = true
+	if len(locs) == 1 && locs[0][0] == 0 && locs[0][1] == len(masked) {
+		m := interpRe.FindStringSubmatch(masked)
+		ct.whole = m[1]
+		if ct.whole == "" {
+			ct.whole = m[4]
+		}
+		if m[2] == ":-" || m[2] == "-" {
+			d := m[3]
+			ct.wholeDefault = &d
+		}
+	}
+	return ct
+}
+
+func inputName(k string) string {
+	n := inputClean.ReplaceAllString(strings.ToLower(k), "_")
+	n = strings.Trim(n, "_")
+	if n == "" || n[0] < 'a' || n[0] > 'z' {
+		n = "v_" + n
+	}
+	if len(n) > 60 {
+		n = n[:60]
+	}
+	return n
+}
+
+// credentialFor maps well-known variables to credential types.
+var credentialFor = map[string][2]string{
+	"OPENAI_API_KEY": {"openai.api_key", "key"},
+	"OPENAI_ORG":     {"openai.api_key", "org"},
+	"GITHUB_TOKEN":   {"github.token", "token"},
+	"SMTP_HOST":      {"smtp", "host"}, "SMTP_PORT": {"smtp", "port"},
+	"SMTP_USER": {"smtp", "username"}, "SMTP_USERNAME": {"smtp", "username"},
+	"SMTP_PASSWORD": {"smtp", "password"}, "SMTP_PASS": {"smtp", "password"},
+	"SMTP_FROM": {"smtp", "from"},
+}
+
+// importer carries what every conversion needs.
+type importer struct {
+	t     *draftTemplate
+	byKey map[string]*service
+	note  func(string, ...any)
+	// secrets are every secret-looking value in the file, to find them
+	// again in commands and health checks.
+	secrets []string
+}
+
+func (im *importer) addInput(name string, in draftInput) string {
+	n := inputName(name)
+	im.t.Inputs[n] = in
+	return "${input." + n + "}"
+}
+
+// collectSecrets remembers every value that is or looks secret, so a
+// command line or health check that repeats it is caught.
+func (im *importer) collectSecrets(svcs []*service) {
+	for _, s := range svcs {
+		for _, e := range s.env {
+			v := readComposeText(e.v).literal
+			if len(v) >= 4 && !isBoolOrSmallInt(v) && (secretKey.MatchString(e.k) || looksSecret(v)) {
+				im.secrets = append(im.secrets, v)
+			}
+			if u, ok := splitURL(v); ok {
+				if pw, set := u.User.Password(); set && len(pw) >= 3 {
+					im.secrets = append(im.secrets, pw)
+				}
+				if name := u.User.Username(); len(name) >= 8 && !set(u) {
+					im.secrets = append(im.secrets, name) // a DSN key
+				}
+			}
+		}
+	}
+}
+
+func set(u *url.URL) bool { _, ok := u.User.Password(); return ok }
+
+// serviceHost reports which other service v names as a bare host,
+// "host" or "host:port".
+func (im *importer) serviceHost(self *service, v string) (*service, string, bool) {
+	h, port, _ := strings.Cut(v, ":")
+	if d, ok := im.byKey[h]; ok && d != self {
+		if port == "" {
+			return d, "", true
+		}
+		if _, err := strconv.Atoi(port); err == nil {
+			return d, port, true
+		}
+	}
+	return nil, "", false
+}
+
+// convertBuiltEnv turns a built service's environment into wiring,
+// inputs and credentials. No literal leaves the allowlist.
+func (im *importer) convertBuiltEnv(s *service) {
+	creds := map[string]*draftCredential{}
+	for _, e := range s.env {
+		key := s.name + ".env." + e.k
+		if ct, ok := credentialFor[e.k]; ok {
+			c := creds[ct[0]]
+			if c == nil {
+				c = &draftCredential{Type: ct[0], For: s.name, Env: map[string]string{}}
+				creds[ct[0]] = c
+			}
+			c.Env[e.k] = ct[1]
+			continue
+		}
+		im.t.Wiring[key] = im.builtValue(s, e)
+	}
+	for _, typ := range sortedKeys(creds) {
+		im.t.Credentials = append(im.t.Credentials, *creds[typ])
+		im.note("%s reads a credential of type %s; it is bound from the team's vault at install.", s.key, typ)
+	}
+}
+
+func (im *importer) builtValue(s *service, e kv) string {
+	secretName := secretKey.MatchString(e.k)
+	ct := readComposeText(e.v)
+	if ct.interp {
+		if ct.whole != "" {
+			in := draftInput{Describe: e.k + " for " + s.key + " (it came from the host's environment)."}
+			if secretName || secretKey.MatchString(ct.whole) {
+				in = draftInput{Secret: true, Describe: in.Describe}
+			} else if ct.wholeDefault != nil && safeLiteral(e.k, *ct.wholeDefault) {
+				d := *ct.wholeDefault
+				in.Default = &d
+			}
+			im.note("%s: %s read the host's environment (%s); it is an input now.", s.key, e.k, ct.whole)
+			return im.addInput(ct.whole, in)
+		}
+		im.note("%s: %s mixed text with the host's environment; it is an input now and its compose value was not copied.", s.key, e.k)
+		return im.addInput(e.k, draftInput{Secret: secretName, Describe: e.k + " for " + s.key + "."})
+	}
+	v := ct.literal
+	if v == "" {
+		return im.addInput(e.k, draftInput{Secret: secretName, Describe: e.k + " for " + s.key + "."})
+	}
+	if secretName {
+		ref := im.secretToService(s, e.k, v)
+		if ref != "" {
+			return ref
+		}
+		im.note("%s: %s holds a secret. Its compose value was not copied: it is a secret input now, asked for at install.", s.key, e.k)
+		return im.addInput(e.k, draftInput{Secret: true, Describe: e.k + " for " + s.key + "."})
+	}
+	if d, port, ok := im.serviceHost(s, v); ok {
+		if w, ok := im.hostRef(s, e.k, d); ok {
+			if port != "" {
+				w += ":" + port
+			}
+			return w
+		}
+	}
+	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" {
+		if d, ok := im.byKey[u.Hostname()]; ok && d != s {
+			if w, ok := im.urlToService(s, e.k, u, d); ok {
+				return w
+			}
+		}
+		if u.User != nil {
+			im.note("%s: %s is an address with a user name or password in it. It was not copied: it is a secret input now.", s.key, e.k)
+			return im.addInput(e.k, draftInput{Secret: true, Describe: e.k + " for " + s.key + " (an address with its login)."})
+		}
+	}
+	if safeLiteral(e.k, v) {
+		return strings.ReplaceAll(v, "${", "$${")
+	}
+	if looksSecret(v) {
+		im.note("%s: %s looks like a credential. Its compose value was not copied: it is a secret input now.", s.key, e.k)
+		return im.addInput(e.k, draftInput{Secret: true, Describe: e.k + " for " + s.key + "."})
+	}
+	im.note("%s: %s is an input now; its compose value was not copied (only booleans, small numbers, well-known settings and service names are).", s.key, e.k)
+	return im.addInput(e.k, draftInput{Describe: e.k + " for " + s.key + "."})
+}
+
+// secretToService wires a secret that equals a catalog recipe's password
+// to the password the recipe generates.
+func (im *importer) secretToService(s *service, k, v string) string {
+	for _, name := range sortedKeys(im.byKey) {
+		d := im.byKey[name]
+		if d == s || d.recipe == nil || d.recipe.Exports["password"] == "" {
+			continue
+		}
+		for _, de := range d.env {
+			if de.v != "" && readComposeText(de.v).literal == v && secretKey.MatchString(de.k) {
+				im.note("%s: %s held %s's password; it is wired to the password the %s recipe generates.", s.key, k, name, d.recipe.Name)
+				return "${dep." + d.name + ".password}"
+			}
+		}
+	}
+	return ""
+}
+
+// hostRef is how a built component names another component's host.
+func (im *importer) hostRef(s *service, k string, d *service) (string, bool) {
+	if d.build == nil {
+		return "${dep." + d.name + ".host}", true
+	}
+	if len(d.ports) > 0 {
+		im.note("%s: %s pointed at %s, another built component; it now uses %s's public host. Check that is what it needs.", s.key, k, d.key, d.key)
+		return "${host." + d.name + "}", true
+	}
+	return "", false
+}
+
+// urlToService rewrites an address of another service. A catalog recipe
+// with a url export takes over the whole address; otherwise the host is
+// replaced, and a login in it is split into inputs, the password secret.
+func (im *importer) urlToService(s *service, k string, u *url.URL, d *service) (string, bool) {
+	if d.recipe != nil && d.recipe.Exports["url"] != "" && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+		im.note("%s: %s pointed at %s; it is wired to the %s recipe's url, with its generated password.", s.key, k, d.key, d.recipe.Name)
+		return "${dep." + d.name + ".url}", true
+	}
+	if d.build != nil {
+		return "", false
+	}
+	if !safePathRe.MatchString(u.Path) || u.RawQuery != "" || u.Fragment != "" || !safeValueRe.MatchString(u.Scheme) {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(u.Scheme + "://")
+	if u.User != nil {
+		pw, hasPW := u.User.Password()
+		user := u.User.Username()
+		switch {
+		case hasPW:
+			if user != "" {
+				b.WriteString(im.addInput(k+"_user", draftInput{Describe: "The user name in " + k + " for " + s.key + "."}))
+			}
+			ref := ""
+			if d.recipe != nil && d.recipe.Exports["password"] != "" {
+				ref = "${dep." + d.name + ".password}"
+			} else {
+				ref = im.addInput(k+"_password", draftInput{Secret: true, Describe: "The password in " + k + " for " + s.key + "."})
+			}
+			b.WriteString(":" + ref + "@")
+			_ = pw
+			im.note("%s: %s pointed at %s with a login in it. The login was not copied: its parts are inputs now, the password a secret one.", s.key, k, d.key)
+		default:
+			b.WriteString(im.addInput(k+"_key", draftInput{Secret: true, Describe: "The key in " + k + " for " + s.key + "."}) + "@")
+			im.note("%s: %s pointed at %s with a key in it. The key was not copied: it is a secret input now.", s.key, k, d.key)
+		}
+	}
+	b.WriteString("${dep." + d.name + ".host}")
+	if p := u.Port(); p != "" {
+		b.WriteString(":" + p)
+	}
+	b.WriteString(u.Path)
+	return b.String(), true
+}
+
 // recipeConfig maps a catalog recipe service's environment onto the
 // recipe's settings, through the variables the recipe sets from them.
-func recipeConfig(s *service, note func(string, ...any)) map[string]string {
+func (im *importer) recipeConfig(s *service) map[string]string {
 	r := s.recipe
 	fromEnv := map[string]string{}
 	for k, v := range r.Run.Env {
@@ -597,19 +907,20 @@ func recipeConfig(s *service, note func(string, ...any)) map[string]string {
 	}
 	cfg := map[string]string{}
 	for _, e := range s.env {
+		v := readComposeText(e.v)
 		switch {
 		case generated[e.k]:
-			note("%s: %s is not copied; the %s recipe generates it and keeps it on the server.", s.key, e.k, r.Name)
-		case fromEnv[e.k] != "" && !isSecret(e.k, e.v) && !strings.Contains(e.v, "$"):
-			if item := r.Config[fromEnv[e.k]]; !item.Secret {
-				cfg[fromEnv[e.k]] = e.v
-			}
+			im.note("%s: %s is not copied; the %s recipe generates it and keeps it on the server.", s.key, e.k, r.Name)
+		case fromEnv[e.k] != "" && !v.interp && safeLiteral(e.k, v.literal) && !r.Config[fromEnv[e.k]].Secret:
+			cfg[fromEnv[e.k]] = v.literal
+		case fromEnv[e.k] != "":
+			im.note("%s: %s is not copied; set the %s recipe's setting %s at install.", s.key, e.k, r.Name, fromEnv[e.k])
 		default:
-			note("%s: %s is not converted; the %s recipe has no setting for it.", s.key, e.k, r.Name)
+			im.note("%s: %s is not converted; the %s recipe has no setting for it.", s.key, e.k, r.Name)
 		}
 	}
 	for _, v := range s.volumes {
-		note("%s's volume %s is replaced by the %s recipe's own volume.", s.key, v.target, r.Name)
+		im.note("%s's volume %s is replaced by the %s recipe's own volume.", s.key, v.target, r.Name)
 	}
 	if len(cfg) == 0 {
 		return nil
@@ -617,173 +928,85 @@ func recipeConfig(s *service, note func(string, ...any)) map[string]string {
 	return cfg
 }
 
-func isSecret(k, v string) bool {
-	return secretKey.MatchString(k) || looksSecret(v) || dbURLRe.MatchString(v) && strings.Contains(v, "@")
-}
-
-func inputName(k string) string {
-	n := strings.ToLower(k)
-	n = inputClean.ReplaceAllString(n, "_")
-	if n == "" || n[0] < 'a' || n[0] > 'z' {
-		n = "v_" + n
+// cleanArgs copies a command line or health check, replacing every secret
+// in it with a TODO marker the validators refuse.
+func (im *importer) cleanArgs(s *service, what string, args []string) []string {
+	out := make([]string, 0, len(args))
+	removed := false
+	if len(args) == 3 && args[0] == "sh" && args[1] == "-c" {
+		// A shell line: clean its words.
+		words := im.cleanArgs(s, what, strings.Fields(args[2]))
+		return []string{"sh", "-c", strings.Join(words, " ")}
 	}
-	return n
+	for i, a := range args {
+		ct := readComposeText(a)
+		a2 := ct.literal
+		secret := ct.interp || looksSecret(a2) || !safeArgRe.MatchString(a2) ||
+			slices.ContainsFunc(im.secrets, func(sec string) bool { return strings.Contains(a2, sec) })
+		if i > 0 && secretFlag.MatchString(args[i-1]) && !strings.HasPrefix(a2, "-") && !isBoolOrSmallInt(a2) {
+			secret = true
+		}
+		if secret {
+			removed = true
+			if m := secretFlagEq.FindStringSubmatch(a2); m != nil {
+				out = append(out, strings.SplitN(a2, "=", 2)[0]+"=TODO-secret-removed")
+			} else {
+				out = append(out, "TODO-secret-removed")
+			}
+			continue
+		}
+		out = append(out, a2)
+	}
+	if removed {
+		im.note("%s: its %s held a secret or a value read from the host; it was replaced with TODO-secret-removed. Pass the secret in an environment variable from a secret setting instead.", s.key, what)
+	}
+	return out
 }
 
-// credentialFor maps well-known variables to credential types.
-var credentialFor = map[string][2]string{
-	"OPENAI_API_KEY": {"openai.api_key", "key"},
-	"OPENAI_ORG":     {"openai.api_key", "org"},
-	"GITHUB_TOKEN":   {"github.token", "token"},
-	"SMTP_HOST":      {"smtp", "host"}, "SMTP_PORT": {"smtp", "port"},
-	"SMTP_USER": {"smtp", "username"}, "SMTP_USERNAME": {"smtp", "username"},
-	"SMTP_PASSWORD": {"smtp", "password"}, "SMTP_PASS": {"smtp", "password"},
-	"SMTP_FROM": {"smtp", "from"},
-}
-
-// convertBuiltEnv turns a built service's environment into wiring,
-// inputs and credentials.
-func convertBuiltEnv(s *service, byKey map[string]*service, t *draftTemplate, note func(string, ...any)) {
-	creds := map[string]*draftCredential{}
+// recipeEnv converts a drafted recipe's environment: allowlisted literals
+// stay, the rest become settings asked for at install.
+func (im *importer) recipeEnv(s *service, r *draftRecipe) {
+	r.Run.Env = map[string]string{}
 	for _, e := range s.env {
-		key := s.name + ".env." + e.k
-		if ct, ok := credentialFor[e.k]; ok {
-			c := creds[ct[0]]
-			if c == nil {
-				c = &draftCredential{Type: ct[0], For: s.name, Env: map[string]string{}}
-				creds[ct[0]] = c
-			}
-			c.Env[e.k] = ct[1]
+		ct := readComposeText(e.v)
+		secret := secretKey.MatchString(e.k) || looksSecret(ct.literal)
+		if _, isURL := splitURL(ct.literal); isURL {
+			secret = true
+		}
+		if !ct.interp && !secret && safeLiteral(e.k, ct.literal) {
+			r.Run.Env[e.k] = strings.ReplaceAll(ct.literal, "${", "$${")
 			continue
 		}
-		if v, ok := wireToService(s, e, byKey, note); ok {
-			t.Wiring[key] = v
-			continue
+		if r.Config == nil {
+			r.Config = map[string]draftRecipeInput{}
 		}
-		if isSecret(e.k, e.v) {
-			n := inputName(e.k)
-			t.Inputs[n] = draftInput{Secret: true, Describe: fmt.Sprintf("%s for %s.", e.k, s.key)}
-			t.Wiring[key] = "${input." + n + "}"
-			if e.v != "" {
-				note("%s: %s had a value in the compose file. It was not copied: it is a secret input now, asked for at install.", s.key, e.k)
-			}
-			continue
-		}
-		v, interp := convertInterp(e.v, t)
-		if interp {
-			note("%s: %s read the host's environment (%s); it is an input now.", s.key, e.k, e.v)
-		}
-		if e.v == "" {
-			n := inputName(e.k)
-			t.Inputs[n] = draftInput{Describe: fmt.Sprintf("%s for %s.", e.k, s.key)}
-			v = "${input." + n + "}"
-		}
-		t.Wiring[key] = v
-	}
-	for _, typ := range sortedKeys(creds) {
-		t.Credentials = append(t.Credentials, *creds[typ])
-		note("%s reads a credential of type %s; it is bound from the team's vault at install.", s.key, typ)
-	}
-}
-
-// convertInterp turns compose's ${VAR:-default} into inputs and escapes
-// any other $.
-func convertInterp(v string, t *draftTemplate) (string, bool) {
-	found := false
-	out := interpRe.ReplaceAllStringFunc(v, func(m string) string {
-		sm := interpRe.FindStringSubmatch(m)
-		name := sm[1]
-		if name == "" {
-			name = sm[4]
-		}
-		found = true
-		n := inputName(name)
-		in := draftInput{Describe: name + " (it came from the host's environment)."}
-		if sm[2] != "" {
-			d := sm[3]
-			in.Default = &d
-		}
-		if secretKey.MatchString(name) {
-			in = draftInput{Secret: true, Describe: in.Describe}
-		}
-		t.Inputs[n] = in
-		return "\x00{input." + n + "}"
-	})
-	out = strings.ReplaceAll(out, "${", "$${")
-	out = strings.ReplaceAll(out, "\x00{", "${")
-	return out, found
-}
-
-// wireToService rewrites a value that points at another service: a
-// catalog recipe's url, host or password, or another component's host.
-func wireToService(s *service, e kv, byKey map[string]*service, note func(string, ...any)) (string, bool) {
-	for _, k := range sortedKeys(byKey) {
-		d := byKey[k]
-		if d == s || !mentionsHost(e.v, k) {
-			continue
-		}
+		r.Config[inputName(e.k)] = draftRecipeInput{Type: "string", Secret: secret, Env: e.k, Describe: e.k + ", set at install."}
 		switch {
-		case d.recipe != nil && d.recipe.Exports["url"] != "" && (dbURLRe.MatchString(e.v) || strings.Contains(e.v, "://")):
-			note("%s: %s pointed at %s; it is wired to the %s recipe's url, with its generated password.", s.key, e.k, k, d.recipe.Name)
-			return "${dep." + d.name + ".url}", true
-		case d.build == nil:
-			v := e.v
-			if strings.Contains(v, "@") && strings.Contains(v, "://") {
-				note("%s: %s pointed at %s with a password in it. The password was not copied; %s is a secret input now.", s.key, e.k, k, e.k)
-				return "", false
-			}
-			v = strings.ReplaceAll(v, "$", "$$")
-			v = replaceHost(v, k, "${dep."+d.name+".host}")
-			return v, true
+		case secret:
+			im.note("%s: %s holds a secret. Its compose value was not copied: it is a secret setting of the %s recipe now.", s.key, e.k, r.Name)
+		case ct.interp:
+			im.note("%s: %s read the host's environment; it is a setting of the %s recipe now.", s.key, e.k, r.Name)
 		default:
-			if d.ports != nil {
-				note("%s: %s pointed at %s, another built component; it now uses %s's public address. Check that is what it needs.", s.key, e.k, k, k)
-				return "${url." + d.name + "}", true
-			}
+			im.note("%s: %s is a setting of the %s recipe now; its compose value was not copied.", s.key, e.k, r.Name)
 		}
 	}
-	// A secret that equals a catalog recipe's generated value.
-	for _, k := range sortedKeys(byKey) {
-		d := byKey[k]
-		if d.recipe == nil {
-			continue
-		}
-		for _, de := range d.env {
-			if de.v != "" && de.v == e.v && secretKey.MatchString(de.k) && d.recipe.Exports["password"] != "" {
-				note("%s: %s held %s's password; it is wired to the password the %s recipe generates.", s.key, e.k, k, d.recipe.Name)
-				return "${dep." + d.name + ".password}", true
-			}
-		}
+	if len(r.Run.Env) == 0 {
+		r.Run.Env = nil
 	}
-	return "", false
-}
-
-func hostPattern(host string) *regexp.Regexp {
-	return regexp.MustCompile(`(^|[/@=,\s])` + regexp.QuoteMeta(host) + `(:\d+)?([/?,\s]|$)`)
-}
-
-func mentionsHost(v, host string) bool { return hostPattern(host).MatchString(v) }
-
-func replaceHost(v, host, with string) string {
-	re := hostPattern(host)
-	return re.ReplaceAllStringFunc(v, func(m string) string {
-		sm := re.FindStringSubmatch(m)
-		return sm[1] + with + sm[2] + sm[3]
-	})
 }
 
 // draftRecipeFor writes a recipe for a service whose image is not in the
 // catalog.
-func draftRecipeFor(ctx context.Context, s *service, resolve func(context.Context, string) (string, error), note func(string, ...any)) ([]byte, error) {
-	r := draftRecipe{Format: recipes.Format, Name: s.name, Revision: 1, Title: s.key,
+func (im *importer) draftRecipeFor(ctx context.Context, s *service, name string, resolve func(context.Context, string) (string, error)) ([]byte, error) {
+	r := draftRecipe{Format: recipes.Format, Name: name, Revision: 1, Title: s.key,
 		Summary:  fmt.Sprintf("%s, imported from a compose file.", s.key),
 		Homepage: "TODO-https-homepage", License: "TODO-spdx-licence", Tools: "none",
 		Upgrade: map[string]string{"auto": "none"}}
 	tag := imageTag(s.image)
 	r.Version = strings.TrimPrefix(tag, "v")
-	if tag == "" || tag == "latest" {
+	if tag == "" || tag == "latest" || !safeValueRe.MatchString(tag) {
 		r.Version = "TODO-version"
-		note("%s runs %s with no version; pin a version tag.", s.key, s.image)
+		im.note("%s runs %s with no version; pin a version tag.", s.key, s.image)
 	}
 	image := s.image
 	if !strings.Contains(image, "@sha256:") {
@@ -792,12 +1015,12 @@ func draftRecipeFor(ctx context.Context, s *service, resolve func(context.Contex
 			if p, err := resolve(ctx, image); err == nil {
 				pinned = p
 			} else {
-				note("%s: %s could not be pinned by digest (%v).", s.key, image, err)
+				im.note("%s: %s could not be pinned by digest (%v).", s.key, image, err)
 			}
 		}
 		if pinned == "" {
 			image = "TODO-pin-digest " + image
-			note("%s: pin %s by digest (image@sha256:...); recipes run only pinned images.", s.key, s.image)
+			im.note("%s: pin %s by digest (image@sha256:...); recipes run only pinned images.", s.key, s.image)
 		} else {
 			image = pinned
 		}
@@ -807,18 +1030,18 @@ func draftRecipeFor(ctx context.Context, s *service, resolve func(context.Contex
 		r.Run.User = u
 	} else {
 		r.Run.User = "TODO-uid"
-		note("%s: set run.user to the uid the image runs as (0 only if it must run as root).", s.key)
+		im.note("%s: set run.user to the uid the image runs as (0 only if it must run as root).", s.key)
 	}
 	if cmd, ok := s.raw["command"]; ok {
-		r.Run.Args = toArgs(cmd)
+		r.Run.Args = im.cleanArgs(s, "command", toArgs(cmd))
 	}
 	if ep, ok := s.raw["entrypoint"]; ok {
-		r.Run.Command = toArgs(ep)
+		r.Run.Command = im.cleanArgs(s, "entrypoint", toArgs(ep))
 	}
 	for _, p := range s.ports {
 		r.Run.Ports = append(r.Run.Ports, map[string]any{"name": fmt.Sprintf("p%d", p.container), "port": p.container})
 		if p.published {
-			note("%s published port %d on the host. Inside a template it stays private; only built components are public.", s.key, p.container)
+			im.note("%s published port %d on the host. Inside a template it stays private; only built components are public.", s.key, p.container)
 		}
 	}
 	for _, v := range s.volumes {
@@ -831,25 +1054,7 @@ func draftRecipeFor(ctx context.Context, s *service, resolve func(context.Contex
 		}
 		r.Run.Volumes = append(r.Run.Volumes, map[string]string{"name": strings.Trim(n, "-"), "path": v.target, "size": "${size.storage}"})
 	}
-	r.Run.Env = map[string]string{}
-	for _, e := range s.env {
-		if isSecret(e.k, e.v) {
-			if r.Config == nil {
-				r.Config = map[string]draftRecipeInput{}
-			}
-			r.Config[inputName(e.k)] = draftRecipeInput{Type: "string", Secret: true, Env: e.k, Describe: e.k + ", set at install."}
-			if e.v != "" {
-				note("%s: %s had a value in the compose file. It was not copied: it is a secret setting of the %s recipe now.", s.key, e.k, s.name)
-			}
-			continue
-		}
-		if strings.Contains(e.v, "$") {
-			note("%s: %s read the host's environment (%s); set it in the recipe.", s.key, e.k, e.v)
-			r.Run.Env[e.k] = "TODO-value"
-			continue
-		}
-		r.Run.Env[e.k] = e.v
-	}
+	im.recipeEnv(s, &r)
 	storage := len(r.Run.Volumes) > 0
 	size := func(cpu, mem, st string) map[string]string {
 		m := map[string]string{"cpu": cpu, "memory": mem}
@@ -867,8 +1072,8 @@ func draftRecipeFor(ctx context.Context, s *service, resolve func(context.Contex
 	}
 	switch {
 	case len(s.health) > 0:
-		r.Health = map[string]any{"exec": s.health}
-		if s.start != "" {
+		r.Health = map[string]any{"exec": im.cleanArgs(s, "healthcheck", s.health)}
+		if s.start != "" && safeValueRe.MatchString(s.start) {
 			r.Health["start"] = s.start
 		}
 	case len(s.ports) > 0:

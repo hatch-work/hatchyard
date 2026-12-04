@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	iopkg "io"
 	"io/fs"
 	"os"
 	"path"
@@ -65,6 +66,13 @@ func templateCatalog(dir string) (map[string]*recipes.Recipe, []string, error) {
 			continue
 		}
 		shown := path.Join("recipes", e.Name(), recipes.FileName)
+		if _, builtin := cat[e.Name()]; builtin {
+			problems = append(problems, fmt.Sprintf("%s:1: recipe-shadow: %s is a built-in recipe; a local recipe may not replace it. Rename the folder and its name, and point the component at the new name", shown, e.Name()))
+			continue
+		}
+		for _, f := range templates.ScanSecrets(data) {
+			problems = append(problems, fmt.Sprintf("%s:%d: secret-literal: %s holds what looks like a real credential; use a secret setting or a generated secret", shown, f.Line, f.Where))
+		}
 		for i, line := range strings.Split(string(data), "\n") {
 			if t := strings.TrimSpace(line); !strings.HasPrefix(t, "#") && strings.Contains(t, "TODO") {
 				problems = append(problems, fmt.Sprintf("%s:%d: todo: %s", shown, i+1, t))
@@ -80,6 +88,10 @@ func templateCatalog(dir string) (map[string]*recipes.Recipe, []string, error) {
 		case err != nil:
 			return nil, nil, err
 		default:
+			if _, builtin := cat[r.Name]; builtin {
+				problems = append(problems, fmt.Sprintf("%s:1: recipe-shadow: %s is a built-in recipe; a local recipe may not replace it", shown, r.Name))
+				continue
+			}
 			cat[r.Name] = r
 		}
 	}
@@ -159,7 +171,10 @@ func templatePlan(args []string, io IO) int {
 	fset := newFlagSet("template plan", io)
 	name := fset.String("name", "", "the install's name (default: the template's name)")
 	domain := fset.String("domain", "example.com", "the stack's domain")
-	var installed, vault stringList
+	var installed, vault, takenApps, takenHosts, takenRepos stringList
+	fset.Var(&takenApps, "taken-app", "an app or install already on the stack; repeat for more")
+	fset.Var(&takenHosts, "taken-host", "a host the stack already serves; repeat for more")
+	fset.Var(&takenRepos, "taken-repo", "a repository already in the yard organisation; repeat for more")
 	fset.Var(&installed, "installed", "a platform bundle already on the stack; repeat for more")
 	fset.Var(&vault, "vault", "a credential type the team's vault holds; repeat for more")
 	pos, err := parseInterspersed(fset, args)
@@ -193,7 +208,8 @@ func templatePlan(args []string, io IO) int {
 			avail = append(avail, e.Name())
 		}
 	}
-	p, err := t.Plan(templates.PlanInput{Name: *name, Domain: *domain, Installed: installed, Available: avail, Catalog: cat, Vault: vault})
+	p, err := t.Plan(templates.PlanInput{Name: *name, Domain: *domain, Installed: installed, Available: avail, Catalog: cat, Vault: vault,
+		Taken: templates.Taken{Apps: takenApps, Hosts: takenHosts, Repos: takenRepos}})
 	if printViolations(io, err) {
 		return 1
 	}
@@ -231,6 +247,9 @@ func templatePlan(args []string, io IO) int {
 			}
 		}
 	}
+	for _, n := range p.Notes {
+		fmt.Fprintf(io.Stdout, "Note: %s\n", n)
+	}
 	fmt.Fprintf(io.Stdout, "\nThen: %s\n", p.Done)
 	if len(p.Tools) > 0 {
 		fmt.Fprintf(io.Stdout, "The AI gets the %s tools.\n", strings.Join(p.Tools, ", "))
@@ -251,9 +270,17 @@ func templateImport(args []string, io IO) int {
 	if len(pos) != 1 {
 		return fail2(io, "template import takes one compose file: hatchyard template import ./docker-compose.yml")
 	}
-	data, err := os.ReadFile(pos[0])
+	f, err := os.Open(pos[0])
 	if err != nil {
 		return fail(io, err)
+	}
+	data, err := iopkg.ReadAll(iopkg.LimitReader(f, maxCompose+1))
+	f.Close()
+	if err != nil {
+		return fail(io, err)
+	}
+	if len(data) > maxCompose {
+		return fail(io, fmt.Errorf("%s is larger than %d bytes; that is not a compose file this importer reads", pos[0], maxCompose))
 	}
 	abs, err := filepath.Abs(pos[0])
 	if err != nil {
@@ -315,6 +342,9 @@ func templateImport(args []string, io IO) int {
 	fmt.Fprintf(io.Stdout, "\nNext: hatchyard template check %s\n", dir)
 	return 0
 }
+
+// maxCompose caps the compose file the importer reads.
+const maxCompose = 1 << 20
 
 func sortedRecipeNames(m map[string][]byte) []string {
 	out := make([]string, 0, len(m))

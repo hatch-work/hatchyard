@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"sigs.k8s.io/yaml"
 
@@ -180,17 +181,25 @@ func TestWebsitePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(kinds(p), " ")
-	want := "platform:registry platform:jenkins platform:argocd platform:rollouts repo deploy build"
+	want := "platform:jenkins platform:argocd platform:rollouts namespace repo deploy build"
 	if got != want {
 		t.Fatalf("steps\n got %s\nwant %s", got, want)
 	}
-	if p.Steps[3].Blocked == "" {
+	if p.Steps[2].Blocked == "" {
 		t.Error("rollouts is not in the catalog, so its step must say it is blocked")
 	}
 	if p.Hosts["web"] != "www.acme.example" {
 		t.Errorf("host %q", p.Hosts["web"])
 	}
 	repo := p.Steps[4].Repo
+	ns := p.Steps[3].Namespace
+	spec := ns.Project["spec"].(map[string]any)
+	if ns.Namespace != "app-acme" || len(spec["clusterResourceWhitelist"].([]any)) != 0 || spec["destinations"].([]any)[0].(map[string]any)["namespace"] != "app-acme" {
+		t.Errorf("namespace step %+v", ns)
+	}
+	if ns.QuotaPods != 2 || ns.QuotaMemory != "512Mi" {
+		t.Errorf("quota %+v", ns)
+	}
 	if repo.Org != "yard" || repo.Name != "site" || repo.Starter != "starter" {
 		t.Errorf("repo %+v", repo)
 	}
@@ -207,7 +216,8 @@ func TestWebsitePlan(t *testing.T) {
 		t.Errorf("kind %v", ro["kind"])
 	}
 	rf := repo.Files["deploy/rollout.yaml"]
-	for _, s := range []string{"image: gitea.acme.example/yard/site", "runAsUser: 65532", "readOnlyRootFilesystem: true", "mountPath: /var/log/nginx", "previewService: acme-preview", "name: web-env"} {
+	for _, s := range []string{"image: gitea.acme.example/yard/site", "runAsUser: 65532", "readOnlyRootFilesystem: true", "mountPath: /var/log/nginx", "previewService: acme-preview", "name: web-env",
+		"ephemeral-storage: 1Gi", "sizeLimit: 256Mi", "livenessProbe:", "privileged: false", "runAsNonRoot: true", "drop:"} {
 		if !strings.Contains(rf, s) {
 			t.Errorf("rollout lacks %q:\n%s", s, rf)
 		}
@@ -216,7 +226,7 @@ func TestWebsitePlan(t *testing.T) {
 		t.Error("ingress lacks the host")
 	}
 	d := p.Steps[5].Deploy
-	if d.App != "acme" || d.Path != "deploy" || d.Namespace != "app-acme" || d.RepoURL != "https://gitea.acme.example/yard/site.git" {
+	if d.App != "acme" || d.Project != "app-acme" || d.Path != "deploy" || d.Namespace != "app-acme" || d.RepoURL != "https://gitea.acme.example/yard/site.git" {
 		t.Errorf("deploy %+v", d)
 	}
 	if b := p.Steps[6].Build; b.Repo != "yard/site" || b.App != "acme" {
@@ -234,10 +244,10 @@ func TestWebAppPostgresPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(kinds(p), " "); got != "repo components deploy build" {
+	if got := strings.Join(kinds(p), " "); got != "namespace repo components deploy build" {
 		t.Fatalf("steps %s", got)
 	}
-	cs := p.Steps[1].Components
+	cs := p.Steps[2].Components
 	if cs.Namespace != "app-guests" || len(cs.Apps) != 1 || cs.Apps[0].App != "guests-d-db" || cs.Apps[0].Recipe != "postgres" || cs.Apps[0].Config["database"] != "app" {
 		t.Fatalf("components %+v", cs)
 	}
@@ -305,4 +315,175 @@ func keys(m map[string]string) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestPlanRefusesReservedAndTakenNames(t *testing.T) {
+	tp := shipped(t)["website"]
+	base := templates.PlanInput{Domain: "acme.example", Catalog: catalog(t)}
+	for _, name := range []string{"console", "gitea", "yard", "hatchyard-x", "www"} {
+		in := base
+		in.Name = name
+		if _, err := tp.Plan(in); err == nil {
+			t.Errorf("install name %s was accepted", name)
+		}
+	}
+	in := base
+	in.Name = "acme"
+	in.Taken = templates.Taken{Apps: []string{"acme"}}
+	if _, err := tp.Plan(in); err == nil {
+		t.Error("an install over an existing app was accepted")
+	}
+	in.Taken = templates.Taken{ArgoApps: []string{"acme"}}
+	if _, err := tp.Plan(in); err == nil {
+		t.Error("an existing ArgoCD application was reused")
+	}
+	in.Taken = templates.Taken{Hosts: []string{"*.acme.example"}}
+	if _, err := tp.Plan(in); err == nil {
+		t.Error("a host under a served wildcard was accepted")
+	}
+	in.Domain = "bad domain"
+	in.Taken = templates.Taken{}
+	if _, err := tp.Plan(in); err == nil {
+		t.Error("a bad domain was accepted")
+	}
+}
+
+func TestSecondWebsiteInstallTakesNeitherSiteNorWww(t *testing.T) {
+	tp := shipped(t)["website"]
+	p, err := tp.Plan(templates.PlanInput{Name: "blog", Domain: "acme.example", Catalog: catalog(t),
+		Taken: templates.Taken{Apps: []string{"acme"}, Repos: []string{"site"}, Hosts: []string{"www.acme.example", "acme.acme.example"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Hosts["web"] != "blog.acme.example" || len(p.Notes) != 2 {
+		t.Fatalf("hosts %v notes %v", p.Hosts, p.Notes)
+	}
+	for _, s := range p.Steps {
+		if s.Repo != nil && (s.Repo.Name != "blog" || !strings.Contains(s.Repo.Files["deploy/rollout.yaml"], "yard/blog")) {
+			t.Errorf("repo %s", s.Repo.Name)
+		}
+	}
+	if _, err := tp.Plan(templates.PlanInput{Name: "blog", Domain: "acme.example", Catalog: catalog(t),
+		Taken: templates.Taken{Repos: []string{"site", "blog"}}}); err == nil {
+		t.Error("a taken fallback repository was accepted")
+	}
+}
+
+func TestPlanExtraHostsChecked(t *testing.T) {
+	tp := shipped(t)["website"]
+	in := templates.PlanInput{Name: "acme", Domain: "acme.example", Catalog: catalog(t), ExtraHosts: map[string][]string{"web": {"shop.acme.org"}}}
+	p, err := tp.Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.Steps {
+		if s.Repo != nil && !strings.Contains(s.Repo.Files["deploy/ingress.yaml"], "shop.acme.org") {
+			t.Error("the extra host has no Ingress")
+		}
+	}
+	for _, bad := range []string{"localhost", "x.acme.example", "*.acme.org"} {
+		in.ExtraHosts = map[string][]string{"web": {bad}}
+		if _, err := tp.Plan(in); err == nil {
+			t.Errorf("extra host %s accepted", bad)
+		}
+	}
+	in.ExtraHosts = map[string][]string{"web": {"shop.acme.org"}}
+	in.Taken = templates.Taken{Hosts: []string{"shop.acme.org"}}
+	if _, err := tp.Plan(in); err == nil {
+		t.Error("a served extra host was accepted")
+	}
+}
+
+func TestLiteralDollarBraceStaysLiteral(t *testing.T) {
+	src := strings.Replace(base, "  web.env.TITLE: ${input.title}\n", "  web.env.TITLE: ${input.title}\n  web.env.NOTE: \"show $${dep.db.password} and ${url.web}\"\n", 1)
+	tp, vs := parse(t, src)
+	if vs != nil {
+		t.Fatal(vs)
+	}
+	p, err := tp.Plan(templates.PlanInput{Name: "shop", Domain: "x.example", Catalog: catalog(t), Vault: []string{"smtp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.Steps {
+		if s.Components != nil {
+			got := s.Components.Env[0].Env["NOTE"]
+			if got != "show $${dep.db.password} and https://shop.x.example" {
+				t.Fatalf("NOTE = %q", got)
+			}
+			refs, _ := templates.ParseRefs(got)
+			if len(refs) != 0 {
+				t.Fatalf("the literal became a reference: %v", refs)
+			}
+		}
+	}
+}
+
+func TestVerifiedOnlyWhenShipped(t *testing.T) {
+	_, vs := parse(t, base+"listing:\n  publisher: { name: Someone }\n  verified: true\n")
+	if vs == nil || vs[0].Rule != templates.RuleListing {
+		t.Fatalf("self-declared verified: %v", vs)
+	}
+	all, err := templates.LoadShipped(templatesfs.FS, catalog(t), recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !all["website"].Verified() {
+		t.Error("a shipped template is not verified")
+	}
+	if shipped(t)["website"].Verified() {
+		t.Error("a template loaded with LoadAll is verified")
+	}
+}
+
+func TestGitSourceMustBePublic(t *testing.T) {
+	for _, git := range []string{"https://user:tok@github.com/a/b.git", "https://10.0.0.5/x.git", "https://localhost/x.git",
+		"https://gitea.internal/x.git", "https://github.com/a/b.git?x=1", "http://github.com/a/b.git", "https://intranet/x.git", "https://github.com:8443/a.git"} {
+		src := strings.Replace(base, "{ starter: starter }", "{ git: \""+git+"\", ref: "+strings.Repeat("a", 40)+" }", 1)
+		if _, vs := parse(t, src); vs == nil {
+			t.Errorf("%s accepted", git)
+		}
+	}
+	src := strings.Replace(base, "{ starter: starter }", "{ git: https://github.com/a/b.git, ref: "+strings.Repeat("a", 40)+" }", 1)
+	if _, vs := parse(t, src); vs != nil {
+		t.Errorf("a public repository refused: %v", vs)
+	}
+}
+
+func TestStarterDockerfilesPinned(t *testing.T) {
+	tpl := strings.Replace(base, "name: shop", "name: shop", 1)
+	fsys := fstest.MapFS{
+		"shop/template.yaml":          {Data: []byte(tpl)},
+		"shop/starter/Dockerfile":     {Data: []byte("FROM node:22 AS build\nRUN make\nFROM build\nFROM scratch\n")},
+		"shop/starter/api.Dockerfile": {Data: []byte("FROM ${BASE}\n")},
+	}
+	_, err := templates.Load(fsys, "shop", recipes.BuiltinTypes)
+	var vs templates.Violations
+	if !errors.As(err, &vs) || len(vs) != 2 || vs[0].Rule != templates.RuleBaseImage {
+		t.Fatalf("%v", err)
+	}
+	fsys["shop/starter/Dockerfile"] = &fstest.MapFile{Data: []byte("FROM node:22@sha256:" + strings.Repeat("b", 64) + " AS build\nFROM build\n")}
+	fsys["shop/starter/api.Dockerfile"] = &fstest.MapFile{Data: []byte("FROM --platform=linux/amd64 x/y:1@sha256:" + strings.Repeat("c", 64) + "\n")}
+	if _, err := templates.Load(fsys, "shop", recipes.BuiltinTypes); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"website", "web-app-postgres"} {
+		if _, err := templates.Load(templatesfs.FS, name, recipes.BuiltinTypes); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestInputCaps(t *testing.T) {
+	_, vs := parse(t, strings.Replace(base, "title: Shop", "title: "+strings.Repeat("x", 81), 1))
+	if vs == nil {
+		t.Error("a long title passed")
+	}
+	_, vs = parse(t, base+strings.Repeat("#", templates.MaxFile))
+	if vs == nil {
+		t.Error("a huge file passed")
+	}
+	_, vs = parse(t, strings.Replace(base, "[gitea, jenkins, argocd, apps]", "[gitea, gitea, jenkins, argocd, apps]", 1))
+	if vs == nil {
+		t.Error("a duplicate tool group passed")
+	}
 }

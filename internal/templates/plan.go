@@ -6,6 +6,9 @@ import (
 	"sort"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -21,6 +24,10 @@ const (
 	// console's vault bindings. The plan waits for the person when a
 	// required one is not in the vault.
 	StepCredential StepKind = "credential"
+	// StepNamespace makes the install's namespace with the engine's
+	// hardening and its ArgoCD AppProject: the install queue, kind
+	// template, run by the agent (EnsureAppNamespace).
+	StepNamespace StepKind = "namespace"
 	// StepRepo creates the repository in the team's yard organisation and
 	// pushes the starter with the deploy/ folder Hatchyard writes: the
 	// gitea tools (create_org_repo, repo_change_files) through the gateway.
@@ -42,6 +49,20 @@ const (
 	StepBuild StepKind = "build"
 )
 
+// Taken is what already exists on the stack, so an install cannot take it
+// over (Ruling I4).
+type Taken struct {
+	// Apps are the app and template install names on the stack; each owns
+	// the namespace app-<name>.
+	Apps []string
+	// Hosts are every host the stack's Ingresses serve, wildcards included.
+	Hosts []string
+	// Repos are the repositories in the Gitea organisation, by name.
+	Repos []string
+	// ArgoApps are the ArgoCD application names.
+	ArgoApps []string
+}
+
 // PlanInput is what an install adds to a template.
 type PlanInput struct {
 	// Name is the install's name, a DNS label: the namespace is
@@ -49,6 +70,9 @@ type PlanInput struct {
 	Name string
 	// Domain is the stack's domain; public hosts are <label>.<Domain>.
 	Domain string
+	// ExtraHosts are domains of the team's own per exposed component
+	// (www.example.org), checked like an app's extra hosts.
+	ExtraHosts map[string][]string
 	// Installed lists the platform bundles already on the stack.
 	Installed []string
 	// Available lists the bundles this release can install; a needed one
@@ -58,6 +82,8 @@ type PlanInput struct {
 	Catalog map[string]*recipes.Recipe
 	// Vault lists the credential types the team already holds.
 	Vault []string
+	// Taken is what exists already.
+	Taken Taken
 	// Org is the Gitea organisation; empty means yard.
 	Org string
 }
@@ -75,6 +101,9 @@ type Plan struct {
 	Tools []string
 	// Prompts are the first things to ask the AI.
 	Prompts []string
+	// Notes say where the plan departed from the template's names because
+	// they were taken.
+	Notes []string
 	// Done is what the person sees when the plan has run.
 	Done string
 }
@@ -88,6 +117,7 @@ type Step struct {
 
 	Bundle     string          `json:",omitempty"`
 	Credential *CredentialStep `json:",omitempty"`
+	Namespace  *NamespaceStep  `json:",omitempty"`
 	Repo       *RepoStep       `json:",omitempty"`
 	Components *ComponentsStep `json:",omitempty"`
 	Deploy     *DeployStep     `json:",omitempty"`
@@ -100,6 +130,25 @@ type CredentialStep struct {
 	Component string
 	Required  bool
 	InVault   bool
+}
+
+// NamespaceStep makes the install's namespace with the engine's
+// hardening (EnsureAppNamespace: pod security labels, NetworkPolicy,
+// ResourceQuota, LimitRange) and the install's ArgoCD AppProject. It runs
+// for every template, recipe components or not (Ruling I5).
+type NamespaceStep struct {
+	Namespace string
+	// Quota is what the built components may use at most, blue/green
+	// copies included; the engine adds each recipe component's own.
+	QuotaCPU, QuotaMemory, QuotaEphemeral string
+	QuotaPods                             int
+	// IngressPorts are the container ports Traefik may reach.
+	IngressPorts []int
+	// Project is the AppProject the install's ArgoCD applications use:
+	// destination this namespace only, no cluster-scoped kinds, and only
+	// the namespaced kinds an app needs. A commit that adds a
+	// ClusterRoleBinding to deploy/ is refused by ArgoCD.
+	Project map[string]any
 }
 
 // RepoStep creates and fills the starter repository.
@@ -135,8 +184,9 @@ type RecipeApp struct {
 }
 
 // ComponentEnv is the Secret <component>-env a built component reads with
-// envFrom. Values keep their ${...} references; the agent resolves them
-// on the box, so no secret passes through the console.
+// envFrom. Values are in the ${...} grammar: the agent resolves dep and
+// input references on the box, so no secret passes through the console;
+// "$${" stays a literal (Rewrite).
 type ComponentEnv struct {
 	Component string
 	Secret    string
@@ -145,10 +195,12 @@ type ComponentEnv struct {
 	Creds map[string]string
 }
 
-// DeployStep is one ArgoCD application.
+// DeployStep is one ArgoCD application, in the install's AppProject, made
+// with automatic sync off: the first build hands it its image and syncs.
 type DeployStep struct {
 	Component string
 	App       string
+	Project   string
 	RepoURL   string
 	Path      string
 	Namespace string
@@ -162,14 +214,35 @@ type BuildStep struct {
 	Ref       string
 }
 
+// ArgoNamespace is where ArgoCD keeps its applications and projects.
+const ArgoNamespace = "argocd"
+
+// CheckInstallName refuses a name an install may not have: the app name
+// rule and the names Hatchyard keeps for itself (gateway.CheckAppName).
+func CheckInstallName(name string) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("the install name must be 1 to 30 lower-case letters, digits and dashes, starting with a letter")
+	}
+	if recipes.IsReservedHost(name) {
+		return fmt.Errorf("%s is a name Hatchyard keeps for itself; choose another", name)
+	}
+	return nil
+}
+
 // Plan turns the template and in into an ordered install plan. It reads
-// nothing and changes nothing.
+// nothing and changes nothing; it refuses names and hosts that are taken.
 func (t *Template) Plan(in PlanInput) (*Plan, error) {
-	if !nameRe.MatchString(in.Name) {
-		return nil, fmt.Errorf("the install name must be 1 to 30 lower-case letters, digits and dashes, starting with a letter")
+	if err := CheckInstallName(in.Name); err != nil {
+		return nil, err
+	}
+	if slices.Contains(in.Taken.Apps, in.Name) {
+		return nil, fmt.Errorf("there is already an app or install named %s on this stack; choose another name", in.Name)
 	}
 	if in.Domain == "" {
 		return nil, fmt.Errorf("the stack has no domain; public hosts need one")
+	}
+	if err := config.ValidateDomain(in.Domain); err != nil {
+		return nil, fmt.Errorf("the stack's domain: %w", err)
 	}
 	if vs := CheckCatalog(t, in.Catalog); len(vs) > 0 {
 		return nil, vs
@@ -180,18 +253,86 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	}
 	ns := "app-" + in.Name
 	p := &Plan{Template: t.Name, Name: in.Name, Namespace: ns, Hosts: map[string]string{}, Tools: slices.Clone(t.AI.Tools), Prompts: slices.Clone(t.AI.Prompts)}
-
-	// Hosts first: wiring and the summary read them.
 	built := t.builtComponents()
+
+	// Names: the template's fixed repository and host are defaults for the
+	// first install; a later one falls back to its own name.
+	for _, c := range t.Components {
+		if dep := recipes.DependencyApp(in.Name, c.Name); slices.Contains(in.Taken.Apps, dep) {
+			return nil, fmt.Errorf("%s is already an app on this stack; choose another install name", dep)
+		}
+	}
+	argoApps := map[string]string{}
+	for _, c := range built {
+		a := appName(in.Name, c, len(built))
+		if slices.Contains(in.Taken.ArgoApps, a) {
+			return nil, fmt.Errorf("ArgoCD already has an application named %s; choose another install name", a)
+		}
+		argoApps[c.Name] = a
+	}
+	repoName := in.Name
+	if t.Source != nil && t.Source.RepoName != "" {
+		repoName = t.Source.RepoName
+		if slices.Contains(in.Taken.Repos, repoName) {
+			p.Notes = append(p.Notes, fmt.Sprintf("Repository %s/%s exists already, so this install uses %s/%s.", org, repoName, org, in.Name))
+			repoName = in.Name
+		}
+	}
+	if t.Source != nil && slices.Contains(in.Taken.Repos, repoName) {
+		return nil, fmt.Errorf("repository %s/%s exists already; choose another install name", org, repoName)
+	}
+
+	// Hosts: the template's label, or the install's name when that is
+	// taken; then every host goes through the engine's collision check.
+	var resolved recipes.Resolved
+	extra := map[string][]string{}
 	for _, c := range built {
 		if c.Expose == nil {
+			if len(in.ExtraHosts[c.Name]) > 0 {
+				return nil, fmt.Errorf("%s has no public port, so it cannot have domains", c.Name)
+			}
 			continue // a background worker has no host
 		}
 		label := c.Expose.Host
 		if label == "" {
 			label = in.Name
 		}
-		p.Hosts[c.Name] = label + "." + in.Domain
+		host := label + "." + in.Domain
+		if label != in.Name && takenHost(in.Taken.Hosts, host) {
+			p.Notes = append(p.Notes, fmt.Sprintf("%s is served already, so %s gets %s.%s.", host, c.Name, in.Name, in.Domain))
+			label, host = in.Name, in.Name+"."+in.Domain
+		}
+		if label != c.Expose.Host && recipes.IsReservedHost(label) {
+			return nil, fmt.Errorf("%s is a host Hatchyard keeps for itself; choose another install name", label)
+		}
+		p.Hosts[c.Name] = host
+		resolved.Hosts = append(resolved.Hosts, recipes.ResolvedHost{Host: host, Port: c.Name, Number: c.Expose.Port})
+		if hs := in.ExtraHosts[c.Name]; len(hs) > 0 {
+			if err := recipes.CheckExtraHosts(hs, in.Domain); err != nil {
+				return nil, fmt.Errorf("%s: %w", c.Name, err)
+			}
+			for _, h := range hs {
+				resolved.Hosts = append(resolved.Hosts, recipes.ResolvedHost{Host: h, Port: c.Name, Number: c.Expose.Port, Extra: true})
+			}
+			extra[c.Name] = hs
+		}
+	}
+	seen := map[string]bool{}
+	for _, h := range resolved.Hosts {
+		if seen[h.Host] {
+			return nil, fmt.Errorf("%s is asked for twice", h.Host)
+		}
+		seen[h.Host] = true
+	}
+	if err := resolved.CheckHosts(in.Taken.Hosts); err != nil {
+		return nil, err
+	}
+	for c := range in.ExtraHosts {
+		if _, ok := p.Hosts[c]; !ok {
+			if _, isComp := t.component(c); !isComp {
+				return nil, fmt.Errorf("domains are given for %s, which is not a component", c)
+			}
+		}
 	}
 
 	// 1. Platform pieces, in install order.
@@ -221,16 +362,24 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		p.Steps = append(p.Steps, s)
 	}
 
-	// 3. The starter repository, with deploy/ for each built component.
-	repoName := in.Name
-	if t.Source != nil && t.Source.RepoName != "" {
-		repoName = t.Source.RepoName
-	}
+	// 3. The namespace, always, with the install's AppProject.
 	cloneURL := fmt.Sprintf("https://gitea.%s/%s/%s.git", in.Domain, org, repoName)
+	nsStep, err := t.namespaceStep(in.Name, ns, cloneURL, built)
+	if err != nil {
+		return nil, err
+	}
+	p.Steps = append(p.Steps, Step{Kind: StepNamespace, Title: "Prepare namespace " + ns + " (limits, network rules, deploy permissions)", Namespace: nsStep})
+
+	// 4. The starter repository, with deploy/ for each built component.
 	if t.Source != nil {
 		files := map[string]string{}
 		for _, c := range built {
-			fs, err := DeployFiles(t, c, DeployInput{Name: in.Name, Namespace: ns, Host: p.Hosts[c.Name], Image: fmt.Sprintf("gitea.%s/%s/%s", in.Domain, org, imageName(repoName, c, len(built))), Dir: deployDir(c, len(built))})
+			hosts := []string{}
+			if h, ok := p.Hosts[c.Name]; ok {
+				hosts = append([]string{h}, extra[c.Name]...)
+			}
+			fs, err := DeployFiles(t, c, DeployInput{Name: in.Name, App: argoApps[c.Name], Namespace: ns, Hosts: hosts,
+				Image: fmt.Sprintf("gitea.%s/%s/%s", in.Domain, org, imageName(repoName, c, len(built))), Dir: deployDir(c, len(built))})
 			if err != nil {
 				return nil, err
 			}
@@ -242,7 +391,7 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 			Repo: &RepoStep{Org: org, Name: repoName, Starter: t.Source.Starter, Git: t.Source.Git, Ref: t.Source.Ref, Files: files, CloneURL: cloneURL}})
 	}
 
-	// 4. The namespace: recipe components and each built component's env.
+	// 5. Recipe components and each built component's env.
 	cs := &ComponentsStep{Namespace: ns}
 	for _, c := range t.Components {
 		if c.Built() {
@@ -271,14 +420,14 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		e := ComponentEnv{Component: c.Name, Secret: c.Name + "-env", Env: map[string]string{}, Creds: map[string]string{}}
 		for _, key := range t.WiringOrder {
 			if parts := strings.SplitN(key, ".", 3); parts[0] == c.Name && parts[1] == "env" {
-				v, err := Expand(t.Wiring[key], func(r Ref) (string, error) {
+				v, err := Rewrite(t.Wiring[key], func(r Ref) (string, bool) {
 					switch r.Kind {
 					case "host":
-						return p.Hosts[r.Path[0]], nil
+						return p.Hosts[r.Path[0]], true
 					case "url":
-						return "https://" + p.Hosts[r.Path[0]], nil
+						return "https://" + p.Hosts[r.Path[0]], true
 					}
-					return r.String(), nil // dep and input: resolved on the box
+					return "", false // dep and input: resolved on the box
 				})
 				if err != nil {
 					return nil, err
@@ -308,12 +457,13 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		p.Steps = append(p.Steps, Step{Kind: StepComponents, Title: "Set up " + strings.Join(what, " and ") + " in " + ns, Components: cs})
 	}
 
-	// 5. ArgoCD applications, then 6. the first builds.
+	// 6. ArgoCD applications (sync off), then 7. the first builds, which
+	// hand each application its image and sync it.
 	var deploys, builds []Step
 	for _, c := range built {
-		app := appName(in.Name, c, len(built))
-		deploys = append(deploys, Step{Kind: StepDeploy, Title: fmt.Sprintf("Deploy %s with ArgoCD (%s)", c.Name, strategyTitle[t.Pipeline.StrategyOrDefault()]),
-			Deploy: &DeployStep{Component: c.Name, App: app, RepoURL: cloneURL, Path: deployDir(c, len(built)), Namespace: ns}})
+		app := argoApps[c.Name]
+		deploys = append(deploys, Step{Kind: StepDeploy, Title: fmt.Sprintf("Create the ArgoCD application for %s (%s)", c.Name, strategyTitle[t.Pipeline.StrategyOrDefault()]),
+			Deploy: &DeployStep{Component: c.Name, App: app, Project: ns, RepoURL: cloneURL, Path: deployDir(c, len(built)), Namespace: ns}})
 		// The first build runs even with the pipeline off: without it
 		// nothing is live.
 		title := fmt.Sprintf("Build, scan and release %s", c.Name)
@@ -326,6 +476,65 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	p.Steps = append(append(p.Steps, deploys...), builds...)
 	p.Done = t.doneText(p)
 	return p, nil
+}
+
+func takenHost(taken []string, host string) bool {
+	r := recipes.Resolved{Hosts: []recipes.ResolvedHost{{Host: host}}}
+	return r.CheckHosts(taken) != nil
+}
+
+// projectKinds are the namespaced kinds an install's ArgoCD applications
+// may create.
+var projectKinds = [][2]string{
+	{"apps", "Deployment"}, {"argoproj.io", "Rollout"}, {"", "Service"},
+	{"networking.k8s.io", "Ingress"}, {"", "ConfigMap"}, {"", "PersistentVolumeClaim"},
+}
+
+// namespaceStep sizes the namespace for the built components and writes
+// the install's AppProject.
+func (t *Template) namespaceStep(install, ns, repoURL string, built []Component) (*NamespaceStep, error) {
+	var cpu, mem, eph resource.Quantity
+	pods := 0
+	var ports []int
+	for _, c := range built {
+		size := c.Size
+		if size == "" {
+			size = "small"
+		}
+		sz := builtSizes[size]
+		copies := max(c.Replicas, 1)
+		if c.Expose != nil {
+			ports = append(ports, c.Expose.Port)
+			if t.Pipeline.StrategyOrDefault() == "bluegreen" {
+				copies *= 2
+			}
+		} else {
+			copies++ // a rolling update starts one more
+		}
+		for range copies {
+			cpu.Add(resource.MustParse(sz.cpu))
+			mem.Add(resource.MustParse(sz.memory))
+			eph.Add(resource.MustParse(sz.ephemeral))
+		}
+		pods += copies
+	}
+	var kinds []any
+	for _, k := range projectKinds {
+		kinds = append(kinds, map[string]any{"group": k[0], "kind": k[1]})
+	}
+	project := map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"name": ns, "namespace": ArgoNamespace, "labels": map[string]any{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": install}},
+		"spec": map[string]any{
+			"description":                "Hatchyard install " + install + ": deploys only into " + ns,
+			"sourceRepos":                []any{repoURL},
+			"destinations":               []any{map[string]any{"server": "https://kubernetes.default.svc", "namespace": ns}},
+			"clusterResourceWhitelist":   []any{},
+			"namespaceResourceWhitelist": kinds,
+		},
+	}
+	return &NamespaceStep{Namespace: ns, QuotaCPU: cpu.String(), QuotaMemory: mem.String(), QuotaEphemeral: eph.String(), QuotaPods: pods, IngressPorts: ports, Project: project}, nil
 }
 
 var platformTitle = map[string]string{

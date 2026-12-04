@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/hatch-work/hatchyard/internal/listing"
 )
 
 // Format is the template format version this package reads.
@@ -32,12 +34,14 @@ const FileName = "template.yaml"
 
 // Template is a decoded template.yaml.
 type Template struct {
-	Format   int      `yaml:"template"`
-	Name     string   `yaml:"name"`
-	Title    string   `yaml:"title"`
-	Summary  string   `yaml:"summary"`
-	Category string   `yaml:"category"`
-	Listing  *Listing `yaml:"listing"`
+	Format   int    `yaml:"template"`
+	Name     string `yaml:"name"`
+	Title    string `yaml:"title"`
+	Summary  string `yaml:"summary"`
+	Category string `yaml:"category"`
+	// Listing is the recipes' listing: block (icon, screenshots,
+	// publisher, links); verified may not be set here.
+	Listing *listing.Listing `yaml:"listing"`
 
 	// NeedsPlatform are the platform bundles the template runs on. Missing
 	// ones are installed first.
@@ -59,8 +63,9 @@ type Template struct {
 	// InputOrder is the input names in file order.
 	InputOrder []string `yaml:"-"`
 
-	file string
-	root *yaml.Node
+	file    string
+	root    *yaml.Node
+	shipped bool
 }
 
 // File is the path the template was read from.
@@ -74,26 +79,13 @@ func (t *Template) line(loc ...string) int {
 	return line
 }
 
-// Listing is what the marketplace shows beyond title and summary. It has
-// the same shape as a recipe's listing: block (internal/listing on the
-// marketplace-trust branch), so the console renders both the same way; when
-// that package lands, this type becomes an alias of listing.Listing.
-type Listing struct {
-	Icon        string   `yaml:"icon"`
-	IconCredit  *Link    `yaml:"icon_credit"`
-	Screenshots []string `yaml:"screenshots"`
-	Publisher   Link     `yaml:"publisher"`
-	Verified    bool     `yaml:"verified"`
-	SourceURL   string   `yaml:"source_url"`
-	License     string   `yaml:"license"`
-	DocsURL     string   `yaml:"docs_url"`
-}
+// Verified reports whether the marketplace may show the verified badge:
+// only templates shipped in the Hatchyard binary (LoadShipped) are. A
+// template cannot say it is verified (Ruling I7).
+func (t *Template) Verified() bool { return t.shipped }
 
-// Link is a name with an optional https address.
-type Link struct {
-	Name string `yaml:"name"`
-	URL  string `yaml:"url"`
-}
+// Shipped reports whether the template came with the binary.
+func (t *Template) Shipped() bool { return t.shipped }
 
 // Source is the starter code pushed into the team's Gitea at install:
 // exactly one of Starter (a folder next to template.yaml) or Git (a public

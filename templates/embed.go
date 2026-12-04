@@ -8,5 +8,5 @@ import "embed"
 
 // FS holds templates/<name>/template.yaml, README.md and starter/.
 //
-//go:embed */template.yaml */README.md */starter
+//go:embed */template.yaml */README.md all:*/starter
 var FS embed.FS

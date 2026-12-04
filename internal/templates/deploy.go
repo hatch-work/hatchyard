@@ -19,8 +19,11 @@ import (
 // DeployInput is what DeployFiles needs beyond the component.
 type DeployInput struct {
 	Name      string // the install's name
+	App       string // the objects' name, which is the ArgoCD application's
 	Namespace string
-	Host      string // the public hostname
+	// Hosts are the public hostnames, the stack's first; empty for a
+	// background worker.
+	Hosts []string
 	// Image is the image name without tag or digest; the Jenkins build
 	// sets the digest on the ArgoCD application's kustomize images.
 	Image string
@@ -28,90 +31,121 @@ type DeployInput struct {
 	Dir string
 }
 
-// sizes of a built component: cpu and memory limits, cpu request.
-var builtSizes = map[string][3]string{
-	"small":  {"250m", "256Mi", "25m"},
-	"medium": {"1", "1Gi", "100m"},
-	"large":  {"2", "2Gi", "250m"},
+// builtSize is what a built component of one size may use. Requests equal
+// limits for memory and ephemeral storage, as the recipe generator does.
+type builtSize struct{ cpu, memory, request, ephemeral string }
+
+var builtSizes = map[string]builtSize{
+	"small":  {"250m", "256Mi", "25m", "1Gi"},
+	"medium": {"1", "1Gi", "100m", "2Gi"},
+	"large":  {"2", "2Gi", "250m", "4Gi"},
 }
 
+// tmpLimit caps each writable empty folder, so a pod cannot fill the
+// node's disk through one.
+const tmpLimit = "256Mi"
+
 // DeployFiles writes the deploy/ folder of a built component in Go: a
-// kustomization, an Argo Rollout (blue/green) or a Deployment (recreate),
-// its Services and its Ingress with automatic TLS. ArgoCD deploys the
-// folder; the files belong to the team after the first push, so a person
-// or the AI may edit them like any other file in the repository.
+// kustomization, an Argo Rollout (blue/green) or a Deployment (recreate, or
+// rolling for a worker), its Services and its Ingresses with automatic
+// TLS. ArgoCD deploys the folder within the install's AppProject; the files
+// belong to the team after the first push.
 //
-// The container reads its settings from the Secret <component>-env, which
-// Hatchyard writes on the box from the wiring and credentials (optional, so
-// a component with no wiring still starts).
+// The pod is hardened like the recipe generator's (internal/engine/generate
+// security.go): seccomp RuntimeDefault, never root, never privileged, every
+// capability dropped, sized ephemeral storage and empty folders, readiness
+// and liveness checks. It reads its settings from the Secret
+// <component>-env, written on the box (optional, so a component with
+// nothing wired still starts).
 func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, error) {
 	if !c.Built() {
 		return nil, fmt.Errorf("component %s is not built", c.Name)
 	}
-	// A component with no expose is a background worker: a Deployment
-	// that rolls, with no Service and no host.
 	worker := c.Expose == nil
+	if !worker && len(in.Hosts) == 0 {
+		return nil, fmt.Errorf("component %s is exposed but has no host", c.Name)
+	}
 	size := c.Size
 	if size == "" {
 		size = "small"
 	}
 	sz := builtSizes[size]
-	app := in.Name
-	if strings.HasSuffix(in.Dir, "/"+c.Name) {
-		app = in.Name + "-" + c.Name
+	app := in.App
+	if app == "" {
+		app = in.Name
 	}
 	labels := map[string]string{"app.kubernetes.io/name": app, "app.kubernetes.io/part-of": in.Name, "app.kubernetes.io/managed-by": "hatchyard"}
 	selector := map[string]string{"app.kubernetes.io/name": app}
-	replicas := c.Replicas
-	if replicas == 0 {
-		replicas = 1
-	}
+	replicas := max(c.Replicas, 1)
+
 	var ports []corev1.ContainerPort
-	var probe *corev1.Probe
+	var ready, live *corev1.Probe
 	if !worker {
-		ports = []corev1.ContainerPort{{Name: "http", ContainerPort: int32(c.Expose.Port)}}
+		ports = []corev1.ContainerPort{{Name: "http", ContainerPort: int32(c.Expose.Port), Protocol: corev1.ProtocolTCP}}
 		healthPath := "/"
 		if c.Health != nil {
 			healthPath = c.Health.Path
 		}
-		probe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: healthPath, Port: intstr.FromString("http")}}, PeriodSeconds: 10}
+		get := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: healthPath, Port: intstr.FromString("http")}}
+		ready = &corev1.Probe{ProbeHandler: get, PeriodSeconds: 10, TimeoutSeconds: 5, FailureThreshold: 3}
+		live = &corev1.Probe{ProbeHandler: get, InitialDelaySeconds: 30, PeriodSeconds: 20, TimeoutSeconds: 5, FailureThreshold: 6}
 	}
 
 	run := c.Run
 	if run == nil {
 		run = &ComponentRun{}
 	}
+	empty := func() corev1.VolumeSource {
+		return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse(tmpLimit))}}
+	}
 	mounts := []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}
-	vols := []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	vols := []corev1.Volume{{Name: "tmp", VolumeSource: empty()}}
 	for i, d := range run.Tmp {
 		if d == "/tmp" {
 			continue
 		}
 		n := fmt.Sprintf("tmp-%d", i+1)
 		mounts = append(mounts, corev1.VolumeMount{Name: n, MountPath: d})
-		vols = append(vols, corev1.Volume{Name: n, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		vols = append(vols, corev1.Volume{Name: n, VolumeSource: empty()})
+	}
+	podSec := &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	if run.User != nil {
+		podSec.RunAsUser, podSec.RunAsGroup, podSec.FSGroup = ptr.To(*run.User), ptr.To(*run.User), ptr.To(*run.User)
+		podSec.FSGroupChangePolicy = ptr.To(corev1.FSGroupChangeOnRootMismatch)
 	}
 	tmpl := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels},
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: ptr.To(false),
-			SecurityContext: &corev1.PodSecurityContext{
-				RunAsNonRoot: ptr.To(true), RunAsUser: run.User,
-				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-			},
+			EnableServiceLinks:           ptr.To(false),
+			SecurityContext:              podSec,
 			Containers: []corev1.Container{{
 				Name:    c.Name,
 				Image:   in.Image,
 				Ports:   ports,
 				EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.Name + "-env"}, Optional: ptr.To(true)}}},
 				SecurityContext: &corev1.SecurityContext{
-					AllowPrivilegeEscalation: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(run.ReadOnlyRoot),
-					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+					Privileged:               ptr.To(false),
+					AllowPrivilegeEscalation: ptr.To(false),
+					ReadOnlyRootFilesystem:   ptr.To(run.ReadOnlyRoot),
+					RunAsNonRoot:             ptr.To(true),
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+					SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 				},
-				ReadinessProbe: probe,
+				ReadinessProbe: ready,
+				LivenessProbe:  live,
 				Resources: corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(sz[2]), corev1.ResourceMemory: resource.MustParse(sz[1])},
-					Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(sz[0]), corev1.ResourceMemory: resource.MustParse(sz[1])},
+					Requests: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse(sz.request), corev1.ResourceMemory: resource.MustParse(sz.memory),
+						corev1.ResourceEphemeralStorage: resource.MustParse(sz.ephemeral),
+					},
+					Limits: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse(sz.cpu), corev1.ResourceMemory: resource.MustParse(sz.memory),
+						corev1.ResourceEphemeralStorage: resource.MustParse(sz.ephemeral),
+					},
 				},
 				VolumeMounts: mounts,
 			}},
@@ -135,84 +169,69 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 		files[path.Join(in.Dir, name)] = string(b)
 		return nil
 	}
-	sel := map[string]any{}
-	for k, v := range selector {
-		sel[k] = v
-	}
+	sel := anyMap(selector)
 	md := map[string]any{"name": app, "labels": anyMap(labels)}
 	strategy := t.Pipeline.StrategyOrDefault()
-	var err2 error
-	workload := "rollout.yaml"
+	spec := map[string]any{"replicas": replicas, "revisionHistoryLimit": 3, "selector": map[string]any{"matchLabels": sel}, "template": tm}
+	workload := "deployment.yaml"
+	obj := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md, "spec": spec}
 	switch {
 	case worker:
-		workload = "deployment.yaml"
-		err2 = put(workload, map[string]any{
-			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md,
-			"spec": map[string]any{
-				"replicas": replicas, "revisionHistoryLimit": 3,
-				"selector": map[string]any{"matchLabels": sel}, "template": tm,
-			},
-		})
 	case strategy == "bluegreen":
-		err2 = put(workload, map[string]any{
-			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "metadata": md,
-			"spec": map[string]any{
-				"replicas": replicas, "revisionHistoryLimit": 3,
-				"selector": map[string]any{"matchLabels": sel}, "template": tm,
-				"strategy": map[string]any{"blueGreen": map[string]any{
-					"activeService": app, "previewService": app + "-preview",
-					"autoPromotionEnabled": true, "scaleDownDelaySeconds": 600,
-				}},
-			},
-		})
+		workload = "rollout.yaml"
+		obj["apiVersion"], obj["kind"] = "argoproj.io/v1alpha1", "Rollout"
+		spec["strategy"] = map[string]any{"blueGreen": map[string]any{
+			"activeService": app, "previewService": app + "-preview",
+			"autoPromotionEnabled": true, "scaleDownDelaySeconds": 600,
+			"scaleDownDelayRevisionLimit": 1,
+		}}
 	default:
-		workload = "deployment.yaml"
-		err2 = put(workload, map[string]any{
-			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md,
-			"spec": map[string]any{
-				"replicas": replicas, "revisionHistoryLimit": 3,
-				"selector": map[string]any{"matchLabels": sel}, "template": tm,
-				"strategy": map[string]any{"type": "Recreate"},
-			},
-		})
+		spec["strategy"] = map[string]any{"type": "Recreate"}
 	}
-	if err2 != nil {
-		return nil, err2
+	if err := put(workload, obj); err != nil {
+		return nil, err
 	}
 	resources := []string{workload}
 	if !worker {
 		svc := func(name string) map[string]any {
 			return map[string]any{
 				"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": name, "labels": anyMap(labels)},
-				"spec": map[string]any{"selector": sel, "ports": []any{map[string]any{"name": "http", "port": 80, "targetPort": "http"}}},
+				"spec": map[string]any{"selector": sel, "ports": []any{map[string]any{"name": "http", "port": 80, "targetPort": "http", "protocol": "TCP"}}},
 			}
 		}
 		services := []any{svc(app)}
 		if strategy == "bluegreen" {
 			services = append(services, svc(app+"-preview"))
 		}
-		var sb strings.Builder
-		for i, s := range services {
+		var docs []string
+		for _, s := range services {
 			b, err := yaml.Marshal(s)
 			if err != nil {
 				return nil, err
 			}
+			docs = append(docs, string(b))
+		}
+		files[path.Join(in.Dir, "service.yaml")] = strings.Join(docs, "---\n")
+		docs = nil
+		for i, h := range in.Hosts {
+			name := app
 			if i > 0 {
-				sb.WriteString("---\n")
+				name = fmt.Sprintf("%s-%d", app, i+1)
 			}
-			sb.Write(b)
+			ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: "traefik"}))
+			if err != nil {
+				return nil, err
+			}
+			docs = append(docs, string(ing))
 		}
-		files[path.Join(in.Dir, "service.yaml")] = sb.String()
-		ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: app, Labels: labels, Host: in.Host, Service: app, Port: 80, Class: "traefik"}))
-		if err != nil {
-			return nil, err
-		}
-		files[path.Join(in.Dir, "ingress.yaml")] = string(ing)
+		files[path.Join(in.Dir, "ingress.yaml")] = strings.Join(docs, "---\n")
 		resources = append(resources, "service.yaml", "ingress.yaml")
 	}
 	files[path.Join(in.Dir, "kustomization.yaml")] = fmt.Sprintf(`# Written by Hatchyard for the %s template; yours to edit.
-# ArgoCD deploys this folder into %s. The Jenkins build sets the image it
-# just built and scanned, by digest, on the ArgoCD application (kustomize
+# ArgoCD deploys this folder into %s, within the install's AppProject:
+# only Deployments, Rollouts, Services, Ingresses, ConfigMaps and volume
+# claims, in this namespace. The Jenkins build sets the image it just
+# built and scanned, by digest, on the ArgoCD application (kustomize
 # images), so keep the image name in %s as it is.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
