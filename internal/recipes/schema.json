@@ -284,12 +284,24 @@
             "setup_check": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["path", "field", "not"],
+              "required": ["path", "all"],
               "properties": {
                 "path": { "type": "string", "pattern": "^/" },
                 "expect": { "$ref": "#/$defs/expect" },
-                "field": { "type": "string" },
-                "not": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                "all": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["field"],
+                    "properties": {
+                      "field": { "type": "string" },
+                      "not": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                      "equals": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
               }
             }
           }

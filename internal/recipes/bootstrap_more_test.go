@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	recipesfs "github.com/hatch-work/hatchyard/recipes"
+
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -40,7 +42,7 @@ func TestOnConflict(t *testing.T) {
 }
 
 func TestManualWithSetupCheck(t *testing.T) {
-	text := base + "bootstrap:\n  manual: true\n  port: http\n  setup_check: { path: /api/entry-page, field: type, not: [setup] }\n"
+	text := base + "bootstrap:\n  manual: true\n  port: http\n  setup_check: { path: /api/entry-page, all: [{ field: type, not: [setup] }] }\n"
 	r, vs := parse(t, text)
 	if vs != nil {
 		t.Fatal(vs)
@@ -58,13 +60,40 @@ func TestManualWithSetupCheck(t *testing.T) {
 	if _, err := c.SetupDone(500, []byte(`{}`)); err == nil {
 		t.Fatal("a 500 read as an answer")
 	}
+	eq := recipes.SetupCheck{All: []recipes.Condition{{Field: "state", Equals: "done"}}}
+	for answer, want := range map[string]bool{`{"state":"done"}`: true, `{"state":"new"}`: false, `{}`: false} {
+		if done, err := eq.SetupDone(200, []byte(answer)); err != nil || done != want {
+			t.Errorf("equals on %s: %v %v", answer, done, err)
+		}
+	}
 	for _, bad := range []string{
 		strings.Replace(text, "port: http", "port: web", 1),
 		strings.Replace(text, "path: /api/entry-page", "path: /api/${config.greeting}", 1),
 		text + "  steps: [{ method: GET, path: / }]\n",
+		strings.Replace(text, "not: [setup]", "not: [setup], equals: x", 1),
+		strings.Replace(text, "all: [{ field: type, not: [setup] }]", "all: []", 1),
 	} {
 		if _, vs := parse(t, bad); vs == nil {
 			t.Fatalf("passed:\n%s", bad)
+		}
+	}
+}
+
+// Uptime Kuma 2's answers to GET /api/entry-page, as it gives them.
+func TestUptimeKumaSetupCheck(t *testing.T) {
+	all, err := recipes.LoadAll(recipesfs.FS, recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := all["uptime-kuma"].Bootstrap.SetupCheck
+	for answer, want := range map[string]bool{
+		`{"type":"setup-database"}`:                               false, // no database chosen yet
+		`{"type":"entryPage","entryPage":"setup"}`:                false, // no admin yet
+		`{"type":"entryPage","entryPage":"dashboard"}`:            true,  // set up
+		`{"type":"statusPageMatchedDomain","statusPageSlug":"x"}`: true,
+	} {
+		if done, err := c.SetupDone(200, []byte(answer)); err != nil || done != want {
+			t.Errorf("%s: done %v (%v), want %v", answer, done, err, want)
 		}
 	}
 }

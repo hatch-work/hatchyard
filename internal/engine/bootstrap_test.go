@@ -317,25 +317,29 @@ func TestManualSetupStaysPrivateUntilPublished(t *testing.T) {
 		t.Fatalf("upgrade: %v", err)
 	}
 	// Publish while the app still shows its setup page is refused.
-	entry := `{"type":"setup"}`
+	// Both of Uptime Kuma 2's states before its setup is done, as it
+	// answers them: no database chosen yet, then no admin yet.
+	var entry string
 	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer {
 		if call.Method+" "+call.Path != "GET /api/entry-page" {
 			return cluster.AppAnswer{Status: 404}
 		}
 		return cluster.AppAnswer{Status: 200, Body: []byte(entry)}
 	}
-	h.c.applies = nil
-	_, err = h.e.Run(context.Background(), request("publish", app))
-	if err == nil || !strings.Contains(err.Error(), "no admin was made") {
-		t.Fatalf("publish before setup: %v", err)
-	}
-	for i := range h.c.applies {
-		if hasKind(kinds(h, i), "Ingress") {
-			t.Fatal("published before setup")
+	for _, entry = range []string{`{"type":"setup-database"}`, `{"type":"entryPage","entryPage":"setup"}`} {
+		h.c.applies = nil
+		_, err = h.e.Run(context.Background(), request("publish", app))
+		if err == nil || !strings.Contains(err.Error(), "no admin was made") {
+			t.Fatalf("publish at %s: %v", entry, err)
 		}
-	}
-	if h.g.generated["status."+recipes.SetupConfirmed] != "" {
-		t.Fatal("confirmed before setup")
+		for i := range h.c.applies {
+			if hasKind(kinds(h, i), "Ingress") {
+				t.Fatalf("published at %s", entry)
+			}
+		}
+		if h.g.generated["status."+recipes.SetupConfirmed] != "" {
+			t.Fatalf("confirmed at %s", entry)
+		}
 	}
 	// Publish: the check passes, the confirmation is kept and the Ingress applied.
 	entry = `{"type":"entryPage","entryPage":"dashboard"}`

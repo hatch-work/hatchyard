@@ -103,12 +103,20 @@ type BootRecover struct {
 }
 
 // SetupCheck is a GET whose JSON answer says whether a manual setup is
-// done: it is done when Field's value is none of Not.
+// done: it is done only when every condition in All holds.
 type SetupCheck struct {
-	Path   string     `yaml:"path"`
-	Expect StatusList `yaml:"expect"`
-	Field  string     `yaml:"field"`
-	Not    []string   `yaml:"not"`
+	Path   string      `yaml:"path"`
+	Expect StatusList  `yaml:"expect"`
+	All    []Condition `yaml:"all"`
+}
+
+// Condition is one field of the answer: it holds when the field's value
+// is none of Not (a missing field is none of them), or when it is Equals
+// (a missing field is not).
+type Condition struct {
+	Field  string   `yaml:"field"`
+	Not    []string `yaml:"not"`
+	Equals string   `yaml:"equals"`
 }
 
 // BootGenerate is a random value of Length letters and digits, or a fixed
@@ -453,11 +461,17 @@ func (p *parser) checkManual(r *Recipe, b *Bootstrap) {
 	if p.checkBootPath(append(loc, "path"), "bootstrap.setup_check", c.Path) && strings.Contains(c.Path, "${") {
 		p.at(RuleRefPlace, "bootstrap.setup_check.path: the setup check takes no references", append(loc, "path")...)
 	}
-	if !capturePath.MatchString(c.Field) {
-		p.at(RuleBootstrap, fmt.Sprintf("bootstrap.setup_check: field %q must be field names joined by dots, like data.state", c.Field), append(loc, "field")...)
+	if len(c.All) == 0 {
+		p.at(RuleBootstrap, "bootstrap.setup_check: all must list at least one condition", append(loc, "all")...)
 	}
-	if len(c.Not) == 0 {
-		p.at(RuleBootstrap, "bootstrap.setup_check: not must list the values that mean the setup is not done", append(loc, "not")...)
+	for i, cond := range c.All {
+		cloc := append(slices.Clone(loc), "all", strconv.Itoa(i))
+		if !capturePath.MatchString(cond.Field) {
+			p.at(RuleBootstrap, fmt.Sprintf("bootstrap.setup_check.all[%d]: field %q must be field names joined by dots, like data.state", i, cond.Field), append(cloc, "field")...)
+		}
+		if (len(cond.Not) == 0) == (cond.Equals == "") {
+			p.at(RuleBootstrap, fmt.Sprintf("bootstrap.setup_check.all[%d]: needs exactly one of not (the values that mean the setup is not done) or equals (the value that means it is)", i), cloc...)
+		}
 	}
 	for _, st := range c.Expect {
 		if st < 100 || st > 599 {
@@ -668,11 +682,26 @@ func (c *SetupCheck) SetupDone(status int, answer []byte) (bool, error) {
 	if !c.Expect.OK(status) {
 		return false, fmt.Errorf("the setup check answered with status %d", status)
 	}
-	v, err := Capture(answer, c.Field)
-	if err != nil {
-		return false, err
+	var top any
+	if err := json.Unmarshal(answer, &top); err != nil {
+		return false, fmt.Errorf("the setup check's answer is not JSON")
 	}
-	return !slices.Contains(c.Not, v), nil
+	for _, cond := range c.All {
+		v, err := Capture(answer, cond.Field)
+		missing := err != nil && strings.Contains(err.Error(), "has no ")
+		if err != nil && !missing {
+			return false, err
+		}
+		switch {
+		case cond.Equals != "":
+			if missing || v != cond.Equals {
+				return false, nil
+			}
+		case !missing && slices.Contains(cond.Not, v):
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // NewBootValues returns have plus a value for every generated value have

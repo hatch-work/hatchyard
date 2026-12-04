@@ -207,10 +207,14 @@ An app with no way to do its setup over HTTP says `bootstrap: manual`, or, bette
 bootstrap:
   manual: true
   port: http
-  setup_check: { path: /api/entry-page, field: type, not: [setup, setup-database] }
+  setup_check:
+    path: /api/entry-page
+    all:                                       # every condition must hold
+      - { field: type, not: [setup, setup-database] }
+      - { field: entryPage, not: [setup] }     # or { field: x, equals: done }
 ```
 
-It stays private, in state `needs-setup`, with the steps to open it through a private tunnel; once a person made the admin, Publish in the console (the installer or a team admin) gives it its address. Before that the agent GETs `setup_check.path` and refuses while `field` is one of `not`. Uptime Kuma is one: it makes its first admin only over socket.io.
+It stays private, in state `needs-setup`, with the steps to open it through a private tunnel; once a person made the admin, Publish in the console (the installer or a team admin) gives it its address. Before that the agent GETs `setup_check.path` and refuses unless every condition in `all` holds: a `not` condition holds when the field's value is none of the list (or the field is missing), an `equals` condition only when the field is there with that value. List every state the app can be in before its setup is done: Uptime Kuma answers `{"type":"setup-database"}` before a database is chosen and `{"type":"entryPage","entryPage":"setup"}` before its admin exists. Uptime Kuma makes its first admin only over socket.io.
 
 An app that ran with an address before automatic setup existed is not set up again: its first upgrade marks it `setup_legacy` and it keeps its address.
 
