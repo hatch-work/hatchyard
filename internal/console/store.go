@@ -266,6 +266,7 @@ CREATE TABLE template_installs (
   team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   stack_id    TEXT NOT NULL,                -- the gateway's install id
   stack_url   TEXT NOT NULL,                -- the gateway's address: with stack_id, any team member's row reaches it
+  stack_pin   TEXT NOT NULL DEFAULT '',     -- the stack's pinned address, if any: requests go there whichever row reaches it
   install_row TEXT NOT NULL,                -- the account's installs.id, tried first
   account_id  INTEGER NOT NULL,             -- who started it
   template    TEXT NOT NULL,
@@ -276,6 +277,7 @@ CREATE TABLE template_installs (
   reason      TEXT NOT NULL DEFAULT '',
   key_name    TEXT NOT NULL DEFAULT '',     -- made on stack_id; revoked there
   key_sealed  BLOB,
+  key_at      TEXT NOT NULL DEFAULT '',     -- when the key was made: one near its expiry is made again
   started_at  TEXT NOT NULL,                -- this run (install, retry or remove) began
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL

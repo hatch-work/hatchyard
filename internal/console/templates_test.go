@@ -50,6 +50,10 @@ type fakeTools struct {
 	headMsg  string
 	apps     map[string]map[string]any // ArgoCD applications by name
 	pushes   int
+	// pushDuring: someone pushes once the starter's build passed, so the
+	// pipeline deploys a newer commit. history is main's commits, oldest first.
+	pushDuring bool
+	history    []string
 }
 
 func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[string]any) (map[string]any, error) {
@@ -75,6 +79,7 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 		}
 		f.repos[n], _ = body["description"].(string)
 		f.head, f.headMsg = strings.Repeat("a", 40), "Initial commit"
+		f.history = append(f.history, f.head)
 		return map[string]any{"name": n}, nil
 	case "gitea.repo_get":
 		d, ok := f.repos[args["repo"].(string)]
@@ -89,6 +94,7 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 	case "gitea.repo_change_files":
 		f.pushes++
 		f.head = strings.Repeat("c", 39) + string(rune('0'+f.pushes))
+		f.history = append(f.history, f.head)
 		f.headMsg = args["body"].(map[string]any)["message"].(string)
 		return map[string]any{"commit": map[string]any{"sha": f.head}}, nil
 	case "gitea.repo_get_combined_status_by_ref":
@@ -97,8 +103,21 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 			st = append(st, map[string]any{"context": "hatchyard/audit", "status": "success"})
 			res := map[string]string{"SUCCESS": "success", "FAILURE": "failure"}[f.buildRes]
 			st = append(st, map[string]any{"context": "hatchyard/build", "status": res, "description": "Not built: the Dockerfile has no FROM line"})
+			if f.pushDuring && res == "success" {
+				f.pushDuring = false
+				f.head = strings.Repeat("d", 40)
+				f.history = append(f.history, f.head)
+			}
 		}
 		return map[string]any{"statuses": st}, nil
+	case "gitea.repo_get_all_commits":
+		var items []any
+		for i := len(f.history) - 1; i >= 0; i-- {
+			if len(items) > 0 || f.history[i] == args["sha"] {
+				items = append(items, map[string]any{"sha": f.history[i]})
+			}
+		}
+		return map[string]any{"items": items}, nil
 	case "argocd.app_create":
 		if args["project"] != "app-guests" || args["source_repo"] != "yard/guests" || args["name"] != "yard-guests" {
 			return nil, errors.New("wrong application")
@@ -500,4 +519,90 @@ func acctOf(t *testing.T, e *testEnv, email string) int64 {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// A push on top of the starter while the install waits: the pipeline
+// deploys the newer commit, and the install accepts it.
+func TestTemplateBuildAcceptsANewerCommit(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	f.pushDuring = true
+	for range 5 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "live at https://guests.example.com") {
+		t.Fatalf("page: %s", page)
+	}
+	if f.called("gitea.repo_get_all_commits") == 0 || f.pushDuring {
+		t.Fatal("the newer commit was not checked against the starter")
+	}
+}
+
+// Try again after a revoke that did not get through: the old key is near
+// its expiry on the stack, so a new one is made rather than used.
+func TestTemplateStaleKeyIsMadeAgain(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	f.buildRes = "FAILURE"
+	g.revokeFail = true
+	for range 3 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if len(runKeys(g)) != 1 {
+		t.Fatalf("keys %+v", runKeys(g))
+	}
+	e.clock.Advance(2 * time.Hour)
+	f.buildRes = "SUCCESS"
+	if rec := a.do("POST", loc+"/retry", url.Values{"csrf": {a.csrf(loc)}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("retry: %d", rec.Code)
+	}
+	for range 4 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if keys := runKeys(g); len(keys) != 2 {
+		t.Fatalf("the expired key was used again: %+v", keys)
+	}
+	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "live at https://guests.example.com") {
+		t.Fatalf("page: %s", page)
+	}
+}
+
+// The stack's own pinned address is used, whichever row reaches it.
+func TestTemplateUsesTheStacksOwnPin(t *testing.T) {
+	e, a, g, _, id := templateSetup(t)
+	var pins []string
+	inner := e.srv.templateOpsFor
+	e.srv.templateOpsFor = func(in *Install) (templateOps, bool) {
+		pins = append(pins, in.PinIP)
+		plain := *in // the test gateway listens on 127.0.0.1, not at the pin
+		plain.PinIP = ""
+		return inner(&plain)
+	}
+	installGuests(t, e, a, id)
+	pins = nil // the plan's read key went through the person's own row
+	// The pin recorded when it started, and a row that now says otherwise.
+	if _, err := e.store.db.Exec(`UPDATE template_installs SET stack_pin = '203.0.113.5'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.db.Exec(`UPDATE installs SET pin_ip = '198.51.100.9'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	e.srv.AdvanceTemplates(ctx)
+	if len(pins) == 0 {
+		t.Fatal("no tool calls")
+	}
+	for _, p := range pins {
+		if p != "203.0.113.5" {
+			t.Fatalf("requests went to %q", p)
+		}
+	}
 }

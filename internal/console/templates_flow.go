@@ -450,7 +450,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		panic(err)
 	}
 	now := s.now()
-	ti := templateInstall{ID: newTemplateID(), TeamID: m.TeamID, StackID: in.InstallID, StackURL: in.URL, InstallRow: in.ID, AccountID: m.AccountID,
+	ti := templateInstall{ID: newTemplateID(), TeamID: m.TeamID, StackID: in.InstallID, StackURL: in.URL, StackPin: in.PinIP, InstallRow: in.ID, AccountID: m.AccountID,
 		Template: t.Name, Name: name, AppID: a.ID, PlanJSON: string(planJSON), State: "running", CreatedAt: now, UpdatedAt: now}
 	if err := s.store.InsertTemplateInstall(ti, installSteps(plan)); err != nil {
 		if errors.Is(err, errTemplateTaken) {

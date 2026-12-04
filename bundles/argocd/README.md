@@ -58,13 +58,23 @@ traffic switches when they are ready, and the old pods stay 10 minutes.
 ## Projects
 
 Every application lives in an ArgoCD project that names the namespaces it may
-deploy into. On every install and upgrade the bundle applies `projects.yaml`
-after the chart (`install.afterHelm`):
+deploy into. After every `hatchyard add argocd` and `hatchyard upgrade argocd`,
+Hatchyard closes the `default` project: no repositories, no destinations, no
+cluster-wide kinds, so nothing in it can deploy. Applications already in
+`default` are moved first, so closing it breaks nothing:
 
-- the `default` project is fenced: no repositories, no destinations, no
-  cluster-wide kinds, so nothing in it can deploy;
-- `yard-site` is the demo's project: the repository `yard/site` into the
-  namespace `site` only (see `docs/demo.md`).
+- the demo application (`yard/site` into `site`) moves to `yard-site`;
+- any other moves to a project of its own, `app-<name>`, that allows its
+  current repository into its current namespace and nothing cluster-wide.
+
+When one cannot be moved, `default` stays open and the command says which
+application and why; fix it and run `hatchyard upgrade argocd` again.
+
+The demo's project `yard-site` exists only once someone runs `hatchyard demo`
+(see `docs/demo.md`). It takes the repository `yard/site` into the namespace
+`site`, and only Deployments, Rollouts, Services, ConfigMaps and
+PersistentVolumeClaims: never an Ingress or a Namespace. Hatchyard serves
+`site.<domain>` itself, as it does a template's address.
 
 A template install gets a project of its own, named for its namespace, made by
 Hatchyard with that namespace as its only destination. `app_create` refuses the

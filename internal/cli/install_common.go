@@ -231,6 +231,12 @@ var installDeps = struct {
 	// nodeRegistry points this machine's k3s at the in-cluster registry
 	// (cluster.NodeRegistry); it runs after hatchyard add registry.
 	nodeRegistry func(ctx context.Context, k *cluster.Kube, pullPassword string, log func(string)) error
+	// fenceArgo moves ArgoCD applications out of the default project, then
+	// closes it (cluster.FenceArgoDefault); it runs after every add and
+	// upgrade of argocd.
+	fenceArgo func(ctx context.Context, k *cluster.Kube, domain string, log func(string)) error
+	// setUpDemo is cluster.SetUpDemo (hatchyard demo).
+	setUpDemo func(ctx context.Context, k *cluster.Kube, domain string) error
 }{
 	connect:          cluster.Connect,
 	newHelm:          func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
@@ -242,6 +248,10 @@ var installDeps = struct {
 	isTerminal:       stdinIsTerminal,
 	stdin:            func() io.Reader { return os.Stdin },
 	nodeRegistry:     configureNodeRegistry,
+	fenceArgo: func(ctx context.Context, k *cluster.Kube, domain string, log func(string)) error {
+		return k.FenceArgoDefault(ctx, domain, log)
+	},
+	setUpDemo: func(ctx context.Context, k *cluster.Kube, domain string) error { return k.SetUpDemo(ctx, domain) },
 }
 
 // configureNodeRegistry writes the registry mirror into k3s's
@@ -315,6 +325,8 @@ type installEnv struct {
 	policy  *config.Policy
 	// busyPath is set when the lock was found taken.
 	busyPath string
+	// out is where the installer writes, set by installer.
+	out io.Writer
 	// held is set while this command holds the installer lock itself; the
 	// installer then takes it as already held.
 	held bool
@@ -383,6 +395,7 @@ func operatorKey(dir string) (string, error) {
 // installer builds the bundle installer. With the cluster, it connects to
 // the install's kubeconfig; without, only Health may be used.
 func (e *installEnv) installer(io IO, withCluster bool) (bundleOps, error) {
+	e.out = io.Stdout
 	in := &bundles.Installer{
 		GW:      e.gw,
 		Catalog: e.catalog,
@@ -559,9 +572,19 @@ func (e *installEnv) addAndRecord(ctx context.Context, ops bundleOps, m *bundles
 	// A render that fails here leaves the hash empty, so the next upgrade
 	// applies again and stores it.
 	rendered, _ := ops.RenderHash(ctx, m.Name, t)
+	var fenceErr error
+	if m.Name == argoBundle {
+		if fenceErr = e.fenceArgo(ctx); fenceErr != nil {
+			// No hash: the next upgrade applies again, and fences again.
+			rendered = ""
+		}
+	}
 	e.cfg.Bundles[m.Name] = config.Installed{Version: m.Version, Revision: m.Revision, Set: t.Set, Rendered: rendered}
 	if serr := config.SaveInstall(e.dir, e.cfg); serr != nil {
 		return fmt.Errorf("%s was installed, but %s Run the same command again to record it.", m.Name, sentence(serr))
+	}
+	if fenceErr != nil {
+		return fmt.Errorf("%s was installed, but %s Then run: hatchyard upgrade %s", m.Name, sentence(fenceErr), m.Name)
 	}
 	return err
 }

@@ -13,6 +13,7 @@ type templateInstall struct {
 	TeamID     int64
 	StackID    string
 	StackURL   string
+	StackPin   string
 	InstallRow string
 	AccountID  int64
 	Template   string
@@ -23,6 +24,7 @@ type templateInstall struct {
 	Reason     string
 	KeyName    string
 	KeySealed  []byte
+	KeyAt      time.Time
 	StartedAt  time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -46,17 +48,20 @@ var errTemplateTaken = errors.New("a template install of that name exists on the
 // no longer the one the caller read.
 var errTemplateMoved = errors.New("the install changed in the meantime")
 
-const templateColumns = `id, team_id, stack_id, stack_url, install_row, account_id, template, name, app_id, plan_json, state, reason, key_name, key_sealed, started_at, created_at, updated_at`
+const templateColumns = `id, team_id, stack_id, stack_url, stack_pin, install_row, account_id, template, name, app_id, plan_json, state, reason, key_name, key_sealed, key_at, started_at, created_at, updated_at`
 
 func scanTemplateInstall(row interface{ Scan(...any) error }) (templateInstall, error) {
 	var t templateInstall
-	var started, created, updated string
-	err := row.Scan(&t.ID, &t.TeamID, &t.StackID, &t.StackURL, &t.InstallRow, &t.AccountID, &t.Template, &t.Name, &t.AppID, &t.PlanJSON, &t.State,
-		&t.Reason, &t.KeyName, &t.KeySealed, &started, &created, &updated)
+	var keyAt, started, created, updated string
+	err := row.Scan(&t.ID, &t.TeamID, &t.StackID, &t.StackURL, &t.StackPin, &t.InstallRow, &t.AccountID, &t.Template, &t.Name, &t.AppID, &t.PlanJSON, &t.State,
+		&t.Reason, &t.KeyName, &t.KeySealed, &keyAt, &started, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
 	t.StartedAt, t.CreatedAt, t.UpdatedAt = parseTS(started), parseTS(created), parseTS(updated)
+	if keyAt != "" {
+		t.KeyAt = parseTS(keyAt)
+	}
 	return t, err
 }
 
@@ -70,9 +75,9 @@ func (s *Store) InsertTemplateInstall(t templateInstall, steps []templateStep) e
 	if t.StartedAt.IsZero() {
 		t.StartedAt = t.CreatedAt
 	}
-	_, err = tx.Exec(`INSERT INTO template_installs (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.TeamID, t.StackID, t.StackURL, t.InstallRow, t.AccountID, t.Template, t.Name, t.AppID, t.PlanJSON, t.State, t.Reason, t.KeyName, t.KeySealed,
-		ts(t.StartedAt), ts(t.CreatedAt), ts(t.UpdatedAt))
+	_, err = tx.Exec(`INSERT INTO template_installs (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.TeamID, t.StackID, t.StackURL, t.StackPin, t.InstallRow, t.AccountID, t.Template, t.Name, t.AppID, t.PlanJSON, t.State, t.Reason, t.KeyName, t.KeySealed,
+		keyTS(t.KeyName, t.KeyAt), ts(t.StartedAt), ts(t.CreatedAt), ts(t.UpdatedAt))
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return errTemplateTaken
@@ -233,10 +238,19 @@ func (s *Store) SetTemplateState(id, from, state, reason string, at time.Time) e
 	return nil
 }
 
-// SetTemplateKey keeps (or, with nil, drops) the install's sealed key.
-func (s *Store) SetTemplateKey(id, name string, sealed []byte) error {
-	_, err := s.db.Exec(`UPDATE template_installs SET key_name = ?, key_sealed = ? WHERE id = ?`, name, sealed, id)
+// SetTemplateKey keeps (or, with nil, drops) the install's sealed key,
+// made at at.
+func (s *Store) SetTemplateKey(id, name string, sealed []byte, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE template_installs SET key_name = ?, key_sealed = ?, key_at = ? WHERE id = ?`, name, sealed, keyTS(name, at), id)
 	return err
+}
+
+// keyTS is when a key was made, or "" with no key.
+func keyTS(name string, at time.Time) string {
+	if name == "" || at.IsZero() {
+		return ""
+	}
+	return ts(at)
 }
 
 // DeleteTemplateInstall forgets a removed install.

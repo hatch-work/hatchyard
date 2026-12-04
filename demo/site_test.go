@@ -29,7 +29,7 @@ func read(t *testing.T, rel string) string {
 }
 
 func TestRequiredFilesExist(t *testing.T) {
-	for _, f := range []string{"Dockerfile", "index.html", "deploy/kustomization.yaml", "deploy/rollout.yaml", "deploy/service.yaml", "deploy/service-preview.yaml", "deploy/ingress.yaml", "README.md"} {
+	for _, f := range []string{"Dockerfile", "index.html", "deploy/kustomization.yaml", "deploy/rollout.yaml", "deploy/service.yaml", "deploy/service-preview.yaml", "README.md"} {
 		read(t, f)
 	}
 }
@@ -161,7 +161,7 @@ func TestKustomizationListsTheManifests(t *testing.T) {
 	for _, r := range res {
 		got[r.(string)] = true
 	}
-	for _, f := range []string{"rollout.yaml", "service.yaml", "service-preview.yaml", "ingress.yaml"} {
+	for _, f := range []string{"rollout.yaml", "service.yaml", "service-preview.yaml"} {
 		if !got[f] {
 			t.Errorf("kustomization must list %s", f)
 		}
@@ -172,44 +172,26 @@ func TestKustomizationListsTheManifests(t *testing.T) {
 	}
 }
 
-func TestIngressMirrorsTheInstallers(t *testing.T) {
-	i := parse(t, "deploy/ingress.yaml")
-	if i["kind"] != "Ingress" {
-		t.Fatalf("kind = %v", i["kind"])
+func TestNoIngressInGit(t *testing.T) {
+	// The yard-site project takes only these kinds; hatchyard demo serves
+	// site.<domain> from the Service site, port 80.
+	allowed := map[string]bool{"Deployment": true, "Rollout": true, "Service": true, "ConfigMap": true, "PersistentVolumeClaim": true}
+	files, err := filepath.Glob(filepath.Join(siteDir, "deploy", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if dig(i, "spec", "ingressClassName") != "traefik" {
-		t.Error("ingressClassName must be traefik")
+	for _, f := range files {
+		rel := "deploy/" + filepath.Base(f)
+		if rel == "deploy/kustomization.yaml" {
+			continue
+		}
+		if k, _ := parse(t, rel)["kind"].(string); !allowed[k] {
+			t.Errorf("%s is a %s, which the yard-site project does not take", rel, k)
+		}
 	}
-	if dig(i, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.entrypoints") != "websecure" {
-		t.Error("entrypoints annotation must be websecure")
-	}
-	if dig(i, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.tls.certresolver") != "letsencrypt" {
-		t.Error("certresolver annotation must be letsencrypt")
-	}
-	tls, _ := dig(i, "spec", "tls").([]any)
-	if len(tls) != 1 {
-		t.Fatalf("want one tls block, got %d", len(tls))
-	}
-	hosts, _ := dig(tls[0], "hosts").([]any)
-	if len(hosts) != 1 || hosts[0] != "site.example.com" {
-		t.Errorf("tls hosts = %v, want [site.example.com]", hosts)
-	}
-	rules, _ := dig(i, "spec", "rules").([]any)
-	if len(rules) != 1 || dig(rules[0], "host") != "site.example.com" {
-		t.Fatalf("rule host must be site.example.com")
-	}
-	paths, _ := dig(rules[0], "http", "paths").([]any)
-	if len(paths) != 1 {
-		t.Fatalf("want one path")
-	}
-	svc := dig(paths[0], "backend", "service")
-	if dig(svc, "name") != "site" || dig(svc, "port", "number") != float64(80) {
-		t.Errorf("backend must be service site port 80, got %v", svc)
-	}
-	// The ingress must point at the service's port.
 	s := parse(t, "deploy/service.yaml")
 	ports, _ := dig(s, "spec", "ports").([]any)
-	if len(ports) != 1 || dig(ports[0], "port") != float64(80) {
-		t.Error("service must expose port 80")
+	if dig(s, "metadata", "name") != "site" || len(ports) != 1 || dig(ports[0], "port") != float64(80) {
+		t.Error("service site must expose port 80")
 	}
 }

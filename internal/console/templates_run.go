@@ -43,6 +43,8 @@ const (
 	// templateKeyTTL is how long the stack accepts an install's key, even
 	// if the console never revokes it.
 	templateKeyTTL = 2 * time.Hour
+	// templateKeyMargin: a key with less than this left is made again.
+	templateKeyMargin = 15 * time.Minute
 )
 
 // maxStarterBytes caps the starter code pushed to a new repository.
@@ -109,7 +111,10 @@ func (s *Server) AdvanceTemplates(ctx context.Context) {
 // person who started it, else another team member's row with the same
 // stack id and address whose key opens.
 func (s *Server) templateStack(ti templateInstall) (*Install, templateOps, bool) {
+	// Requests go to the stack's own pinned address, recorded when the
+	// install started, whichever member's row carries the key.
 	if in, err := s.store.Install(ti.AccountID, ti.InstallRow); err == nil && in.InstallID == ti.StackID && in.URL == ti.StackURL {
+		in.PinIP = ti.StackPin
 		if ops, ok := s.templateOpsOf(&in); ok {
 			return &in, ops, true
 		}
@@ -119,6 +124,7 @@ func (s *Server) templateStack(ti templateInstall) (*Install, templateOps, bool)
 		return nil, nil, false
 	}
 	for i := range rows {
+		rows[i].PinIP = ti.StackPin
 		if ops, ok := s.templateOpsOf(&rows[i]); ok {
 			return &rows[i], ops, true
 		}
@@ -232,16 +238,19 @@ func (s *Server) stopTemplate(ctx context.Context, ti templateInstall, ops templ
 func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templateOps) (string, error) {
 	removing := ti.State == "removing"
 	if ti.KeyName != "" {
-		if removing == strings.Contains(ti.KeyName, removeKeyMark) {
+		// A key near its expiry on the stack (Try again after a revoke that
+		// did not get through) is made again rather than used.
+		fresh := !ti.KeyAt.IsZero() && s.now().Sub(ti.KeyAt) < templateKeyTTL-templateKeyMargin
+		if fresh && removing == strings.Contains(ti.KeyName, removeKeyMark) {
 			if plain, err := s.sealer.Open(templateKeyAAD(ti.ID), ti.KeySealed); err == nil {
 				return plain2s(plain), nil
 			}
 		}
-		// The wrong kind, or one that cannot be opened: revoked first.
-		if err := ops.RevokeKey(ctx, ti.KeyName); err != nil && client.StatusCode(err) != 404 {
+		// The wrong kind, old, or one that cannot be opened: revoked first.
+		if err := ops.RevokeKey(ctx, ti.KeyName); err != nil && client.StatusCode(err) != 404 && fresh {
 			return "", err
 		}
-		if err := s.store.SetTemplateKey(ti.ID, "", nil); err != nil {
+		if err := s.store.SetTemplateKey(ti.ID, "", nil, time.Time{}); err != nil {
 			return "", err
 		}
 		ti.KeyName, ti.KeySealed = "", nil
@@ -266,6 +275,7 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 			grants = append(grants, g)
 		}
 	}
+	now := s.now()
 	name := "tmpl-" + ti.ID[:12] + mark + newTemplateID()[:6]
 	plain, _, err := ops.CreateKeyExpiring(ctx, name, grants, templateKeyTTL)
 	if err != nil {
@@ -273,13 +283,13 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 	}
 	sealed, err := s.sealer.Seal(templateKeyAAD(ti.ID), []byte(plain))
 	if err == nil {
-		err = s.store.SetTemplateKey(ti.ID, name, sealed)
+		err = s.store.SetTemplateKey(ti.ID, name, sealed, now)
 	}
 	if err != nil {
 		_ = ops.RevokeKey(ctx, name)
 		return "", err
 	}
-	ti.KeyName, ti.KeySealed = name, sealed
+	ti.KeyName, ti.KeySealed, ti.KeyAt = name, sealed, now
 	return plain, nil
 }
 
@@ -299,7 +309,7 @@ func (s *Server) dropKey(ctx context.Context, ti templateInstall, ops templateOp
 		s.audit(ti.AccountID, "template_key_revoke_failed", "stack "+ti.StackID+" install "+ti.ID+" key "+ti.KeyName)
 		return
 	}
-	_ = s.store.SetTemplateKey(ti.ID, "", nil)
+	_ = s.store.SetTemplateKey(ti.ID, "", nil, time.Time{})
 }
 
 func stepOf[T any](p *templates.Plan, kind templates.StepKind, n int, get func(templates.Step) *T) *T {
@@ -730,7 +740,9 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 		syncSt, _ := status["sync"].(map[string]any)
 		h, _ := health["status"].(string)
 		sy, _ := syncSt["status"].(string)
-		if notes["hatchyard.dev/deployed-sha"] == sha && h == "Healthy" && sy == "Synced" {
+		deployed, _ := notes["hatchyard.dev/deployed-sha"].(string)
+		if deployed != "" && h == "Healthy" && sy == "Synced" && (deployed == sha || descendsFrom(ctx, ops, key, owner, repo, deployed, sha)) {
+			// The starter, or a commit pushed on top of it since.
 			return stepResult{state: "done", ref: sp.Ref, detail: b.Component + " runs."}
 		}
 		detail := "Waiting for ArgoCD to run the new version…"
@@ -740,4 +752,21 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 		return stepResult{state: "running", ref: sp.Ref, detail: detail}
 	}
 	return stepResult{state: "running", detail: "Waiting for the pipeline to check the code…"}
+}
+
+// descendsFrom reports whether ancestor is among the last 50 commits of
+// commit's history in Gitea: someone pushed on top of the starter while
+// the install waited, and the pipeline deployed that instead.
+func descendsFrom(ctx context.Context, ops templateOps, key, owner, repo, commit, ancestor string) bool {
+	out, err := ops.CallTool(ctx, key, "gitea.repo_get_all_commits", map[string]any{"owner": owner, "repo": repo, "sha": commit, "limit": 50})
+	if err != nil {
+		return false
+	}
+	items, _ := out["items"].([]any)
+	for _, it := range items {
+		if c, _ := it.(map[string]any); c != nil && c["sha"] == ancestor {
+			return true
+		}
+	}
+	return false
 }

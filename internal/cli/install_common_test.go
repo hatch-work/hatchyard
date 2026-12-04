@@ -136,6 +136,11 @@ type fakeInstall struct {
 	order       []string
 	traefikMail []string
 	traefikErr  error
+	// fenced lists the domains FenceArgoDefault ran for; fenceErr is its answer.
+	fenced   []string
+	fenceErr error
+	demoFor  []string
+	demoErr  error
 }
 
 func installFakes(t *testing.T) *fakeInstall {
@@ -186,6 +191,16 @@ func installFakes(t *testing.T) *fakeInstall {
 	}
 	upDeps.agentKeyActive = func(ctx context.Context, url, opKey, hash string) (bool, error) {
 		return !f.agentInactive, nil
+	}
+	installDeps.fenceArgo = func(ctx context.Context, k *cluster.Kube, domain string, log func(string)) error {
+		f.order = append(f.order, "fenceArgo")
+		f.fenced = append(f.fenced, domain)
+		log("fenced")
+		return f.fenceErr
+	}
+	installDeps.setUpDemo = func(ctx context.Context, k *cluster.Kube, domain string) error {
+		f.demoFor = append(f.demoFor, domain)
+		return f.demoErr
 	}
 	installDeps.isTerminal = func() bool { return f.terminal }
 	installDeps.stdin = func() io.Reader { return strings.NewReader(f.stdin) }

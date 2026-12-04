@@ -1,6 +1,8 @@
 # ArgoCD deploys this folder. The Jenkins build sets the image it just built
 # on the application by name (<registry>/yard/<repo>), so rollout.yaml must
-# use that name; replace example.com with your domain before pushing (see ../README.md).
+# use that name.
+# There is no Ingress: the demo's ArgoCD project does not take one, and
+# hatchyard demo serves site.<domain> from the Service site, port 80.
 # The app is a Rollout (blue/green), which needs the rollouts bundle.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -8,4 +10,3 @@ resources:
   - rollout.yaml
   - service.yaml
   - service-preview.yaml
-  - ingress.yaml

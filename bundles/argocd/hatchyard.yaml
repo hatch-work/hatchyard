@@ -17,7 +17,6 @@ install:
     version: 8.3.0
     values: values.yaml
   manifests: []
-  afterHelm: [projects.yaml]   # fences the default project; the demo's yard-site project
   ingressClass: traefik
 
 secrets: []

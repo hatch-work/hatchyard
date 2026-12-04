@@ -39,10 +39,20 @@ hatchyard add gitea
 hatchyard add rollouts
 hatchyard add argocd
 hatchyard add jenkins
+hatchyard demo
 hatchyard status
 ```
 
-`status` should show all four healthy.
+`status` should show all four healthy. `hatchyard demo` gets the stack ready
+for the sample site: the namespace `site`, the ArgoCD project `yard-site` (the
+repository `yard/site` into `site`, and only Deployments, Rollouts, Services,
+ConfigMaps and PersistentVolumeClaims) and the address `site.example.com`,
+which Hatchyard serves itself. The sample has no Ingress of its own, so a push
+cannot claim another address. A stack that is never used for the demo has no
+such project. On a stack that ran the demo before, `hatchyard upgrade argocd`
+moves the application to `yard-site` and serves the address; then delete
+`deploy/ingress.yaml` (and its line in `deploy/kustomization.yaml`) from
+`yard/site`.
 
 ## 3. Make a client key
 
@@ -66,9 +76,8 @@ Ask Claude to list its Hatchyard tools. You should see the `gitea.`, `jenkins.`,
 
 ## 5. Give the prompts, in order
 
-Copy the sample site into a folder the AI can read, and set your domain in its
-deploy files first (`sed -i 's/example\.com/yourdomain.tld/g' deploy/*.yaml`;
-see the [sample's README](../demo/site/README.md)). Then:
+Copy the sample site into a folder the AI can read (see the
+[sample's README](../demo/site/README.md)). Then:
 
 1. "Create a repository called `site` in the `yard` organisation on Gitea."
    Tool: `gitea.create_org_repo`. Check with "Search Gitea for a repository
@@ -76,8 +85,8 @@ see the [sample's README](../demo/site/README.md)). Then:
 2. "Create an ArgoCD application called `yard-site` for that repository, path
    `deploy`, namespace `site`, project `yard-site`, with source_repo `yard/site`." The name is always
    `<org>-<repo>` and `source_repo` marks the application as that repository's: the
-   pipeline refuses any application that is not. The `yard-site` project comes with
-   the ArgoCD bundle and allows only this repository into `site`; the default
+   pipeline refuses any application that is not. The `yard-site` project, from
+   `hatchyard demo`, allows only this repository into `site`; the default
    project allows nothing. Tool: `argocd.app_create` (automatic sync is on;
    the repository is still empty). The application must exist before the first
    build, because the build's deploy step updates it. Check with `argocd.app_get`.
