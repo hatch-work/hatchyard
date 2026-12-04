@@ -3,8 +3,9 @@
 // The live deploy test installs uptime-kuma on a real cluster through the
 // engine and an in-process gateway, checks it stays private (no Ingress)
 // until its setup is confirmed, reaches it through a port-forward stream,
-// publishes it, upgrades it, removes it keeping its volume, and purges it. It needs a cluster you can throw
-// apps at (k3s or k3d with Traefik and local-path storage):
+// checks a publish is refused while its setup page is open, records the
+// setup as done and upgrades it to its public address, removes it keeping
+// its volume, and purges it. It needs a cluster you can throw apps at (k3s or k3d with Traefik and local-path storage):
 //
 //	HATCHYARD_LIVE_KUBECONFIG=~/.kube/config HATCHYARD_LIVE_DOMAIN=127.0.0.1.sslip.io \
 //	  go test -tags live -timeout 20m ./internal/engine/ -run TestLive -v
@@ -25,6 +26,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // inProcess is the engine's gateway over a gateway in this process.
@@ -108,10 +110,28 @@ func TestLiveUptimeKuma(t *testing.T) {
 	if err != nil || ans.Status >= 400 {
 		t.Fatalf("in-cluster request: %d %v", ans.Status, err)
 	}
+	// Publishing while its setup page is open is refused: nobody made the
+	// admin, and the app stays private.
 	req.ID, req.Action = "live-1b", "publish"
+	if _, err := e.Run(ctx, req); err == nil || !strings.Contains(err.Error(), "no admin was made") {
+		t.Fatalf("publish before setup: %v", err)
+	}
+	if hosts, _ := kube.IngressHosts(ctx); len(hosts) > 0 {
+		for _, h := range hosts {
+			if h.Namespace == app.Namespace {
+				t.Fatalf("published before setup: %s", h.Host)
+			}
+		}
+	}
+	// A person's setup cannot be scripted here, so the test records the
+	// confirmation the publish would have kept, and upgrades.
+	if err := g.PutAppGenerated(ctx, "live", app.ID, name+"."+recipes.SetupConfirmed, []byte("live test")); err != nil {
+		t.Fatal(err)
+	}
+	req.ID, req.Action = "live-1c", "upgrade"
 	res, err = e.Run(ctx, req)
 	if err != nil {
-		t.Fatalf("publish: %v", err)
+		t.Fatalf("upgrade after setup: %v", err)
 	}
 	if len(res.URLs) != 1 || res.URLs[0] != "https://status."+domain {
 		t.Fatalf("urls %v", res.URLs)
