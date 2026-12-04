@@ -207,7 +207,7 @@ func bootstrapAgent(ctx context.Context, g *gateway.Gateway, io IO, hash string)
 	}
 }
 
-var bootstrapHashPattern =regexp.MustCompile(`^[0-9a-f]{64}$`)
+var bootstrapHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func prune(ctx context.Context, g *gateway.Gateway, retainDays int, io IO) {
 	t := time.NewTicker(time.Hour)

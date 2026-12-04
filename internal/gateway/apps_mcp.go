@@ -107,6 +107,29 @@ func ctxOf(h HandlerContext) context.Context {
 	return context.Background()
 }
 
+// KeyFromContext is the key a tool call came with, for executors that
+// decide per key (the kube tools).
+func KeyFromContext(ctx context.Context) (Key, bool) { return keyFrom(ctx) }
+
+// WithKey is ctx carrying key, as a tool call's context does (tests of
+// executors).
+func WithKey(ctx context.Context, key Key) context.Context {
+	return context.WithValue(ctx, keyCtx, key)
+}
+
+// CanSeeApps reports whether the key holds a grant on the apps bundle
+// (read, deploy or admin). Other tools that reach into app namespaces,
+// such as the kube tools' pod logs, ask it first: an app may log its
+// credentials, and only keys meant to look after apps may read them.
+func CanSeeApps(k Key) bool {
+	for _, g := range k.Grants {
+		if strings.HasPrefix(g, "apps:") {
+			return true
+		}
+	}
+	return false
+}
+
 func mcpKeyName(ctx context.Context) string {
 	k, _ := keyFrom(ctx)
 	return k.Name

@@ -53,14 +53,28 @@ func ReservedHosts() []string {
 // another app or a bundle. existing is every host the cluster's Ingresses
 // serve, except this app's own (an upgrade keeps its hosts). The engine
 // calls it before applying anything.
+//
+// A wildcard host ("*.example.com") covers every host one label under it,
+// as an Ingress wildcard does, so an app may not take one of those either.
 func (r *Resolved) CheckHosts(existing []string) error {
 	taken := map[string]bool{}
+	wild := map[string]string{} // the part after "*." -> the wildcard
 	for _, h := range existing {
-		taken[strings.ToLower(strings.TrimSuffix(h, "."))] = true
+		h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		if rest, ok := strings.CutPrefix(h, "*."); ok {
+			wild[rest] = h
+			continue
+		}
+		taken[h] = true
 	}
 	for _, h := range r.Hosts {
 		if taken[h.Host] {
 			return fmt.Errorf("%s is already served by another app or tool; choose another prefix for port %s", h.Host, h.Port)
+		}
+		if _, parent, ok := strings.Cut(h.Host, "."); ok {
+			if w, ok := wild[parent]; ok {
+				return fmt.Errorf("%s is already served by another app or tool through %s; choose another prefix for port %s", h.Host, w, h.Port)
+			}
 		}
 	}
 	return nil

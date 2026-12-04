@@ -53,7 +53,9 @@ func (k *Kube) appKinds() []appKind {
 				out = append(out, o.Name)
 			}
 			return out, nil
-		}, func(ctx context.Context, ns, name string) error { return c.AppsV1().Deployments(ns).Delete(ctx, name, del) }},
+		}, func(ctx context.Context, ns, name string) error {
+			return c.AppsV1().Deployments(ns).Delete(ctx, name, del)
+		}},
 		{"Ingress", func(ctx context.Context, ns, sel string) ([]string, error) {
 			l, err := c.NetworkingV1().Ingresses(ns).List(ctx, opts(sel))
 			if err != nil {
@@ -64,7 +66,9 @@ func (k *Kube) appKinds() []appKind {
 				out = append(out, o.Name)
 			}
 			return out, nil
-		}, func(ctx context.Context, ns, name string) error { return c.NetworkingV1().Ingresses(ns).Delete(ctx, name, del) }},
+		}, func(ctx context.Context, ns, name string) error {
+			return c.NetworkingV1().Ingresses(ns).Delete(ctx, name, del)
+		}},
 		{"Service", func(ctx context.Context, ns, sel string) ([]string, error) {
 			l, err := c.CoreV1().Services(ns).List(ctx, opts(sel))
 			if err != nil {
@@ -75,7 +79,9 @@ func (k *Kube) appKinds() []appKind {
 				out = append(out, o.Name)
 			}
 			return out, nil
-		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().Services(ns).Delete(ctx, name, del) }},
+		}, func(ctx context.Context, ns, name string) error {
+			return c.CoreV1().Services(ns).Delete(ctx, name, del)
+		}},
 		{"Secret", func(ctx context.Context, ns, sel string) ([]string, error) {
 			l, err := c.CoreV1().Secrets(ns).List(ctx, opts(sel))
 			if err != nil {
@@ -97,7 +103,9 @@ func (k *Kube) appKinds() []appKind {
 				out = append(out, o.Name)
 			}
 			return out, nil
-		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().ConfigMaps(ns).Delete(ctx, name, del) }},
+		}, func(ctx context.Context, ns, name string) error {
+			return c.CoreV1().ConfigMaps(ns).Delete(ctx, name, del)
+		}},
 		{"ServiceAccount", func(ctx context.Context, ns, sel string) ([]string, error) {
 			l, err := c.CoreV1().ServiceAccounts(ns).List(ctx, opts(sel))
 			if err != nil {
@@ -108,7 +116,9 @@ func (k *Kube) appKinds() []appKind {
 				out = append(out, o.Name)
 			}
 			return out, nil
-		}, func(ctx context.Context, ns, name string) error { return c.CoreV1().ServiceAccounts(ns).Delete(ctx, name, del) }},
+		}, func(ctx context.Context, ns, name string) error {
+			return c.CoreV1().ServiceAccounts(ns).Delete(ctx, name, del)
+		}},
 		{"NetworkPolicy", func(ctx context.Context, ns, sel string) ([]string, error) {
 			l, err := c.NetworkingV1().NetworkPolicies(ns).List(ctx, opts(sel))
 			if err != nil {
@@ -119,7 +129,9 @@ func (k *Kube) appKinds() []appKind {
 				out = append(out, o.Name)
 			}
 			return out, nil
-		}, func(ctx context.Context, ns, name string) error { return c.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, del) }},
+		}, func(ctx context.Context, ns, name string) error {
+			return c.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, del)
+		}},
 	}
 }
 

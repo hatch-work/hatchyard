@@ -13,9 +13,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
-	"io/fs"
 	"os"
 	"path"
 	"regexp"
@@ -131,6 +131,9 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, _ strin
 			return nil, fmt.Errorf("arguments must be a JSON object: %v", err)
 		}
 	}
+	if err := appNamespaceAllowed(ctx, a.Namespace); err != nil {
+		return nil, err
+	}
 	switch up.Op {
 	case "namespaces_list":
 		return e.namespaces(ctx)
@@ -172,6 +175,19 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, _ strin
 		return e.restart(ctx, a.Namespace, a.Name)
 	}
 	return nil, fmt.Errorf("the kube tools have no operation %q", up.Op)
+}
+
+// appNamespaceAllowed refuses a recipe app's namespace (app-<name>) to a
+// key without a grant on the apps bundle: an app's pods may log the
+// credentials bound to it, and the kube tools could otherwise read them.
+func appNamespaceAllowed(ctx context.Context, ns string) error {
+	if !strings.HasPrefix(ns, "app-") {
+		return nil
+	}
+	if k, ok := gateway.KeyFromContext(ctx); ok && gateway.CanSeeApps(k) {
+		return nil
+	}
+	return fmt.Errorf("%s is an app's namespace; this key needs an apps grant (apps:read) to look into it", ns)
 }
 
 func needName(field, v string) error {
@@ -293,6 +309,9 @@ func (e *Executor) namespaces(ctx context.Context) (json.RawMessage, error) {
 	}
 	out := make([]map[string]string, 0, len(list.Items))
 	for _, it := range list.Items {
+		if appNamespaceAllowed(ctx, it.Metadata.Name) != nil {
+			continue // an app's namespace, for keys with an apps grant only
+		}
 		out = append(out, map[string]string{"name": it.Metadata.Name, "age": age(it.Metadata.CreationTimestamp)})
 	}
 	return json.Marshal(out)

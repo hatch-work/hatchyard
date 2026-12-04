@@ -27,16 +27,16 @@ type applyCall struct {
 }
 
 type fakeCluster struct {
-	mu        sync.Mutex
-	calls     []string
-	nsLabels  map[string]map[string]string
-	applies   []applyCall
-	hosts     []cluster.IngressHost
-	ready     bool
-	logTail   string
-	removed   []string
-	purged    bool
-	ensureErr error
+	mu           sync.Mutex
+	calls        []string
+	nsLabels     map[string]map[string]string
+	applies      []applyCall
+	hosts        []cluster.IngressHost
+	ready        bool
+	logTail      string
+	removed      []string
+	purged       bool
+	ensureErr    error
 	nsAppID      string
 	nothingThere bool
 	kept         map[string]bool
@@ -114,11 +114,11 @@ func (c *fakeCluster) KeepAppData(ctx context.Context, ns, appID string) error {
 }
 
 type fakeGateway struct {
-	mu        sync.Mutex
-	apps      map[string]gateway.App
-	secrets   gateway.AppSecrets
-	generated map[string]string
-	reports   []gateway.AppStatus
+	mu          sync.Mutex
+	apps        map[string]gateway.App
+	secrets     gateway.AppSecrets
+	generated   map[string]string
+	reports     []gateway.AppStatus
 	failReports int
 }
 

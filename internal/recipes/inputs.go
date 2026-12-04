@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Limits on what an install may pass in, checked before anything is stored.
@@ -67,16 +69,50 @@ func (r *Recipe) CredentialFields() map[string][]string {
 }
 
 // Digest is the hex SHA-256 of the recipe file of name in fsys (a recipes
-// catalog such as the embedded one), so a gateway and an agent can tell
-// they hold the same recipe.
+// catalog such as the embedded one) and of every recipe it requires, down
+// the whole chain, so a gateway and an agent can tell they would install
+// the same thing, dependencies included. Each file goes in as its name,
+// its length and its bytes, in name order.
 func Digest(fsys fs.FS, name string) (string, error) {
-	if !dnsLabelRe.MatchString(name) {
-		return "", fmt.Errorf("%q is not a recipe name", name)
+	files := map[string][]byte{}
+	var walk func(n string, depth int) error
+	walk = func(n string, depth int) error {
+		if _, ok := files[n]; ok {
+			return nil
+		}
+		if !dnsLabelRe.MatchString(n) {
+			return fmt.Errorf("%q is not a recipe name", n)
+		}
+		if depth > 8 {
+			return fmt.Errorf("%s requires recipes too deep", name)
+		}
+		data, err := fs.ReadFile(fsys, path.Join(n, FileName))
+		if err != nil {
+			return fmt.Errorf("there is no recipe named %s", n)
+		}
+		files[n] = data
+		var head struct {
+			Requires []struct {
+				Recipe string `yaml:"recipe"`
+			} `yaml:"requires"`
+		}
+		if err := yaml.Unmarshal(data, &head); err != nil {
+			return fmt.Errorf("recipe %s is not valid YAML", n)
+		}
+		for _, q := range head.Requires {
+			if err := walk(q.Recipe, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	data, err := fs.ReadFile(fsys, path.Join(name, FileName))
-	if err != nil {
-		return "", fmt.Errorf("there is no recipe named %s", name)
+	if err := walk(name, 0); err != nil {
+		return "", err
 	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	h := sha256.New()
+	for _, n := range sortedKeys(files) {
+		fmt.Fprintf(h, "%d:%s\n%d\n", len(n), n, len(files[n]))
+		h.Write(files[n])
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
