@@ -36,6 +36,22 @@ free_kb() {
   df -Pk "$dir" | awk 'NR == 2 { print $4 }'
 }
 
+# is_loopback_http: true only for http://127.0.0.1, optionally with :port and a
+# path. Anything else, such as 127.0.0.1.example.net or 127.0.0.1@host, is false.
+is_loopback_http() {
+  case "$1" in
+    http://127.0.0.1) return 0 ;;
+    http://127.0.0.1/* | http://127.0.0.1:[0-9]*) ;;
+    *) return 1 ;;
+  esac
+  host=${1#http://127.0.0.1}
+  host=${host%%/*}
+  case "${host#:}" in
+    *[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
+
 main() {
   # 1. Can this machine run hatchyard at all?
   [ "$(uname -s)" = "Linux" ] || die "hatchyard runs on Linux only, and this machine is $(uname -s). Nothing was installed."
@@ -48,17 +64,19 @@ main() {
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is needed to check the download and was not found. Install coreutils and run this again."
 
   bindir=${HATCHYARD_BIN_DIR:-/usr/local/bin}
-  sudo=""
+  run_sudo=""
   if [ "$(id -u)" -ne 0 ]; then
     if command -v sudo >/dev/null 2>&1; then
-      sudo=sudo
+      run_sudo=sudo
     elif [ $# -gt 0 ] || [ ! -w "$bindir" ]; then
       die "This needs root to install into $bindir and to run hatchyard up, and sudo was not found. Run it as root, or install sudo."
     fi
   fi
-  # Only ask for sudo when the folder is not ours to write.
-  if [ -n "$sudo" ] && [ -w "$bindir" ]; then
-    sudo=""
+  # run_sudo is how `hatchyard up` runs: as root, whatever the folder. The
+  # install itself asks for sudo only when the folder is not ours to write.
+  install_sudo=$run_sudo
+  if [ -n "$install_sudo" ] && [ -w "$bindir" ]; then
+    install_sudo=""
   fi
 
   free=$(free_kb)
@@ -78,8 +96,7 @@ main() {
   proto='=https'
   case "$base" in
     https://*) ;;
-    http://127.0.0.1*) proto='=http,https' ;;
-    *) die "The download address must start with https:// (plain http is allowed only for 127.0.0.1, for testing), so nothing was downloaded. Address given: $base" ;;
+    *) is_loopback_http "$base" || die "The download address must start with https:// (plain http is allowed only for 127.0.0.1, for testing), so nothing was downloaded. Address given: $base"; proto='=http,https' ;;
   esac
 
   # 2. A private work folder, removed however this ends.
@@ -145,18 +162,18 @@ main() {
       --bundle SHA256SUMS.sigstore.json \
       --certificate-identity-regexp "$SIGNER_RE" \
       --certificate-oidc-issuer "$OIDC_ISSUER" \
-      SHA256SUMS >/dev/null 2>&1) ||
-      die "The signature on the release checksums did not verify; not installing it. If it keeps failing, report it."
+      SHA256SUMS) ||
+      die "cosign could not confirm the signature on the release checksums (its output is above); not installing it. Common causes are an old cosign or no route to Sigstore; otherwise report it."
     echo "Checked the checksum and the release signature."
   else
-    echo "The signature was not checked, because cosign is not installed. The checksum matched. To check the signature too, see \"Check a release\" in docs/install.md."
+    echo "The signature was not checked, because cosign is not installed. The checksum matched, but it came from the same server as the download, so it only shows the file arrived whole; only the signature proves who built it. To check the signature, see \"Check a release\" in docs/install.md."
   fi
 
   # 6. Install.
   if [ ! -d "$bindir" ]; then
-    $sudo install -d -m 0755 "$bindir" || die "Could not create $bindir. Nothing was installed."
+    $install_sudo install -d -m 0755 "$bindir" || die "Could not create $bindir. Nothing was installed."
   fi
-  $sudo install -m 0755 "$tmp/$asset" "$bindir/hatchyard" || die "Could not write $bindir/hatchyard. Nothing was installed."
+  $install_sudo install -m 0755 "$tmp/$asset" "$bindir/hatchyard" || die "Could not write $bindir/hatchyard. Nothing was installed."
 
   # exec skips the EXIT trap, so clean up first.
   rm -rf "$tmp"
@@ -164,9 +181,11 @@ main() {
 
   if [ $# -gt 0 ]; then
     echo "Installed hatchyard $version. Running: hatchyard up $*"
-    exec $sudo "$bindir/hatchyard" up "$@"
+    exec $run_sudo "$bindir/hatchyard" up "$@"
   fi
-  echo "Installed hatchyard $version. Next: sudo hatchyard up --domain <your domain> --email <your email>"
+  cmd=hatchyard
+  [ "$bindir" = "/usr/local/bin" ] || cmd="$bindir/hatchyard"
+  echo "Installed hatchyard $version. Next: sudo $cmd up --domain <your domain> --email <your email>"
 }
 
 main "$@"

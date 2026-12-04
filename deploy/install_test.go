@@ -95,6 +95,12 @@ func needTools(t *testing.T) string {
 
 func runInstall(t *testing.T, url string, args ...string) (string, error, string) {
 	t.Helper()
+	return runInstallPath(t, "", url, args...)
+}
+
+// runInstallPath is runInstall with extraDir (if set) first on PATH.
+func runInstallPath(t *testing.T, extraDir, url string, args ...string) (string, error, string) {
+	t.Helper()
 	sh := needTools(t)
 	script, err := filepath.Abs("install.sh")
 	if err != nil {
@@ -105,7 +111,7 @@ func runInstall(t *testing.T, url string, args ...string) (string, error, string
 	cmd.Env = append(os.Environ(),
 		"HATCHYARD_DOWNLOAD_URL="+url,
 		"HATCHYARD_BIN_DIR="+bin,
-		"PATH="+pathWithoutCosign(t),
+		"PATH="+extraDir+string(os.PathListSeparator)+pathWithoutCosign(t),
 	)
 	out, err := cmd.CombinedOutput()
 	return string(out), err, bin
@@ -125,7 +131,7 @@ func TestInstallHappyPath(t *testing.T) {
 	if fi.Mode().Perm() != 0o755 {
 		t.Fatalf("mode = %v, want 0755", fi.Mode().Perm())
 	}
-	if !strings.Contains(out, "Installed hatchyard v0.1.0") || !strings.Contains(out, "sudo hatchyard up --domain") {
+	if !strings.Contains(out, "Installed hatchyard v0.1.0") || !strings.Contains(out, "up --domain <your domain>") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 	if !strings.Contains(out, "Check a release") {
@@ -135,6 +141,9 @@ func TestInstallHappyPath(t *testing.T) {
 
 func TestInstallRunsUpWithArgs(t *testing.T) {
 	needTools(t)
+	if os.Geteuid() != 0 {
+		t.Skip("runs as root; the non-root case is TestInstallRunsUpThroughSudoWhenNotRoot")
+	}
 	r := newRelease(t, "v0.1.0", fakeBinary, "")
 	out, err, bin := runInstall(t, r.srv.URL, "--domain", "a.example", "--email", "b@example.com")
 	if err != nil {
@@ -213,5 +222,35 @@ func TestInstallRefusesPlainHTTP(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(bin); len(entries) != 0 {
 		t.Fatalf("installed something: %v", entries)
+	}
+}
+
+// A non-root user with sudo must get `hatchyard up` run through sudo even when
+// the bin folder is writable by them. The install itself needs no sudo then.
+// This runs as a normal user only (in a container: --user 65534); as root it
+// skips, because root never calls sudo.
+func TestInstallRunsUpThroughSudoWhenNotRoot(t *testing.T) {
+	needTools(t)
+	if os.Geteuid() == 0 {
+		t.Skip("needs a non-root user; run the test binary with --user 65534")
+	}
+	shim := t.TempDir()
+	log := filepath.Join(shim, "sudo.log")
+	fake := "#!/bin/sh\necho \"$@\" >> \"" + log + "\"\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "sudo"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newRelease(t, "v0.1.0", fakeBinary, "")
+	out, err, bin := runInstallPath(t, shim, r.srv.URL, "--domain", "a.example", "--email", "b@example.com")
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("sudo was never called, so up would run without root: %v\n%s", err, out)
+	}
+	want := filepath.Join(bin, "hatchyard") + " up --domain a.example --email b@example.com\n"
+	if string(got) != want {
+		t.Fatalf("sudo was called with %q, want %q", got, want)
 	}
 }
