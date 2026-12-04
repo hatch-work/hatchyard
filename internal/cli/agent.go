@@ -66,7 +66,7 @@ const (
 	// the installer lock. The agent does not wait for it: that command may
 	// run for many minutes, and a lock left by a command that died would
 	// hold the agent forever. The person can queue the request again.
-	agentBusyMessage = "another hatchyard command is running on the box; try again"
+	agentBusyMessage = "another hatchyard command is running on the box; try again."
 )
 
 // installQueue is what the agent needs from the gateway client.
@@ -399,7 +399,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 		if errors.Is(err, errInstallerBusy) {
 			c.flush()
 			a.logf("%s", sentence(err))
-			return "failed", agentBusyMessage, false
+			return "failed", agentBusyMessage + " The lock file is " + filepath.Join(a.dir, lockFile) + ". If nothing else is running on the box, delete that file and try again.", false
 		}
 		fmt.Fprintln(runIO.Stderr, "hatchyard: "+err.Error())
 		c.flush()

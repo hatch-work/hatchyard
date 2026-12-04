@@ -470,7 +470,7 @@ func TestAgentLockBusyFailsPlainly(t *testing.T) {
 	h.q.wantFinals = 1
 	h.run(t)
 	f := h.q.finalUpdates()
-	if len(f) != 1 || f[0].State != "failed" || f[0].Message != "another hatchyard command is running on the box; try again" {
+	if len(f) != 1 || f[0].State != "failed" || f[0].Message != "another hatchyard command is running on the box; try again. The lock file is "+filepath.Join(h.dir, "hatchyard.lock")+". If nothing else is running on the box, delete that file and try again." {
 		t.Fatalf("finals %+v", f)
 	}
 }
