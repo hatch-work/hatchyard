@@ -107,7 +107,7 @@ func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, in *Install) {
 func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice, name string, checked map[string]bool) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Keys for " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: mcpURL(in.URL)}
+	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: mcpURL(in.URL)}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable
@@ -208,7 +208,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	s.audit(st.account.ID, "key_created", "install "+in.ID+" key "+name)
 	row := rowOf(*in)
-	p := page{Title: "Key made", Account: st.account, CSRF: st.session.CSRF, Install: &row,
+	p := page{Title: "Your new key", Account: st.account, CSRF: st.session.CSRF, Install: &row,
 		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: mcpURL(in.URL)}}
 	s.render(w, http.StatusOK, "key_created", p)
 }

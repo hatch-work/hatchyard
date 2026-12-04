@@ -138,7 +138,7 @@ func (s *Server) adminServersPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "All ordered servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
+	p := page{Title: "All servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, ao := range all {
 		row := orderRowOf(ao.Order)
 		row.Email = ao.Email

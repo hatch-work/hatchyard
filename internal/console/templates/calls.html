@@ -1,10 +1,13 @@
-{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+{{define "content"}}{{template "stacktabs" .}}
 <section class="card">
-  <h2>Latest calls</h2>
-  {{if .Calls}}<p class="hint">The newest 200 calls, newest first.</p>
-  <table>
-    <tr><th>When</th><th>Key</th><th>Tool</th><th>Result</th><th>Took</th><th>Details</th></tr>
-    {{range .Calls}}<tr><td>{{.At}}</td><td>{{.Key}}</td><td>{{.Tool}}</td><td>{{.Status}}</td><td>{{.Duration}}</td><td>{{.Args}}{{if .Error}}<br><span class="hint">{{.Error}}</span>{{end}}</td></tr>
+  <div class="card-head"><div><h2>What your AI did</h2><p class="card-sub">Every call an AI key made on {{.Install.Name}}. The newest 200, newest first.</p></div></div>
+  {{if .Calls}}<div class="table-wrap"><table>
+    <tr><th>When</th><th>Key</th><th>Tool</th><th>Result</th><th class="num">Took</th><th>Details</th></tr>
+    {{range .Calls}}<tr><td>{{.At}}</td><td>{{.Key}}</td><td><code>{{.Tool}}</code></td><td><span class="pill pill-{{tone .Status}}">{{.Status}}</span></td><td class="num">{{.Duration}}</td><td>{{.Args}}{{if .Error}}<span class="sub">{{.Error}}</span>{{end}}</td></tr>
     {{end}}
-  </table>{{else if .CallsRead}}<p class="hint">No calls yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+  </table></div>{{else if .CallsRead}}<div class="empty">
+    <span class="empty-icon" aria-hidden="true">&#8801;</span>
+    <p>No calls yet. Once your AI is connected, everything it does shows up here.</p>
+    <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/keys">Connect your AI</a></div>
+  </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
 </section>{{end}}

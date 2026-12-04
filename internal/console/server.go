@@ -192,8 +192,8 @@ func New(cfg Config) (*Server, error) {
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers",
-		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete"} {
-		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
+		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub"} {
+		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
 		}
@@ -333,6 +333,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /installs", s.requireSession(s.installAdd))
 	for _, rt := range installRoutes(s) {
 		handle(rt.pattern, s.withInstall(rt.h))
+	}
+	for _, rt := range hubRoutes {
+		handle("GET "+rt.path, s.requireSession(s.hubPage(rt)))
 	}
 	handle("GET /servers", s.requireSession(s.ordersPage))
 	handle("GET /servers/new", s.requireSession(s.orderNewPage))
@@ -544,11 +547,16 @@ type page struct {
 	Label       string
 	Scope       string
 	OrphanCreds int
+	// Hub is set on the pages that ask which stack to open.
+	Hub *hubInfo
+	// Nav is the sidebar and page header; render fills it in.
+	Nav navInfo
 }
 
 // render executes a page into a buffer first, so a template error is a clean
 // 500 rather than half a page.
 func (s *Server) render(w http.ResponseWriter, status int, name string, p page) {
+	p.Nav = s.navFor(name, &p)
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base", p); err != nil {
 		fmt.Fprintf(s.log, "hatchyard console: the %s page could not be drawn: %v\n", name, err)

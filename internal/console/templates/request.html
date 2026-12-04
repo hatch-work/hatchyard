@@ -1,8 +1,14 @@
-{{define "content"}}{{if .Request}}<section class="card">
+{{define "pill"}}{{if .Request}}<span class="pill pill-{{tone .Request.State}}">{{.Request.State}}</span>{{end}}{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+{{if .Request}}<section class="card card-narrow">
   <h2>{{.Request.Action}} {{.Request.Bundle}}</h2>
-  <p>State: <strong>{{.Request.State}}</strong>{{if .Request.Progress}}: {{.Request.Progress}}{{end}}</p>
-  {{if .Request.Message}}<p>{{.Request.Message}}</p>{{end}}
-  {{if .Request.Hint}}<p class="notice">{{.Request.Hint}}</p>{{end}}
-  <p class="hint">Asked {{.Request.Created}} · last change {{.Request.Updated}}{{if .Refresh}} · this page refreshes every 5 seconds{{end}}</p>
+  <dl class="meta">
+    <dt>State</dt><dd><strong>{{.Request.State}}</strong>{{if .Request.Progress}}: {{.Request.Progress}}{{end}}</dd>
+    <dt>Asked</dt><dd>{{.Request.Created}}</dd>
+    <dt>Last change</dt><dd>{{.Request.Updated}}</dd>
+  </dl>
+  {{if .Request.Message}}<p class="callout">{{.Request.Message}}</p>{{end}}
+  {{if .Request.Hint}}<p class="callout callout-warn">{{.Request.Hint}}</p>{{end}}
+  {{if .Refresh}}<p class="hint">This page refreshes every 5 seconds.</p>{{end}}
 </section>{{end}}
-<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a> · <a href="/installs/{{.Install.ID}}/market">Marketplace</a></p>{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Marketplace</a></div>{{end}}

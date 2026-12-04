@@ -1,9 +1,12 @@
-{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+{{define "content"}}{{template "stacktabs" .}}
 <section class="card">
-  <h2>Latest scan of each repository</h2>
-  {{if .Scans}}<table>
-    <tr><th>Repository</th><th>Commit</th><th>Result</th><th>Secrets</th><th>Critical fixed</th><th>High</th><th>Misconfig</th><th>Code errors</th><th>Code warnings</th><th>Reported</th></tr>
-    {{range .Scans}}<tr data-repo="{{.Repo}}" data-high="{{.Sum.High}}"><td>{{.Repo}}</td><td><code>{{.Commit}}</code></td><td>{{.Verdict}}{{if .Blocking}} (stopped the deploy){{end}}</td><td>{{.Sum.Secrets}}</td><td>{{.Sum.CriticalFixed}}</td><td>{{.Sum.High}}</td><td>{{.Sum.Misconfig}}</td><td>{{.Sum.CodeErrors}}</td><td>{{.Sum.CodeWarnings}}</td><td>{{.Received}}{{if .By}}<br><span class="hint">by {{.By}}</span>{{end}}</td></tr>
+  <div class="card-head"><div><h2>Repositories</h2><p class="card-sub">The latest security scan of each repository on {{.Install.Name}}. A blocking result stops the deploy.</p></div></div>
+  {{if .Scans}}<div class="table-wrap"><table>
+    <tr><th>Repository</th><th>Commit</th><th>Result</th><th class="num">Secrets</th><th class="num">Critical fixed</th><th class="num">High</th><th class="num">Misconfig</th><th class="num">Code errors</th><th class="num">Code warnings</th><th>Reported</th></tr>
+    {{range .Scans}}<tr data-repo="{{.Repo}}" data-high="{{.Sum.High}}"><td><strong>{{.Repo}}</strong></td><td><code>{{.Commit}}</code></td><td><span class="pill pill-{{tone .Verdict}}">{{.Verdict}}</span>{{if .Blocking}}<span class="sub">stopped the deploy</span>{{end}}</td><td class="num">{{.Sum.Secrets}}</td><td class="num">{{.Sum.CriticalFixed}}</td><td class="num">{{.Sum.High}}</td><td class="num">{{.Sum.Misconfig}}</td><td class="num">{{.Sum.CodeErrors}}</td><td class="num">{{.Sum.CodeWarnings}}</td><td>{{.Received}}{{if .By}}<span class="sub">by {{.By}}</span>{{end}}</td></tr>
     {{end}}
-  </table>{{else if .ScansRead}}<p class="hint">No scans yet. A pipeline with a key that may report scans posts them here.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+  </table></div>{{else if .ScansRead}}<div class="empty">
+    <span class="empty-icon" aria-hidden="true">&#8644;</span>
+    <p>No scans yet. A pipeline with a key that may report scans posts them here.</p>
+  </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
 </section>{{end}}

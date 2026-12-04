@@ -1,32 +1,37 @@
-{{define "content"}}<section class="card">
+{{define "actions"}}<a class="btn btn-secondary" href="/admin/servers">All servers</a>{{end}}
+{{define "content"}}<p class="lead">Everyone with an account on this console, and the invite links that create new accounts with a team of their own.</p>
+<section class="card">
   <h2>Invite someone</h2>
-  <form method="post" action="/admin/invites">
+  <form method="post" action="/admin/invites" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="email">Only this email may use it (optional)</label>
-    <input id="email" name="email" type="email" autocomplete="off">
+    <div class="field">
+      <label for="email">Only this email may use it (optional)</label>
+      <input id="email" name="email" type="email" autocomplete="off">
+    </div>
     <button type="submit">Make an invite link</button>
   </form>
-  {{if .NewLink}}<p>Send this link to the person. It is shown only once:</p>
-  <p><code>{{.NewLink}}</code></p>{{end}}
+  {{if .NewLink}}<div class="code">
+    <div class="code-label">Send this link to the person. It is shown only once: <span>Select to copy</span></div>
+    <pre class="secret"><code>{{.NewLink}}</code></pre>
+  </div>{{end}}
 </section>
 <section class="card">
   <h2>Invites</h2>
-  {{if .Invites}}<table>
+  {{if .Invites}}<div class="table-wrap"><table>
     <tr><th>For</th><th>Made</th><th>Expires</th><th>State</th></tr>
-    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td>{{.Status}}</td></tr>
+    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td><span class="pill pill-{{tone .Status}}">{{.Status}}</span></td></tr>
     {{end}}
-  </table>{{else}}<p class="hint">No invites yet.</p>{{end}}
+  </table></div>{{else}}<p class="hint">No invites yet.</p>{{end}}
 </section>
 <section class="card">
   <h2>Accounts</h2>
-  <table>
+  <div class="table-wrap"><table>
     <tr><th>Email</th><th>Created</th><th>Last sign-in</th><th>State</th><th></th></tr>
     {{range $.Accounts}}<tr>
-      <td>{{.Email}}{{if .Admin}} (admin){{end}}</td><td>{{.Created}}</td><td>{{.LastSignIn}}</td>
-      <td>{{if .Disabled}}turned off{{else}}on{{end}}</td>
-      <td>{{if .Self}}{{else if .Disabled}}<form method="post" action="/admin/accounts/{{.ID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn on</button></form>{{else}}<form method="post" action="/admin/accounts/{{.ID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn off</button></form>{{end}}</td>
+      <td><strong>{{.Email}}</strong>{{if .Admin}} <span class="pill pill-info pill-plain">admin</span>{{end}}</td><td>{{.Created}}</td><td>{{.LastSignIn}}</td>
+      <td>{{if .Disabled}}<span class="pill pill-bad">turned off</span>{{else}}<span class="pill pill-ok">on</span>{{end}}</td>
+      <td class="actions">{{if .Self}}{{else if .Disabled}}<form method="post" action="/admin/accounts/{{.ID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn on</button></form>{{else}}<form method="post" action="/admin/accounts/{{.ID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn-danger-ghost">Turn off</button></form>{{end}}</td>
     </tr>
     {{end}}
-  </table>
-</section>
-<p><a href="/admin/servers">All ordered servers</a></p>{{end}}
+  </table></div>
+</section>{{end}}

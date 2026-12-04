@@ -4,20 +4,82 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .Refresh}}<meta http-equiv="refresh" content="5">
-{{end}}<title>{{.Title}} · Hatchyard console</title>
+{{end}}<title>{{.Title}} · Hatchyard</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
-<header class="top">
-  <a class="brand" href="/">Hatchyard console</a>
-  {{if .Account}}<span class="who">Signed in as {{.Account.Email}}{{if .Account.Admin}} (admin){{end}}{{if .Account.TeamRole}} · <a href="/credentials">Credentials</a>{{end}}{{if or (eq .Account.TeamRole "admin") (eq .Account.TeamRole "developer")}} · <a href="/team">Team</a>{{end}} · <a href="/account">Account</a>{{if .Account.Admin}} · <a href="/admin">Admin</a>{{end}}</span>{{end}}
+{{if .Account}}<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="app">
+<aside class="sidebar" aria-label="Main">
+  <a class="wordmark" href="/"><span class="wordmark-mark" aria-hidden="true">H</span>Hatchyard</a>
+  {{if .Nav.Member}}<nav class="nav-group" aria-label="Workspace">
+    <ul class="nav">
+      <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9673;</span>Overview</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9638;</span>Marketplace</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9635;</span>Apps</a></li>
+      <li><a href="/credentials"{{if eq .Nav.Section "credentials"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9906;</span>Credentials</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/keys{{else}}/connect{{end}}"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#10022;</span>Connect your AI</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/scans{{else}}/builds{{end}}"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#8644;</span>Repositories &amp; builds</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/calls{{else}}/activity{{end}}"{{if eq .Nav.Section "activity"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#8801;</span>Activity</a></li>
+      {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9787;</span>Team</a></li>
+      {{end}}<li><a href="/servers"{{if eq .Nav.Section "servers"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9636;</span>Servers</a></li>
+    </ul>
+  </nav>{{end}}
+  {{if .Account.Admin}}<nav class="nav-group" aria-label="Site admin">
+    <p class="nav-label">Admin</p>
+    <ul class="nav">
+      <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9881;</span>People &amp; invites</a></li>
+      <li><a href="/admin/servers"{{if eq .Nav.Section "admin-servers"}} aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">&#9636;</span>All servers</a></li>
+    </ul>
+  </nav>{{end}}
+  <div class="sidebar-foot">
+    <div class="who">
+      <span class="who-email">{{.Account.Email}}</span>
+      <span class="who-role">{{if .Account.TeamRole}}Team {{.Account.TeamRole}}{{else}}No team access{{end}}{{if .Account.Admin}} · site admin{{end}}</span>
+    </div>
+    <div class="foot-links">
+      <a class="btn-side" href="/account"{{if eq .Nav.Section "account"}} aria-current="page"{{end}}>Account</a>
+      <form method="post" action="/signout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="btn-side">Sign out</button></form>
+    </div>
+  </div>
+</aside>
+<main class="main" id="main">
+<div class="main-inner">
+<header class="page-head">
+  <div class="page-head-text">
+    {{if or .Nav.Team .Nav.Stack}}<p class="context">{{if .Nav.Team}}<span>Team {{.Nav.Team}}</span>{{end}}{{if and .Nav.Team .Nav.Stack}}<span class="sep" aria-hidden="true">·</span>{{end}}{{if .Nav.Stack}}<span>Stack {{.Nav.Stack}}</span>{{end}}</p>{{end}}
+    <div class="title-row"><h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>
+  </div>
+  <div class="page-actions">{{block "actions" .}}{{end}}</div>
 </header>
-<main>
-<h1>{{.Title}}</h1>
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{template "content" .}}
+</div>
 </main>
-</body>
+</div>
+</body>{{else}}<body class="auth">
+<div class="auth-box">
+  <a class="wordmark" href="/"><span class="wordmark-mark" aria-hidden="true">H</span>Hatchyard</a>
+  <main class="auth-card" id="main">
+    <h1>{{.Title}}</h1>
+    {{block "lead" .}}{{end}}
+    {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{template "content" .}}
+  </main>
+  {{block "authfoot" .}}{{end}}
+</div>
+</body>{{end}}
 </html>
 {{end}}
+
+{{define "stacktabs"}}{{if .Install}}<nav aria-label="Stack">
+<ul class="tabs">
+  <li><a href="/installs/{{.Install.ID}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
+  <li><a href="/installs/{{.Install.ID}}/market"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
+  <li><a href="/installs/{{.Install.ID}}/keys"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
+  <li><a href="/installs/{{.Install.ID}}/scans"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
+  <li><a href="/installs/{{.Install.ID}}/calls"{{if eq .Nav.Section "activity"}} aria-current="page"{{end}}>Activity</a></li>
+</ul>
+</nav>{{end}}{{end}}

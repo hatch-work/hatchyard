@@ -1,10 +1,16 @@
-{{define "content"}}<p>Create the first admin account for <strong>{{.Email}}</strong>. The setup token was printed once in the console's log when it started.</p>
-<form method="post" action="/setup" class="card">
+{{define "lead"}}<p class="lead">Create the first admin account for <strong>{{.Email}}</strong>. The setup token was printed once in the console's log when it started.</p>{{end}}
+{{define "content"}}<form method="post" action="/setup" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label for="token">Setup token</label>
-  <input id="token" name="token" type="password" autocomplete="off" required>
+  <div class="field">
+    <label for="token">Setup token</label>
+    <input id="token" name="token" type="password" autocomplete="off" required aria-describedby="token-help">
+    <p class="help" id="token-help">Find it in the console's log. A restart makes a new one.</p>
+  </div>
   <input type="hidden" name="email" value="{{.Email}}" autocomplete="username">
-  <label for="password">New password (at least 12 characters)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+  <div class="field">
+    <label for="password">New password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help">
+    <p class="help" id="password-help">At least 12 characters.</p>
+  </div>
   <button type="submit">Create the admin account</button>
 </form>{{end}}

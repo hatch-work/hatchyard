@@ -1,15 +1,25 @@
-{{define "content"}}<section class="card">
+{{define "pill"}}<span class="pill pill-ok">Key made</span>{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> The console does not keep it, and the gateway keeps only a fingerprint of it.</p>
+<section class="card">
   <h2>Your new key</h2>
   <p>Key <strong>{{.NewKey.Name}}</strong> may do: {{.NewKey.Grants}}</p>
-  <p><strong>Copy it now; it is not shown again.</strong> The console does not keep it, and the gateway keeps only a fingerprint of it.</p>
-  <pre>{{.NewKey.Key}}</pre>
+  <div class="code">
+    <div class="code-label">Key <span>Select to copy</span></div>
+    <pre class="code-hero secret">{{.NewKey.Key}}</pre>
+  </div>
 </section>
 <section class="card">
   <h2>Hand it to your AI</h2>
-  <pre>Address: {{.NewKey.MCPURL}}
+  <div class="code">
+    <div class="code-label">Claude Code: run this on your computer <span>Select to copy</span></div>
+    <pre>claude mcp add --transport http hatchyard {{.NewKey.MCPURL}} --header "Authorization: Bearer {{.NewKey.Key}}"</pre>
+  </div>
+  <div class="code">
+    <div class="code-label">Any other MCP client <span>Select to copy</span></div>
+    <pre>Address: {{.NewKey.MCPURL}}
 Header:  Authorization: Bearer {{.NewKey.Key}}</pre>
-  <p>For Claude Code, run this on your computer:</p>
-  <pre>claude mcp add --transport http hatchyard {{.NewKey.MCPURL}} --header "Authorization: Bearer {{.NewKey.Key}}"</pre>
+  </div>
   <p class="hint">For Hatch, paste the address and the key when it asks to connect.</p>
 </section>
-<p><a href="/installs/{{.Install.ID}}/keys">Back to keys</a></p>{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Back to keys</a></div>{{end}}

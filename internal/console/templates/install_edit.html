@@ -1,8 +1,14 @@
-{{define "content"}}<form method="post" action="/installs/{{.Install.ID}}/edit" class="card">
+{{define "content"}}<section class="card card-narrow">
+<form method="post" action="/installs/{{.Install.ID}}/edit" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label for="name">Name</label>
-  <input id="name" name="name" type="text" required maxlength="100" value="{{.Name}}">
-  <button type="submit">Save</button>
+  <div class="field">
+    <label for="name">Name</label>
+    <input id="name" name="name" type="text" required maxlength="100" value="{{.Name}}">
+    <p class="help">To change the gateway address or operator key, remove the install and add it again.</p>
+  </div>
+  <div class="btn-row">
+    <button type="submit">Save</button>
+    <a class="btn btn-ghost" href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a>
+  </div>
 </form>
-<p class="hint">To change the gateway address or operator key, remove the install and add it again.</p>
-<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>{{end}}
+</section>{{end}}

@@ -1,9 +1,20 @@
-{{define "content"}}{{if .OrderingOff}}<section class="card">
-  <p>Ordering servers is not set up on this console yet. You can still add a server you run yourself with <a href="/installs/new">Add an install</a>.</p>
-</section>{{else}}<form method="post" action="/servers" class="card">
+{{define "content"}}{{if .OrderingOff}}<section class="card card-narrow">
+  <div class="empty">
+    <span class="empty-icon" aria-hidden="true">!</span>
+    <p>Ordering servers is not set up on this console yet. You can still add a server you run yourself with <a href="/installs/new">Add an install</a>.</p>
+  </div>
+</section>{{else}}<section class="card card-narrow">
+<form method="post" action="/servers" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <p>We create a server for you at DigitalOcean{{with .Order}} ({{.Size}} in {{.Region}}){{end}}, install Hatchyard with Gitea, Argo CD and Jenkins on it, and add it to your installs here. It takes about 15 minutes, and there is nothing else for you to do.</p>
-  <label>Name <input name="name" value="{{.Name}}" maxlength="100" required></label>
-  <button type="submit">Order the server</button>
-</form>{{end}}
-<p><a href="/servers">Back to your servers</a></p>{{end}}
+  <div class="field">
+    <label for="server-name">Name</label>
+    <input id="server-name" name="name" value="{{.Name}}" maxlength="100" required>
+    <p class="help">What your team calls this server, such as Production.</p>
+  </div>
+  <div class="btn-row">
+    <button type="submit">Order the server</button>
+    <a class="btn btn-ghost" href="/servers">Back to your servers</a>
+  </div>
+</form>
+</section>{{end}}{{end}}

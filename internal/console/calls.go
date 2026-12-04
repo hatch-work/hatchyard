@@ -34,7 +34,7 @@ type scanRow struct {
 func (s *Server) callsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Calls on " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row}
+	p := page{Title: "Activity", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable
@@ -63,7 +63,7 @@ const shownScans = 100
 func (s *Server) scansPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Scans on " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row}
+	p := page{Title: "Repositories & builds", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable

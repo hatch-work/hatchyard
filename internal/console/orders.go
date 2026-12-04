@@ -198,7 +198,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Your servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
+	p := page{Title: "Servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, o := range list {
 		s.expireOrder(&o)
 		p.Orders = append(p.Orders, orderRowOf(o))

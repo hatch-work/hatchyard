@@ -67,7 +67,7 @@ func (s *Server) marketPage(w http.ResponseWriter, r *http.Request, in *Install)
 func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg string) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Marketplace for " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg}
+	p := page{Title: "Marketplace", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable

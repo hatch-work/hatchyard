@@ -1,27 +1,51 @@
-{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
-{{if .BundlesRead}}{{range .Tools}}<section class="card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
-  <h2>{{.Name}} <span class="hint">version {{.Version}}</span></h2>
-  <p>{{.Summary}}</p>
-  {{if .Requires}}<p class="hint">Requires {{.Requires}}</p>{{end}}
-  {{if .Installed}}<p>Installed here (revision {{.Revision}}).</p>
-  <form method="post" action="/installs/{{$.Install.ID}}/requests">
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">Open-source apps from community recipes. Pick one and it runs on {{.Install.Name}} in minutes; the installer agent on the server does the work.</p>
+{{if .BundlesRead}}<div class="app-grid">
+{{range .Tools}}<section class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
+  <div class="app-card-head">
+    <span class="app-logo" aria-hidden="true">{{initial .Name}}</span>
+    <div>
+      <h2>{{.Name}}</h2>
+      <span class="version">version {{.Version}}</span>
+    </div>
+  </div>
+  {{if .Installed}}<p><span class="pill pill-ok">Installed · revision {{.Revision}}</span></p>{{end}}
+  <p class="summary">{{.Summary}}</p>
+  {{if .Requires}}<p class="requires">Requires {{.Requires}}</p>{{end}}
+  <div class="app-actions">
+  {{if .Installed}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="bundle" value="{{.Name}}">
-    <button type="submit" name="action" value="upgrade">Upgrade</button>
+    <button type="submit" name="action" value="upgrade" class="btn-block">Upgrade</button>
   </form>
-  <form method="post" action="/installs/{{$.Install.ID}}/requests">
+  <details>
+    <summary>Remove {{.Name}}</summary>
+    <form method="post" action="/installs/{{$.Install.ID}}/requests" class="form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="bundle" value="{{.Name}}">
+      <label class="check"><input type="checkbox" name="purge" value="1"> Delete its data too</label>
+      <div class="field">
+        <label for="confirm-{{.Name}}">To delete its data, type the app's name, {{.Name}}</label>
+        <input id="confirm-{{.Name}}" type="text" name="confirm" autocomplete="off">
+        <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
+      </div>
+      <button type="submit" name="action" value="remove" class="btn-danger">Remove</button>
+    </form>
+  </details>
+  {{else}}<form method="post" action="/installs/{{$.Install.ID}}/requests" class="form">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="bundle" value="{{.Name}}">
-    <p><label><input type="checkbox" name="purge" value="1"> Delete its data too</label></p>
-    <p><label>To delete its data, type the tool's name, {{.Name}}: <input type="text" name="confirm" autocomplete="off"></label></p>
-    <p class="hint">Deleting data cannot be undone, and the installer agent does not ask again.</p>
-    <button type="submit" name="action" value="remove">Remove</button>
-  </form>
-  {{else}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
-    <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <input type="hidden" name="bundle" value="{{.Name}}">
-    {{range .SetKeys}}<p><label>{{.}}: <input type="text" name="set.{{.}}" autocomplete="off"></label></p>
-    {{end}}<button type="submit" name="action" value="add">Install</button>
+    {{range .SetKeys}}<div class="field">
+      <label for="set-{{.}}">{{.}}</label>
+      <input id="set-{{.}}" type="text" name="set.{{.}}" autocomplete="off">
+    </div>
+    {{end}}<button type="submit" name="action" value="add" class="btn-block">Install</button>
   </form>{{end}}
+  </div>
 </section>
-{{end}}{{else}}<p class="hint">The console cannot read what is installed right now, so it cannot offer buttons.</p>{{end}}{{end}}
+{{end}}</div>{{else}}<section class="card">
+  <div class="empty">
+    <span class="empty-icon" aria-hidden="true">?</span>
+    <p>The console cannot read what is installed on this stack right now, so it cannot offer buttons. Try again in a moment.</p>
+  </div>
+</section>{{end}}{{end}}

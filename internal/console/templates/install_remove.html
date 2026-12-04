@@ -1,7 +1,12 @@
-{{define "content"}}<form method="post" action="/installs/{{.Install.ID}}/remove" class="card">
+{{define "content"}}<section class="card card-narrow card-danger">
+<form method="post" action="/installs/{{.Install.ID}}/remove" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <p>Remove {{.Install.Name}} (<code>{{.Install.URL}}</code>) from your console?</p>
-  <p class="hint">This only forgets the install and its stored operator key here. Nothing on the box or its gateway changes, and you can add it again later.</p>
-  <button type="submit">Remove from the console</button>
+  <h2>Remove {{.Install.Name}} from your console?</h2>
+  <p>Gateway <code>{{.Install.URL}}</code></p>
+  <p class="callout">This only forgets the install and its stored operator key here. Nothing on the box or its gateway changes, and you can add it again later.</p>
+  <div class="btn-row">
+    <button type="submit" class="btn-danger">Remove from the console</button>
+    <a class="btn btn-secondary" href="/installs/{{.Install.ID}}">Keep it</a>
+  </div>
 </form>
-<p><a href="/installs/{{.Install.ID}}">Keep it</a></p>{{end}}
+</section>{{end}}

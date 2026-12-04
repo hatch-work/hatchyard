@@ -144,9 +144,20 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Your installs", Account: st.account, CSRF: st.session.CSRF}
+	orders, err := s.store.ListOrders(st.account.ID)
+	if err != nil {
+		panic(err)
+	}
+	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, in := range ins {
 		p.Installs = append(p.Installs, rowOf(in))
+	}
+	for _, o := range orders {
+		s.expireOrder(&o)
+		if o.State == orderDeleted {
+			continue
+		}
+		p.Orders = append(p.Orders, orderRowOf(o))
 	}
 	s.render(w, http.StatusOK, "home", p)
 }
@@ -160,7 +171,7 @@ func (s *Server) installNewPage(w http.ResponseWriter, r *http.Request) {
 // renderInstallNew draws the add form. The key field always comes back empty.
 func (s *Server) renderInstallNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name, gwURL string) {
 	st := stateOf(r)
-	s.render(w, status, "install_new", page{Title: "Add an install", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, GatewayURL: gwURL})
+	s.render(w, status, "install_new", page{Title: "Add an existing server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, GatewayURL: gwURL})
 }
 
 // cleanName checks an install name: 1 to 100 characters, no control

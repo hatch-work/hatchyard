@@ -1,9 +1,16 @@
-{{define "content"}}<p>You were invited to this console. Choose your email and a password to create your account.</p>
-<form method="post" class="card">
+{{define "lead"}}<p class="lead">You were invited to Hatchyard. Choose your email and a password to create your account.</p>{{end}}
+{{define "content"}}<form method="post" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label for="email">Email</label>
-  <input id="email" name="email" type="email" autocomplete="username" required value="{{.Email}}"{{if .EmailLocked}} readonly{{end}}>
-  <label for="password">Password (at least 12 characters)</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+  <div class="field">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" autocomplete="username" required value="{{.Email}}"{{if .EmailLocked}} readonly{{end}}>
+    {{if .EmailLocked}}<p class="help">This invite is for this email only.</p>{{end}}
+  </div>
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help">
+    <p class="help" id="password-help">At least 12 characters.</p>
+  </div>
   <button type="submit">Create my account</button>
 </form>{{end}}
+{{define "authfoot"}}<p class="auth-foot">Already have an account? <a href="/signin">Sign in</a></p>{{end}}

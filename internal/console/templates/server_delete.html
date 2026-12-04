@@ -1,7 +1,15 @@
-{{define "content"}}{{with .Order}}<form method="post" action="{{$.FormAction}}" class="card">
+{{define "content"}}{{with .Order}}<section class="card card-narrow card-danger">
+<form method="post" action="{{$.FormAction}}" class="form">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <p>Delete the server {{.Name}}? This destroys the server at DigitalOcean with everything on it: its tools, repositories and data. It cannot be undone. Its install is removed from the console too.</p>
-  <label>Type the server's name, {{.Name}}, to confirm <input name="confirm" autocomplete="off" required></label>
-  <button type="submit">Delete the server</button>
-</form>{{end}}
-<p><a href="{{.Back}}">Keep it</a></p>{{end}}
+  <h2>Delete the server {{.Name}}?</h2>
+  <p class="callout callout-bad">This destroys the server at DigitalOcean with everything on it: its tools, repositories and data. It cannot be undone. Its install is removed from the console too.</p>
+  <div class="field">
+    <label for="confirm">Type the server's name, {{.Name}}, to confirm</label>
+    <input id="confirm" name="confirm" autocomplete="off" required>
+  </div>
+  <div class="btn-row">
+    <button type="submit" class="btn-danger">Delete the server</button>
+    <a class="btn btn-secondary" href="{{$.Back}}">Keep it</a>
+  </div>
+</form>
+</section>{{end}}{{end}}

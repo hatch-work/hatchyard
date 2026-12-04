@@ -1,21 +1,59 @@
-{{define "content"}}<section class="card">
-  <h2>Installs</h2>
-  {{if .Installs}}<table>
-    <tr><th>Name</th><th>Gateway</th><th>Added</th></tr>
-    {{range .Installs}}<tr><td><a href="/installs/{{.ID}}">{{.Name}}</a></td><td><code>{{.URL}}</code></td><td>{{.Added}}</td></tr>
-    {{end}}
-  </table>{{else}}<p>You have not added an install yet. Add one with its gateway address and operator key.</p>{{end}}
-  <p><a href="/installs/new">Add an install</a> · <a href="/servers">Order a server</a></p>
+{{define "actions"}}{{if or .Installs .Orders}}{{if not .OrderingOff}}<a class="btn" href="/servers/new">Order a server</a>{{end}}<a class="btn btn-secondary" href="/installs/new">Add an existing server</a>{{end}}{{end}}
+{{define "content"}}{{if or .Installs .Orders}}<div class="stats">
+  <a class="stat" href="/apps"><span class="stat-label">Stacks</span><span class="stat-value">{{len .Installs}}</span><span class="stat-note">Servers connected to this console</span></a>
+  <a class="stat" href="/servers"><span class="stat-label">Servers ordered</span><span class="stat-value">{{len .Orders}}</span><span class="stat-note">Run by Hatchyard for you</span></a>
+  <div class="stat"><span class="stat-label">Your role</span><span class="stat-value">{{.Account.TeamRole}}</span><span class="stat-note">Team {{.Account.TeamName}}</span></div>
+</div>
+<div class="cols">
+<div>
+  <section class="card">
+    <div class="card-head"><h2>Your stacks</h2><a class="btn btn-ghost" href="/installs/new">Add an existing server</a></div>
+    {{if .Installs}}<ul class="stack-list">
+      {{range .Installs}}<li><a class="stack-item" href="/installs/{{.ID}}">
+        <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{.URL}} · added {{.Added}}</span></span>
+        <span class="pill pill-ok">Connected</span>
+      </a></li>
+      {{end}}
+    </ul>{{else}}<div class="empty">
+      <span class="empty-icon" aria-hidden="true">+</span>
+      <p>Your server is on its way. It shows up here as a stack once it is ready.</p>
+    </div>{{end}}
+  </section>
+  {{if .Orders}}<section class="card">
+    <div class="card-head"><h2>Servers</h2><a class="btn btn-ghost" href="/servers">See all</a></div>
+    <div class="table-wrap"><table>
+      <tr><th>Name</th><th>State</th><th>Ordered</th></tr>
+      {{range .Orders}}<tr><td><a href="/servers/{{.ID}}">{{.Name}}</a></td><td><span class="pill pill-{{tone .State}}">{{.Status}}</span></td><td>{{.Created}}</td></tr>
+      {{end}}
+    </table></div>
+  </section>{{end}}
+</div>
+<section class="card">
+  <h2>Next steps</h2>
+  <ul class="quick">
+    <li><a href="/marketplace"><strong>Browse the marketplace</strong><span>Run open-source apps in minutes.</span></a></li>
+    <li><a href="/connect"><strong>Connect your AI</strong><span>One address and one key.</span></a></li>
+    <li><a href="/credentials"><strong>Add a credential</strong><span>GitHub, cloud and mail keys, sealed.</span></a></li>
+    {{if or (eq .Account.TeamRole "admin") (eq .Account.TeamRole "developer")}}<li><a href="/team"><strong>Invite your team</strong><span>Admins, developers and contributors.</span></a></li>{{end}}
+  </ul>
+</section>
+</div>{{else}}<section class="card">
+  <div class="empty">
+    <span class="empty-icon" aria-hidden="true">+</span>
+    <h2>Get your first stack</h2>
+    <p>A stack is your own server with Git hosting, builds and deploys ready to go. Order one and we set it up for you in about 15 minutes, or add a server you already run.</p>
+    <div class="btn-row">
+      {{if not .OrderingOff}}<a class="btn" href="/servers/new">Order your first server</a>{{end}}
+      <a class="btn {{if .OrderingOff}}btn{{else}}btn-secondary{{end}}" href="/installs/new">Add an existing install</a>
+    </div>
+  </div>
 </section>
 <section class="card">
-  <h2>Sign out</h2>
-  <form method="post" action="/signout">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit">Sign out</button>
-  </form>
-  <form method="post" action="/signout-everywhere">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit" class="secondary">Sign out everywhere</button>
-  </form>
-  <p class="hint">Signing out everywhere ends this account's sessions on every browser.</p>
-</section>{{end}}
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li><strong>Get a stack.</strong> Order a server from this console, or connect one you run.</li>
+    <li><strong>Pick apps.</strong> Install open-source apps from the marketplace's community recipes.</li>
+    <li><strong>Add credentials.</strong> Keep every platform key for your team in one vault.</li>
+    <li><strong>Connect your AI.</strong> Give it one address and one key; it can commit, fork, build and deploy.</li>
+  </ol>
+</section>{{end}}{{end}}

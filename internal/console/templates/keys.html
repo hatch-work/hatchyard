@@ -1,36 +1,51 @@
-{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">Connect Claude Code, Hatch or any MCP client to {{.Install.Name}}. Your AI gets one address and one key, and can then commit code, fork, build and deploy with the apps on this stack.</p>
 <section class="card">
-  <h2>Make a key</h2>
-  <p>A key lets an AI such as Claude Code or Hatch use the tools on this gateway. Give it only what it needs.</p>
-  <form method="post" action="/installs/{{.Install.ID}}/keys">
+  <div class="card-head"><h2>Your MCP address</h2><span class="pill pill-info pill-plain">Step 1</span></div>
+  <div class="code">
+    <div class="code-label">MCP URL <span>Select to copy</span></div>
+    <pre class="code-hero">{{.MCPURL}}</pre>
+  </div>
+  <div class="code">
+    <div class="code-label">Claude Code: run this on your computer with your key filled in <span>Select to copy</span></div>
+    <pre>claude mcp add --transport http hatchyard {{.MCPURL}} --header "Authorization: Bearer &lt;the key&gt;"</pre>
+  </div>
+  <div class="code">
+    <div class="code-label">Any other MCP client <span>Select to copy</span></div>
+    <pre>Address: {{.MCPURL}}
+Header:  Authorization: Bearer &lt;the key&gt;</pre>
+  </div>
+  <p class="hint">For Hatch, paste the address and the key when it asks to connect.</p>
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Make a key</h2><p class="card-sub">Give it only what it needs. The key is shown once, on the next page; the console does not keep it.</p></div><span class="pill pill-info pill-plain">Step 2</span></div>
+  <form method="post" action="/installs/{{.Install.ID}}/keys" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <p><label>Name: <input type="text" name="name" value="{{.Name}}" maxlength="64" autocomplete="off" required></label></p>
-    <p class="hint">Lower-case letters, digits and dashes, starting with a letter, such as claude-laptop.</p>
+    <div class="field">
+      <label for="key-name">Name</label>
+      <input id="key-name" type="text" name="name" value="{{.Name}}" maxlength="64" autocomplete="off" required aria-describedby="key-name-help">
+      <p class="help" id="key-name-help">Lower-case letters, digits and dashes, starting with a letter, such as claude-laptop.</p>
+    </div>
     {{if .Grants}}<fieldset>
       <legend>What this key may do</legend>
-      {{range .Grants}}<p><label><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}</label></p>
-      {{end}}
-    </fieldset>{{else}}<p class="hint">The console cannot read this gateway's tools right now, so it cannot offer choices.</p>{{end}}
+      <div class="checks">
+      {{range .Grants}}<label class="check"><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}</label>
+      {{end}}</div>
+    </fieldset>{{else}}<p class="callout callout-warn">The console cannot read this stack's apps right now, so it cannot offer choices.</p>{{end}}
     <button type="submit">Make the key</button>
   </form>
-  <p class="hint">The key is shown once, on the next page. The console does not keep it.</p>
 </section>
 <section class="card">
-  <h2>Hand a key to your AI</h2>
-  <p>Give it two things: the gateway address and the key.</p>
-  <pre>Address: {{.MCPURL}}
-Header:  Authorization: Bearer &lt;the key&gt;</pre>
-  <p>For Claude Code, run this on your computer with the key filled in:</p>
-  <pre>claude mcp add --transport http hatchyard {{.MCPURL}} --header "Authorization: Bearer &lt;the key&gt;"</pre>
-</section>
-<section class="card">
-  <h2>Keys on this gateway</h2>
-  {{if .Keys}}<table>
+  <h2>Keys on this stack</h2>
+  {{if .Keys}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>May do</th><th>Made</th><th>Last used</th><th></th></tr>
-    {{range .Keys}}<tr><td>{{.Name}}</td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td>{{if .Revoked}}revoked{{else if .Operator}}operator key{{else if .RevokeName}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
+    {{range .Keys}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .RevokeName}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <button type="submit">Revoke</button>
+      <button type="submit" class="btn-danger-ghost">Revoke</button>
     </form>{{end}}</td></tr>
     {{end}}
-  </table>{{else if .KeysRead}}<p class="hint">No keys yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+  </table></div>{{else if .KeysRead}}<div class="empty">
+    <span class="empty-icon" aria-hidden="true">&#10022;</span>
+    <p>No keys yet. Make one above and hand it to your AI.</p>
+  </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
 </section>{{end}}

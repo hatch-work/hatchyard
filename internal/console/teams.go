@@ -123,7 +123,7 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Team " + me.TeamName, Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice, NewLink: link,
+	p := page{Title: "Team", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice, NewLink: link,
 		TeamAdmin: me.Role == RoleAdmin, MaxDays: maxContributorDays}
 	for _, m := range members {
 		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID}
