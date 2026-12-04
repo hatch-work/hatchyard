@@ -327,6 +327,24 @@ To keep these files somewhere else, pass `--config-dir <folder>` to `up`, `add`,
 `logs` commands use `--operator-key-file` and `--gateway` instead (or
 `HATCHYARD_OPERATOR_KEY_FILE` and `HATCHYARD_GATEWAY`).
 
+## Use the console
+
+The console is a web page for managing your installs: the marketplace, your
+AI's keys, the call log and scan results. To use one:
+
+1. In the console, choose **Add an install** and paste your gateway address
+   and operator key (`sudo cat /etc/hatchyard/operator.key` shows the key).
+2. On this box, start the agent, so tools you pick in the console get
+   installed here:
+
+   ```sh
+   sudo hatchyard agent install
+   ```
+
+   It runs as a system service and only connects out to your own gateway.
+
+To run a console yourself, see [The Hatchyard console](console.md).
+
 ## Trust
 
 Hatchyard keeps each tool's tokens in the gateway, and a bundle's setup hands

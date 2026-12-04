@@ -1,0 +1,330 @@
+package console
+
+import (
+	"database/sql"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// dbSnapshot is every row of every table, in a stable order, as text.
+func dbSnapshot(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, n)
+	}
+	rows.Close()
+	if len(tables) < 6 {
+		t.Fatalf("only %d tables: %v", len(tables), tables)
+	}
+	var b strings.Builder
+	for _, tbl := range tables {
+		fmt.Fprintf(&b, "== %s\n", tbl)
+		r, err := db.Query(`SELECT * FROM "` + tbl + `"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := r.Columns()
+		var lines []string
+		for r.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := r.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			var cells []string
+			for i, v := range vals {
+				if bs, ok := v.([]byte); ok {
+					v = fmt.Sprintf("%x", bs)
+				}
+				cells = append(cells, fmt.Sprintf("%s=%v", cols[i], v))
+			}
+			lines = append(lines, strings.Join(cells, " "))
+		}
+		r.Close()
+		sort.Strings(lines)
+		b.WriteString(strings.Join(lines, "\n"))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// registeredRoutes is every pattern the console registers, from the same
+// routes() call that Handler makes.
+func registeredRoutes(s *Server) []string {
+	var out []string
+	s.routes(func(pattern string, _ func(http.ResponseWriter, *http.Request)) {
+		out = append(out, pattern)
+	})
+	return out
+}
+
+// sweepForm is one form with every field any console form reads, so each
+// POST reaches its handler's real work if the guards let it through.
+func sweepForm(csrf string) url.Values {
+	return url.Values{
+		"csrf": {csrf}, "name": {"taken over"}, "url": {"https://gateway.example.test"}, "key": {"x"},
+		"action": {"remove"}, "bundle": {"gitea"}, "purge": {"1"}, "confirm": {"yes"}, "grant": {"gitea:read"},
+		"email": {"intruder@example.test"}, "password": {"an intruder password"}, "current": {"an intruder password"},
+		"new": {"another intruder password"}, "token": {"not-the-setup-token"},
+	}
+}
+
+// Review Focus 1, over every registered route: signed out, a route sends the
+// browser to sign in (or answers 404); signed in as a second account with
+// the first account's ids, it answers 404 or 403, never reaches the first
+// account's gateway and changes no row in any table.
+func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	g.bundles = []gateway.Bundle{
+		{Name: "gitea", Revision: 3, Scopes: map[string][]string{"read": {"gitea.list"}, "write": {"gitea.make"}}},
+	}
+	acctA := e.addAccount("first@example.test", "the first account's password", true)
+	a := e.browser("192.0.2.60")
+	a.mustSignIn("first@example.test", "the first account's password")
+	id := a.mustAddInstall("First's box", g.URL(), gwKeyA)
+	tok := a.csrf("/installs/" + id + "/market")
+	if rec := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"jenkins"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("queue: %d %s", rec.Code, rec.Body.String())
+	}
+	rid := g.requests[0].ID
+	if rec := a.createKey(id, "claude", "gitea:read"); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("create key: %d", rec.Code)
+	}
+	newInvite(t, a, "")
+	unknownToken, _ := randomToken()
+
+	// Each pattern's concrete path, with the first account's ids.
+	fill := func(pattern string) (method, path string) {
+		var found bool
+		method, path, found = strings.Cut(pattern, " ")
+		if !found { // a pattern without a method matches any
+			method, path = "GET", pattern
+		}
+		r := strings.NewReplacer(
+			"{$}", "",
+			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
+			"{id}", id,
+			"{rid}", rid,
+			"{name}", "claude",
+			"{token}", unknownToken,
+		)
+		path = r.Replace(path)
+		if pattern == "/" {
+			path = "/no-such-page"
+		}
+		return method, path
+	}
+
+	// Routes anyone may use, and what they answer to a stranger. Every other
+	// route must send a signed-out browser to sign in.
+	public := map[string]int{
+		"GET /healthz":         http.StatusOK,
+		"GET /static/app.css":  http.StatusOK,
+		"GET /setup":           http.StatusNotFound, // setup is closed: an admin exists
+		"POST /setup":          http.StatusNotFound,
+		"GET /signin":          http.StatusOK,
+		"POST /signin":         http.StatusUnauthorized,
+		"GET /invite/{token}":  http.StatusNotFound,
+		"POST /invite/{token}": http.StatusNotFound,
+		"/":                    http.StatusNotFound,
+	}
+	// Routes that carry no id of another account. The second account uses
+	// them on itself; the check is that the first account's rows stay put and
+	// nothing of the first account shows.
+	own := map[string]bool{
+		"GET /healthz": true, "GET /static/app.css": true, "GET /setup": true, "POST /setup": true,
+		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
+		"GET /account": true, "POST /account/password": true, "POST /signout": true, "POST /signout-everywhere": true,
+		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
+	}
+
+	routes := registeredRoutes(e.srv)
+	if len(routes) < 30 {
+		t.Fatalf("only %d routes registered", len(routes))
+	}
+	seen := map[string]bool{}
+	for _, p := range routes {
+		if seen[p] {
+			t.Fatalf("route %s registered twice", p)
+		}
+		seen[p] = true
+	}
+	for p := range public {
+		if !seen[p] {
+			t.Fatalf("the sweep lists %s as public but the console does not register it", p)
+		}
+	}
+
+	// The paths are real: the first account reaches every GET page.
+	for _, p := range routes {
+		method, path := fill(p)
+		if method != "GET" || public[p] != 0 || p == "GET /installs" {
+			continue
+		}
+		if rec := a.do("GET", path, nil); rec.Code != http.StatusOK {
+			t.Fatalf("the first account gets %d on its own %s", rec.Code, path)
+		}
+	}
+
+	// Signed out.
+	anon := e.browser("192.0.2.61")
+	anonCSRFTok := anon.csrf("/signin")
+	for _, p := range routes {
+		method, path := fill(p)
+		var form url.Values
+		if method == "POST" {
+			form = sweepForm(anonCSRFTok)
+		}
+		before := dbSnapshot(t, e.store.db)
+		hits := g.hits.Load()
+		rec := anon.do(method, path, form)
+		if want, ok := public[p]; ok {
+			if rec.Code != want {
+				t.Errorf("signed out %s: status %d, want %d", p, rec.Code, want)
+			}
+		} else if rec.Code != http.StatusNotFound && (rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin") {
+			t.Errorf("signed out %s: status %d location %q, want a redirect to /signin or 404", p, rec.Code, rec.Header().Get("Location"))
+		}
+		after := dbSnapshot(t, e.store.db)
+		if p == "POST /signin" {
+			// A failed sign-in is audited and nothing else changes.
+			before, after = withoutTable(before, "audit"), withoutTable(after, "audit")
+		}
+		if before != after {
+			t.Errorf("signed out %s changed the database", p)
+		}
+		if g.hits.Load() != hits {
+			t.Errorf("signed out %s reached the gateway", p)
+		}
+	}
+
+	// Signed in as the second account, with the first account's ids. The
+	// routes that end the second account's session run last.
+	b, acctB := e.signedInBrowser("second@example.test", "192.0.2.62")
+	var ordered []string
+	var last []string
+	for _, p := range routes {
+		if strings.HasPrefix(p, "POST /signout") {
+			last = append(last, p)
+			continue
+		}
+		ordered = append(ordered, p)
+	}
+	ordered = append(ordered, last...)
+	firstRows := func() string { return accountRows(t, e.store.db, acctA) }
+	for _, p := range ordered {
+		method, path := fill(p)
+		var form url.Values
+		if method == "POST" {
+			if b.cookies[sessionCookie] == nil { // after the first sign-out
+				b.mustSignIn("second@example.test", "a long test password")
+			}
+			form = sweepForm(b.csrf("/account"))
+		}
+		before := dbSnapshot(t, e.store.db)
+		beforeA := firstRows()
+		hits := g.hits.Load()
+		rec := b.do(method, path, form)
+		body := rec.Body.String()
+		if g.hits.Load() != hits {
+			t.Errorf("second account %s reached the first account's gateway", p)
+		}
+		if strings.Contains(body, id) || strings.Contains(body, "First's box") || strings.Contains(body, "first@example.test") {
+			t.Errorf("second account %s shows the first account's data", p)
+		}
+		if own[p] {
+			if firstRows() != beforeA {
+				t.Errorf("second account %s changed the first account's rows", p)
+			}
+			continue
+		}
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+			t.Errorf("second account %s with the first account's ids: status %d, want 404 or 403", p, rec.Code)
+		}
+		if dbSnapshot(t, e.store.db) != before {
+			t.Errorf("second account %s with the first account's ids changed the database", p)
+		}
+	}
+	for p := range own {
+		if !seen[p] {
+			t.Errorf("the sweep lists %s but the console does not register it", p)
+		}
+	}
+	_ = acctB
+
+	// The first account's things are all still there and still work.
+	if rec := a.do("GET", "/installs/"+id, nil); rec.Code != http.StatusOK {
+		t.Fatalf("first account's install after the sweep: %d", rec.Code)
+	}
+	if inst, err := e.store.Install(acctA, id); err != nil || inst.Name != "First's box" {
+		t.Fatalf("first account's install changed: %+v %v", inst, err)
+	}
+	if len(g.revoked) != 0 || len(g.keyReqs) != 1 || len(g.queued) != 1 {
+		t.Fatalf("the gateway saw other changes: revoked %v keys %d queued %d", g.revoked, len(g.keyReqs), len(g.queued))
+	}
+}
+
+// withoutTable drops one table's section from a snapshot.
+func withoutTable(snap, table string) string {
+	var out []string
+	skip := false
+	for _, line := range strings.Split(snap, "\n") {
+		if strings.HasPrefix(line, "== ") {
+			skip = line == "== "+table
+		}
+		if !skip {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// accountRows is the first account's own rows: its account, sessions,
+// installs and invites.
+func accountRows(t *testing.T, db *sql.DB, acct int64) string {
+	t.Helper()
+	var b strings.Builder
+	for _, q := range []string{
+		`SELECT id, email, password_hash, admin, disabled, created_at, COALESCE(last_signin_at, '') FROM accounts WHERE id = ?`,
+		`SELECT id_hash, csrf, created_at, last_seen_at, '', '', '' FROM sessions WHERE account_id = ? ORDER BY id_hash`,
+		`SELECT id, name, url, install_id, hex(sealed_key), created_at, '' FROM installs WHERE account_id = ? ORDER BY id`,
+		`SELECT id, token_hash, email_lock, expires_at, COALESCE(used_at, ''), '', '' FROM invites WHERE created_by = ? ORDER BY id`,
+	} {
+		rows, err := db.Query(q, acct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			v := make([]any, 7)
+			p := make([]any, 7)
+			for i := range v {
+				p[i] = &v[i]
+			}
+			if err := rows.Scan(p...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(&b, v...)
+		}
+		rows.Close()
+	}
+	return b.String()
+}

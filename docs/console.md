@@ -1,0 +1,183 @@
+# The Hatchyard console
+
+The console is a web page where people sign in and manage their own Hatchyard
+installs. From it you can:
+
+- browse the marketplace and install, upgrade or remove tools
+- make and revoke keys for your AI
+- read the call log and the latest scan results
+
+Each person sees only their own account and installs, never anyone else's.
+
+The console is a client of each install's gateway, the same way your AI is. It
+never holds cluster credentials and never reaches into a cluster. Changes to a
+cluster are made on the box itself, by the **agent**: a small service that only
+makes outbound calls to its own gateway.
+
+```
+ you (browser) --HTTPS--> console --HTTPS, operator key--> your install's gateway
+                                                                  ^
+                                            the agent on the box  |  asks for queued work
+```
+
+This page is for whoever runs the console: how to host it, set it up and look
+after it. If you only want to use a console someone else runs, skip to
+[Connect an install](#connect-an-install).
+
+## Run it
+
+The console is the same `hatchyard` program, run as `hatchyard console`. The
+easiest way to host it is the container image:
+
+```sh
+docker run -p 8080:8080 -v hatchyard-console:/data \
+  -e HATCHYARD_CONSOLE_PUBLIC_URL=https://console.example.com \
+  -e HATCHYARD_CONSOLE_ADMIN_EMAIL=you@example.com \
+  ghcr.io/hatch-work/hatchyard-console:vX.Y.Z
+```
+
+On your container host, use the image by its digest from the release notes,
+give it a persistent volume at `/data`, and set the variables below. The
+console must be reached over https: put it behind your container host's https
+proxy (most hosts do this for you) and set `HATCHYARD_CONSOLE_PUBLIC_URL` to
+that address.
+
+The container starts as root only long enough to hand the volume to its own
+user, then runs as that user (uid 10001). `GET /healthz` answers `ok` when the
+console is up; point your host's health check at it.
+
+To build the image yourself: `docker build -f deploy/console/Dockerfile .`
+
+## Settings
+
+All settings are environment variables.
+
+| Variable | What it does |
+| --- | --- |
+| `HATCHYARD_CONSOLE_PUBLIC_URL` | Required. The console's https address, such as `https://console.example.com`. Links use it, and forms are only accepted from it. |
+| `HATCHYARD_CONSOLE_LISTEN` | The address to listen on. Default `:8080`. |
+| `PORT` | Set by most container hosts. When set, it wins over `HATCHYARD_CONSOLE_LISTEN`. |
+| `HATCHYARD_CONSOLE_DB` | The SQLite database file. The image sets `/data/console.db`. |
+| `HATCHYARD_CONSOLE_MASTER_KEY_FILE` | The master key file. The image sets `/data/console-master.key`. Made on first start if it is missing (32 random bytes, readable only by the console's user). Never put the key itself in an environment variable. |
+| `HATCHYARD_CONSOLE_ADMIN_EMAIL` | The first admin's email. With no admin yet, the console prints a one-time setup token at start (see [First admin](#first-admin)). |
+| `HATCHYARD_CONSOLE_TRUST_PROXY` | Set to `1` when the console sits behind your container host's proxy. The console then takes the visitor's address from `X-Forwarded-For` instead of the connection, for the sign-in limits. Leave it unset if nothing stands in front of the console, or anyone could pick their own address. |
+| `HATCHYARD_CONSOLE_TRUST_PROXY_HOPS` | How many proxies stand in front of the console, from 1 to 10. Default 1. The visitor's address is the `X-Forwarded-For` entry this many from the right. Your host's proxy must append to that header, not pass on what the visitor sent; check its documentation. |
+| `HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS` | Set to `1` only for a console you run yourself on a private network (a LAN), so gateway addresses may be private ones such as 10.x.x.x or 192.168.x.x. Off by default. Loopback, link-local and cloud metadata addresses are refused either way. |
+
+## The volume: back it up, keep it private
+
+The volume at `/data` holds two files that matter:
+
+- `console.db`: accounts, sessions, invites, installs and the audit log
+- `console-master.key`: the key that every stored operator key is encrypted
+  with
+
+**Together these two files hold every operator key anyone has added to the
+console.** An operator key is full control of its gateway. Anyone who gets a
+copy of both files can open every one of them.
+
+- Back up the whole volume. The database without the master key is useless:
+  the stored operator keys cannot be opened, and everyone has to add their
+  installs again.
+- Keep backups as private as the console itself. Do not copy the volume to
+  shared storage, a ticket or a chat.
+- The master key is never printed, logged or put in the image.
+
+## Memory
+
+Each sign-in check uses about 64 MiB of memory for its password hash, and the
+console runs up to 4 at once (more wait or are told to try again in a
+moment). Give the container at least 512 MiB.
+
+## First admin
+
+Nobody can sign up without an invite, so the first admin is made with a
+setup token:
+
+1. Set `HATCHYARD_CONSOLE_ADMIN_EMAIL` to your email and start the console on
+   an empty volume.
+2. The console prints a line `Console setup token (shown once): ...` to its log
+   (stderr). Find it in your container host's logs. It is printed once; only a
+   hash of it is kept.
+3. Open `https://<your console>/setup`, paste the token and choose a password
+   of at least 12 characters. You are signed in as an admin, and the token
+   stops working.
+
+If the console restarts before you finish, the old token stops working and a
+new one is printed. Once an admin exists, nothing more is printed and `/setup`
+answers "Setup is not open".
+
+## Invites
+
+Admins make invite links on the Admin page. A link works once and expires in 7
+days. You can lock it to one email address. The link is shown only once, when
+you make it, so copy it then and send it to the person yourself. The console
+sends no email.
+
+The Admin page also lists every account, and can turn an account off. A
+turned-off account is signed out everywhere and cannot sign in.
+
+## Connect an install
+
+You need an install of Hatchyard on a box you control (for example a
+DigitalOcean droplet), set up as in [Install Hatchyard](install.md).
+
+1. Get the gateway address and the operator key. `hatchyard up` printed both.
+   The key is also saved on the box, readable only by root:
+
+   ```sh
+   sudo cat /etc/hatchyard/operator.key
+   ```
+
+2. In the console, choose **Add an install**, give it a name, and paste the
+   gateway address (it must be https) and the operator key. The console checks
+   that the gateway answers and that the key works before it saves anything.
+   The key is stored encrypted and is never shown again.
+
+3. On the box, start the agent, so the console can install tools there:
+
+   ```sh
+   sudo hatchyard agent install
+   ```
+
+   This sets up `hatchyard-agent` as a system service. It asks your gateway
+   for queued work and runs it with the same steps as `hatchyard add`,
+   `upgrade` and `remove`. It only connects out to your own gateway.
+
+Until the agent runs, anything you queue in the marketplace waits, and the
+request page says "No agent has picked this up yet".
+
+## Limits
+
+- Sign-in: after 5 failed sign-ins for one email, or 20 from one address,
+  within 15 minutes, more tries are refused with "try again later" until the
+  window passes. A correct password does not clear the count early.
+- Each account can try to add at most 10 installs and make at most 20 keys
+  in any hour.
+- The limits are kept in memory, so they reset when the console restarts.
+
+The email limit has a trade-off: anyone who knows a person's email can fail
+five sign-ins on purpose and make that person wait up to 15 minutes. It
+protects passwords from guessing, at the cost of that delay.
+
+## Trust
+
+- The console holds the most sensitive data in a hosted setup: operator keys
+  for many installs. They are encrypted at rest under the master key, and no
+  page or request ever returns one.
+- Whoever runs the console, and anyone with its volume (database and master
+  key), can use every stored operator key. Only add an install to a console
+  whose operator you trust with full control of that gateway.
+- Sessions are random ids kept only as hashes, in cookies that are
+  `HttpOnly; Secure; SameSite=Strict`. Sessions end after 12 hours idle and 7
+  days at most. Every form has a CSRF token. Pages run no script and have a
+  strict Content-Security-Policy.
+- Every action is written to an audit log in the console's database: who, what
+  and when, never keys or passwords.
+- The agent widens nothing: it does what `hatchyard` on the box could already
+  do, and only for the gateway it belongs to. It refuses work meant for another
+  install, tools that are not in its own catalog, and settings the tool does
+  not declare.
+- Removing an install from the console deletes its stored key. It does not
+  change the gateway: the operator key itself keeps working for anyone who
+  still has it.

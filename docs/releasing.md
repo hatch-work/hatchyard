@@ -4,17 +4,18 @@ This page is for maintainers: how to cut a release, and how anyone can check one
 
 ## Before the first release
 
-Step 0: make the repository and both image packages public. While they are
+Step 0: make the repository and the image packages public. While they are
 private, strangers get a 404 on `install.sh`, on the release files and on the
 images, and `hatchyard up` cannot pull the gateway.
 
 1. Make the repository public. On GitHub, open the repository, then Settings,
    scroll to the Danger Zone at the bottom, and choose "Change visibility".
-2. Make both image packages public. A package exists only after its first
+2. Make the image packages public. A package exists only after its first
    workflow run, so do this once after the first `release` run and the first
    `jenkins-image` run. On GitHub, open your organisation's Packages tab, open
    `hatchyard`, then Package settings, scroll to the Danger Zone, and choose
-   "Change visibility" then Public. Do the same for `hatchyard-jenkins`.
+   "Change visibility" then Public. Do the same for `hatchyard-console` and
+   `hatchyard-jenkins`.
 3. Check from a machine that is not signed in to GitHub:
    `curl -fsSI https://github.com/hatch-work/hatchyard/releases/latest/download/SHA256SUMS`
    and `docker pull ghcr.io/hatch-work/hatchyard:vX.Y.Z`.
@@ -54,7 +55,9 @@ weekly in `.github/workflows/live.yml`, and you can start it from the Actions ta
    scripts parse. If any of that fails, nothing is published.
 2. It builds the gateway image for amd64 and arm64, pushes it to
    `ghcr.io/hatch-work/hatchyard:vX.Y.Z`, and signs the image digest with cosign
-   (keyless, through GitHub's identity).
+   (keyless, through GitHub's identity). It does the same for the console
+   image, `ghcr.io/hatch-work/hatchyard-console:vX.Y.Z` (see
+   [The Hatchyard console](console.md)).
 3. It builds the `hatchyard` program for Linux amd64 and arm64. Each binary has
    its version and the gateway image, by digest, built in. That is how
    `hatchyard up` knows which gateway to install.
