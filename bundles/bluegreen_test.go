@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hatch-work/hatchyard/internal/bundles"
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/internal/bundles"
 )
 
 // Deploys are blue/green: argocd needs the rollouts bundle, which installs
