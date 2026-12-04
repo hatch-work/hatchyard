@@ -108,7 +108,13 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants})
 		g.keys = append(g.keys, gateway.Key{Name: in.Name, Grants: in.Grants})
 		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, map[string]any{"key": "hy_CLIENTKEY" + strings.Repeat("q", 20) + string(rune('0'+len(g.keyReqs))), "name": in.Name, "grants": in.Grants})
+		// A fresh random key each time, so the response scanner can tell
+		// one key's responses from another's across the whole test run.
+		fresh, err := randomToken()
+		if err != nil {
+			t.Error(err)
+		}
+		writeJSON(w, map[string]any{"key": "hy_CLIENTKEY" + fresh, "name": in.Name, "grants": in.Grants})
 	}))
 	mux.HandleFunc("GET /api/keys", authed(func(w http.ResponseWriter, r *http.Request) {
 		out := g.keys

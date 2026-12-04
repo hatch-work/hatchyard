@@ -75,7 +75,7 @@ func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
 	if st := stateOf(r); st.session != nil {
 		tok = st.session.CSRF
 	}
-	s.render(w, http.StatusOK, "invite", page{Title: "Create your account", CSRF: tok, Token: token, Email: inv.EmailLock, EmailLocked: inv.EmailLock != ""})
+	s.render(w, http.StatusOK, "invite", page{Title: "Create your account", CSRF: tok, Email: inv.EmailLock, EmailLocked: inv.EmailLock != ""})
 }
 
 func (s *Server) inviteSubmit(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +93,7 @@ func (s *Server) inviteSubmit(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	again := func(status int, msg string) {
-		s.render(w, status, "invite", page{Title: "Create your account", CSRF: csrf, Token: token, Email: email, EmailLocked: inv.EmailLock != "", Error: msg})
+		s.render(w, status, "invite", page{Title: "Create your account", CSRF: csrf, Email: email, EmailLocked: inv.EmailLock != "", Error: msg})
 	}
 	if inv.EmailLock != "" && email != inv.EmailLock {
 		again(http.StatusForbidden, inviteEmailRefused)

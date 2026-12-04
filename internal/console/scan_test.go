@@ -1,0 +1,368 @@
+package console
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// The response scanner. TestMain puts it around every console handler made
+// in this package's test run (through responseHook, which Handler applies),
+// so every response body and header any test produces is checked. It learns
+// the secrets from the requests themselves and from the database:
+//
+//   - passwords: every value posted in a password, current or new field
+//   - operator keys: every value posted in a key field, and every sealed key
+//     in the installs table in any common encoding
+//   - session ids: every session cookie sent or set
+//   - the setup token and session ids again by hash: every 43-character
+//     token-shaped run in a body is hashed and compared with the stored
+//     hashes, so a token is caught even if no test ever posts it
+//   - invite tokens the same way: allowed in exactly one response, the one
+//     that made the invite
+//   - client keys from the fake gateway: allowed in exactly one response, the
+//     one that created the key
+//
+// Any finding fails the whole test run, naming the request but never the
+// secret.
+func TestMain(m *testing.M) {
+	responseHook = theScanner.wrap
+	code := m.Run()
+	if probs := theScanner.report(); len(probs) > 0 {
+		fmt.Fprintf(os.Stderr, "the response scanner found secrets in %d responses:\n", len(probs))
+		for _, p := range probs {
+			fmt.Fprintln(os.Stderr, "  "+p)
+		}
+		code = 1
+	} else if code == 0 && testing.Verbose() {
+		fmt.Fprintf(os.Stderr, "the response scanner checked %d responses and found no secrets\n", theScanner.checked())
+	}
+	os.Exit(code)
+}
+
+var theScanner = newScanner()
+
+type scanner struct {
+	mu          sync.Mutex
+	passwords   map[string]bool
+	opKeys      map[string]bool
+	sessionIDs  map[string]bool
+	sealed      map[string]bool   // encodings of every sealed key seen
+	tokenHashes map[string]string // hash -> what it is (setup token, session id)
+	inviteHash  map[string]bool
+	inviteSeen  map[string]int // invite hash -> responses showing the token
+	clientSeen  map[string]int // client key -> responses showing it
+	problems    []string
+	responses   int
+}
+
+func newScanner() *scanner {
+	return &scanner{
+		passwords:   map[string]bool{},
+		opKeys:      map[string]bool{},
+		sessionIDs:  map[string]bool{},
+		sealed:      map[string]bool{},
+		tokenHashes: map[string]string{},
+		inviteHash:  map[string]bool{},
+		inviteSeen:  map[string]int{},
+		clientSeen:  map[string]int{},
+	}
+}
+
+// teeWriter passes the response through and keeps a copy of the body.
+type teeWriter struct {
+	http.ResponseWriter
+	buf bytes.Buffer
+}
+
+func (t *teeWriter) Write(p []byte) (int, error) {
+	t.buf.Write(p)
+	return t.ResponseWriter.Write(p)
+}
+
+func (sc *scanner) wrap(s *Server, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var form url.Values
+		if r.Body != nil {
+			body, err := io.ReadAll(io.LimitReader(r.Body, 2*maxFormBytes))
+			if err == nil {
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				form, _ = url.ParseQuery(string(body))
+			}
+		}
+		sc.noteRequest(r, form)
+		sc.noteStore(s)
+		tee := &teeWriter{ResponseWriter: w}
+		next.ServeHTTP(tee, r)
+		sc.noteSetCookies(w.Header())
+		sc.noteStore(s)
+		sc.check(r.Method, r.URL.Path, w.Header(), tee.buf.Bytes())
+	})
+}
+
+func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	for _, f := range []string{"password", "current", "new"} {
+		for _, v := range form[f] {
+			if len(v) >= 8 {
+				sc.passwords[v] = true
+			}
+		}
+	}
+	for _, v := range form["key"] {
+		if v = strings.TrimSpace(v); len(v) >= 16 {
+			sc.opKeys[v] = true
+		}
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		sc.sessionIDs[c.Value] = true
+	}
+}
+
+func (sc *scanner) noteSetCookies(h http.Header) {
+	resp := http.Response{Header: h}
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookie && c.Value != "" {
+			sc.sessionIDs[c.Value] = true
+		}
+	}
+}
+
+// noteStore learns the hashes and sealed keys the console holds right now.
+// A closed or broken store is skipped: the test that broke it is checking
+// something else.
+func (sc *scanner) noteStore(s *Server) {
+	db := s.store.db
+	var hashes []struct{ h, kind string }
+	var invites []string
+	var blobs [][]byte
+	if rows, err := db.Query(`SELECT hash FROM setup_token`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "the setup token"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT id_hash FROM sessions`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "a session id"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT token_hash FROM invites`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				invites = append(invites, h)
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT sealed_key FROM installs`); err == nil {
+		for rows.Next() {
+			var b []byte
+			if rows.Scan(&b) == nil && len(b) > 0 {
+				blobs = append(blobs, b)
+			}
+		}
+		rows.Close()
+	}
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	for _, x := range hashes {
+		sc.tokenHashes[x.h] = x.kind
+	}
+	for _, h := range invites {
+		sc.inviteHash[h] = true
+	}
+	for _, b := range blobs {
+		for _, enc := range []string{
+			string(b),
+			hex.EncodeToString(b),
+			base64.StdEncoding.EncodeToString(b),
+			base64.RawStdEncoding.EncodeToString(b),
+			base64.URLEncoding.EncodeToString(b),
+			base64.RawURLEncoding.EncodeToString(b),
+		} {
+			sc.sealed[enc] = true
+		}
+	}
+}
+
+var tokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{43,}`)
+
+// keyCreatePath is the one route whose response may show a new client key.
+var keyCreatePath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/keys$`)
+
+// check scans one response. method and path name the request in findings.
+func (sc *scanner) check(method, path string, h http.Header, body []byte) {
+	text := string(body)
+	for name, vs := range h {
+		if http.CanonicalHeaderKey(name) == "Set-Cookie" {
+			continue // the session cookie itself is where a session id belongs
+		}
+		text += "\n" + strings.Join(vs, "\n")
+	}
+	where := method + " " + loggablePath(path)
+
+	// Hash every token-shaped window before taking the lock.
+	var windowHashes []string
+	for _, run := range tokenRun.FindAllString(text, -1) {
+		for i := 0; i+43 <= len(run); i++ {
+			windowHashes = append(windowHashes, hashToken(run[i:i+43]))
+		}
+	}
+
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.responses++
+	found := map[string]bool{}
+	add := func(what string) {
+		if !found[what] {
+			found[what] = true
+			sc.problems = append(sc.problems, fmt.Sprintf("%s: the response shows %s", where, what))
+		}
+	}
+	for v := range sc.passwords {
+		if strings.Contains(text, v) {
+			add("a password")
+		}
+	}
+	for v := range sc.opKeys {
+		if strings.Contains(text, v) {
+			add("an operator key")
+		}
+	}
+	for v := range sc.sealed {
+		if len(v) >= 16 && strings.Contains(text, v) {
+			add("a sealed operator key")
+		}
+	}
+	for v := range sc.sessionIDs {
+		if strings.Contains(text, v) {
+			add("a session id")
+		}
+	}
+	invitesHere := map[string]bool{}
+	for _, wh := range windowHashes {
+		if kind, ok := sc.tokenHashes[wh]; ok {
+			add(kind)
+		}
+		if sc.inviteHash[wh] {
+			invitesHere[wh] = true
+		}
+	}
+	for ih := range invitesHere {
+		sc.inviteSeen[ih]++
+		if method != http.MethodPost || path != "/admin/invites" || sc.inviteSeen[ih] > 1 {
+			add("an invite token outside the one page that made it")
+		}
+	}
+	for _, k := range uniq(clientKeyInPage.FindAllString(text, -1)) {
+		sc.clientSeen[k]++
+		if method != http.MethodPost || !keyCreatePath.MatchString(path) || sc.clientSeen[k] > 1 {
+			add("a client key outside the one page that created it")
+		}
+	}
+}
+
+func uniq(in []string) []string {
+	m := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !m[s] {
+			m[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (sc *scanner) report() []string {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	out := append([]string(nil), sc.problems...)
+	sort.Strings(out)
+	return out
+}
+
+func (sc *scanner) checked() int {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.responses
+}
+
+// The scanner itself catches each kind of secret, so a quiet run means
+// something. It uses its own scanner, not the one the run reports from.
+func TestResponseScannerCatchesEachSecret(t *testing.T) {
+	sc := newScanner()
+	sessionID, _ := randomToken()
+	setupTok, _ := randomToken()
+	inviteTok, _ := randomToken()
+	sc.passwords["a generated test password"] = true
+	sc.opKeys[gwKeyA] = true
+	sc.sessionIDs[sessionID] = true
+	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
+	sc.inviteHash[hashToken(inviteTok)] = true
+	sealed := []byte("sealed-bytes-for-the-scanner-self-test")
+	sc.sealed[base64.StdEncoding.EncodeToString(sealed)] = true
+	clientKey := "hy_CLIENTKEY" + strings.Repeat("z", 20)
+
+	cases := []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"password", "GET", "/", "<p>a generated test password</p>", 1},
+		{"operator key", "GET", "/", gwKeyA, 1},
+		{"sealed", "GET", "/", base64.StdEncoding.EncodeToString(sealed), 1},
+		{"session", "GET", "/", "x" + sessionID + "x", 1},
+		{"setup token", "GET", "/setup", "<code>" + setupTok + "</code>", 1},
+		{"invite on its own page", "POST", "/admin/invites", "/invite/" + inviteTok + "<", 0},
+		{"invite again", "GET", "/invite/x", `action="/invite/` + inviteTok + `"`, 1},
+		{"client key on create", "POST", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 0},
+		{"client key again", "GET", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 1},
+		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
+	}
+	for _, tc := range cases {
+		before := len(sc.problems)
+		sc.check(tc.method, tc.path, http.Header{}, []byte(tc.body))
+		if got := len(sc.problems) - before; got != tc.want {
+			t.Errorf("%s: %d findings, want %d", tc.name, got, tc.want)
+		}
+	}
+	// A header counts too, except the session cookie.
+	before := len(sc.problems)
+	sc.check("GET", "/", http.Header{"Location": {"/x?k=" + gwKeyA}}, nil)
+	sc.check("GET", "/", http.Header{"Set-Cookie": {sessionCookie + "=" + sessionID}}, nil)
+	if got := len(sc.problems) - before; got != 1 {
+		t.Errorf("headers: %d findings, want 1", got)
+	}
+	for _, p := range sc.problems {
+		for _, secret := range []string{sessionID, setupTok, inviteTok, gwKeyA, clientKey} {
+			if strings.Contains(p, secret) {
+				t.Fatal("a finding names the secret")
+			}
+		}
+	}
+	if responseHook == nil {
+		t.Fatal("the scanner is not installed on the console's handler")
+	}
+}

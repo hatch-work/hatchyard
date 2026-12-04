@@ -196,42 +196,58 @@ func (s *Server) PrepareSetup() error {
 // Handler is the console's whole HTTP surface.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	s.routes(mux.HandleFunc)
+	h := s.wrap(mux)
+	if responseHook != nil {
+		h = responseHook(s, h)
+	}
+	return h
+}
+
+// responseHook, when set, wraps the whole handler. Only the console's tests
+// set it, to check every response body the test run produces for keys,
+// passwords and tokens. There is no flag or environment variable for it.
+var responseHook func(*Server, http.Handler) http.Handler
+
+// routes registers every route of the console with handle. Handler passes
+// the mux's HandleFunc; the tests pass a recorder, so they walk exactly the
+// routes the console serves.
+func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, *http.Request))) {
+	handle("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, "ok\n")
 	})
-	mux.HandleFunc("GET /static/app.css", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /static/app.css", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Write(s.css)
 	})
-	mux.HandleFunc("GET /setup", s.setupPage)
-	mux.HandleFunc("POST /setup", s.setupSubmit)
-	mux.HandleFunc("GET /signin", s.signInPage)
-	mux.HandleFunc("POST /signin", s.signInSubmit)
-	mux.HandleFunc("GET /invite/{token}", s.invitePage)
-	mux.HandleFunc("POST /invite/{token}", s.inviteSubmit)
-	mux.HandleFunc("GET /account", s.requireSession(s.accountPage))
-	mux.HandleFunc("POST /account/password", s.requireSession(s.changePassword))
-	mux.HandleFunc("GET /admin", s.requireAdmin(s.adminPage))
-	mux.HandleFunc("POST /admin/invites", s.requireAdmin(s.createInvite))
-	mux.HandleFunc("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
-	mux.HandleFunc("POST /admin/accounts/{id}/enable", s.requireAdmin(s.enableAccount))
-	mux.HandleFunc("POST /signout", s.requireSession(s.signOut))
-	mux.HandleFunc("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
-	mux.HandleFunc("GET /{$}", s.requireSession(s.home))
-	mux.HandleFunc("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /setup", s.setupPage)
+	handle("POST /setup", s.setupSubmit)
+	handle("GET /signin", s.signInPage)
+	handle("POST /signin", s.signInSubmit)
+	handle("GET /invite/{token}", s.invitePage)
+	handle("POST /invite/{token}", s.inviteSubmit)
+	handle("GET /account", s.requireSession(s.accountPage))
+	handle("POST /account/password", s.requireSession(s.changePassword))
+	handle("GET /admin", s.requireAdmin(s.adminPage))
+	handle("POST /admin/invites", s.requireAdmin(s.createInvite))
+	handle("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
+	handle("POST /admin/accounts/{id}/enable", s.requireAdmin(s.enableAccount))
+	handle("POST /signout", s.requireSession(s.signOut))
+	handle("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
+	handle("GET /{$}", s.requireSession(s.home))
+	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}))
-	mux.HandleFunc("GET /installs/new", s.requireSession(s.installNewPage))
-	mux.HandleFunc("POST /installs", s.requireSession(s.installAdd))
+	handle("GET /installs/new", s.requireSession(s.installNewPage))
+	handle("POST /installs", s.requireSession(s.installAdd))
 	for _, rt := range installRoutes(s) {
-		mux.HandleFunc(rt.pattern, s.withInstall(rt.h))
+		handle(rt.pattern, s.withInstall(rt.h))
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	handle("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
 	})
-	return s.wrap(mux)
 }
 
 // wrap puts every response behind the security headers, panic recovery, the
@@ -345,8 +361,8 @@ type page struct {
 	Message string
 	Email   string
 	Notice  string
-	// Invite sign-up.
-	Token       string
+	// Invite sign-up. The form posts back to the page's own address, so the
+	// invite token is never written into the page.
 	EmailLocked bool
 	// Admin page.
 	Accounts []accountRow
