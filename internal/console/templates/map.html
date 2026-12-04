@@ -1,0 +1,61 @@
+{{define "actions"}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">How the parts of {{.Install.Name}} fit together: where your AI connects, the platform tools that build and deploy your code, and the apps with what each brings along.</p>
+{{with .Map}}<section class="map-board" aria-labelledby="map-heading">
+  <div class="map-board-head">
+    <h2 id="map-heading">Diagram</h2>
+    <ul class="map-legend" aria-hidden="true">
+      <li><span class="map-key map-key-tools"></span>AI tools</li>
+      <li><span class="map-key map-key-flow"></span>Platform link</li>
+      <li><span class="map-key map-key-dep"></span>Brings along</li>
+    </ul>
+  </div>
+  <div class="map-canvas">
+  <svg class="map" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead" d="M 0 1 L 9 5 L 0 9 z"/></marker>
+      <marker id="map-arrow-strong" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead-strong" d="M 0 1 L 9 5 L 0 9 z"/></marker>
+    </defs>
+    <g class="map-edges">{{range .Edges}}
+      <path class="map-edge map-edge-{{.Kind}}" d="{{.Path}}" marker-end="{{if or (eq .Kind "tools") (eq .Kind "manage")}}url(#map-arrow-strong){{else}}url(#map-arrow){{end}}"/>{{end}}
+    </g>
+    <g class="map-nodes">{{range .Nodes}}{{if .Drawn}}
+      <g class="map-node map-node-{{.Kind}}">
+        <title>{{.TitleText}}</title>
+        <rect class="map-box" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="10"/>
+        <text class="map-name" x="{{.NameX}}" y="{{.NameY}}">{{.Short}}</text>{{if .ToolsLabel}}
+        <text class="map-count" x="{{.ToolsX}}" y="{{.ToolsY}}">{{.ToolsLabel}}</text>{{end}}
+        <circle class="map-dot map-dot-{{.Tone}}" cx="{{.DotX}}" cy="{{.DotY}}" r="3.5"/>
+        <text class="map-state" x="{{.StateX}}" y="{{.StateY}}">{{.State}}</text>
+        <text class="map-kind" x="{{.KindX}}" y="{{.KindY}}">{{.Kind2}}</text>
+      </g>{{end}}{{end}}
+    </g>
+    <g class="map-tags">{{range .Edges}}{{if .Label}}
+      <g class="map-tag map-tag-{{.Kind}}"><rect x="{{.TagX}}" y="{{.TagY}}" width="{{.TagW}}" height="16" rx="8"/><text x="{{.TextX}}" y="{{.TextY}}">{{.Label}}</text></g>{{end}}{{end}}
+    </g>
+  </svg>
+  </div>
+  {{if .Hidden}}<p class="hint map-note">{{.Hidden}} more app(s) are not drawn; all of them are in the list below.</p>{{end}}
+</section>
+
+<section class="map-parts" aria-labelledby="parts-heading">
+  <h2 id="parts-heading">Every part, in words</h2>
+  <ol class="map-list">{{range .Nodes}}
+    <li class="map-item map-item-{{.Kind}}">
+      <div class="map-item-head">
+        <h3>{{.Name}}</h3>
+        <span class="pill pill-{{.Tone}}">{{.State}}</span>
+        <span class="pill pill-plain">{{if eq .Kind "gateway"}}Your AI connects here{{else if .Public}}Public{{else}}Private{{end}}</span>
+      </div>
+      <p class="map-role">{{.Role}}</p>
+      <dl class="meta map-meta">
+        <dt>Connects to</dt><dd>{{range .Links}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">Nothing else on this stack.</span>{{end}}</dd>
+        <dt>Credentials</dt><dd>{{range .Creds}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">{{.CredsNote}}</span>{{end}}</dd>
+        <dt>Public address</dt><dd>{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{else}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the stack.{{end}}</span>{{end}}</dd>
+        <dt>AI tools</dt><dd>{{.ToolsText}}{{if .ToolNames}} <span class="map-tools">{{range .ToolNames}}<code>{{.}}</code> {{end}}…</span>{{end}}</dd>
+        {{if ne .Kind "gateway"}}<dt>Last scan</dt><dd>{{.Scan}}</dd>{{end}}
+      </dl>
+    </li>{{end}}
+  </ol>
+</section>{{end}}
+{{if not .AppsRead}}<p class="hint">The apps are not known right now: the console cannot read this stack's apps.</p>{{end}}{{end}}

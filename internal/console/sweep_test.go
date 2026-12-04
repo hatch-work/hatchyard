@@ -191,7 +191,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /account": true, "POST /account/password": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
-		"GET /apps": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true,
+		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true,
 		"POST /api/register": true, "POST /api/register/progress": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}

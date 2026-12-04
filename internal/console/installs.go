@@ -94,6 +94,7 @@ func installRoutes(s *Server) []installRoute {
 		{"GET /installs/{id}/calls", s.callsPage},
 		{"GET /installs/{id}/scans", s.scansPage},
 		{"GET /installs/{id}/apps", s.appsPage},
+		{"GET /installs/{id}/map", s.mapPage},
 		{"GET /installs/{id}/apps/new", s.appNewPage},
 		{"POST /installs/{id}/apps", s.appCreate},
 		{"GET /installs/{id}/apps/{app}", s.appPage},

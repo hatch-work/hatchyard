@@ -19,6 +19,7 @@
       <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}>Overview</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/apps{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
+      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/map{{else}}/map{{end}}"{{if eq .Nav.Section "map"}} aria-current="page"{{end}}>Stack map</a></li>
       <li><a href="/credentials"{{if eq .Nav.Section "credentials"}} aria-current="page"{{end}}>Credentials</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/keys{{else}}/connect{{end}}"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/scans{{else}}/builds{{end}}"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
@@ -105,6 +106,7 @@
 <ul class="tabs">
   <li><a href="/installs/{{.Install.ID}}"{{if eq .Nav.Tab "overview"}} aria-current="page"{{end}}>Overview</a></li>
   <li><a href="/installs/{{.Install.ID}}/apps"{{if eq .Nav.Tab "apps"}} aria-current="page"{{end}}>Apps</a></li>
+  <li><a href="/installs/{{.Install.ID}}/map"{{if eq .Nav.Tab "map"}} aria-current="page"{{end}}>Map</a></li>
   <li><a href="/installs/{{.Install.ID}}/market"{{if eq .Nav.Tab "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
   <li><a href="/installs/{{.Install.ID}}/keys"{{if eq .Nav.Tab "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
   <li><a href="/installs/{{.Install.ID}}/scans"{{if eq .Nav.Tab "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
