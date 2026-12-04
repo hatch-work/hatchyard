@@ -17,7 +17,8 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
     these records at the box's public IP address: `yard.example.com` (the
     gateway), and one for each tool you plan to add (`gitea.example.com`,
     `jenkins.example.com`, `argocd.example.com`), or one wildcard record,
-    `*.example.com`, which covers all of them. Make the records first; the
+    `*.example.com`, which covers all of them. If you will run the [demo](demo.md),
+    its sample site needs `site.example.com` too; a wildcard covers it. Make the records first; the
     certificates can only be issued once the names point at the box.
   - **No domain at all.** Use the box's IP address with `sslip.io`, a free
     service that turns `<ip>.sslip.io` into that IP. Pass

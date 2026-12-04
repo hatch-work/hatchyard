@@ -9,7 +9,9 @@ about ten minutes once the box is up.
 - A fresh Ubuntu 24.04 box with 2 vCPU and 8 GB, ports 80 and 443 open.
   A DigitalOcean droplet works; so does any host.
 - A name: your own domain with the DNS records from [Install](install.md), or
-  no domain, using `<ip>.sslip.io`. The steps below use `example.com`; swap in
+  no domain, using `<ip>.sslip.io`. The sample site in step 7 is served at
+  `site.example.com`, so add one more record for `site.<your domain>` pointing
+  at the box. A wildcard record (`*.<your domain>`) or sslip.io already covers it. The steps below use `example.com`; swap in
   yours.
 - Claude Code on your own computer (or any MCP client).
 - The [sample site](../demo/site/README.md), in `demo/site/` of this repository.
