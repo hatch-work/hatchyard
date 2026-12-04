@@ -1,0 +1,7 @@
+{{define "content"}}<section class="card">
+  <p>You are no longer a member of a team on this console, or your access to it has ended. Ask an admin of your team to add you again or to give you more time.</p>
+  <form method="post" action="/signout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Sign out</button>
+  </form>
+</section>{{end}}

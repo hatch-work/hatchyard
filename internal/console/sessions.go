@@ -62,6 +62,9 @@ func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 type reqState struct {
 	session *Session
 	account *Account
+	// member is the account's team membership; nil when it is in no team.
+	// requireSession refuses a member whose access has ended.
+	member *Membership
 }
 
 type ctxKey struct{}
@@ -104,6 +107,9 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
 	}
 	se.LastSeenAt = now
 	st.session, st.account = &se, &acct
+	if m, err := s.store.MembershipOf(acct.ID); err == nil {
+		st.member = &m
+	}
 	return st
 }
 

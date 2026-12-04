@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/vault"
 	_ "modernc.org/sqlite"
 )
 
@@ -137,6 +138,37 @@ CREATE TABLE orphan_droplets (
 -- DigitalOcean reported it, whatever DNS says for its name.
 ALTER TABLE installs ADD COLUMN pin_ip TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Teams own credentials. For now every account is in exactly one team.
+CREATE TABLE teams (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE memberships (
+  team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL CHECK (role IN ('admin', 'developer', 'contributor')),
+  expires_at TEXT,                         -- RFC 3339 UTC; set for contributors only
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, account_id)
+);
+CREATE UNIQUE INDEX memberships_one_team ON memberships(account_id);
+
+-- An invite carries the team the new account joins and its role there. A
+-- NULL team (every invite made before teams, and the admin page's invites)
+-- gives the new account a team of its own, as its admin.
+ALTER TABLE invites ADD COLUMN team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE;
+ALTER TABLE invites ADD COLUMN role TEXT NOT NULL DEFAULT 'admin';
+ALTER TABLE invites ADD COLUMN member_days INTEGER;   -- contributors: days of access from sign-up
+
+-- Every existing account gets a team of its own, as its admin.
+INSERT INTO teams (id, name, created_at) SELECT id, email, created_at FROM accounts;
+INSERT INTO memberships (team_id, account_id, role, created_at) SELECT id, id, 'admin', created_at FROM accounts;
+
+-- The credential vault's tables follow (vault.SchemaV1, frozen).
+` + vault.SchemaV1,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -218,10 +250,18 @@ type Account struct {
 	LastSignInAt time.Time // zero until the first sign-in
 }
 
-func insertAccount(q interface {
-	Exec(string, ...any) (sql.Result, error)
-}, email, passwordHash string, admin bool, at time.Time) (int64, error) {
-	res, err := q.Exec(`INSERT INTO accounts (email, password_hash, admin, created_at) VALUES (?, ?, ?, ?)`,
+// teamJoin is where a new account goes: an existing team with a role (and,
+// for a contributor, an end date). nil means a new team of its own, as admin.
+type teamJoin struct {
+	TeamID  int64
+	Role    Role
+	Expires time.Time // zero: no end
+}
+
+// insertAccount adds an account and its membership. It must run inside a
+// transaction, so an account never exists without a team.
+func insertAccount(tx *sql.Tx, email, passwordHash string, admin bool, at time.Time, join *teamJoin) (int64, error) {
+	res, err := tx.Exec(`INSERT INTO accounts (email, password_hash, admin, created_at) VALUES (?, ?, ?, ?)`,
 		normalizeEmail(email), passwordHash, boolInt(admin), ts(at))
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -229,12 +269,45 @@ func insertAccount(q interface {
 		}
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if join == nil {
+		res, err := tx.Exec(`INSERT INTO teams (name, created_at) VALUES (?, ?)`, normalizeEmail(email), ts(at))
+		if err != nil {
+			return 0, err
+		}
+		team, err := res.LastInsertId()
+		if err != nil {
+			return 0, err
+		}
+		join = &teamJoin{TeamID: team, Role: RoleAdmin}
+	}
+	var exp any
+	if !join.Expires.IsZero() {
+		exp = ts(join.Expires)
+	}
+	if _, err := tx.Exec(`INSERT INTO memberships (team_id, account_id, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+		join.TeamID, id, string(join.Role), exp, ts(at)); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
-// CreateAccount adds an account with an already hashed password.
+// CreateAccount adds an account with an already hashed password, in a new
+// team of its own as that team's admin.
 func (s *Store) CreateAccount(email, passwordHash string, admin bool, at time.Time) (int64, error) {
-	return insertAccount(s.db, email, passwordHash, admin, at)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := insertAccount(tx, email, passwordHash, admin, at, nil)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 func boolInt(b bool) int {
@@ -333,7 +406,7 @@ func (s *Store) CompleteSetup(check func(storedHash string) bool, email, passwor
 	if _, err := tx.Exec(`DELETE FROM setup_token`); err != nil {
 		return 0, err
 	}
-	id, err := insertAccount(tx, email, passwordHash, true, at)
+	id, err := insertAccount(tx, email, passwordHash, true, at, nil)
 	if err != nil {
 		return 0, err
 	}

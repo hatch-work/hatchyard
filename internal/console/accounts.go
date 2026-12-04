@@ -32,6 +32,7 @@ type inviteRow struct {
 	Created string
 	Expires string
 	Status  string
+	Role    string // team invites only
 }
 
 func day(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }

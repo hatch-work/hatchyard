@@ -18,6 +18,8 @@ import (
 
 	"github.com/hatch-work/hatchyard/bundles"
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/console/credtypes"
+	"github.com/hatch-work/hatchyard/internal/vault"
 )
 
 //go:embed templates/*
@@ -87,6 +89,7 @@ type Server struct {
 	installAdds          *installAddLimit
 	keyCreates           *keyLimit
 	catalog              *hb.Catalog
+	vault                *vault.Vault
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
@@ -164,6 +167,14 @@ func New(cfg Config) (*Server, error) {
 	if s.now == nil {
 		s.now = time.Now
 	}
+	types, err := credtypes.Builtin()
+	if err != nil {
+		return nil, fmt.Errorf("the embedded credential types are broken: %w", err)
+	}
+	auth := teamAuth{store: s.store, now: s.now}
+	if s.vault, err = vault.New(vault.Config{DB: s.store.db, Sealer: s.sealer.raw(), Types: types, Auth: auth, Dir: auth, Now: s.now}); err != nil {
+		return nil, err
+	}
 	if s.log == nil {
 		s.log = io.Discard
 	}
@@ -180,7 +191,8 @@ func New(cfg Config) (*Server, error) {
 	}
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
-		"servers", "server_new", "server", "server_delete", "admin_servers"} {
+		"servers", "server_new", "server", "server_delete", "admin_servers",
+		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -299,8 +311,19 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
-	handle("POST /signout", s.requireSession(s.signOut))
-	handle("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
+	handle("POST /signout", s.requireSignedIn(s.signOut))
+	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
+	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
+	handle("POST /team/invites", s.requireRole(s.teamInvite, RoleAdmin))
+	handle("GET /credentials", s.requireSession(s.credentialsPage))
+	handle("GET /credentials/new", s.requireSession(s.credentialNewPage))
+	handle("POST /credentials", s.requireSession(s.credentialCreate))
+	for _, rt := range memberRoutes(s) {
+		handle(rt.pattern, s.withMember(rt.h))
+	}
+	for _, rt := range credentialRoutes(s) {
+		handle(rt.pattern, s.withCredential(rt.h))
+	}
 	handle("GET /{$}", s.requireSession(s.home))
 	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -435,8 +458,9 @@ func (s *Server) csrfOK(r *http.Request, st *reqState) bool {
 	return equalTokens(got, c.Value)
 }
 
-// requireSession sends a browser that is not signed in to the sign-in page.
-func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
+// requireSignedIn sends a browser that is not signed in to the sign-in page.
+// Only signing out uses it alone: every other page needs requireSession.
+func (s *Server) requireSignedIn(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if stateOf(r).session == nil {
 			http.Redirect(w, r, "/signin", http.StatusSeeOther)
@@ -444,6 +468,21 @@ func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// requireSession sends a browser that is not signed in to the sign-in page,
+// and refuses an account that is in no team or whose access to its team has
+// ended (a contributor past their end date): such an account can only sign
+// out.
+func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
+	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {
+		m := stateOf(r).member
+		if m == nil || m.Expired(s.now()) {
+			s.render(w, http.StatusForbidden, "ended", page{Title: "Your access has ended", CSRF: stateOf(r).session.CSRF})
+			return
+		}
+		h(w, r)
+	})
 }
 
 // page is what every template sees.
@@ -493,6 +532,17 @@ type page struct {
 	Orphans     []orphanRow
 	FormAction  string
 	Back        string
+	// Team and credentials.
+	TeamAdmin   bool
+	MaxDays     int
+	Members     []memberRow
+	Creds       []credRow
+	Cred        *credRow
+	CredTypes   []*credTypeRow
+	CredType    *credTypeRow
+	Label       string
+	Scope       string
+	OrphanCreds int
 }
 
 // render executes a page into a buffer first, so a template error is a clean

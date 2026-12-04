@@ -84,8 +84,17 @@ func sweepForm(csrf string) url.Values {
 		"action": {"remove"}, "bundle": {"gitea"}, "purge": {"1"}, "confirm": {"yes"}, "grant": {"gitea:read"},
 		"email": {"intruder@example.test"}, "password": {"an intruder password"}, "current": {"an intruder password"},
 		"new": {"another intruder password"}, "token": {"not-the-setup-token"},
+		"role": {"admin"}, "days": {"30"}, "label": {"taken over"}, "type": {"github.token"}, "scope": {"team"},
+		"f_token": {sweepToken},
 	}
 }
+
+// sweepToken is a well-formed GitHub token the sweep posts everywhere.
+var sweepToken = "ghp_sweep" + strings.Repeat("Q", 36)
+
+// firstCred is the first account's credential's name. Delete routes get it
+// as their confirmation, so only the guards stand in the way.
+const firstCred = "First's token"
 
 // Review Focus 1, over every registered route: signed out, a route sends the
 // browser to sign in (or answers 404); signed in as a second account with
@@ -110,6 +119,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		t.Fatalf("create key: %d", rec.Code)
 	}
 	newInvite(t, a, "")
+	credID := a.mustAddCredential("github.token", firstCred, "team", url.Values{"f_token": {"ghp_first" + strings.Repeat("F", 36)}})
 	unknownToken, _ := randomToken()
 	do := newFakeDO()
 	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64",
@@ -127,6 +137,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"{$}", "",
 			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
+			"/team/members/{id}", "/team/members/"+itoa(acctA),
+			"/credentials/{id}", "/credentials/"+credID,
 			"{id}", id,
 			"{rid}", rid,
 			"{name}", "claude",
@@ -165,6 +177,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"POST /api/register": true, "POST /api/register/progress": true,
+		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 
 	routes := registeredRoutes(e.srv)
@@ -249,6 +262,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 				b.mustSignIn("second@example.test", "a long test password")
 			}
 			form = sweepForm(b.csrf("/account"))
+			if strings.HasPrefix(path, "/credentials/") {
+				form.Set("confirm", firstCred)
+			}
 		}
 		before := dbSnapshot(t, e.store.db)
 		beforeA := firstRows()
@@ -259,7 +275,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			t.Errorf("second account %s reached the first account's gateway", p)
 		}
 		if strings.Contains(body, id) || strings.Contains(body, "First's box") || strings.Contains(body, "first@example.test") ||
-			strings.Contains(body, orderID) || strings.Contains(body, "First's server") {
+			strings.Contains(body, orderID) || strings.Contains(body, "First's server") ||
+			strings.Contains(body, credID) || strings.Contains(body, "First&#39;s token") || strings.Contains(body, firstCred) {
 			t.Errorf("second account %s shows the first account's data", p)
 		}
 		if own[p] {
@@ -295,6 +312,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	if len(do.deletedTags) != 0 {
 		t.Fatalf("droplets were deleted: %v", do.deletedTags)
 	}
+	if rec := a.do("GET", "/credentials/"+credID+"/edit", nil); rec.Code != http.StatusOK {
+		t.Fatalf("first account's credential after the sweep: %d", rec.Code)
+	}
 	if len(g.revoked) != 0 || len(g.keyReqs) != 1 || len(g.queued) != 1 {
 		t.Fatalf("the gateway saw other changes: revoked %v keys %d queued %d", g.revoked, len(g.keyReqs), len(g.queued))
 	}
@@ -326,6 +346,9 @@ func accountRows(t *testing.T, db *sql.DB, acct int64) string {
 		`SELECT id, name, url, install_id, hex(sealed_key), created_at, '' FROM installs WHERE account_id = ? ORDER BY id`,
 		`SELECT id, token_hash, email_lock, expires_at, COALESCE(used_at, ''), '', '' FROM invites WHERE created_by = ? ORDER BY id`,
 		`SELECT id, name, state, step || reason, COALESCE(token_hash, ''), droplet_id, COALESCE(install_row, '') || COALESCE(deleted_at, '') FROM orders WHERE account_id = ? ORDER BY id`,
+		`SELECT team_id, role, COALESCE(expires_at, ''), created_at, '', '', '' FROM memberships WHERE account_id = ?`,
+		`SELECT c.id, c.label, c.version, hex(c.sealed_fields), COALESCE(c.owner_account_id, 0), COALESCE(c.orphaned_at, ''), c.updated_at
+			FROM credentials c JOIN memberships m ON m.team_id = c.team_id WHERE m.account_id = ? ORDER BY c.id`,
 	} {
 		rows, err := db.Query(q, acct)
 		if err != nil {

@@ -1,0 +1,53 @@
+{{define "content"}}<section class="card">
+  <h2>Members</h2>
+  <table>
+    <tr><th>Email</th><th>Role</th><th>Access ends</th>{{if .TeamAdmin}}<th></th>{{end}}</tr>
+    {{range .Members}}<tr>
+      <td>{{.Email}}{{if .Self}} (you){{end}}</td><td>{{.Role}}</td><td>{{.Expires}}</td>
+      {{if $.TeamAdmin}}<td>
+        <form method="post" action="/team/members/{{.ID}}/role">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label for="role-{{.ID}}">Role</label>
+          <select id="role-{{.ID}}" name="role">
+            <option value="admin"{{if eq .Role "admin"}} selected{{end}}>admin</option>
+            <option value="developer"{{if eq .Role "developer"}} selected{{end}}>developer</option>
+            <option value="contributor"{{if eq .Role "contributor"}} selected{{end}}>contributor</option>
+          </select>
+          <label for="days-{{.ID}}">Days of access (contributors, 1 to {{$.MaxDays}})</label>
+          <input id="days-{{.ID}}" name="days" type="number" min="1" max="{{$.MaxDays}}">
+          <button type="submit" class="secondary">Change role</button>
+        </form>
+        {{if not .Self}}<form method="post" action="/team/members/{{.ID}}/remove">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="secondary">Remove from the team</button>
+        </form>{{end}}
+      </td>{{end}}
+    </tr>
+    {{end}}
+  </table>
+  <p class="hint">Admins manage the team and its credentials. Developers manage their own credentials and see the team's. Contributors manage only their own, until their access ends (at most {{.MaxDays}} days, renewable).</p>
+</section>
+{{if .TeamAdmin}}<section class="card">
+  <h2>Invite someone to the team</h2>
+  <form method="post" action="/team/invites">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="email">Only this email may use it (optional)</label>
+    <input id="email" name="email" type="email" autocomplete="off">
+    <label for="role">Role</label>
+    <select id="role" name="role">
+      <option value="developer">developer</option>
+      <option value="contributor">contributor</option>
+      <option value="admin">admin</option>
+    </select>
+    <label for="days">Days of access (contributors, 1 to {{.MaxDays}})</label>
+    <input id="days" name="days" type="number" min="1" max="{{.MaxDays}}">
+    <button type="submit">Make an invite link</button>
+  </form>
+  {{if .NewLink}}<p>Send this link to the person. It is shown only once:</p>
+  <p><code>{{.NewLink}}</code></p>{{end}}
+  {{if .Invites}}<table>
+    <tr><th>For</th><th>Role</th><th>Made</th><th>Expires</th><th>State</th></tr>
+    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Role}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td>{{.Status}}</td></tr>
+    {{end}}
+  </table>{{end}}
+</section>{{end}}{{end}}

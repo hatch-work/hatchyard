@@ -32,6 +32,10 @@ func NewSealer(key []byte) (*Sealer, error) {
 	return &Sealer{s: s}, nil
 }
 
+// raw is the underlying sealer, for the credential vault, which binds its
+// values with its own additional data (team/credential/version/field).
+func (s *Sealer) raw() *seal.Sealer { return s.s }
+
 // Seal encrypts plaintext for the install: a random 12-byte nonce followed by
 // the ciphertext and tag.
 func (s *Sealer) Seal(installID string, plaintext []byte) ([]byte, error) {

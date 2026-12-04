@@ -76,7 +76,8 @@ All settings are environment variables.
 
 The volume at `/data` holds two files that matter:
 
-- `console.db`: accounts, sessions, invites, installs and the audit log
+- `console.db`: accounts, teams, sessions, invites, installs, credentials and
+  the audit log
 - `console-master.key`: the key that every stored operator key is encrypted
   with
 
@@ -124,6 +125,50 @@ sends no email.
 
 The Admin page also lists every account, and can turn an account off. A
 turned-off account is signed out everywhere and cannot sign in.
+
+## Teams
+
+Every account is in one team. An account made by setup or by an Admin page
+invite gets a team of its own, with itself as the team's admin. (When the
+console is upgraded, every existing account gets a team of its own this way.)
+
+The **Team** page lists the members with their role and when their access
+ends. A team admin can invite people into the team, change roles and remove
+members there:
+
+| Role | What they can do |
+| --- | --- |
+| admin | manage the team and its members; add, change and delete team credentials; delete anyone's personal credential |
+| developer | add, change and delete their own credentials; see the team's credentials (their names, never their values) |
+| contributor | add, change and delete their own credentials only, until their access ends |
+
+- A contributor's access always ends, at most 90 days after it is given. An
+  admin can give more time by setting the role again. Once it ends, every page
+  says so and the only thing left to do is sign out.
+- A team always keeps at least one admin.
+- Removing a member signs them out. Their personal credentials are kept,
+  sealed, and can no longer be used by anything. The Credentials page tells
+  admins about them: delete them, and revoke them at the provider, which
+  Hatchyard cannot do for you.
+
+## Credentials
+
+The **Credentials** page holds the keys and passwords your apps need, such as
+a GitHub token, an OpenAI or Anthropic API key, a Stripe secret key, a mail
+server or an AWS access key. Apps ask for credentials by type, and use the
+team's or yours; nobody sets them up per tool.
+
+- A credential is for the whole team (admins only) or just for you.
+- Nobody can see a value after it is saved, admins included. The page shows
+  whether each field is set and, for fields that are not secret, at most their
+  last 4 characters. To change a value, type a new one.
+- Deleting a credential asks you to type its name.
+- Only you can let an app use your personal credential. If an admin wants an
+  app to use it, they ask, and you approve.
+- Values are encrypted with the master key, each bound to its team,
+  credential, version and field, so a value copied anywhere else does not
+  open. Creating, changing, deleting and using a credential is written to the
+  audit log, never with its value.
 
 ## Connect an install
 

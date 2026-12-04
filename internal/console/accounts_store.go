@@ -23,12 +23,31 @@ type Invite struct {
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	Used      bool
+	// TeamID is the team the new account joins, 0 for a new team of its own
+	// (as admin). Role and MemberDays apply only when TeamID is set.
+	TeamID     int64
+	Role       Role
+	MemberDays int
 }
 
-// CreateInvite stores the SHA-256 of a new invite token.
+// CreateInvite stores the SHA-256 of a new invite token. The new account
+// gets a team of its own, as its admin.
 func (s *Store) CreateInvite(tokenHash, emailLock string, createdBy int64, at, expires time.Time) error {
 	_, err := s.db.Exec(`INSERT INTO invites (token_hash, email_lock, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
 		tokenHash, normalizeEmail(emailLock), createdBy, ts(at), ts(expires))
+	return err
+}
+
+// CreateTeamInvite stores the SHA-256 of a new invite token that joins the
+// team with the role; memberDays > 0 ends a contributor's access that many
+// days after sign-up.
+func (s *Store) CreateTeamInvite(tokenHash, emailLock string, createdBy, teamID int64, role Role, memberDays int, at, expires time.Time) error {
+	var days any
+	if memberDays > 0 {
+		days = memberDays
+	}
+	_, err := s.db.Exec(`INSERT INTO invites (token_hash, email_lock, created_by, created_at, expires_at, team_id, role, member_days) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		tokenHash, normalizeEmail(emailLock), createdBy, ts(at), ts(expires), teamID, string(role), days)
 	return err
 }
 
@@ -44,10 +63,11 @@ type queryRower interface {
 
 func openInvite(q queryRower, tokenHash string, now time.Time) (Invite, error) {
 	var inv Invite
-	var created, expires string
-	err := q.QueryRow(`SELECT id, email_lock, created_at, expires_at FROM invites
+	var created, expires, role string
+	var team, days sql.NullInt64
+	err := q.QueryRow(`SELECT id, email_lock, created_at, expires_at, team_id, role, member_days FROM invites
 		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, tokenHash, ts(now)).
-		Scan(&inv.ID, &inv.EmailLock, &created, &expires)
+		Scan(&inv.ID, &inv.EmailLock, &created, &expires, &team, &role, &days)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Invite{}, ErrInviteInvalid
 	}
@@ -55,12 +75,14 @@ func openInvite(q queryRower, tokenHash string, now time.Time) (Invite, error) {
 		return Invite{}, err
 	}
 	inv.CreatedAt, inv.ExpiresAt = parseTS(created), parseTS(expires)
+	inv.TeamID, inv.Role, inv.MemberDays = team.Int64, Role(role), int(days.Int64)
 	return inv, nil
 }
 
 // RedeemInvite uses an invite and creates the (non-admin) account in one
 // transaction, so an invite works once even when two requests race. The
-// invite is checked again inside the transaction.
+// invite is checked again inside the transaction. The account joins the
+// invite's team, or gets a team of its own.
 func (s *Store) RedeemInvite(tokenHash, email, passwordHash string, at time.Time) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -74,7 +96,20 @@ func (s *Store) RedeemInvite(tokenHash, email, passwordHash string, at time.Time
 	if inv.EmailLock != "" && inv.EmailLock != normalizeEmail(email) {
 		return 0, ErrInviteEmail
 	}
-	id, err := insertAccount(tx, email, passwordHash, false, at)
+	var join *teamJoin
+	if inv.TeamID != 0 {
+		if !inv.Role.Valid() {
+			return 0, ErrInviteInvalid
+		}
+		join = &teamJoin{TeamID: inv.TeamID, Role: inv.Role}
+		if inv.MemberDays > 0 {
+			join.Expires = at.Add(time.Duration(inv.MemberDays) * 24 * time.Hour)
+		}
+		if inv.Role == RoleContributor && join.Expires.IsZero() {
+			return 0, ErrInviteInvalid
+		}
+	}
+	id, err := insertAccount(tx, email, passwordHash, false, at, join)
 	if err != nil {
 		return 0, err
 	}

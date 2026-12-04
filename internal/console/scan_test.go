@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"net/http"
 	"net/url"
@@ -62,6 +63,7 @@ type scanner struct {
 	passwords   map[string]bool
 	opKeys      map[string]bool
 	regTokens   map[string]bool
+	credValues  map[string]bool // credential field values posted
 	sessionIDs  map[string]bool
 	sealed      map[string]bool   // encodings of every sealed key seen
 	tokenHashes map[string]string // hash -> what it is (setup token, session id)
@@ -77,6 +79,7 @@ func newScanner() *scanner {
 		passwords:   map[string]bool{},
 		opKeys:      map[string]bool{},
 		regTokens:   map[string]bool{},
+		credValues:  map[string]bool{},
 		sessionIDs:  map[string]bool{},
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
@@ -144,6 +147,19 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 			sc.regTokens[v] = true
 		}
 	}
+	// Credential values: every f_<field> posted, secret or not. A page may
+	// show at most the last 4 characters of a field that is not secret, so
+	// the whole value must never appear.
+	for name, vs := range form {
+		if !strings.HasPrefix(name, "f_") {
+			continue
+		}
+		for _, v := range vs {
+			if v = strings.TrimSpace(v); len(v) >= 8 {
+				sc.credValues[v] = true
+			}
+		}
+	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
 		sc.sessionIDs[c.Value] = true
 	}
@@ -209,6 +225,22 @@ func (sc *scanner) noteStore(s *Server) {
 			var b []byte
 			if rows.Scan(&b) == nil && len(b) > 0 {
 				blobs = append(blobs, b)
+			}
+		}
+		rows.Close()
+	}
+	// Each sealed credential field, and the stored JSON whole.
+	if rows, err := db.Query(`SELECT sealed_fields FROM credentials`); err == nil {
+		for rows.Next() {
+			var b []byte
+			if rows.Scan(&b) == nil && len(b) > 0 {
+				blobs = append(blobs, b)
+				var fields map[string][]byte
+				if json.Unmarshal(b, &fields) == nil {
+					for _, f := range fields {
+						blobs = append(blobs, f)
+					}
+				}
 			}
 		}
 		rows.Close()
@@ -284,6 +316,11 @@ func (sc *scanner) check(method, path string, h http.Header, body []byte) {
 			add("a registration token")
 		}
 	}
+	for v := range sc.credValues {
+		if strings.Contains(text, v) || strings.Contains(text, template.HTMLEscapeString(v)) {
+			add("a credential value")
+		}
+	}
 	for v := range sc.sealed {
 		if len(v) >= 16 && strings.Contains(text, v) {
 			add("a sealed operator key")
@@ -305,7 +342,7 @@ func (sc *scanner) check(method, path string, h http.Header, body []byte) {
 	}
 	for ih := range invitesHere {
 		sc.inviteSeen[ih]++
-		if method != http.MethodPost || path != "/admin/invites" || sc.inviteSeen[ih] > 1 {
+		if method != http.MethodPost || (path != "/admin/invites" && path != "/team/invites") || sc.inviteSeen[ih] > 1 {
 			add("an invite token outside the one page that made it")
 		}
 	}
@@ -350,13 +387,16 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sessionID, _ := randomToken()
 	setupTok, _ := randomToken()
 	inviteTok, _ := randomToken()
+	teamTok, _ := randomToken()
 	sc.passwords["a generated test password"] = true
+	sc.credValues["sk-ant-scanner-self-test"] = true
 	sc.opKeys[gwKeyA] = true
 	regTok, _ := randomToken()
 	sc.tokenHashes[hashToken(regTok)] = "a registration token"
 	sc.sessionIDs[sessionID] = true
 	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
 	sc.inviteHash[hashToken(inviteTok)] = true
+	sc.inviteHash[hashToken(teamTok)] = true
 	sealed := []byte("sealed-bytes-for-the-scanner-self-test")
 	sc.sealed[base64.StdEncoding.EncodeToString(sealed)] = true
 	clientKey := "hy_CLIENTKEY" + strings.Repeat("z", 20)
@@ -376,6 +416,9 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"client key again", "GET", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 1},
 		{"registration token", "GET", "/servers/0123456789abcdef0123456789abcdef", "TOKEN='" + regTok + "'", 1},
 		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
+		{"credential value", "GET", "/credentials", "<td>sk-ant-scanner-self-test</td>", 1},
+		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
+		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},
 	}
 	for _, tc := range cases {
 		before := len(sc.problems)
