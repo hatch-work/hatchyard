@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // A domain of the app's own gets an Ingress of its own, to the app's first
@@ -15,6 +16,8 @@ func TestDeployAddsTheAppsOwnDomain(t *testing.T) {
 	app := testApp(t, "status", "uptime-kuma")
 	app.ExtraHosts = []string{"status.acme.org"}
 	h := newHarness(t, app)
+	// Its setup was done and published.
+	h.g.secrets.Generated["status."+recipes.SetupConfirmed] = "2026-12-04T00:00:00Z"
 	res, err := h.e.Run(context.Background(), request("upgrade", app))
 	if err != nil {
 		t.Fatalf("run: %v\nlogs:\n%s", err, h.logs)
