@@ -104,6 +104,44 @@ Requests are stored and served, never executed. The gateway still has no cluster
 
 Hatch and other clients need only the gateway: a person pastes a gateway URL and a client key with grants, exactly as for Claude Code. The console's keys page mints that key through the gateway's own `/api/keys` and shows it once, for copy-paste. A redirect hand-off flow can come later. Hatch never needs console access.
 
+### 2.5 Ordering a server (the provisioner)
+
+Owner decision, 2026-12-04: a company can order its own server from the console. We create a DigitalOcean droplet in **our** DigitalOcean account, and the install shows up in their console about 15 minutes later with nothing else for them to do. Billing comes later; every order is recorded (account, region, size, image, created, deleted) so it can be billed.
+
+**Settings.** `HATCHYARD_CONSOLE_DO_TOKEN_FILE` names a file holding the DigitalOcean API token. The token is never in env, logs, errors or pages. `HATCHYARD_CONSOLE_DO_REGION` (default `nyc3`), `HATCHYARD_CONSOLE_DO_SIZE` (default `s-2vcpu-8gb`) and `HATCHYARD_CONSOLE_DO_IMAGE` (default `ubuntu-24-04-x64`) choose the droplet. Without a token file, the order pages say that ordering is not set up yet.
+
+**Order flow.**
+1. `GET /servers/new`: the person picks a name. `POST /servers` stores an `orders` row under their account with a one-time **registration token** (32 random bytes; only its SHA-256 is kept; it expires 2 hours after the order), then asks DigitalOcean for a droplet (`POST /v2/droplets`) tagged `hatchyard-order-<order id>`, with a generated first-boot script as `user_data`.
+2. The script, run once by cloud-init as root:
+   - learns the droplet's public IPv4 from the metadata service (`169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address`), so the domain is `<ip>.sslip.io` and the gateway is `https://yard.<ip>.sslip.io`
+   - runs `deploy/install.sh` (embedded in the console binary, so it is the reviewed copy; it downloads the console's own release, pinned with `HATCHYARD_VERSION` when the console is a release build, and checks it) with `--domain <ip>.sslip.io --email <account email>`
+   - runs `hatchyard add gitea`, `hatchyard add argocd`, `hatchyard add jenkins` (`add` takes one tool at a time), then `hatchyard agent install`
+   - sends `{token, gateway_url, operator_key}` to `POST /api/register` over https. That POST is the only time the operator key leaves the box.
+   - reports each step to `POST /api/register/progress` with `{token, step, failed}`, step names only.
+   All output goes to `/var/log/hatchyard-order.log`, readable only by root, because `hatchyard up` prints the operator key.
+3. `POST /api/register` needs no session; the registration token is its only credential. It is not a form, so it skips the CSRF check, but it needs `Content-Type: application/json`, is rate-limited per address, and:
+   - finds the order by the token's hash (and compares in constant time); a used, unknown or expired token is refused alike, an expired one also fails the order
+   - asks DigitalOcean for the order's droplet, checks it carries the order's tag, and requires `gateway_url` to be exactly `https://yard.<that droplet's public ip>.sslip.io`. Anyone else who reads the token (it sits in the droplet's user data) still cannot register a different gateway.
+   - checks the gateway as the add-install flow does (`/healthz`, `/api/install`, `/api/bundles`) with the key
+   - in one transaction: burns the token, stores the install (sealed key) under the order's account, marks the order ready.
+   A failed gateway check keeps the token, so the box retries (every 30 seconds, 10 times).
+4. `GET /servers/{id}` shows `creating → booting → installing → ready`, or `failed` with a plain reason, refreshing by meta refresh. An order not ready 2 hours after it was made turns failed.
+5. Delete: the order's owner types the order's name to confirm. The console deletes droplets **by the order's tag only** (`DELETE /v2/droplets?tag_name=hatchyard-order-<id>`), so it can never delete a droplet that is not this order's. The console's install row goes too; the order row stays, marked deleted, for billing.
+
+**Limits.** At most 3 servers per account that are not deleted, and 5 order attempts per account per hour, because each one costs money.
+
+**Isolation.** Order rows are only read and written with `account_id = ?` in the query; the `/servers/{id}` routes go through one loader like installs, and the cross-account sweep covers them. The registration token and operator key never appear in a page; the response scanner learns both.
+
+**Ruling C7:** sslip.io names and the droplet's own IP, not our DNS.
+- Why: no DNS provider setup is needed, and binding the gateway address to the IP that DigitalOcean reports stops a leaked token from registering another gateway.
+- Cost if wrong: when customers want their own domain, a rename flow (`hatchyard up` again with a new domain) and an install URL update.
+
+**Ruling C8:** a failed or expired order leaves its droplet running until someone deletes it.
+- Why: what went wrong can be read on the box; nothing is destroyed without a person asking.
+- Cost if wrong: droplets that cost money until the owner (or the customer) deletes them. The order list shows them.
+
+**Open for the owner:** the DigitalOcean token (a scoped token with droplet create, read and delete, and tag create), an SSH key for us to reach ordered boxes if needed (none is added now; DigitalOcean emails a root password to the account owner), and billing.
+
 ## 3. Security
 
 - The console holds the most sensitive data in the hosted offering: operator keys for many installs. It's protected by:
@@ -151,5 +189,5 @@ Hatch and other clients need only the gateway: a person pastes a gateway URL and
 ## 6. Open, for the owner
 
 - The domain for the hosted console. Until hatchyard.dev exists, it runs on the provider's generated URL.
-- Whether customers bring their own box, or we create droplets for them, which is the later provisioner. Either way, the console only ever sees a gateway URL and a key.
+- Customers can bring their own box or order one (§2.5). Either way, the console only ever sees a gateway URL and a key.
 - Pricing and billing: not in scope.
