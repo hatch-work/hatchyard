@@ -113,6 +113,11 @@ func (r *Recipe) DepExports() map[string][]string {
 	return out
 }
 
+// Satisfies reports whether version meets every constraint, such as
+// ">=16 <18", the way requires.version is checked. Stack templates use it
+// for their recipe components.
+func Satisfies(version, constraints string) bool { return satisfies(version, constraints) }
+
 // satisfies reports whether version meets every constraint, comparing
 // dotted numbers; a missing part counts as 0. A version that is not
 // numeric satisfies nothing.

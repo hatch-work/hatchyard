@@ -1,0 +1,12 @@
+// Package templates embeds the stack templates Hatchyard ships with: each
+// folder holds template.yaml, a README.md and the starter code pushed into
+// the team's Gitea at install. The format is
+// docs/specs/2026-12-04-hatchyard-templates.md.
+package templates
+
+import "embed"
+
+// FS holds templates/<name>/template.yaml, README.md and starter/.
+//
+//go:embed */template.yaml */README.md */starter
+var FS embed.FS

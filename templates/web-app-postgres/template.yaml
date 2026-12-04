@@ -1,0 +1,39 @@
+template: 1
+name: web-app-postgres
+title: Web app with a database
+summary: A small web app backed by its own PostgreSQL database, with its code in Git, a build and scan on every change, and blue/green releases to a public address.
+category: web-app
+listing:
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/web-app-postgres/starter
+
+needs_platform: [gitea, registry, jenkins, argocd, rollouts]
+
+source:
+  starter: starter        # a Python guest book; edit app.py
+
+inputs:
+  site_title: { default: "Guest book", describe: "The title on the page." }
+
+components:
+  - name: db
+    recipe: postgres
+    version: ">=16 <18"
+    size: small
+    config: { database: app }
+  - name: web
+    build: { from: source, dockerfile: Dockerfile, context: . }
+    expose: { port: 8080 }       # <install name>.<your domain>
+    health: { path: /healthz }
+    run: { user: 10001 }
+
+wiring:
+  web.env.DATABASE_URL: ${dep.db.url}
+  web.env.SITE_TITLE: ${input.site_title}
+  web.env.PUBLIC_URL: ${url.web}
+
+ai:
+  tools: [gitea, jenkins, argocd, apps]
+  first_prompt_suggestions:
+    - Add a name field to the guest book form, store it in the database and deploy.
+    - Change the page title and colours, then deploy.

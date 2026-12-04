@@ -1,0 +1,19 @@
+# Website
+
+A one-page website that is yours to change, by hand or by asking your AI.
+
+What you get:
+
+- the code in your Gitea, repository `yard/site` (the starter: `index.html`
+  and a `Dockerfile` on a Chainguard nginx base that scans clean);
+- a build and scan in Jenkins for every change;
+- blue/green releases with ArgoCD and Argo Rollouts: the new version starts
+  next to the old one and takes over only when it answers;
+- `https://www.<your domain>` with a certificate from Let's Encrypt.
+
+Hatchyard adds a `deploy/` folder to the repository at install (a Rollout,
+its Services and the Ingress). It is yours to edit afterwards.
+
+Ask your AI: "Change the homepage headline to the name of my business and
+deploy it." It edits `index.html` in Gitea, waits for the build and scan,
+and deploys; if something looks wrong, "roll back the last deploy".
