@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
 const (
@@ -251,8 +252,8 @@ func cleanRel(field, p string, dir bool) (string, error) {
 	return c, nil
 }
 
-// CheckImage accepts <cluster.RegistryHost>/<path>:<tag>, where path is one
-// or more lowercase components. Images go only to the in-cluster registry.
+// CheckImage accepts <cluster.RegistryHost>/<team>/<app>:<tag>: exactly two
+// lowercase name parts, the repository a build token is scoped to. Images go only to the in-cluster registry.
 func CheckImage(image string) error {
 	prefix := cluster.RegistryHost + "/"
 	if !strings.HasPrefix(image, prefix) {
@@ -267,13 +268,16 @@ func CheckImage(image string) error {
 		return fmt.Errorf("image %q must not have a digest; the build makes it", image)
 	}
 	parts := strings.Split(repo, "/")
-	if len(parts) < 2 || len(repo) > 200 {
-		return fmt.Errorf("image %q must be named <team>/<app>", image)
+	if len(parts) != 2 || len(repo) > 200 {
+		return fmt.Errorf("image %q must be named exactly <team>/<app>", image)
 	}
 	for _, p := range parts {
 		if !pathComponentRe.MatchString(p) {
 			return fmt.Errorf("image %q has a bad name part %q: use lowercase letters, digits, '.', '_' and '-'", image, p)
 		}
+	}
+	if !registryauth.ValidRepository(repo) {
+		return fmt.Errorf("image %q must be named exactly <team>/<app>", image)
 	}
 	return nil
 }

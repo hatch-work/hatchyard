@@ -220,6 +220,18 @@ func (c *Client) RegistryToken(ctx context.Context, repository string, actions [
 	return out.Token, nil
 }
 
+// RegistryCert is the certificate the in-cluster registry trusts. The
+// gateway makes the signing seed on first use and never returns it.
+func (c *Client) RegistryCert(ctx context.Context) (string, error) {
+	var out struct {
+		Cert string `json:"cert"`
+	}
+	if err := c.do(ctx, "GET", "/api/registry/cert", nil, &out); err != nil {
+		return "", err
+	}
+	return out.Cert, nil
+}
+
 // DeleteSecret removes a bundle secret.
 func (c *Client) DeleteSecret(ctx context.Context, bundle, name string) error {
 	return c.do(ctx, "DELETE", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), nil, nil)

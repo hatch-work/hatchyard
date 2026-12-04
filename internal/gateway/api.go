@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
 // newAPI builds the operator API. Every route needs a key with the operator
@@ -23,7 +25,14 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("PUT /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiPutSecret))
 	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiGetSecret))
 	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiDeleteSecret))
+	// The registry token seed is used inside the gateway only: these more
+	// specific patterns win over the secrets routes above.
+	seed := "/api/secrets/" + registryauth.Bundle + "/" + registryauth.SeedSecret
+	for _, m := range []string{"GET", "PUT", "DELETE"} {
+		mux.HandleFunc(m+" "+seed, g.apiReservedSecret)
+	}
 	mux.HandleFunc("POST /api/registry/tokens", g.apiRegistryToken)
+	mux.HandleFunc("GET /api/registry/cert", g.apiRegistryCert)
 	mux.HandleFunc("GET /api/calls", g.apiCalls)
 	mux.HandleFunc("GET /api/scans/latest", g.apiLatestScans)
 	mux.HandleFunc("GET /api/install", g.apiInstallID)

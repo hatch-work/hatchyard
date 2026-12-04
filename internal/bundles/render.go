@@ -15,7 +15,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
 // Data is what a bundle template is filled in with.
@@ -42,6 +41,10 @@ type Data struct {
 	// alone and make only the others. Empty when every output is to be
 	// made. Templates read it as {{ .ExistingOutputs | quote }}.
 	ExistingOutputs string
+	// RegistryCert gets the in-cluster registry's token certificate from
+	// the gateway, for {{ .RegistryCert | quote }}. Nil when the gateway
+	// client cannot give it.
+	RegistryCert func() (string, error)
 }
 
 // DefaultIngressClass is the ingress class used when none is given: the
@@ -69,6 +72,7 @@ type view struct {
 	secrets             func(string) (string, error)
 	shared              func(string, string) (string, error)
 	policy              func(string) (string, error)
+	registryCert        func() (string, error)
 }
 
 // Policy returns the policy setting at the dotted path.
@@ -107,15 +111,14 @@ func (v view) Shared(bundle, name string) (string, error) {
 	return s, nil
 }
 
-// TokenCert returns the PEM certificate of the registry token key derived
-// from the named secret (see internal/registryauth). The certificate is
-// public; the seed never leaves the template.
-func (v view) TokenCert(name string) (string, error) {
-	seed, err := v.Secret(name)
-	if err != nil {
-		return "", err
+// RegistryCert returns the certificate the in-cluster registry trusts
+// (internal/registryauth). The gateway derives it from a seed only it
+// reads; the certificate is public.
+func (v view) RegistryCert() (string, error) {
+	if v.registryCert == nil {
+		return "", fmt.Errorf("the registry certificate is not available here")
 	}
-	return registryauth.CertPEM(seed)
+	return v.registryCert()
 }
 
 // Set returns the --set value for key, or def when it was not given.
@@ -165,7 +168,7 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	}
 	var buf bytes.Buffer
 	v := view{Domain: d.Domain, Host: d.Host, Email: d.Email, IngressClass: class, ExistingOutputs: d.ExistingOutputs,
-		set: d.Set, secrets: d.Secrets, shared: d.Shared, policy: d.Policy}
+		set: d.Set, secrets: d.Secrets, shared: d.Shared, policy: d.Policy, registryCert: d.RegistryCert}
 	if err := t.Execute(&buf, v); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -184,7 +187,7 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Policy": true, "Email": true, "ExistingOutputs": true, "TokenCert": true}
+var quotedFields = map[string]bool{"Set": true, "Secret": true, "Shared": true, "Policy": true, "Email": true, "ExistingOutputs": true, "RegistryCert": true}
 
 // CheckTemplateQuoting reports every {{ }} action in tmpl that prints .Set,
 // .Secret, .Shared, .Policy, .Email or .ExistingOutputs without ending in

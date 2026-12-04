@@ -434,7 +434,20 @@ func (in *Installer) data(ctx context.Context, m *Manifest, t Target, seen func(
 			return v, err
 		},
 		Policy: in.policyValue,
+		RegistryCert: func() (string, error) {
+			rc, ok := in.GW.(RegistryCerts)
+			if !ok {
+				return "", errors.New("this gateway client cannot give the registry certificate")
+			}
+			return rc.RegistryCert(ctx)
+		},
 	}
+}
+
+// RegistryCerts is a gateway that hands out the in-cluster registry's
+// token certificate. The seed behind it never leaves the gateway.
+type RegistryCerts interface {
+	RegistryCert(ctx context.Context) (string, error)
 }
 
 // sharedFor is the authoritative check on {{ .Shared }}: consumer may read
@@ -1171,6 +1184,7 @@ func (in *Installer) uninstall(ctx context.Context, m *Manifest, files fs.FS) er
 	d := Data{
 		Domain: "removed.invalid", Host: m.Name + ".removed.invalid", IngressClass: m.Install.IngressClass,
 		Secrets: stub, Shared: func(string, string) (string, error) { return "removed", nil }, Policy: stub,
+		RegistryCert: func() (string, error) { return "removed", nil },
 	}
 	for _, f := range m.Install.Manifests {
 		b, err := renderBundleFile(m, files, f, d)

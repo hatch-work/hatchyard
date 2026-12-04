@@ -19,11 +19,26 @@ is published on a NodePort or a host port.
 
 ## Who may do what: tokens
 
-The registry runs distribution's token auth and holds no password. It trusts
-one certificate and accepts a token only when that certificate's key signed
-it and the token grants the request. The key comes from `registry/token-seed`,
-which never leaves the gateway's store; the bundle's template writes only the
-derived certificate into the registry's namespace.
+The registry runs distribution's token auth (EdDSA only) and holds no
+password. It trusts one certificate and accepts a token only when that
+certificate's key signed it and the token grants the request. The key comes
+from `registry/token-seed`, which the gateway makes on first use and keeps to
+itself: `GET`, `PUT` and `DELETE` on `/api/secrets/registry/token-seed` are
+refused, and the bundle's template gets only the derived certificate, from
+`GET /api/registry/cert`. Rotating the seed is not available yet; it would
+invalidate every live token and needs the registry re-rendered with the new
+certificate (`hatchyard add registry`).
+
+The token endpoint answers at most 60 requests a minute from one address. It
+is served at the gateway's public address, so new pulls need the gateway up
+and its Let's Encrypt certificate issued; until then pulls fail with a TLS
+error and pods wait in ImagePullBackOff.
+
+A NetworkPolicy in the `registry` namespace admits only pods in
+`hatchyard-build` and the bundle's setup job. The node's own pulls come from
+the node, which k3s's network policy controller always admits to local pods
+(the node's bridge address on a default k3s, 10.42.0.1, is listed too). App
+pods never reach the registry; the node pulls their images.
 
 | Who | How it gets a token | What the token allows | Lifetime |
 |---|---|---|---|

@@ -5,11 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +47,10 @@ const (
 	// which no build starts. local-path does not enforce the claim's size,
 	// so this check is what keeps builds from filling the node's disk.
 	MaxDiskUsage = 0.80
+	// StopDiskUsage is the share above which a running Job is stopped.
+	StopDiskUsage = 0.90
+	// defaultGuardEvery is how often a running Job's disk use is checked.
+	defaultGuardEvery = 15 * time.Second
 	// registryStatefulSet and registryClaim name the registry's workload
 	// and its volume claim (bundles/registry).
 	registryStatefulSet = "registry"
@@ -59,8 +66,11 @@ var (
 	// ErrBlocked is returned, wrapped, when the scan found what the policy
 	// blocks.
 	ErrBlocked = errors.New("the image scan found what the policy blocks")
-	// ErrDiskFull is returned, wrapped, when the registry's disk is too full.
+	// ErrDiskFull is returned, wrapped, when the registry's disk is too full,
+	// before a build or while it runs.
 	ErrDiskFull = errors.New("the registry's disk is too full to build")
+	// ErrNoNodeIPs is returned when the node's addresses are not known.
+	ErrNoNodeIPs = errors.New("could not find this server's addresses, so no build starts (a build must not reach the server itself)")
 )
 
 // Tokens mints registry tokens; the gateway client is one.
@@ -89,8 +99,14 @@ type Builder struct {
 	// DiskUsage is the used share of the registry volume's file system;
 	// nil reads it from the volume's path on this machine.
 	DiskUsage func(ctx context.Context) (float64, error)
+	// EphemeralUse is the build namespace's scratch space in use, as a
+	// share of its quota; nil reads the kubelets' summaries.
+	EphemeralUse func(ctx context.Context) (float64, error)
 	// Poll is how often a running Job is checked; 0 is two seconds.
 	Poll time.Duration
+	// GuardEvery is how often a running Job's disk use is checked; 0 is
+	// fifteen seconds.
+	GuardEvery time.Duration
 }
 
 // Build builds req, pushes the image and scans it. It returns the pushed
@@ -105,6 +121,11 @@ func (b *Builder) Build(ctx context.Context, req Request) (digest string, logs s
 	}
 	if b.Client == nil || b.Tokens == nil {
 		return "", "", errors.New("the builder has no cluster connection or no token issuer")
+	}
+	// Without the node's addresses a build could reach its Traefik: fail
+	// closed.
+	if len(b.NodeIPs) == 0 {
+		return "", "", ErrNoNodeIPs
 	}
 	if _, _, err := exceptLists(b.NodeIPs); err != nil {
 		return "", "", err
@@ -182,7 +203,7 @@ func blockOnWord(s string) string {
 // outcome turns a Job's end into an error, or nil when it completed.
 func (b *Builder) outcome(failed bool, reason string, err error, timeout time.Duration, what string, scrub scrubFunc) error {
 	switch {
-	case err != nil && errors.Is(err, ErrTimeout):
+	case err != nil && (errors.Is(err, ErrTimeout) || errors.Is(err, ErrDiskFull)):
 		return err
 	case err != nil:
 		return fmt.Errorf("could not run %s: %s", what, scrub.do(err.Error()))
@@ -388,7 +409,22 @@ func (b *Builder) wait(ctx context.Context, name string) (failed bool, reason st
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	jobs := b.Client.BatchV1().Jobs(Namespace)
+	every := b.GuardEvery
+	if every <= 0 {
+		every = defaultGuardEvery
+	}
+	var lastGuard time.Time
 	for {
+		if time.Since(lastGuard) >= every {
+			lastGuard = time.Now()
+			if why := b.overFull(ctx); why != "" {
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+				bg := metav1.DeletePropagationBackground
+				_ = jobs.Delete(cctx, name, metav1.DeleteOptions{PropagationPolicy: &bg})
+				cancel()
+				return false, "", fmt.Errorf("%w: stopped %s because %s", ErrDiskFull, name, why)
+			}
+		}
 		j, err := jobs.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			return false, "", fmt.Errorf("Job %s disappeared", name)
@@ -416,6 +452,103 @@ func (b *Builder) wait(ctx context.Context, name string) (failed bool, reason st
 		case <-t.C:
 		}
 	}
+}
+
+// overFull says why a running Job must stop, or "": the registry volume's
+// file system (which local-path does not bound, and a build can fill
+// through its push token) or the build namespace's scratch space is above
+// StopDiskUsage. A reading that fails does not stop the Job; the next one
+// is taken a GuardEvery later.
+func (b *Builder) overFull(ctx context.Context) string {
+	usage := b.DiskUsage
+	if usage == nil {
+		usage = b.volumeUsage
+	}
+	if u, err := usage(ctx); err == nil && u > StopDiskUsage {
+		return fmt.Sprintf("the registry's disk is %.0f%% full (the limit while building is %.0f%%)", u*100, StopDiskUsage*100)
+	}
+	eph := b.EphemeralUse
+	if eph == nil {
+		eph = b.ephemeralUse
+	}
+	if u, err := eph(ctx); err == nil && u > StopDiskUsage {
+		return fmt.Sprintf("the builds use %.0f%% of their scratch space (the limit is %.0f%%)", u*100, StopDiskUsage*100)
+	}
+	return ""
+}
+
+// ephemeralUse is the build namespace's pods' ephemeral storage use, from
+// each node's kubelet summary, as a share of the namespace quota's
+// limits.ephemeral-storage.
+func (b *Builder) ephemeralUse(ctx context.Context) (float64, error) {
+	limit := Quota().Spec.Hard[corev1.ResourceLimitsEphemeralStorage]
+	nodes, err := b.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0, err
+	}
+	var used uint64
+	for _, n := range nodes.Items {
+		raw, err := b.Client.CoreV1().RESTClient().Get().AbsPath("/api/v1/nodes", n.Name, "proxy/stats/summary").DoRaw(ctx)
+		if err != nil {
+			return 0, err
+		}
+		var s struct {
+			Pods []struct {
+				PodRef struct {
+					Namespace string `json:"namespace"`
+				} `json:"podRef"`
+				Ephemeral *struct {
+					UsedBytes *uint64 `json:"usedBytes"`
+				} `json:"ephemeral-storage"`
+			} `json:"pods"`
+		}
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return 0, err
+		}
+		for _, p := range s.Pods {
+			if p.PodRef.Namespace == Namespace && p.Ephemeral != nil && p.Ephemeral.UsedBytes != nil {
+				used += *p.Ephemeral.UsedBytes
+			}
+		}
+	}
+	return float64(used) / float64(limit.Value()), nil
+}
+
+// NodeAddresses are the cluster nodes' own IP addresses (InternalIP and
+// ExternalIP; on a single-server stack, the server's public addresses),
+// for Builder.NodeIPs. It fails when it finds none: a build without them
+// could reach the node's Traefik.
+func NodeAddresses(ctx context.Context, c kubernetes.Interface) ([]string, error) {
+	nodes, err := c.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrNoNodeIPs, err)
+	}
+	var out []string
+	for _, n := range nodes.Items {
+		for _, a := range n.Status.Addresses {
+			if a.Type != corev1.NodeInternalIP && a.Type != corev1.NodeExternalIP {
+				continue
+			}
+			ip, err := netip.ParseAddr(a.Address)
+			if err != nil || slices.Contains(out, ip.Unmap().String()) {
+				continue
+			}
+			out = append(out, ip.Unmap().String())
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoNodeIPs
+	}
+	return out, nil
+}
+
+// NewBuilder is a Builder with the node's addresses found (NodeAddresses).
+func NewBuilder(ctx context.Context, c kubernetes.Interface, tokens Tokens, blockOn string) (*Builder, error) {
+	ips, err := NodeAddresses(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return &Builder{Client: c, Tokens: tokens, BlockOn: blockOn, NodeIPs: ips}, nil
 }
 
 // pod is the Job's pod: the newest one with its label.

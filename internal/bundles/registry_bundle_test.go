@@ -57,11 +57,10 @@ func TestRegistryRendersTokenAuth(t *testing.T) {
 	out, err := bundles.Render("registry.yaml", raw, bundles.Data{
 		Domain: "example.com",
 		Secrets: func(name string) (string, error) {
-			if name == "token-seed" {
-				return seed, nil
-			}
-			return "PullPassword0123456789abcdef", nil
+			t.Errorf("registry.yaml read the secret %s", name)
+			return "", nil
 		},
+		RegistryCert: func() (string, error) { return registryauth.CertPEM(seed) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +73,8 @@ func TestRegistryRendersTokenAuth(t *testing.T) {
 		"service: " + registryauth.Service,
 		"issuer: " + registryauth.Issuer,
 		"rootcertbundle: /token/token.crt",
+		"signingalgorithms: [EdDSA]",
+		"kubernetes.io/metadata.name: hatchyard-build",
 		"delete:\n        enabled: false",
 		certLine,
 	} {

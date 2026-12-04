@@ -144,6 +144,8 @@ func TestValidateImage(t *testing.T) {
 		"registry.registry.svc.cluster.local:5000/team/app:1@sha256:" + strings.Repeat("a", 64),
 		"registry.registry.svc.cluster.local:5000/team/app:-bad",
 		"registry.registry.svc.cluster.local:5000/team//app:1",
+		"registry.registry.svc.cluster.local:5000/team/app/extra:1",
+		"registry.registry.svc.cluster.local:5000/team/app/../other:1",
 		"registry.registry.svc.cluster.local:5000/../app:1",
 		"evil.example/registry.registry.svc.cluster.local:5000/team/app:1",
 	}

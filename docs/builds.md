@@ -41,7 +41,13 @@ again.
 Before anything runs, the engine checks that the stack's registry is installed
 and ready and that the node pulls from it; if not, it stops with "add the
 registry first: run hatchyard add registry". It also refuses to build while
-the registry's disk is more than 80% full.
+the registry's disk is more than 80% full, and when it cannot find the
+server's own addresses ("could not find this server's addresses"): it blocks
+them for the build, so a build cannot reach the server's own services.
+
+The image is always named exactly
+`registry.registry.svc.cluster.local:5000/<team>/<app>:<tag>`, two name parts,
+because the build's registry token covers that one repository.
 
 Then each build is two Kubernetes Jobs in the namespace `hatchyard-build`:
 
@@ -111,8 +117,17 @@ that credential can only get pull tokens.
   registry token. A malicious build can read it, but it allows push to its own
   repository only and expires with the build; no token can delete. Apps always
   run a recorded digest, so a tag pushed over does not change what runs.
-- A malicious build can still fill its own repository with data until its
-  deadline. The 80% disk check stops the next build, not that one.
+- A malicious build can push data into its own repository. Every 15 seconds
+  while a build or scan runs, the engine checks the registry volume's file
+  system and the build namespace's scratch space, and stops the Job when
+  either is over 90% full ("the registry's disk is 93% full").
+- Known limit, until the shared plan: on k3s the node pulls with one pull
+  credential for every repository, and that credential can get a pull token
+  for any repository. Any pod spec that names another team's image
+  (`registry.registry.svc.cluster.local:5000/<other-team>/<app>@sha256:...`)
+  gets it, and an image built from a private repository holds its source.
+  On a stack with one team this is harmless; teams sharing a stack need
+  per-team pull users first.
 - `RUN` steps may download anything from the internet. Review the Dockerfile
   as part of the recipe.
 - Builds assume a single node: registry traffic is plain HTTP inside the

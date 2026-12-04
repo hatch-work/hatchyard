@@ -1,6 +1,6 @@
 name: registry
 version: 3.1.3
-revision: 2
+revision: 3
 summary: A private container registry inside the cluster, for the images Hatchyard builds from source. It has no public address.
 requires: []
 # Reached only inside the cluster: no hosts, no Ingress, no public health
@@ -15,14 +15,12 @@ internal: true
 install:
   manifests: [registry.yaml]
 
-# token-seed derives the key the gateway signs registry tokens with; the
-# registry gets only its certificate. pull-password is the node's sign-in at
-# the gateway's token endpoint, which grants pull and nothing else. Neither
-# leaves the gateway's store except pull-password, into registries.yaml and
-# the app namespaces' pull Secrets.
+# The gateway makes and keeps the signing seed itself (registry/token-seed,
+# reserved: no route returns it) and hands the template only the derived
+# certificate ({{ .RegistryCert }}). pull-password is the node's sign-in at
+# the gateway's token endpoint, which grants pull and nothing else; it goes
+# into registries.yaml.
 secrets:
-  - name: token-seed
-    length: 64
   - name: pull-password
     length: 32
 

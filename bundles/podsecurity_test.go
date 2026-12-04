@@ -60,11 +60,11 @@ func TestBundlePodsAreBaselineAndPinned(t *testing.T) {
 				t.Errorf("%s: uses service account %s but does not define it", f, sa)
 			}
 			// kaniko runs as root (it unpacks layers and changes owners).
-			// The Jenkins pod keeps the runtime's default capabilities; the
-			// engine's build Job drops ALL and adds back only kanikoCaps.
+			// Both kaniko pods, Jenkins' and the engine's, drop ALL and add
+			// back only kanikoCaps.
 			kaniko := strings.Contains(f, "kaniko")
-			o := podsecurity.Options{AllowRoot: kaniko, KeepDefaultCaps: kaniko && f != engineBuildGolden}
-			if f == engineBuildGolden {
+			o := podsecurity.Options{AllowRoot: kaniko}
+			if kaniko {
 				o.AllowedAdds = kanikoCaps
 			}
 			for _, msg := range podsecurity.Check(spec, o) {

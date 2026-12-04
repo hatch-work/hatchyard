@@ -18,7 +18,7 @@ metadata:
   namespace: registry
 type: Opaque
 stringData:
-  token.crt: {{ .TokenCert "token-seed" | quote }}
+  token.crt: {{ .RegistryCert | quote }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -51,6 +51,36 @@ data:
         service: hatchyard-registry
         issuer: hatchyard
         rootcertbundle: /token/token.crt
+        signingalgorithms: [EdDSA]
+---
+# Only builds (and the bundle's setup job) reach the registry: pods in
+# hatchyard-build, on 5000. The
+# node's own pulls (containerd, through the Service's cluster IP) come from
+# the node, which k3s's network policy controller always admits to local
+# pods; 10.42.0.1 (the node's bridge address on a default k3s) is listed as
+# well. App pods never talk to the registry: the node pulls their images.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: registry-ingress
+  namespace: registry
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: hatchyard-build
+        - ipBlock:
+            cidr: 10.42.0.1/32
+        # The bundle's own readiness check.
+        - podSelector:
+            matchLabels:
+              hatchyard.dev/role: setup
+      ports:
+        - protocol: TCP
+          port: 5000
 ---
 # A StatefulSet, so the volume comes from a claim template: hatchyard remove
 # registry deletes this object but keeps the claim and the images on it;

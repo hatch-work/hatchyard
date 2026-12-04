@@ -100,6 +100,7 @@ func TestIssueRefuses(t *testing.T) {
 		{testSeed, []Access{{Type: "repository", Name: "team/app", Actions: []string{"*"}}}, time.Minute},
 		{testSeed, []Access{{Type: "registry", Name: "catalog", Actions: []string{"*"}}}, time.Minute},
 		{testSeed, []Access{{Type: "repository", Name: "app", Actions: []string{"pull"}}}, time.Minute},
+		{testSeed, []Access{{Type: "repository", Name: "team/app/extra", Actions: []string{"pull"}}}, time.Minute},
 		{testSeed, []Access{{Type: "repository", Name: "Team/App", Actions: []string{"pull"}}}, time.Minute},
 	} {
 		if _, err := Issue(c.seed, "x", c.a, c.ttl, now); err == nil {

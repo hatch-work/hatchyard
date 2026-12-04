@@ -3,10 +3,11 @@
 // it trusts one self-signed Ed25519 certificate and accepts a JWT signed by
 // that key whose access list grants the request.
 //
-// The key comes from one random seed, registry/token-seed, kept sealed in
-// the gateway's store. The bundle's template derives the certificate from it
-// (the same seed always gives the same certificate, so a re-render changes
-// nothing), and the gateway signs with it:
+// The key comes from one random seed, registry/token-seed, that the gateway
+// makes and keeps sealed in its store; no route returns it. The gateway
+// hands out only the certificate derived from it, which the bundle's
+// template writes for the registry (the same seed always gives the same
+// certificate, so a re-render changes nothing), and signs with it:
 //
 //   - build tokens, minted per build through the operator API: push and pull
 //     on one repository, <team>/<app>, valid until the build's deadline;
@@ -66,13 +67,36 @@ type Access struct {
 var (
 	// repoRe is a repository name in the registry: lowercase path
 	// components, at least <team>/<app>.
-	repoRe     = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$`)
+	// repoRe is exactly <team>/<app>: two lowercase components.
+	repoRe     = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
 	seedRe     = regexp.MustCompile(`^[A-Za-z0-9]{32,128}$`)
 	allActions = []string{"pull", "push"}
 )
 
 // ValidRepository reports whether name is a repository a token may name.
 func ValidRepository(name string) bool { return len(name) <= 200 && repoRe.MatchString(name) }
+
+// NewSeed makes a signing seed: 64 random letters and digits.
+func NewSeed() (string, error) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	const limit = 256 - 256%len(alphabet)
+	out := make([]byte, 0, 64)
+	buf := make([]byte, 128)
+	for len(out) < 64 {
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		for _, b := range buf {
+			if int(b) < limit && len(out) < 64 {
+				out = append(out, alphabet[int(b)%len(alphabet)])
+			}
+		}
+	}
+	return string(out), nil
+}
+
+// maxScopes caps the scope parameters one token request may carry.
+const maxScopes = 16
 
 // key derives the signing key from the seed.
 func key(seed string) (ed25519.PrivateKey, error) {
@@ -235,6 +259,9 @@ func PullScopes(scopes []string) []Access {
 			name, actions := rest[:i], strings.Split(rest[i+1:], ",")
 			if !ValidRepository(name) || !slices.Contains(actions, "pull") {
 				continue
+			}
+			if len(out) >= maxScopes {
+				return out
 			}
 			out = append(out, Access{Type: "repository", Name: name, Actions: []string{"pull"}})
 		}

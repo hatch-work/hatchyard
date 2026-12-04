@@ -19,13 +19,25 @@ func TestRegistryTokens(t *testing.T) {
 	h := newAPIHarness(t)
 	body := RegistryTokenRequest{Repository: "team/app", Actions: []string{"push", "pull"}, TTLSeconds: 600}
 
-	// Before the registry is installed there is no seed.
-	if code, _, _ := h.do(t, h.operator, "POST", "/api/registry/tokens", body); code != http.StatusConflict {
-		t.Errorf("no seed: status %d", code)
-	}
 	ctx := context.Background()
 	h.g.secrets.Put(ctx, registryauth.Bundle, registryauth.SeedSecret, []byte(testRegistrySeed))
 	h.g.secrets.Put(ctx, registryauth.Bundle, registryauth.PullPasswordSecret, []byte(testRegistryPull))
+
+	// The seed is reserved: no route returns or replaces it.
+	for _, m := range []string{"GET", "PUT", "DELETE"} {
+		if code, _, raw := h.do(t, h.operator, m, "/api/secrets/registry/token-seed", map[string]string{"value": "x"}); code != http.StatusForbidden {
+			t.Errorf("%s seed: %d %s", m, code, raw)
+		}
+	}
+	if v, _ := h.g.secrets.Get(ctx, registryauth.Bundle, registryauth.SeedSecret); string(v) != testRegistrySeed {
+		t.Error("the seed was changed through the API")
+	}
+	// The certificate is handed out instead.
+	code, m, _ := h.do(t, h.operator, "GET", "/api/registry/cert", nil)
+	want, _ := registryauth.CertPEM(testRegistrySeed)
+	if code != 200 || m["cert"] != want {
+		t.Errorf("cert: %d", code)
+	}
 
 	code, m, raw := h.do(t, h.operator, "POST", "/api/registry/tokens", body)
 	if code != 200 {

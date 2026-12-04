@@ -52,7 +52,8 @@ func newBuilder(c *fake.Clientset) (*Builder, *fakeTokens) {
 		Client: c, Tokens: tok, Resolve: publicResolver, Poll: 5 * time.Millisecond,
 		NodeIPs:   []string{"159.65.10.20"},
 		Mirror:    func(context.Context, string) error { return nil },
-		DiskUsage: func(context.Context) (float64, error) { return 0.3, nil },
+		DiskUsage:    func(context.Context) (float64, error) { return 0.3, nil },
+		EphemeralUse: func(context.Context) (float64, error) { return 0.1, nil },
 	}, tok
 }
 
@@ -285,6 +286,66 @@ func TestBuildNeedsTheRegistry(t *testing.T) {
 	b.DiskUsage = func(context.Context) (float64, error) { return 0, errors.New("no statfs") }
 	if _, _, err := b.Build(ctx, okRequest()); err == nil {
 		t.Error("an unknown disk usage was accepted")
+	}
+}
+
+// A build that fills the registry's disk, or its own scratch space, past
+// 90% while it runs is stopped, with a plain message; its Job is deleted.
+func TestBuildStoppedWhenDiskFills(t *testing.T) {
+	for _, which := range []string{"registry", "scratch"} {
+		c := fake.NewClientset(registryObjects()...)
+		b, _ := newBuilder(c)
+		b.GuardEvery = time.Millisecond
+		calls := 0
+		full := func(context.Context) (float64, error) {
+			calls++
+			if calls > 1 { // the first reading is the check before the build
+				return 0.95, nil
+			}
+			return 0.3, nil
+		}
+		if which == "registry" {
+			b.DiskUsage = full
+		} else {
+			calls = 1
+			b.EphemeralUse = full
+		}
+		// No runCluster: the Job never ends by itself.
+		_, _, err := b.Build(context.Background(), okRequest())
+		if !errors.Is(err, ErrDiskFull) || !strings.Contains(err.Error(), "95%") {
+			t.Errorf("%s: err = %v", which, err)
+		}
+		jobs, _ := c.BatchV1().Jobs(Namespace).List(context.Background(), metav1.ListOptions{})
+		if len(jobs.Items) != 0 {
+			t.Errorf("%s: the Job was not deleted", which)
+		}
+	}
+}
+
+// Without the node's addresses no build starts; NodeAddresses finds them
+// and fails when there are none.
+func TestNodeAddresses(t *testing.T) {
+	c := fake.NewClientset(registryObjects()...)
+	b, _ := newBuilder(c)
+	b.NodeIPs = nil
+	if _, _, err := b.Build(context.Background(), okRequest()); !errors.Is(err, ErrNoNodeIPs) || !strings.Contains(err.Error(), "could not find this server's addresses") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := NodeAddresses(context.Background(), c); !errors.Is(err, ErrNoNodeIPs) {
+		t.Errorf("no nodes: %v", err)
+	}
+	c = fake.NewClientset(&corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1"},
+		Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{
+			{Type: corev1.NodeInternalIP, Address: "159.65.10.20"},
+			{Type: corev1.NodeExternalIP, Address: "159.65.10.20"},
+			{Type: corev1.NodeInternalIP, Address: "2a03:b0c0::1"},
+			{Type: corev1.NodeHostName, Address: "droplet"},
+		}},
+	})
+	nb, err := NewBuilder(context.Background(), c, &fakeTokens{}, "critical")
+	if err != nil || strings.Join(nb.NodeIPs, ",") != "159.65.10.20,2a03:b0c0::1" {
+		t.Errorf("NewBuilder = %v, %v", nb, err)
 	}
 }
 

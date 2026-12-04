@@ -41,7 +41,14 @@ func liveBuilder(t *testing.T) *Builder {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Builder{Client: c, Tokens: client.New(url, key)}
+	// The node's addresses, found as the engine finds them, so the build's
+	// egress blocks the server itself.
+	b, err := NewBuilder(context.Background(), c, client.New(url, key), "critical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("node addresses blocked: %v", b.NodeIPs)
+	return b
 }
 
 func liveRun(t *testing.T, b *Builder, req Request) {
