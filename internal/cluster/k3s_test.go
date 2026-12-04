@@ -547,9 +547,15 @@ func TestApplyTraefikACMEBadEmail(t *testing.T) {
 
 func TestApplyTraefikACMENotK3s(t *testing.T) {
 	h := traefikHarness(t, false)
-	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {})
+	h.kube.poll = time.Millisecond
+	h.kube.kindWait = 5 * time.Millisecond
+	var logs []string
+	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) })
 	if err == nil || !strings.Contains(err.Error(), "k3s") {
 		t.Fatalf("err = %v", err)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "Waiting") {
+		t.Fatalf("logs = %q, want one waiting line", logs)
 	}
 }
 
@@ -603,5 +609,40 @@ func TestApplyTraefikACMENotesCustomSettings(t *testing.T) {
 				t.Fatalf("logs = %q, want note %v", logs, c.note)
 			}
 		})
+	}
+}
+
+// lateMapper is a fresh k3s whose Helm controller has not registered the
+// helm.cattle.io kinds yet: it learns them only after Reset has been called
+// missesLeft times.
+type lateMapper struct {
+	*meta.DefaultRESTMapper
+	missesLeft int
+	resets     int
+}
+
+func (m *lateMapper) Reset() {
+	m.resets++
+	if m.missesLeft > 0 {
+		m.missesLeft--
+	}
+	if m.missesLeft == 0 {
+		m.DefaultRESTMapper.Add(schema.GroupVersionKind{Group: "helm.cattle.io", Version: "v1", Kind: "HelmChartConfig"}, meta.RESTScopeNamespace)
+	}
+}
+
+func TestApplyTraefikACMEWaitsForK3sHelmKind(t *testing.T) {
+	h := newHarness(t)
+	m := &lateMapper{DefaultRESTMapper: testMapper().(*meta.DefaultRESTMapper), missesLeft: 3}
+	h.kube.mapper = m
+	h.kube.poll = time.Millisecond
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {}); err != nil {
+		t.Fatalf("a k3s whose Helm kinds arrive a moment late: %v", err)
+	}
+	if m.resets < 3 {
+		t.Fatalf("mapper reset %d times, want at least 3", m.resets)
+	}
+	if got := h.applies(); len(got) != 1 {
+		t.Fatalf("applied %d objects, want 1", len(got))
 	}
 }

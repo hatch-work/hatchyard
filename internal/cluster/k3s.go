@@ -450,6 +450,12 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(strin
 	if err != nil {
 		return err
 	}
+	// A fresh k3s answers on its API a few seconds before its Helm
+	// controller registers the helm.cattle.io kinds. Give it time; when
+	// the kind never comes, applySystemObject says what is missing.
+	if err := k.waitForKind(ctx, schema.GroupVersion{Group: "helm.cattle.io", Version: "v1"}, "HelmChartConfig", log); err != nil {
+		return err
+	}
 	obj := map[string]any{}
 	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
 		return fmt.Errorf("could not read the Traefik settings: %v", err)
@@ -459,6 +465,41 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(strin
 		log(customTraefikNote)
 	}
 	return k.applySystemObject(ctx, u)
+}
+
+// helmKindWait is how long a fresh k3s gets to register the helm.cattle.io
+// kinds after its API starts answering. On a quiet machine it is seconds.
+const helmKindWait = 2 * time.Minute
+
+// waitForKind polls until the cluster knows kind, resetting the mapper's
+// discovery cache between looks, for up to k.kindWait. Running out of time
+// is not an error here: the caller's own lookup then reports the missing
+// kind. A cancelled ctx is returned as is.
+func (k *Kube) waitForKind(ctx context.Context, gv schema.GroupVersion, kind string, log func(string)) error {
+	gk := schema.GroupKind{Group: gv.Group, Kind: kind}
+	if _, err := k.mapper.RESTMapping(gk, gv.Version); err == nil {
+		return nil
+	}
+	log("Waiting for Kubernetes to finish starting…")
+	deadline := time.NewTimer(k.kindWait)
+	defer deadline.Stop()
+	t := time.NewTicker(k.poll)
+	defer t.Stop()
+	for {
+		if r, ok := k.mapper.(interface{ Reset() }); ok {
+			r.Reset()
+		}
+		if _, err := k.mapper.RESTMapping(gk, gv.Version); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return nil
+		case <-t.C:
+		}
+	}
 }
 
 // managedByOthers reports whether the live copy of obj has a field manager

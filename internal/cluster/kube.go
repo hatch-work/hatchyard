@@ -65,12 +65,15 @@ type Kube struct {
 	typed  kubernetes.Interface
 	dyn    dynamic.Interface
 	mapper meta.RESTMapper
-	// poll is how often RunJob checks on a Job.
+	// poll is how often RunJob checks on a Job, and how often waitForKind
+	// asks again.
 	poll time.Duration
+	// kindWait is how long waitForKind gives a cluster to register a kind.
+	kindWait time.Duration
 }
 
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
-	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second}
+	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second, kindWait: helmKindWait}
 }
 
 // Connect finds a kubeconfig, checks that its cluster answers, and returns
