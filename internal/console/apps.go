@@ -16,6 +16,9 @@ package console
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -112,6 +115,9 @@ type appRow struct {
 	CanForget   bool
 	// Ours is true when the signed-in member's team installed the app.
 	Ours bool
+	// OtherConnection is true when the team installed it through another
+	// address or operator key for that server: it is read-only here.
+	OtherConnection bool
 	// NeedsCred lists required needs with no usable credential on the
 	// stack; Waiting the needs that wait for an owner's approval.
 	NeedsCred []string
@@ -304,7 +310,11 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	if m == nil {
 		return row
 	}
-	if _, err := s.store.StackApp(m.TeamID, in.InstallID, a.ID); err == nil {
+	if sa, err := s.store.StackApp(m.TeamID, in.InstallID, a.ID); err == nil {
+		if !s.sameConnection(in, sa) {
+			row.OtherConnection = true
+			return row
+		}
 		row.Ours = true
 		if known && a.State != "removed" && a.State != "removing" {
 			row.NeedsCred = s.missingOnStack(r.Context(), m.TeamID, in.InstallID, a, rec)
@@ -407,11 +417,63 @@ func (s *Server) loadOurApp(w http.ResponseWriter, r *http.Request, in *Install)
 	if !ok {
 		return nil, gateway.App{}, false
 	}
-	if _, err := s.store.StackApp(stateOf(r).member.TeamID, in.InstallID, a.ID); err != nil {
+	sa, err := s.store.StackApp(stateOf(r).member.TeamID, in.InstallID, a.ID)
+	if err != nil {
 		s.notOurApp(w)
 		return nil, gateway.App{}, false
 	}
+	if !s.sameConnection(in, sa) {
+		s.otherConnection(w)
+		return nil, gateway.App{}, false
+	}
 	return c, a, true
+}
+
+// --- which connection an app belongs to ---
+
+// keyFingerprint is the hex SHA-256 of the install's operator key, opened
+// from its sealed copy.
+func (s *Server) keyFingerprint(in *Install) (string, bool) {
+	key, err := s.sealer.Open(in.ID, in.SealedKey)
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.Sum256(key)
+	clear(key)
+	return hex.EncodeToString(sum[:]), true
+}
+
+// sameConnection reports whether the install is the connection the app
+// was made through: the same stack id, gateway address and operator key.
+// A gateway reports its stack id itself, so the id alone proves nothing;
+// only an install that passes may act on the app or receive its values.
+func (s *Server) sameConnection(in *Install, sa stackApp) bool {
+	if in.InstallID != sa.StackID || in.URL != sa.URL {
+		return false
+	}
+	fp, ok := s.keyFingerprint(in)
+	return ok && subtle.ConstantTimeCompare([]byte(fp), []byte(sa.KeySHA256)) == 1
+}
+
+// teamConnection finds an install of a member of the team that is the
+// app's connection, for a member with no install of it (an owner revoking
+// their credential).
+func (s *Server) teamConnection(teamID int64, sa stackApp) (*Install, bool) {
+	ins, err := s.store.TeamInstallsAt(teamID, sa.StackID, sa.URL)
+	if err != nil {
+		return nil, false
+	}
+	for i := range ins {
+		if s.sameConnection(&ins[i], sa) {
+			return &ins[i], true
+		}
+	}
+	return nil, false
+}
+
+func (s *Server) otherConnection(w http.ResponseWriter) {
+	s.message(w, http.StatusForbidden, "This app belongs to a different connection to that server",
+		"This app was installed through a different address or operator key for that server, so the console does not act on it or send its values through this install. Use the install it was made with. Nothing was changed or sent.")
 }
 
 // --- the apps list ---
@@ -435,39 +497,95 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	p.AppsRead = true
-	s.sweepGone(r, in, apps)
+	p.TeamAdmin = s.canCleanUp(r)
 	for _, a := range apps[:min(len(apps), maxApps)] {
 		p.Apps = append(p.Apps, s.appRowOf(r, in, a))
 	}
 	s.render(w, http.StatusOK, "apps", p)
 }
 
-// sweepGone forgets the team's records of apps the stack no longer has
-// (deleted outside the console, through the AI tools say), and releases
-// their bindings, so an owner's "used by" list does not keep them.
-func (s *Server) sweepGone(r *http.Request, in *Install, apps []gateway.App) {
+// --- cleaning up records of apps that are gone ---
+
+// canCleanUp reports whether the member may clean up app records: team
+// admins whose access has not ended.
+func (s *Server) canCleanUp(r *http.Request) bool {
 	m := stateOf(r).member
-	if m == nil || len(apps) > maxApps {
-		return
-	}
-	mine, err := s.store.StackApps(m.TeamID, in.InstallID)
-	if err != nil {
-		return
-	}
-	for _, sa := range mine {
-		if !hasAppID(apps, sa.AppID) {
-			s.forgetRecord(r.Context(), m.TeamID, in.InstallID, sa.AppID)
-		}
-	}
+	return m != nil && !m.Expired(s.now()) && m.Role == RoleAdmin
 }
 
-func hasAppID(apps []gateway.App, id string) bool {
-	for _, a := range apps {
-		if a.ID == id {
-			return true
+// goneApps lists the team's records of apps on this install's connection
+// that the stack positively says are gone: the gateway answers with its
+// own install id, then 404 for that app id. Any other answer keeps the
+// record. It writes nothing.
+func (s *Server) goneApps(r *http.Request, in *Install) ([]stackApp, string) {
+	c, ok := s.installClient(in)
+	if !ok {
+		return nil, keyUnreadable
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+	if id, err := c.InstallID(ctx); err != nil || id != in.InstallID {
+		return nil, "The gateway did not answer as this stack, so nothing can be cleaned up. Try again later."
+	}
+	mine, err := s.store.StackApps(stateOf(r).member.TeamID, in.InstallID)
+	if err != nil {
+		panic(err)
+	}
+	var out []stackApp
+	for _, sa := range mine {
+		if !s.sameConnection(in, sa) {
+			continue
+		}
+		if _, err := c.App(ctx, sa.AppID); client.StatusCode(err) == http.StatusNotFound {
+			out = append(out, sa)
 		}
 	}
-	return false
+	return out, ""
+}
+
+func (s *Server) appsCleanupPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.renderCleanup(w, r, in, http.StatusOK, "")
+}
+
+func (s *Server) renderCleanup(w http.ResponseWriter, r *http.Request, in *Install, status int, notice string) {
+	if !s.canCleanUp(r) {
+		s.message(w, http.StatusForbidden, "Only team admins can do this", "Only an admin of your team can clean up the records of apps that no longer exist.")
+		return
+	}
+	st := stateOf(r)
+	row := rowOf(*in)
+	p := page{Title: "Clean up apps that no longer exist", Account: st.account, CSRF: st.session.CSRF, Install: &row, Notice: notice}
+	gone, problem := s.goneApps(r, in)
+	p.Error = problem
+	for _, sa := range gone {
+		p.Apps = append(p.Apps, appRow{ID: sa.AppID, Name: sa.AppName, Created: day(sa.CreatedAt)})
+	}
+	p.AppsRead = problem == ""
+	s.render(w, status, "apps_cleanup", p)
+}
+
+// appsCleanup forgets, after a confirmation, the records the stack says
+// are gone, and releases their bindings.
+func (s *Server) appsCleanup(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canCleanUp(r) {
+		s.renderCleanup(w, r, in, http.StatusForbidden, "")
+		return
+	}
+	if r.PostForm.Get("confirm") != "yes" {
+		s.renderCleanup(w, r, in, http.StatusBadRequest, "Tick the box to confirm. Nothing was cleaned up.")
+		return
+	}
+	st := stateOf(r)
+	gone, problem := s.goneApps(r, in)
+	if problem != "" {
+		s.renderCleanup(w, r, in, http.StatusBadGateway, "")
+		return
+	}
+	for _, sa := range gone {
+		s.forgetRecord(r.Context(), st.member.TeamID, in.InstallID, sa.AppID)
+		s.audit(st.account.ID, "app_record_cleaned", "stack "+in.InstallID+" app "+sa.AppID)
+	}
+	s.renderCleanup(w, r, in, http.StatusOK, fmt.Sprintf("Cleaned up %d record(s). Their credentials are no longer bound to them.", len(gone)))
 }
 
 // forgetRecord releases every binding to an app and deletes the team's

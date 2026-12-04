@@ -1,0 +1,17 @@
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">Your team's records of apps that {{.Install.Name}} says no longer exist, for example apps deleted by your AI. Cleaning up forgets the records and stops every credential being bound to them. Apps that still exist, and apps the stack does not answer for, are left alone.</p>
+<section class="card card-narrow">
+  {{if .Apps}}<div class="table-wrap"><table>
+    <tr><th>App</th><th>Installed</th></tr>
+    {{range .Apps}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Created}}</td></tr>
+    {{end}}
+  </table></div>
+  <form method="post" action="/installs/{{.Install.ID}}/apps/cleanup" class="form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="confirm" value="yes" required> Forget these records and release their credentials</label>
+    <button type="submit" class="btn-danger">Clean up</button>
+  </form>{{else if .AppsRead}}<div class="empty">
+    <p>Every app your team installed on this stack still exists. There is nothing to clean up.</p>
+  </div>{{end}}
+</section>
+<div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps">Back to the apps</a></div>{{end}}

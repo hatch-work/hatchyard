@@ -14,6 +14,8 @@ type stackApp struct {
 	TeamID    int64
 	StackID   string
 	AppID     string
+	URL       string // the gateway address the app was made through
+	KeySHA256 string // hex SHA-256 of the operator key it was made with
 	AppName   string
 	CreatedBy int64
 	CreatedAt time.Time
@@ -36,8 +38,8 @@ var errAppTaken = errors.New("the app is already recorded")
 func (s *Store) StackApp(teamID int64, stackID, appID string) (stackApp, error) {
 	var a stackApp
 	var created string
-	err := s.db.QueryRow(`SELECT team_id, stack_id, app_id, app_name, COALESCE(created_by, 0), created_at FROM stack_apps
-		WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID).Scan(&a.TeamID, &a.StackID, &a.AppID, &a.AppName, &a.CreatedBy, &created)
+	err := s.db.QueryRow(`SELECT team_id, stack_id, app_id, gateway_url, key_sha256, app_name, COALESCE(created_by, 0), created_at FROM stack_apps
+		WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID).Scan(&a.TeamID, &a.StackID, &a.AppID, &a.URL, &a.KeySHA256, &a.AppName, &a.CreatedBy, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return stackApp{}, ErrNotFound
 	}
@@ -47,7 +49,7 @@ func (s *Store) StackApp(teamID int64, stackID, appID string) (stackApp, error) 
 
 // StackApps lists the team's app records on one stack.
 func (s *Store) StackApps(teamID int64, stackID string) ([]stackApp, error) {
-	rows, err := s.db.Query(`SELECT team_id, stack_id, app_id, app_name, COALESCE(created_by, 0), created_at FROM stack_apps
+	rows, err := s.db.Query(`SELECT team_id, stack_id, app_id, gateway_url, key_sha256, app_name, COALESCE(created_by, 0), created_at FROM stack_apps
 		WHERE team_id = ? AND stack_id = ? ORDER BY app_name`, teamID, stackID)
 	if err != nil {
 		return nil, err
@@ -57,7 +59,7 @@ func (s *Store) StackApps(teamID int64, stackID string) ([]stackApp, error) {
 	for rows.Next() {
 		var a stackApp
 		var created string
-		if err := rows.Scan(&a.TeamID, &a.StackID, &a.AppID, &a.AppName, &a.CreatedBy, &created); err != nil {
+		if err := rows.Scan(&a.TeamID, &a.StackID, &a.AppID, &a.URL, &a.KeySHA256, &a.AppName, &a.CreatedBy, &created); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = parseTS(created)
@@ -68,8 +70,8 @@ func (s *Store) StackApps(teamID int64, stackID string) ([]stackApp, error) {
 
 // InsertStackApp records an app the team installed.
 func (s *Store) InsertStackApp(a stackApp) error {
-	_, err := s.db.Exec(`INSERT INTO stack_apps (team_id, stack_id, app_id, app_name, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.TeamID, a.StackID, a.AppID, a.AppName, a.CreatedBy, ts(a.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO stack_apps (team_id, stack_id, app_id, gateway_url, key_sha256, app_name, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.TeamID, a.StackID, a.AppID, a.URL, a.KeySHA256, a.AppName, a.CreatedBy, ts(a.CreatedAt))
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return errAppTaken
 	}
@@ -124,11 +126,25 @@ func (s *Store) SetAppCreds(teamID int64, stackID, appID string, creds []appCred
 	return tx.Commit()
 }
 
-// TeamInstallOfStack finds an install of the stack added by a member of
-// the team, the oldest first: the console's way to reach a stack for a
-// member who has no install of it (an owner revoking a credential).
-func (s *Store) TeamInstallOfStack(teamID int64, stackID string) (Install, error) {
-	return scanInstall(s.db.QueryRow(`SELECT i.id, i.account_id, i.name, i.url, i.install_id, i.sealed_key, i.created_at, i.pin_ip
+// TeamInstallsAt lists the installs that members of the team added with
+// this stack id and gateway address, the oldest first. The caller still
+// checks each one's key (Server.sameConnection): the id and the address
+// alone prove nothing.
+func (s *Store) TeamInstallsAt(teamID int64, stackID, url string) ([]Install, error) {
+	rows, err := s.db.Query(`SELECT i.id, i.account_id, i.name, i.url, i.install_id, i.sealed_key, i.created_at, i.pin_ip
 		FROM installs i JOIN memberships m ON m.account_id = i.account_id
-		WHERE m.team_id = ? AND i.install_id = ? ORDER BY i.created_at, i.id LIMIT 1`, teamID, stackID))
+		WHERE m.team_id = ? AND i.install_id = ? AND i.url = ? ORDER BY i.created_at, i.id`, teamID, stackID, url)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Install
+	for rows.Next() {
+		in, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, rows.Err()
 }

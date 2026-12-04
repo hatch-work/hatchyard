@@ -100,6 +100,8 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/apps/{app}/requests", s.appRequest},
 		{"POST /installs/{id}/apps/{app}/credentials", s.appCredentials},
 		{"POST /installs/{id}/apps/{app}/forget", s.appForget},
+		{"GET /installs/{id}/apps/cleanup", s.appsCleanupPage},
+		{"POST /installs/{id}/apps/cleanup", s.appsCleanup},
 	}
 }
 

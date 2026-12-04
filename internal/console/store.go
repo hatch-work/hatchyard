@@ -177,13 +177,19 @@ ALTER TABLE invites ADD COLUMN withdrawn_at TEXT;
 -- Bindings record who made them active (vault.SchemaV2, frozen).
 ` + vault.SchemaV2,
 	`
--- Apps a team installed from recipes, by stack: the gateway's own install
--- id, so every console install of one gateway (one per account) sees the
--- same record. Only the team that made the record may change the app.
+-- Apps a team installed from recipes, by stack, so every console install
+-- of one gateway (one per account) sees the same record. A gateway reports
+-- its install id itself, so the id alone proves nothing: the record also
+-- keeps the gateway's address and the SHA-256 of the operator key it was
+-- made with, and only an install with the same address and key may act on
+-- the app or receive its values. Only the team that made the record may
+-- change the app.
 CREATE TABLE stack_apps (
   team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   stack_id   TEXT NOT NULL,                 -- the gateway's install id
   app_id     TEXT NOT NULL,                 -- the gateway's app id
+  gateway_url TEXT NOT NULL,                -- the install's normalised gateway address
+  key_sha256 TEXT NOT NULL,                 -- hex SHA-256 of the operator key
   app_name   TEXT NOT NULL,
   created_by INTEGER,
   created_at TEXT NOT NULL,

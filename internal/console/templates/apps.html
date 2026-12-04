@@ -16,4 +16,5 @@
     <p>No apps are installed on this stack yet. Open-source apps from the marketplace run here in minutes.</p>
     <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
   </div>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}
-</section>{{end}}
+</section>
+{{if .TeamAdmin}}<div class="btn-row"><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a></div>{{end}}{{end}}

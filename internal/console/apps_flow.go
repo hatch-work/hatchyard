@@ -288,9 +288,22 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 	fail := func(status int, msg string) {
 		again(status, msg+" "+s.undoCreate(r, in, c, a, bound))
 	}
-	if err := s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()}); err != nil {
-		fail(http.StatusConflict, "The stack gave an app id this console already has.")
+	fp, ok := s.keyFingerprint(in)
+	if !ok {
+		fail(http.StatusInternalServerError, keyUnreadable)
 		return
+	}
+	err = s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
+		AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()})
+	if errors.Is(err, errAppTaken) {
+		// The id is one the team already has a record of: this console
+		// touches neither that record nor the app behind it.
+		s.audit(m.AccountID, "app_create_id_reused", "stack "+in.InstallID+" app "+a.ID)
+		again(http.StatusConflict, "The stack answered with an app id this console already has for another app, so nothing more was done. Check the stack's apps.")
+		return
+	}
+	if err != nil {
+		panic(err)
 	}
 	chosen := map[string]string{}
 	asked := map[string]bool{}
@@ -673,9 +686,10 @@ func (s *Server) ownerRows(r *http.Request, bs []vault.Binding) []waitRow {
 		if stack, app, ok := parseAppRef(b.AppRef); ok {
 			if sa, err := s.store.StackApp(m.TeamID, stack, app); err == nil {
 				row.App = sa.AppName
-			}
-			if in, err := s.store.TeamInstallOfStack(m.TeamID, stack); err == nil {
-				row.Stack = in.Name + " (" + hostOf(in.URL) + ")"
+				row.Stack = hostOf(sa.URL)
+				if in, ok := s.teamConnection(m.TeamID, sa); ok {
+					row.Stack = in.Name + " (" + hostOf(in.URL) + ")"
+				}
 			}
 		}
 		out = append(out, row)
@@ -758,18 +772,37 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		s.renderCredentials(w, r, http.StatusOK, notice)
 		return
 	}
-	in, err := s.store.TeamInstallOfStack(m.TeamID, stackID)
-	cl, ok := s.installClient(&in)
-	if err != nil || !ok {
-		s.renderCredentials(w, r, http.StatusOK, notice+" The console could not reach the stack, so its copy of the values stays there until someone on the team updates the app's credentials.")
+	// Only the connection the app was made through hears about it: the
+	// stack id, address and operator key must all match the team's record.
+	unreached := notice + " The console could not reach the stack, so its copy of the values stays there until someone on the team updates the app's credentials."
+	sa, err := s.store.StackApp(m.TeamID, stackID, appID)
+	if err != nil {
+		s.renderCredentials(w, r, http.StatusOK, unreached)
 		return
 	}
+	in, ok := s.teamConnection(m.TeamID, sa)
+	if !ok {
+		s.renderCredentials(w, r, http.StatusOK, unreached)
+		return
+	}
+	cl, ok := s.installClient(in)
+	if !ok {
+		s.renderCredentials(w, r, http.StatusOK, unreached)
+		return
+	}
+	// The owner acts on the stack with a teammate's install of it; the
+	// audit names which.
+	s.audit(m.AccountID, "app_credential_revoke_sent", "stack "+stackID+" app "+appID+" through install "+in.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
 	defer cancel()
 	a, err := cl.App(ctx, appID)
+	if err != nil {
+		s.renderCredentials(w, r, http.StatusOK, unreached)
+		return
+	}
 	rec, known := s.recipes[a.Recipe]
-	if err != nil || !known {
-		s.renderCredentials(w, r, http.StatusOK, notice+" The console could not read the app on the stack, so its copy of the values stays there until someone on the team updates the app's credentials.")
+	if !known {
+		s.renderCredentials(w, r, http.StatusOK, unreached)
 		return
 	}
 	fields := rec.CredentialFields()
@@ -786,7 +819,13 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		return
 	}
 	notice += " The stack deleted its copy for " + a.Name + "."
-	if _, err := cl.QueueInstall(ctx, appInput(installAction(a), appID, false, stateOf(r).account.Email)); err != nil {
+	// Only an app that is on the box is redeployed; a removed or never
+	// installed app stays as it is.
+	if !a.Placed || a.State == "removed" || a.State == "removing" {
+		s.renderCredentials(w, r, http.StatusOK, notice+" "+a.Name+" is not installed on the server now, so nothing was redeployed.")
+		return
+	}
+	if _, err := cl.QueueInstall(ctx, appInput("upgrade", appID, false, stateOf(r).account.Email)); err != nil {
 		notice += " " + a.Name + " now needs a credential: it keeps the old value only until it restarts, and someone on the team must pick another."
 	} else {
 		notice += " " + a.Name + " is being redeployed without it."
