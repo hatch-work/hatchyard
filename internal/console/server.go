@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
@@ -22,8 +23,10 @@ import (
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
+	templatesfs "github.com/hatch-work/hatchyard/templates"
 )
 
 //go:embed templates/*
@@ -117,10 +120,16 @@ type Server struct {
 	recipeNames []string
 	// assetHashes version the marketplace's icon and screenshot addresses.
 	assetHashes map[string]string
-	// templates are the stack templates the marketplace lists first. The
-	// template format lands separately; until then the list is empty.
-	templates []marketItem
-	vault     *vault.Vault
+	// templates are the stack templates the marketplace lists first; tmpls
+	// are the same by name, and templateFS holds their starter code.
+	templates  []marketItem
+	tmpls      map[string]*templates.Template
+	templateFS fs.FS
+	// templateOpsFor and stackDomain replace the stack's tools and its
+	// domain for a template install. Only tests set them.
+	templateOpsFor func(in *Install) (templateOps, bool)
+	stackDomain    func(in *Install) string
+	vault          *vault.Vault
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
@@ -191,6 +200,11 @@ func New(cfg Config) (*Server, error) {
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
 	}
+	if s.tmpls, err = templates.LoadShipped(templatesfs.FS, recs, recipes.BuiltinTypes); err != nil {
+		return nil, fmt.Errorf("the embedded templates are broken: %w", err)
+	}
+	s.templateFS = templatesfs.FS
+	s.templates = templateItems(s.tmpls, recs)
 	sort.Strings(s.recipeNames)
 	if err := s.loadAssetHashes(); err != nil {
 		return nil, fmt.Errorf("the embedded marketplace listings are broken: %w", err)
@@ -243,7 +257,8 @@ func New(cfg Config) (*Server, error) {
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
-		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains"} {
+		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
+		"template_new", "template_run", "templates"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -633,6 +648,10 @@ type page struct {
 	Templates []cardRow
 	Blocks    []cardRow
 	Item      *itemView
+	// Tmpl is a template's install form or one install's progress;
+	// TmplRows the stack's template installs.
+	Tmpl     *templateView
+	TmplRows []templateRow
 	// Domains is an app's domains page, or the stack's base domain.
 	Domains *domainsInfo
 	// Login is an app's admin login, on the one page that shows it.

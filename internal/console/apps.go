@@ -291,6 +291,9 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		State: shorten(a.State), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
 		Created: day(a.CreatedAt), Updated: day(a.UpdatedAt), DataKept: a.DataKept,
 		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token"), Legacy: a.Setup == "legacy"}
+	if a.Template != "" {
+		row.RecipeTitle = "Template: " + shorten(a.Template)
+	}
 	if a.State == "needs-setup" {
 		// Its address is not public yet.
 		row.URLs = nil
@@ -872,6 +875,13 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	c, a, ok := s.loadApp(w, r, in)
 	if !ok {
 		return
+	}
+	if a.Template != "" {
+		// A template install has its own page: its steps, retry and remove.
+		if ti, err := s.store.TemplateInstallByApp(member(r).TeamID, in.InstallID, a.ID); err == nil {
+			http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
+			return
+		}
 	}
 	s.renderApp(w, r, in, c, a, http.StatusOK, "", "")
 }

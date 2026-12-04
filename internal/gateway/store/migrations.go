@@ -174,4 +174,10 @@ ALTER TABLE apps ADD COLUMN data_kept INTEGER NOT NULL DEFAULT 0;
 -- Domains of an app's own (www.example.org), applied by its next deploy.
 ALTER TABLE apps ADD COLUMN extra_hosts_json TEXT NOT NULL DEFAULT '[]';
 `,
+	`
+-- Template installs: an app record naming a template instead of a recipe,
+-- and the cluster work a {kind: template} request carries (no secret).
+ALTER TABLE apps ADD COLUMN template TEXT NOT NULL DEFAULT '';
+ALTER TABLE install_requests ADD COLUMN payload_json TEXT NOT NULL DEFAULT '';
+`,
 }

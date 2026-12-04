@@ -258,6 +258,44 @@ stay in the database after their server is deleted, with region, size and
 dates, for billing, and an account with orders can be turned off but not
 deleted.
 
+## Templates
+
+A template is a whole project: starter code in the stack's Gitea, its own
+database or other parts, a build and scan on every change, and a public
+address. The marketplace lists them first. Admins and developers install
+one from its page: the form asks for a name, the template's settings and
+its credentials (picked from the team's vault, like an app's), and says in
+plain words what installing does. If the stack lacks a platform piece the
+template runs on (Gitea, Jenkins, ArgoCD, Argo Rollouts) or the team lacks
+a required credential, the form says which and installs nothing.
+
+Installing records the install on the stack, sends its settings and
+credentials to the gateway (they never stay in the console), and lists its
+steps on the install's page (`/installs/<id>/templates`), which refreshes
+while it runs. The console carries the steps out in the background, every
+5 seconds, and keeps each step's state in its database, so a restart picks
+up where it stopped:
+
+1. The server prepares the install's own namespace with its limits and
+   network rules, its ArgoCD project, its parts (a database, for example),
+   each component's settings and its address. This is one request in the
+   install queue, run by the installer agent, which checks the request
+   against the template built into its own binary first.
+2. The repository is created in the stack's `yard` organisation and the
+   starter code pushed.
+3. ArgoCD gets one application per built component, limited to the
+   install's namespace by its project.
+4. Jenkins runs the first build, and the console waits until ArgoCD runs it.
+
+The tool steps use a client key made for the install alone, sealed in the
+console's database and revoked when the install is done or stops. A step
+that fails stops the install with the reason in plain words; **Try again**
+resumes from that step. When it is done the page says where the site is
+live and what to ask your AI. **Remove** stops ArgoCD deploying it, removes
+its namespace (its data is kept for a week unless you ask to delete it now)
+and forgets its record; the repository stays in Gitea, since it is your
+code.
+
 ## Your own domain
 
 The console shows a stack by its name and its domain, never by its server's

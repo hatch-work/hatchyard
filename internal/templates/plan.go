@@ -166,6 +166,8 @@ type NamespaceStep struct {
 	// the namespaced kinds an app needs. A commit that adds a
 	// ClusterRoleBinding or an Ingress to deploy/ is refused by ArgoCD.
 	Project map[string]any
+	// RepoURL is the install's repository, the project's only source.
+	RepoURL string
 }
 
 // RepoStep creates and fills the starter repository.
@@ -405,59 +407,9 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	}
 
 	// 5. Recipe components and each built component's env.
-	cs := &ComponentsStep{Namespace: ns}
-	for _, c := range t.Components {
-		if c.Built() {
-			continue
-		}
-		size := c.Size
-		if size == "" {
-			size = "small"
-		}
-		cfg := map[string]string{}
-		for k, v := range c.Config {
-			cfg[k] = v
-		}
-		for _, key := range t.WiringOrder {
-			if parts := strings.SplitN(key, ".", 3); parts[0] == c.Name && parts[1] == "config" {
-				cfg[parts[2]] = t.Wiring[key]
-			}
-		}
-		setup := c.Setup
-		if setup == "" {
-			setup = "recipe"
-		}
-		cs.Apps = append(cs.Apps, RecipeApp{Component: c.Name, App: recipes.DependencyApp(in.Name, c.Name), Recipe: c.Recipe, Version: c.Version, Size: size, Config: cfg, Setup: setup})
-	}
-	for _, c := range built {
-		e := ComponentEnv{Component: c.Name, Secret: c.Name + "-env", Env: map[string]string{}, Creds: map[string]string{}}
-		for _, key := range t.WiringOrder {
-			if parts := strings.SplitN(key, ".", 3); parts[0] == c.Name && parts[1] == "env" {
-				v, err := Rewrite(t.Wiring[key], func(r Ref) (string, bool) {
-					switch r.Kind {
-					case "host":
-						return p.Hosts[r.Path[0]], true
-					case "url":
-						return "https://" + p.Hosts[r.Path[0]], true
-					}
-					return "", false // dep and input: resolved on the box
-				})
-				if err != nil {
-					return nil, err
-				}
-				e.Env[parts[2]] = v
-			}
-		}
-		for _, cr := range t.Credentials {
-			if cr.For == c.Name {
-				for v, f := range cr.Env {
-					e.Creds[v] = cr.Type + "." + f
-				}
-			}
-		}
-		if len(e.Env)+len(e.Creds) > 0 {
-			cs.Env = append(cs.Env, e)
-		}
+	cs := &ComponentsStep{Namespace: ns, Apps: t.recipeApps(in.Name)}
+	if cs.Env, err = t.componentEnv(built, p.Hosts); err != nil {
+		return nil, err
 	}
 	if len(cs.Apps) > 0 || len(cs.Env) > 0 {
 		var what []string
@@ -498,6 +450,73 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	p.Steps = append(append(append(p.Steps, deploys...), hostSteps...), builds...)
 	p.Done = t.doneText(p)
 	return p, nil
+}
+
+// recipeApps is the recipe components of an install, in template order.
+func (t *Template) recipeApps(install string) []RecipeApp {
+	var out []RecipeApp
+	for _, c := range t.Components {
+		if c.Built() {
+			continue
+		}
+		size := c.Size
+		if size == "" {
+			size = "small"
+		}
+		cfg := map[string]string{}
+		for k, v := range c.Config {
+			cfg[k] = v
+		}
+		for _, key := range t.WiringOrder {
+			if parts := strings.SplitN(key, ".", 3); parts[0] == c.Name && parts[1] == "config" {
+				cfg[parts[2]] = t.Wiring[key]
+			}
+		}
+		setup := c.Setup
+		if setup == "" {
+			setup = "recipe"
+		}
+		out = append(out, RecipeApp{Component: c.Name, App: recipes.DependencyApp(install, c.Name), Recipe: c.Recipe, Version: c.Version, Size: size, Config: cfg, Setup: setup})
+	}
+	return out
+}
+
+// componentEnv is each built component's Secret <component>-env, with the
+// host and url references filled from hosts (component -> its stack host)
+// and the dep and input references kept for the box.
+func (t *Template) componentEnv(built []Component, hosts map[string]string) ([]ComponentEnv, error) {
+	var out []ComponentEnv
+	for _, c := range built {
+		e := ComponentEnv{Component: c.Name, Secret: c.Name + "-env", Env: map[string]string{}, Creds: map[string]string{}}
+		for _, key := range t.WiringOrder {
+			if parts := strings.SplitN(key, ".", 3); parts[0] == c.Name && parts[1] == "env" {
+				v, err := Rewrite(t.Wiring[key], func(r Ref) (string, bool) {
+					switch r.Kind {
+					case "host":
+						return hosts[r.Path[0]], true
+					case "url":
+						return "https://" + hosts[r.Path[0]], true
+					}
+					return "", false // dep and input: resolved on the box
+				})
+				if err != nil {
+					return nil, err
+				}
+				e.Env[parts[2]] = v
+			}
+		}
+		for _, cr := range t.Credentials {
+			if cr.For == c.Name {
+				for v, f := range cr.Env {
+					e.Creds[v] = cr.Type + "." + f
+				}
+			}
+		}
+		if len(e.Env)+len(e.Creds) > 0 {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 func takenHost(taken []string, host string) bool {
@@ -541,11 +560,20 @@ func (t *Template) namespaceStep(install, ns, repoURL string, built []Component)
 		}
 		pods += copies
 	}
+	return &NamespaceStep{Namespace: ns, QuotaCPU: cpu.String(), QuotaMemory: mem.String(), QuotaEphemeral: eph.String(), QuotaPods: pods, IngressPorts: ports,
+		Project: Project(install, ns, repoURL), RepoURL: repoURL}, nil
+}
+
+// Project is the ArgoCD AppProject of an install (Ruling T9): its own
+// repository as the only source, its own namespace as the only destination,
+// no cluster-scoped kinds, and only the namespaced kinds an app needs. It
+// is named after the namespace and lives in ArgoCD's namespace.
+func Project(install, ns, repoURL string) map[string]any {
 	var kinds []any
 	for _, k := range projectKinds {
 		kinds = append(kinds, map[string]any{"group": k[0], "kind": k[1]})
 	}
-	project := map[string]any{
+	return map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "AppProject",
 		"metadata":   map[string]any{"name": ns, "namespace": ArgoNamespace, "labels": map[string]any{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": install}},
@@ -557,7 +585,6 @@ func (t *Template) namespaceStep(install, ns, repoURL string, built []Component)
 			"namespaceResourceWhitelist": kinds,
 		},
 	}
-	return &NamespaceStep{Namespace: ns, QuotaCPU: cpu.String(), QuotaMemory: mem.String(), QuotaEphemeral: eph.String(), QuotaPods: pods, IngressPorts: ports, Project: project}, nil
 }
 
 var platformTitle = map[string]string{

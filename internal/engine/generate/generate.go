@@ -527,9 +527,14 @@ func quota(r *recipes.Resolved, deps []*recipes.Resolved, labels map[string]stri
 		ObjectMeta: meta(QuotaName, r.Namespace, labels),
 		Spec:       corev1.ResourceQuotaSpec{Hard: hard},
 	}
-	lr := &corev1.LimitRange{
+	return q, limitRange(r.Namespace, labels), nil
+}
+
+// limitRange caps any one container in ns at the v1 bounds.
+func limitRange(ns string, labels map[string]string) *corev1.LimitRange {
+	return &corev1.LimitRange{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "LimitRange"},
-		ObjectMeta: meta(QuotaName, r.Namespace, labels),
+		ObjectMeta: meta(QuotaName, ns, labels),
 		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
 			Type: corev1.LimitTypeContainer,
 			Max: corev1.ResourceList{corev1.ResourceCPU: recipes.MaxCPU, corev1.ResourceMemory: recipes.MaxMemory,
@@ -540,7 +545,6 @@ func quota(r *recipes.Resolved, deps []*recipes.Resolved, labels map[string]stri
 				corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")},
 		}}},
 	}
-	return q, lr, nil
 }
 
 // toObject converts a typed object, dropping the empty status and

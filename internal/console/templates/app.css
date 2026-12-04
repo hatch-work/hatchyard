@@ -645,6 +645,7 @@ a.stack-item:hover { background: var(--muted); }
 .steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.625rem; color: var(--muted-foreground); }
 .steps strong { color: var(--foreground); font-weight: 500; }
 .steps li::marker { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.steps .sub { display: block; color: var(--muted-foreground); font-size: 0.75rem; }
 
 .type-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .type-list a {

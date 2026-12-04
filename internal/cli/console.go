@@ -227,6 +227,7 @@ Runs the hosted web console. It is configured by environment variables:
 	}
 	fmt.Fprintf(io.Stderr, "hatchyard console listening on %s\n", ln.Addr())
 	go pruneSessions(ctx, srv, io)
+	go runTemplates(ctx, srv)
 	if provision != nil {
 		go sweepOrders(ctx, srv)
 	}
@@ -269,6 +270,22 @@ func sweepOrders(ctx context.Context, srv *console.Server) {
 	defer t.Stop()
 	for {
 		srv.SweepOrders(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// runTemplates moves every running template install one step on, at start
+// and every console.TemplateTick. Each install's steps live in the
+// console's database, so a restart picks up where it stopped.
+func runTemplates(ctx context.Context, srv *console.Server) {
+	t := time.NewTicker(console.TemplateTick)
+	defer t.Stop()
+	for {
+		srv.AdvanceTemplates(ctx)
 		select {
 		case <-ctx.Done():
 			return

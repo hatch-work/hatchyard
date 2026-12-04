@@ -118,8 +118,15 @@ func (g *Gateway) wakeChan() <-chan struct{} {
 // action and state, never the set values.
 func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r InstallRequest, extra string) {
 	summary := fmt.Sprintf(`{"id":%q,"bundle":%q,"action":%q,"state":%q%s}`, r.ID, r.Bundle, r.Action, r.State, extra)
-	if r.Kind == "recipe" {
+	switch r.Kind {
+	case "recipe":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"recipe","app":%q,"recipe":%q,"action":%q,"state":%q%s}`, r.ID, r.App, r.Recipe, r.Action, r.State, extra)
+	case "template":
+		tmpl := ""
+		if r.Template != nil {
+			tmpl = r.Template.Template
+		}
+		summary = fmt.Sprintf(`{"id":%q,"kind":"template","app":%q,"template":%q,"action":%q,"state":%q%s}`, r.ID, r.App, tmpl, r.Action, r.State, extra)
 	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
@@ -157,11 +164,21 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 			return InstallRequest{}, refuse(http.StatusBadRequest, "there is no tool named %s in this gateway's catalog", in.Bundle)
 		}
 	case "recipe":
+		if in.Template != nil {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "a recipe request carries no template work")
+		}
 		if err := g.queueRecipe(in, &recipeReq); err != nil {
 			return InstallRequest{}, err
 		}
+	case "template":
+		if err := g.queueTemplate(in, &recipeReq); err != nil {
+			return InstallRequest{}, err
+		}
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle or recipe")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe or template")
+	}
+	if in.Kind != "template" && in.Template != nil {
+		return InstallRequest{}, refuse(http.StatusBadRequest, "only a template request carries template work")
 	}
 	if in.Purge && in.Action != "remove" {
 		return InstallRequest{}, refuse(http.StatusBadRequest, "purge is only allowed with remove")
@@ -184,13 +201,13 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 		RequestedBy: scrubText(in.RequestedBy, maxRequestedBy), KeyName: keyName,
 		State: "pending", CreatedAt: at, UpdatedAt: at,
 	}
-	if recipeReq.Kind == "recipe" {
-		r.Kind, r.App, r.Recipe = recipeReq.Kind, recipeReq.App, recipeReq.Recipe
+	if recipeReq.Kind == "recipe" || recipeReq.Kind == "template" {
+		r.Kind, r.App, r.Recipe, r.Template = recipeReq.Kind, recipeReq.App, recipeReq.Recipe, recipeReq.Template
 	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
 		if errors.Is(err, store.ErrOpenRequest) {
 			what := in.Bundle
-			if r.Kind == "recipe" {
+			if r.Kind != "bundle" {
 				what = "app " + r.App
 			}
 			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", what)

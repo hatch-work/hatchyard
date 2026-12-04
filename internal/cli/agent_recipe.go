@@ -16,6 +16,7 @@ import (
 	"time"
 
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
+	templatesfs "github.com/hatch-work/hatchyard/templates"
 
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/cluster"
@@ -35,9 +36,21 @@ const agentSweepEvery = 24 * time.Hour
 
 var appIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// recipeRunner runs one recipe request; *engine.Engine is one.
+// templateCatalogFS is the template catalog the box trusts: the one built
+// into hatchyard. Tests replace it.
+var templateCatalogFS fs.FS = templatesfs.FS
+
+// recipeRunner runs one recipe or template request; engineRunner is one.
 type recipeRunner interface {
 	Run(ctx context.Context, req gateway.InstallRequest) (engine.Result, error)
+	RunTemplate(ctx context.Context, req gateway.InstallRequest) (engine.Result, error)
+}
+
+// engineRunner is the engine with the box's own template catalog.
+type engineRunner struct{ *engine.Engine }
+
+func (r engineRunner) RunTemplate(ctx context.Context, req gateway.InstallRequest) (engine.Result, error) {
+	return r.Engine.RunTemplate(ctx, req, templateCatalogFS)
 }
 
 // appGateway is the engine's gateway: the app record through the operator
@@ -71,14 +84,14 @@ var newRecipeRunner = func(cfg *config.Install, opKey, agentKey string, log func
 	if class == "" {
 		class = bundles.DefaultIngressClass
 	}
-	return &engine.Engine{
+	return engineRunner{&engine.Engine{
 		Cluster:      kube,
 		Gateway:      appGateway{op: client.New(cfg.Gateway.URL, opKey), agent: client.New(cfg.Gateway.URL, agentKey)},
 		Recipes:      recipeCatalogFS,
 		Domain:       cfg.Domain,
 		IngressClass: class,
 		Log:          log,
-	}, nil
+	}}, nil
 }
 
 // sweepRetained deletes the kept data of removed apps whose day has
@@ -125,7 +138,35 @@ func (a *agent) checkRecipe(req gateway.InstallRequest) string {
 	return ""
 }
 
-// runRecipe runs a checked recipe request under the installer lock.
+// checkTemplate refuses a template request this agent must not run. The
+// work it carries is checked again by the engine against the template
+// built into this binary.
+func (a *agent) checkTemplate(req gateway.InstallRequest) string {
+	switch req.Action {
+	case "add", "remove":
+	default:
+		return fmt.Sprintf("The action %q is not one a template install takes (add or remove), so nothing was run.", req.Action)
+	}
+	if req.Purge && req.Action != "remove" {
+		return "purge is only allowed with remove, so nothing was run."
+	}
+	if !appIDPattern.MatchString(req.App) {
+		return "The request names no valid install, so nothing was run."
+	}
+	if req.Bundle != "" || len(req.Set) > 0 || req.Recipe != "" {
+		return "A template request takes no bundle, recipe or settings. Nothing was run."
+	}
+	if req.Action == "add" && req.Template == nil {
+		return "The template request carries no plan, so nothing was run."
+	}
+	if req.Action == "remove" && req.Template != nil {
+		return "A remove request carries no plan, so nothing was run."
+	}
+	return ""
+}
+
+// runRecipe runs a checked recipe or template request under the installer
+// lock.
 func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest) error {
 	unlock, err := fileLock(a.dir)(bundles.InstallLock)
 	if err != nil {
@@ -151,11 +192,20 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 	if err != nil {
 		return err
 	}
-	res, err := runner.Run(ctx, req)
+	var res engine.Result
+	if req.Kind == "template" {
+		res, err = runner.RunTemplate(ctx, req)
+	} else {
+		res, err = runner.Run(ctx, req)
+	}
 	if err != nil {
 		return err
 	}
 	switch {
+	case req.Kind == "template" && req.Action == "remove":
+		fmt.Fprintln(io.Stdout, "The install's cluster part is removed.")
+	case req.Kind == "template" && len(res.URLs) > 0:
+		fmt.Fprintf(io.Stdout, "The cluster part is ready; the first build puts the code at %s\n", strings.Join(res.URLs, ", "))
 	case len(res.URLs) > 0:
 		fmt.Fprintf(io.Stdout, "The app is ready at %s\n", strings.Join(res.URLs, ", "))
 	case res.Private:

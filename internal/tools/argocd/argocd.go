@@ -54,7 +54,9 @@ type deployArgs struct {
 	Path      string `json:"path"`
 	Namespace string `json:"namespace"`
 	Revision  string `json:"revision"`
-	Timeout   int    `json:"timeout_seconds"`
+	// Project is the ArgoCD project (app_create); "" is the default one.
+	Project string `json:"project"`
+	Timeout int    `json:"timeout_seconds"`
 	// OldTimeout is the former name of the argument.
 	OldTimeout int `json:"timeout"`
 }
@@ -81,6 +83,12 @@ func (a *deployArgs) validate() error {
 	}
 	if strings.ContainsAny(a.Revision, " \t\n") || len(a.Revision) > 200 {
 		return fmt.Errorf("revision must be a branch or tag name")
+	}
+	if a.Project == "" {
+		a.Project = "default"
+	}
+	if !namePattern.MatchString(a.Project) || len(a.Project) > 63 {
+		return fmt.Errorf("project must be an ArgoCD project name: lower-case letters, digits and dashes, at most 63 characters")
 	}
 	if a.Timeout <= 0 {
 		a.Timeout = a.OldTimeout
@@ -117,7 +125,19 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 		if err := a.validate(); err != nil {
 			return nil, err
 		}
+		if a.Project != "default" {
+			return nil, fmt.Errorf("deploy_and_wait uses the default project; create an application in another project with app_create")
+		}
 		return c.deployAndWait(ctx, a)
+	case "app_create":
+		var a deployArgs
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if err := a.validate(); err != nil {
+			return nil, err
+		}
+		return c.create(ctx, a)
 	case "app_history", "app_rollback", "app_autosync":
 		var a appArgs
 		if err := decodeArgs(raw, &a); err != nil {
@@ -244,6 +264,67 @@ type appStatus struct {
 	} `json:"status"`
 }
 
+// application is the ArgoCD application a validated deployArgs asks for.
+// In a project other than the default one the namespace is not created by
+// ArgoCD: a project's namespace is made by Hatchyard, and the project may
+// not hold cluster-wide kinds.
+func application(a deployArgs) map[string]any {
+	opts := []string{"CreateNamespace=true", "RespectIgnoreDifferences=true"}
+	if a.Project != "default" {
+		opts = []string{"RespectIgnoreDifferences=true"}
+	}
+	return map[string]any{
+		"metadata": map[string]any{"name": a.Name},
+		"spec": map[string]any{
+			"project":           a.Project,
+			"source":            map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision},
+			"destination":       map[string]any{"server": "https://kubernetes.default.svc", "namespace": a.Namespace},
+			"syncPolicy":        map[string]any{"automated": map[string]any{"prune": false, "selfHeal": true}, "syncOptions": opts},
+			"ignoreDifferences": []map[string]any{{"group": "", "kind": "Service", "jsonPointers": []string{"/spec/selector"}}},
+		},
+	}
+}
+
+// create makes the application, once: the project must exist, and an
+// application already there with the same project, repository and
+// namespace is fine (a retry); one with others is refused.
+func (c *client) create(ctx context.Context, a deployArgs) (json.RawMessage, error) {
+	status, _, err := c.do(ctx, "GET", "/api/v1/projects/"+url.PathEscape(a.Project), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status == 404 {
+		return nil, fmt.Errorf("ArgoCD has no project called %s; it must exist before an application can use it", a.Project)
+	}
+	path := "/api/v1/applications/" + url.PathEscape(a.Name)
+	status, existing, err := c.do(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != 404 {
+		var cur struct {
+			Spec struct {
+				Project string `json:"project"`
+				Source  struct {
+					RepoURL string `json:"repoURL"`
+				} `json:"source"`
+				Destination struct {
+					Namespace string `json:"namespace"`
+				} `json:"destination"`
+			} `json:"spec"`
+		}
+		json.Unmarshal(existing, &cur)
+		if cur.Spec.Project != a.Project || cur.Spec.Source.RepoURL != a.RepoURL || cur.Spec.Destination.Namespace != a.Namespace {
+			return nil, fmt.Errorf("ArgoCD already has an application called %s that deploys something else; choose another name", a.Name)
+		}
+		return json.Marshal(map[string]any{"name": a.Name, "created": false, "project": a.Project, "namespace": a.Namespace})
+	}
+	if _, _, err := c.do(ctx, "POST", "/api/v1/applications", application(a)); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"name": a.Name, "created": true, "project": a.Project, "namespace": a.Namespace})
+}
+
 func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessage, error) {
 	path := "/api/v1/applications/" + url.PathEscape(a.Name)
 	status, existing, err := c.do(ctx, "GET", path, nil)
@@ -260,17 +341,7 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		syncing = cur.Status.OperationState.Phase == "Running"
 	}
 	if status == 404 {
-		app := map[string]any{
-			"metadata": map[string]any{"name": a.Name},
-			"spec": map[string]any{
-				"project":           "default",
-				"source":            map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision},
-				"destination":       map[string]any{"server": "https://kubernetes.default.svc", "namespace": a.Namespace},
-				"syncPolicy":        map[string]any{"automated": map[string]any{"prune": false, "selfHeal": true}, "syncOptions": []string{"CreateNamespace=true", "RespectIgnoreDifferences=true"}},
-				"ignoreDifferences": []map[string]any{{"group": "", "kind": "Service", "jsonPointers": []string{"/spec/selector"}}},
-			},
-		}
-		if _, _, err := c.do(ctx, "POST", "/api/v1/applications", app); err != nil {
+		if _, _, err := c.do(ctx, "POST", "/api/v1/applications", application(a)); err != nil {
 			return nil, err
 		}
 		created = true

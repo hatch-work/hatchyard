@@ -45,6 +45,7 @@ func (t testTemplate) Components() []component {
 
 func TestMarketplaceSectionsInOrder(t *testing.T) {
 	e, a, _, id := marketSetup(t)
+	e.srv.templates = nil // the empty list first; the shipped ones are in templates_test.go
 	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
 	tpl, blocks, platform := strings.Index(body, ">Templates</h2>"), strings.Index(body, ">Building blocks</h2>"), strings.Index(body, ">Platform</h2>")
 	if tpl < 0 || blocks < tpl || platform < blocks {
@@ -133,6 +134,7 @@ func TestAppPageSaysWhatItCanAccess(t *testing.T) {
 
 func TestTemplatePageListsEveryComponent(t *testing.T) {
 	e, a, _, id := marketSetup(t)
+	e.srv.templates = nil
 	if rec := a.do("GET", "/installs/"+id+"/market/templates/website", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("no templates yet: %d", rec.Code)
 	}

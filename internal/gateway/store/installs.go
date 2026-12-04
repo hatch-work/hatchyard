@@ -25,17 +25,17 @@ func (s *Store) InstallID(newID string) (string, error) {
 	return id, err
 }
 
-const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe`
+const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json`
 
 func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, error) {
 	var r model.InstallRequest
-	var set, created, updated string
+	var set, created, updated, payload string
 	var purge int
 	var lease sql.NullInt64
 	var finished, started, beat sql.NullString
 	if err := row.Scan(&r.ID, &r.Nonce, &r.Action, &r.Bundle, &set, &purge, &r.RequestedBy, &r.KeyName, &r.State,
 		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished, &started, &beat,
-		&r.Kind, &r.App, &r.Recipe); err != nil {
+		&r.Kind, &r.App, &r.Recipe, &payload); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r, ErrNotFound
 		}
@@ -44,6 +44,12 @@ func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, err
 	r.Set = map[string]string{}
 	if err := json.Unmarshal([]byte(set), &r.Set); err != nil {
 		return r, fmt.Errorf("request %s set: %w", r.ID, err)
+	}
+	if payload != "" {
+		r.Template = &model.TemplateWork{}
+		if err := json.Unmarshal([]byte(payload), r.Template); err != nil {
+			return r, fmt.Errorf("request %s template work: %w", r.ID, err)
+		}
 	}
 	r.Purge = purge == 1
 	r.CreatedAt, _ = time.Parse(timeLayout, created)
@@ -90,13 +96,21 @@ func (s *Store) InsertInstallRequest(r model.InstallRequest) error {
 	if kind == "" {
 		kind = "bundle"
 	}
-	if kind == "recipe" {
+	if kind == "recipe" || kind == "template" {
 		target = "app:" + r.App
 	}
-	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	payload := ""
+	if r.Template != nil {
+		b, err := json.Marshal(r.Template)
+		if err != nil {
+			return err
+		}
+		payload = string(b)
+	}
+	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Nonce, r.Action, r.Bundle, string(sj), purge, r.RequestedBy, r.KeyName, r.State, fmtTime(r.CreatedAt), fmtTime(r.CreatedAt),
-		kind, r.App, r.Recipe, target)
+		kind, r.App, r.Recipe, target, payload)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.target") {
 		return ErrOpenRequest
 	}

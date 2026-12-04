@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -249,20 +250,30 @@ certificate. Never add a host in deploy/.
 // Ingress from Git (Ruling T10). They carry no ArgoCD tracking label, so
 // ArgoCD never prunes them.
 func HostIngresses(install, app string, hosts []string) (string, error) {
-	labels := map[string]string{"app.kubernetes.io/name": app, "app.kubernetes.io/part-of": install, "app.kubernetes.io/managed-by": "hatchyard"}
 	var docs []string
+	for _, ing := range HostIngressObjects(install, app, hosts, "traefik") {
+		b, err := ingress.YAML(ing)
+		if err != nil {
+			return "", err
+		}
+		docs = append(docs, string(b))
+	}
+	return strings.Join(docs, "---\n"), nil
+}
+
+// HostIngressObjects is HostIngresses as objects, with the stack's ingress
+// class: what the agent applies after checking the hosts again.
+func HostIngressObjects(install, app string, hosts []string, class string) []*networkingv1.Ingress {
+	labels := map[string]string{"app.kubernetes.io/name": app, "app.kubernetes.io/part-of": install, "app.kubernetes.io/managed-by": "hatchyard"}
+	var out []*networkingv1.Ingress
 	for i, h := range hosts {
 		name := app
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d", app, i+1)
 		}
-		ing, err := ingress.YAML(ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: "traefik"}))
-		if err != nil {
-			return "", err
-		}
-		docs = append(docs, string(ing))
+		out = append(out, ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: class}))
 	}
-	return strings.Join(docs, "---\n"), nil
+	return out
 }
 
 func anyMap(m map[string]string) map[string]any {

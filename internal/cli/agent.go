@@ -273,9 +273,12 @@ func (a *agent) loop(ctx context.Context) {
 
 // handle checks, runs and reports one request.
 func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
-	if req.Kind == "recipe" {
+	switch req.Kind {
+	case "recipe":
 		a.logf("request %s: %s app %s (%s)", req.ID, req.Action, req.App, req.Recipe)
-	} else {
+	case "template":
+		a.logf("request %s: %s template install %s", req.ID, req.Action, req.App)
+	default:
 		a.logf("request %s: %s %s", req.ID, req.Action, req.Bundle)
 	}
 	if req.InstallID != a.installID {
@@ -313,10 +316,18 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 func (a *agent) check(req gateway.InstallRequest) string {
 	switch req.Kind {
 	case "recipe":
+		if req.Template != nil {
+			return "A recipe request carries no template plan, so nothing was run."
+		}
 		return a.checkRecipe(req)
+	case "template":
+		return a.checkTemplate(req)
 	case "", "bundle":
+		if req.Template != nil {
+			return "A bundle request carries no template plan, so nothing was run."
+		}
 	default:
-		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle or recipe), so nothing was run.", req.Kind)
+		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe or template), so nothing was run.", req.Kind)
 	}
 	switch req.Action {
 	case "add", "upgrade", "remove":
@@ -400,7 +411,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 
 	var err error
 	switch {
-	case req.Kind == "recipe":
+	case req.Kind == "recipe" || req.Kind == "template":
 		rctx, cancel := start()
 		err = a.runRecipe(rctx, runIO, req)
 		cancel()

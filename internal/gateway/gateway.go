@@ -13,6 +13,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
 // Options tunes a Gateway. Zero values are the defaults from the spec.
@@ -78,6 +79,8 @@ type Gateway struct {
 
 	// Private setup sessions for manual apps (setup.go).
 	setup setupState
+	// The templates template installs may use (templates.go).
+	templates map[string]*templates.Template
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -91,6 +94,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 		return nil, err
 	}
 	if err := g.initRecipes(); err != nil {
+		return nil, err
+	}
+	if err := g.initTemplates(); err != nil {
 		return nil, err
 	}
 	g.api = g.newAPI()

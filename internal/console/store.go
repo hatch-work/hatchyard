@@ -254,6 +254,41 @@ ALTER TABLE stack_apps ADD COLUMN reveal_sealed BLOB;
 -- under the master key; NULL for an app installed before there was one.
 ALTER TABLE stack_apps ADD COLUMN setup_sealed BLOB;
 `,
+	`
+-- Template installs the console runs step by step. The plan (no values) and
+-- each step's state live here, so a restart carries on where it stopped.
+-- The key the steps call tools with is made for the install, sealed under
+-- the master key, and revoked when the install is done or fails for good.
+CREATE TABLE template_installs (
+  id          TEXT PRIMARY KEY,             -- 32 hex, the console's own
+  team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  stack_id    TEXT NOT NULL,                -- the gateway's install id
+  install_row TEXT NOT NULL,                -- the account's installs.id
+  account_id  INTEGER NOT NULL,             -- who started it; its install row is used
+  template    TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  app_id      TEXT NOT NULL,                -- the gateway's app id
+  plan_json   TEXT NOT NULL,
+  state       TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done', 'removing', 'removed')),
+  reason      TEXT NOT NULL DEFAULT '',
+  key_name    TEXT NOT NULL DEFAULT '',
+  key_sealed  BLOB,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  UNIQUE (stack_id, name)
+);
+CREATE TABLE template_steps (
+  install_id TEXT NOT NULL REFERENCES template_installs(id) ON DELETE CASCADE,
+  idx        INTEGER NOT NULL,
+  kind       TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  state      TEXT NOT NULL CHECK (state IN ('waiting', 'running', 'done', 'failed')),
+  detail     TEXT NOT NULL DEFAULT '',
+  ref        TEXT NOT NULL DEFAULT '',      -- a request id, commit or build queue id; never a value
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (install_id, idx)
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

@@ -131,6 +131,9 @@ func CheckAppName(name string) error {
 // CreateApp records a new app in state new. Nothing is deployed until a
 // recipe request is queued for it.
 func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (App, error) {
+	if in.Template != "" {
+		return g.createTemplateApp(ctx, keyName, in)
+	}
 	if err := CheckAppName(in.Name); err != nil {
 		return App{}, refuse(http.StatusBadRequest, "%s", err.Error())
 	}
@@ -320,6 +323,9 @@ func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
 // checkCredentialName splits "<need>.<field>" and checks the app's recipe
 // reads that field.
 func (g *Gateway) checkCredentialName(a App, name string) error {
+	if a.Template != "" {
+		return g.checkTemplateValueName(a, name)
+	}
 	r, err := g.recipe(a.Recipe)
 	if err != nil {
 		return err
@@ -401,6 +407,9 @@ func (g *Gateway) DeleteAppCredential(ctx context.Context, keyName, id, name str
 // missingCredentials lists the required credential fields the app has no
 // value for, as "<need>.<field>".
 func (g *Gateway) missingCredentials(a App) ([]string, error) {
+	if a.Template != "" {
+		return nil, refuse(http.StatusBadRequest, "%s is a template install; the console runs it", a.Name)
+	}
 	r, err := g.recipe(a.Recipe)
 	if err != nil {
 		return nil, err
@@ -640,6 +649,9 @@ func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 	a, err := g.GetApp(context.Background(), in.App)
 	if err != nil {
 		return err
+	}
+	if a.Template != "" {
+		return refuse(http.StatusBadRequest, "%s is a template install, which is run with kind template from the console", a.Name)
 	}
 	if in.Action == "publish" {
 		r, err := g.recipe(a.Recipe)

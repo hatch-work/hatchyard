@@ -1,0 +1,17 @@
+{{define "actions"}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Browse templates</a>{{end}}{{end}}
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">The templates installed on {{.Install.Name}}: whole projects with their code in Git, builds and deploys.</p>
+<section class="card">
+  {{if .TmplRows}}<div class="table-wrap"><table>
+    <tr><th>Name</th><th>Template</th><th>State</th></tr>
+    {{range .TmplRows}}<tr>
+      <td><a href="/installs/{{$.Install.ID}}/templates/{{.ID}}"><strong>{{.Name}}</strong></a></td>
+      <td>{{.Template}}</td>
+      <td><span class="pill pill-{{tone .State}}">{{.State}}</span></td>
+    </tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty">
+    <p>No templates are installed on this stack yet.</p>
+    <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
+  </div>{{end}}
+</section>{{end}}

@@ -1,0 +1,599 @@
+package console
+
+// Installing a stack template from the marketplace (Ruling T6 of
+// docs/specs/2026-12-04-hatchyard-templates.md). The form asks for a name,
+// the template's inputs and its credentials (the vault pickers the app
+// pages use), and shows the plan in plain words. Installing checks it all,
+// records the install on the stack (a gateway app of kind template), sends
+// its values, and writes the plan's steps to the console's database; the
+// runner (templates_run.go) carries them out.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/templates"
+	"github.com/hatch-work/hatchyard/internal/vault"
+)
+
+// maxInputValue caps one input's value.
+const maxInputValue = 4096
+
+// templateView is what the template pages draw.
+type templateView struct {
+	Template, Title, Summary string
+	InstallName              string
+	Action                   string
+	Inputs                   []templateInput
+	Plan                     []string
+	Notes                    []string
+	Blocked                  string
+	// One install's progress.
+	ID      string
+	State   string
+	Reason  string
+	Steps   []templateStepRow
+	Done    string
+	Running bool
+	Failed  bool
+	Removed bool
+}
+
+type templateInput struct {
+	Input, Label, Describe, Value string
+	Secret, Required              bool
+}
+
+type templateStepRow struct {
+	Title, State, Detail string
+}
+
+// templateRow is one install in the stack's list.
+type templateRow struct {
+	ID, Name, Template, State string
+}
+
+func (s *Server) shippedTemplate(name string) (*templates.Template, bool) {
+	t, ok := s.tmpls[name]
+	return t, ok
+}
+
+// templateDomain is the stack's domain, which public hosts are under.
+func (s *Server) templateDomain(in *Install) string {
+	if s.stackDomain != nil {
+		return s.stackDomain(in)
+	}
+	d, _ := stackDomainOf(in.URL)
+	return d
+}
+
+// planTemplate plans the template for the stack as it is now. blocked is a
+// plain sentence when the plan cannot run yet.
+func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install, c *client.Client, t *templates.Template, name string) (*templates.Plan, string, error) {
+	bundles, err := c.ListBundles(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	apps, err := c.ListApps(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform}
+	for _, b := range bundles {
+		pin.Installed = append(pin.Installed, b.Name)
+	}
+	for _, a := range apps {
+		pin.Taken.Apps = append(pin.Taken.Apps, a.Name)
+	}
+	all, err := s.vault.List(ctx, member(r))
+	if err != nil {
+		return nil, "", err
+	}
+	for _, cr := range all {
+		if !cr.Orphaned() && s.vault.Can(member(r), vault.ActionBind, cr) {
+			pin.Vault = append(pin.Vault, cr.Type)
+		}
+	}
+	p, err := t.Plan(pin)
+	if err != nil {
+		return nil, sentence(err.Error()), nil
+	}
+	var missing []string
+	for _, st := range p.Steps {
+		if st.Kind == templates.StepPlatform {
+			missing = append(missing, platformTitles[st.Bundle]+orName(st.Bundle))
+		}
+	}
+	if len(missing) > 0 {
+		return p, "This template runs on " + strings.Join(missing, ", ") + ", which this stack does not have yet. Install them from the Platform section of the marketplace first.", nil
+	}
+	for _, st := range p.Steps {
+		if st.Blocked != "" {
+			return p, sentence(st.Blocked), nil
+		}
+		if st.Kind == templates.StepRepo && st.Repo.Starter == "" {
+			return p, "This template's starter code comes from another Git repository, which the console cannot copy yet.", nil
+		}
+	}
+	return p, "", nil
+}
+
+func orName(bundle string) string {
+	if platformTitles[bundle] == "" {
+		return bundle
+	}
+	return ""
+}
+
+// planWords is the plan in plain words: what installing does.
+func planWords(p *templates.Plan) []string {
+	var out []string
+	for _, st := range p.Steps {
+		if st.Title != "" {
+			out = append(out, st.Title)
+		}
+	}
+	return out
+}
+
+func (s *Server) templateInstallPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	t, ok := s.shippedTemplate(r.PathValue("template"))
+	if !ok {
+		s.message(w, http.StatusNotFound, "Template not in the marketplace", "There is no template by that name in the marketplace.")
+		return
+	}
+	if !s.canDeploy(r) {
+		s.deployRefused(w)
+		return
+	}
+	s.renderTemplateNew(w, r, in, t, http.StatusOK, "", nil)
+}
+
+func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *Install, t *templates.Template, status int, errMsg string, form url.Values) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	name := t.Name
+	if form != nil {
+		name = strings.TrimSpace(form.Get("name"))
+	}
+	v := templateView{Template: t.Name, Title: templateItem{t: t}.Title(), Summary: t.Summary, InstallName: name,
+		Action: "/installs/" + in.ID + "/market/templates/" + url.PathEscape(t.Name) + "/install"}
+	for _, n := range t.InputOrder {
+		ti := t.Inputs[n]
+		f := templateInput{Input: "input." + n, Label: inputLabel(n), Describe: ti.Describe, Secret: ti.Secret, Required: ti.Default == nil}
+		if !ti.Secret {
+			if ti.Default != nil {
+				f.Value = *ti.Default
+			}
+			if form != nil {
+				f.Value = form.Get(f.Input)
+			}
+		}
+		v.Inputs = append(v.Inputs, f)
+	}
+	rec := templateNeeds(t)
+	var picked map[string]string
+	if form != nil {
+		picked = map[string]string{}
+		for _, n := range rec.Needs {
+			picked[n.As] = form.Get("cred." + n.As)
+		}
+	}
+	needs, err := s.needFields(r, rec, "", nil, picked)
+	if err != nil {
+		panic(err)
+	}
+	if c, ok := s.installClient(in); !ok {
+		v.Blocked = keyUnreadable
+	} else {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
+		defer cancel()
+		planName := name
+		if templates.CheckInstallName(planName) != nil {
+			planName = t.Name
+		}
+		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName)
+		switch {
+		case err != nil:
+			v.Blocked = gatewayReadProblem(err)
+		default:
+			v.Blocked = blocked
+			if p != nil {
+				v.Plan, v.Notes = planWords(p), p.Notes
+			}
+		}
+	}
+	p := page{Title: "Install " + v.Title, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
+		NeedFields: needs, CanDeploy: true, MaxAppName: gateway.MaxAppName, Tmpl: &v}
+	for _, f := range needs {
+		p.Blocked = p.Blocked || f.Blocked
+	}
+	s.render(w, status, "template_new", p)
+}
+
+// readTemplateInputs checks the posted inputs. It writes nothing.
+func readTemplateInputs(t *templates.Template, form url.Values) (map[string]string, string) {
+	out := map[string]string{}
+	for _, n := range t.InputOrder {
+		ti := t.Inputs[n]
+		v := strings.TrimSpace(form.Get("input." + n))
+		label := inputLabel(n)
+		if v == "" {
+			if ti.Default == nil {
+				return nil, label + " is needed."
+			}
+			continue
+		}
+		if len(v) > maxInputValue {
+			return nil, fmt.Sprintf("%s is longer than %d characters.", label, maxInputValue)
+		}
+		if strings.ContainsAny(v, "\x00\r") {
+			return nil, label + " holds characters it may not."
+		}
+		if ti.Pattern != "" {
+			re, err := regexp.Compile("^(?:" + ti.Pattern + ")$")
+			if err != nil || !re.MatchString(v) {
+				return nil, label + " is not in the form the template asks for."
+			}
+		}
+		out[n] = v
+	}
+	return out, ""
+}
+
+func newTemplateID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Install) {
+	t, ok := s.shippedTemplate(r.PathValue("template"))
+	if !ok {
+		s.message(w, http.StatusNotFound, "Template not in the marketplace", "There is no template by that name in the marketplace. Nothing was installed.")
+		return
+	}
+	if !s.canDeploy(r) {
+		s.deployRefused(w)
+		return
+	}
+	st := stateOf(r)
+	m := member(r)
+	again := func(status int, msg string) { s.renderTemplateNew(w, r, in, t, status, msg, r.PostForm) }
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	if err := templates.CheckInstallName(name); err != nil {
+		again(http.StatusBadRequest, sentence(err.Error())+" Nothing was installed.")
+		return
+	}
+	inputs, bad := readTemplateInputs(t, r.PostForm)
+	if bad != "" {
+		again(http.StatusBadRequest, bad+" Nothing was installed.")
+		return
+	}
+	rec := templateNeeds(t)
+	picks, bad, err := s.readNeeds(r, rec, "", nil)
+	if err != nil {
+		panic(err)
+	}
+	if bad != "" {
+		again(http.StatusBadRequest, bad+" Nothing was installed.")
+		return
+	}
+	for _, p := range picks {
+		if p.ask {
+			again(http.StatusBadRequest, "A template install cannot wait for a credential's owner yet. Pick one you can use, or ask its owner to share it first. Nothing was installed.")
+			return
+		}
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		again(http.StatusInternalServerError, keyUnreadable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*gatewayTimeout)
+	defer cancel()
+	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name)
+	if err != nil {
+		again(http.StatusBadGateway, gatewayReadProblem(err)+" Nothing was installed.")
+		return
+	}
+	if blocked != "" {
+		again(http.StatusConflict, blocked+" Nothing was installed.")
+		return
+	}
+	if _, err := templates.PlanWork(plan); err != nil {
+		again(http.StatusInternalServerError, "The plan could not be made ready for the stack: "+sentence(err.Error())+" Nothing was installed.")
+		return
+	}
+	planJSON, err := json.Marshal(plan)
+	if err != nil {
+		panic(err)
+	}
+
+	// Then write: the install on the stack, the team's record, the values,
+	// the steps.
+	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Template: t.Name, CreatedBy: "console:" + normalizeEmail(st.account.Email)})
+	if err != nil {
+		status, msg := appGatewayProblem(err)
+		again(status, msg+" Nothing was installed.")
+		return
+	}
+	if !isInstallID(a.ID) || a.Template != t.Name {
+		again(http.StatusBadGateway, "The gateway recorded the install but answered in a way this console does not understand. Look at the stack's apps.")
+		return
+	}
+	ref := appRef(in.InstallID, a.ID)
+	var bound []string
+	fail := func(status int, msg string) { again(status, msg+" "+s.undoCreate(r, in, c, a, bound)) }
+	fp, ok := s.keyFingerprint(in)
+	if !ok {
+		fail(http.StatusInternalServerError, keyUnreadable)
+		return
+	}
+	if err := s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
+		AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()}); err != nil {
+		if errors.Is(err, errAppTaken) {
+			s.audit(m.AccountID, "app_create_id_reused", "stack "+in.InstallID+" app "+a.ID)
+			again(http.StatusConflict, "The stack answered with an app id this console already has for another app, so nothing more was done. Check the stack's apps.")
+			return
+		}
+		panic(err)
+	}
+	chosen := map[string]string{}
+	for _, p := range picks {
+		if p.none {
+			continue
+		}
+		if err := s.vault.Bind(r.Context(), m, p.credID, ref); err != nil {
+			fail(http.StatusForbidden, "A credential you picked cannot be used for this install.")
+			return
+		}
+		chosen[p.need.As] = p.credID
+		bound = append(bound, p.credID)
+	}
+	push, missing, err := s.planPush(ctx, m.TeamID, ref, rec, a, chosen, nil)
+	if err == nil && len(missing) > 0 {
+		err = errors.New("missing")
+	}
+	if err != nil {
+		status, msg := pushProblem(err, missing)
+		fail(status, msg)
+		return
+	}
+	for _, n := range t.InputOrder {
+		if v, ok := inputs[n]; ok {
+			push.puts = append(push.puts, pushItem{gateway.TemplateInputNeed + "." + n, v})
+		}
+	}
+	clear(inputs)
+	if _, err := execPush(ctx, c, a.ID, &push); err != nil {
+		status, msg := appGatewayProblem(err)
+		fail(status, msg)
+		return
+	}
+	if err := s.store.SetAppCreds(m.TeamID, in.InstallID, a.ID, credRows(chosen, m.AccountID, s.now())); err != nil {
+		panic(err)
+	}
+	now := s.now()
+	ti := templateInstall{ID: newTemplateID(), TeamID: m.TeamID, StackID: in.InstallID, InstallRow: in.ID, AccountID: m.AccountID,
+		Template: t.Name, Name: name, AppID: a.ID, PlanJSON: string(planJSON), State: "running", CreatedAt: now, UpdatedAt: now}
+	if err := s.store.InsertTemplateInstall(ti, installSteps(plan)); err != nil {
+		if errors.Is(err, errTemplateTaken) {
+			fail(http.StatusConflict, "Your team already has an install called "+name+" on this stack.")
+			return
+		}
+		panic(err)
+	}
+	s.audit(st.account.ID, "template_install_started", "stack "+in.InstallID+" template "+t.Name+" install "+ti.ID)
+	http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
+}
+
+// Runner step kinds.
+const (
+	runCluster   = "cluster"
+	runRepo      = "repo"
+	runDeploy    = "deploy"
+	runBuild     = "build"
+	runUndeploy  = "undeploy"
+	runUncluster = "uncluster"
+	runForget    = "forget"
+)
+
+// installSteps are the runner's steps for a plan: the cluster part first
+// (namespace, project, recipe components, settings, addresses: one
+// template request), then the repository, the ArgoCD applications and the
+// first builds.
+func installSteps(p *templates.Plan) []templateStep {
+	var parts []string
+	for _, st := range p.Steps {
+		if st.Kind == templates.StepComponents {
+			for _, a := range st.Components.Apps {
+				parts = append(parts, a.Component)
+			}
+		}
+	}
+	title := "Prepare the install's own space on the server, its settings and its address"
+	if len(parts) > 0 {
+		title = "Prepare the install's own space on the server with its " + strings.Join(parts, ", ") + ", its settings and its address"
+	}
+	out := []templateStep{{Idx: 0, Kind: runCluster, Title: title, State: "waiting"}}
+	add := func(kind, title string) {
+		out = append(out, templateStep{Idx: len(out), Kind: kind, Title: title, State: "waiting"})
+	}
+	for _, st := range p.Steps {
+		switch st.Kind {
+		case templates.StepRepo:
+			add(runRepo, st.Title)
+		case templates.StepDeploy:
+			add(runDeploy, st.Title)
+		case templates.StepBuild:
+			add(runBuild, st.Title)
+		}
+	}
+	return out
+}
+
+// removeSteps are the runner's steps for taking an install away. The
+// repository stays: it is the team's code.
+func removeSteps(purge bool) []templateStep {
+	what := "Remove the install's space on the server; its data is kept for a week"
+	if purge {
+		what = "Remove the install's space on the server and delete its data"
+	}
+	return []templateStep{
+		{Idx: 0, Kind: runUndeploy, Title: "Stop ArgoCD deploying the install", State: "waiting"},
+		{Idx: 1, Kind: runUncluster, Title: what, State: "waiting", Ref: map[bool]string{true: "purge", false: ""}[purge]},
+		{Idx: 2, Kind: runForget, Title: "Forget the install's record and credentials", State: "waiting"},
+	}
+}
+
+// --- pages ---
+
+// loadTemplateInstall loads the team's install named by {tinst} on in.
+func (s *Server) loadTemplateInstall(w http.ResponseWriter, r *http.Request, in *Install) (templateInstall, bool) {
+	ti, err := s.store.TemplateInstall(member(r).TeamID, in.InstallID, r.PathValue("tinst"))
+	if errors.Is(err, ErrNotFound) {
+		s.message(w, http.StatusNotFound, "Install not found", "There is no template install at this address on this stack.")
+		return ti, false
+	}
+	if err != nil {
+		panic(err)
+	}
+	return ti, true
+}
+
+func (s *Server) templatesPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	list, err := s.store.TemplateInstalls(member(r).TeamID, in.InstallID)
+	if err != nil {
+		panic(err)
+	}
+	var rows []templateRow
+	for _, ti := range list {
+		rows = append(rows, templateRow{ID: ti.ID, Name: ti.Name, Template: ti.Template, State: ti.State})
+	}
+	s.render(w, http.StatusOK, "templates", page{Title: "Template installs", Account: st.account, CSRF: st.session.CSRF, Install: &row,
+		TmplRows: rows, CanDeploy: s.canDeploy(r)})
+}
+
+func (s *Server) templateRunPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	ti, ok := s.loadTemplateInstall(w, r, in)
+	if !ok {
+		return
+	}
+	s.renderTemplateRun(w, r, in, ti, http.StatusOK, "")
+}
+
+func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *Install, ti templateInstall, status int, errMsg string) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	steps, err := s.store.TemplateSteps(ti.ID)
+	if err != nil {
+		panic(err)
+	}
+	v := templateView{ID: ti.ID, Template: ti.Template, InstallName: ti.Name, State: ti.State, Reason: ti.Reason,
+		Running: ti.State == "running" || ti.State == "removing", Failed: ti.State == "failed", Removed: ti.State == "removed"}
+	if t, ok := s.shippedTemplate(ti.Template); ok {
+		v.Title = templateItem{t: t}.Title()
+	}
+	for _, sp := range steps {
+		v.Steps = append(v.Steps, templateStepRow{Title: sp.Title, State: sp.State, Detail: sp.Detail})
+	}
+	if ti.State == "done" {
+		var p templates.Plan
+		if json.Unmarshal([]byte(ti.PlanJSON), &p) == nil {
+			v.Done = p.Done
+		}
+	}
+	s.render(w, status, "template_run", page{Title: ti.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
+		Tmpl: &v, Refresh: v.Running, CanDeploy: s.canDeploy(r)})
+}
+
+func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canDeploy(r) {
+		s.deployRefused(w)
+		return
+	}
+	ti, ok := s.loadTemplateInstall(w, r, in)
+	if !ok {
+		return
+	}
+	if ti.State != "failed" {
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "Only an install that stopped on a failed step can be tried again.")
+		return
+	}
+	steps, err := s.store.TemplateSteps(ti.ID)
+	if err != nil {
+		panic(err)
+	}
+	for _, sp := range steps {
+		if sp.State == "failed" {
+			// A failed build or cluster request starts over; the others
+			// carry on from what they recorded.
+			ref := sp.Ref
+			if sp.Kind == runBuild || sp.Kind == runCluster || sp.Kind == runUncluster {
+				ref = keepPurge(sp)
+			}
+			if err := s.store.SetTemplateStep(ti.ID, sp.Idx, "waiting", "", ref, s.now()); err != nil {
+				panic(err)
+			}
+		}
+	}
+	state := "running"
+	for _, sp := range steps {
+		if sp.Kind == runUndeploy {
+			state = "removing"
+		}
+	}
+	if err := s.store.SetTemplateState(ti.ID, state, "", s.now()); err != nil {
+		panic(err)
+	}
+	s.audit(member(r).AccountID, "template_install_retried", "stack "+in.InstallID+" install "+ti.ID)
+	http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
+}
+
+func keepPurge(sp templateStep) string {
+	if sp.Kind == runUncluster && strings.HasPrefix(sp.Ref, "purge") {
+		return "purge"
+	}
+	return ""
+}
+
+func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canDeploy(r) {
+		s.deployRefused(w)
+		return
+	}
+	ti, ok := s.loadTemplateInstall(w, r, in)
+	if !ok {
+		return
+	}
+	if !slices.Contains([]string{"done", "failed"}, ti.State) {
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "The install is still running its steps. Wait until it is done or has stopped, then remove it.")
+		return
+	}
+	purge := r.PostForm.Get("purge") != ""
+	if r.PostForm.Get("confirm") != ti.Name {
+		s.renderTemplateRun(w, r, in, ti, http.StatusBadRequest, "Nothing was removed. To remove "+ti.Name+", type its name, "+ti.Name+", exactly.")
+		return
+	}
+	if err := s.store.ReplaceTemplateSteps(ti.ID, "removing", removeSteps(purge), s.now()); err != nil {
+		panic(err)
+	}
+	s.audit(member(r).AccountID, "template_install_remove", fmt.Sprintf("stack %s install %s purge %t", in.InstallID, ti.ID, purge))
+	http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
+}

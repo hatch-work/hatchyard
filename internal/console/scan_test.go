@@ -260,6 +260,16 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
+	// The sealed keys of template installs.
+	if rows, err := db.Query(`SELECT key_sealed FROM template_installs WHERE key_sealed IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var b []byte
+			if rows.Scan(&b) == nil && len(b) > 0 {
+				blobs = append(blobs, b)
+			}
+		}
+		rows.Close()
+	}
 	// Each sealed credential field, and the stored JSON whole.
 	if rows, err := db.Query(`SELECT sealed_fields FROM credentials`); err == nil {
 		for rows.Next() {

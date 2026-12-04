@@ -121,6 +121,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		t.Fatalf("install an app: %d %s", rec.Code, rec.Body.String())
 	}
 	appID := g.apps[0].ID
+	tinst := addTemplateInstallRow(t, e, acctA, id, appID)
 	if rec := a.createKey(id, "claude", "gitea:read"); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
 		t.Fatalf("create key: %d", rec.Code)
 	}
@@ -156,6 +157,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"{app}", appID,
 			"{id}", id,
 			"{rid}", rid,
+			"{tinst}", tinst,
 			"{name}", "claude",
 			"{token}", unknownToken,
 			"{recipe}", "uptime-kuma",

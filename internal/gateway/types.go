@@ -49,4 +49,9 @@ type (
 	AppLogin          = model.AppLogin
 	SetupSession      = model.SetupSession
 	SetupSessionInput = model.SetupSessionInput
+	TemplateWork      = model.TemplateWork
+	TemplateQuota     = model.TemplateQuota
+	TemplateApp       = model.TemplateApp
+	TemplateEnv       = model.TemplateEnv
+	TemplateHosts     = model.TemplateHosts
 )

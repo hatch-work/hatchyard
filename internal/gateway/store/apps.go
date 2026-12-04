@@ -14,7 +14,7 @@ import (
 // ErrAppTaken is a second app with the same name (or namespace).
 var ErrAppTaken = errors.New("an app with that name exists")
 
-const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json`
+const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template`
 
 // scanApp reads one app row. The hash key is returned beside the app, never
 // inside it, so an App can be written to any answer without leaking it.
@@ -23,7 +23,7 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	var cfg, hosts, extra, created, updated, hashKey string
 	var placed, kept int
 	if err := row.Scan(&a.ID, &a.Name, &a.Recipe, &a.RecipeVersion, &a.RecipeRevision, &a.RecipeSHA256, &a.Namespace, &a.Size,
-		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept, &extra); err != nil {
+		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept, &extra, &a.Template); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return a, "", ErrNotFound
 		}
@@ -65,9 +65,9 @@ func (s *Store) InsertApp(a model.App, hashKey string) error {
 		extra = []string{}
 	}
 	ej, _ := json.Marshal(extra)
-	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
-		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej))
+		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.Template)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: apps.") {
 		return ErrAppTaken
 	}

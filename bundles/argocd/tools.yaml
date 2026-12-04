@@ -37,13 +37,13 @@
       namespace: { type: string, description: "The namespace to deploy into; it is created if missing" }
       revision: { type: string, description: "Branch or tag, default main" }
       source_repo: { type: string, description: "The Gitea repository whose pushes the Jenkins pipeline deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named <org>-<repo> (<org>-<repo>-<component> for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch." }
-    required: [name, repo_url, path, namespace]
+      project: { type: string, description: "The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace" }
+    required: [name, repo_url, path, namespace, project]
   upstream:
-    kind: http
-    method: POST
-    url: "https://{{ .Host }}/api/v1/applications"
-    body: '{"metadata":{"name":"{name}","annotations":{"hatchyard.dev/source-repo":"{source_repo}"}},"spec":{"project":"default","source":{"repoURL":"{repo_url}","path":"{path}","targetRevision":"{revision}"},"destination":{"server":"https://kubernetes.default.svc","namespace":"{namespace}"},"syncPolicy":{"automated":{"prune":false,"selfHeal":true},"syncOptions":["CreateNamespace=true","RespectIgnoreDifferences=true"]},"ignoreDifferences":[{"group":"","kind":"Service","jsonPointers":["/spec/selector"]}]}}'
-    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+    kind: argocd
+    op: app_create
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
 
 - name: app_sync
   description: Tell ArgoCD to apply the repository's current state to the cluster now.

@@ -1,0 +1,38 @@
+{{define "content"}}{{template "stacktabs" .}}
+<p class="lead">{{.Tmpl.Summary}} It is set up on {{.Install.Name}} step by step; you can watch each step and leave the page while it runs.</p>
+<section class="card card-narrow">
+<form method="post" action="{{.Tmpl.Action}}" class="form" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="field">
+    <label for="tmpl-name">Name</label>
+    <input id="tmpl-name" type="text" name="name" value="{{.Tmpl.InstallName}}" maxlength="{{.MaxAppName}}" required aria-describedby="tmpl-name-help">
+    <p class="help" id="tmpl-name-help">Lower-case letters, digits and dashes, starting with a letter. It names the repository and becomes the site's address.</p>
+  </div>
+  {{if .Tmpl.Inputs}}<fieldset>
+    <legend>Settings</legend>
+    <div class="form">{{range .Tmpl.Inputs}}<div class="field">
+      <label for="{{.Input}}">{{.Label}}</label>
+      {{if .Secret}}<input id="{{.Input}}" type="password" name="{{.Input}}" autocomplete="new-password"{{if .Required}} required{{end}}>{{else}}<input id="{{.Input}}" type="text" name="{{.Input}}" value="{{.Value}}"{{if .Required}} required{{end}}>{{end}}
+      {{if .Describe}}<p class="help">{{.Describe}}{{if .Secret}} It is sent to the stack and never shown again.{{end}}</p>{{else if .Secret}}<p class="help">It is sent to the stack and never shown again.</p>{{end}}
+    </div>
+    {{end}}</div>
+  </fieldset>{{end}}
+  {{if .NeedFields}}<fieldset>
+    <legend>Credentials</legend>
+    <div class="form">{{template "needs" .}}</div>
+  </fieldset>{{end}}
+  {{if .Tmpl.Plan}}<fieldset>
+    <legend>What installing does</legend>
+    <ol class="steps">{{range .Tmpl.Plan}}<li>{{.}}</li>
+    {{end}}</ol>
+    {{range .Tmpl.Notes}}<p class="hint">{{.}}</p>
+    {{end}}
+  </fieldset>{{end}}
+  {{if .Tmpl.Blocked}}<p class="callout callout-warn">{{.Tmpl.Blocked}}</p>{{end}}
+  {{if .Blocked}}<p class="callout callout-warn">This template needs a credential your team does not have yet. Add one, then come back to install it.</p>{{end}}
+  <div class="btn-row">
+    <button type="submit"{{if or .Blocked .Tmpl.Blocked}} disabled{{end}}>Install {{.Tmpl.Title}}</button>
+    <a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market/templates/{{.Tmpl.Template}}">Back</a>
+  </div>
+</form>
+</section>{{end}}

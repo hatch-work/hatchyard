@@ -172,6 +172,10 @@ type InstallInput struct {
 	Set         map[string]string `json:"set,omitempty"`
 	Purge       bool              `json:"purge,omitempty"`
 	RequestedBy string            `json:"requested_by,omitempty"`
+	// Template is a {kind: template} add request's cluster work. The
+	// gateway and the agent both check it against the template built into
+	// the binary.
+	Template *TemplateWork `json:"template,omitempty"`
 }
 
 // InstallUpdate is what the agent reports on a request it holds.
@@ -183,14 +187,16 @@ type InstallUpdate struct {
 
 // InstallRequest is one queued request and where it stands.
 type InstallRequest struct {
-	ID          string            `json:"id"`
-	InstallID   string            `json:"install_id"`
-	Nonce       string            `json:"nonce"`
-	Kind        string            `json:"kind"` // bundle or recipe
-	Action      string            `json:"action"`
-	Bundle      string            `json:"bundle"`
-	App         string            `json:"app,omitempty"`    // a recipe request's app id
-	Recipe      string            `json:"recipe,omitempty"` // a recipe request's recipe@version, from the app record
+	ID        string `json:"id"`
+	InstallID string `json:"install_id"`
+	Nonce     string `json:"nonce"`
+	Kind      string `json:"kind"` // bundle or recipe
+	Action    string `json:"action"`
+	Bundle    string `json:"bundle"`
+	App       string `json:"app,omitempty"`    // a recipe request's app id
+	Recipe    string `json:"recipe,omitempty"` // a recipe request's recipe@version, from the app record
+	// Template is a template add request's cluster work.
+	Template    *TemplateWork     `json:"template,omitempty"`
 	Set         map[string]string `json:"set"`
 	Purge       bool              `json:"purge"`
 	RequestedBy string            `json:"requested_by"`
@@ -213,9 +219,13 @@ type InstallRequest struct {
 // gateway's secret store under the app, and only their names show here.
 type App struct {
 	// ID is the app's random id, used in every route and request.
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Recipe         string            `json:"recipe"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Recipe string `json:"recipe"`
+	// Template, for a template install, names the template built into the
+	// binary; Recipe is then empty. Its values are "input.<name>" for the
+	// template's inputs and "<type>.<field>" for its credentials.
+	Template       string            `json:"template,omitempty"`
 	RecipeVersion  string            `json:"recipe_version"`
 	RecipeRevision int               `json:"recipe_revision"`
 	RecipeSHA256   string            `json:"recipe_sha256"`
@@ -302,8 +312,11 @@ func (a App) URLs() []string {
 // AppInput is what the console (or an AI through apps.install) asks for
 // when it records an app.
 type AppInput struct {
-	Name      string            `json:"name"`
-	Recipe    string            `json:"recipe"`
+	Name   string `json:"name"`
+	Recipe string `json:"recipe"`
+	// Template records a template install instead of a recipe app; Recipe,
+	// Size, Config and ExtraHosts are then empty.
+	Template  string            `json:"template,omitempty"`
 	Size      string            `json:"size"`
 	Config    map[string]string `json:"config,omitempty"`
 	CreatedBy string            `json:"created_by,omitempty"`
