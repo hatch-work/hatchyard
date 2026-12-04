@@ -75,9 +75,9 @@ type Kube struct {
 	// rolloutWait is how long that restart gets to finish.
 	restartWait, rolloutWait time.Duration
 	// podLog reads the last lines of a pod's log, of the previous container
-	// when previous is set. Nil means the cluster's API. Tests replace it,
+	// when opts.Previous is set. Nil means the cluster's API. Tests replace it,
 	// because the fake client does not tell which pod a log request is for.
-	podLog func(ctx context.Context, ns, pod string, previous bool) ([]byte, error)
+	podLog func(ctx context.Context, ns, pod string, opts *corev1.PodLogOptions) ([]byte, error)
 }
 
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
@@ -464,7 +464,9 @@ func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.D
 	}
 
 	failed, reason := false, ""
+	watch := newPodWatch(k, ns, string(created.UID))
 	err = k.waitFor(ctx, func() (bool, error) {
+		watch.look(ctx)
 		got, err := jobs.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return false, err
@@ -487,7 +489,7 @@ func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.D
 		return timedOut(fmt.Errorf("could not check on setup job %s: %w", name, err))
 	}
 	if failed {
-		return k.jobFailure(ctx, created, reason)
+		return k.jobFailure(ctx, created, reason, watch)
 	}
 	return nil
 }
@@ -518,7 +520,7 @@ func (k *Kube) waitFor(ctx context.Context, done func() (bool, error)) error {
 // are matched by the Job's UID, because pods of an earlier run with the
 // same name can outlive their Job. The log is read with a fresh context, so
 // a failure close to the deadline still shows it.
-func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string) error {
+func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string, watch *podWatch) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logReadTimeout)
 	defer cancel()
 	name, ns := job.Name, job.Namespace
@@ -529,6 +531,12 @@ func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string) 
 		return fmt.Errorf("setup job %s failed, and Hatchyard could not find its pod to show the log: %v", name, err)
 	}
 	if len(pods.Items) == 0 {
+		if watch.captured != "" {
+			return fmt.Errorf("setup job %s failed. The pod was removed when the job gave up; these are the last lines it printed before:\n%s", name, watch.captured)
+		}
+		if watch.sawPod {
+			return fmt.Errorf("setup job %s failed, and its pod was removed when the job gave up, before Hatchyard could read its log: %s", name, reason)
+		}
 		return fmt.Errorf("setup job %s failed before it started a pod: %s", name, reason)
 	}
 	// The newest pod is the last try. The name breaks a tie in creation time.
@@ -557,11 +565,73 @@ func (k *Kube) jobFailure(ctx context.Context, job *batchv1.Job, reason string) 
 }
 
 func (k *Kube) readPodLog(ctx context.Context, ns, pod string, previous bool) ([]byte, error) {
-	if k.podLog != nil {
-		return k.podLog(ctx, ns, pod, previous)
-	}
 	tail := int64(logTailLines)
-	return k.typed.CoreV1().Pods(ns).GetLogs(pod, &corev1.PodLogOptions{TailLines: &tail, Previous: previous}).DoRaw(ctx)
+	opts := &corev1.PodLogOptions{TailLines: &tail, Previous: previous}
+	if k.podLog != nil {
+		return k.podLog(ctx, ns, pod, opts)
+	}
+	return k.typed.CoreV1().Pods(ns).GetLogs(pod, opts).DoRaw(ctx)
+}
+
+// podWatch remembers the last log lines of a Job's failing containers while
+// RunJob waits. With restartPolicy OnFailure the container restarts inside
+// one pod, and the Job controller deletes that pod when it gives up, so the
+// log has to be read before then. It reads once per change in a pod's
+// restart count, or when a container ends with an error.
+type podWatch struct {
+	k       *Kube
+	ns, uid string
+	sawPod  bool
+	// captured is the newest scrubbed tail that could be read.
+	captured string
+	restarts map[string]int32
+	ended    map[string]bool
+}
+
+func newPodWatch(k *Kube, ns, uid string) *podWatch {
+	return &podWatch{k: k, ns: ns, uid: uid, restarts: map[string]int32{}, ended: map[string]bool{}}
+}
+
+// look checks the Job's pods once. It never fails: a read that does not work
+// is tried again on the next change.
+func (w *podWatch) look(ctx context.Context) {
+	pods, err := w.k.typed.CoreV1().Pods(w.ns).List(ctx, metav1.ListOptions{
+		LabelSelector: "batch.kubernetes.io/controller-uid=" + w.uid,
+	})
+	if err != nil {
+		return
+	}
+	for _, p := range pods.Items {
+		w.sawPod = true
+		var restarts int32
+		failedNow := false
+		for _, cs := range p.Status.ContainerStatuses {
+			restarts += cs.RestartCount
+			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+				failedNow = true
+			}
+		}
+		switch {
+		case restarts > w.restarts[p.Name]:
+			// The crash is in the log of the container that was replaced.
+			if w.capture(ctx, p.Name, true) {
+				w.restarts[p.Name] = restarts
+			}
+		case failedNow && !w.ended[p.Name] && restarts == w.restarts[p.Name]:
+			if w.capture(ctx, p.Name, false) {
+				w.ended[p.Name] = true
+			}
+		}
+	}
+}
+
+func (w *podWatch) capture(ctx context.Context, pod string, previous bool) bool {
+	raw, err := w.k.readPodLog(ctx, w.ns, pod, previous)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return false
+	}
+	w.captured = scrubLog(strings.TrimRight(string(raw), "\n"))
+	return true
 }
 
 // logToken matches a secret-looking token inside log text.
@@ -569,7 +639,14 @@ var logToken = regexp.MustCompile(`(hy_|ghp_|github_pat_|sk_live_|sk_test_|rk_li
 
 // scrubLog takes secret-looking tokens out of a pod log before it goes into
 // an error. The installer scrubs the secret values it knows on top of this.
-func scrubLog(s string) string { return logToken.ReplaceAllString(s, "[redacted]") }
+func scrubLog(s string) string {
+	s = logToken.ReplaceAllString(s, "[redacted]")
+	return hexRun.ReplaceAllString(s, "[redacted]")
+}
+
+// hexRun matches a bare run of 32 or more hex characters, the shape of
+// Gitea's (40) and Jenkins' (34) API tokens.
+var hexRun = regexp.MustCompile(`[0-9a-fA-F]{32,}`)
 
 // TakeSecret reads keys from the Secret ns/name and deletes it. Values are
 // never put into errors. A missing Secret wraps bundles.ErrSecretNotFound.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -449,8 +450,13 @@ func TestRunJobFailedIncludesLogs(t *testing.T) {
 		t.Fatalf("TailLines = %v, want 20", tail)
 	}
 	want := "batch.kubernetes.io/controller-uid=" + newJobUID
-	if len(selectors) != 1 || selectors[0] != want {
-		t.Fatalf("pod list selectors = %q, want [%q]", selectors, want)
+	if len(selectors) == 0 {
+		t.Fatal("no pod list")
+	}
+	for _, sel := range selectors {
+		if sel != want {
+			t.Fatalf("pod list selectors = %q, want only %q", selectors, want)
+		}
 	}
 }
 
@@ -475,9 +481,9 @@ func TestRunJobFailedIgnoresStalePods(t *testing.T) {
 // for the current container and one for the previous one. A missing key is
 // an error.
 func logsByPod(h *harness, current, previous map[string]string) {
-	h.kube.podLog = func(_ context.Context, _, pod string, prev bool) ([]byte, error) {
+	h.kube.podLog = func(_ context.Context, _, pod string, opts *corev1.PodLogOptions) ([]byte, error) {
 		src := current
-		if prev {
+		if opts.Previous {
 			src = previous
 		}
 		text, ok := src[pod]
@@ -566,6 +572,92 @@ func TestRunJobFailedLogIsScrubbed(t *testing.T) {
 	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
 	if err == nil || strings.Contains(err.Error(), "ghp_abcdef123456") || !strings.Contains(err.Error(), "[redacted]") {
 		t.Fatalf("got %v, want the token redacted", err)
+	}
+}
+
+// restartingPod is the Job's pod with its only container restarted n times.
+func restartingPod(n int32) corev1.Pod {
+	p := jobPod("gitea-setup-bbbbb", newJobUID, time.Minute)
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "setup", RestartCount: n}}
+	return *p
+}
+
+// restartPolicy OnFailure: the container restarts in one pod, and the Job
+// controller deletes the pod when the Job fails. The log read during the
+// wait is what the error shows.
+func TestRunJobOnFailurePodGoneShowsCapturedLog(t *testing.T) {
+	h := newHarness(t)
+	h.typed.PrependReactor("create", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		a.(k8stesting.CreateAction).GetObject().(*batchv1.Job).UID = newJobUID
+		return false, nil, nil
+	})
+	// The pod list: restart count 0, 1, 2 during the wait, then gone.
+	lists := 0
+	h.typed.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		lists++
+		out := &corev1.PodList{}
+		if lists <= 3 {
+			out.Items = []corev1.Pod{restartingPod(int32(lists - 1))}
+		}
+		return true, out, nil
+	})
+	gets := 0
+	h.typed.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+		gets++
+		j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "gitea", Name: "gitea-setup", UID: newJobUID}}
+		if gets >= 3 {
+			j.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded"}}
+		}
+		return true, j, nil
+	})
+	var reads []corev1.PodLogOptions
+	h.kube.podLog = func(_ context.Context, _, _ string, opts *corev1.PodLogOptions) ([]byte, error) {
+		reads = append(reads, *opts)
+		return []byte(fmt.Sprintf("crash %d: database is locked\n", len(reads))), nil
+	}
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), 5*time.Second)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, want := range []string{"crash 2: database is locked", "pod was removed when the job gave up"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "before it started a pod") {
+		t.Fatalf("a job that had a pod must not say it started none: %v", err)
+	}
+	if len(reads) != 2 {
+		t.Fatalf("log reads = %d, want one per restart-count change (2)", len(reads))
+	}
+	for _, r := range reads {
+		if !r.Previous || r.TailLines == nil || *r.TailLines != 20 {
+			t.Fatalf("read options = %+v, want Previous and 20 tail lines", r)
+		}
+	}
+}
+
+// A job that fails without any pod ever showing up says so.
+func TestRunJobNeverSawPodSaysSo(t *testing.T) {
+	h := newHarness(t)
+	finishJobsOnCreate(h, batchv1.JobFailed, "quota exceeded")
+	h.kube.podLog = func(context.Context, string, string, *corev1.PodLogOptions) ([]byte, error) {
+		t.Error("a log was read although there was no pod")
+		return nil, nil
+	}
+	err := h.kube.RunJob(context.Background(), "gitea", []byte(setupJob), time.Second)
+	want := "setup job gitea-setup failed before it started a pod: quota exceeded"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestScrubLogRedactsBareHexTokens(t *testing.T) {
+	gitea := "4d1c0a7e9b3f5a2c8d6e1f0a9b8c7d6e5f4a3b2c"
+	jenkins := "11a2b3c4d5e6f708192a3b4c5d6e7f8091"
+	got := scrubLog("token " + gitea + " and " + jenkins + " ok, commit abc1234 stays")
+	if strings.Contains(got, gitea) || strings.Contains(got, jenkins) || !strings.Contains(got, "abc1234") {
+		t.Fatalf("got %q", got)
 	}
 }
 
