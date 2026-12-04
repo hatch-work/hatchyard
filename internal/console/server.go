@@ -623,6 +623,8 @@ type page struct {
 	Item      *itemView
 	// Domains is an app's domains page, or the stack's base domain.
 	Domains *domainsInfo
+	// Login is an app's admin login, on the one page that shows it.
+	Login *shownLogin
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
 	// Nav is the sidebar and page header; render fills it in.

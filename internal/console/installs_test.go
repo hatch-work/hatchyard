@@ -56,7 +56,12 @@ type fakeGateway struct {
 	appDeleteRefuse int
 	// hostSets are the lists PUT /api/apps/{id}/extra-hosts got.
 	hostSets [][]string
+	// reveals counts admin logins given out.
+	reveals int
 }
+
+// fakeAdminPassword is the admin password the fake reveals.
+const fakeAdminPassword = "fake-admin-password-0123456789abcd"
 
 // secretPut is one PUT /api/apps/{id}/secrets/{name} the fake saw.
 type secretPut struct {
@@ -268,6 +273,26 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				writeJSON(w, g.apps[i])
 				return
 			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("POST /api/apps/{id}/login/reveal", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for i := range g.apps {
+			if g.apps[i].ID != r.PathValue("id") {
+				continue
+			}
+			if g.apps[i].Login != "ready" {
+				w.WriteHeader(http.StatusGone)
+				json.NewEncoder(w).Encode(map[string]string{"error": "already shown"})
+				return
+			}
+			g.apps[i].Login = "revealed"
+			g.reveals++
+			writeJSON(w, gateway.AppLogin{Username: "admin@" + g.apps[i].Name + ".local", Password: fakeAdminPassword, URLs: g.apps[i].URLs()})
+			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})

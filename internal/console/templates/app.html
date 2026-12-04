@@ -1,6 +1,19 @@
 {{define "pill"}}{{if .App}}<span class="pill pill-{{appTone .App.State}}">{{.App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-bad">needs a credential</span>{{end}}{{end}}{{end}}
-{{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Open</a>{{break}}{{end}}{{end}}{{end}}
+{{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{break}}{{end}}{{end}}{{end}}
 {{define "content"}}{{template "stacktabs" .}}
+{{with .Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
+<section class="card">
+  <h2>Admin login</h2>
+  <div class="code">
+    <div class="code-label">User name <span>Select to copy</span></div>
+    <pre>{{.Username}}</pre>
+  </div>
+  <div class="code">
+    <div class="code-label">Password <span>Select to copy</span></div>
+    <pre class="code-hero secret">{{.Password}}</pre>
+  </div>
+  {{if .URL}}<div class="btn-row"><a class="btn btn-arrow" href="{{.URL}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a></div>{{end}}
+</section>{{end}}
 {{with .App}}<div class="cols">
 <div>
   <section class="card">
@@ -11,11 +24,29 @@
       <dt>Last change</dt><dd>{{.Updated}}</dd>
     </dl>
     <div class="card-foot"><a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/apps/{{.ID}}/domains">Domains and certificates</a></div>
+    {{if .NeedsSetup}}<p class="callout callout-warn"><strong>Private until its setup is done.</strong> {{.Message}}</p>
+    {{if and $.CanDeploy .ManualSetup}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <p class="help">Only once you made the admin yourself: publishing gives the app its public address.</p>
+      <button type="submit" name="action" value="publish">I finished the setup: publish</button>
+    </form>{{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit" name="action" value="upgrade">Try the setup again</button>
+    </form>{{end}}{{end}}
     {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}
     {{if .OtherConnection}}<p class="callout">This app belongs to a different connection to that server (another address or operator key), so this install can look at it but not change it or send its values.</p>{{else if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
     {{if $.Refresh}}<p class="hint">This page refreshes every 5 seconds while the app changes.</p>{{end}}
   </section>
+  {{if .Login}}<section class="card">
+    <h2>Admin login</h2>
+    {{if and (eq .Login "ready") .Installer $.CanDeploy (not $.Login)}}<p>Hatchyard set up {{.RecipeTitle}} with an admin account, so nobody else could claim it. You installed it, so you can see its login once; it is then saved in your vault.</p>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/login" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit" class="btn-secondary">Show the admin login</button>
+    </form>{{else if eq .Login "ready"}}<p class="hint">Hatchyard set up {{.RecipeTitle}} with an admin account. Only the person who installed it can see its login, once.</p>{{else}}<p class="hint">The admin login was shown once, to the person who installed the app, and saved in their vault.</p>{{end}}
+    {{if .HasTools}}<p class="hint">Hatchyard also keeps an API token for this app, sealed on the stack, so your AI can work with it through the gateway.</p>{{end}}
+  </section>{{end}}
   <section class="card">
     <h2>Recent requests</h2>
     {{if $.Requests}}<div class="table-wrap"><table>

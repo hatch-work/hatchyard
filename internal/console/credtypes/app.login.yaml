@@ -1,0 +1,13 @@
+name: app.login
+title: App sign-in
+help: https://github.com/hatch-work/hatchyard/blob/main/docs/writing-a-recipe.md#bootstrap-first-run-setup
+fields:
+  - name: url
+    title: Address
+    pattern: '^https://[A-Za-z0-9.-]{1,253}(/[^\s]*)?$'
+  - name: username
+    title: User name
+    pattern: '^\S{1,320}$'
+  - name: password
+    title: Password
+    secret: true

@@ -123,6 +123,16 @@ type appRow struct {
 	// stack; Waiting the needs that wait for an owner's approval.
 	NeedsCred []string
 	Waiting   []string
+	// Setup: NeedsSetup when the app runs but is private until its
+	// first-run setup is done; ManualSetup when a person does that setup
+	// and then publishes the app. Login is the gateway's login state
+	// (ready, revealed or ""); Installer says the signed-in member
+	// installed the app, so only they may see its login.
+	NeedsSetup  bool
+	ManualSetup bool
+	Login       string
+	Installer   bool
+	HasTools    bool
 }
 
 type settingRow struct {
@@ -275,13 +285,24 @@ func appURLs(a gateway.App) []string {
 func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	row := appRow{ID: a.ID, Name: shorten(a.Name), Recipe: shorten(a.Recipe), RecipeTitle: shorten(s.recipeTitle(a.Recipe)),
 		State: shorten(a.State), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
-		Created: day(a.CreatedAt), Updated: day(a.UpdatedAt), DataKept: a.DataKept}
+		Created: day(a.CreatedAt), Updated: day(a.UpdatedAt), DataKept: a.DataKept,
+		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token")}
+	if a.State == "needs-setup" {
+		// Its address is not public yet.
+		row.URLs = nil
+		// The setup message is a how-to: it may be long.
+		row.Message = a.Message
+		if m := []rune(a.Message); len(m) > 1200 {
+			row.Message = string(m[:1200]) + "…"
+		}
+	}
 	if !isInstallID(a.ID) {
 		row.ID = ""
 		return row
 	}
 	rec, known := s.recipes[a.Recipe]
 	if known {
+		row.ManualSetup = rec.Bootstrap != nil && rec.Bootstrap.Manual
 		if sz, ok := rec.Sizes[a.Size]; ok {
 			row.SizeNote = cpuText(sz.CPU) + ", " + quantityText(sz.Memory) + " memory"
 			if sz.Storage != "" {
@@ -321,6 +342,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 			return row
 		}
 		row.Ours = true
+		row.Installer = sa.CreatedBy == m.AccountID
 		if known && a.State != "removed" && a.State != "removing" {
 			row.NeedsCred = s.missingOnStack(r.Context(), m.TeamID, in.InstallID, a, rec)
 		}
@@ -850,11 +872,16 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request, in *Install) {
 }
 
 func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string) {
+	s.renderAppWith(w, r, in, c, a, status, errMsg, notice, nil)
+}
+
+// renderAppWith is renderApp with the admin login shown this once.
+func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string, login *shownLogin) {
 	st := stateOf(r)
 	row := rowOf(*in)
 	ar := s.appRowOf(r, in, a)
 	p := page{Title: ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
-		CanDeploy: s.canDeploy(r) && ar.Ours}
+		CanDeploy: s.canDeploy(r) && ar.Ours, Login: login}
 	rec := s.recipes[a.Recipe]
 	ref := appRef(in.InstallID, a.ID)
 	current := map[string]string{}

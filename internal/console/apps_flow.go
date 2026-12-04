@@ -425,6 +425,15 @@ func (s *Server) appRequest(w http.ResponseWriter, r *http.Request, in *Install)
 	again := func(status int, msg string) { s.renderApp(w, r, in, c, a, status, msg, "") }
 	purge := r.PostForm.Get("purge") != ""
 	switch action {
+	case "publish":
+		if a.State != "needs-setup" {
+			again(http.StatusConflict, "Only an app that waits for its setup can be published. Nothing was queued.")
+			return
+		}
+		if purge {
+			again(http.StatusBadRequest, "Deleting an app's data only goes with removing it. Nothing was queued.")
+			return
+		}
 	case "add", "upgrade":
 		if purge {
 			again(http.StatusBadRequest, "Deleting an app's data only goes with removing it. Nothing was queued.")

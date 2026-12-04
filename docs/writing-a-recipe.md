@@ -162,7 +162,42 @@ Some hosts belong to Hatchyard and no recipe or app may take them: `yard` (the g
 `strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own.
 
 ### `tools`
-`none`, or `openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.<name> }, include: [] }` to offer the app's API to AI agents through the Hatchyard gateway. Recorded now; imported in a later release.
+`none`, or `openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.<name> }, include: [] }` to offer the app's API to AI agents through the Hatchyard gateway. `from` may also be `output.<name>`, a token the app's bootstrap made (below); the gateway keeps it for the app's tools. Recorded now; imported in a later release.
+
+### `bootstrap`: first-run setup
+Many apps start with an open setup page: whoever opens it first becomes the admin. Hatchyard never gives such an app a public address before its setup is done. A recipe says how to do that setup, as data:
+
+```yaml
+bootstrap:
+  port: http                       # a port from run.ports
+  generate:                        # values made once and kept
+    admin_email: { value: "admin@${app.name}.local" }   # fixed, may use app and config
+    admin_password: { length: 24 }                       # random letters and digits, 16 to 128
+  steps:                           # at most 10 HTTP requests, in order
+    - name: create the admin
+      method: POST                 # GET, POST, PUT, PATCH or DELETE
+      path: /api/v1/auths/signup
+      json: { name: Admin, email: "${boot.admin_email}", password: "${boot.admin_password}" }
+      expect: 200                  # a status or a list; 200-299 when left out
+      capture: { session: token }  # fields of the JSON answer, by dotted path
+    - name: create an API key
+      method: POST
+      path: /api/v1/auths/api_key
+      headers: { Authorization: "Bearer ${boot.session}" }
+      capture: { key: api_key }
+  outputs:                         # kept sealed in the gateway
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.admin_password}
+    api_token: ${boot.key}
+```
+
+The agent applies the app without its Ingress, waits for health, and sends the steps to a ready pod inside the cluster (over a port-forward stream of the Kubernetes API; nothing listens on the box and no pod is started). References are replaced in Go, in string values only, so no value changes a request's structure; in a path, values are escaped. Steps may use `${boot.<name>}` for a generated value or a capture of an earlier step, and `${config.*}`, `${secret.*}` and `${app.*}`. Generated values and captures are kept as they are made, so a retry skips a step whose captures it already has. Only once every output is stored does the app get its Ingress.
+
+Outputs with a meaning: `admin_username` with `admin_password` is the admin login, shown once in the console to the person who installed the app and saved in their vault as an `app.login` credential; `api_token` is the token MCP tools use for the app. If a step fails the app stays private, in state `needs-setup`, with the reason; Upgrade tries again.
+
+An app with no way to do its setup over HTTP says `bootstrap: manual`. It stays private, in state `needs-setup`, with the steps to open it through a private tunnel; once a person made the admin, Publish in the console gives it its address. Uptime Kuma is one: it makes its first admin only over socket.io.
+
+Leave `bootstrap` out when the app has no setup page (a database with a generated password, say). Generated values, captures and secrets share one name space, and the name `setup_confirmed` is kept for Hatchyard.
 
 ### `listing`: the marketplace page
 Optional, but every recipe Hatchyard ships has one. It is what people read before they trust your recipe with their server.
@@ -208,6 +243,7 @@ Values can use only these:
 | `${dep.<as>.<export>}` | An export of a required recipe. |
 | `${size.cpu}`, `${size.memory}`, `${size.storage}` | From the chosen size. |
 | `${app.name}`, `${app.namespace}`, `${app.host}`, `${app.url}` | The app; `host` and `url` need a public port. |
+| `${boot.<name>}` | A bootstrap value; only inside `bootstrap`. |
 
 Write `$${` for a literal `${`. Anything else is an error. There are no functions, conditions or loops; if you need one, ask for a format change. References are replaced as plain text and the result always fills one whole field, so a value can never inject YAML, keys or other objects. A value that reads a secret or credential is stored in the app's Secret, never in a ConfigMap or the pod spec.
 

@@ -125,6 +125,9 @@ func appTone(state string) string {
 	if state == "running" || state == "active" {
 		return "ok"
 	}
+	if state == "needs-setup" {
+		return "warn"
+	}
 	return tone(state)
 }
 

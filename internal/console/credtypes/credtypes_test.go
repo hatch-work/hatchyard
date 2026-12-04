@@ -11,7 +11,7 @@ func TestBuiltinTypesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"anthropic.api_key", "aws.access_key", "generic.api_key", "github.token", "gitlab.token", "openai.api_key", "smtp", "stripe.secret_key"}
+	want := []string{"anthropic.api_key", "app.login", "aws.access_key", "generic.api_key", "github.token", "gitlab.token", "openai.api_key", "smtp", "stripe.secret_key"}
 	var got []string
 	for _, ty := range r.All() {
 		got = append(got, ty.Name)
