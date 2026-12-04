@@ -638,9 +638,11 @@ func TestAddOrder(t *testing.T) {
 		"lock install",
 		"kube.EnsureNamespace git",
 		"gw.PutSecret git/admin-password",
+		// The bundle's own manifests go first: the chart's pods may need
+		// them (a Secret they read) before they can become ready.
+		"kube.Apply git Ingress/git",
 		"helm.UpgradeInstall git/git chart=git",
 		"kube.Apply git Ingress/git-git",
-		"kube.Apply git Ingress/git",
 		"helm.Status git/git",
 		"kube.TakeSecret git hatchyard-setup-output api-token,ci-token",
 		"kube.Apply git " + setupObjs,

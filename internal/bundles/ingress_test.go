@@ -45,7 +45,8 @@ func TestAddAppliesHostIngresses(t *testing.T) {
 	if i < 0 || i+1 >= len(calls) || calls[i+1] != "kube.Apply git Ingress/git-git,Ingress/git-pages" {
 		t.Fatalf("the Ingresses were not applied right after the chart:\n%s", strings.Join(calls, "\n"))
 	}
-	got := ingresses(t, e.kube.applied[0])
+	// applied[0] is the bundle's own manifest, applied before the chart.
+	got := ingresses(t, e.kube.applied[1])
 	if len(got) != 2 {
 		t.Fatalf("want one Ingress per host, got %d", len(got))
 	}

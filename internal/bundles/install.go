@@ -506,10 +506,20 @@ func (r *addRun) secrets() error {
 	return nil
 }
 
-// install installs or upgrades the chart (release and namespace are the
-// bundle name), applies an Ingress for each hosts entry, and then applies
-// the bundle's own manifests.
+// install applies the bundle's own manifests first (the chart's pods may
+// read a Secret from them, and the chart install waits for those pods),
+// then installs or upgrades the chart (release and namespace are the
+// bundle name), then applies an Ingress for each hosts entry.
 func (r *addRun) install() error {
+	for _, f := range r.m.Install.Manifests {
+		b, err := r.render(f)
+		if err != nil {
+			return err
+		}
+		if err := r.in.Kube.Apply(r.ctx, r.m.Name, b); err != nil {
+			return err
+		}
+	}
 	if h := r.m.Install.Helm; h != nil {
 		var values []byte
 		if h.Values != "" {
@@ -529,15 +539,6 @@ func (r *addRun) install() error {
 	}
 	if len(routes) > 0 {
 		if err := r.in.Kube.Apply(r.ctx, r.m.Name, routes); err != nil {
-			return err
-		}
-	}
-	for _, f := range r.m.Install.Manifests {
-		b, err := r.render(f)
-		if err != nil {
-			return err
-		}
-		if err := r.in.Kube.Apply(r.ctx, r.m.Name, b); err != nil {
 			return err
 		}
 	}
