@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -88,6 +89,16 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err := bootstrapOperator(ctx, g, st, io, *devPrint); err != nil {
 		return fail(io, err)
 	}
+	// The agent key: made only from the hash the installer on the box sets,
+	// never through the API.
+	if hash := strings.TrimSpace(os.Getenv("HATCHYARD_AGENT_KEY_SHA256")); hash != "" {
+		if !bootstrapHashPattern.MatchString(hash) {
+			return fail(io, errors.New("HATCHYARD_AGENT_KEY_SHA256 must be the key's SHA-256 as 64 lower-case hex characters"))
+		}
+		if err := g.BootstrapAgentKey(ctx, hash); err != nil {
+			return fail(io, fmt.Errorf("the agent key could not be made: %v", err))
+		}
+	}
 	// Executors for the upstream kinds bundles may use: http is built in;
 	// openapi runs the tools generated from a tool's OpenAPI document.
 	g.RegisterExecutor(openapi.Executor{})
@@ -100,6 +111,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 	if err := g.RegisterBundle(ctx, gateway.InstalledBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in hatchyard bundle could not be registered: %v", err))
+	}
+	if err := g.RegisterBundle(ctx, gateway.AppsBundle(g)); err != nil {
+		return fail(io, fmt.Errorf("the built-in apps bundle could not be registered: %v", err))
 	}
 	if *devFake {
 		if err := g.RegisterBundle(ctx, fake.Bundle()); err != nil {

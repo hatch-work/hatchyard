@@ -118,11 +118,17 @@ func (g *Gateway) wakeChan() <-chan struct{} {
 // action and state, never the set values.
 func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r InstallRequest, extra string) {
 	summary := fmt.Sprintf(`{"id":%q,"bundle":%q,"action":%q,"state":%q%s}`, r.ID, r.Bundle, r.Action, r.State, extra)
+	if r.Kind == "recipe" {
+		summary = fmt.Sprintf(`{"id":%q,"kind":"recipe","app":%q,"recipe":%q,"action":%q,"state":%q%s}`, r.ID, r.App, r.Recipe, r.Action, r.State, extra)
+	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
 
 func (g *Gateway) withInstallID(r InstallRequest) InstallRequest {
 	r.InstallID = g.installID
+	if r.Kind == "" {
+		r.Kind = "bundle"
+	}
 	if r.Set == nil {
 		r.Set = map[string]string{}
 	}
@@ -136,8 +142,21 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 	default:
 		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade or remove")
 	}
-	if !g.catalog[in.Bundle] {
-		return InstallRequest{}, refuse(http.StatusBadRequest, "there is no tool named %s in this gateway's catalog", in.Bundle)
+	var recipeReq InstallRequest
+	switch in.Kind {
+	case "", "bundle":
+		if in.App != "" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "a bundle request names a bundle, not an app")
+		}
+		if !g.catalog[in.Bundle] {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "there is no tool named %s in this gateway's catalog", in.Bundle)
+		}
+	case "recipe":
+		if err := g.queueRecipe(in, &recipeReq); err != nil {
+			return InstallRequest{}, err
+		}
+	default:
+		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle or recipe")
 	}
 	if in.Purge && in.Action != "remove" {
 		return InstallRequest{}, refuse(http.StatusBadRequest, "purge is only allowed with remove")
@@ -155,14 +174,21 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 	}
 	at := g.now().UTC()
 	r := InstallRequest{
-		ID: randomHex(16), Nonce: randomHex(16),
+		ID: randomHex(16), Nonce: randomHex(16), Kind: "bundle",
 		Action: in.Action, Bundle: in.Bundle, Set: in.Set, Purge: in.Purge,
 		RequestedBy: scrubText(in.RequestedBy, maxRequestedBy), KeyName: keyName,
 		State: "pending", CreatedAt: at, UpdatedAt: at,
 	}
+	if recipeReq.Kind == "recipe" {
+		r.Kind, r.App, r.Recipe = recipeReq.Kind, recipeReq.App, recipeReq.Recipe
+	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
 		if errors.Is(err, store.ErrOpenRequest) {
-			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", in.Bundle)
+			what := in.Bundle
+			if r.Kind == "recipe" {
+				what = "app " + r.App
+			}
+			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", what)
 		}
 		return InstallRequest{}, fmt.Errorf("the request could not be stored: %w", err)
 	}

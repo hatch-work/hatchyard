@@ -1,0 +1,189 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"sort"
+	"strings"
+)
+
+// AppsBundle is the built-in bundle that lets an AI see and install apps:
+//
+//   - read:   apps.list, apps.get
+//   - deploy: read, plus apps.install
+//   - admin:  deploy, plus apps.remove
+//
+// The tools go through the same records and queue as the console. They
+// never show a credential value, and they cannot bind one: an app whose
+// recipe needs a credential installs only after a person bound it in the
+// console.
+func AppsBundle(g *Gateway) Bundle {
+	nameSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"}},"required":["name"]}`)
+	installSchema := json.RawMessage(`{"type":"object","properties":{` +
+		`"recipe":{"type":"string","description":"The recipe to install, such as uptime-kuma"},` +
+		`"name":{"type":"string","description":"The app's name: lower-case letters, digits and dashes"},` +
+		`"size":{"type":"string","enum":["small","medium","large"],"description":"How much CPU, memory and disk it gets; small when left out"},` +
+		`"config":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's settings, by name"}` +
+		`},"required":["recipe","name"],"additionalProperties":false}`)
+	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once instead of keeping it 7 days"}},"required":["name"],"additionalProperties":false}`)
+	read := []string{"apps.list", "apps.get"}
+	deploy := append(append([]string{}, read...), "apps.install")
+	admin := append(append([]string{}, deploy...), "apps.remove")
+	return Bundle{
+		Name: "apps",
+		Tools: []Tool{
+			{Name: "apps.list", Description: "List the apps on this stack: name, recipe, version, size, state and addresses.", InputSchema: json.RawMessage(`{"type":"object"}`),
+				Handler: func(ctx HandlerContext, _ json.RawMessage) (json.RawMessage, error) {
+					apps, err := g.ListApps(context.Background())
+					if err != nil {
+						return nil, errors.New("the apps could not be read")
+					}
+					out := make([]appView, 0, len(apps))
+					for _, a := range apps {
+						out = append(out, viewOf(a))
+					}
+					return json.Marshal(map[string]any{"apps": out, "recipes": g.RecipeNames()})
+				}},
+			{Name: "apps.get", Description: "One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).", InputSchema: nameSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Name string `json:"name"`
+					}
+					if err := strictJSON(args, &in); err != nil {
+						return nil, errors.New("the arguments are not valid JSON")
+					}
+					a, err := g.AppByName(context.Background(), in.Name)
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(viewOf(a))
+				}},
+			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Recipe string            `json:"recipe"`
+						Name   string            `json:"name"`
+						Size   string            `json:"size"`
+						Config map[string]string `json:"config"`
+					}
+					if err := strictJSON(args, &in); err != nil {
+						return nil, errors.New("the arguments must be recipe, name, size and config (an object of strings)")
+					}
+					return g.mcpInstall(ctxOf(ctx), in.Recipe, in.Name, in.Size, in.Config)
+				}},
+			{Name: "apps.remove", Description: "Remove an app. Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Name  string `json:"name"`
+						Purge bool   `json:"purge"`
+					}
+					if err := strictJSON(args, &in); err != nil {
+						return nil, errors.New("the arguments must be name and purge")
+					}
+					c := ctxOf(ctx)
+					a, err := g.AppByName(c, in.Name)
+					if err != nil {
+						return nil, err
+					}
+					req, err := g.QueueInstall(c, mcpKeyName(c), InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: in.Purge, RequestedBy: "mcp:" + mcpKeyName(c)})
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(map[string]any{"app": viewOf(a), "request": req.ID, "message": "The remove is queued; the agent on the box runs it."})
+				}},
+		},
+		Scopes: map[string][]string{"read": read, "deploy": deploy, "admin": admin},
+	}
+}
+
+func ctxOf(h HandlerContext) context.Context {
+	if c, ok := h.(context.Context); ok {
+		return c
+	}
+	return context.Background()
+}
+
+func mcpKeyName(ctx context.Context) string {
+	k, _ := keyFrom(ctx)
+	return k.Name
+}
+
+// strictJSON decodes a tool's arguments, refusing any field the tool does
+// not take, so an AI cannot slip in something like credentials.
+func strictJSON(args json.RawMessage, v any) error {
+	if len(bytes.TrimSpace(args)) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// appView is what an AI sees of an app: no ids that open anything, no
+// values.
+type appView struct {
+	Name        string            `json:"name"`
+	Recipe      string            `json:"recipe"`
+	Version     string            `json:"version"`
+	Size        string            `json:"size"`
+	Config      map[string]string `json:"config"`
+	State       string            `json:"state"`
+	Message     string            `json:"message,omitempty"`
+	URLs        []string          `json:"urls"`
+	Credentials []string          `json:"credentials_bound"`
+}
+
+func viewOf(a App) appView {
+	bound := map[string]bool{}
+	for _, c := range a.Credentials {
+		need, _, _ := strings.Cut(c, ".")
+		bound[need] = true
+	}
+	needs := make([]string, 0, len(bound))
+	for n := range bound {
+		needs = append(needs, n)
+	}
+	sort.Strings(needs)
+	return appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: a.Size, Config: a.Config,
+		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs}
+}
+
+// mcpInstall records the app (or takes the one a person recorded in the
+// console with its credentials) and queues its install.
+func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, config map[string]string) (json.RawMessage, error) {
+	keyName := mcpKeyName(ctx)
+	a, err := g.AppByName(ctx, name)
+	switch {
+	case err == nil:
+		if a.Recipe != recipe {
+			return nil, fmt.Errorf("an app named %s already exists with recipe %s; choose another name", name, a.Recipe)
+		}
+		if a.State != "new" && a.State != "removed" && a.State != "failed" {
+			return nil, fmt.Errorf("app %s is already %s", name, a.State)
+		}
+		if (size != "" && size != a.Size) || (len(config) > 0 && !maps.Equal(config, a.Config)) {
+			return nil, fmt.Errorf("app %s was recorded with other settings; change them in the console, or install it again without size and config", name)
+		}
+	case isNotFound(err):
+		a, err = g.CreateApp(ctx, keyName, AppInput{Name: name, Recipe: recipe, Size: size, Config: config, CreatedBy: "mcp:" + keyName})
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+	req, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: "mcp:" + keyName})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"app": viewOf(a), "request": req.ID, "message": "The install is queued; the agent on the box runs it. Check on it with apps.get."})
+}
+
+func isNotFound(err error) bool {
+	var qe *queueError
+	return errors.As(err, &qe) && qe.status == 404
+}

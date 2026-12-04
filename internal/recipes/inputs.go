@@ -1,0 +1,82 @@
+package recipes
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"path"
+	"strings"
+)
+
+// Limits on what an install may pass in, checked before anything is stored.
+const (
+	MaxConfigEntries = 50
+	MaxConfigValue   = 2048
+)
+
+// CheckInputs checks what a person (or an AI) asks for at install, before
+// the app is stored: the size exists, every config key is declared and
+// every value fits its type. Resolve checks the same again on the box.
+func CheckInputs(r *Recipe, size string, config map[string]string) error {
+	if _, ok := r.Sizes[size]; !ok {
+		return fmt.Errorf("%s has no size %q; it has %s", r.Name, size, strings.Join(r.sizeList(), ", "))
+	}
+	if len(config) > MaxConfigEntries {
+		return fmt.Errorf("at most %d settings may be given", MaxConfigEntries)
+	}
+	for _, k := range sortedKeys(config) {
+		c, ok := r.Config[k]
+		if !ok {
+			known := "none"
+			if len(r.ConfigOrder) > 0 {
+				known = strings.Join(r.ConfigOrder, ", ")
+			}
+			return fmt.Errorf("%s has no setting %q; its settings: %s", r.Name, k, known)
+		}
+		v := config[k]
+		if len(v) > MaxConfigValue {
+			return fmt.Errorf("setting %s is longer than %d characters", k, MaxConfigValue)
+		}
+		if err := checkValue(c, v); err != nil {
+			return fmt.Errorf("setting %s: %v", k, err)
+		}
+	}
+	return nil
+}
+
+// RequiredCredentialFields lists, for each credential the recipe needs and
+// cannot do without, the fields it reads: need as -> fields.
+func (r *Recipe) RequiredCredentialFields() map[string][]string {
+	out := map[string][]string{}
+	for _, n := range r.Needs {
+		if !n.Optional {
+			out[n.As] = needFields(n)
+		}
+	}
+	return out
+}
+
+// CredentialFields lists the fields every need reads, optional or not.
+func (r *Recipe) CredentialFields() map[string][]string {
+	out := map[string][]string{}
+	for _, n := range r.Needs {
+		out[n.As] = needFields(n)
+	}
+	return out
+}
+
+// Digest is the hex SHA-256 of the recipe file of name in fsys (a recipes
+// catalog such as the embedded one), so a gateway and an agent can tell
+// they hold the same recipe.
+func Digest(fsys fs.FS, name string) (string, error) {
+	if !dnsLabelRe.MatchString(name) {
+		return "", fmt.Errorf("%q is not a recipe name", name)
+	}
+	data, err := fs.ReadFile(fsys, path.Join(name, FileName))
+	if err != nil {
+		return "", fmt.Errorf("there is no recipe named %s", name)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}

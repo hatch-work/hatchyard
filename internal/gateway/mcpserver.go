@@ -43,6 +43,8 @@ func (g *Gateway) Handler() http.Handler {
 	// /api/scans is open to the scans:report grant, not only operators; the
 	// more specific pattern wins over /api/.
 	mux.Handle("POST /api/scans", g.authenticate(http.HandlerFunc(g.apiPostScan)))
+	// The agent's routes: the agent grant only, never an operator key.
+	g.registerAgentRoutes(mux)
 	if g.api != nil {
 		mux.Handle("/api/", g.authenticate(g.api))
 	}

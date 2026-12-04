@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"sort"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // Options tunes a Gateway. Zero values are the defaults from the spec.
@@ -29,6 +31,9 @@ type Options struct {
 	// InstallPollInterval is how often a waiting GET /api/installs/next
 	// looks for expired leases; 0 means 1 s.
 	InstallPollInterval time.Duration
+	// RecipeFS is the recipe catalog apps may use; nil means the recipes
+	// built into the binary.
+	RecipeFS fs.FS
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
@@ -57,6 +62,10 @@ type Gateway struct {
 	catalog     map[string]bool // bundle names in the embedded catalog
 	wakeMu      sync.Mutex
 	installWake chan struct{} // closed and replaced when a request is queued
+
+	// The recipes apps may use (apps.go).
+	recipeFS fs.FS
+	recipes  map[string]*recipes.Recipe
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -67,6 +76,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
 	g.executors["http"] = HTTPExecutor{}
 	if err := g.initInstalls(); err != nil {
+		return nil, err
+	}
+	if err := g.initRecipes(); err != nil {
 		return nil, err
 	}
 	g.api = g.newAPI()

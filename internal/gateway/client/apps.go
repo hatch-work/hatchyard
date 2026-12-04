@@ -1,0 +1,66 @@
+package client
+
+import (
+	"context"
+	"net/url"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// CreateApp records an app; nothing is deployed until a recipe request is
+// queued for it. A name in use is ErrConflict.
+func (c *Client) CreateApp(ctx context.Context, in gateway.AppInput) (gateway.App, error) {
+	var out gateway.App
+	err := c.do(ctx, "POST", "/api/apps", in, &out)
+	return out, err
+}
+
+// ListApps lists the apps by name.
+func (c *Client) ListApps(ctx context.Context) ([]gateway.App, error) {
+	var out []gateway.App
+	err := c.do(ctx, "GET", "/api/apps", nil, &out)
+	return out, err
+}
+
+// App reads one app by id; ErrNotFound when there is none.
+func (c *Client) App(ctx context.Context, id string) (gateway.App, error) {
+	var out gateway.App
+	err := c.do(ctx, "GET", "/api/apps/"+url.PathEscape(id), nil, &out)
+	return out, err
+}
+
+// DeleteApp forgets an app that is new or removed, with its values.
+func (c *Client) DeleteApp(ctx context.Context, id string) error {
+	return c.do(ctx, "DELETE", "/api/apps/"+url.PathEscape(id), nil, nil)
+}
+
+// PutAppCredential stores one credential field ("<need>.<field>") for an
+// app. The gateway never gives it back to an operator key.
+func (c *Client) PutAppCredential(ctx context.Context, id, name string, value []byte) error {
+	return c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/secrets/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
+}
+
+// DeleteAppCredential removes one credential field of an app.
+func (c *Client) DeleteAppCredential(ctx context.Context, id, name string) error {
+	return c.do(ctx, "DELETE", "/api/apps/"+url.PathEscape(id)+"/secrets/"+url.PathEscape(name), nil, nil)
+}
+
+// AppSecrets reads every value kept for an app. Only the agent key may.
+func (c *Client) AppSecrets(ctx context.Context, id string) (gateway.AppSecrets, error) {
+	var out gateway.AppSecrets
+	err := c.do(ctx, "GET", "/api/apps/"+url.PathEscape(id)+"/secrets", nil, &out)
+	return out, err
+}
+
+// PutAppGenerated keeps a value the agent generated for an app
+// ("<app>.<secret>"). Only the agent key may.
+func (c *Client) PutAppGenerated(ctx context.Context, id, name string, value []byte) error {
+	return c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/generated/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
+}
+
+// ReportApp sends an app's state. Only the agent key may.
+func (c *Client) ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error) {
+	var out gateway.App
+	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/status", st, &out)
+	return out, err
+}

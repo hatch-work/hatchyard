@@ -1,0 +1,504 @@
+package gateway
+
+// App records and their credentials (task T5 of the engine spec).
+//
+// The console records an app (POST /api/apps), pushes the values of the
+// credentials bound to it (PUT /api/apps/{id}/secrets/{need.field}) and
+// queues {kind: recipe} requests. The agent on the box reads the record,
+// fetches the app's values with its own key (the agent grant) and reports
+// the app's state. Who can do what:
+//
+//   - operator keys (the console, the box's CLI): create, list, read and
+//     delete records; write and delete credential values; never read one.
+//   - the agent key: read an app's values, store values it generated,
+//     report state. It reaches nothing else on /api.
+//   - AI keys: the apps.* tools, which show no value and cannot bind one.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+
+	recipesfs "github.com/hatch-work/hatchyard/recipes"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+)
+
+// AgentGrant is the grant of the box's agent key. It opens only the agent's
+// routes (reading an app's values, storing generated ones, reporting state),
+// gives no tool and no operator access, and cannot be given through the API:
+// the gateway makes the agent key itself from HATCHYARD_AGENT_KEY_SHA256.
+const AgentGrant = "agent"
+
+// AgentKeyName is the name of the key BootstrapAgentKey makes.
+const AgentKeyName = "hatchyard-agent"
+
+// Limits on app records and values.
+const (
+	// MaxAppName keeps every object name the generator makes from the app
+	// name (<app>-d-<alias>-v-<volume> and the like) inside 63 characters
+	// for ordinary recipes; the generator checks the rest.
+	MaxAppName       = 30
+	maxAppValue      = 16 << 10
+	maxAppValues     = 50
+	maxAppMessage    = 4096
+	maxAppHosts      = 20
+	appGeneratedName = `^[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_]{0,62}$`
+)
+
+var (
+	appNameRe      = regexp.MustCompile(`^[a-z]([a-z0-9-]*[a-z0-9])?$`)
+	appIDRe        = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	appGeneratedRe = regexp.MustCompile(appGeneratedName)
+	hostRe         = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	appStates      = map[string]bool{"installing": true, "running": true, "failed": true, "removing": true, "removed": true}
+)
+
+// IsAgent reports whether the key carries the agent grant.
+func IsAgent(k Key) bool {
+	for _, g := range k.Grants {
+		if g == AgentGrant {
+			return true
+		}
+	}
+	return false
+}
+
+// AppNamespace is the namespace of the app called name.
+func AppNamespace(name string) string { return "app-" + name }
+
+// initRecipes loads the recipes this gateway accepts: the catalog built into
+// the binary (a signed index comes later), or Options.RecipeFS in tests.
+func (g *Gateway) initRecipes() error {
+	fsys := g.opts.RecipeFS
+	if fsys == nil {
+		fsys = recipesfs.FS
+	}
+	all, err := recipes.LoadAll(fsys, recipes.BuiltinTypes)
+	if err != nil {
+		return fmt.Errorf("the recipes built into hatchyard do not load: %w", err)
+	}
+	g.recipeFS, g.recipes = fsys, all
+	return nil
+}
+
+// RecipeNames lists the recipes this gateway can install, sorted.
+func (g *Gateway) RecipeNames() []string {
+	out := make([]string, 0, len(g.recipes))
+	for n := range g.recipes {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (g *Gateway) recipe(name string) (*recipes.Recipe, error) {
+	r, ok := g.recipes[name]
+	if !ok {
+		return nil, refuse(http.StatusBadRequest, "there is no recipe named %s on this gateway; it has %s", name, strings.Join(g.RecipeNames(), ", "))
+	}
+	return r, nil
+}
+
+func (g *Gateway) audit(ctx context.Context, keyName, tool, summary string, status Status, errText string) {
+	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: status, Error: errText})
+}
+
+// CreateApp records a new app in state new. Nothing is deployed until a
+// recipe request is queued for it.
+func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (App, error) {
+	if !appNameRe.MatchString(in.Name) || len(in.Name) > MaxAppName {
+		return App{}, refuse(http.StatusBadRequest, "the app name must be 1 to %d lower-case letters, digits and dashes, starting with a letter", MaxAppName)
+	}
+	if recipes.IsReservedHost(in.Name) {
+		return App{}, refuse(http.StatusBadRequest, "%s is a name Hatchyard keeps for itself; choose another", in.Name)
+	}
+	r, err := g.recipe(in.Recipe)
+	if err != nil {
+		return App{}, err
+	}
+	if in.Size == "" {
+		in.Size = "small"
+	}
+	if err := recipes.CheckInputs(r, in.Size, in.Config); err != nil {
+		return App{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	digest, err := recipes.Digest(g.recipeFS, r.Name)
+	if err != nil {
+		return App{}, fmt.Errorf("the recipe could not be read: %w", err)
+	}
+	cfg := map[string]string{}
+	for k, v := range in.Config {
+		cfg[k] = v
+	}
+	at := g.now().UTC()
+	a := App{
+		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
+		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
+		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
+	}
+	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
+		if errors.Is(err, store.ErrAppTaken) {
+			return App{}, refuse(http.StatusConflict, "an app named %s already exists", in.Name)
+		}
+		return App{}, fmt.Errorf("the app could not be stored: %w", err)
+	}
+	g.audit(ctx, keyName, "apps.create", fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size), StatusOK, "")
+	return a, nil
+}
+
+// ListApps returns every app, by name.
+func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
+	apps, err := g.store.ListApps()
+	if apps == nil {
+		apps = []App{}
+	}
+	return apps, err
+}
+
+// GetApp reads one app by id.
+func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
+	if !appIDRe.MatchString(id) {
+		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	a, _, err := g.store.GetApp(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	return a, err
+}
+
+// AppByName reads one app by name.
+func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
+	a, err := g.store.AppByName(name)
+	if errors.Is(err, store.ErrNotFound) {
+		return App{}, refuse(http.StatusNotFound, "there is no app named %s", name)
+	}
+	return a, err
+}
+
+// DeleteApp forgets an app and every value kept for it. An app that may
+// still run on the box (anything but new and removed) is refused: queue a
+// remove first.
+func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
+	a, err := g.GetApp(ctx, id)
+	if err != nil {
+		return err
+	}
+	if a.State != "new" && a.State != "removed" {
+		return refuse(http.StatusConflict, "app %s is %s on the box; remove it first, then delete its record", a.Name, a.State)
+	}
+	if err := g.store.DeleteApp(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return refuse(http.StatusNotFound, "there is no app %s", id)
+		}
+		return err
+	}
+	g.audit(ctx, keyName, "apps.delete", fmt.Sprintf(`{"app":%q,"name":%q}`, a.ID, a.Name), StatusOK, "")
+	return nil
+}
+
+// checkCredentialName splits "<need>.<field>" and checks the app's recipe
+// reads that field.
+func (g *Gateway) checkCredentialName(a App, name string) error {
+	r, err := g.recipe(a.Recipe)
+	if err != nil {
+		return err
+	}
+	need, field, ok := strings.Cut(name, ".")
+	fields, known := r.CredentialFields()[need]
+	if !ok || !known || !contains(fields, field) {
+		var all []string
+		for n, fs := range r.CredentialFields() {
+			for _, f := range fs {
+				all = append(all, n+"."+f)
+			}
+		}
+		sort.Strings(all)
+		if len(all) == 0 {
+			return refuse(http.StatusBadRequest, "%s needs no credentials", a.Recipe)
+		}
+		return refuse(http.StatusBadRequest, "%s reads no credential field %q; it reads %s", a.Recipe, name, strings.Join(all, ", "))
+	}
+	return nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// PutAppCredential stores one field of a credential bound to the app,
+// sealed. name is "<need>.<field>" as the recipe names them. The value is
+// never returned by any route but the agent's.
+func (g *Gateway) PutAppCredential(ctx context.Context, keyName, id, name string, value []byte) error {
+	if g.secrets == nil {
+		return refuse(http.StatusServiceUnavailable, "this gateway has no secret store")
+	}
+	a, err := g.GetApp(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := g.checkCredentialName(a, name); err != nil {
+		return err
+	}
+	if len(value) == 0 || len(value) > maxAppValue {
+		return refuse(http.StatusBadRequest, "a credential value must be 1 to %d bytes", maxAppValue)
+	}
+	names, err := g.store.SecretNames(store.AppSecretScope(id))
+	if err != nil {
+		return err
+	}
+	if len(names) >= maxAppValues && !contains(names, store.AppCredentialPrefix+name) {
+		return refuse(http.StatusBadRequest, "an app may hold at most %d values", maxAppValues)
+	}
+	if err := g.secrets.Put(ctx, store.AppSecretScope(id), store.AppCredentialPrefix+name, value); err != nil {
+		return fmt.Errorf("the credential could not be stored")
+	}
+	g.audit(ctx, keyName, "apps.credential.put", fmt.Sprintf(`{"app":%q,"name":%q}`, id, name), StatusOK, "")
+	return nil
+}
+
+// DeleteAppCredential removes one credential field of the app.
+func (g *Gateway) DeleteAppCredential(ctx context.Context, keyName, id, name string) error {
+	a, err := g.GetApp(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := g.checkCredentialName(a, name); err != nil {
+		return err
+	}
+	if err := g.store.DeleteSecret(store.AppSecretScope(id), store.AppCredentialPrefix+name); err != nil {
+		return fmt.Errorf("the credential could not be deleted")
+	}
+	g.audit(ctx, keyName, "apps.credential.delete", fmt.Sprintf(`{"app":%q,"name":%q}`, id, name), StatusOK, "")
+	return nil
+}
+
+// missingCredentials lists the required credential fields the app has no
+// value for, as "<need>.<field>".
+func (g *Gateway) missingCredentials(a App) ([]string, error) {
+	r, err := g.recipe(a.Recipe)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for need, fields := range r.RequiredCredentialFields() {
+		for _, f := range fields {
+			if !contains(a.Credentials, need+"."+f) {
+				out = append(out, need+"."+f)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// AppSecretsFor opens every value kept for the app, for the agent. Every
+// read is audited with the names it returned, never the values.
+func (g *Gateway) AppSecretsFor(ctx context.Context, keyName, id string) (AppSecrets, error) {
+	if g.secrets == nil {
+		return AppSecrets{}, refuse(http.StatusServiceUnavailable, "this gateway has no secret store")
+	}
+	if !appIDRe.MatchString(id) {
+		return AppSecrets{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	_, hashKey, err := g.store.GetApp(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return AppSecrets{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	if err != nil {
+		return AppSecrets{}, err
+	}
+	names, err := g.store.SecretNames(store.AppSecretScope(id))
+	if err != nil {
+		return AppSecrets{}, err
+	}
+	out := AppSecrets{HashKey: hashKey, Creds: map[string]map[string]string{}, Generated: map[string]string{}}
+	for _, n := range names {
+		v, err := g.secrets.Get(ctx, store.AppSecretScope(id), n)
+		if err != nil {
+			g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q}`, id), StatusHandlerError, "a value could not be opened")
+			return AppSecrets{}, fmt.Errorf("a value of app %s could not be opened with this gateway's master key", id)
+		}
+		if rest, ok := strings.CutPrefix(n, store.AppCredentialPrefix); ok {
+			need, field, _ := strings.Cut(rest, ".")
+			if out.Creds[need] == nil {
+				out.Creds[need] = map[string]string{}
+			}
+			out.Creds[need][field] = string(v)
+		} else if rest, ok := strings.CutPrefix(n, store.AppGeneratedPrefix); ok {
+			out.Generated[rest] = string(v)
+		}
+	}
+	g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q,"names":%q}`, id, strings.Join(names, ",")), StatusOK, "")
+	return out, nil
+}
+
+// PutAppGenerated keeps a value the agent generated for the app (a
+// recipe's secrets: a database password, a session key), so an upgrade or
+// a reinstall over kept data uses the same one. name is "<app>.<secret>":
+// the app or dependency it belongs to, and the recipe's secret name.
+func (g *Gateway) PutAppGenerated(ctx context.Context, keyName, id, name string, value []byte) error {
+	if g.secrets == nil {
+		return refuse(http.StatusServiceUnavailable, "this gateway has no secret store")
+	}
+	if _, err := g.GetApp(ctx, id); err != nil {
+		return err
+	}
+	if !appGeneratedRe.MatchString(name) {
+		return refuse(http.StatusBadRequest, "a generated value's name must look like <app>.<secret>")
+	}
+	if len(value) == 0 || len(value) > maxAppValue {
+		return refuse(http.StatusBadRequest, "a generated value must be 1 to %d bytes", maxAppValue)
+	}
+	names, err := g.store.SecretNames(store.AppSecretScope(id))
+	if err != nil {
+		return err
+	}
+	if len(names) >= maxAppValues && !contains(names, store.AppGeneratedPrefix+name) {
+		return refuse(http.StatusBadRequest, "an app may hold at most %d values", maxAppValues)
+	}
+	if err := g.secrets.Put(ctx, store.AppSecretScope(id), store.AppGeneratedPrefix+name, value); err != nil {
+		return fmt.Errorf("the value could not be stored")
+	}
+	g.audit(ctx, keyName, "apps.generated.put", fmt.Sprintf(`{"app":%q,"name":%q}`, id, name), StatusOK, "")
+	return nil
+}
+
+// ReportApp records what the agent says about an app. A removed app loses
+// its credential values (the console pushes them again on a new install);
+// a purged one loses the generated values too, since its data is gone.
+func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatus) (App, error) {
+	if !appStates[st.State] {
+		return App{}, refuse(http.StatusBadRequest, "state must be installing, running, failed, removing or removed")
+	}
+	if len(st.Hosts) > maxAppHosts {
+		return App{}, refuse(http.StatusBadRequest, "at most %d hosts", maxAppHosts)
+	}
+	for _, h := range st.Hosts {
+		if !hostRe.MatchString(h) || len(h) > 253 {
+			return App{}, refuse(http.StatusBadRequest, "%q is not a host name", h)
+		}
+	}
+	if !appIDRe.MatchString(id) {
+		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	now := g.now().UTC()
+	a, err := g.store.UpdateApp(id, func(a *App) error {
+		a.State = st.State
+		a.Message = capText(st.Message, maxAppMessage)
+		if st.Hosts != nil || st.State == "removed" {
+			a.Hosts = append([]string{}, st.Hosts...)
+		}
+		a.UpdatedAt = now
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	if err != nil {
+		return App{}, err
+	}
+	if st.State == "removed" {
+		prefix := store.AppCredentialPrefix
+		if st.Purged {
+			prefix = ""
+		}
+		if err := g.store.DeleteSecretsWithPrefix(store.AppSecretScope(id), prefix); err != nil {
+			return a, fmt.Errorf("the app's values could not be dropped: %w", err)
+		}
+		a.Credentials = []string{}
+	}
+	g.audit(ctx, keyName, "apps.status", fmt.Sprintf(`{"app":%q,"state":%q,"purged":%t}`, id, st.State, st.Purged), StatusOK, "")
+	return a, nil
+}
+
+// BootstrapAgentKey makes sure the agent key with this hash exists. A new
+// hash replaces the agent key: every other active key with the agent grant
+// is revoked. The hash comes from HATCHYARD_AGENT_KEY_SHA256, which only
+// the installer on the box sets; no route can make an agent key.
+func (g *Gateway) BootstrapAgentKey(ctx context.Context, hash string) error {
+	if k, err := g.store.KeyByHash(hash); err == nil {
+		if !k.Revoked && IsAgent(k) {
+			return nil
+		}
+		return errors.New("HATCHYARD_AGENT_KEY_SHA256 names a key that is revoked or is not the agent's; run hatchyard up on the box to make a new agent key")
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	keys, err := g.store.ListKeys()
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if !k.Revoked && IsAgent(k) {
+			if err := g.store.RevokeKey(k.Name); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := g.store.InsertKey(AgentKeyName, hash, []string{AgentGrant}); err != nil {
+		if errors.Is(err, store.ErrNameTaken) {
+			return fmt.Errorf("a key named %s already exists and is not the agent's; revoke it, then restart the gateway", AgentKeyName)
+		}
+		return err
+	}
+	return nil
+}
+
+// queueRecipe validates a {kind: recipe} request and fills in what comes
+// from the app record.
+func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
+	if in.Bundle != "" {
+		return refuse(http.StatusBadRequest, "a recipe request names an app, not a bundle")
+	}
+	if len(in.Set) > 0 {
+		return refuse(http.StatusBadRequest, "a recipe request takes no set values; the app record holds its settings")
+	}
+	a, err := g.GetApp(context.Background(), in.App)
+	if err != nil {
+		return err
+	}
+	if in.Action != "remove" {
+		if a.State == "removing" {
+			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		missing, err := g.missingCredentials(a)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return refuse(http.StatusBadRequest, "app %s needs a value for %s; bind the credential in the console first", a.Name, strings.Join(missing, ", "))
+		}
+	}
+	r.Kind, r.App, r.Recipe = "recipe", a.ID, a.Recipe+"@"+a.RecipeVersion
+	return nil
+}
+
+// sentenceOf is err's text starting with a capital letter and ending with
+// a full stop.
+func sentenceOf(err error) string {
+	s := strings.TrimSpace(err.Error())
+	if s == "" {
+		return s
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
+}
+
+// RecipeFS is the recipe catalog this gateway reads (for tests).
+func (g *Gateway) RecipeFS() fs.FS { return g.recipeFS }

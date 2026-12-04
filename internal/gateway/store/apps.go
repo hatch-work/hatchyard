@@ -1,0 +1,214 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+)
+
+// ErrAppTaken is a second app with the same name (or namespace).
+var ErrAppTaken = errors.New("an app with that name exists")
+
+const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at`
+
+// scanApp reads one app row. The hash key is returned beside the app, never
+// inside it, so an App can be written to any answer without leaking it.
+func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
+	var a model.App
+	var cfg, hosts, created, updated, hashKey string
+	if err := row.Scan(&a.ID, &a.Name, &a.Recipe, &a.RecipeVersion, &a.RecipeRevision, &a.RecipeSHA256, &a.Namespace, &a.Size,
+		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return a, "", ErrNotFound
+		}
+		return a, "", err
+	}
+	a.Config = map[string]string{}
+	if err := json.Unmarshal([]byte(cfg), &a.Config); err != nil {
+		return a, "", fmt.Errorf("app %s config: %w", a.ID, err)
+	}
+	a.Hosts = []string{}
+	if err := json.Unmarshal([]byte(hosts), &a.Hosts); err != nil {
+		return a, "", fmt.Errorf("app %s hosts: %w", a.ID, err)
+	}
+	a.CreatedAt, _ = time.Parse(timeLayout, created)
+	a.UpdatedAt, _ = time.Parse(timeLayout, updated)
+	a.Credentials = []string{}
+	return a, hashKey, nil
+}
+
+// InsertApp stores a new app. A name or namespace in use is ErrAppTaken.
+func (s *Store) InsertApp(a model.App, hashKey string) error {
+	cfg := a.Config
+	if cfg == nil {
+		cfg = map[string]string{}
+	}
+	cj, _ := json.Marshal(cfg)
+	hosts := a.Hosts
+	if hosts == nil {
+		hosts = []string{}
+	}
+	hj, _ := json.Marshal(hosts)
+	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
+		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt))
+	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: apps.") {
+		return ErrAppTaken
+	}
+	return err
+}
+
+// GetApp reads an app by id, with its hash key.
+func (s *Store) GetApp(id string) (model.App, string, error) {
+	a, key, err := scanApp(s.db.QueryRow(`SELECT `+appColumns+` FROM apps WHERE id = ?`, id))
+	if err != nil {
+		return a, "", err
+	}
+	a.Credentials, err = s.credentialNames(a.ID)
+	return a, key, err
+}
+
+// AppByName reads an app by name.
+func (s *Store) AppByName(name string) (model.App, error) {
+	a, _, err := scanApp(s.db.QueryRow(`SELECT `+appColumns+` FROM apps WHERE name = ?`, name))
+	if err != nil {
+		return a, err
+	}
+	a.Credentials, err = s.credentialNames(a.ID)
+	return a, err
+}
+
+// ListApps returns every app, by name.
+func (s *Store) ListApps() ([]model.App, error) {
+	rows, err := s.db.Query(`SELECT ` + appColumns + ` FROM apps ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.App
+	for rows.Next() {
+		a, _, err := scanApp(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Credentials, err = s.credentialNames(out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// UpdateApp reads an app, lets change edit it, and writes back what may
+// change after creation: size, config, state, message and hosts. An error
+// from change is returned unchanged and nothing is written.
+func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.App{}, err
+	}
+	defer tx.Rollback()
+	a, _, err := scanApp(tx.QueryRow(`SELECT `+appColumns+` FROM apps WHERE id = ?`, id))
+	if err != nil {
+		return a, err
+	}
+	if err := change(&a); err != nil {
+		return a, err
+	}
+	cj, _ := json.Marshal(a.Config)
+	if a.Hosts == nil {
+		a.Hosts = []string{}
+	}
+	hj, _ := json.Marshal(a.Hosts)
+	if _, err := tx.Exec(`UPDATE apps SET size = ?, config_json = ?, state = ?, message = ?, hosts_json = ?, updated_at = ? WHERE id = ?`,
+		a.Size, string(cj), a.State, a.Message, string(hj), fmtTime(a.UpdatedAt), a.ID); err != nil {
+		return a, err
+	}
+	if err := tx.Commit(); err != nil {
+		return a, err
+	}
+	a.Credentials, err = s.credentialNames(a.ID)
+	return a, err
+}
+
+// DeleteApp removes an app record and every secret kept under it.
+func (s *Store) DeleteApp(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM apps WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM secrets WHERE bundle = ?`, AppSecretScope(id)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AppSecretScope is the secrets "bundle" an app's values are kept under. A
+// bundle name never holds a slash, so it cannot clash with a bundle's.
+func AppSecretScope(id string) string { return "app/" + id }
+
+// AppCredentialPrefix starts the name of a credential field kept for an
+// app; AppGeneratedPrefix starts a value the agent generated.
+const (
+	AppCredentialPrefix = "cred."
+	AppGeneratedPrefix  = "gen."
+)
+
+// SecretNames lists the names of the secrets kept under bundle, sorted.
+func (s *Store) SecretNames(bundle string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT name FROM secrets WHERE bundle = ? ORDER BY name`, bundle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// DeleteSecretsWithPrefix removes the secrets under bundle whose names
+// start with prefix ("" removes all).
+func (s *Store) DeleteSecretsWithPrefix(bundle, prefix string) error {
+	_, err := s.db.Exec(`DELETE FROM secrets WHERE bundle = ? AND substr(name, 1, ?) = ?`, bundle, len(prefix), prefix)
+	return err
+}
+
+// credentialNames lists an app's stored credential fields without the prefix.
+func (s *Store) credentialNames(id string) ([]string, error) {
+	names, err := s.SecretNames(AppSecretScope(id))
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, n := range names {
+		if rest, ok := strings.CutPrefix(n, AppCredentialPrefix); ok {
+			out = append(out, rest)
+		}
+	}
+	return out, nil
+}

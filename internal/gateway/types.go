@@ -41,4 +41,8 @@ type (
 	InstallInput   = model.InstallInput
 	InstallUpdate  = model.InstallUpdate
 	InstallRequest = model.InstallRequest
+	App            = model.App
+	AppInput       = model.AppInput
+	AppSecrets     = model.AppSecrets
+	AppStatus      = model.AppStatus
 )

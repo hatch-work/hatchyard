@@ -1,0 +1,143 @@
+package gateway
+
+import (
+	"net/http"
+)
+
+// registerAppRoutes adds the operator's app routes to the operator API.
+// None of them returns a value: credential values go in, never out.
+func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/apps", g.apiCreateApp)
+	mux.HandleFunc("GET /api/apps", g.apiListApps)
+	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
+	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
+	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
+	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
+}
+
+// registerAgentRoutes adds the agent's routes to the gateway's top mux,
+// where they win over /api/ because they are more specific. Only a key with
+// the agent grant passes; an operator key is refused, so the console's key
+// can never read a value back.
+func (g *Gateway) registerAgentRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/apps/{id}/secrets", g.authenticate(g.agentOnly(g.apiAppSecrets)))
+	mux.Handle("PUT /api/apps/{id}/generated/{name}", g.authenticate(g.agentOnly(g.apiPutAppGenerated)))
+	mux.Handle("POST /api/apps/{id}/status", g.authenticate(g.agentOnly(g.apiReportApp)))
+}
+
+func (g *Gateway) agentOnly(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, ok := keyFrom(r.Context())
+		if !ok || !IsAgent(key) {
+			_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRefused, Error: "not the agent key"})
+			writeError(w, http.StatusForbidden, "only the agent on the box may use this route")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (g *Gateway) apiCreateApp(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var in AppInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a, err := g.CreateApp(r.Context(), key.Name, in)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, a)
+}
+
+func (g *Gateway) apiListApps(w http.ResponseWriter, r *http.Request) {
+	apps, err := g.ListApps(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the apps could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, apps)
+}
+
+func (g *Gateway) apiGetApp(w http.ResponseWriter, r *http.Request) {
+	a, err := g.GetApp(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+func (g *Gateway) apiDeleteApp(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	if err := g.DeleteApp(r.Context(), key.Name, r.PathValue("id")); err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiPutAppCredential(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var body struct {
+		Value string `json:"value"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := g.PutAppCredential(r.Context(), key.Name, r.PathValue("id"), r.PathValue("name"), []byte(body.Value)); err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiDeleteAppCredential(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	if err := g.DeleteAppCredential(r.Context(), key.Name, r.PathValue("id"), r.PathValue("name")); err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiAppSecrets(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	s, err := g.AppSecretsFor(r.Context(), key.Name, r.PathValue("id"))
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s)
+}
+
+func (g *Gateway) apiPutAppGenerated(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var body struct {
+		Value string `json:"value"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := g.PutAppGenerated(r.Context(), key.Name, r.PathValue("id"), r.PathValue("name"), []byte(body.Value)); err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiReportApp(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var st AppStatus
+	if !readJSON(w, r, &st) {
+		return
+	}
+	a, err := g.ReportApp(r.Context(), key.Name, r.PathValue("id"), st)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}

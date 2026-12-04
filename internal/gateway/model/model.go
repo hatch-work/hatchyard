@@ -162,8 +162,13 @@ const MaxFindings = 200
 // InstallInput is what a caller asks the install queue for. The gateway only
 // stores it; the installer agent on the box runs it.
 type InstallInput struct {
+	// Kind is "bundle" (the default) or "recipe". A recipe request names an
+	// app record by its id (App); the recipe, size and settings come from
+	// that record, never from the request.
+	Kind        string            `json:"kind,omitempty"`
 	Action      string            `json:"action"` // add, upgrade or remove
-	Bundle      string            `json:"bundle"`
+	Bundle      string            `json:"bundle,omitempty"`
+	App         string            `json:"app,omitempty"`
 	Set         map[string]string `json:"set,omitempty"`
 	Purge       bool              `json:"purge,omitempty"`
 	RequestedBy string            `json:"requested_by,omitempty"`
@@ -181,8 +186,11 @@ type InstallRequest struct {
 	ID          string            `json:"id"`
 	InstallID   string            `json:"install_id"`
 	Nonce       string            `json:"nonce"`
+	Kind        string            `json:"kind"` // bundle or recipe
 	Action      string            `json:"action"`
 	Bundle      string            `json:"bundle"`
+	App         string            `json:"app,omitempty"`    // a recipe request's app id
+	Recipe      string            `json:"recipe,omitempty"` // a recipe request's recipe@version, from the app record
 	Set         map[string]string `json:"set"`
 	Purge       bool              `json:"purge"`
 	RequestedBy string            `json:"requested_by"`
@@ -197,4 +205,70 @@ type InstallRequest struct {
 	LeaseUntil  time.Time         `json:"lease_until,omitzero"`
 	FinishedAt  time.Time         `json:"finished_at,omitzero"`
 	Heartbeats  int               `json:"-"`
+}
+
+// App is a recipe installed (or to be installed) on this stack: one app,
+// one namespace. The console records it; the agent on the box deploys it
+// and reports its state. It holds no secret: credentials sit sealed in the
+// gateway's secret store under the app, and only their names show here.
+type App struct {
+	// ID is the app's random id, used in every route and request.
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Recipe         string            `json:"recipe"`
+	RecipeVersion  string            `json:"recipe_version"`
+	RecipeRevision int               `json:"recipe_revision"`
+	RecipeSHA256   string            `json:"recipe_sha256"`
+	Namespace      string            `json:"namespace"`
+	Size           string            `json:"size"`
+	Config         map[string]string `json:"config"`
+	// State is new (recorded, never deployed), installing, running,
+	// failed, removing or removed.
+	State     string    `json:"state"`
+	Message   string    `json:"message,omitempty"`
+	Hosts     []string  `json:"hosts"`
+	CreatedBy string    `json:"created_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// Credentials lists the names of the credential fields stored for the
+	// app ("<need>.<field>"), never their values.
+	Credentials []string `json:"credentials"`
+}
+
+// URLs are the app's public addresses.
+func (a App) URLs() []string {
+	out := make([]string, 0, len(a.Hosts))
+	for _, h := range a.Hosts {
+		out = append(out, "https://"+h)
+	}
+	return out
+}
+
+// AppInput is what the console (or an AI through apps.install) asks for
+// when it records an app.
+type AppInput struct {
+	Name      string            `json:"name"`
+	Recipe    string            `json:"recipe"`
+	Size      string            `json:"size"`
+	Config    map[string]string `json:"config,omitempty"`
+	CreatedBy string            `json:"created_by,omitempty"`
+}
+
+// AppSecrets is what the agent, and only the agent, reads to deploy an
+// app: the credentials bound to it, the values it generated earlier, and
+// the app's private hash key (recipes.Inputs.InstallID).
+type AppSecrets struct {
+	HashKey   string                       `json:"hash_key"`
+	Creds     map[string]map[string]string `json:"creds"`     // need -> field -> value
+	Generated map[string]string            `json:"generated"` // name -> value
+}
+
+// AppStatus is what the agent reports about an app it deploys.
+type AppStatus struct {
+	State   string   `json:"state"` // installing, running, failed, removing, removed
+	Message string   `json:"message,omitempty"`
+	Hosts   []string `json:"hosts,omitempty"`
+	// Purged, with state removed, says the app's data went too, so the
+	// gateway drops the values the agent generated as well.
+	Purged bool `json:"purged,omitempty"`
 }

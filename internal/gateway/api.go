@@ -20,9 +20,9 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("POST /api/bundles", g.apiRegisterBundle)
 	mux.HandleFunc("GET /api/bundles", g.apiListBundles)
 	mux.HandleFunc("DELETE /api/bundles/{name}", g.apiDeleteBundle)
-	mux.HandleFunc("PUT /api/secrets/{bundle}/{name}", g.apiPutSecret)
-	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", g.apiGetSecret)
-	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", g.apiDeleteSecret)
+	mux.HandleFunc("PUT /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiPutSecret))
+	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiGetSecret))
+	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiDeleteSecret))
 	mux.HandleFunc("GET /api/calls", g.apiCalls)
 	mux.HandleFunc("GET /api/scans/latest", g.apiLatestScans)
 	mux.HandleFunc("GET /api/install", g.apiInstallID)
@@ -30,6 +30,7 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("GET /api/installs", g.apiListInstalls)
 	mux.HandleFunc("GET /api/installs/next", g.apiNextInstall)
 	mux.HandleFunc("PATCH /api/installs/{id}", g.apiReportInstall)
+	g.registerAppRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "there is no such route")
 	})
@@ -139,6 +140,19 @@ func (g *Gateway) apiDeleteBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- secrets ---
+
+// bundleSecretRoute lets a bundle secret route through only for a bundle
+// name. An escaped slash ("app%2F<id>") would otherwise reach the values
+// kept for apps, which no operator key may read.
+func bundleSecretRoute(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !namePattern.MatchString(r.PathValue("bundle")) {
+			writeError(w, http.StatusNotFound, "there is no bundle by that name")
+			return
+		}
+		next(w, r)
+	}
+}
 
 func (g *Gateway) apiPutSecret(w http.ResponseWriter, r *http.Request) {
 	if g.secrets == nil {

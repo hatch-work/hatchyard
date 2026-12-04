@@ -130,4 +130,38 @@ CREATE INDEX install_requests_state ON install_requests(state, seq);
 ALTER TABLE install_requests ADD COLUMN started_at TEXT;
 ALTER TABLE install_requests ADD COLUMN heartbeat_at TEXT;
 `,
+	`
+-- Recipe apps (section 4 of the engine spec). An app record holds no
+-- secret value: credentials live sealed in secrets under bundle "app/<id>".
+-- hash_key is the app's private key for its pods' config hash; only the
+-- agent reads it.
+CREATE TABLE apps (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL UNIQUE,
+  recipe          TEXT NOT NULL,
+  recipe_version  TEXT NOT NULL,
+  recipe_revision INTEGER NOT NULL,
+  recipe_sha256   TEXT NOT NULL,
+  namespace       TEXT NOT NULL UNIQUE,
+  size            TEXT NOT NULL,
+  config_json     TEXT NOT NULL DEFAULT '{}', -- settings only, never a secret
+  state           TEXT NOT NULL,
+  message         TEXT NOT NULL DEFAULT '',
+  hosts_json      TEXT NOT NULL DEFAULT '[]',
+  hash_key        TEXT NOT NULL,
+  created_by      TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+-- Requests now come in two kinds. target is what one open request at a time
+-- is about: the bundle's name, or "app:<id>".
+ALTER TABLE install_requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'bundle';
+ALTER TABLE install_requests ADD COLUMN app_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE install_requests ADD COLUMN recipe TEXT NOT NULL DEFAULT '';
+ALTER TABLE install_requests ADD COLUMN target TEXT NOT NULL DEFAULT '';
+UPDATE install_requests SET target = bundle;
+DROP INDEX install_requests_open;
+CREATE UNIQUE INDEX install_requests_open ON install_requests(target) WHERE state IN ('pending', 'running');
+`,
 }
