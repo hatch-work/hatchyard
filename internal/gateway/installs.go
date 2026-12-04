@@ -1,0 +1,386 @@
+package gateway
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	bundlesfs "github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+// The install queue: requests to add, upgrade or remove a bundle are stored
+// here and handed to the installer agent on the box. The gateway never runs
+// them; it has no power over the cluster.
+const (
+	// InstallLease is how long a handed-out request stays with the agent
+	// without a heartbeat before it goes back to pending.
+	InstallLease = 5 * time.Minute
+	// MaxInstallWait is the longest a GET /api/installs/next may wait.
+	MaxInstallWait = 60 * time.Second
+
+	maxRequestedBy  = 200
+	maxProgress     = 500
+	maxMessage      = 4096
+	maxSetEntries   = 100
+	maxSetKey       = 200
+	maxSetValue     = 4096
+	maxInstallsList = 100
+)
+
+// queueError is a refusal with the HTTP status that goes with it.
+type queueError struct {
+	status int
+	msg    string
+}
+
+func (e *queueError) Error() string { return e.msg }
+
+func refuse(status int, format string, args ...any) error {
+	return &queueError{status: status, msg: fmt.Sprintf(format, args...)}
+}
+
+// catalogNames lists the bundles in the binary's embedded catalog: every
+// folder with a hatchyard.yaml. It reads the root bundles package directly,
+// not internal/bundles, which imports the gateway client and would make a
+// cycle.
+func catalogNames(fsys fs.FS) map[string]bool {
+	names := map[string]bool{}
+	dirs, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return names
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		if _, err := fs.Stat(fsys, path.Join(d.Name(), "hatchyard.yaml")); err == nil {
+			names[d.Name()] = true
+		}
+	}
+	return names
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}
+
+// initInstalls loads (or makes, at first start) the install id and the catalog.
+func (g *Gateway) initInstalls() error {
+	id, err := g.store.InstallID(randomHex(16))
+	if err != nil {
+		return fmt.Errorf("read the install id: %w", err)
+	}
+	g.installID = id
+	g.catalog = catalogNames(bundlesfs.FS)
+	g.installWake = make(chan struct{})
+	return nil
+}
+
+// now is the gateway's clock; tests replace it through Options.Now.
+func (g *Gateway) now() time.Time {
+	if g.opts.Now != nil {
+		return g.opts.Now()
+	}
+	return time.Now()
+}
+
+// InstallID is this install's id: random, made at first start, never changed.
+func (g *Gateway) InstallID() string { return g.installID }
+
+// wakeWaiters tells every waiting next call that a request was queued.
+func (g *Gateway) wakeWaiters() {
+	g.wakeMu.Lock()
+	close(g.installWake)
+	g.installWake = make(chan struct{})
+	g.wakeMu.Unlock()
+}
+
+func (g *Gateway) wakeChan() <-chan struct{} {
+	g.wakeMu.Lock()
+	defer g.wakeMu.Unlock()
+	return g.installWake
+}
+
+// auditInstall writes the queue's audit row. It names the request, bundle,
+// action and state, never the set values.
+func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r InstallRequest, extra string) {
+	summary := fmt.Sprintf(`{"id":%q,"bundle":%q,"action":%q,"state":%q%s}`, r.ID, r.Bundle, r.Action, r.State, extra)
+	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
+}
+
+func (g *Gateway) withInstallID(r InstallRequest) InstallRequest {
+	r.InstallID = g.installID
+	if r.Set == nil {
+		r.Set = map[string]string{}
+	}
+	return r
+}
+
+// QueueInstall validates and stores a request as pending.
+func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallInput) (InstallRequest, error) {
+	switch in.Action {
+	case "add", "upgrade", "remove":
+	default:
+		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade or remove")
+	}
+	if !g.catalog[in.Bundle] {
+		return InstallRequest{}, refuse(http.StatusBadRequest, "there is no tool named %s in this gateway's catalog", in.Bundle)
+	}
+	if in.Purge && in.Action != "remove" {
+		return InstallRequest{}, refuse(http.StatusBadRequest, "purge is only allowed with remove")
+	}
+	if utf8.RuneCountInString(in.RequestedBy) > maxRequestedBy {
+		return InstallRequest{}, refuse(http.StatusBadRequest, "requested_by must be at most %d characters", maxRequestedBy)
+	}
+	if len(in.Set) > maxSetEntries {
+		return InstallRequest{}, refuse(http.StatusBadRequest, "set may hold at most %d values", maxSetEntries)
+	}
+	for k, v := range in.Set {
+		if k == "" || len(k) > maxSetKey || len(v) > maxSetValue {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "each set key must be 1 to %d bytes and each value at most %d bytes", maxSetKey, maxSetValue)
+		}
+	}
+	at := g.now().UTC()
+	r := InstallRequest{
+		ID: randomHex(16), Nonce: randomHex(16),
+		Action: in.Action, Bundle: in.Bundle, Set: in.Set, Purge: in.Purge,
+		RequestedBy: scrubText(in.RequestedBy, maxRequestedBy), KeyName: keyName,
+		State: "pending", CreatedAt: at, UpdatedAt: at,
+	}
+	if err := g.store.InsertInstallRequest(r); err != nil {
+		if errors.Is(err, store.ErrOpenRequest) {
+			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", in.Bundle)
+		}
+		return InstallRequest{}, fmt.Errorf("the request could not be stored: %w", err)
+	}
+	g.auditInstall(ctx, keyName, "installs.create", r, fmt.Sprintf(`,"requested_by":%q`, r.RequestedBy))
+	g.wakeWaiters()
+	return g.withInstallID(r), nil
+}
+
+// NextInstall hands out the oldest pending request under a lease, waiting up
+// to wait for one. False means nothing came in time.
+func (g *Gateway) NextInstall(ctx context.Context, keyName string, wait time.Duration) (InstallRequest, bool, error) {
+	poll := g.opts.InstallPollInterval
+	if poll <= 0 {
+		poll = time.Second
+	}
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		wake := g.wakeChan()
+		now := g.now().UTC()
+		r, expired, err := g.store.NextInstallRequest(now, now.Add(InstallLease))
+		for _, e := range expired {
+			g.auditInstall(ctx, keyName, "installs.expire", e, "")
+		}
+		switch {
+		case err == nil:
+			g.auditInstall(ctx, keyName, "installs.next", r, "")
+			return g.withInstallID(r), true, nil
+		case !errors.Is(err, store.ErrNotFound):
+			return InstallRequest{}, false, fmt.Errorf("the queue could not be read: %w", err)
+		}
+		select {
+		case <-wake:
+		case <-ticker.C:
+		case <-deadline.C:
+			return InstallRequest{}, false, nil
+		case <-ctx.Done():
+			return InstallRequest{}, false, nil
+		}
+	}
+}
+
+// capText scrubs secret-looking tokens and cuts the text to max bytes on a
+// character boundary.
+func capText(s string, max int) string {
+	s = tokenWord.ReplaceAllString(s, "[redacted]")
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// ReportInstall records the agent's word on a request it holds: running is a
+// heartbeat that extends the lease; done and failed are final.
+func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u InstallUpdate) (InstallRequest, error) {
+	switch u.State {
+	case "running", "done", "failed":
+	default:
+		return InstallRequest{}, refuse(http.StatusBadRequest, "state must be running, done or failed")
+	}
+	now := g.now().UTC()
+	r, err := g.store.UpdateInstallRequest(id, func(r *InstallRequest) error {
+		switch r.State {
+		case "done", "failed":
+			return refuse(http.StatusConflict, "request %s already finished as %s", r.ID, r.State)
+		case "pending":
+			return refuse(http.StatusConflict, "request %s is waiting to be handed out, not running", r.ID)
+		}
+		r.UpdatedAt = now
+		if u.Progress != "" {
+			r.Progress = capText(u.Progress, maxProgress)
+		}
+		if u.Message != "" {
+			r.Message = capText(u.Message, maxMessage)
+		}
+		if u.State == "running" {
+			r.Heartbeats++
+			r.LeaseUntil = now.Add(InstallLease)
+			return nil
+		}
+		r.State = u.State
+		r.LeaseUntil = time.Time{}
+		r.FinishedAt = now
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return InstallRequest{}, refuse(http.StatusNotFound, "there is no install request %s", id)
+		}
+		var qe *queueError
+		if errors.As(err, &qe) {
+			return InstallRequest{}, err
+		}
+		return InstallRequest{}, fmt.Errorf("the request could not be updated: %w", err)
+	}
+	switch {
+	case u.State != "running":
+		g.auditInstall(ctx, keyName, "installs.finish", r, "")
+	case r.Heartbeats == 1 || r.Heartbeats%10 == 0:
+		g.auditInstall(ctx, keyName, "installs.heartbeat", r, fmt.Sprintf(`,"heartbeat":%d`, r.Heartbeats))
+	}
+	return g.withInstallID(r), nil
+}
+
+// ListInstalls returns the newest requests first.
+func (g *Gateway) ListInstalls(ctx context.Context, limit int) ([]InstallRequest, error) {
+	rs, err := g.store.ListInstallRequests(limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]InstallRequest, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, g.withInstallID(r))
+	}
+	return out, nil
+}
+
+// --- HTTP ---
+
+func writeQueueError(w http.ResponseWriter, err error) {
+	var qe *queueError
+	if errors.As(err, &qe) {
+		writeError(w, qe.status, qe.msg)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "the install queue could not be used right now")
+}
+
+func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"id": g.installID})
+}
+
+func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var in InstallInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	req, err := g.QueueInstall(r.Context(), key.Name, in)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, req)
+}
+
+// parseWait reads ?wait= as a duration ("30s") or whole seconds ("30").
+func parseWait(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		n, nerr := strconv.Atoi(s)
+		if nerr != nil {
+			return 0, refuse(http.StatusBadRequest, "wait must be a duration like 30s")
+		}
+		d = time.Duration(n) * time.Second
+	}
+	if d < 0 || d > MaxInstallWait {
+		return 0, refuse(http.StatusBadRequest, "wait must be between 0s and 60s")
+	}
+	return d, nil
+}
+
+func (g *Gateway) apiNextInstall(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	wait, err := parseWait(r.URL.Query().Get("wait"))
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	req, ok, err := g.NextInstall(r.Context(), key.Name, wait)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+func (g *Gateway) apiReportInstall(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var u InstallUpdate
+	if !readJSON(w, r, &u) {
+		return
+	}
+	req, err := g.ReportInstall(r.Context(), key.Name, r.PathValue("id"), u)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+func (g *Gateway) apiListInstalls(w http.ResponseWriter, r *http.Request) {
+	limit := maxInstallsList
+	if s := r.URL.Query().Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > maxInstallsList {
+			writeError(w, http.StatusBadRequest, "limit must be a whole number from 1 to 100")
+			return
+		}
+		limit = n
+	}
+	list, err := g.ListInstalls(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the install requests could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}

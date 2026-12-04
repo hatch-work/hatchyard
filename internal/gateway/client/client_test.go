@@ -109,3 +109,47 @@ func TestClientWithWrongKey(t *testing.T) {
 		t.Fatalf("wrong key error = %v", err)
 	}
 }
+
+func TestClientInstallQueueRoundTrip(t *testing.T) {
+	c, g := harness(t)
+	ctx := context.Background()
+	id, err := c.InstallID(ctx)
+	if err != nil || id != g.InstallID() || len(id) != 32 {
+		t.Fatalf("install id: %q %v", id, err)
+	}
+	req, err := c.QueueInstall(ctx, gateway.InstallInput{Action: "add", Bundle: "gitea", Set: map[string]string{"domain": "x"}, RequestedBy: "ana"})
+	if err != nil || req.State != "pending" || req.InstallID != id || req.ID == "" || req.Nonce == "" || req.Set["domain"] != "x" {
+		t.Fatalf("queue: %+v %v", req, err)
+	}
+	if _, err := c.QueueInstall(ctx, gateway.InstallInput{Action: "add", Bundle: "gitea"}); !errors.Is(err, client.ErrConflict) || !strings.Contains(err.Error(), "already waiting") {
+		t.Fatalf("second queue error = %v", err)
+	}
+	if _, err := c.QueueInstall(ctx, gateway.InstallInput{Action: "add", Bundle: "nope"}); err == nil || !strings.Contains(err.Error(), "no tool named nope") {
+		t.Fatalf("unknown bundle error = %v", err)
+	}
+	got, ok, err := c.NextInstall(ctx, time.Second)
+	if err != nil || !ok || got.ID != req.ID || got.State != "running" || got.LeaseUntil.IsZero() {
+		t.Fatalf("next: %+v %v %v", got, ok, err)
+	}
+	if _, ok, err := c.NextInstall(ctx, 0); err != nil || ok {
+		t.Fatalf("empty next: %v %v", ok, err)
+	}
+	hb, err := c.ReportInstall(ctx, req.ID, gateway.InstallUpdate{State: "running", Progress: "half"})
+	if err != nil || hb.Progress != "half" {
+		t.Fatalf("heartbeat: %+v %v", hb, err)
+	}
+	done, err := c.ReportInstall(ctx, req.ID, gateway.InstallUpdate{State: "done", Message: "ok"})
+	if err != nil || done.State != "done" || done.Message != "ok" {
+		t.Fatalf("done: %+v %v", done, err)
+	}
+	if _, err := c.ReportInstall(ctx, req.ID, gateway.InstallUpdate{State: "failed"}); !errors.Is(err, client.ErrConflict) {
+		t.Fatalf("after done error = %v", err)
+	}
+	if _, err := c.ReportInstall(ctx, "nosuch", gateway.InstallUpdate{State: "done"}); !errors.Is(err, client.ErrNotFound) {
+		t.Fatalf("unknown id error = %v", err)
+	}
+	list, err := c.ListInstalls(ctx, 10)
+	if err != nil || len(list) != 1 || list[0].ID != req.ID || list[0].State != "done" {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+}

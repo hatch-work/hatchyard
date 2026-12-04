@@ -93,4 +93,36 @@ ALTER TABLE keys_v3 RENAME TO keys;
 -- A name is unique among active keys only: a revoked key frees its name.
 CREATE UNIQUE INDEX keys_active_name ON keys(name) WHERE revoked = 0;
 `,
+	`
+-- The install's own id: one row, made at first start, never changed.
+CREATE TABLE install (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  id  TEXT NOT NULL
+);
+
+-- Install requests are stored and served, never executed: the installer agent
+-- on the box takes them, runs them and reports back.
+CREATE TABLE install_requests (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT, -- queue order
+  id             TEXT NOT NULL UNIQUE,
+  nonce          TEXT NOT NULL,
+  action         TEXT NOT NULL,                     -- add, upgrade, remove
+  bundle         TEXT NOT NULL,
+  set_json       TEXT NOT NULL DEFAULT '{}',
+  purge          INTEGER NOT NULL DEFAULT 0,
+  requested_by   TEXT NOT NULL DEFAULT '',
+  key_name       TEXT NOT NULL DEFAULT '',
+  state          TEXT NOT NULL,                     -- pending, running, done, failed
+  progress       TEXT NOT NULL DEFAULT '',
+  message        TEXT NOT NULL DEFAULT '',
+  heartbeats     INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  lease_until_ns INTEGER,                           -- unix nanoseconds, compared as numbers
+  finished_at    TEXT
+);
+-- One open request per bundle, enforced by the database itself.
+CREATE UNIQUE INDEX install_requests_open ON install_requests(bundle) WHERE state IN ('pending', 'running');
+CREATE INDEX install_requests_state ON install_requests(state, seq);
+`,
 }

@@ -18,8 +18,14 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
-// ErrNotFound is a secret, key or bundle the gateway does not have.
+// ErrNotFound is a secret, key, bundle or install request the gateway does
+// not have.
 var ErrNotFound = errors.New("not found")
+
+// ErrConflict is the gateway refusing a change that clashes with what it
+// holds: a second open install request for a bundle, or a report on a request
+// that already finished.
+var ErrConflict = errors.New("conflict")
 
 // Client is one gateway and one operator key.
 type Client struct {
@@ -55,17 +61,24 @@ type apiError struct {
 func (e *apiError) Error() string { return e.Message }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	_, err := c.doWith(ctx, c.http, method, path, in, out)
+	return err
+}
+
+// doWith sends one request with the given HTTP client and returns the status
+// of a successful answer.
+func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string, in, out any) (int, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.url+path, body)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -73,9 +86,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := h.Do(req)
 	if err != nil {
-		return fmt.Errorf("the gateway could not be reached: %w", err)
+		return 0, fmt.Errorf("the gateway could not be reached: %w", err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -90,15 +103,18 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		if msg == "" {
 			msg = fmt.Sprintf("the gateway answered with status %d", resp.StatusCode)
 		}
-		if resp.StatusCode == http.StatusNotFound {
-			return fmt.Errorf("%w: %s", ErrNotFound, msg)
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			return resp.StatusCode, fmt.Errorf("%w: %s", ErrNotFound, msg)
+		case http.StatusConflict:
+			return resp.StatusCode, fmt.Errorf("%w: %s", ErrConflict, msg)
 		}
-		return &apiError{Status: resp.StatusCode, Message: msg}
+		return resp.StatusCode, &apiError{Status: resp.StatusCode, Message: msg}
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
-		return json.Unmarshal(data, out)
+		return resp.StatusCode, json.Unmarshal(data, out)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // Health checks the open /healthz route.
@@ -199,6 +215,65 @@ func (c *Client) Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Cal
 		path += "?" + q.Encode()
 	}
 	var out []gateway.Call
+	err := c.do(ctx, "GET", path, nil, &out)
+	return out, err
+}
+
+// InstallID returns the gateway's install id.
+func (c *Client) InstallID(ctx context.Context) (string, error) {
+	var out struct {
+		ID string `json:"id"`
+	}
+	err := c.do(ctx, "GET", "/api/install", nil, &out)
+	return out.ID, err
+}
+
+// QueueInstall queues an add, upgrade or remove for the installer agent. A
+// second open request for the same bundle is ErrConflict.
+func (c *Client) QueueInstall(ctx context.Context, in gateway.InstallInput) (gateway.InstallRequest, error) {
+	var out gateway.InstallRequest
+	err := c.do(ctx, "POST", "/api/installs", in, &out)
+	return out, err
+}
+
+// NextInstall takes the oldest pending request under a lease, waiting up to
+// wait (at most a minute) for one. False means none came in time.
+func (c *Client) NextInstall(ctx context.Context, wait time.Duration) (gateway.InstallRequest, bool, error) {
+	h := c.http
+	// the HTTP client's own timeout must outlast the long-poll
+	if h.Timeout != 0 && h.Timeout < wait+15*time.Second {
+		cp := *h
+		cp.Timeout = wait + 15*time.Second
+		h = &cp
+	}
+	path := "/api/installs/next"
+	if wait > 0 {
+		path += "?wait=" + url.QueryEscape(wait.String())
+	}
+	var out gateway.InstallRequest
+	status, err := c.doWith(ctx, h, "GET", path, nil, &out)
+	if err != nil || status == http.StatusNoContent {
+		return gateway.InstallRequest{}, false, err
+	}
+	return out, true, nil
+}
+
+// ReportInstall sends a heartbeat (state running) or the final state of a
+// request. A report on a finished request is ErrConflict; an unknown id is
+// ErrNotFound.
+func (c *Client) ReportInstall(ctx context.Context, id string, u gateway.InstallUpdate) (gateway.InstallRequest, error) {
+	var out gateway.InstallRequest
+	err := c.do(ctx, "PATCH", "/api/installs/"+url.PathEscape(id), u, &out)
+	return out, err
+}
+
+// ListInstalls returns up to limit requests (at most 100), newest first.
+func (c *Client) ListInstalls(ctx context.Context, limit int) ([]gateway.InstallRequest, error) {
+	path := "/api/installs"
+	if limit > 0 {
+		path += "?limit=" + strconv.Itoa(limit)
+	}
+	var out []gateway.InstallRequest
 	err := c.do(ctx, "GET", path, nil, &out)
 	return out, err
 }

@@ -36,3 +36,9 @@ const (
 	StatusNotFound        = model.StatusNotFound
 	StatusStarted         = model.StatusStarted
 )
+
+type (
+	InstallInput   = model.InstallInput
+	InstallUpdate  = model.InstallUpdate
+	InstallRequest = model.InstallRequest
+)

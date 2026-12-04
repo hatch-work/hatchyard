@@ -1,0 +1,174 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+)
+
+// ErrOpenRequest is a second open (pending or running) request for a bundle.
+var ErrOpenRequest = errors.New("an open request exists for this bundle")
+
+// InstallID returns the install's id, storing newID first if there is none
+// yet. Once stored, the id never changes.
+func (s *Store) InstallID(newID string) (string, error) {
+	if _, err := s.db.Exec(`INSERT INTO install (one, id) VALUES (1, ?) ON CONFLICT(one) DO NOTHING`, newID); err != nil {
+		return "", err
+	}
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM install WHERE one = 1`).Scan(&id)
+	return id, err
+}
+
+const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at`
+
+func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, error) {
+	var r model.InstallRequest
+	var set, created, updated string
+	var purge int
+	var lease sql.NullInt64
+	var finished sql.NullString
+	if err := row.Scan(&r.ID, &r.Nonce, &r.Action, &r.Bundle, &set, &purge, &r.RequestedBy, &r.KeyName, &r.State,
+		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return r, ErrNotFound
+		}
+		return r, err
+	}
+	r.Set = map[string]string{}
+	if err := json.Unmarshal([]byte(set), &r.Set); err != nil {
+		return r, fmt.Errorf("request %s set: %w", r.ID, err)
+	}
+	r.Purge = purge == 1
+	r.CreatedAt, _ = time.Parse(timeLayout, created)
+	r.UpdatedAt, _ = time.Parse(timeLayout, updated)
+	if lease.Valid {
+		r.LeaseUntil = time.Unix(0, lease.Int64).UTC()
+	}
+	r.FinishedAt = parseTime(finished)
+	return r, nil
+}
+
+func fmtTime(t time.Time) string { return t.UTC().Format(timeLayout) }
+
+func leaseValue(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixNano()
+}
+
+func finishedValue(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return fmtTime(t)
+}
+
+// InsertInstallRequest queues a request. A second open request for the same
+// bundle is ErrOpenRequest, checked by a unique index so two racing inserts
+// cannot both win.
+func (s *Store) InsertInstallRequest(r model.InstallRequest) error {
+	set := r.Set
+	if set == nil {
+		set = map[string]string{}
+	}
+	sj, _ := json.Marshal(set)
+	purge := 0
+	if r.Purge {
+		purge = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Nonce, r.Action, r.Bundle, string(sj), purge, r.RequestedBy, r.KeyName, r.State, fmtTime(r.CreatedAt), fmtTime(r.CreatedAt))
+	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.bundle") {
+		return ErrOpenRequest
+	}
+	return err
+}
+
+// NextInstallRequest runs in one transaction: running requests whose lease
+// ended before now go back to pending (returned as expired), then the oldest
+// pending request becomes running with the given lease and is returned.
+// ErrNotFound means nothing was pending. Two callers never get the same row.
+func (s *Store) NextInstallRequest(now, leaseUntil time.Time) (model.InstallRequest, []model.InstallRequest, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.InstallRequest{}, nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`UPDATE install_requests SET state = 'pending', lease_until_ns = NULL, updated_at = ?
+		WHERE state = 'running' AND lease_until_ns < ? RETURNING `+installColumns, fmtTime(now), now.UnixNano())
+	if err != nil {
+		return model.InstallRequest{}, nil, err
+	}
+	var expired []model.InstallRequest
+	for rows.Next() {
+		r, err := scanInstall(rows)
+		if err != nil {
+			rows.Close()
+			return model.InstallRequest{}, nil, err
+		}
+		expired = append(expired, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return model.InstallRequest{}, nil, err
+	}
+	next, err := scanInstall(tx.QueryRow(`UPDATE install_requests SET state = 'running', lease_until_ns = ?, heartbeats = 0, updated_at = ?
+		WHERE seq = (SELECT seq FROM install_requests WHERE state = 'pending' ORDER BY seq LIMIT 1)
+		RETURNING `+installColumns, leaseUntil.UnixNano(), fmtTime(now)))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return model.InstallRequest{}, nil, err
+	}
+	if cerr := tx.Commit(); cerr != nil {
+		return model.InstallRequest{}, nil, cerr
+	}
+	return next, expired, err
+}
+
+// UpdateInstallRequest reads a request, lets change decide and edit it, and
+// writes it back, all in one transaction. An error from change is returned
+// unchanged and nothing is written.
+func (s *Store) UpdateInstallRequest(id string, change func(*model.InstallRequest) error) (model.InstallRequest, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.InstallRequest{}, err
+	}
+	defer tx.Rollback()
+	r, err := scanInstall(tx.QueryRow(`SELECT `+installColumns+` FROM install_requests WHERE id = ?`, id))
+	if err != nil {
+		return r, err
+	}
+	if err := change(&r); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`UPDATE install_requests SET state = ?, progress = ?, message = ?, heartbeats = ?, updated_at = ?, lease_until_ns = ?, finished_at = ? WHERE id = ?`,
+		r.State, r.Progress, r.Message, r.Heartbeats, fmtTime(r.UpdatedAt), leaseValue(r.LeaseUntil), finishedValue(r.FinishedAt), r.ID); err != nil {
+		return r, err
+	}
+	return r, tx.Commit()
+}
+
+// ListInstallRequests returns the newest requests first.
+func (s *Store) ListInstallRequests(limit int) ([]model.InstallRequest, error) {
+	rows, err := s.db.Query(`SELECT `+installColumns+` FROM install_requests ORDER BY seq DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.InstallRequest
+	for rows.Next() {
+		r, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

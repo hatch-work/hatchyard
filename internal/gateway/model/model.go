@@ -158,3 +158,41 @@ type Finding struct {
 
 // MaxFindings is how many findings one scan row keeps.
 const MaxFindings = 200
+
+// InstallInput is what a caller asks the install queue for. The gateway only
+// stores it; the installer agent on the box runs it.
+type InstallInput struct {
+	Action      string            `json:"action"` // add, upgrade or remove
+	Bundle      string            `json:"bundle"`
+	Set         map[string]string `json:"set,omitempty"`
+	Purge       bool              `json:"purge,omitempty"`
+	RequestedBy string            `json:"requested_by,omitempty"`
+}
+
+// InstallUpdate is what the agent reports on a request it holds.
+type InstallUpdate struct {
+	State    string `json:"state"` // running (a heartbeat), done or failed
+	Progress string `json:"progress,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+// InstallRequest is one queued request and where it stands.
+type InstallRequest struct {
+	ID          string            `json:"id"`
+	InstallID   string            `json:"install_id"`
+	Nonce       string            `json:"nonce"`
+	Action      string            `json:"action"`
+	Bundle      string            `json:"bundle"`
+	Set         map[string]string `json:"set"`
+	Purge       bool              `json:"purge"`
+	RequestedBy string            `json:"requested_by"`
+	KeyName     string            `json:"key_name"`
+	State       string            `json:"state"` // pending, running, done or failed
+	Progress    string            `json:"progress,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+	LeaseUntil  time.Time         `json:"lease_until,omitzero"`
+	FinishedAt  time.Time         `json:"finished_at,omitzero"`
+	Heartbeats  int               `json:"-"`
+}

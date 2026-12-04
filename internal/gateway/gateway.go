@@ -24,6 +24,11 @@ type Options struct {
 	OnAuditError func(error)
 	// UpstreamTimeout bounds one tool call; 0 means 60 s.
 	UpstreamTimeout time.Duration
+	// Now is the clock for install-request leases; nil means time.Now.
+	Now func() time.Time
+	// InstallPollInterval is how often a waiting GET /api/installs/next
+	// looks for expired leases; 0 means 1 s.
+	InstallPollInterval time.Duration
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
@@ -46,6 +51,12 @@ type Gateway struct {
 	bundles   map[string]Bundle // by bundle name
 	tools     map[string]Tool   // by tool name, with Handler when registered in-process
 	executors map[string]Executor
+
+	// The install queue (installs.go).
+	installID   string
+	catalog     map[string]bool // bundle names in the embedded catalog
+	wakeMu      sync.Mutex
+	installWake chan struct{} // closed and replaced when a request is queued
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -55,6 +66,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	}
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
 	g.executors["http"] = HTTPExecutor{}
+	if err := g.initInstalls(); err != nil {
+		return nil, err
+	}
 	g.api = g.newAPI()
 	bundles, err := s.ListBundles()
 	if err != nil {
