@@ -37,6 +37,10 @@ controller:
       valueFrom: { secretKeyRef: { name: jenkins-env, key: gitea-token } }
     - name: REGISTRY
       value: gitea.{{ .Domain }}
+    - name: REGISTRY_PULL_USER
+      value: hatchyard-deploy
+    - name: REGISTRY_PULL_TOKEN
+      valueFrom: { secretKeyRef: { name: jenkins-env, key: pull-token } }
     - name: AUDIT_WEBHOOK_TOKEN
       valueFrom: { secretKeyRef: { name: jenkins-env, key: webhook-token } }
     - name: HATCHYARD_SCANS_URL
