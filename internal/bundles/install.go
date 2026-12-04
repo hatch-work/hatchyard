@@ -89,6 +89,10 @@ type Target struct {
 	IngressClass string
 	// Set holds the --set values.
 	Set map[string]string
+	// Rotate makes the setup job issue every output again, also those the
+	// gateway holds already. Without it the job makes only missing outputs
+	// and leaves the existing ones alone.
+	Rotate bool
 }
 
 // NotAnsweringError is a bundle that installed but whose health address did
@@ -113,7 +117,7 @@ type step struct {
 // up to date. installed lists the bundles already installed; every bundle
 // name requires must be among them. It is safe to run again after any
 // failure: secrets are kept, and the setup job runs only while one of its
-// outputs is missing.
+// outputs is missing, making only the missing ones (t.Rotate: all of them).
 func (in *Installer) Add(ctx context.Context, name string, t Target, installed []string) error {
 	m, files, err := in.catalog().Get(name)
 	if err != nil {
@@ -133,7 +137,7 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 	if err := config.ValidateDomain(t.Domain); err != nil {
 		return err
 	}
-	r := &addRun{in: in, ctx: ctx, m: m, files: files}
+	r := &addRun{in: in, ctx: ctx, m: m, files: files, t: t}
 	r.d = in.data(ctx, m, t, r.keep)
 	d := r.d
 	if !ValidIngressClass(d.IngressClass) {
@@ -434,6 +438,7 @@ type addRun struct {
 	m     *Manifest
 	files fs.FS
 	d     Data
+	t     Target
 	// seen is every secret value this run read, made or received.
 	seen []string
 }
@@ -585,32 +590,64 @@ func (r *addRun) ready() error {
 const outputSecretYAML = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + setupOutputSecret + "\n"
 
 // setup runs the setup job unless every output it makes is stored already
-// or an earlier run's results are still waiting in the output Secret. It
-// stores the outputs and deletes every object setup.yaml created, also when
-// the job fails. After a failure the output Secret is kept, so the next run
-// can use what the job wrote.
+// or an earlier run's results are still waiting in the output Secret. The
+// job is told which outputs are stored (HATCHYARD_EXISTING_OUTPUTS, from
+// {{ .ExistingOutputs }}), leaves them alone and makes only the others; the
+// stored values are kept. With Target.Rotate the list is empty, so the job
+// issues every output again. setup stores the outputs and deletes every
+// object setup.yaml created, also when the job fails. After a failure the
+// output Secret is kept, so the next run can use what the job wrote.
 func (r *addRun) setup() error {
 	m := r.m
 	if m.Setup == nil {
 		r.in.log(5, addSteps, "skipped: "+m.Name+" has no setup job")
 		return nil
 	}
-	rendered, err := r.render(m.Setup.Job)
+	var existing []string
+	if len(m.Setup.Outputs) > 0 && !r.t.Rotate {
+		var err error
+		if existing, err = r.storedOutputs(m.Setup.Outputs); err != nil {
+			return err
+		}
+	}
+	var missing []string
+	for _, o := range m.Setup.Outputs {
+		if !slices.Contains(existing, o) {
+			missing = append(missing, o)
+		}
+	}
+	d := r.d
+	d.ExistingOutputs = strings.Join(existing, ",")
+	rendered, err := renderBundleFile(m, r.files, m.Setup.Job, d)
 	if err != nil {
 		return err
 	}
 	// Everything setup.yaml made, and the output Secret.
 	all := append(append(append([]byte(nil), rendered...), "\n---\n"...), outputSecretYAML...)
-	if len(m.Setup.Outputs) > 0 {
-		stored, err := r.allStored(m.Setup.Outputs)
+	switch {
+	case len(m.Setup.Outputs) == 0:
+	case r.t.Rotate:
+		// The job refuses to start while an output Secret is waiting, and
+		// every output is issued again anyway.
+		if err := r.in.Kube.Delete(r.ctx, m.Name, []byte(outputSecretYAML)); err != nil {
+			return fmt.Errorf("could not remove the results an earlier setup run left: %w", err)
+		}
+		r.in.log(5, addSteps, "issuing every output of "+m.Name+" again")
+	default:
+		// A leftover that holds every missing output is used. When none is
+		// missing, a complete leftover still wins: it was handed over after
+		// the stored values (by a --rotate whose results were not read), and
+		// the job revoked the tokens those values are.
+		want := missing
+		if len(want) == 0 {
+			want = m.Setup.Outputs
+		}
+		stored, err := r.takeLeftover(want)
 		if err != nil {
 			return err
 		}
-		if !stored {
-			if stored, err = r.takeLeftover(); err != nil {
-				return err
-			}
-		} else {
+		if !stored && len(missing) == 0 {
+			stored = true
 			r.in.log(5, addSteps, "skipped: the setup job's results are stored already")
 		}
 		if stored {
@@ -625,7 +662,7 @@ func (r *addRun) setup() error {
 	if err != nil {
 		return err
 	}
-	runErr := r.runSetup(before, job)
+	runErr := r.runSetup(before, job, missing)
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
 	defer cancel()
 	if runErr != nil {
@@ -641,16 +678,17 @@ func (r *addRun) setup() error {
 }
 
 // takeLeftover looks for the output Secret of an earlier run that stopped
-// before the installer read it. A complete one is stored and used (true);
-// an incomplete or unreadable one is deleted so the job can write a new one.
-func (r *addRun) takeLeftover() (bool, error) {
+// before the installer read it. One that holds every missing output is
+// stored and used (true); an incomplete or unreadable one is deleted so the
+// job can write a new one.
+func (r *addRun) takeLeftover(missing []string) (bool, error) {
 	m := r.m
-	out, err := r.in.Kube.TakeSecret(r.ctx, m.Name, setupOutputSecret, m.Setup.Outputs)
+	out, err := r.in.Kube.TakeSecret(r.ctx, m.Name, setupOutputSecret, missing)
 	switch {
 	case errors.Is(err, ErrSecretNotFound):
 		return false, nil
-	case (err == nil || errors.Is(err, ErrSecretNotDeleted)) && hasAll(out, m.Setup.Outputs):
-		if serr := r.storeOutputs(out); serr != nil {
+	case (err == nil || errors.Is(err, ErrSecretNotDeleted)) && hasAll(out, missing):
+		if serr := r.storeOutputs(out, missing); serr != nil {
 			return false, serr
 		}
 		r.in.log(5, addSteps, "found the results of an earlier setup run; using them")
@@ -680,12 +718,13 @@ func (r *addRun) warnNotDeleted() {
 		" in namespace "+r.m.Name+" could not be deleted; the next hatchyard add "+r.m.Name+" removes it")
 }
 
-// storeOutputs puts the setup job's outputs into the gateway.
-func (r *addRun) storeOutputs(out map[string]string) error {
-	for _, k := range r.m.Setup.Outputs {
+// storeOutputs puts the named outputs of the setup job into the gateway.
+// Outputs not named keep the value the gateway holds.
+func (r *addRun) storeOutputs(out map[string]string, names []string) error {
+	for _, k := range names {
 		r.keep(out[k])
 	}
-	for _, k := range r.m.Setup.Outputs {
+	for _, k := range names {
 		if err := r.in.GW.PutSecret(r.ctx, r.m.Name, k, []byte(out[k])); err != nil {
 			return fmt.Errorf("could not store %s in the gateway: %w", k, err)
 		}
@@ -693,7 +732,9 @@ func (r *addRun) storeOutputs(out map[string]string) error {
 	return nil
 }
 
-func (r *addRun) runSetup(before, job []byte) error {
+// runSetup applies the objects the job needs, runs it and stores the
+// outputs it was asked to make (names).
+func (r *addRun) runSetup(before, job []byte, names []string) error {
 	m := r.m
 	if len(before) > 0 {
 		if err := r.in.Kube.Apply(r.ctx, m.Name, before); err != nil {
@@ -703,15 +744,15 @@ func (r *addRun) runSetup(before, job []byte) error {
 	if err := r.in.Kube.RunJob(r.ctx, m.Name, job, setupTimeout); err != nil {
 		return err
 	}
-	if len(m.Setup.Outputs) == 0 {
+	if len(names) == 0 {
 		return nil
 	}
-	out, err := r.in.Kube.TakeSecret(r.ctx, m.Name, setupOutputSecret, m.Setup.Outputs)
-	notDeleted := errors.Is(err, ErrSecretNotDeleted) && hasAll(out, m.Setup.Outputs)
+	out, err := r.in.Kube.TakeSecret(r.ctx, m.Name, setupOutputSecret, names)
+	notDeleted := errors.Is(err, ErrSecretNotDeleted) && hasAll(out, names)
 	if err != nil && !notDeleted {
 		return err
 	}
-	if err := r.storeOutputs(out); err != nil {
+	if err := r.storeOutputs(out, names); err != nil {
 		return err
 	}
 	if notDeleted {
@@ -720,17 +761,20 @@ func (r *addRun) runSetup(before, job []byte) error {
 	return nil
 }
 
-func (r *addRun) allStored(names []string) (bool, error) {
+// storedOutputs returns the names among names that the gateway holds.
+func (r *addRun) storedOutputs(names []string) ([]string, error) {
+	var out []string
 	for _, n := range names {
 		_, err := r.in.GW.GetSecret(r.ctx, r.m.Name, n)
 		if errors.Is(err, client.ErrNotFound) {
-			return false, nil
+			continue
 		}
 		if err != nil {
-			return false, fmt.Errorf("could not check %s in the gateway: %w", n, err)
+			return nil, fmt.Errorf("could not check %s in the gateway: %w", n, err)
 		}
+		out = append(out, n)
 	}
-	return true, nil
+	return out, nil
 }
 
 // splitSetup separates a rendered setup file into the objects the job needs

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
@@ -185,5 +186,119 @@ func TestUpgradeGatewayTraefikFailureStops(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dir, "hatchyard.lock")) {
 		t.Fatal("lock left behind")
+	}
+}
+
+// installedAll is gitea, argocd and jenkins at the catalog's revisions.
+func installedAll() map[string]config.Installed {
+	return map[string]config.Installed{
+		"gitea":   {Version: "1.22.6", Revision: 2},
+		"argocd":  {Version: "3.1.0", Revision: 1},
+		"jenkins": {Version: "2.580.3", Revision: 2, Set: map[string]string{"x": "y"}},
+	}
+}
+
+func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, installedAll())
+	code, out, errOut := run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	// Up to date, but --rotate runs anyway: gitea first, then its consumers
+	// in catalog order.
+	if got := strings.Join(f.ops.calls, ","); got != "add gitea,add argocd,add jenkins" {
+		t.Fatalf("calls %s", got)
+	}
+	if !f.ops.targets[0].Rotate || f.ops.targets[1].Rotate || f.ops.targets[2].Rotate {
+		t.Errorf("want only gitea rotated: %+v", f.ops.targets)
+	}
+	if f.ops.targets[2].Set["x"] != "y" {
+		t.Errorf("jenkins was re-applied without its saved settings: %+v", f.ops.targets[2])
+	}
+	if !strings.Contains(out, "Refreshed: argocd, jenkins") {
+		t.Errorf("stdout %q", out)
+	}
+
+	// Only installed consumers are refreshed.
+	f = installFakes(t)
+	dir = t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2}, "argocd": {Version: "3.1.0", Revision: 1}})
+	code, out, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 0 || strings.Join(f.ops.calls, ",") != "add gitea,add argocd" || !strings.Contains(out, "Refreshed: argocd\n") {
+		t.Fatalf("exit %d calls %v stdout %q stderr %q", code, f.ops.calls, out, errOut)
+	}
+}
+
+func TestUpgradeRotateConsumerFailureNamesTheRest(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, installedAll())
+	f.ops.addErrs = map[string]error{"argocd": errors.New("the chart did not install")}
+	code, out, errOut := run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 1 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if strings.Join(f.ops.calls, ",") != "add gitea,add argocd" {
+		t.Fatalf("went on after argocd failed: %v", f.ops.calls)
+	}
+	for _, want := range []string{"the chart did not install", "argocd, jenkins", "hatchyard add argocd", "hatchyard add jenkins"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr does not contain %q: %q", want, errOut)
+		}
+	}
+}
+
+func TestUpgradeRotateProviderFailureRefreshesNothing(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, installedAll())
+	f.ops.addErrs = map[string]error{"gitea": errors.New("the setup job failed")}
+	code, _, errOut := run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 1 || strings.Join(f.ops.calls, ",") != "add gitea" || !strings.Contains(errOut, "the setup job failed") {
+		t.Fatalf("exit %d calls %v stderr %q", code, f.ops.calls, errOut)
+	}
+}
+
+func TestUpgradeRotateNoOutputs(t *testing.T) {
+	f := installFakes(t)
+	saved := catalogFS
+	t.Cleanup(func() { catalogFS = saved })
+	catalogFS = fstest.MapFS{"notes/hatchyard.yaml": &fstest.MapFile{Data: []byte(
+		"name: notes\nversion: 1.0.0\nrevision: 1\nsummary: Notes.\ninstall: {}\nhealth:\n  http: https://{{ .Host }}/\n")}}
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"notes": {Version: "1.0.0", Revision: 1}})
+	code, out, errOut := run(t, "upgrade", "notes", "--rotate", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "notes has no setup outputs, so there is nothing to rotate") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if len(f.ops.calls) != 0 || f.connected {
+		t.Fatalf("touched the cluster: %v", f.ops.calls)
+	}
+}
+
+func TestUpgradeWithoutRotateKeepsTokens(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	all := installedAll()
+	all["gitea"] = config.Installed{Version: "1.21.0", Revision: 0}
+	writeInstall(t, dir, all)
+	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if strings.Join(f.ops.calls, ",") != "add gitea" || f.ops.targets[0].Rotate || strings.Contains(out, "Refreshed") {
+		t.Fatalf("calls %v targets %+v stdout %q", f.ops.calls, f.ops.targets, out)
+	}
+}
+
+func TestUpgradeRotateNeedsToolName(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	code, _, errOut := run(t, "upgrade", "--rotate", "--config-dir", dir)
+	if code != 2 || !strings.Contains(errOut, "hatchyard upgrade gitea --rotate") || f.ensureCalls != 0 {
+		t.Fatalf("exit %d stderr %q", code, errOut)
 	}
 }

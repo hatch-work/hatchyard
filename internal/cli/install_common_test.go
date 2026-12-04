@@ -27,13 +27,21 @@ type fakeOps struct {
 	removeErr error
 	health    map[string]error
 	in        *bundles.Installer
+	// targets is the Target of every Add, in order.
+	targets []bundles.Target
+	// addErrs, when set for a name, is what Add returns for it.
+	addErrs map[string]error
 }
 
 func (f *fakeOps) Add(ctx context.Context, name string, t bundles.Target, installed []string) error {
 	f.calls = append(f.calls, "add "+name)
 	f.target, f.installed = t, append([]string(nil), installed...)
+	f.targets = append(f.targets, t)
 	if f.in != nil && f.in.Log != nil {
 		f.in.Log("[1/7]", "create the namespace "+name)
+	}
+	if err, ok := f.addErrs[name]; ok {
+		return err
 	}
 	return f.addErr
 }

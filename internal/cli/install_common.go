@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -305,6 +306,10 @@ func (f *installFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.dir, "config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
 }
 
+// catalogFS is the tool catalog the verbs use: the one built into hatchyard.
+// Tests replace it.
+var catalogFS fs.FS = bundlesfs.FS
+
 // openInstall loads the install config, the operator key, the catalog and
 // the policy. It does not touch the cluster.
 func openInstall(dir string) (*installEnv, error) {
@@ -319,7 +324,7 @@ func openInstall(dir string) (*installEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	cat, err := bundles.NewCatalog(bundlesfs.FS)
+	cat, err := bundles.NewCatalog(catalogFS)
 	if err != nil {
 		return nil, fmt.Errorf("the tool catalog built into hatchyard is broken (%v); this is a bug in hatchyard", err)
 	}

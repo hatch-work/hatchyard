@@ -246,6 +246,27 @@ If the tool is already current, it says so and does nothing. A tool is
 upgraded with the `--set` values you gave `hatchyard add`; Hatchyard keeps
 them, and each later `add` with `--set` changes only the keys it names.
 
+An upgrade keeps the tokens a tool made when it was installed (for Gitea: the
+tokens ArgoCD and Jenkins use), so the tools that use them keep working. Only a
+token Hatchyard does not hold yet is made.
+
+To replace a tool's tokens, for example after one leaked:
+
+```sh
+hatchyard upgrade gitea --rotate
+```
+
+This makes every token of the tool again and revokes the old ones. Then it
+re-applies each installed tool that uses them (for Gitea: ArgoCD, then
+Jenkins), so they get the new tokens, and prints which ones it refreshed:
+`Refreshed: argocd, jenkins`. If one of them fails, it stops and names the
+tools still using the old tokens, with the command to run once the problem is
+fixed. A tool without tokens says so and nothing changes. `--rotate` needs a
+tool name; it is not for the gateway. ArgoCD's tokens cannot be replaced this
+way: its setup signs in with the first admin password, which is deleted once
+ArgoCD is installed, so `--rotate argocd` stops with that reason and keeps
+the tokens it has.
+
 ## Remove a tool
 
 ```sh

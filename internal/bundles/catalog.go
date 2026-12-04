@@ -353,6 +353,45 @@ func (c *Catalog) Get(name string) (*Manifest, fs.FS, error) {
 	return m, sub, nil
 }
 
+// Consumers returns, in catalog order, the bundles that read a secret
+// provider shares: those that require provider and use
+// {{ .Shared "<provider>" ... }} in a file the installer renders or in a
+// templated manifest field. Re-applying them puts the provider's current
+// values in place.
+func (c *Catalog) Consumers(provider string) ([]string, error) {
+	var out []string
+	for _, n := range c.names {
+		m := c.manifests[n]
+		if n == provider || !slices.Contains(m.Requires, provider) {
+			continue
+		}
+		reads := false
+		for _, f := range manifestTemplates(m) {
+			refs, _ := sharedRefs(n+"/hatchyard.yaml", f.text)
+			reads = reads || slices.ContainsFunc(refs, func(r sharedRef) bool { return r.Bundle == provider })
+		}
+		for _, p := range m.RenderedFiles() {
+			if reads {
+				break
+			}
+			file := path.Join(n, p)
+			data, ok, err := c.readBundleFile(file)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			refs, _ := sharedRefs(file, string(data))
+			reads = slices.ContainsFunc(refs, func(r sharedRef) bool { return r.Bundle == provider })
+		}
+		if reads {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
 type indexEntry struct {
 	Name     string `yaml:"name"`
 	Version  string `yaml:"version"`

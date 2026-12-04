@@ -698,3 +698,33 @@ func TestCatalogSecretOutsideSecret(t *testing.T) {
 		t.Errorf(".Shared: got %v", vs)
 	}
 }
+
+// Consumers are the bundles whose templates read a provider's shares, in
+// catalog order: what --rotate re-applies.
+func TestCatalogConsumers(t *testing.T) {
+	c, err := bundles.NewCatalog(bundlesfs.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for provider, want := range map[string][]string{
+		"gitea":   {"argocd", "jenkins"},
+		"argocd":  {"jenkins"},
+		"jenkins": nil,
+	} {
+		got, err := c.Consumers(provider)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("Consumers(%s) = %v, %v; want %v", provider, got, err, want)
+		}
+	}
+	// Requiring a bundle without reading its shares is not consuming them.
+	c, err = bundles.NewCatalog(fstest.MapFS{
+		"a/hatchyard.yaml": manifest("a", ""),
+		"b/hatchyard.yaml": manifest("b", "a"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Consumers("a"); err != nil || len(got) != 0 {
+		t.Errorf("Consumers(a) = %v, %v; want none", got, err)
+	}
+}

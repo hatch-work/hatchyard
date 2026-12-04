@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -270,6 +271,8 @@ type fakeKube struct {
 	applied []string
 	// clusterAccessErr, when set, is what ApplyClusterAccess returns.
 	clusterAccessErr error
+	// existing is HATCHYARD_EXISTING_OUTPUTS of each job run ("" when unset).
+	existing []string
 }
 
 func (k *fakeKube) EnsureNamespace(_ context.Context, ns string) error {
@@ -299,12 +302,27 @@ func (k *fakeKube) RunJob(_ context.Context, ns string, job []byte, _ time.Durat
 		return k.runErr
 	}
 	k.runs++
+	// Like the real setup scripts, the job makes only the outputs not named
+	// in HATCHYARD_EXISTING_OUTPUTS.
+	existing := ""
+	if m := existingEnvRe.FindSubmatch(job); m != nil {
+		if err := json.Unmarshal(m[1], &existing); err != nil {
+			k.t.Fatalf("HATCHYARD_EXISTING_OUTPUTS is not a quoted string: %s", m[1])
+		}
+	}
+	k.existing = append(k.existing, existing)
 	k.outputSecret = map[string]string{}
 	for _, key := range []string{"api-token", "ci-token"} {
+		if slices.Contains(strings.Split(existing, ","), key) {
+			continue
+		}
 		k.outputSecret[key] = fmt.Sprintf("Tok%sRun%dAbCdEf0123", strings.ReplaceAll(key, "-", ""), k.runs)
 	}
 	return nil
 }
+
+// existingEnvRe finds the value of HATCHYARD_EXISTING_OUTPUTS in a Job.
+var existingEnvRe = regexp.MustCompile(`name: HATCHYARD_EXISTING_OUTPUTS\s*\n\s*value: (".*")`)
 
 // TakeSecret behaves like cluster.Kube.TakeSecret: ErrSecretNotFound when
 // there is no Secret, an error naming a missing key, and the values with
@@ -749,7 +767,7 @@ func TestAddSkipsSetupWhenOutputsStored(t *testing.T) {
 	e.gw.secrets["git/ci-token"] = []byte("StoredCiToken123")
 	e.gw.values = append(e.gw.values, "StoredApiToken123", "StoredCiToken123")
 	e.mustAdd("git")
-	if e.rec.has("kube.RunJob") || e.rec.has("kube.TakeSecret") {
+	if e.rec.has("kube.RunJob") || e.rec.has("gw.PutSecret git/api-token") || e.rec.has("gw.PutSecret git/ci-token") {
 		t.Errorf("the setup job ran although its outputs are stored:\n%s", strings.Join(e.rec.all(), "\n"))
 	}
 	if e.gw.secret("git", "api-token") != "StoredApiToken123" {
@@ -1447,5 +1465,120 @@ func TestRemoveDeletesClusterAccess(t *testing.T) {
 				t.Errorf("purge=%v: want cluster access deleted before the chart:\n%s", purge, strings.Join(calls, "\n"))
 			}
 		}
+	}
+}
+
+// withExistingEnv gives the git setup Job the env the real setup scripts
+// read: the names of the outputs Hatchyard holds already.
+func withExistingEnv(files map[string]string) {
+	files["git/setup.yaml"] += `          env:
+            - name: HATCHYARD_EXISTING_OUTPUTS
+              value: {{ .ExistingOutputs | quote }}
+`
+}
+
+func TestSetupPassesExistingOutputs(t *testing.T) {
+	e := newEnv(t, testFS(withExistingEnv))
+	e.gw.secrets["git/api-token"] = []byte("StoredApiToken123")
+	e.gw.values = append(e.gw.values, "StoredApiToken123")
+	e.mustAdd("git")
+	if !slices.Equal(e.kube.existing, []string{"api-token"}) {
+		t.Fatalf("the job got HATCHYARD_EXISTING_OUTPUTS %q, want [api-token]", e.kube.existing)
+	}
+	if !e.rec.has("kube.TakeSecret git hatchyard-setup-output ci-token") || e.rec.has("kube.TakeSecret git hatchyard-setup-output api-token") {
+		t.Errorf("want the installer to read only ci-token from the job:\n%s", strings.Join(e.rec.all(), "\n"))
+	}
+
+	// Nothing stored: the list is empty and every output is read.
+	e = newEnv(t, testFS(withExistingEnv))
+	e.mustAdd("git")
+	if !slices.Equal(e.kube.existing, []string{""}) || !e.rec.has("kube.TakeSecret git hatchyard-setup-output api-token,ci-token") {
+		t.Errorf("existing %q, calls:\n%s", e.kube.existing, strings.Join(e.rec.all(), "\n"))
+	}
+}
+
+func TestSetupMergesKeepsStoredOutputs(t *testing.T) {
+	e := newEnv(t, testFS(withExistingEnv))
+	e.gw.secrets["git/api-token"] = []byte("StoredApiToken123")
+	e.gw.values = append(e.gw.values, "StoredApiToken123")
+	e.mustAdd("git")
+	if got := e.gw.secret("git", "api-token"); got != "StoredApiToken123" {
+		t.Errorf("api-token = %q, want the stored value kept", got)
+	}
+	if got := e.gw.secret("git", "ci-token"); got != "TokcitokenRun1AbCdEf0123" {
+		t.Errorf("ci-token = %q, want the job's new value", got)
+	}
+	if e.rec.has("gw.PutSecret git/api-token") {
+		t.Error("the stored api-token was written again")
+	}
+
+	// An earlier run handed over only the missing output, then stopped:
+	// with the stored one it is complete, so it is used and the job does
+	// not run.
+	e = newEnv(t, testFS(withExistingEnv))
+	e.gw.secrets["git/api-token"] = []byte("StoredApiToken123")
+	e.gw.values = append(e.gw.values, "StoredApiToken123")
+	e.kube.outputSecret = map[string]string{"ci-token": "LeftCiToken0123"}
+	e.mustAdd("git")
+	if e.rec.has("kube.RunJob") {
+		t.Error("the job ran although the leftover and the stored outputs are complete")
+	}
+	if e.gw.secret("git", "api-token") != "StoredApiToken123" || e.gw.secret("git", "ci-token") != "LeftCiToken0123" {
+		t.Errorf("api-token %q ci-token %q", e.gw.secret("git", "api-token"), e.gw.secret("git", "ci-token"))
+	}
+}
+
+func TestSetupRotateReissuesAll(t *testing.T) {
+	e := newEnv(t, testFS(withExistingEnv))
+	e.gw.secrets["git/api-token"] = []byte("StoredApiToken123")
+	e.gw.secrets["git/ci-token"] = []byte("StoredCiToken123")
+	e.gw.values = append(e.gw.values, "StoredApiToken123", "StoredCiToken123")
+	// A leftover Secret would make the job's own check fail: it goes first.
+	e.kube.outputSecret = map[string]string{"ci-token": "LeftCiToken0123"}
+	rot := target
+	rot.Rotate = true
+	if err := e.in.Add(context.Background(), "git", rot, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.kube.existing, []string{""}) {
+		t.Fatalf("the job got HATCHYARD_EXISTING_OUTPUTS %q, want empty", e.kube.existing)
+	}
+	if e.gw.secret("git", "api-token") != "TokapitokenRun1AbCdEf0123" || e.gw.secret("git", "ci-token") != "TokcitokenRun1AbCdEf0123" {
+		t.Errorf("api-token %q ci-token %q, want both re-issued", e.gw.secret("git", "api-token"), e.gw.secret("git", "ci-token"))
+	}
+	calls := e.rec.all()
+	del := slices.Index(calls, "kube.Delete git Secret/hatchyard-setup-output")
+	run := slices.Index(calls, "kube.RunJob git Job/hatchyard-setup")
+	if del < 0 || del > run {
+		t.Errorf("want the leftover Secret deleted before the job runs:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+// ExistingOutputs must be quoted like the other values.
+func TestExistingOutputsMustBeQuoted(t *testing.T) {
+	vs := CheckTemplateQuoting("setup.yaml", []byte("value: {{ .ExistingOutputs }}\n"))
+	if len(vs) != 1 {
+		t.Fatalf("violations %v, want one for the unquoted .ExistingOutputs", vs)
+	}
+}
+
+// A --rotate whose results were not read leaves a complete output Secret,
+// and the job has revoked the stored tokens: the next plain Add uses the
+// leftover rather than keeping the stored values.
+func TestSetupCompleteLeftoverBeatsStored(t *testing.T) {
+	e := newEnv(t, testFS(withExistingEnv))
+	e.gw.secrets["git/api-token"] = []byte("StoredApiToken123")
+	e.gw.secrets["git/ci-token"] = []byte("StoredCiToken123")
+	e.gw.values = append(e.gw.values, "StoredApiToken123", "StoredCiToken123")
+	e.kube.outputSecret = map[string]string{"api-token": "RotApiToken0123", "ci-token": "RotCiToken0123"}
+	e.mustAdd("git")
+	if e.rec.has("kube.RunJob") {
+		t.Error("the job ran")
+	}
+	if e.gw.secret("git", "api-token") != "RotApiToken0123" || e.gw.secret("git", "ci-token") != "RotCiToken0123" {
+		t.Errorf("api-token %q ci-token %q, want the leftover values", e.gw.secret("git", "api-token"), e.gw.secret("git", "ci-token"))
+	}
+	if e.kube.outputSecret != nil {
+		t.Error("the leftover Secret is still there")
 	}
 }

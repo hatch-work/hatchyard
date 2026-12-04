@@ -93,7 +93,12 @@ spec:
                   if e.code == 409:
                       raise SystemExit("an output from an earlier run is still there; the installer takes it on the next run")
                   raise SystemExit(f"this job may not create the output secret (status {e.code}); check the hatchyard-setup role")
-              initial = json.load(k8s("GET", f"/api/v1/namespaces/{ns}/secrets/argocd-initial-admin-secret"))
+              try:
+                  initial = json.load(k8s("GET", f"/api/v1/namespaces/{ns}/secrets/argocd-initial-admin-secret"))
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      raise SystemExit("argocd setup: the initial admin secret is gone because this setup ran once already, so it cannot issue new tokens; the tokens Hatchyard holds are unchanged")
+                  raise
               admin_pw = base64.b64decode(initial["data"]["password"]).decode()
               url = os.environ["ARGOCD_URL"].rstrip("/")
               def argo(method, path, body=None, token=None):

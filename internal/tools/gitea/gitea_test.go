@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -53,13 +54,20 @@ func fakeSecret(name string) string { return "FAKE-SECRET-" + name }
 // decoded as JSON objects.
 func render(t *testing.T, file string) []map[string]any {
 	t.Helper()
+	return renderExisting(t, file, "")
+}
+
+// renderExisting is render with .ExistingOutputs set to existing.
+func renderExisting(t *testing.T, file, existing string) []map[string]any {
+	t.Helper()
 	tmpl, err := fs.ReadFile(bundlesfs.FS, "gitea/"+file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, err := bundles.Render(file, tmpl, bundles.Data{
 		Domain: "example.com", Host: "gitea.example.com", Email: "me@example.com",
-		Secrets: func(name string) (string, error) { return fakeSecret(name), nil },
+		Secrets:         func(name string) (string, error) { return fakeSecret(name), nil },
+		ExistingOutputs: existing,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -398,8 +406,14 @@ const jenkinsHook = "http://jenkins.jenkins.svc.cluster.local:8080/generic-webho
 // setupScript returns the rendered setup Job's container and its script.
 func setupScript(t *testing.T) (corev1.Container, string) {
 	t.Helper()
+	return setupScriptExisting(t, "")
+}
+
+// setupScriptExisting is setupScript with .ExistingOutputs set to existing.
+func setupScriptExisting(t *testing.T, existing string) (corev1.Container, string) {
+	t.Helper()
 	var job batchv1.Job
-	object(t, render(t, "setup.yaml"), "Job", &job)
+	object(t, renderExisting(t, "setup.yaml", existing), "Job", &job)
 	cs := job.Spec.Template.Spec.Containers
 	if len(cs) != 1 {
 		t.Fatalf("the Job has %d containers, want 1", len(cs))
@@ -470,7 +484,7 @@ func TestGiteaSetupScriptRevokesTokens(t *testing.T) {
 	// DONE=1 is set just before the final POST of the output Secret: if
 	// the reply is lost, the tokens may be in the Secret, so the cleanup
 	// must not delete them (the next run's revoke removes any orphans).
-	body := first(`output "$(b64 "$W/token-api-token")"`)
+	body := first(`output "api-token ci-token argocd-token pull-token"`)
 	done := first("DONE=1")
 	post := first("code=$(kube \"$W/body\")\n")
 	if !(body < done && done < post) || strings.Count(script, "DONE=1") != 1 {
@@ -503,7 +517,82 @@ func TestGiteaPullTokenReadPackageOnly(t *testing.T) {
 	if !strings.Contains(script, "revoke hatchyard-deploy pull-token") {
 		t.Error("the setup script does not revoke older pull-token tokens")
 	}
-	if !strings.Contains(script, `"pull-token":"%s"`) || !strings.Contains(script, `"$(b64 "$W/token-pull-token")"`) {
+	if !strings.Contains(script, `output "api-token ci-token argocd-token pull-token"`) {
 		t.Error("the setup script does not write pull-token to the output Secret")
+	}
+}
+
+// shellFunc returns the body of the shell function name in script, from its
+// opening line to the closing brace at the same indent.
+func shellFunc(t *testing.T, script, name string) string {
+	t.Helper()
+	lines := strings.Split(script, "\n")
+	for i, l := range lines {
+		if strings.TrimSpace(l) != name+"() {" {
+			continue
+		}
+		indent := l[:len(l)-len(strings.TrimLeft(l, " "))]
+		for j := i + 1; j < len(lines); j++ {
+			if lines[j] == indent+"}" {
+				return strings.Join(lines[i:j+1], "\n")
+			}
+		}
+	}
+	t.Fatalf("the setup script has no function %s", name)
+	return ""
+}
+
+// An upgrade must not break what uses Gitea's tokens: the job gets the
+// names of the outputs Hatchyard holds already and neither makes nor
+// revokes those tokens; only new ones go into the output Secret.
+func TestGiteaSetupSkipsExistingTokens(t *testing.T) {
+	c, script := setupScriptExisting(t, "ci-token,argocd-token")
+	var got []string
+	for _, e := range c.Env {
+		if e.Name == "HATCHYARD_EXISTING_OUTPUTS" {
+			got = append(got, e.Value)
+		}
+	}
+	if !slices.Equal(got, []string{"ci-token,argocd-token"}) {
+		t.Fatalf("HATCHYARD_EXISTING_OUTPUTS = %q, want the rendered list once", got)
+	}
+	if !strings.Contains(script, `EXISTING=",${HATCHYARD_EXISTING_OUTPUTS:-},"`) {
+		t.Error("the script does not read HATCHYARD_EXISTING_OUTPUTS into EXISTING")
+	}
+	// The check comes first in token and revoke, before any API call.
+	for _, fn := range []string{"token", "revoke"} {
+		body := shellFunc(t, script, fn)
+		skip := strings.Index(body, `if have "`)
+		call := strings.Index(body, "call ")
+		if skip < 0 || call < 0 || skip > call {
+			t.Errorf("%s does not skip names Hatchyard holds before it calls Gitea:\n%s", fn, body)
+		}
+	}
+	if body := shellFunc(t, script, "output"); !strings.Contains(body, `have "$o" && continue`) {
+		t.Errorf("output puts tokens Hatchyard holds into the output Secret:\n%s", body)
+	}
+
+	// have matches whole names only.
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh to run the have function")
+	}
+	have := shellFunc(t, script, "have")
+	for _, tc := range []struct {
+		list, name string
+		want       bool
+	}{
+		{"ci-token,argocd-token", "ci-token", true},
+		{"ci-token,argocd-token", "argocd-token", true},
+		{"ci-token,argocd-token", "api-token", false},
+		{"ci-token,argocd-token", "token", false},
+		{"pull-token", "pull", false},
+		{"", "api-token", false},
+	} {
+		prog := "EXISTING=\",$1,\"\n" + have + "\nhave \"$2\""
+		err := exec.Command(sh, "-c", prog, "sh", tc.list, tc.name).Run()
+		if (err == nil) != tc.want {
+			t.Errorf("have %q with list %q: %v, want %v", tc.name, tc.list, err == nil, tc.want)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -14,7 +15,7 @@ import (
 )
 
 func init() {
-	Register(Command{Name: "upgrade", Summary: "Upgrade a tool (upgrade gitea), or the gateway (upgrade)", Run: runUpgrade})
+	Register(Command{Name: "upgrade", Summary: "Upgrade a tool (upgrade gitea), re-issue its tokens (upgrade gitea --rotate), or the gateway (upgrade)", Run: runUpgrade})
 }
 
 func runUpgrade(args []string, io IO) int {
@@ -22,16 +23,23 @@ func runUpgrade(args []string, io IO) int {
 	var f installFlags
 	f.bind(fs)
 	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
+	rotate := fs.Bool("rotate", false, "issue the tool's tokens again and re-apply every installed tool that uses them")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
 	}
 	switch len(pos) {
 	case 0:
+		if *rotate {
+			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
+		}
 		return upgradeGateway(io, f, *image)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
+		}
+		if *rotate {
+			return rotateBundle(io, f, pos[0])
 		}
 		return upgradeBundle(io, f, pos[0])
 	}
@@ -66,6 +74,71 @@ func upgradeBundle(io IO, f installFlags, name string) int {
 		return fail(io, err)
 	}
 	fmt.Fprintf(io.Stdout, "%s upgraded to %s (revision %d)\n", name, m.Version, m.Revision)
+	return 0
+}
+
+// rotateBundle issues every setup output of an installed bundle again (the
+// old tokens are revoked), then re-applies, in catalog order, each installed
+// bundle whose templates read the bundle's shares, so they hold the new
+// values. It runs whatever the revisions are. When a re-apply fails it stops
+// and names the bundles still to refresh.
+func rotateBundle(io IO, f installFlags, name string) int {
+	env, err := openInstall(f.dir)
+	if err != nil {
+		return fail(io, err)
+	}
+	rec, ok := env.cfg.Bundles[name]
+	if !ok {
+		return fail(io, fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name))
+	}
+	m, _, err := env.catalog.Get(name)
+	if err != nil {
+		return fail(io, err)
+	}
+	if m.Setup == nil || len(m.Setup.Outputs) == 0 {
+		fmt.Fprintf(io.Stdout, "%s has no setup outputs, so there is nothing to rotate\n", name)
+		return 0
+	}
+	consumers, err := env.catalog.Consumers(name)
+	if err != nil {
+		return fail(io, err)
+	}
+	var refresh []string
+	for _, c := range consumers {
+		if _, ok := env.cfg.Bundles[c]; ok {
+			refresh = append(refresh, c)
+		}
+	}
+	ops, err := env.installer(io, true)
+	if err != nil {
+		return fail(io, fmt.Errorf("%s Check the kubeconfig at %s, then run again: hatchyard upgrade %s --rotate", sentence(err), env.cfg.Kubeconfig, name))
+	}
+	ctx, stop := installContext()
+	defer stop()
+	t := env.target(rec.Set)
+	t.Rotate = true
+	if err := env.addAndRecord(ctx, ops, m, t); err != nil {
+		return fail(io, err)
+	}
+	fmt.Fprintf(io.Stdout, "%s has new tokens; the old ones are revoked\n", name)
+	for i, c := range refresh {
+		cm, _, err := env.catalog.Get(c)
+		if err == nil {
+			err = env.addAndRecord(ctx, ops, cm, env.target(env.cfg.Bundles[c].Set))
+		}
+		if err != nil {
+			rest := refresh[i:]
+			cmds := make([]string, len(rest))
+			for j, r := range rest {
+				cmds[j] = "hatchyard add " + r
+			}
+			return fail(io, fmt.Errorf("%s has new tokens, but refreshing %s failed: %s Still using the old tokens: %s. Fix this, then run: %s",
+				name, c, sentence(err), strings.Join(rest, ", "), strings.Join(cmds, " && ")))
+		}
+	}
+	if len(refresh) > 0 {
+		fmt.Fprintf(io.Stdout, "Refreshed: %s\n", strings.Join(refresh, ", "))
+	}
 	return 0
 }
 

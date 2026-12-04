@@ -12,11 +12,15 @@
 #   hatchyard-setup-output, which the installer reads once and deletes;
 # - an organisation webhook on yard that tells Jenkins about every push.
 #
-# It is safe to run again: what exists is kept. Each run makes tokens with
-# new names; if the run fails before the handover they are deleted, and once
-# they are handed over the tokens of earlier runs are revoked, so one token of
-# each kind stays valid. No secret is printed, put in a command line or in a
-# URL.
+# It is safe to run again: what exists is kept. The installer names the
+# outputs it holds already in HATCHYARD_EXISTING_OUTPUTS; their tokens are
+# neither made nor revoked, so what was set up with them (ArgoCD's repository
+# credential, Jenkins' secrets) keeps working after an upgrade. Each other
+# token is made with a new name; if the run fails before the handover the new
+# ones are deleted, and once they are handed over the earlier tokens of the
+# same kind are revoked, so one token of each kind stays valid. hatchyard
+# upgrade gitea --rotate sends an empty list, so every token is made again.
+# No secret is printed, put in a command line or in a URL.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -118,6 +122,10 @@ spec:
             # jenkins). Defined here only; values.yaml allows this host.
             - name: JENKINS_WEBHOOK_URL
               value: "http://jenkins.jenkins.svc.cluster.local:8080/generic-webhook-trigger/invoke"
+            # The outputs Hatchyard holds already, comma-separated: their
+            # tokens are left alone.
+            - name: HATCHYARD_EXISTING_OUTPUTS
+              value: {{ .ExistingOutputs | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -131,6 +139,16 @@ spec:
 
               say() { printf '%s\n' "$*"; }
               fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
+
+              # have NAME: is NAME one of the outputs Hatchyard holds already?
+              # Those tokens are neither made nor revoked.
+              EXISTING=",${HATCHYARD_EXISTING_OUTPUTS:-},"
+              have() {
+                case "$EXISTING" in
+                  *",$1,"*) return 0 ;;
+                esac
+                return 1
+              }
 
               # The secrets go into JSON and curl config files as they are, so
               # they must be plain letters and digits (the installer makes them so).
@@ -213,8 +231,13 @@ spec:
               }
 
               # token AUTH USER NAME SCOPES makes a token named NAME-<time> and
-              # writes it to $W/token-NAME. SCOPES is a JSON list body.
+              # writes it to $W/token-NAME. SCOPES is a JSON list body. A token
+              # Hatchyard holds already is kept as it is.
               token() {
+                if have "$3"; then
+                  say "kept token $3 for $2: Hatchyard holds it already"
+                  return 0
+                fi
                 MADE="$MADE $2:$3"
                 printf '{"name":"%s-%s","scopes":[%s]}' "$3" "$RUN" "$4" > "$W/body"
                 code=$(call "$1" POST "/users/$2/tokens" "$W/body")
@@ -242,8 +265,13 @@ spec:
 
               # revoke USER NAME deletes every token of USER named NAME-<digits>
               # except this run's, so only the token just handed over stays
-              # valid. A failure is reported but does not undo the handover.
+              # valid. A failure is reported but does not undo the handover. A
+              # token Hatchyard holds already was not made again, so none of
+              # that kind is revoked.
               revoke() {
+                if have "$2"; then
+                  return 0
+                fi
                 n=0
                 while [ "$n" -lt 20 ]; do
                   n=$((n + 1))
@@ -289,11 +317,21 @@ spec:
                   --data-binary "@$1" -o /dev/null -w '%{http_code}' \
                   "https://kubernetes.default.svc/api/v1/namespaces/$NAMESPACE/secrets${2:-}" 2>/dev/null || true
               }
+              # output "NAMES" writes the output Secret's body to $W/body with
+              # the token of each name this run made; names Hatchyard holds
+              # already are left out. With no names it is the empty body the
+              # dry run checks.
               output() {
-                printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{"api-token":"%s","ci-token":"%s","argocd-token":"%s","pull-token":"%s"}}' \
-                  "$1" "$2" "$3" "$4" > "$W/body"
+                data=
+                for o in $1; do
+                  have "$o" && continue
+                  data="$data${data:+,}\"$o\":\"$(b64 "$W/token-$o")\""
+                done
+                printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"hatchyard-setup-output"},"type":"Opaque","data":{%s}}' \
+                  "$data" > "$W/body"
+                data=
               }
-              output "" "" "" ""
+              output ""
               code=$(kube "$W/body" "?dryRun=All")
               case $code in
                 201) ;;
@@ -348,7 +386,7 @@ spec:
               # when its reply is lost, the Secret may hold these tokens, so
               # they must not be deleted. If the Secret was not made after
               # all, the next run's revoke deletes them as old tokens.
-              output "$(b64 "$W/token-api-token")" "$(b64 "$W/token-ci-token")" "$(b64 "$W/token-argocd-token")" "$(b64 "$W/token-pull-token")"
+              output "api-token ci-token argocd-token pull-token"
               DONE=1
               code=$(kube "$W/body")
               : > "$W/body"
@@ -359,7 +397,8 @@ spec:
                 *) fail "could not write hatchyard-setup-output (HTTP $code)" ;;
               esac
 
-              # Only the tokens just handed over stay valid.
+              # Only the tokens just handed over stay valid; kinds Hatchyard
+              # holds already are left alone.
               revoke hatchyard-admin api-token
               revoke hatchyard-ci ci-token
               revoke hatchyard-deploy argocd-token
