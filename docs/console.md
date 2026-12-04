@@ -64,6 +64,11 @@ All settings are environment variables.
 | `HATCHYARD_CONSOLE_TRUST_PROXY_HOPS` | How many proxies stand in front of the console, from 1 to 10. Default 1. The visitor's address is the `X-Forwarded-For` entry this many from the right. Your host's proxy must append to that header, not pass on what the visitor sent; check its documentation. |
 | `HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS` | Set to `1` only for a console you run yourself on a private network (a LAN), so gateway addresses may be private ones such as 10.x.x.x or 192.168.x.x. Off by default. Loopback, link-local and cloud metadata addresses are refused either way. |
 
+| `HATCHYARD_CONSOLE_DO_TOKEN_FILE` | A file holding a DigitalOcean API token. Setting it turns on [ordering servers](#order-a-server). Never put the token itself in an environment variable. Without it, the order pages say ordering is not set up. |
+| `HATCHYARD_CONSOLE_DO_REGION` | The DigitalOcean region ordered servers go to. Default `nyc3`. |
+| `HATCHYARD_CONSOLE_DO_SIZE` | Their droplet size. Default `s-2vcpu-8gb`. |
+| `HATCHYARD_CONSOLE_DO_IMAGE` | Their image. Default `ubuntu-24-04-x64`. |
+
 ## The volume: back it up, keep it private
 
 The volume at `/data` holds two files that matter:
@@ -146,6 +151,39 @@ DigitalOcean droplet), set up as in [Install Hatchyard](install.md).
 
 Until the agent runs, anything you queue in the marketplace waits, and the
 request page says "No agent has picked this up yet".
+
+## Order a server
+
+When the console has a DigitalOcean token (`HATCHYARD_CONSOLE_DO_TOKEN_FILE`),
+people can order a server from **Your servers**. The console creates a droplet
+in the DigitalOcean account the token belongs to, and the droplet sets itself
+up on first boot:
+
+1. it installs Hatchyard with the console's own copy of `install.sh`, using
+   `<its ip>.sslip.io` as the domain and the person's email for certificates
+2. it adds Gitea, Argo CD and Jenkins and starts the agent
+3. it sends its gateway address and operator key to the console, once, with a
+   one-time registration token that expires after 2 hours
+
+The install then appears in the person's list. It takes about 15 minutes. The
+status page shows each step, or a plain reason if something failed. What the
+server printed is in `/var/log/hatchyard-order.log` on the server, readable
+only by root.
+
+The token needs to create, read and delete droplets and create tags. Keep the
+token file as private as the master key. The console accepts a server's
+registration just for the gateway at the IP address DigitalOcean reports for
+that order's droplet.
+
+Deleting a server (the person types its name to confirm) deletes the droplet
+by its order tag, `hatchyard-order-<order id>`, so the console never deletes a
+droplet it did not make for that order. The install goes from the console too.
+A server that failed is left running until someone deletes it, so its log
+can be read.
+
+Each account can have at most 3 servers that are not deleted, and order at
+most 5 times an hour. Orders stay in the database after their server is
+deleted, with region, size and dates, for billing.
 
 ## Limits
 
