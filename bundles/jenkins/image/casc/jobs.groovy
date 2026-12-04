@@ -53,8 +53,10 @@ pipelineJob('audit') {
 }
 
 // build: builds the repository's image in a kaniko pod, pushes it to the
-// registry, scans it, applies the policy and hands it to ArgoCD. Started by a
-// person or an AI through the gateway (jenkins.build_start), not by webhook.
+// registry, scans it, applies the policy and hands it to ArgoCD. Started by the
+// audit job after a passing audit of a default branch (unless the repository
+// opts out in .hatchyard/pipeline.yaml), or by a person or an AI through the
+// gateway (jenkins.build_start); never directly by webhook.
 pipelineJob('build') {
     description('Builds one commit into a container image inside the cluster (kaniko, no Docker socket), pushes it to the registry, scans the image (trivy), and, when the install policy allows, sets the image on the ArgoCD application and syncs it. The hatchyard/build commit status and the gateway record the outcome.')
     logRotator { numToKeep(200) }
@@ -63,7 +65,9 @@ pipelineJob('build') {
         stringParam('SHA', '', 'the commit to build (40 hex characters)')
         stringParam('REF', '', 'refs/heads/<branch>')
         stringParam('APP', '', 'the ArgoCD application to update (default: the repository name)')
-        stringParam('DOCKERFILE', 'Dockerfile', 'the Dockerfile inside the repository')
+        stringParam('DOCKERFILE', 'Dockerfile', 'the Dockerfile, a relative path inside the repository (the default may be overridden by .hatchyard/pipeline.yaml)')
+        stringParam('CONTEXT', '.', 'the build context, a relative directory inside the repository')
+        stringParam('COMPONENT', '', 'which component of a multi-component repository this builds (empty for a single image)')
     }
     definition {
         cps {

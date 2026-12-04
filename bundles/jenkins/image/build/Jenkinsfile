@@ -28,13 +28,19 @@ pipeline {
                 script { currentBuild.displayName = "#${BUILD_NUMBER} ${params.REPO_FULL_NAME} ${params.SHA.take(8)}" }
                 withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
                     sh 'bash "$BUILD/build.sh" pending'
+                    // A fresh checkout is read for two things only: that the Dockerfile
+                    // and context exist, and the repository's .hatchyard/pipeline.yaml.
+                    sh 'bash "$AUDIT/audit.sh" fetch'
                 }
+                sh 'bash "$BUILD/build.sh" resolve'
             }
         }
         stage('Build') {
             steps {
                 script {
                     def tag = readFile('out/image-tag.txt').trim()
+                    def dockerfile = readFile('out/dockerfile.txt').trim()
+                    def contextDir = readFile('out/context.txt').trim()
                     def giteaHost = env.GITEA_URL.replaceFirst('^https?://', '')
                     podTemplate(yaml: readFile("${env.BUILD}/kaniko-pod.yaml")) {
                         node(POD_LABEL) {
@@ -46,7 +52,8 @@ pipeline {
                                       printf '{"auths":{"%s":{"auth":"%s"}}}' "\$REGISTRY" "\$(printf '%s:%s' "\$GITEA_USER" "\$GITEA_TOKEN" | base64 -w0)" > /kaniko/.docker/config.json
                                       GIT_USERNAME="\$GITEA_USER" GIT_PASSWORD="\$GITEA_TOKEN" /kaniko/executor \\
                                         --context "git://${giteaHost}/${params.REPO_FULL_NAME}.git#${params.REF}#${params.SHA}" \\
-                                        --dockerfile "${params.DOCKERFILE}" \\
+                                        --context-sub-path "${contextDir}" \\
+                                        --dockerfile "${dockerfile}" \\
                                         --destination "${tag}" \\
                                         --digest-file /build-out/digest \\
                                         --cache=false --snapshot-mode=redo

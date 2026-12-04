@@ -81,11 +81,15 @@ see the [sample's README](../demo/site/README.md)). Then:
    `gitea.repo_create_file` for each file. For the first few minutes the
    application shows an image pull error. That is expected: the manifests name
    an image that no build has made yet. It goes away in step 4.
-4. "Build it with Jenkins." `jenkins.build_start`, then `jenkins.build_status`
-   and `jenkins.build_log`. Jenkins audits the commit, builds the image, pushes
-   it to Gitea's registry as `gitea.example.com/yard/site:<commit>` and scans it.
-   When the policy allows, its deploy step sets that image on the ArgoCD
-   application and syncs it.
+4. "Is it building?" Nothing to start: the push in step 3 already did. Jenkins
+   audits the commit, and when the audit passes, builds the image from the
+   repository's Dockerfile, pushes it to Gitea's registry as
+   `gitea.example.com/yard/site:<commit>` and scans it. When the policy allows,
+   its deploy step sets that image on the ArgoCD application and syncs it. Follow
+   it with `jenkins.builds_list`, `jenkins.build_status` and `jenkins.build_log`
+   (`jenkins.build_start` is still there to rebuild a commit by hand). A
+   repository can opt out or build from a subfolder with
+   `.hatchyard/pipeline.yaml` (see the Jenkins bundle's README).
 5. "What did the scan find?" `scans.latest` for `yard/site`. If the policy blocks
    the image, the AI explains why and nothing is deployed (the pull error stays).
 6. "Is the application healthy?" `argocd.app_get` until it shows Healthy; the

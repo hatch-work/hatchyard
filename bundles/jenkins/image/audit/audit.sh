@@ -118,6 +118,21 @@ report() {
   [ "$state" = success ] || [ "$state" = warning ]
 }
 
+# plan: which builds follow this audit, one tab-separated line each in
+# out/plan.tsv (component, dockerfile, context, app). Empty unless the branch is
+# a default branch (AUTO_BUILD_BRANCHES, default main,master) and the repository
+# has not opted out with on_push: audit-only in .hatchyard/pipeline.yaml. A
+# pipeline.yaml that cannot be read is an error, so a typo is not silently ignored.
+plan() {
+  local branch=${REF#refs/heads/} b list found=no
+  : > "$OUT/plan.tsv"
+  IFS=, read -ra list <<< "${AUTO_BUILD_BRANCHES:-main,master}"
+  for b in "${list[@]}"; do [[ -n $b && $b == "$branch" ]] && found=yes; done
+  if [ "$found" = no ]; then echo "audit: $branch is not a default branch; no build follows"; return 0; fi
+  "$PY" "${BUILD:-/opt/hatchyard-build}/pipeline.py" plan "$SRC" "$REPO_FULL_NAME" > "$OUT/plan.tsv" || die "the repository's .hatchyard/pipeline.yaml is not usable; fix it and push again"
+  if [ -s "$OUT/plan.tsv" ]; then echo "audit: $(wc -l < "$OUT/plan.tsv") build(s) follow"; else echo "audit: on_push is audit-only; no build follows"; fi
+}
+
 # notify: the scan result goes to the gateway, which keeps it for the AI
 # (scans.latest). Best effort: the Gitea status is the fallback record, so
 # nothing here fails the build, and the key never reaches the output.
@@ -150,6 +165,7 @@ for step in "$@"; do
     deps) deps ;;
     code) code ;;
     report) report ;;
+    plan) plan ;;
     notify) notify ;;
     unposted-error) unposted_error ;;
     *) die "unknown step: $step" ;;

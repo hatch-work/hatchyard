@@ -20,6 +20,9 @@ pipeline {
         // The install's policy: critical (default), high or none.
         POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'critical'}"
         AUDIT_SKIP_ORGS = "${env.AUDIT_SKIP_ORGS ?: ''}"
+        // Branches whose pushes also build and deploy after a passing audit.
+        AUTO_BUILD_BRANCHES = "${env.AUTO_BUILD_BRANCHES ?: 'main,master'}"
+        BUILD = '/opt/hatchyard-build'
     }
     stages {
         stage('Request') {
@@ -42,6 +45,30 @@ pipeline {
             steps {
                 withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
                     sh 'bash "$AUDIT/audit.sh" report'
+                }
+            }
+        }
+        // Only reached when the audit passed the policy. A push to a default
+        // branch then builds, scans and deploys by itself, one build per
+        // component of the repository's .hatchyard/pipeline.yaml (none when it
+        // says on_push: audit-only). Other branches stop at the audit.
+        stage('Build') {
+            steps {
+                sh 'bash "$AUDIT/audit.sh" plan'
+                script {
+                    def plan = readFile('out/plan.tsv').readLines().findAll { it.trim() }
+                    for (line in plan) {
+                        def f = line.split('\t', -1)
+                        build job: 'build', wait: false, parameters: [
+                            string(name: 'REPO_FULL_NAME', value: params.REPO_FULL_NAME),
+                            string(name: 'SHA', value: params.SHA),
+                            string(name: 'REF', value: params.REF),
+                            string(name: 'COMPONENT', value: f[0]),
+                            string(name: 'DOCKERFILE', value: f[1]),
+                            string(name: 'CONTEXT', value: f[2]),
+                            string(name: 'APP', value: f[3]),
+                        ]
+                    }
                 }
             }
         }

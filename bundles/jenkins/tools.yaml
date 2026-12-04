@@ -66,6 +66,8 @@
       SHA: { type: string, description: "The commit, 40 hex characters" }
       REF: { type: string, description: "refs/heads/<branch>" }
       APP: { type: string, description: "The ArgoCD application to update (default: the repository name)" }
+      dockerfile: { type: string, description: "The Dockerfile, a relative path inside the repository (default Dockerfile, or .hatchyard/pipeline.yaml)" }
+      context: { type: string, description: "The build context, a relative directory inside the repository (default the repository root, or .hatchyard/pipeline.yaml)" }
     required: [REPO_FULL_NAME, SHA, REF]
   upstream:
     kind: jenkins

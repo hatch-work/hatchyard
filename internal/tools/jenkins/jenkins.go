@@ -35,6 +35,7 @@ var (
 	refPattern    = regexp.MustCompile(`^refs/[A-Za-z0-9_./-]+$`)
 	appPattern    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	jobPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	pathPattern   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	queuePath     = regexp.MustCompile(`/queue/item/(\d+)/?$`)
 )
 
@@ -58,6 +59,8 @@ type args struct {
 	SHA          string `json:"SHA"`
 	Ref          string `json:"REF"`
 	App          string `json:"APP"`
+	Dockerfile   string `json:"dockerfile"`
+	Context      string `json:"context"`
 	QueueID      int    `json:"queue_id"`
 	Job          string `json:"job"`
 	Number       int    `json:"number"`
@@ -160,6 +163,17 @@ func (c *client) start(ctx context.Context, a args) (json.RawMessage, error) {
 		return nil, fmt.Errorf("APP must be an ArgoCD application name")
 	}
 	q := url.Values{"REPO_FULL_NAME": {a.RepoFullName}, "SHA": {a.SHA}, "REF": {a.Ref}, "APP": {a.App}}
+	// Left out when not given, so the job's defaults (and the repository's
+	// .hatchyard/pipeline.yaml) apply.
+	for _, p := range []struct{ key, label, val string }{{"DOCKERFILE", "dockerfile", a.Dockerfile}, {"CONTEXT", "context", a.Context}} {
+		if p.val == "" {
+			continue
+		}
+		if err := checkRelPath(p.label, p.val); err != nil {
+			return nil, err
+		}
+		q.Set(p.key, p.val)
+	}
 	_, hdr, _, err := c.do(ctx, "POST", "/job/build/buildWithParameters", q)
 	if err != nil {
 		return nil, err
@@ -174,6 +188,23 @@ func (c *client) start(ctx context.Context, a args) (json.RawMessage, error) {
 		out["note"] = "Jenkins accepted the build but gave no queue item; read jenkins.builds_list for the new run."
 	}
 	return json.Marshal(out)
+}
+
+// checkRelPath: a path inside the repository, relative, without "..". The
+// build job checks again, and that it exists, against the checkout.
+func checkRelPath(label, p string) error {
+	if len(p) > 200 || !pathPattern.MatchString(p) {
+		return fmt.Errorf("%s must be a relative path of letters, digits, . _ - /", label)
+	}
+	if strings.HasPrefix(p, "/") {
+		return fmt.Errorf("%s must be relative to the repository, not absolute", label)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%s must not contain ..", label)
+		}
+	}
+	return nil
 }
 
 // locationPath keeps only the path of a Location header, so a queue item is

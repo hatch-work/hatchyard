@@ -114,6 +114,83 @@ assert sa["method"] == "PATCH" and {"name": "gitea-registry"} in body(sa)["image
 print("build_test: pull-secret requests ok")
 PYEOF
 
+# resolve: DOCKERFILE and CONTEXT are relative, without .., and exist in the checkout.
+chk="$tmp/chk"
+mkdir -p "$chk/src/web" "$chk/src/.hatchyard" "$chk/src/api"
+: > "$chk/src/Dockerfile"; : > "$chk/src/web/Dockerfile.prod"; : > "$chk/src/api/Dockerfile"
+resolve() { # <dockerfile> <context> -> stdout; status of build.sh
+  ( cd "$chk" && rm -rf out && env "${base[@]}" GITEA_URL=https://gitea.example DOCKERFILE="$1" CONTEXT="$2" bash "$here/build.sh" resolve >/dev/null 2>"$chk/err.txt" && cat out/dockerfile.txt && printf '|' && cat out/context.txt )
+}
+rm -f "$chk/src/.hatchyard/pipeline.yaml"
+[ "$(resolve Dockerfile .)" = "Dockerfile|." ] || { echo "build_test: resolve defaults"; exit 1; }
+[ "$(resolve web/Dockerfile.prod web)" = "web/Dockerfile.prod|web" ] || { echo "build_test: resolve explicit"; exit 1; }
+for bad in "/etc/passwd ." "../Dockerfile ." "Dockerfile .." "web/../Dockerfile ." "Dockerfile /" "nope/Dockerfile ." "Dockerfile nodir" "Dockerfile web/Dockerfile.prod" "web ." 'a;b .'; do
+  set -- $bad
+  resolve "$1" "$2" >/dev/null && { echo "build_test: resolve accepted '$bad'"; exit 1; }
+done
+# Not passed: pipeline.yaml fills in; passed wins.
+printf 'dockerfile: web/Dockerfile.prod\ncontext: web  # the web part\n' > "$chk/src/.hatchyard/pipeline.yaml"
+[ "$(resolve Dockerfile .)" = "web/Dockerfile.prod|web" ] || { echo "build_test: resolve from pipeline.yaml"; exit 1; }
+[ "$(resolve api/Dockerfile api)" = "api/Dockerfile|api" ] || { echo "build_test: passed values must win"; exit 1; }
+printf 'dockerfile: web/Dockerfile.prod\nbogus: 1\n' > "$chk/src/.hatchyard/pipeline.yaml"
+resolve Dockerfile . >/dev/null && { echo "build_test: unknown key accepted by resolve"; exit 1; }
+grep -q "unknown key 'bogus'" "$chk/err.txt" || { echo "build_test: unknown key not named"; cat "$chk/err.txt"; exit 1; }
+
+# image-ref per component, and the component's own commit status context.
+ref=$(cd "$tmp" && env "${base[@]}" COMPONENT=web GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref | tail -1)
+[ "$ref" = "gitea.example/acme/site-web:$sha" ] || { echo "build_test: component image-ref = $ref"; exit 1; }
+( cd "$tmp" && env "${base[@]}" COMPONENT='Bad;x' GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref >/dev/null 2>&1 ) && { echo "build_test: bad COMPONENT accepted"; exit 1; }
+( cd "$tmp" && env "${base[@]}" APP='Bad App' GITEA_URL=https://gitea.example bash "$here/build.sh" image-ref >/dev/null 2>&1 ) && { echo "build_test: bad APP accepted"; exit 1; }
+start_fake "$tmp/comp.jsonl"
+( cd "$tmp" && env "${base[@]}" COMPONENT=web GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt bash "$here/build.sh" pending >/dev/null 2>&1 ) || { echo "build_test: component pending failed"; stop_fake; exit 1; }
+stop_fake
+grep -q '"context": "hatchyard/build-web"' "$tmp/comp.jsonl" || { echo "build_test: component status context"; cat "$tmp/comp.jsonl"; exit 1; }
+
+# pipeline.yaml for the audit's plan: which builds follow, strict parsing.
+plan() { # <yaml text or ->; prints plan lines, status = pipeline.py's
+  if [ "$1" = - ]; then rm -f "$chk/src/.hatchyard/pipeline.yaml"; else printf '%s\n' "$1" > "$chk/src/.hatchyard/pipeline.yaml"; fi
+  python3 "$here/pipeline.py" plan "$chk/src" acme/Site >"$chk/plan.txt" 2>"$chk/err.txt" || return 1; sed 's/'$'\r'$'$//' "$chk/plan.txt" #""
+}
+tab=$(printf '\t')
+[ "$(plan -)" = "${tab}Dockerfile${tab}.${tab}" ] || { echo "build_test: plan without a file"; exit 1; }
+[ -z "$(plan 'on_push: audit-only')" ] || { echo "build_test: audit-only must plan nothing"; exit 1; }
+plan 'on_push: sometimes' >/dev/null && { echo "build_test: bad on_push accepted"; exit 1; }
+[ "$(plan $'dockerfile: web/Dockerfile.prod\ncontext: web')" = "${tab}web/Dockerfile.prod${tab}web${tab}" ] || { echo "build_test: plan single"; exit 1; }
+multi=$'components:\n  - name: web\n    dockerfile: web/Dockerfile.prod\n    context: web\n  - name: api\n    dockerfile: api/Dockerfile\n    context: api\n    app: backend'
+want=$(printf 'web\tweb/Dockerfile.prod\tweb\tsite-web\napi\tapi/Dockerfile\tapi\tbackend')
+[ "$(plan "$multi")" = "$want" ] || { echo "build_test: plan components"; plan "$multi"; exit 1; }
+[ "$(plan $'components:\n  - name: web\n    context: web\n    dockerfile: web/Dockerfile.prod')" = "${tab}web/Dockerfile.prod${tab}web${tab}" ] || { echo "build_test: single component"; exit 1; }
+for bad in \
+  $'components:\n  - name: web\n    colour: red' \
+  $'components:\n  - name: web\n  - name: web' \
+  $'components:\n  - name: Web!' \
+  $'components:\n  - name: web\n    dockerfile: ../x' \
+  $'components:\n  - name: web\n    dockerfile: nope/Dockerfile' \
+  $'dockerfile: Dockerfile\ncomponents:\n  - name: web' \
+  $'components: [a, b]' \
+  $'context: &anchor web' \
+  $'dockerfile: Dockerfile\ndockerfile: x' \
+  $'\tdockerfile: Dockerfile' ; do
+  plan "$bad" >/dev/null && { echo "build_test: pipeline.yaml accepted: $bad"; exit 1; }
+done
+six='components:'; for n in a b c d e f; do six="$six"$'\n'"  - name: $n"; done
+plan "$six" >/dev/null && { echo "build_test: six components accepted"; exit 1; }
+grep -q "at most 5" "$chk/err.txt" || { echo "build_test: component limit not explained"; cat "$chk/err.txt"; exit 1; }
+
+# audit.sh plan: default branches only, honouring the opt-out.
+planstep() { # <ref> <yaml or -> -> plan.tsv line count, status of audit.sh
+  if [ "$2" = - ]; then rm -f "$chk/src/.hatchyard/pipeline.yaml"; else printf '%s\n' "$2" > "$chk/src/.hatchyard/pipeline.yaml"; fi
+  ( cd "$chk" && rm -rf out && env "${base[@]}" REF="$1" GITEA_URL=https://gitea.example SRC=src bash "$audit/audit.sh" plan >/dev/null 2>&1 ) && wc -l < "$chk/out/plan.tsv" | tr -d ' '
+}
+[ "$(planstep refs/heads/main -)" = 1 ] || { echo "build_test: main must build"; exit 1; }
+[ "$(planstep refs/heads/master -)" = 1 ] || { echo "build_test: master must build"; exit 1; }
+[ "$(planstep refs/heads/feature/x -)" = 0 ] || { echo "build_test: a feature branch must not build"; exit 1; }
+[ "$(planstep refs/heads/main 'on_push: audit-only')" = 0 ] || { echo "build_test: opt-out must not build"; exit 1; }
+[ "$(planstep refs/heads/main "$multi")" = 2 ] || { echo "build_test: two components, two builds"; exit 1; }
+planstep refs/heads/main 'oops: 1' >/dev/null && { echo "build_test: a bad pipeline.yaml must fail the plan"; exit 1; }
+rm -f "$chk/src/.hatchyard/pipeline.yaml"
+( cd "$chk" && rm -rf out && env "${base[@]}" REF=refs/heads/trunk AUTO_BUILD_BRANCHES=trunk GITEA_URL=https://gitea.example SRC=src bash "$audit/audit.sh" plan >/dev/null 2>&1 ) && [ "$(wc -l < "$chk/out/plan.tsv" | tr -d ' ')" = 1 ] || { echo "build_test: AUTO_BUILD_BRANCHES not honoured"; exit 1; }
+
 for f in "$here"/*.sh; do bash -n "$f" || { echo "build_test: $f does not parse"; exit 1; }; done
 python3 -c 'import yaml' 2>/dev/null && python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$here/kaniko-pod.yaml" || true
 rm -rf "$tmp"

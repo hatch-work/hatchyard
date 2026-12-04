@@ -127,6 +127,41 @@ func TestBuildStartValidatesArguments(t *testing.T) {
 	}
 }
 
+func TestBuildStartPassesDockerfileAndContext(t *testing.T) {
+	f := &fakeJenkins{}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	args := strings.TrimSuffix(startArgs, "}") + `,"dockerfile":"web/Dockerfile.prod","context":"web"}`
+	if _, err := run(t, &Executor{}, srv, "build_start", args); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.queries[0], "DOCKERFILE=web%2FDockerfile.prod") || !strings.Contains(f.queries[0], "CONTEXT=web") {
+		t.Fatalf("query = %q", f.queries[0])
+	}
+	// Not given: not sent, so the job's defaults and pipeline.yaml apply.
+	if _, err := run(t, &Executor{}, srv, "build_start", startArgs); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.queries[1], "DOCKERFILE") || strings.Contains(f.queries[1], "CONTEXT") {
+		t.Fatalf("query = %q", f.queries[1])
+	}
+}
+
+func TestBuildStartRefusesUnsafePaths(t *testing.T) {
+	f := &fakeJenkins{}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	for _, extra := range []string{`"dockerfile":"/etc/passwd"`, `"dockerfile":"../Dockerfile"`, `"context":"a/../../b"`, `"context":"/"`, `"dockerfile":"a b"`, `"context":"x;rm"`} {
+		args := strings.TrimSuffix(startArgs, "}") + "," + extra + "}"
+		if _, err := run(t, &Executor{}, srv, "build_start", args); err == nil {
+			t.Fatalf("accepted %s", extra)
+		}
+	}
+	if len(f.queries) != 0 {
+		t.Fatal("a refused call still reached Jenkins")
+	}
+}
+
 func TestBuildWaitFollowsQueueThenBuildAndTailsTheLog(t *testing.T) {
 	f := &fakeJenkins{queuePolls: 3, buildPolls: 3, result: "SUCCESS"}
 	srv := httptest.NewServer(f.handler())

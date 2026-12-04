@@ -4,7 +4,9 @@
 # parts around it, with the same rules as audit.sh: static tools only, tokens
 # only where they are needed, never in the output.
 #
-#   image-ref       print the image reference to build: <registry>/<org>/<repo>:<sha>
+#   image-ref       print the image reference to build: <registry>/<org>/<repo>[-<component>]:<sha>
+#   resolve         DOCKERFILE and CONTEXT (parameters, else .hatchyard/pipeline.yaml of the
+#                   checkout in src/): validated, written to out/dockerfile.txt and out/context.txt
 #   docker-config   write the registry credential for kaniko to the given path
 #   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
 #   report          verdict under the policy; hatchyard/build commit status; fails when blocked
@@ -27,7 +29,24 @@ image_ref() {
   : "${REGISTRY:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
   local lower
   lower=$(printf '%s' "$REPO_FULL_NAME" | tr '[:upper:]' '[:lower:]')
+  # One image per component when a repository builds several.
+  if [ -n "${COMPONENT:-}" ]; then
+    [[ $COMPONENT =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#COMPONENT} -le 30 ]] || die "COMPONENT is not a component name"
+    lower="$lower-$COMPONENT"
+  fi
+  [ -z "${APP:-}" ] || { [[ $APP =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#APP} -le 63 ]] || die "APP is not an ArgoCD application name"; }
   echo "$REGISTRY/$lower:$SHA"
+}
+
+# resolve: relative paths only, no .., both must exist in the checkout the
+# Jenkinsfile fetched into src/. What was not passed comes from the repository's
+# .hatchyard/pipeline.yaml; the kaniko step reads only the two files written here.
+resolve() {
+  local picked
+  picked=$("$PY" "$BUILD/pipeline.py" resolve "${SRC:-src}" "${DOCKERFILE:-Dockerfile}" "${CONTEXT:-.}") || die "the build's Dockerfile or context is not usable"
+  printf '%s' "${picked%%$'\t'*}" > "$OUT/dockerfile.txt"
+  printf '%s' "${picked#*$'\t'}" > "$OUT/context.txt"
+  echo "build: dockerfile $(cat "$OUT/dockerfile.txt"), context $(cat "$OUT/context.txt")"
 }
 
 # docker-config <path>: kaniko reads /kaniko/.docker/config.json; the Gitea
@@ -45,8 +64,8 @@ docker_config() {
 # status <state> <description>: the hatchyard/build commit status on Gitea.
 status() {
   : "${GITEA_TOKEN:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
-  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[1], "context": "hatchyard/build", "description": sys.argv[2][:250], "target_url": sys.argv[3]}))' \
-    "$1" "$2" "${BUILD_URL:-}" > "$OUT/status.json"
+  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[1], "context": sys.argv[4], "description": sys.argv[2][:250], "target_url": sys.argv[3]}))' \
+    "$1" "$2" "${BUILD_URL:-}" "hatchyard/build${COMPONENT:+-$COMPONENT}" > "$OUT/status.json"
   curl -fsS -o /dev/null -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @"$OUT/status.json" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/statuses/$SHA"
   echo "$1" > "$OUT/status-posted"
@@ -170,6 +189,7 @@ for step in "$@"; do
   echo "### $step"
   case "$step" in
     image-ref) image_ref ;;
+    resolve) resolve ;;
     docker-config) shift; docker_config "${1:?path}"; break ;;
     scan) scan ;;
     report) report ;;

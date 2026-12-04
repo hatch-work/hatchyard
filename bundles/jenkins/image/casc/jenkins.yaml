@@ -8,6 +8,7 @@
 #   HATCHYARD_SCANS_URL / HATCHYARD_SCANS_KEY     where the pipelines send each scan result (the gateway)
 #   POLICY_BLOCK_ON                               critical | high | none, from the install's policy
 #   AUDIT_SKIP_ORGS                               organisations this install does not audit
+#   AUTO_BUILD_BRANCHES                           branches whose pushes build and deploy after a passing audit (default main,master; set as a container env var)
 #   ARGOCD_URL / ARGOCD_TOKEN                     where the build pipeline hands an image to ArgoCD
 #   REGISTRY                                      the container registry the build pushes to (Gitea's)
 #   KUBERNETES_NAMESPACE                          where the build agents run
