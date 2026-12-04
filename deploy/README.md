@@ -1,3 +1,10 @@
 # deploy
 
-`install.sh` will live here: the script behind `curl -fsSL https://hatchyard.dev/install.sh | sh`. It checks the machine (Linux, curl, enough disk), downloads the `hatchyard` binary for the platform from the release, verifies its checksum, and runs `hatchyard up`, which installs k3s unless given a kubeconfig, then the gateway, then the bundles the user picks. Anything else needed to ship a release (packaging, checksums, the release workflow) belongs here too. Nothing is here yet.
+What is here:
+
+- `install.sh`: the script behind `curl -fsSL https://hatchyard.dev/install.sh | sh`. It checks the machine (Linux, x86_64 or arm64, curl, sha256sum, root or sudo, 2 GB free on `/var/lib`), downloads the release's checksum list and the `hatchyard` binary for the platform, checks the binary against the list, checks the list's signature too when `cosign` is installed, and installs `/usr/local/bin/hatchyard`. If you pass arguments (`sh -s -- --domain example.com --email you@example.com`) it then runs `hatchyard up` with them; otherwise it prints the command to run next. Settings: `HATCHYARD_VERSION` (install that release, not the latest), `HATCHYARD_DOWNLOAD_URL` (take the files from a mirror, or from a box with no internet; must be https), `HATCHYARD_BIN_DIR` (install somewhere other than `/usr/local/bin`).
+- `install_test.go`: tests for `install.sh`. They run on Linux only and need `curl` and `sha256sum`.
+- `release/checksums.sh`: writes the `SHA256SUMS` file for a release.
+- `gateway/`: the gateway image.
+
+The release workflow is `.github/workflows/release.yml`.
