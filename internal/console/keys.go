@@ -1,0 +1,269 @@
+package console
+
+import (
+	"context"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+const (
+	// maxKeyName bounds a key name; the gateway sets no bound of its own.
+	maxKeyName = 64
+	// maxListedKeys is how many keys the keys page draws.
+	maxListedKeys = 200
+	// Each account may create at most keysPerHour keys in any hour, counting
+	// every attempt that reaches the gateway.
+	keyWindow   = time.Hour
+	keysPerHour = 20
+)
+
+// keyNamePattern is the gateway's rule for a key name, and for each half of a
+// grant: lower-case letters, digits and dashes, starting with a letter.
+var keyNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+const keyNameRule = "Give the key a name of up to 64 characters: lower-case letters, digits and dashes, starting with a letter, such as claude-laptop."
+
+type keyLimit struct {
+	mu sync.Mutex
+	w  *window
+}
+
+func newKeyLimit() *keyLimit { return &keyLimit{w: newWindow(keysPerHour, keyWindow)} }
+
+// take counts one attempt for the account and reports whether it may go ahead.
+func (l *keyLimit) take(accountID int64, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := strconv.FormatInt(accountID, 10)
+	if l.w.full(key, now) {
+		return false
+	}
+	l.w.add(key, now)
+	return true
+}
+
+type keyRow struct {
+	Name     string
+	Grants   string
+	Created  string
+	LastUsed string
+	Revoked  bool
+	Operator bool // never revoked from the console
+	// RevokeName is set only for a live key the console may revoke.
+	RevokeName string
+}
+
+type grantChoice struct {
+	Value   string
+	Checked bool
+}
+
+// createdKey is what the one page that shows a new key draws.
+type createdKey struct {
+	Name   string
+	Key    string
+	Grants string
+	MCPURL string
+}
+
+// grantChoices are the grants a key may be given on this gateway: every
+// scope of every installed bundle, plus scans:report. The word operator is
+// never among them.
+func grantChoices(bundles []gateway.Bundle) []string {
+	set := map[string]bool{gateway.ScansReportGrant: true}
+	for _, b := range bundles {
+		if !keyNamePattern.MatchString(b.Name) {
+			continue
+		}
+		for scope := range b.Scopes {
+			if keyNamePattern.MatchString(scope) && scope != gateway.OperatorGrant {
+				set[b.Name+":"+scope] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for g := range set {
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func mcpURL(gatewayURL string) string { return strings.TrimRight(gatewayURL, "/") + "/mcp" }
+
+// keysPage lists keys and offers the create form.
+func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.renderKeys(w, r, in, http.StatusOK, "", "", "", nil)
+}
+
+func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice, name string, checked map[string]bool) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	p := page{Title: "Keys for " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: mcpURL(in.URL)}
+	c, ok := s.installClient(in)
+	if !ok {
+		p.Error = keyUnreadable
+		s.render(w, status, "keys", p)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
+	defer cancel()
+	bundles, errB := c.ListBundles(ctx)
+	keys, errK := c.ListKeys(ctx)
+	if errB != nil || errK != nil {
+		if p.Error == "" {
+			p.Error = gatewayReadProblem(errB, errK)
+		}
+	}
+	if errB == nil {
+		for _, g := range grantChoices(bundles) {
+			p.Grants = append(p.Grants, grantChoice{Value: g, Checked: checked[g]})
+		}
+	}
+	if errK == nil {
+		p.KeysRead = true
+		for _, k := range keys[:min(len(keys), maxListedKeys)] {
+			kr := keyRow{Name: shorten(k.Name), Grants: shorten(strings.Join(k.Grants, ", ")), Created: day(k.CreatedAt), Revoked: k.Revoked, Operator: k.IsOperator()}
+			if !k.LastUsedAt.IsZero() {
+				kr.LastUsed = day(k.LastUsedAt)
+			}
+			if !k.Revoked && !k.IsOperator() && keyNamePattern.MatchString(k.Name) {
+				kr.RevokeName = k.Name
+			}
+			p.Keys = append(p.Keys, kr)
+		}
+	}
+	s.render(w, status, "keys", p)
+}
+
+// createKey makes a client key on the gateway and shows it once. The key
+// goes into the response page and nowhere else: not the log, not the audit
+// table, not the console's database.
+func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	name := r.PostForm.Get("name")
+	checked := map[string]bool{}
+	for _, g := range r.PostForm["grant"] {
+		checked[g] = true
+	}
+	again := func(status int, msg string) { s.renderKeys(w, r, in, status, msg, "", name, checked) }
+	if !keyNamePattern.MatchString(name) || len(name) > maxKeyName {
+		again(http.StatusBadRequest, keyNameRule)
+		return
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		again(http.StatusOK, keyUnreadable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
+	defer cancel()
+	bundles, err := c.ListBundles(ctx)
+	if err != nil {
+		again(http.StatusBadGateway, gatewayReadProblem(err))
+		return
+	}
+	// The allowed list is computed here, from what the gateway has installed,
+	// not read from the form: operator and anything unknown is refused.
+	allowed := map[string]bool{}
+	for _, g := range grantChoices(bundles) {
+		allowed[g] = true
+	}
+	var grants []string
+	seen := map[string]bool{}
+	for _, g := range r.PostForm["grant"] {
+		if !allowed[g] {
+			again(http.StatusBadRequest, "That key cannot have the grant "+shorten(g)+". Choose from the tools listed on this page. The operator key is only made on the box.")
+			return
+		}
+		if !seen[g] {
+			seen[g] = true
+			grants = append(grants, g)
+		}
+	}
+	if len(grants) == 0 {
+		again(http.StatusBadRequest, "Tick at least one thing this key may do.")
+		return
+	}
+	if !s.keyCreates.take(st.account.ID, s.now()) {
+		again(http.StatusTooManyRequests, "You have made 20 keys an hour already. Wait a while, then try again.")
+		return
+	}
+	plain, made, err := c.CreateKey(ctx, name, grants)
+	if err != nil {
+		if client.StatusCode(err) == http.StatusBadRequest {
+			again(http.StatusBadRequest, "The gateway did not make the key: "+shorten(err.Error()))
+			return
+		}
+		again(http.StatusBadGateway, gatewayReadProblem(err))
+		return
+	}
+	s.audit(st.account.ID, "key_created", "install "+in.ID+" key "+name)
+	row := rowOf(*in)
+	p := page{Title: "Key made", Account: st.account, CSRF: st.session.CSRF, Install: &row,
+		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: mcpURL(in.URL)}}
+	s.render(w, http.StatusOK, "key_created", p)
+}
+
+// revokeKey asks first, then revokes: the first POST draws the question, a
+// second POST with confirm=yes does it.
+func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	name := r.PathValue("name")
+	again := func(status int, msg string) { s.renderKeys(w, r, in, status, msg, "", "", nil) }
+	if !keyNamePattern.MatchString(name) || len(name) > maxKeyName {
+		again(http.StatusBadRequest, "That is not a key name.")
+		return
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		again(http.StatusOK, keyUnreadable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
+	defer cancel()
+	keys, err := c.ListKeys(ctx)
+	if err != nil {
+		again(http.StatusBadGateway, gatewayReadProblem(err))
+		return
+	}
+	var target *gateway.Key
+	for i := range keys {
+		if keys[i].Name == name && !keys[i].Revoked {
+			target = &keys[i]
+			break
+		}
+	}
+	if target == nil {
+		again(http.StatusNotFound, "There is no live key called "+name+" on this gateway.")
+		return
+	}
+	if target.IsOperator() {
+		again(http.StatusBadRequest, "The operator key is not revoked from the console, because the console uses it. Revoke it on the box if you mean to.")
+		return
+	}
+	row := rowOf(*in)
+	if r.PostForm.Get("confirm") != "yes" {
+		p := page{Title: "Revoke " + name + "?", Account: st.account, CSRF: st.session.CSRF, Install: &row, Name: name}
+		s.render(w, http.StatusOK, "key_revoke", p)
+		return
+	}
+	if err := c.RevokeKey(ctx, name); err != nil {
+		if client.StatusCode(err) == http.StatusNotFound {
+			again(http.StatusNotFound, "There is no live key called "+name+" on this gateway.")
+			return
+		}
+		again(http.StatusBadGateway, gatewayReadProblem(err))
+		return
+	}
+	s.audit(st.account.ID, "key_revoked", "install "+in.ID+" key "+name)
+	s.renderKeys(w, r, in, http.StatusOK, "", "The key "+name+" was revoked. Anything using it stops working now.", "", nil)
+}

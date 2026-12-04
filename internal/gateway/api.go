@@ -24,6 +24,7 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", g.apiGetSecret)
 	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", g.apiDeleteSecret)
 	mux.HandleFunc("GET /api/calls", g.apiCalls)
+	mux.HandleFunc("GET /api/scans/latest", g.apiLatestScans)
 	mux.HandleFunc("GET /api/install", g.apiInstallID)
 	mux.HandleFunc("POST /api/installs", g.apiQueueInstall)
 	mux.HandleFunc("GET /api/installs", g.apiListInstalls)

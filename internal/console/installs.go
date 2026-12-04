@@ -88,6 +88,11 @@ func installRoutes(s *Server) []installRoute {
 		{"GET /installs/{id}/market", s.marketPage},
 		{"POST /installs/{id}/requests", s.queueRequest},
 		{"GET /installs/{id}/requests/{rid}", s.requestPage},
+		{"GET /installs/{id}/keys", s.keysPage},
+		{"POST /installs/{id}/keys", s.createKey},
+		{"POST /installs/{id}/keys/{name}/revoke", s.revokeKey},
+		{"GET /installs/{id}/calls", s.callsPage},
+		{"GET /installs/{id}/scans", s.scansPage},
 	}
 }
 

@@ -154,3 +154,38 @@ func TestScansToolsFollowTheirScopes(t *testing.T) {
 		t.Fatalf("reporter sees %v", toolNames(list))
 	}
 }
+
+func TestScansLatestPerRepoIsOperatorOnly(t *testing.T) {
+	h, reporter, reader := scansHarness(t)
+	post := func(repo, commit, verdict string) {
+		b := scanBody(commit, verdict, false)
+		b["repo"] = repo
+		if code, _, _ := h.do(t, reporter, "POST", "/api/scans", b); code != http.StatusCreated {
+			t.Fatalf("post: %d", code)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	post("acme/site", strings.Repeat("a", 40), "clean")
+	post("acme/api", strings.Repeat("b", 40), "findings")
+	post("acme/site", strings.Repeat("c", 40), "blocked")
+
+	code, _, raw := h.do(t, h.operator, "GET", "/api/scans/latest", nil)
+	if code != http.StatusOK {
+		t.Fatalf("operator: %d", code)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0]["repo"] != "acme/site" || list[0]["verdict"] != "blocked" || list[1]["repo"] != "acme/api" {
+		t.Fatalf("latest per repo = %s", raw)
+	}
+	if strings.Contains(raw, "Generic API key") {
+		t.Fatal("findings are in the latest list")
+	}
+	for name, key := range map[string]string{"reader": reader, "reporter": reporter} {
+		if code, _, _ := h.do(t, key, "GET", "/api/scans/latest", nil); code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", name, code)
+		}
+	}
+}

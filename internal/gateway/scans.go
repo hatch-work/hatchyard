@@ -174,3 +174,20 @@ func (g *Gateway) hasGrant(key Key, grant string) bool {
 	}
 	return false
 }
+
+// apiLatestScans is GET /api/scans/latest (operator): the newest scan of
+// each repository, without the findings, for the console's scans page.
+func (g *Gateway) apiLatestScans(w http.ResponseWriter, r *http.Request) {
+	list, err := g.store.LatestScans(100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the scans could not be read")
+		return
+	}
+	for i := range list {
+		list[i].Findings = nil
+	}
+	if list == nil {
+		list = []Scan{}
+	}
+	writeJSON(w, http.StatusOK, list)
+}

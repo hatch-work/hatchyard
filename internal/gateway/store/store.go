@@ -491,3 +491,25 @@ func (s *Store) ListScans(repo string, limit int) ([]model.Scan, error) {
 	}
 	return out, rows.Err()
 }
+
+// LatestScans returns the newest scan of each repository, newest first, at
+// most limit of them.
+func (s *Store) LatestScans(limit int) ([]model.Scan, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT `+scanColumns+` FROM scans s WHERE s.id = (SELECT id FROM scans WHERE repo = s.repo ORDER BY received_at DESC, id DESC LIMIT 1) ORDER BY received_at DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Scan
+	for rows.Next() {
+		sc, err := scanScan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}

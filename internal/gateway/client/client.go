@@ -235,6 +235,13 @@ func (c *Client) Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Cal
 	return out, err
 }
 
+// LatestScans reads the newest scan of each repository (without findings).
+func (c *Client) LatestScans(ctx context.Context) ([]gateway.Scan, error) {
+	var out []gateway.Scan
+	err := c.do(ctx, "GET", "/api/scans/latest", nil, &out)
+	return out, err
+}
+
 // InstallID returns the gateway's install id.
 func (c *Client) InstallID(ctx context.Context) (string, error) {
 	var out struct {

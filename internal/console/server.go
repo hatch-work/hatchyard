@@ -80,6 +80,7 @@ type Server struct {
 	gatewayHTTP          *http.Client
 	allowPrivateGateways bool
 	installAdds          *installAddLimit
+	keyCreates           *keyLimit
 	catalog              *hb.Catalog
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
@@ -121,6 +122,7 @@ func New(cfg Config) (*Server, error) {
 
 		allowPrivateGateways: cfg.AllowPrivateGateways,
 		installAdds:          newInstallAddLimit(),
+		keyCreates:           newKeyLimit(),
 		catalog:              cat,
 	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
@@ -136,7 +138,7 @@ func New(cfg Config) (*Server, error) {
 		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
-		"install_new", "install", "install_edit", "install_remove", "market", "request"} {
+		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -364,6 +366,16 @@ type page struct {
 	Tools   []toolRow
 	Request *requestRow
 	Refresh bool
+	// Keys, calls and scans.
+	Keys      []keyRow
+	KeysRead  bool
+	Grants    []grantChoice
+	MCPURL    string
+	NewKey    *createdKey
+	Calls     []callRow
+	CallsRead bool
+	Scans     []scanRow
+	ScansRead bool
 }
 
 // render executes a page into a buffer first, so a template error is a clean

@@ -33,6 +33,14 @@ type fakeGateway struct {
 	queued    []gateway.InstallInput
 	refuse    int // when set, POST /api/installs answers this status
 	refuseMsg string
+	// keys, calls and scans pages
+	keys       []gateway.Key
+	keyReqs    []gateway.Key // name and grants of each create request
+	keyRefuse  string        // when set, POST /api/keys answers 400 with this
+	revoked    []string
+	calls      []gateway.Call
+	scans      []gateway.Scan
+	callsLimit string
 }
 
 func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
@@ -83,6 +91,54 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.requests = append(g.requests, req)
 		w.WriteHeader(http.StatusCreated)
 		writeJSON(w, req)
+	}))
+	mux.HandleFunc("POST /api/keys", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name   string   `json:"name"`
+			Grants []string `json:"grants"`
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.keyRefuse != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": g.keyRefuse})
+			return
+		}
+		g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants})
+		g.keys = append(g.keys, gateway.Key{Name: in.Name, Grants: in.Grants})
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]any{"key": "hy_CLIENTKEY" + strings.Repeat("q", 20) + string(rune('0'+len(g.keyReqs))), "name": in.Name, "grants": in.Grants})
+	}))
+	mux.HandleFunc("GET /api/keys", authed(func(w http.ResponseWriter, r *http.Request) {
+		out := g.keys
+		if out == nil {
+			out = []gateway.Key{}
+		}
+		writeJSON(w, out)
+	}))
+	mux.HandleFunc("DELETE /api/keys/{name}", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.revoked = append(g.revoked, r.PathValue("name"))
+		g.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("GET /api/calls", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.callsLimit = r.URL.Query().Get("limit")
+		g.mu.Unlock()
+		out := g.calls
+		if out == nil {
+			out = []gateway.Call{}
+		}
+		writeJSON(w, out)
+	}))
+	mux.HandleFunc("GET /api/scans/latest", authed(func(w http.ResponseWriter, r *http.Request) {
+		out := g.scans
+		if out == nil {
+			out = []gateway.Scan{}
+		}
+		writeJSON(w, out)
 	}))
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.hits.Add(1)

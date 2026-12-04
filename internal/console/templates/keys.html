@@ -1,0 +1,36 @@
+{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+<section class="card">
+  <h2>Make a key</h2>
+  <p>A key lets an AI such as Claude Code or Hatch use the tools on this gateway. Give it only what it needs.</p>
+  <form method="post" action="/installs/{{.Install.ID}}/keys">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><label>Name: <input type="text" name="name" value="{{.Name}}" maxlength="64" autocomplete="off" required></label></p>
+    <p class="hint">Lower-case letters, digits and dashes, starting with a letter, such as claude-laptop.</p>
+    {{if .Grants}}<fieldset>
+      <legend>What this key may do</legend>
+      {{range .Grants}}<p><label><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}</label></p>
+      {{end}}
+    </fieldset>{{else}}<p class="hint">The console cannot read this gateway's tools right now, so it cannot offer choices.</p>{{end}}
+    <button type="submit">Make the key</button>
+  </form>
+  <p class="hint">The key is shown once, on the next page. The console does not keep it.</p>
+</section>
+<section class="card">
+  <h2>Hand a key to your AI</h2>
+  <p>Give it two things: the gateway address and the key.</p>
+  <pre>Address: {{.MCPURL}}
+Header:  Authorization: Bearer &lt;the key&gt;</pre>
+  <p>For Claude Code, run this on your computer with the key filled in:</p>
+  <pre>claude mcp add --transport http hatchyard {{.MCPURL}} --header "Authorization: Bearer &lt;the key&gt;"</pre>
+</section>
+<section class="card">
+  <h2>Keys on this gateway</h2>
+  {{if .Keys}}<table>
+    <tr><th>Name</th><th>May do</th><th>Made</th><th>Last used</th><th></th></tr>
+    {{range .Keys}}<tr><td>{{.Name}}</td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td>{{if .Revoked}}revoked{{else if .Operator}}operator key{{else if .RevokeName}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit">Revoke</button>
+    </form>{{end}}</td></tr>
+    {{end}}
+  </table>{{else if .KeysRead}}<p class="hint">No keys yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>{{end}}

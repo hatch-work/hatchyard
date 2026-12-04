@@ -1,0 +1,9 @@
+{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+<section class="card">
+  <h2>Latest scan of each repository</h2>
+  {{if .Scans}}<table>
+    <tr><th>Repository</th><th>Commit</th><th>Result</th><th>Secrets</th><th>Critical fixed</th><th>High</th><th>Misconfig</th><th>Code errors</th><th>Code warnings</th><th>Reported</th></tr>
+    {{range .Scans}}<tr data-repo="{{.Repo}}" data-high="{{.Sum.High}}"><td>{{.Repo}}</td><td><code>{{.Commit}}</code></td><td>{{.Verdict}}{{if .Blocking}} (stopped the deploy){{end}}</td><td>{{.Sum.Secrets}}</td><td>{{.Sum.CriticalFixed}}</td><td>{{.Sum.High}}</td><td>{{.Sum.Misconfig}}</td><td>{{.Sum.CodeErrors}}</td><td>{{.Sum.CodeWarnings}}</td><td>{{.Received}}{{if .By}}<br><span class="hint">by {{.By}}</span>{{end}}</td></tr>
+    {{end}}
+  </table>{{else if .ScansRead}}<p class="hint">No scans yet. A pipeline with a key that may report scans posts them here.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>{{end}}

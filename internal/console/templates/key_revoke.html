@@ -1,0 +1,10 @@
+{{define "content"}}<section class="card">
+  <h2>Revoke the key {{.Name}}?</h2>
+  <p>Anything using it stops working at once. This cannot be undone; you would make a new key.</p>
+  <form method="post" action="/installs/{{.Install.ID}}/keys/{{.Name}}/revoke">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="confirm" value="yes">
+    <button type="submit">Yes, revoke it</button>
+  </form>
+</section>
+<p><a href="/installs/{{.Install.ID}}/keys">No, go back to keys</a></p>{{end}}

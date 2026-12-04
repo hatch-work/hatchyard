@@ -1,0 +1,10 @@
+{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+<section class="card">
+  <h2>Latest calls</h2>
+  {{if .Calls}}<p class="hint">The newest 200 calls, newest first.</p>
+  <table>
+    <tr><th>When</th><th>Key</th><th>Tool</th><th>Result</th><th>Took</th><th>Details</th></tr>
+    {{range .Calls}}<tr><td>{{.At}}</td><td>{{.Key}}</td><td>{{.Tool}}</td><td>{{.Status}}</td><td>{{.Duration}}</td><td>{{.Args}}{{if .Error}}<br><span class="hint">{{.Error}}</span>{{end}}</td></tr>
+    {{end}}
+  </table>{{else if .CallsRead}}<p class="hint">No calls yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>{{end}}

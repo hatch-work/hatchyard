@@ -1,0 +1,15 @@
+{{define "content"}}<section class="card">
+  <h2>Your new key</h2>
+  <p>Key <strong>{{.NewKey.Name}}</strong> may do: {{.NewKey.Grants}}</p>
+  <p><strong>Copy it now; it is not shown again.</strong> The console does not keep it, and the gateway keeps only a fingerprint of it.</p>
+  <pre>{{.NewKey.Key}}</pre>
+</section>
+<section class="card">
+  <h2>Hand it to your AI</h2>
+  <pre>Address: {{.NewKey.MCPURL}}
+Header:  Authorization: Bearer {{.NewKey.Key}}</pre>
+  <p>For Claude Code, run this on your computer:</p>
+  <pre>claude mcp add --transport http hatchyard {{.NewKey.MCPURL}} --header "Authorization: Bearer {{.NewKey.Key}}"</pre>
+  <p class="hint">For Hatch, paste the address and the key when it asks to connect.</p>
+</section>
+<p><a href="/installs/{{.Install.ID}}/keys">Back to keys</a></p>{{end}}
