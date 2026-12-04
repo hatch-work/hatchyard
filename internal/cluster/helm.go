@@ -49,6 +49,13 @@ const downloadTimeout = 2 * time.Minute
 
 var _ bundles.Helm = (*Helm)(nil)
 
+// Helm applies a chart's objects server-side under a field manager named
+// after the running program unless one is set. A copy of the binary under
+// another name would then conflict with the fields the installed one owns
+// (an upgrade fails with "conflict with \"hatchyard\""), so the name is
+// fixed.
+func init() { kube.ManagedFieldsManager = fieldManager }
+
 // Helm installs, upgrades and removes Helm releases with the Helm SDK.
 type Helm struct {
 	// cacheDir holds downloaded, checksum-verified chart archives. It is

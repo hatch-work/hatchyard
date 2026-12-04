@@ -145,13 +145,18 @@ func (in *Installer) Add(ctx context.Context, name string, t Target, installed [
 	if !ValidIngressClass(d.IngressClass) {
 		return fmt.Errorf("invalid ingress class %q: use lowercase letters, digits and '-', at most 63 characters", d.IngressClass)
 	}
+	healthWords := "check that https://" + d.Host + " answers"
+	if m.Internal() {
+		// A cluster-only bundle has no host: there is nothing to try.
+		healthWords = "check the web address"
+	}
 	steps := []step{
 		{"create namespace " + m.Name, r.namespace},
 		{"create the secrets", r.secrets},
 		{"install " + m.Name, r.install},
 		{"wait until " + m.Name + " is ready", r.ready},
 		{setupWords, r.setup},
-		{"check that https://" + d.Host + " answers", r.health},
+		{healthWords, r.health},
 		{"register the tools with the gateway", r.tools},
 	}
 	pastSetup := false
@@ -903,6 +908,10 @@ func splitSetup(rendered []byte) (before, job []byte, err error) {
 }
 
 func (r *addRun) health() error {
+	if r.m.Internal() {
+		r.in.log(6, addSteps, "skipped: "+r.m.Name+" is reached only inside the cluster")
+		return nil
+	}
 	return r.in.waitHealthy(r.ctx, r.m, r.d)
 }
 
@@ -1020,6 +1029,12 @@ func (r *addRun) tools() error {
 	}
 	if len(dropped) > 0 {
 		r.in.log(addSteps, addSteps, "not exposed, because no scope lists them: "+strings.Join(dropped, ", "))
+	}
+	if len(kept) == 0 && len(scopes) == 0 {
+		// A controller such as rollouts: it is registered with no tools
+		// all the same, so the gateway (and the console reading it) lists
+		// it as installed.
+		r.in.log(addSteps, addSteps, m.Name+" has no tools; registering it so the gateway lists it")
 	}
 	return r.in.GW.RegisterBundle(r.ctx, model.Bundle{
 		Name: m.Name, Revision: m.Revision, Tools: kept, Scopes: scopes, GrantOnly: m.GrantOnly,

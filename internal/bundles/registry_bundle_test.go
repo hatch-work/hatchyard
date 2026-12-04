@@ -109,3 +109,20 @@ func (r refuse) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.t.Errorf("a cluster-only bundle's health check made a request to %s", req.URL)
 	return nil, http.ErrHandlerTimeout
 }
+
+// The rollouts controller is internal and has no tools, so add skips the
+// web check and the gateway registration (the gateway refuses a bundle with
+// neither tools nor grant-only scopes).
+func TestRolloutsIsInternalWithoutTools(t *testing.T) {
+	c, err := bundles.NewCatalog(bundlesfs.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := c.Get("rollouts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Internal() || len(m.Hosts) != 0 || m.Tools.OpenAPI != nil || m.Tools.Custom != "" || len(m.GrantOnly) != 0 {
+		t.Fatal("rollouts must be internal with no hosts and no tools")
+	}
+}

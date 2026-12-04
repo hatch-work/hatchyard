@@ -45,6 +45,26 @@ func TestRegisterBundleRules(t *testing.T) {
 	}
 }
 
+// A catalog bundle whose manifest has no tools (rollouts, a controller) is
+// registered with none, so it is listed as installed; any other bundle
+// still needs a tool or a grant-only scope.
+func TestRegisterToollessCatalogBundle(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	if err := g.RegisterBundle(ctx, Bundle{Name: "rollouts", Revision: 1, Scopes: map[string][]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if bs := g.Bundles(); len(bs) != 1 || bs[0].Name != "rollouts" {
+		t.Fatalf("bundles = %+v", bs)
+	}
+	for _, name := range []string{"gitea", "mything"} {
+		err := g.RegisterBundle(ctx, Bundle{Name: name, Scopes: map[string][]string{}})
+		if err == nil || !strings.Contains(err.Error(), "at least one tool") {
+			t.Errorf("%s: error = %v, want it to need a tool", name, err)
+		}
+	}
+}
+
 func TestRegisterReplaceUnregisterAndCrossBundleDuplicate(t *testing.T) {
 	g := newTestGateway(t)
 	ctx := context.Background()

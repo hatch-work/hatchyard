@@ -479,3 +479,11 @@ func TestUpgradeInstallRecoversPendingUpgrade(t *testing.T) {
 		}
 	}
 }
+
+// Helm's field manager is "hatchyard" whatever the binary is called, so a
+// renamed copy can upgrade what the installed one applied.
+func TestHelmFieldManagerIsFixed(t *testing.T) {
+	if kube.ManagedFieldsManager != "hatchyard" {
+		t.Errorf("kube.ManagedFieldsManager = %q, want hatchyard", kube.ManagedFieldsManager)
+	}
+}

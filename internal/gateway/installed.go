@@ -63,6 +63,25 @@ func (g *Gateway) installedFor(key Key) []installedEntry {
 	return out
 }
 
+// catalogToolless reports whether the bundle's manifest in this binary
+// declares no tools, no scopes and no grant-only scopes: a controller such
+// as rollouts.
+func catalogToolless(name string) bool {
+	data, err := fs.ReadFile(bundlesfs.FS, path.Join(name, "hatchyard.yaml"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Tools     yaml.Node           `yaml:"tools"`
+		Scopes    map[string][]string `yaml:"scopes"`
+		GrantOnly []string            `yaml:"grantOnly"`
+	}
+	if yaml.Unmarshal(data, &m) != nil {
+		return false
+	}
+	return m.Tools.Kind == 0 && len(m.Scopes) == 0 && len(m.GrantOnly) == 0
+}
+
 // catalogVersion is the version the bundle's manifest in this binary names.
 func catalogVersion(name string) string {
 	data, err := fs.ReadFile(bundlesfs.FS, path.Join(name, "hatchyard.yaml"))

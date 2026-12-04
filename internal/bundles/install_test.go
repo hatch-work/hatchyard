@@ -1644,3 +1644,45 @@ func TestRenderHashFollowsThePolicyAndSettings(t *testing.T) {
 		t.Fatal("a changed --set value did not change the hash")
 	}
 }
+
+const ctlManifest = `name: ctl
+version: 1.0.0
+revision: 1
+summary: Test controller.
+requires: []
+install:
+  helm:
+    repo: https://charts.example.com/
+    chart: ctl
+    version: 1.0.0
+    values: values.yaml
+secrets: []
+internal: true
+`
+
+// An internal bundle with no tools (a controller such as rollouts) names no
+// host and tries no web address; it is registered with no tools, so the
+// gateway lists it as installed.
+func TestAddInternalWithoutTools(t *testing.T) {
+	e := newEnv(t, testFS(func(f map[string]string) {
+		f["ctl/hatchyard.yaml"] = ctlManifest
+		f["ctl/values.yaml"] = "replicas: 1\n"
+	}))
+	e.mustAdd("ctl")
+	for _, c := range e.rec.all() {
+		if strings.HasPrefix(c, "http ") {
+			t.Errorf("unexpected call %s", c)
+		}
+	}
+	b, ok := e.gw.bundles["ctl"]
+	if !ok || len(b.Tools) != 0 || len(b.Scopes) != 0 || b.Revision != 1 {
+		t.Errorf("registered %+v (%v), want ctl revision 1 with no tools", b, ok)
+	}
+	logs := strings.Join(e.logs, "\n")
+	if strings.Contains(logs, "https://") {
+		t.Errorf("an internal bundle's log names a web address:\n%s", logs)
+	}
+	if !strings.Contains(logs, "[6/7] skipped: ctl is reached only inside the cluster") {
+		t.Errorf("the log does not say the web check was skipped:\n%s", logs)
+	}
+}
