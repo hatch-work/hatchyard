@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
 )
 
@@ -130,5 +131,59 @@ func TestUpgradeReleasesLockOnFailure(t *testing.T) {
 	code, _, _ := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
 	if code != 1 || fileExists(filepath.Join(dir, "hatchyard.lock")) {
 		t.Fatalf("exit %d; lock left behind: %v", code, fileExists(filepath.Join(dir, "hatchyard.lock")))
+	}
+}
+
+// writeInstallK3s is writeInstall for a box that hatchyard up put on k3s.
+func writeInstallK3s(t *testing.T, dir string) {
+	t.Helper()
+	writeInstall(t, dir, nil)
+	in, err := config.LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Kubeconfig = cluster.K3sKubeconfig
+	if err := config.SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeGatewayRefreshesTraefikOnK3s(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstallK3s(t, dir)
+	code, _, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if strings.Join(f.order, ",") != "traefik,ensureGateway" || len(f.traefikMail) != 1 || f.traefikMail[0] != "me@example.com" {
+		t.Fatalf("order %v, emails %v", f.order, f.traefikMail)
+	}
+	if !strings.Contains(errOut, "Refreshing HTTPS settings in Traefik") {
+		t.Fatalf("stderr %q", errOut)
+	}
+}
+
+func TestUpgradeGatewaySkipsTraefikWithKubeconfig(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	code, _, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 0 || len(f.traefikMail) != 0 {
+		t.Fatalf("exit %d, traefik calls %v, stderr %q", code, f.traefikMail, errOut)
+	}
+}
+
+func TestUpgradeGatewayTraefikFailureStops(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstallK3s(t, dir)
+	f.traefikErr = errors.New("Traefik did not finish restarting.")
+	code, _, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 1 || !strings.Contains(errOut, "Fix this, then run again: hatchyard upgrade") || f.ensureCalls != 0 {
+		t.Fatalf("exit %d, ensure calls %d, stderr %q", code, f.ensureCalls, errOut)
+	}
+	if fileExists(filepath.Join(dir, "hatchyard.lock")) {
+		t.Fatal("lock left behind")
 	}
 }

@@ -50,8 +50,8 @@ const logReadTimeout = 15 * time.Second
 // level.
 const podSecurityPrefix = "pod-security.kubernetes.io/"
 
-// k3sKubeconfig is where k3s writes its kubeconfig.
-const k3sKubeconfig = "/etc/rancher/k3s/k3s.yaml"
+// K3sKubeconfig is where k3s writes its kubeconfig.
+const K3sKubeconfig = "/etc/rancher/k3s/k3s.yaml"
 
 // probeTimeout bounds the API check Connect makes.
 const probeTimeout = 5 * time.Second
@@ -151,7 +151,7 @@ func kubeconfigCandidates(flag, env, home string) []string {
 			break
 		}
 	}
-	out = append(out, k3sKubeconfig)
+	out = append(out, K3sKubeconfig)
 	if home != "" {
 		out = append(out, filepath.Join(home, ".kube", "config"))
 	}

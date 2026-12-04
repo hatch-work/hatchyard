@@ -110,7 +110,7 @@ func runUp(args []string, io IO) int {
 	// 2. Already installed?
 	in, err := config.LoadInstall(cfgDir)
 	if err == nil {
-		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. To add tools, run: hatchyard add gitea\n", in.Domain)
+		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. To add tools, run: hatchyard add gitea. To bring in a newer version's settings, run: hatchyard upgrade\n", in.Domain)
 		return 0
 	}
 	if !errors.Is(err, config.ErrNotInstalled) {

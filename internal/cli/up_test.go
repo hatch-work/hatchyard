@@ -172,6 +172,19 @@ func TestUpRejectsBadEmailAndMissingFlags(t *testing.T) {
 	}
 }
 
+func TestUpAlreadyInstalledPointsToUpgrade(t *testing.T) {
+	installFakeUp(t)
+	dir := t.TempDir()
+	if err := config.SaveInstall(dir, &config.Install{Domain: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := run(t, upArgs(dir)...)
+	want := "To bring in a newer version's settings, run: hatchyard upgrade"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("exit %d, stdout = %q, want %q", code, out, want)
+	}
+}
+
 func TestUpAlreadyInstalled(t *testing.T) {
 	f := installFakeUp(t)
 	dir := t.TempDir()

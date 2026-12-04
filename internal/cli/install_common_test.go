@@ -90,6 +90,10 @@ type fakeInstall struct {
 	waitedFor   string
 	terminal    bool
 	stdin       string
+	// order records the cluster steps of upgrade in the order they ran.
+	order       []string
+	traefikMail []string
+	traefikErr  error
 }
 
 func installFakes(t *testing.T) *fakeInstall {
@@ -113,8 +117,14 @@ func installFakes(t *testing.T) *fakeInstall {
 	}
 	installDeps.ensureGateway = func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error) {
 		f.ensureCalls++
+		f.order = append(f.order, "ensureGateway")
 		f.gatewayOpts = o
 		return f.ensureKey, f.created, f.ensureErr
+	}
+	installDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error {
+		f.order = append(f.order, "traefik")
+		f.traefikMail = append(f.traefikMail, email)
+		return f.traefikErr
 	}
 	installDeps.waitHealthy = func(ctx context.Context, url string, timeout time.Duration) error {
 		f.waitedFor = url

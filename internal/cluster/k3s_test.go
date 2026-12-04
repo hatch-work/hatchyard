@@ -740,8 +740,8 @@ func TestApplyTraefikACMESkipsWaitWhenUnchanged(t *testing.T) {
 	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if got := atomic.LoadInt32(n); got != 0 {
-		t.Fatalf("looked at the Deployment %d times for settings already in effect", got)
+	if got := atomic.LoadInt32(n); got != 1 {
+		t.Fatalf("looked at the Deployment %d times for settings already in effect, want one look at a settled Deployment", got)
 	}
 	if len(logs) != 0 {
 		t.Fatalf("logs = %q for a rerun with the same settings", logs)
@@ -764,5 +764,52 @@ func TestApplyTraefikACMENoRestartHappens(t *testing.T) {
 	traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
 	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// sameTraefikValues makes the fake cluster hold the settings ApplyTraefikACME
+// would apply for a@b.com.
+func sameTraefikValues(t *testing.T, h *harness) {
+	t.Helper()
+	data, err := TraefikACME("a@b.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
+		t.Fatal(err)
+	}
+	existingTraefikValues(h, obj["spec"].(map[string]any)["valuesContent"].(string))
+}
+
+// A run cut off mid-restart leaves the values in place and Traefik
+// unsettled; the rerun must wait for it.
+func TestApplyTraefikACMESameValuesWaitsForUnsettledRollout(t *testing.T) {
+	h := traefikHarness(t, true)
+	sameTraefikValues(t, h)
+	n := traefikRestarts(h,
+		traefikDeployment(2, 2, 2, 1, 1), // new pod up, old pod still there
+		traefikDeployment(2, 2, 1, 1, 1), // settled
+	)
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(n); got < 2 {
+		t.Fatalf("looked at the Deployment %d times, want at least 2: it must wait until settled", got)
+	}
+	if len(h.applies()) != 1 {
+		t.Fatalf("applied %d objects, want 1", len(h.applies()))
+	}
+}
+
+func TestApplyTraefikACMESameValuesSettledReturnsAtOnce(t *testing.T) {
+	h := traefikHarness(t, true)
+	sameTraefikValues(t, h)
+	n := traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(n); got != 1 {
+		t.Fatalf("looked at the Deployment %d times, want 1", got)
 	}
 }

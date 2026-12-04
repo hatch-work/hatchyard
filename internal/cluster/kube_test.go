@@ -701,12 +701,12 @@ func TestDeletePVCs(t *testing.T) {
 func TestKubeconfigCandidates(t *testing.T) {
 	sep := string(os.PathListSeparator)
 	got := kubeconfigCandidates("/flag", "/env1"+sep+"/env2", "/home/me")
-	want := []string{"/flag", "/env1", k3sKubeconfig, filepath.Join("/home/me", ".kube", "config")}
+	want := []string{"/flag", "/env1", K3sKubeconfig, filepath.Join("/home/me", ".kube", "config")}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	got = kubeconfigCandidates("", "", "/home/me")
-	want = []string{k3sKubeconfig, filepath.Join("/home/me", ".kube", "config")}
+	want = []string{K3sKubeconfig, filepath.Join("/home/me", ".kube", "config")}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("empty flag and env: got %v, want %v", got, want)
 	}
@@ -739,7 +739,7 @@ func TestPickKubeconfig(t *testing.T) {
 }
 
 func TestResolveKubeconfigMissingFlag(t *testing.T) {
-	exists := func(p string) bool { return p == "/env" || p == k3sKubeconfig }
+	exists := func(p string) bool { return p == "/env" || p == K3sKubeconfig }
 	_, err := resolveKubeconfig("/typo/config", "/env", "/home/me", exists)
 	want := "The kubeconfig file /typo/config does not exist. Check the path you passed with --kubeconfig."
 	if err == nil || err.Error() != want {
@@ -755,9 +755,9 @@ func TestResolveKubeconfigFallsThroughImplicit(t *testing.T) {
 		exist     []string
 		want      string
 	}{
-		{"/flag", "/env", []string{"/flag", "/env", k3sKubeconfig, homeCfg}, "/flag"},
-		{"", "/env", []string{"/env", k3sKubeconfig}, "/env"},
-		{"", "/env", []string{k3sKubeconfig, homeCfg}, k3sKubeconfig},
+		{"/flag", "/env", []string{"/flag", "/env", K3sKubeconfig, homeCfg}, "/flag"},
+		{"", "/env", []string{"/env", K3sKubeconfig}, "/env"},
+		{"", "/env", []string{K3sKubeconfig, homeCfg}, K3sKubeconfig},
 		{"", "/env", []string{homeCfg}, homeCfg},
 	}
 	for _, c := range cases {

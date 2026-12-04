@@ -107,6 +107,12 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 	ctx, stop := installContext()
 	defer stop()
 	log := stepLogger(io.Stderr)
+	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
+		log("Refreshing HTTPS settings in Traefik…")
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {
+			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+	}
 	log("Updating the Hatchyard gateway to " + image + "…")
 	// The key is never shown here: the gateway already has an operator key.
 	_, created, err := installDeps.ensureGateway(ctx, kube, opts)

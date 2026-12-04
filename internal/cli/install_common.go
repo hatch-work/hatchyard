@@ -217,17 +217,20 @@ var installDeps = struct {
 	newInstaller  func(in *bundles.Installer) bundleOps
 	ensureGateway func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
 	waitHealthy   func(ctx context.Context, url string, timeout time.Duration) error
-	isTerminal    func() bool
-	stdin         func() io.Reader
+	// applyTraefikACME refreshes Traefik's certificate settings on k3s.
+	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
+	isTerminal       func() bool
+	stdin            func() io.Reader
 }{
-	connect:       cluster.Connect,
-	newHelm:       func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
-	newGateway:    func(url, key string) gatewayAPI { return client.New(url, key) },
-	newInstaller:  func(in *bundles.Installer) bundleOps { return in },
-	ensureGateway: cluster.EnsureGateway,
-	waitHealthy:   cluster.WaitHealthy,
-	isTerminal:    stdinIsTerminal,
-	stdin:         func() io.Reader { return os.Stdin },
+	connect:          cluster.Connect,
+	newHelm:          func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
+	newGateway:       func(url, key string) gatewayAPI { return client.New(url, key) },
+	newInstaller:     func(in *bundles.Installer) bundleOps { return in },
+	ensureGateway:    cluster.EnsureGateway,
+	waitHealthy:      cluster.WaitHealthy,
+	applyTraefikACME: cluster.ApplyTraefikACME,
+	isTerminal:       stdinIsTerminal,
+	stdin:            func() io.Reader { return os.Stdin },
 }
 
 // lockFile is the installer lock's file name in the config dir.

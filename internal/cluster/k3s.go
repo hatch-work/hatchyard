@@ -228,7 +228,7 @@ type k3sSetup struct {
 
 func newK3sSetup() *k3sSetup {
 	return &k3sSetup{
-		kubeconfig: k3sKubeconfig,
+		kubeconfig: K3sKubeconfig,
 		exists:     fileExists,
 		connect: func(p string) error {
 			_, _, err := Connect(p)
@@ -473,8 +473,13 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(strin
 		log(customTraefikNote)
 	}
 	if sameValues(live, u) {
-		// Already in effect: applying again restarts nothing.
-		return k.applySystemObject(ctx, u)
+		// Already in effect: applying again restarts nothing. A run that was
+		// cut off mid-restart may have left Traefik unsettled, so wait that
+		// out too.
+		if err := k.applySystemObject(ctx, u); err != nil {
+			return err
+		}
+		return k.waitTraefikSettled(ctx, log)
 	}
 	before := k.traefikGeneration(ctx)
 	if err := k.applySystemObject(ctx, u); err != nil {
@@ -568,6 +573,35 @@ func (k *Kube) waitTraefikRollout(ctx context.Context, before int64) error {
 		case <-rollout.C:
 			return fmt.Errorf("Traefik did not finish restarting within %s. Check it with: kubectl -n kube-system rollout status deployment/traefik", k.rolloutWait)
 		case <-t.C:
+		}
+	}
+}
+
+// waitTraefikSettled returns at once when there is no Traefik Deployment or
+// it has settled; otherwise it waits up to k.rolloutWait for it to settle.
+func (k *Kube) waitTraefikSettled(ctx context.Context, log func(string)) error {
+	get := func() (*appsv1.Deployment, bool) {
+		d, err := k.typed.AppsV1().Deployments(traefikNamespace).Get(ctx, traefikName, metav1.GetOptions{})
+		return d, err == nil
+	}
+	if d, ok := get(); !ok || rolledOut(d) {
+		return nil
+	}
+	log("Waiting for Traefik to finish restarting…")
+	rollout := time.NewTimer(k.rolloutWait)
+	defer rollout.Stop()
+	t := time.NewTicker(k.poll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-rollout.C:
+			return fmt.Errorf("Traefik did not finish restarting within %s. Check it with: kubectl -n kube-system rollout status deployment/traefik", k.rolloutWait)
+		case <-t.C:
+		}
+		if d, ok := get(); ok && rolledOut(d) {
+			return nil
 		}
 	}
 }

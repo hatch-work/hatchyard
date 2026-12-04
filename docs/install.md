@@ -172,7 +172,9 @@ something does not answer.
 hatchyard upgrade
 ```
 
-With no name, this updates the gateway. It also tells you which tools have a
+With no name, this updates the gateway. On a machine where `hatchyard up`
+installed Kubernetes (k3s), it also refreshes the HTTPS settings in Traefik, so a
+newer version can bring in setting changes. It also tells you which tools have a
 newer version. To upgrade a tool:
 
 ```sh
@@ -239,6 +241,9 @@ Hatchyard keeps each tool's tokens in the gateway, and a bundle's setup hands
 them over through Kubernetes Secrets in that bundle's namespace. Anyone who can
 edit Secrets there, or who is a cluster admin, could change what the gateway
 uses. Keep that access to yourself.
+
+A bundle's setup job and the Secret that carries its output are deleted once
+setup is done, so they do not stay in the cluster.
 
 ## Next
 
