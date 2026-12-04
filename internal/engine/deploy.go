@@ -86,6 +86,39 @@ type Engine struct {
 	// ReportBackoff is the first wait before a failed state report is
 	// tried again; 0 means 1s.
 	ReportBackoff time.Duration
+	// Snapshots takes a backup of an app before it is upgraded or removed
+	// (section 6 of docs/specs/2026-12-05-hatchyard-backups.md); nil
+	// takes none.
+	Snapshots Snapshotter
+}
+
+// Snapshotter backs an app up before a change. taken is false, with no
+// error, when the stack has no backup target.
+type Snapshotter interface {
+	Snapshot(ctx context.Context, app gateway.App, reason string) (taken bool, err error)
+}
+
+// snapshotFirst backs the app up before a change. A failed snapshot stops
+// the change when required (a purge, or an upgrade of a recipe with
+// upgrade.backup); otherwise it is logged and the change goes on, since
+// the app's data stays on the box.
+func (e *Engine) snapshotFirst(ctx context.Context, r *run, app gateway.App, reason string, required bool) error {
+	if e.Snapshots == nil {
+		return nil
+	}
+	r.logf("Taking a backup of %s first…", app.Name)
+	taken, err := e.Snapshots.Snapshot(ctx, app, reason)
+	switch {
+	case err != nil && required:
+		return fmt.Errorf("nothing was changed, because the backup taken first failed: %v", err)
+	case err != nil:
+		r.logf("The backup taken first failed (%v); going on, since %s's data stays on the box.", r.scrub(err.Error()), app.Name)
+	case !taken:
+		r.logf("Backups are not set up on this stack, so no copy was taken first.")
+	default:
+		r.logf("Backed up %s.", app.Name)
+	}
+	return nil
 }
 
 // Result is what a finished deploy reports.
@@ -161,10 +194,25 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 		return Result{}, fmt.Errorf("app %s has namespace %s, not %s%s", app.Name, app.Namespace, cluster.AppNamespacePrefix, app.Name)
 	}
 	if req.Action == "remove" {
+		if app.Placed {
+			if err := e.snapshotFirst(ctx, r, app, "pre-remove", req.Purge); err != nil {
+				// The app is left as it was: no state report.
+				return Result{}, errors.New(r.scrub(err.Error()))
+			}
+		}
 		return Result{}, e.remove(ctx, r, app, req.Purge)
 	}
 	if req.Action != "add" && req.Action != "upgrade" && req.Action != "publish" {
 		return Result{}, fmt.Errorf("the action %q is not add, upgrade, publish or remove", req.Action)
+	}
+	if req.Action == "upgrade" && app.Placed {
+		_, rec, err := e.loadRecipe(app)
+		if err != nil {
+			return Result{}, errors.New(r.scrub(err.Error()))
+		}
+		if err := e.snapshotFirst(ctx, r, app, "pre-upgrade", rec.Upgrade.Backup); err != nil {
+			return Result{}, errors.New(r.scrub(err.Error()))
+		}
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: req.Action + " started"})
 	res, err := e.deploy(ctx, r, app, req.Action == "publish")
