@@ -472,6 +472,11 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 			in.Creds[n.As] = c
 		}
 	}
+	// Secret settings travel with the credentials, under their own need
+	// name, and only the app itself has them (a dependency has none).
+	if depth == 0 {
+		in.Settings = creds[recipes.SettingsNeed]
+	}
 	res, err := recipes.Resolve(rec, in)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)

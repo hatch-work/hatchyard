@@ -82,6 +82,9 @@ var (
 	versionPart  = `\s*(>=|<=|>|<|=)?\s*v?\d+(\.\d+){0,2}`
 	versionRe    = regexp.MustCompile(`^(` + versionPart + `)+\s*$`)
 	secretNameRe = regexp.MustCompile(`(?i)(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)$`)
+	// secretConfigRe is a setting name or variable that says it holds a
+	// secret; such a setting must be marked secret: true.
+	secretConfigRe = regexp.MustCompile(`(?i)(PASSWORD|PASSWD|_PASS|^PASS|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|LICEN[CS]E_?KEY|DSN|CONNECTION_?STRING)$`)
 	// secretShapes are values that look like real credentials.
 	secretShapes = []*regexp.Regexp{
 		regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
@@ -351,6 +354,16 @@ func (p *parser) checkConfig(r *Recipe) {
 		if c.Min != nil && c.Max != nil && *c.Min > *c.Max {
 			p.at(RuleConfig, fmt.Sprintf("config %s has min above max", name), append(loc, "min")...)
 		}
+		if c.Secret {
+			if c.Type != "string" {
+				p.at(RuleConfig, fmt.Sprintf("config %s is secret, so it must be a string", name), append(loc, "type")...)
+			}
+			if c.Default != nil {
+				p.at(RuleConfig, fmt.Sprintf("config %s is secret, so it cannot have a default: a default would be a secret written in the recipe", name), append(loc, "default")...)
+			}
+		} else if secretConfigRe.MatchString(name) || (c.Env != "" && secretConfigRe.MatchString(c.Env)) {
+			p.at(RuleConfig, fmt.Sprintf("config %s looks like it holds a secret; mark it secret: true so its value goes to the app's Secret and is never shown", name), loc...)
+		}
 		if c.Default != nil {
 			if err := checkValue(c, *c.Default); err != nil {
 				p.at(RuleConfig, fmt.Sprintf("config %s default: %v", name, err), append(loc, "default")...)
@@ -399,6 +412,10 @@ func (p *parser) checkSizes(r *Recipe) {
 				p.at(RuleConfig, fmt.Sprintf("size %s sets config %s, which is not declared in config", s, k), append(loc, "config", k)...)
 				continue
 			}
+			if c.Secret {
+				p.at(RuleConfig, fmt.Sprintf("size %s sets config %s, which is secret; a secret setting comes only from the user", s, k), append(loc, "config", k)...)
+				continue
+			}
 			if err := checkValue(c, sz.Config[k]); err != nil {
 				p.at(RuleConfig, fmt.Sprintf("size %s config %s: %v", s, k, err), append(loc, "config", k)...)
 			}
@@ -429,6 +446,9 @@ func (p *parser) checkNeeds(r *Recipe) {
 		}
 		if seen[n.As] {
 			p.at(RuleDuplicate, fmt.Sprintf("needs as %q is used more than once", n.As), append(loc, "as")...)
+		}
+		if n.As == SettingsNeed {
+			p.at(RuleAliasReserved, fmt.Sprintf("needs as %q is kept for the app's secret settings; choose another", n.As), append(loc, "as")...)
 		}
 		seen[n.As] = true
 		fields, ok := p.types.Fields(n.Type)
@@ -556,6 +576,12 @@ func (p *parser) checkRefs(r *Recipe) {
 		for _, ref := range refs {
 			if !f.allowed[ref.Kind] {
 				p.at(RuleRefPlace, fmt.Sprintf("%s: %s cannot be used here; %s", f.where, ref, placeHint(f.allowed)), f.loc...)
+				continue
+			}
+			// A secret setting is a secret wherever it goes: never in the
+			// pod spec (command, args).
+			if ref.Kind == "config" && !f.allowed["secret"] && r.Config[ref.Path[0]].Secret {
+				p.at(RuleRefPlace, fmt.Sprintf("%s: %s is a secret setting and cannot be used here; %s", f.where, ref, placeHint(f.allowed)), f.loc...)
 				continue
 			}
 			if msg := r.undeclared(ref, p.types); msg != "" {

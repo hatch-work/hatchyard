@@ -136,6 +136,27 @@ type ConfigItem struct {
 	MaxLength int    `yaml:"maxLength"`
 	Env       string `yaml:"env"`
 	Describe  string `yaml:"describe"`
+	// Secret marks a setting whose value is a secret (an admin password
+	// the user chooses, say). It is never part of the app's settings: the
+	// console sends it with the app's credentials, under the need
+	// SettingsNeed, and the generator puts it in the app's Secret. A
+	// secret setting is a string with no default, and every one is needed.
+	Secret bool `yaml:"secret"`
+}
+
+// SettingsNeed is the need name secret settings travel under, next to
+// credentials: "settings.<config name>". No recipe may use it in needs.
+const SettingsNeed = "settings"
+
+// SecretSettings lists the recipe's secret settings in recipe order.
+func (r *Recipe) SecretSettings() []string {
+	var out []string
+	for _, k := range r.ConfigOrder {
+		if r.Config[k].Secret {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // Size is a tuning preset.

@@ -31,6 +31,9 @@ type Inputs struct {
 	// Secrets holds the generated secrets, by name. The engine makes them
 	// once with NewSecrets and keeps them.
 	Secrets map[string]string
+	// Settings holds the values of the secret settings (config with
+	// secret: true), by name. They never come in Config.
+	Settings map[string]string
 	// Creds holds the bound credentials: need as -> field -> value.
 	Creds map[string]map[string]string
 	// Deps holds the exports of the required apps: requires as -> export.
@@ -112,7 +115,8 @@ type Resolved struct {
 	IntervalSeconds int
 
 	Strategy string            // bluegreen or recreate
-	Config   map[string]string // effective config values
+	Config   map[string]string // effective config values, secret settings left out
+	Settings map[string]string // secret settings: they go only to the Secret
 	Secrets  map[string]string // generated secrets, kept in the Secret
 	Exports  map[string]Export
 }
@@ -177,13 +181,33 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 
 	// Config: user, then size, then default.
 	for k := range in.Config {
-		if _, ok := r.Config[k]; !ok {
+		c, ok := r.Config[k]
+		if !ok {
 			return nil, fmt.Errorf("%s has no config %q", r.Name, k)
 		}
+		if c.Secret {
+			return nil, fmt.Errorf("config %s is secret and must come with the app's secret settings, not its config", k)
+		}
 	}
-	out.Config = map[string]string{}
+	for k := range in.Settings {
+		if !r.Config[k].Secret {
+			return nil, fmt.Errorf("%s has no secret setting %q", r.Name, k)
+		}
+	}
+	out.Config, out.Settings = map[string]string{}, map[string]string{}
 	for _, name := range r.ConfigOrder {
 		c := r.Config[name]
+		if c.Secret {
+			v, ok := in.Settings[name]
+			if !ok || v == "" {
+				return nil, fmt.Errorf("the secret setting %s needs a value", name)
+			}
+			if err := checkValue(c, v); err != nil {
+				return nil, fmt.Errorf("the secret setting %s does not fit its rules", name)
+			}
+			out.Settings[name] = v
+			continue
+		}
 		v, ok := in.Config[name]
 		if !ok {
 			v, ok = size.Config[name]
@@ -266,6 +290,9 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 	lookup := func(ref Ref) (string, bool, error) {
 		switch ref.Kind {
 		case "config":
+			if v, ok := out.Settings[ref.Path[0]]; ok {
+				return v, true, nil
+			}
 			v, ok := out.Config[ref.Path[0]]
 			if !ok {
 				return "", false, fmt.Errorf("%s is not declared", ref)
@@ -366,7 +393,11 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 	}
 	for _, name := range r.ConfigOrder {
 		if e := r.Config[name].Env; e != "" {
-			add(e, out.Config[name], false)
+			if v, ok := out.Settings[name]; ok {
+				add(e, v, true)
+			} else {
+				add(e, out.Config[name], false)
+			}
 		}
 	}
 	for _, s := range r.Secrets {

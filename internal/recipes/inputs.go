@@ -36,6 +36,9 @@ func CheckInputs(r *Recipe, size string, config map[string]string) error {
 			}
 			return fmt.Errorf("%s has no setting %q; its settings: %s", r.Name, k, known)
 		}
+		if c.Secret {
+			return fmt.Errorf("setting %s is secret; send it with the app's secret settings (%s.%s), never in its settings", k, SettingsNeed, k)
+		}
 		v := config[k]
 		if len(v) > MaxConfigValue {
 			return fmt.Errorf("setting %s is longer than %d characters", k, MaxConfigValue)
@@ -43,6 +46,22 @@ func CheckInputs(r *Recipe, size string, config map[string]string) error {
 		if err := checkValue(c, v); err != nil {
 			return fmt.Errorf("setting %s: %v", k, err)
 		}
+	}
+	return nil
+}
+
+// CheckSetting checks the value of a secret setting. Its error never
+// quotes the value.
+func CheckSetting(r *Recipe, name, value string) error {
+	c, ok := r.Config[name]
+	if !ok || !c.Secret {
+		return fmt.Errorf("%s has no secret setting %q", r.Name, name)
+	}
+	if value == "" || len(value) > MaxConfigValue {
+		return fmt.Errorf("setting %s must be 1 to %d characters", name, MaxConfigValue)
+	}
+	if err := checkValue(c, value); err != nil {
+		return fmt.Errorf("setting %s does not fit its rules", name)
 	}
 	return nil
 }
@@ -56,6 +75,9 @@ func (r *Recipe) RequiredCredentialFields() map[string][]string {
 			out[n.As] = needFields(n)
 		}
 	}
+	if s := r.SecretSettings(); len(s) > 0 {
+		out[SettingsNeed] = s
+	}
 	return out
 }
 
@@ -64,6 +86,9 @@ func (r *Recipe) CredentialFields() map[string][]string {
 	out := map[string][]string{}
 	for _, n := range r.Needs {
 		out[n.As] = needFields(n)
+	}
+	if s := r.SecretSettings(); len(s) > 0 {
+		out[SettingsNeed] = s
 	}
 	return out
 }

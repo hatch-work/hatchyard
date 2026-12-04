@@ -107,6 +107,15 @@ config:
 
 `type` is `string`, `int`, `bool` or `enum` (with `values`). `min`/`max` are for `int` only; `pattern` (a regular expression the whole value must match) and `maxLength` are for `string` only. Give a `pattern` to any string you build a URL or command line from, so a value can't change what it points at (the postgres recipe does this for `user` and `database`). `env` sets a variable directly; or use `${config.<name>}` in `run.env`. A setting without a default must be filled in by the user.
 
+A setting whose value is a secret the user chooses, such as the first admin's password, is marked `secret: true`:
+
+```yaml
+config:
+  admin_password: { type: string, secret: true, env: ADMIN_PASSWORD, describe: "The first admin's password." }
+```
+
+A secret setting is a `string` with no default, and the user must fill it in. Its value never joins the app's settings: the console asks for it in a password field, sends it write-only to the stack with the app's credentials (as `settings.<name>`), and pages only say whether it is set. On the box it goes to the app's Secret, never its ConfigMap, and `${config.<name>}` of it counts as a secret (so it can't be used in `command` or `args`, and a variable built from it goes to the Secret too). A size can't set it. The validator refuses a setting whose name or variable looks like a secret (`password`, `_pass`, `secret`, `token`, `api_key`, `license_key`, `dsn`, `connection_string`, ...) unless it is marked `secret: true`, and the need name `settings` is kept for this. If Hatchyard can make the value itself, use `secrets` instead; if it is a key from a provider, use `needs`.
+
 ### `sizes`
 Tuning presets. `small` is required; `medium` and `large` are optional. Each has `cpu` and `memory`, optional `storage` (at most 100Gi), optional `ephemeral` (scratch disk for tmp dirs, a writable root and logs; 1Gi, 2Gi and 4Gi by default, at most 8Gi) and optional `config` overrides. CPU and memory times `run.replicas` must stay within 4 CPU and 16Gi per app. The user's own config beats the size, which beats the default. Requests equal limits. Every tmp dir is capped at the size's `ephemeral`.
 

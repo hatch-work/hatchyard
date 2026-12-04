@@ -91,7 +91,8 @@
           "pattern": { "type": "string", "minLength": 1 },
           "maxLength": { "type": "integer", "minimum": 1 },
           "env": { "type": "string" },
-          "describe": { "type": "string" }
+          "describe": { "type": "string" },
+          "secret": { "type": "boolean" }
         }
       }
     },
