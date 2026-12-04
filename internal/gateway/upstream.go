@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -67,7 +68,47 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 		}
 		secret = string(v)
 	}
+	if head.Kind == "http" {
+		args = withOptionalArgs(tool.InputSchema, args)
+	}
 	return exec.Invoke(ctx, tool.Upstream, secret, args)
+}
+
+// withOptionalArgs adds an empty string for every argument the schema lists
+// but does not require and the caller left out, so an optional {placeholder}
+// in a tools.yaml template renders empty instead of refusing the call. The
+// required ones stay missing and are reported by the executor.
+func withOptionalArgs(schema, args json.RawMessage) json.RawMessage {
+	var sc struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if json.Unmarshal(schema, &sc) != nil || len(sc.Properties) == 0 {
+		return args
+	}
+	m := map[string]any{}
+	if len(bytes.TrimSpace(args)) > 0 && json.Unmarshal(args, &m) != nil {
+		return args
+	}
+	if m == nil {
+		m = map[string]any{}
+	}
+	changed := false
+	for name := range sc.Properties {
+		if _, ok := m[name]; ok || slices.Contains(sc.Required, name) {
+			continue
+		}
+		m[name] = ""
+		changed = true
+	}
+	if !changed {
+		return args
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return args
+	}
+	return out
 }
 
 // httpUpstream is the kind "http": one request described in the manifest's

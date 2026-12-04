@@ -157,3 +157,24 @@ func TestExecuteDispatchesByKindAndHandler(t *testing.T) {
 		t.Fatalf("handler: %s %v", out, err)
 	}
 }
+
+// An argument the schema lists but does not require may be left out; its
+// placeholder in the body becomes empty instead of refusing the call. Seen
+// live with jenkins.build_start and its optional APP.
+func TestHTTPExecutorOptionalArgBecomesEmpty(t *testing.T) {
+	var rec recorded
+	srv := upstreamServer(t, 200, `ok`, &rec)
+	g := newTestGateway(t)
+	tl := Tool{Name: "x.start", Description: "d",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"SHA":{"type":"string"},"APP":{"type":"string"}},"required":["SHA"]}`),
+		Upstream:    json.RawMessage(`{"kind":"http","method":"POST","url":"` + srv.URL + `/start","body":"{\"sha\":\"{SHA}\",\"app\":\"{APP}\"}"}`)}
+	if _, err := g.Execute(context.Background(), tl, json.RawMessage(`{"SHA":"abc"}`)); err != nil {
+		t.Fatalf("optional APP left out: %v", err)
+	}
+	if rec.body != `{"sha":"abc","app":""}` {
+		t.Fatalf("body = %q", rec.body)
+	}
+	if _, err := g.Execute(context.Background(), tl, json.RawMessage(`{"APP":"site"}`)); err == nil || !strings.Contains(err.Error(), `argument "SHA" is required`) {
+		t.Fatalf("required SHA left out: err = %v", err)
+	}
+}
