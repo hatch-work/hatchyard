@@ -166,9 +166,50 @@ func TestNewRefusesABadProvisionConfig(t *testing.T) {
 		{Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"},
 		{DO: newFakeDO(), Region: "NYC 3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"},
 		{DO: newFakeDO(), Region: "nyc3", Size: "", Image: "ubuntu-24-04-x64"},
+		{DO: newFakeDO(), Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", MaxServers: -1},
 	} {
 		if _, err := New(Config{Store: e.store, Sealer: e.srv.sealer, PublicURL: testPublicURL, Provision: p}); err == nil {
 			t.Errorf("accepted %+v", p)
 		}
+	}
+	// Zero limits mean the defaults, and the start log says which release
+	// ordered servers get.
+	srv, err := New(Config{Store: e.store, Sealer: e.srv.sealer, PublicURL: testPublicURL, Log: e.log,
+		Provision: &ProvisionConfig{DO: newFakeDO(), Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", Version: "dev"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := srv.provision; p.MaxServers != defaultMaxServers || p.MaxOrdersPerHour != defaultMaxOrdersPerHour || p.FailedRetention != defaultFailedRetention {
+		t.Fatalf("defaults: %+v", p)
+	}
+	if !strings.Contains(e.log.String(), "ordered servers install the latest hatchyard release") {
+		t.Fatalf("start log: %s", e.log.String())
+	}
+}
+
+func TestDOClientListsOnlyOrderDropletsAcrossPages(t *testing.T) {
+	_, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/droplets" || r.URL.Query().Get("per_page") != "200" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var ds []map[string]any
+		switch r.URL.Query().Get("page") {
+		case "1":
+			for i := 0; i < doPageSize; i++ {
+				tags := []string{"production"}
+				if i == 7 {
+					tags = []string{"web", "hatchyard-order-aaaa"}
+				}
+				ds = append(ds, map[string]any{"id": i + 1, "tags": tags})
+			}
+		case "2":
+			ds = append(ds, map[string]any{"id": 999, "tags": []string{"hatchyard-order-bbbb"}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"droplets": ds})
+	})
+	got, err := c.OrderDroplets(context.Background())
+	if err != nil || len(got) != 2 || got[0].ID != 8 || got[1].ID != 999 {
+		t.Fatalf("listing: %+v %v", got, err)
 	}
 }

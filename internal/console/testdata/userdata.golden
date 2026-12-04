@@ -2,10 +2,13 @@
 # Hatchyard server for console order 0123456789abcdef0123456789abcdef.
 # Made by the Hatchyard console; cloud-init runs it once, as root, at first
 # boot. Everything it prints goes to /var/log/hatchyard-order.log, readable
-# only by root, because hatchyard up prints the operator key.
+# only by root, because hatchyard up prints the operator key. Only the log is
+# made private; the install itself runs with the usual umask.
 set -u
-umask 077
-exec >>/var/log/hatchyard-order.log 2>&1
+LOG=/var/log/hatchyard-order.log
+(umask 077 && : >>"$LOG") && chmod 600 "$LOG" || exit 1
+umask 022
+exec >>"$LOG" 2>&1
 export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 CONSOLE='https://console.example.test'
@@ -14,9 +17,10 @@ EMAIL='buyer@example.test'
 STEP=booting
 
 # post sends a JSON body, read from stdin so it never shows in the process
-# list, to the console. It prints the HTTP status.
+# list, to the console. It prints the HTTP status. The console may take up to
+# a minute and a half to check the gateway, so it gets two minutes.
 post() {
-  curl -sS --proto '=https' --tlsv1.2 -m 60 -o /dev/null -w '%{http_code}' \
+  curl -sS --proto '=https' --tlsv1.2 -m 120 -o /dev/null -w '%{http_code}' \
     -X POST -H 'Content-Type: application/json' --data-binary @- "$CONSOLE$1"
 }
 

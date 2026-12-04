@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -91,12 +92,14 @@ type Server struct {
 	// environment variable for it.
 	allowLoopbackHTTP bool
 
-	provision    *ProvisionConfig
-	orderCreates *rateLimit
-	apiCalls     *rateLimit
+	provision *ProvisionConfig
+	apiCalls  *rateLimit
 	// orderGatewayURL is the only gateway address an ordered server at a
 	// public IP may register. Tests point it at their httptest gateways.
 	orderGatewayURL func(ip string) string
+	// resolver is the DNS resolver for gateway names; nil means the
+	// system's. Only tests set it.
+	resolver *net.Resolver
 }
 
 // New checks the configuration and builds the server.
@@ -136,7 +139,6 @@ func New(cfg Config) (*Server, error) {
 		keyCreates:           newKeyLimit(),
 		catalog:              cat,
 
-		orderCreates:    newRateLimit(ordersPerHour, time.Hour),
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
 		orderGatewayURL: sslipGatewayURL,
 	}
@@ -145,6 +147,15 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 		pc := *cfg.Provision
+		if pc.MaxServers == 0 {
+			pc.MaxServers = defaultMaxServers
+		}
+		if pc.MaxOrdersPerHour == 0 {
+			pc.MaxOrdersPerHour = defaultMaxOrdersPerHour
+		}
+		if pc.FailedRetention == 0 {
+			pc.FailedRetention = defaultFailedRetention
+		}
 		s.provision = &pc
 	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
@@ -156,12 +167,20 @@ func New(cfg Config) (*Server, error) {
 	if s.log == nil {
 		s.log = io.Discard
 	}
+	if s.provision != nil {
+		release := "the latest hatchyard release, because this console is not a release build"
+		if v := pinnedVersion(s.provision.Version); v != "" {
+			release = "hatchyard " + v
+		}
+		fmt.Fprintf(s.log, "hatchyard console: ordering servers is on (%s in %s, at most %d servers and %d orders an hour); ordered servers install %s.\n",
+			s.provision.Size, s.provision.Region, s.provision.MaxServers, s.provision.MaxOrdersPerHour, release)
+	}
 	if s.allowPrivateGateways {
 		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
-		"servers", "server_new", "server", "server_delete"} {
+		"servers", "server_new", "server", "server_delete", "admin_servers"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -180,6 +199,9 @@ var doSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 func checkProvision(p *ProvisionConfig) error {
 	if p.DO == nil {
 		return errors.New("ordering servers needs a DigitalOcean client")
+	}
+	if p.MaxServers < 0 || p.MaxOrdersPerHour < 0 || p.FailedRetention < 0 {
+		return errors.New("the limits on ordered servers cannot be negative")
 	}
 	for _, v := range []struct{ name, val string }{
 		{"HATCHYARD_CONSOLE_DO_REGION", p.Region}, {"HATCHYARD_CONSOLE_DO_SIZE", p.Size}, {"HATCHYARD_CONSOLE_DO_IMAGE", p.Image},
@@ -274,6 +296,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /admin/invites", s.requireAdmin(s.createInvite))
 	handle("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
 	handle("POST /admin/accounts/{id}/enable", s.requireAdmin(s.enableAccount))
+	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
+	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
+	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
 	handle("POST /signout", s.requireSession(s.signOut))
 	handle("POST /signout-everywhere", s.requireSession(s.signOutEverywhere))
 	handle("GET /{$}", s.requireSession(s.home))
@@ -465,6 +490,9 @@ type page struct {
 	Orders      []orderRow
 	Order       *orderRow
 	OrderingOff bool
+	Orphans     []orphanRow
+	FormAction  string
+	Back        string
 }
 
 // render executes a page into a buffer first, so a template error is a clean

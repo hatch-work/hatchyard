@@ -42,7 +42,8 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY", "")
 	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("PORT", "")
-	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE"} {
+	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
+		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS"} {
 		t.Setenv(k, "")
 	}
 	return dir
@@ -171,9 +172,24 @@ func TestConsoleProvisionSettings(t *testing.T) {
 	if err != nil || p == nil || p.DO == nil || p.Region != "nyc3" || p.Size != "s-2vcpu-8gb" || p.Image != "ubuntu-24-04-x64" {
 		t.Fatalf("defaults: %+v %v", p, err)
 	}
+	if p.MaxServers != 10 || p.MaxOrdersPerHour != 10 || p.FailedRetention != 24*time.Hour {
+		t.Fatalf("default limits: %+v", p)
+	}
 	t.Setenv("HATCHYARD_CONSOLE_DO_REGION", "ams3")
-	if p, _ := consoleProvision(); p.Region != "ams3" {
-		t.Fatalf("region: %s", p.Region)
+	t.Setenv("HATCHYARD_CONSOLE_DO_MAX_SERVERS", "3")
+	t.Setenv("HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "4")
+	t.Setenv("HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS", "72")
+	if p, _ := consoleProvision(); p.Region != "ams3" || p.MaxServers != 3 || p.MaxOrdersPerHour != 4 || p.FailedRetention != 72*time.Hour {
+		t.Fatalf("settings: %+v", p)
+	}
+	for _, k := range []string{"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS"} {
+		for _, bad := range []string{"0", "-1", "ten"} {
+			t.Setenv(k, bad)
+			if _, err := consoleProvision(); err == nil || !strings.Contains(err.Error(), k) {
+				t.Fatalf("%s=%s: %v", k, bad, err)
+			}
+		}
+		t.Setenv(k, "")
 	}
 	t.Setenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE", filepath.Join(dir, "missing"))
 	var stdout, stderr bytes.Buffer

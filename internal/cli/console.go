@@ -75,13 +75,41 @@ func consoleProvision() (*console.ProvisionConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxServers, err := envCount("HATCHYARD_CONSOLE_DO_MAX_SERVERS", 10, 10000)
+	if err != nil {
+		return nil, err
+	}
+	maxOrders, err := envCount("HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", 10, 10000)
+	if err != nil {
+		return nil, err
+	}
+	retention, err := envCount("HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS", 24, 24*90)
+	if err != nil {
+		return nil, err
+	}
 	return &console.ProvisionConfig{
-		DO:      console.NewDigitalOcean(tok),
-		Region:  envOr("HATCHYARD_CONSOLE_DO_REGION", "nyc3"),
-		Size:    envOr("HATCHYARD_CONSOLE_DO_SIZE", "s-2vcpu-8gb"),
-		Image:   envOr("HATCHYARD_CONSOLE_DO_IMAGE", "ubuntu-24-04-x64"),
-		Version: Version,
+		DO:               console.NewDigitalOcean(tok),
+		Region:           envOr("HATCHYARD_CONSOLE_DO_REGION", "nyc3"),
+		Size:             envOr("HATCHYARD_CONSOLE_DO_SIZE", "s-2vcpu-8gb"),
+		Image:            envOr("HATCHYARD_CONSOLE_DO_IMAGE", "ubuntu-24-04-x64"),
+		Version:          Version,
+		MaxServers:       maxServers,
+		MaxOrdersPerHour: maxOrders,
+		FailedRetention:  time.Duration(retention) * time.Hour,
 	}, nil
+}
+
+// envCount reads a whole number from 1 to max, or def when unset.
+func envCount(name string, def, max int) (int, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > max {
+		return 0, fmt.Errorf("%s must be a whole number from 1 to %d (got %q)", name, max, raw)
+	}
+	return n, nil
 }
 
 // runConsoleContext is console with a caller-controlled lifetime (tests).
@@ -108,6 +136,11 @@ Runs the hosted web console. It is configured by environment variables:
   HATCHYARD_CONSOLE_DO_REGION          the region ordered servers go to (default nyc3)
   HATCHYARD_CONSOLE_DO_SIZE            their size (default s-2vcpu-8gb)
   HATCHYARD_CONSOLE_DO_IMAGE           their image (default ubuntu-24-04-x64)
+  HATCHYARD_CONSOLE_DO_MAX_SERVERS     at most this many ordered servers, all accounts together (default 10)
+  HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR
+                                       at most this many orders an hour, all accounts together (default 10)
+  HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS
+                                       hours a failed or orphaned server is kept before it is deleted (default 24)
 `)
 	}
 	if err := fs.Parse(args); err != nil {
@@ -187,6 +220,9 @@ Runs the hosted web console. It is configured by environment variables:
 	}
 	fmt.Fprintf(io.Stderr, "hatchyard console listening on %s\n", ln.Addr())
 	go pruneSessions(ctx, srv, io)
+	if provision != nil {
+		go sweepOrders(ctx, srv)
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {
@@ -210,6 +246,22 @@ func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
 		if err := srv.PruneSessions(); err != nil {
 			fmt.Fprintln(io.Stderr, "hatchyard console: expired sessions could not be removed: "+err.Error())
 		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// sweepOrders runs the ordered-server sweep at start and every
+// console.SweepEvery. It keeps no state of its own, so a restart loses
+// nothing.
+func sweepOrders(ctx context.Context, srv *console.Server) {
+	t := time.NewTicker(console.SweepEvery)
+	defer t.Stop()
+	for {
+		srv.SweepOrders(ctx)
 		select {
 		case <-ctx.Done():
 			return

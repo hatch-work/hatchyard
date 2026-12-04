@@ -1,7 +1,7 @@
-{{define "content"}}{{with .Order}}<form method="post" action="/servers/{{.ID}}/delete" class="card">
+{{define "content"}}{{with .Order}}<form method="post" action="{{$.FormAction}}" class="card">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <p>Delete the server {{.Name}}? This destroys the server at DigitalOcean with everything on it: its tools, repositories and data. It cannot be undone. Its install is removed from your console too.</p>
+  <p>Delete the server {{.Name}}? This destroys the server at DigitalOcean with everything on it: its tools, repositories and data. It cannot be undone. Its install is removed from the console too.</p>
   <label>Type the server's name, {{.Name}}, to confirm <input name="confirm" autocomplete="off" required></label>
   <button type="submit">Delete the server</button>
-</form>
-<p><a href="/servers/{{.ID}}">Keep it</a></p>{{end}}{{end}}
+</form>{{end}}
+<p><a href="{{.Back}}">Keep it</a></p>{{end}}

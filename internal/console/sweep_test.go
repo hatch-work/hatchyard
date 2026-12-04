@@ -112,7 +112,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	newInvite(t, a, "")
 	unknownToken, _ := randomToken()
 	do := newFakeDO()
-	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"}
+	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64",
+		MaxServers: defaultMaxServers, MaxOrdersPerHour: defaultMaxOrdersPerHour, FailedRetention: defaultFailedRetention}
 	orderID := a.mustOrder("First's server")
 
 	// Each pattern's concrete path, with the first account's ids.

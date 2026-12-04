@@ -53,6 +53,19 @@ type DOClient interface {
 	// DeleteDropletsByTag deletes every droplet carrying tag. The console
 	// only ever passes an order's own tag.
 	DeleteDropletsByTag(ctx context.Context, tag string) error
+	// OrderDroplets lists every droplet in the account that carries a tag
+	// starting with hatchyard-order-.
+	OrderDroplets(ctx context.Context) ([]Droplet, error)
+}
+
+// orderTag returns the droplet's order tag, if it has one.
+func (d Droplet) orderTag() (string, bool) {
+	for _, t := range d.Tags {
+		if strings.HasPrefix(t, orderTagPrefix) {
+			return t, true
+		}
+	}
+	return "", false
 }
 
 // errDropletGone is a droplet DigitalOcean no longer has.
@@ -246,14 +259,48 @@ func (c *doAPI) Droplet(ctx context.Context, id int64) (Droplet, error) {
 	if err := c.do(ctx, "read droplet", http.MethodGet, "/v2/droplets/"+strconv.FormatInt(id, 10), nil, &out, http.StatusOK); err != nil {
 		return Droplet{}, err
 	}
-	d := Droplet{ID: out.Droplet.ID, Status: out.Droplet.Status, Tags: out.Droplet.Tags}
-	for _, n := range out.Droplet.Networks.V4 {
+	return toDroplet(out.Droplet), nil
+}
+
+// doPageSize and doMaxPages bound the droplet listing: 200 a page (the API's
+// most), at most 50 pages.
+const (
+	doPageSize = 200
+	doMaxPages = 50
+)
+
+func (c *doAPI) OrderDroplets(ctx context.Context) ([]Droplet, error) {
+	var out []Droplet
+	for page := 1; page <= doMaxPages; page++ {
+		var resp struct {
+			Droplets []doDroplet `json:"droplets"`
+		}
+		path := fmt.Sprintf("/v2/droplets?per_page=%d&page=%d", doPageSize, page)
+		if err := c.do(ctx, "list droplets", http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
+			return nil, err
+		}
+		for _, d := range resp.Droplets {
+			dr := toDroplet(d)
+			if _, ok := dr.orderTag(); ok {
+				out = append(out, dr)
+			}
+		}
+		if len(resp.Droplets) < doPageSize {
+			return out, nil
+		}
+	}
+	return nil, errors.New("DigitalOcean list droplets: more pages than the console reads")
+}
+
+func toDroplet(d doDroplet) Droplet {
+	out := Droplet{ID: d.ID, Status: d.Status, Tags: d.Tags}
+	for _, n := range d.Networks.V4 {
 		if n.Type == "public" {
-			d.PublicIPv4 = n.IP
+			out.PublicIPv4 = n.IP
 			break
 		}
 	}
-	return d, nil
+	return out
 }
 
 func (c *doAPI) DeleteDropletsByTag(ctx context.Context, tag string) error {

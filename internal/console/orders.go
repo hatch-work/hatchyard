@@ -26,13 +26,27 @@ type ProvisionConfig struct {
 	// Version is the console's own version. A release version is pinned on
 	// the server, so its agent's catalog matches the console's.
 	Version string
+	// MaxServers caps servers that are not deleted across all accounts
+	// (HATCHYARD_CONSOLE_DO_MAX_SERVERS); 0 means defaultMaxServers.
+	MaxServers int
+	// MaxOrdersPerHour caps orders across all accounts in any hour
+	// (HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR); 0 means defaultMaxOrdersPerHour.
+	MaxOrdersPerHour int
+	// FailedRetention is how long a failed or orphaned droplet is kept for
+	// reading its log before the sweeper deletes it
+	// (HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS); 0 means defaultFailedRetention.
+	FailedRetention time.Duration
 }
 
 const (
+	defaultMaxServers       = 10
+	defaultMaxOrdersPerHour = 10
+	defaultFailedRetention  = 24 * time.Hour
+
 	// orderTokenTTL is how long a server has to register with the console.
 	orderTokenTTL = 2 * time.Hour
 	// maxLiveOrders is how many servers that are not deleted one account may
-	// have, and ordersPerHour how many orders it may try in any hour. Each
+	// have, and ordersPerHour how many orders it may make in any hour. Each
 	// one costs money.
 	maxLiveOrders = 3
 	ordersPerHour = 5
@@ -45,6 +59,8 @@ const (
 	// orderTagPrefix starts every ordered droplet's tag. The console only
 	// ever deletes droplets by their order's own tag.
 	orderTagPrefix = "hatchyard-order-"
+	// SweepEvery is how often the console runs SweepOrders.
+	SweepEvery = 5 * time.Minute
 )
 
 func orderTag(id string) string { return orderTagPrefix + id }
@@ -75,6 +91,11 @@ func (l *rateLimit) take(key string, now time.Time) bool {
 	return true
 }
 
+func (s *Server) orderLimits() orderLimits {
+	return orderLimits{perAccountLive: maxLiveOrders, perAccountPerHour: ordersPerHour,
+		globalLive: s.provision.MaxServers, globalPerHour: s.provision.MaxOrdersPerHour}
+}
+
 // orderRow is what the pages draw for an order. It has no token field.
 type orderRow struct {
 	ID        string
@@ -89,11 +110,13 @@ type orderRow struct {
 	Region    string
 	Size      string
 	DropletID int64
+	Email     string // admin page only
 }
 
 func orderRowOf(o Order) orderRow {
 	r := orderRow{ID: o.ID, Name: o.Name, State: o.State, Reason: o.Reason, Created: day(o.CreatedAt), Install: o.InstallRow,
-		Waiting: o.waiting(), Deleted: o.State == orderDeleted, Region: o.Region, Size: o.Size, DropletID: o.DropletID}
+		Waiting: o.waiting() || o.State == orderDeleting, Deleted: o.State == orderDeleted || o.State == orderDeleting,
+		Region: o.Region, Size: o.Size, DropletID: o.DropletID}
 	switch o.State {
 	case orderCreating:
 		r.Status = "Creating the server at DigitalOcean"
@@ -106,8 +129,13 @@ func orderRowOf(o Order) orderRow {
 		}
 	case orderReady:
 		r.Status = "Ready"
+		if o.InstallRow == "" {
+			r.Reason = "Its install was removed from your console. The server still runs; delete it below if you no longer need it."
+		}
 	case orderFailed:
 		r.Status = "Failed"
+	case orderDeleting:
+		r.Status = "Deleting: the server is removed as soon as DigitalOcean has finished making it"
 	case orderDeleted:
 		r.Status = "Deleted " + day(o.DeletedAt)
 	default:
@@ -172,6 +200,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p := page{Title: "Your servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, o := range list {
+		s.expireOrder(&o)
 		p.Orders = append(p.Orders, orderRowOf(o))
 	}
 	s.render(w, http.StatusOK, "servers", p)
@@ -198,23 +227,9 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusServiceUnavailable, orderingOff)
 		return
 	}
-	now := s.now()
-	if !s.orderCreates.take(fmt.Sprint(st.account.ID), now) {
-		s.audit(st.account.ID, "order_limited", "")
-		again(http.StatusTooManyRequests, "You have tried to order servers too many times in the last hour, so nothing was ordered. Please wait and try again later.")
-		return
-	}
 	name, ok := cleanName(rawName)
 	if !ok {
 		again(http.StatusBadRequest, "Give the server a name of up to 100 characters, such as Team server.")
-		return
-	}
-	live, err := s.store.CountLiveOrders(st.account.ID)
-	if err != nil {
-		panic(err)
-	}
-	if live >= maxLiveOrders {
-		again(http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders))
 		return
 	}
 	id, err := newRowID()
@@ -233,9 +248,23 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
+	now := s.now()
 	o := Order{ID: id, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
 		Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now}
-	if err := s.store.CreateOrder(o); err != nil {
+	var limit *errOrderLimit
+	if err := s.store.CreateOrder(o, s.orderLimits()); errors.As(err, &limit) {
+		s.audit(st.account.ID, "order_limited", limit.which)
+		fmt.Fprintf(s.log, "hatchyard console: an order was refused: the limit on %s is reached\n", limit.which)
+		switch limit.which {
+		case limitAccountLive:
+			again(http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders))
+		case limitAccountPerHour:
+			again(http.StatusTooManyRequests, "You have ordered servers too many times in the last hour, so nothing was ordered. Please wait and try again later.")
+		default:
+			again(http.StatusServiceUnavailable, "We cannot take more server orders right now, so nothing was ordered. Please try again later.")
+		}
+		return
+	} else if err != nil {
 		panic(err)
 	}
 	s.audit(st.account.ID, "order_created", "order "+id)
@@ -254,7 +283,18 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/servers/"+id, http.StatusSeeOther)
 		return
 	}
-	if err := s.store.SetOrderDroplet(st.account.ID, id, dropletID, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+	// The droplet id is recorded first, whatever happened to the order
+	// meanwhile, so it is never unaccounted for.
+	if err := s.store.RecordDroplet(st.account.ID, id, dropletID, s.now()); err != nil {
+		panic(err)
+	}
+	if err := s.store.StartBooting(st.account.ID, id, s.now()); errors.Is(err, ErrNotFound) {
+		// Deleted while DigitalOcean was creating it: delete it now. If this
+		// fails, the sweeper does it.
+		if cur, err := s.store.Order(st.account.ID, id); err == nil && cur.State == orderDeleting {
+			s.finishDeleting(context.WithoutCancel(r.Context()), &cur)
+		}
+	} else if err != nil {
 		panic(err)
 	}
 	http.Redirect(w, r, "/servers/"+id, http.StatusSeeOther)
@@ -282,44 +322,84 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 }
 
 func (s *Server) orderDeletePage(w http.ResponseWriter, r *http.Request, o *Order) {
-	s.renderOrderDelete(w, r, http.StatusOK, o, "")
+	s.renderOrderDelete(w, r, http.StatusOK, o, "", "/servers/"+o.ID, "/servers/"+o.ID)
 }
 
-func (s *Server) renderOrderDelete(w http.ResponseWriter, r *http.Request, status int, o *Order, errMsg string) {
+// renderOrderDelete draws the typed-name form, which posts to base/delete;
+// "keep it" goes back to back.
+func (s *Server) renderOrderDelete(w http.ResponseWriter, r *http.Request, status int, o *Order, errMsg, base, back string) {
 	st := stateOf(r)
 	row := orderRowOf(*o)
-	s.render(w, status, "server_delete", page{Title: "Delete " + o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Error: errMsg})
+	s.render(w, status, "server_delete", page{Title: "Delete " + o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Error: errMsg,
+		FormAction: base + "/delete", Back: back})
 }
 
 func (s *Server) orderDelete(w http.ResponseWriter, r *http.Request, o *Order) {
+	s.deleteOrderForm(w, r, o, "/servers/"+o.ID, "/servers")
+}
+
+// deleteOrderForm checks the typed name and destroys the order's server. The
+// owner's page and the admin page both use it; base is the order's address
+// on that page (the form posts to base/delete) and done where to go after.
+func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Order, base, done string) {
 	st := stateOf(r)
-	if o.State == orderDeleted {
-		http.Redirect(w, r, "/servers/"+o.ID, http.StatusSeeOther)
+	if o.State == orderDeleted || o.State == orderDeleting {
+		http.Redirect(w, r, done, http.StatusSeeOther)
 		return
 	}
 	if strings.TrimSpace(r.PostForm.Get("confirm")) != o.Name {
-		s.renderOrderDelete(w, r, http.StatusBadRequest, o, "Type the server's name exactly as shown to delete it. Nothing was deleted.")
+		s.renderOrderDelete(w, r, http.StatusBadRequest, o, "Type the server's name exactly as shown to delete it. Nothing was deleted.", base, done)
 		return
 	}
 	if s.provision == nil {
-		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "Servers cannot be deleted from this console right now, because ordering is not set up. Nothing was deleted; tell the console's admin.")
+		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "Servers cannot be deleted from this console right now, because ordering is not set up. Nothing was deleted; tell the console's admin.", base, done)
 		return
+	}
+	if o.State == orderCreating {
+		// DigitalOcean may still be making the droplet, so a delete by tag now
+		// could find nothing. Mark it; the order's own request or the sweeper
+		// deletes the droplet once it exists.
+		if err := s.store.MarkOrderDeleting(o.AccountID, o.ID, s.now()); err == nil {
+			s.audit(st.account.ID, "order_deleting", "order "+o.ID)
+			http.Redirect(w, r, done, http.StatusSeeOther)
+			return
+		} else if !errors.Is(err, ErrNotFound) {
+			panic(err)
+		}
+		// It left creating meanwhile: delete it the usual way.
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
 	defer cancel()
 	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
 		fmt.Fprintf(s.log, "hatchyard console: order %s: %v\n", o.ID, err)
-		s.renderOrderDelete(w, r, http.StatusBadGateway, o, "DigitalOcean did not delete the server just now, so nothing was changed. Try again in a moment.")
+		s.renderOrderDelete(w, r, http.StatusBadGateway, o, "DigitalOcean did not delete the server just now, so nothing was changed. Try again in a moment.", base, done)
 		return
 	}
-	if err := s.store.DeleteOrder(st.account.ID, o.ID, s.now()); errors.Is(err, ErrNotFound) {
+	if err := s.store.DeleteOrder(o.AccountID, o.ID, "", s.now()); errors.Is(err, ErrNotFound) {
 		s.orderNotFound(w)
 		return
 	} else if err != nil {
 		panic(err)
 	}
 	s.audit(st.account.ID, "order_deleted", "order "+o.ID)
-	http.Redirect(w, r, "/servers", http.StatusSeeOther)
+	http.Redirect(w, r, done, http.StatusSeeOther)
+}
+
+// finishDeleting deletes a deleting order's droplet by tag and marks the
+// order deleted. On failure it leaves the order deleting for the sweeper.
+func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
+	ctx, cancel := context.WithTimeout(ctx, doTimeout)
+	defer cancel()
+	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
+		fmt.Fprintf(s.log, "hatchyard console: order %s: %v\n", o.ID, err)
+		return false
+	}
+	if err := s.store.DeleteOrder(o.AccountID, o.ID, "", s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+		fmt.Fprintf(s.log, "hatchyard console: order %s could not be marked deleted: %v\n", o.ID, err)
+		return false
+	}
+	s.audit(o.AccountID, "order_deleted", "order "+o.ID)
+	return true
 }
 
 // --- the API the ordered server calls ---
@@ -353,27 +433,23 @@ func (s *Server) apiBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// orderForToken finds the waiting order a registration token belongs to. It
-// answers and returns false when there is none: an unknown, used and voided
-// token look the same.
+// orderForToken finds the waiting order a registration token belongs to, by
+// the token's SHA-256 (a 256-bit random token's hash is safe to look up
+// directly). It answers and returns false when there is none: an unknown,
+// used and voided token look the same.
 func (s *Server) orderForToken(w http.ResponseWriter, tok string) (Order, bool) {
 	refuse := func() { apiError(w, http.StatusForbidden, "that registration token is not valid") }
 	if !safeToken.MatchString(tok) {
 		refuse()
 		return Order{}, false
 	}
-	h := hashToken(tok)
-	o, err := s.store.OrderByTokenHash(h)
+	o, err := s.store.OrderByTokenHash(hashToken(tok))
 	if errors.Is(err, ErrNotFound) {
 		refuse()
 		return Order{}, false
 	}
 	if err != nil {
 		panic(err)
-	}
-	if !equalTokens(h, o.TokenHash) {
-		refuse()
-		return Order{}, false
 	}
 	if s.now().After(o.TokenExpiresAt) {
 		s.expireOrder(&o)
@@ -395,8 +471,9 @@ type registerBody struct {
 
 // apiRegister is the ordered server's one call with its operator key. The
 // gateway address must be the one that belongs to the droplet DigitalOcean
-// made for the order, and the gateway must accept the key, before anything
-// is stored.
+// made for the order, the console connects to that droplet's IP (never to
+// what DNS says), and the gateway must accept the key, before anything is
+// stored.
 func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	var body registerBody
 	if !s.apiBody(w, r, &body) {
@@ -430,7 +507,7 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "that gateway address is not this order's server")
 		return
 	}
-	gwID, problem := s.checkGateway(ctx, gwURL, key)
+	gwID, problem := checkGatewayWith(ctx, s.pinnedGatewayClient(gwURL, key, ip))
 	if problem != nil {
 		apiError(w, http.StatusBadGateway, problem.msg)
 		return
@@ -443,7 +520,7 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	in := Install{ID: rowID, AccountID: o.AccountID, Name: o.Name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now()}
+	in := Install{ID: rowID, AccountID: o.AccountID, Name: o.Name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now(), PinIP: ip.String()}
 	switch err := s.store.CompleteOrder(o.AccountID, o.ID, o.TokenHash, in, s.now()); {
 	case errors.Is(err, ErrOrderNotWaiting):
 		apiError(w, http.StatusConflict, "that order is not waiting for a server")

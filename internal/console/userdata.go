@@ -60,8 +60,11 @@ var (
 	safeToken      = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	// safeEmail is narrower than what email allows, so the address can sit
 	// in a shell script and a Let's Encrypt account without quoting worries.
-	safeEmail      = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$`)
-	releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+	safeEmail = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$`)
+	// releaseVersion is a tag the release pipeline makes: vX.Y.Z, or a
+	// pre-release such as v1.2.3-rc.1. A local build's suffix (-dirty, a
+	// commit) is not one, so such a console installs the latest release.
+	releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha)\.?[0-9]+)?$`)
 )
 
 // errUnsafeEmail is an account email the first-boot script cannot carry.
@@ -80,10 +83,13 @@ var userDataTmpl = template.Must(template.New("userdata").Parse(`#!/bin/sh
 # Hatchyard server for console order {{.OrderID}}.
 # Made by the Hatchyard console; cloud-init runs it once, as root, at first
 # boot. Everything it prints goes to /var/log/hatchyard-order.log, readable
-# only by root, because hatchyard up prints the operator key.
+# only by root, because hatchyard up prints the operator key. Only the log is
+# made private; the install itself runs with the usual umask.
 set -u
-umask 077
-exec >>/var/log/hatchyard-order.log 2>&1
+LOG=/var/log/hatchyard-order.log
+(umask 077 && : >>"$LOG") && chmod 600 "$LOG" || exit 1
+umask 022
+exec >>"$LOG" 2>&1
 export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 CONSOLE='{{.ConsoleURL}}'
@@ -92,9 +98,10 @@ EMAIL='{{.Email}}'
 STEP=booting
 
 # post sends a JSON body, read from stdin so it never shows in the process
-# list, to the console. It prints the HTTP status.
+# list, to the console. It prints the HTTP status. The console may take up to
+# a minute and a half to check the gateway, so it gets two minutes.
 post() {
-  curl -sS --proto '=https' --tlsv1.2 -m 60 -o /dev/null -w '%{http_code}' \
+  curl -sS --proto '=https' --tlsv1.2 -m 120 -o /dev/null -w '%{http_code}' \
     -X POST -H 'Content-Type: application/json' --data-binary @- "$CONSOLE$1"
 }
 

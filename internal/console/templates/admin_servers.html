@@ -1,0 +1,20 @@
+{{define "content"}}<section class="card">
+  <h2>Orders</h2>
+  {{if .OrderingOff}}<p class="notice">Ordering servers is not set up on this console.</p>{{end}}
+  {{if .Orders}}<table>
+    <tr><th>Name</th><th>Account</th><th>State</th><th>Ordered</th><th>Droplet</th><th></th></tr>
+    {{range .Orders}}<tr><td>{{.Name}}</td><td>{{.Email}}</td><td>{{.Status}}</td><td>{{.Created}}</td><td>{{if .DropletID}}{{.DropletID}}{{end}}</td>
+      <td>{{if not .Deleted}}<a href="/admin/servers/{{.ID}}/delete">Delete</a>{{end}}</td></tr>
+    {{end}}
+  </table>{{else}}<p>Nobody has ordered a server yet.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Orphan droplets</h2>
+  <p class="hint">Droplets in the DigitalOcean account with an order tag but no live order. The console deletes them once they have been orphans for the retention time.</p>
+  {{if .Orphans}}<table>
+    <tr><th>Droplet</th><th>Tag</th><th>First seen</th></tr>
+    {{range .Orphans}}<tr><td>{{.DropletID}}</td><td><code>{{.Tag}}</code></td><td>{{.FirstSeen}}</td></tr>
+    {{end}}
+  </table>{{else}}<p>None.</p>{{end}}
+</section>
+<p><a href="/admin">Back to admin</a></p>{{end}}

@@ -100,12 +100,14 @@ CREATE TABLE installs (
 `,
 	`
 -- Servers ordered from the console: one DigitalOcean droplet each, in our
--- DigitalOcean account. Rows stay after the server is deleted, for billing.
+-- DigitalOcean account. Rows stay after the server is deleted, for billing,
+-- and an account with orders cannot be deleted (RESTRICT): turn it off
+-- instead, so the account id and the billing rows stay.
 CREATE TABLE orders (
   id               TEXT PRIMARY KEY,       -- 32 random hex characters
-  account_id       INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  account_id       INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
   name             TEXT NOT NULL,
-  state            TEXT NOT NULL,          -- creating, booting, installing, ready, failed, deleted
+  state            TEXT NOT NULL,          -- creating, booting, installing, ready, failed, deleting, deleted
   step             TEXT NOT NULL DEFAULT '',
   reason           TEXT NOT NULL DEFAULT '',
   token_hash       TEXT UNIQUE,            -- SHA-256 of the registration token; NULL once used or void
@@ -117,9 +119,23 @@ CREATE TABLE orders (
   install_row      TEXT REFERENCES installs(id) ON DELETE SET NULL,
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL,
+  failed_at        TEXT,
   deleted_at       TEXT
 );
 CREATE INDEX orders_account ON orders(account_id);
+CREATE INDEX orders_created ON orders(created_at);
+
+-- Droplets in our DigitalOcean account that carry an order tag but have no
+-- live order behind it. The sweeper deletes them after the retention time.
+CREATE TABLE orphan_droplets (
+  droplet_id    INTEGER PRIMARY KEY,
+  tag           TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL
+);
+
+-- An ordered install's gateway is reached at the droplet's IP as
+-- DigitalOcean reported it, whatever DNS says for its name.
+ALTER TABLE installs ADD COLUMN pin_ip TEXT NOT NULL DEFAULT '';
 `,
 }
 

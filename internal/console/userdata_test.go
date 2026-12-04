@@ -110,6 +110,7 @@ func TestUserDataRefusesUnsafeValues(t *testing.T) {
 		"email newline":    func(in *userDataInput) { in.Email = "a@example.test\nreboot" },
 		"version":          func(in *userDataInput) { in.Version = "v1.2.3'; reboot" },
 		"version is a ref": func(in *userDataInput) { in.Version = "main" },
+		"dirty build":      func(in *userDataInput) { in.Version = "v1.2.3-dirty" },
 	} {
 		in := goldenInput
 		mut(&in)
@@ -117,7 +118,8 @@ func TestUserDataRefusesUnsafeValues(t *testing.T) {
 			t.Errorf("%s: an unsafe value was accepted", name)
 		}
 	}
-	if pinnedVersion("dev") != "" || pinnedVersion("v0.4.1") != "v0.4.1" {
+	if pinnedVersion("dev") != "" || pinnedVersion("v0.4.1") != "v0.4.1" || pinnedVersion("v0.4.1-rc.2") != "v0.4.1-rc.2" ||
+		pinnedVersion("v0.4.1-3-gabc1234") != "" || pinnedVersion("v0.4.1-dirty") != "" {
 		t.Fatal("pinnedVersion")
 	}
 }

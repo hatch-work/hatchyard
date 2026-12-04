@@ -14,12 +14,36 @@ const (
 	orderInstalling = "installing"
 	orderReady      = "ready"
 	orderFailed     = "failed"
-	orderDeleted    = "deleted"
+	// orderDeleting is a delete asked for while DigitalOcean was still
+	// creating the droplet; the droplet is deleted by tag once it appears.
+	orderDeleting = "deleting"
+	orderDeleted  = "deleted"
 )
 
 // ErrOrderNotWaiting is a registration or progress report for an order that
 // is no longer waiting for its server (ready, failed or deleted).
 var ErrOrderNotWaiting = errors.New("that order is not waiting for its server")
+
+// orderLimits are the caps checked in the same statement that stores an
+// order, so parallel orders cannot get past them.
+type orderLimits struct {
+	perAccountLive    int // servers that are not deleted, per account
+	perAccountPerHour int // orders per account in any hour
+	globalLive        int // servers that are not deleted, all accounts
+	globalPerHour     int // orders in any hour, all accounts
+}
+
+// errOrderLimit is an order refused by one of the caps.
+type errOrderLimit struct{ which string }
+
+func (e *errOrderLimit) Error() string { return "order limit reached: " + e.which }
+
+const (
+	limitAccountLive    = "account servers"
+	limitAccountPerHour = "account orders per hour"
+	limitGlobalLive     = "servers in total"
+	limitGlobalPerHour  = "orders per hour in total"
+)
 
 // Order is one server ordered from the console, as stored. TokenHash is empty
 // once the registration token was used or voided.
@@ -39,6 +63,7 @@ type Order struct {
 	InstallRow     string // the console install row, once registered
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	FailedAt       time.Time
 	DeletedAt      time.Time
 }
 
@@ -48,31 +73,71 @@ func (o Order) waiting() bool {
 }
 
 const orderColumns = `id, account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
-	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(deleted_at, '')`
+	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, '')`
 
-func scanOrder(row rowScanner) (Order, error) {
+func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
-	var expires, created, updated, deleted string
-	if err := row.Scan(&o.ID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
-		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &deleted); err != nil {
+	var expires, created, updated, failed, deleted string
+	dest := []any{&o.ID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
+		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
 		}
 		return Order{}, err
 	}
 	o.TokenExpiresAt, o.CreatedAt, o.UpdatedAt = parseTS(expires), parseTS(created), parseTS(updated)
+	if failed != "" {
+		o.FailedAt = parseTS(failed)
+	}
 	if deleted != "" {
 		o.DeletedAt = parseTS(deleted)
 	}
 	return o, nil
 }
 
-// CreateOrder stores a new order.
-func (s *Store) CreateOrder(o Order) error {
-	_, err := s.db.Exec(`INSERT INTO orders (id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.ID, o.AccountID, o.Name, o.State, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image, ts(o.CreatedAt), ts(o.CreatedAt))
-	return err
+// CreateOrder stores a new order if every cap still allows it. The counts and
+// the insert are one statement, which SQLite runs atomically, so parallel
+// orders cannot all see room for one more. The hourly counts come from the
+// orders table itself, so a restart resets nothing.
+func (s *Store) CreateOrder(o Order, l orderLimits) error {
+	hourAgo := ts(o.CreatedAt.Add(-time.Hour))
+	res, err := s.db.Exec(`INSERT INTO orders (id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE (SELECT count(*) FROM orders WHERE account_id = ? AND state != 'deleted') < ?
+		  AND (SELECT count(*) FROM orders WHERE account_id = ? AND created_at > ?) < ?
+		  AND (SELECT count(*) FROM orders WHERE state != 'deleted') < ?
+		  AND (SELECT count(*) FROM orders WHERE created_at > ?) < ?`,
+		o.ID, o.AccountID, o.Name, o.State, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image, ts(o.CreatedAt), ts(o.CreatedAt),
+		o.AccountID, l.perAccountLive,
+		o.AccountID, hourAgo, l.perAccountPerHour,
+		l.globalLive,
+		hourAgo, l.globalPerHour)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	// Refused: find which cap, for the message. These reads may race with
+	// other orders, which only changes the wording.
+	var accLive, accHour, allLive, allHour int
+	s.db.QueryRow(`SELECT
+		(SELECT count(*) FROM orders WHERE account_id = ? AND state != 'deleted'),
+		(SELECT count(*) FROM orders WHERE account_id = ? AND created_at > ?),
+		(SELECT count(*) FROM orders WHERE state != 'deleted'),
+		(SELECT count(*) FROM orders WHERE created_at > ?)`,
+		o.AccountID, o.AccountID, hourAgo, hourAgo).Scan(&accLive, &accHour, &allLive, &allHour)
+	switch {
+	case accLive >= l.perAccountLive:
+		return &errOrderLimit{limitAccountLive}
+	case accHour >= l.perAccountPerHour:
+		return &errOrderLimit{limitAccountPerHour}
+	case allLive >= l.globalLive:
+		return &errOrderLimit{limitGlobalLive}
+	default:
+		return &errOrderLimit{limitGlobalPerHour}
+	}
 }
 
 // Order loads one of the account's orders. Another account's order is
@@ -106,10 +171,46 @@ func (s *Store) CountLiveOrders(accountID int64) (int, error) {
 	return n, err
 }
 
+// adminOrder is an order with its account's email, for the admin page and
+// the sweeper.
+type adminOrder struct {
+	Order
+	Email string
+}
+
+// AllOrders returns every order of every account, newest first. Only the
+// admin page and the sweeper use it; no customer page does.
+func (s *Store) AllOrders() ([]adminOrder, error) {
+	rows, err := s.db.Query(`SELECT ` + orderColumns + `, email FROM
+		(SELECT o.*, a.email AS email FROM orders o JOIN accounts a ON a.id = o.account_id)
+		ORDER BY created_at DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []adminOrder
+	for rows.Next() {
+		var ao adminOrder
+		o, err := scanOrder(rows, &ao.Email)
+		if err != nil {
+			return nil, err
+		}
+		ao.Order = o
+		out = append(out, ao)
+	}
+	return out, rows.Err()
+}
+
+// AnyOrder loads an order by id whatever its account: for the admin page and
+// the sweeper only.
+func (s *Store) AnyOrder(id string) (Order, error) {
+	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE id = ?`, id))
+}
+
 // OrderByTokenHash finds the order a registration token belongs to. It is
-// the one order lookup without an account id: the token is the caller's only
-// credential, and every write that follows is scoped by the order's own
-// account id.
+// the one customer-facing order lookup without an account id: the token is
+// the caller's only credential, and every write that follows is scoped by
+// the order's own account id.
 func (s *Store) OrderByTokenHash(hash string) (Order, error) {
 	if hash == "" {
 		return Order{}, ErrNotFound
@@ -117,19 +218,26 @@ func (s *Store) OrderByTokenHash(hash string) (Order, error) {
 	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE token_hash = ?`, hash))
 }
 
-// SetOrderDroplet records the droplet DigitalOcean created for the order and
-// moves it to booting.
-func (s *Store) SetOrderDroplet(accountID int64, id string, dropletID int64, at time.Time) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET droplet_id = ?, state = ?, updated_at = ? WHERE id = ? AND account_id = ? AND state = ?`,
-		dropletID, orderBooting, ts(at), id, accountID, orderCreating))
+// RecordDroplet stores the droplet id DigitalOcean gave the order, whatever
+// state the order is in by now, so a droplet is never unaccounted for.
+func (s *Store) RecordDroplet(accountID int64, id string, dropletID int64, at time.Time) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET droplet_id = ?, updated_at = ? WHERE id = ? AND account_id = ?`,
+		dropletID, ts(at), id, accountID))
+}
+
+// StartBooting moves an order that DigitalOcean created from creating to
+// booting. ErrNotFound when it is no longer creating (deleted meanwhile).
+func (s *Store) StartBooting(accountID int64, id string, at time.Time) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, updated_at = ? WHERE id = ? AND account_id = ? AND state = ?`,
+		orderBooting, ts(at), id, accountID, orderCreating))
 }
 
 // FailOrder marks a waiting order failed with a plain reason and voids its
 // registration token.
 func (s *Store) FailOrder(accountID int64, id, reason string, at time.Time) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, reason = ?, token_hash = NULL, updated_at = ?
+	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, reason = ?, token_hash = NULL, updated_at = ?, failed_at = ?
 		WHERE id = ? AND account_id = ? AND state IN (?, ?, ?)`,
-		orderFailed, reason, ts(at), id, accountID, orderCreating, orderBooting, orderInstalling))
+		orderFailed, reason, ts(at), ts(at), id, accountID, orderCreating, orderBooting, orderInstalling))
 }
 
 // OrderProgress records the step a waiting order's server reported.
@@ -160,8 +268,8 @@ func (s *Store) CompleteOrder(accountID int64, id, tokenHash string, in Install,
 	if in.AccountID != accountID {
 		return errors.New("an ordered server's install must belong to the order's account")
 	}
-	if _, err := tx.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return ErrInstallTaken
 		}
@@ -173,10 +281,17 @@ func (s *Store) CompleteOrder(accountID int64, id, tokenHash string, in Install,
 	return tx.Commit()
 }
 
+// MarkOrderDeleting records a delete asked for while the droplet is still
+// being created, and voids the token.
+func (s *Store) MarkOrderDeleting(accountID int64, id string, at time.Time) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, token_hash = NULL, updated_at = ? WHERE id = ? AND account_id = ? AND state = ?`,
+		orderDeleting, ts(at), id, accountID, orderCreating))
+}
+
 // DeleteOrder marks one of the account's orders deleted, voids its token and
 // removes the install it registered, in one transaction. The row stays, for
-// billing.
-func (s *Store) DeleteOrder(accountID int64, id string, at time.Time) error {
+// billing. reason, when not empty, replaces the order's reason.
+func (s *Store) DeleteOrder(accountID int64, id, reason string, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -195,11 +310,70 @@ func (s *Store) DeleteOrder(accountID int64, id string, at time.Time) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE orders SET state = ?, token_hash = NULL, install_row = NULL, step = '', updated_at = ?, deleted_at = ?
-		WHERE id = ? AND account_id = ?`, orderDeleted, ts(at), ts(at), id, accountID); err != nil {
+	if _, err := tx.Exec(`UPDATE orders SET state = ?, token_hash = NULL, install_row = NULL, step = '',
+		reason = CASE WHEN ? = '' THEN reason ELSE ? END, updated_at = ?, deleted_at = ?
+		WHERE id = ? AND account_id = ?`, orderDeleted, reason, reason, ts(at), ts(at), id, accountID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// --- orphan droplets ---
+
+// orphan is a droplet with an order tag and no live order behind it.
+type orphan struct {
+	DropletID int64
+	Tag       string
+	FirstSeen time.Time
+}
+
+// NoteOrphan records a droplet first seen as an orphan now; a droplet already
+// recorded keeps its first time. It returns the recorded row.
+func (s *Store) NoteOrphan(dropletID int64, tag string, at time.Time) (orphan, error) {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO orphan_droplets (droplet_id, tag, first_seen_at) VALUES (?, ?, ?)`, dropletID, tag, ts(at)); err != nil {
+		return orphan{}, err
+	}
+	o := orphan{DropletID: dropletID}
+	var first string
+	err := s.db.QueryRow(`SELECT tag, first_seen_at FROM orphan_droplets WHERE droplet_id = ?`, dropletID).Scan(&o.Tag, &first)
+	o.FirstSeen = parseTS(first)
+	return o, err
+}
+
+// ListOrphans returns every recorded orphan droplet.
+func (s *Store) ListOrphans() ([]orphan, error) {
+	rows, err := s.db.Query(`SELECT droplet_id, tag, first_seen_at FROM orphan_droplets ORDER BY first_seen_at, droplet_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []orphan
+	for rows.Next() {
+		var o orphan
+		var first string
+		if err := rows.Scan(&o.DropletID, &o.Tag, &first); err != nil {
+			return nil, err
+		}
+		o.FirstSeen = parseTS(first)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// ForgetOrphans removes every recorded orphan not in keep.
+func (s *Store) ForgetOrphans(keep map[int64]bool) error {
+	all, err := s.ListOrphans()
+	if err != nil {
+		return err
+	}
+	for _, o := range all {
+		if !keep[o.DropletID] {
+			if _, err := s.db.Exec(`DELETE FROM orphan_droplets WHERE droplet_id = ?`, o.DropletID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // oneRow turns an UPDATE's result into ErrNotFound unless exactly one row

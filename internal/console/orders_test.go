@@ -26,6 +26,11 @@ type fakeDO struct {
 	createErr   error
 	getErr      error
 	deleteErr   error
+	listErr     error
+	// When set, CreateDroplet signals started and waits for release before
+	// it creates anything, like a slow DigitalOcean.
+	started chan struct{}
+	release chan struct{}
 }
 
 func newFakeDO() *fakeDO {
@@ -33,6 +38,10 @@ func newFakeDO() *fakeDO {
 }
 
 func (f *fakeDO) CreateDroplet(_ context.Context, r DropletRequest) (int64, error) {
+	if f.release != nil {
+		f.started <- struct{}{}
+		<-f.release
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.createErr != nil {
@@ -72,6 +81,36 @@ func (f *fakeDO) DeleteDropletsByTag(_ context.Context, tag string) error {
 	return nil
 }
 
+func (f *fakeDO) OrderDroplets(context.Context) ([]Droplet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []Droplet
+	for _, d := range f.droplets {
+		if _, ok := d.orderTag(); ok {
+			out = append(out, *d)
+		}
+	}
+	return out, nil
+}
+
+// addDroplet puts a droplet in the account that the console did not create.
+func (f *fakeDO) addDroplet(tags ...string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	f.droplets[f.next] = &Droplet{ID: f.next, Status: "active", PublicIPv4: "203.0.113.50", Tags: tags}
+	return f.next
+}
+
+func (f *fakeDO) dropletCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.droplets)
+}
+
 func (f *fakeDO) createdCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -89,8 +128,12 @@ type orderEnv struct {
 func newOrderEnv(t *testing.T) *orderEnv {
 	e := newInstallEnv(t)
 	do := newFakeDO()
+	// The droplets "are" on 127.0.0.1, where the fake gateway listens: the
+	// console connects to the droplet IP DigitalOcean reports.
+	do.ip = "127.0.0.1"
 	gw := newFakeGateway(t, gwKeyA, gwInstallID)
-	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", Version: "v1.2.3"}
+	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", Version: "v1.2.3",
+		MaxServers: defaultMaxServers, MaxOrdersPerHour: defaultMaxOrdersPerHour, FailedRetention: defaultFailedRetention}
 	e.srv.orderGatewayURL = func(ip string) string {
 		if ip == do.ip {
 			return gw.URL()
@@ -408,39 +451,126 @@ func TestOrderingOffExplainsAndOrdersNothing(t *testing.T) {
 	}
 }
 
-func TestOrderLimitsAndCreateFailure(t *testing.T) {
+func TestOrderCreateFailureIsAFailedOrder(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.76")
-
 	e.do.createErr = errors.New("DigitalOcean create droplet: status 422 (unprocessable_entity): region unavailable")
 	id := b.mustOrder("Unlucky")
 	o := e.order(acct, id)
-	if o.State != orderFailed || o.TokenHash != "" || !strings.Contains(o.Reason, "DigitalOcean did not create the server") {
+	if o.State != orderFailed || o.TokenHash != "" || o.FailedAt.IsZero() || !strings.Contains(o.Reason, "DigitalOcean did not create the server") {
 		t.Fatalf("order after a failed create: %+v", o)
 	}
 	if !strings.Contains(e.log.String(), "region unavailable") {
 		t.Fatal("the DigitalOcean error was not logged")
 	}
-	e.do.createErr = nil
+}
 
-	b.mustOrder("Two")
-	b.mustOrder("Three")
+func TestOrderLimitsPerAccount(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.76")
 	tok := b.csrf("/servers/new")
-	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Four"}})
-	if rec.Code != http.StatusConflict {
+	// A bad name is refused before any limit counts it.
+	for i := 0; i < 8; i++ {
+		if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {""}}); rec.Code != http.StatusBadRequest {
+			t.Fatalf("empty name: %d", rec.Code)
+		}
+	}
+	ids := []string{b.mustOrder("One"), b.mustOrder("Two"), b.mustOrder("Three")}
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Four"}}); rec.Code != http.StatusConflict {
 		t.Fatalf("a fourth live server: %d", rec.Code)
 	}
-	if e.do.createdCount() != 2 {
+	// Deleting makes room, but only 5 orders an hour.
+	for _, id := range ids[:3] {
+		csrf := b.csrf("/servers/" + id + "/delete")
+		name := e.order(acct, id).Name
+		if rec := b.do("POST", "/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {name}}); rec.Code != http.StatusSeeOther {
+			t.Fatalf("delete: %d", rec.Code)
+		}
+	}
+	b.mustOrder("Four")
+	b.mustOrder("Five")
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Six"}}); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth order in an hour: %d", rec.Code)
+	}
+	// The hourly count lives in the database: a restarted console (a new
+	// server on the same store) still refuses.
+	srv2, err := New(Config{Store: e.store, Sealer: e.srv.sealer, PublicURL: testPublicURL, Now: e.clock.Now, Provision: e.srv.provision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2.params = cheapParams
+	e.h = srv2.Handler()
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Six"}}); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth order after a restart: %d", rec.Code)
+	}
+	e.clock.Advance(time.Hour + time.Minute)
+	b.mustOrder("Six")
+	if e.do.createdCount() != 6 {
 		t.Fatalf("%d droplets created", e.do.createdCount())
 	}
-	rec = b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {""}})
-	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusConflict {
-		t.Fatalf("empty name: %d", rec.Code)
+	if !strings.Contains(e.log.String(), "limit on account orders per hour") {
+		t.Fatal("the refused order was not logged")
 	}
-	// Five attempts an hour; this is the sixth.
-	rec = b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Six"}})
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("sixth attempt in an hour: %d", rec.Code)
+}
+
+func TestOrderLimitsAcrossAccounts(t *testing.T) {
+	e := newOrderEnv(t)
+	e.srv.provision.MaxServers = 2
+	a, _ := e.signedInBrowser("first@example.test", "192.0.2.81")
+	b, _ := e.signedInBrowser("second@example.test", "192.0.2.82")
+	a.mustOrder("A one")
+	b.mustOrder("B one")
+	tok := b.csrf("/servers/new")
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"B two"}})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "cannot take more server orders") {
+		t.Fatalf("over the global server cap: %d", rec.Code)
+	}
+	e.srv.provision.MaxServers = 100
+	e.srv.provision.MaxOrdersPerHour = 3
+	b.mustOrder("B two")
+	if rec := a.do("POST", "/servers", url.Values{"csrf": {a.csrf("/servers/new")}, "name": {"A two"}}); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("over the global hourly cap: %d", rec.Code)
+	}
+	if e.do.createdCount() != 3 {
+		t.Fatalf("%d droplets created", e.do.createdCount())
+	}
+}
+
+// Parallel orders cannot get past the caps: the count and the insert are one
+// statement.
+func TestParallelOrdersStayWithinTheCaps(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		maxServers int
+		want       int
+	}{{"account cap", 100, maxLiveOrders}, {"global cap", 2, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newOrderEnv(t)
+			e.srv.provision.MaxServers = tc.maxServers
+			b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.83")
+			tok := b.csrf("/servers/new")
+			session := b.cookies[sessionCookie].Value
+			var wg sync.WaitGroup
+			codes := make([]int, 5)
+			for i := range codes {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					form := url.Values{"csrf": {tok}, "name": {"Parallel"}}
+					req := httptest.NewRequest("POST", testPublicURL+"/servers", strings.NewReader(form.Encode()))
+					req.RemoteAddr = "192.0.2.83:40000"
+					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					req.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
+					rec := httptest.NewRecorder()
+					e.h.ServeHTTP(rec, req)
+					codes[i] = rec.Code
+				}()
+			}
+			wg.Wait()
+			if n := e.do.createdCount(); n != tc.want {
+				t.Fatalf("%d droplets created from 5 parallel orders (codes %v), want %d", n, codes, tc.want)
+			}
+		})
 	}
 }
 
