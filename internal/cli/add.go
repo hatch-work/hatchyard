@@ -51,6 +51,16 @@ func addBundle(start ctxFunc, io IO, dir, name string, set map[string]string) er
 	if err != nil {
 		return err
 	}
+	// The saved install is read again under the installer lock, so a record
+	// another command saved meanwhile is not written over.
+	unlock, err := env.hold()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := env.reload(); err != nil {
+		return err
+	}
 	m, _, err := env.catalog.Get(name)
 	if err != nil {
 		return err

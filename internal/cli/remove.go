@@ -65,6 +65,25 @@ func removeBundle(start ctxFunc, io IO, dir, name string, purge, yes bool) error
 		}
 	}
 
+	// The saved install is read again under the installer lock, so a record
+	// another command saved meanwhile is not written over.
+	unlock, err := env.hold()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := env.reload(); err != nil {
+		return err
+	}
+	if _, ok := env.cfg.Bundles[name]; !ok && !purge {
+		return fmt.Errorf("%s is not installed. See what is installed with: hatchyard status", name)
+	}
+	for _, o := range env.installed() {
+		if m, _, err := env.catalog.Get(o); err == nil && o != name && slices.Contains(m.Requires, name) {
+			return fmt.Errorf("%s uses %s. Remove %s first.", o, name, o)
+		}
+	}
+
 	ops, err := env.installer(io, true)
 	if err != nil {
 		return fmt.Errorf("%s Check the kubeconfig at %s, then run again.", sentence(err), env.cfg.Kubeconfig)

@@ -154,3 +154,58 @@ func TestPolicyApplyKeepsWhatAnotherCommandRecorded(t *testing.T) {
 		t.Fatalf("the record another command saved was dropped: %v", loadBundles(t, dir))
 	}
 }
+
+// recordOtherBundle makes a second command record gitea after this one read
+// the install (the gateway client is made at the end of openInstall) and
+// before it takes the lock.
+func recordOtherBundle(t *testing.T, dir string) {
+	t.Helper()
+	saved := installDeps.newGateway
+	installDeps.newGateway = func(url, key string) gatewayAPI {
+		in, err := config.LoadInstall(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Bundles["gitea"] = config.Installed{Version: "1.22.6", Revision: 2}
+		if err := config.SaveInstall(dir, in); err != nil {
+			t.Fatal(err)
+		}
+		return saved(url, key)
+	}
+}
+
+func TestAddKeepsWhatAnotherCommandRecorded(t *testing.T) {
+	installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	recordOtherBundle(t, dir)
+	code, out, errOut := run(t, "add", "jenkins", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	got := loadBundles(t, dir)
+	if _, ok := got["gitea"]; !ok {
+		t.Fatalf("the record another command saved was dropped: %v", got)
+	}
+	if _, ok := got["jenkins"]; !ok {
+		t.Fatalf("jenkins was not recorded: %v", got)
+	}
+}
+
+func TestRemoveKeepsWhatAnotherCommandRecorded(t *testing.T) {
+	installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"jenkins": {Version: "x", Revision: 1}})
+	recordOtherBundle(t, dir)
+	code, out, errOut := run(t, "remove", "jenkins", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	got := loadBundles(t, dir)
+	if _, ok := got["gitea"]; !ok {
+		t.Fatalf("the record another command saved was dropped: %v", got)
+	}
+	if _, ok := got["jenkins"]; ok {
+		t.Fatalf("jenkins is still recorded: %v", got)
+	}
+}
