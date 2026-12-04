@@ -340,6 +340,27 @@ another app has), and the engine refuses a name any other Ingress serves, but
 anyone holding the stack's operator key can set an app's domains without a
 TXT record. Keep operator keys to the stack's owners.
 
+## Finish setup
+
+An app whose first admin is made in its own web page (Uptime Kuma) stays
+private after install. On its page, the person who installed it or a team
+admin chooses **Finish setup**: the stack's gateway opens the app's own
+setup page for them alone, for at most 30 minutes, at
+`https://hatchyard-setup.<domain>/`. They make the admin there, come back
+and choose publish, which ends the session and gives the app its address.
+
+A stack opens one setup page at a time; opening another ends the one
+before, and the app page says which app's setup page is open. Entering
+clears the setup host's storage and cache and expires the cookies an
+earlier setup left there, and only cookies the app set during its session
+are sent to it.
+
+One limit remains: a tab of an earlier setup page left open keeps running
+on the same origin, and once a new setup page is opened its requests carry
+the new session's cookie too. Close a setup tab when you are done with it.
+A host per session (`hatchyard-setup-<id>.<domain>`) would remove this, but
+needs a certificate per host; that is later work.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

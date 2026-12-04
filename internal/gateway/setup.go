@@ -28,9 +28,19 @@ package gateway
 // has at most ONE live setup session, for any app: making one ends the one
 // before (the console says which app's setup is open), entering clears the
 // origin's storage and cache, and no service worker can be
-// registered on the host. A host per session (hatchyard-setup-<id>.<domain>)
-// would separate them fully, but needs a certificate per host, or a
-// wildcard certificate the stack does not have yet: later work.
+// registered on the host. The handoff expires the cookies an earlier setup
+// left, and only cookies the current app set are forwarded to it.
+//
+// What this cannot stop: a tab of an earlier app's setup page left open.
+// Clear-Site-Data does not stop running pages, so that tab's script is
+// still on the setup origin, and once the next session's cookie is set it
+// is sent with the old tab's requests too, to the new app. It takes a
+// malicious or compromised frontend in the earlier app and a tab left
+// open; the console's notice names the open setup page, and people should
+// close a setup tab when they are done. A host per session
+// (hatchyard-setup-<id>.<domain>) would separate them fully, but needs a
+// certificate per host, or a wildcard certificate the stack does not have
+// yet: later work.
 //
 // The rules:
 //   - A session is bound to one app, made only while that app is in
@@ -166,10 +176,34 @@ type setupSession struct {
 	end                context.CancelFunc
 	limit              *rate.Limiter
 	sockets            atomic.Int32
+	// cookies are the names of the cookies the app set during this
+	// session: the only ones forwarded to it.
+	cookieMu sync.Mutex
+	cookies  map[string]bool
 	// Guarded by setupState.mu.
 	stage                              int
 	entryHash, handoffHash, cookieHash [32]byte
 	handoffUntil                       time.Time
+}
+
+// setupMaxCookies bounds the cookie names a session remembers.
+const setupMaxCookies = 64
+
+func (s *setupSession) addCookie(name string) {
+	s.cookieMu.Lock()
+	defer s.cookieMu.Unlock()
+	if s.cookies == nil {
+		s.cookies = map[string]bool{}
+	}
+	if len(s.cookies) < setupMaxCookies {
+		s.cookies[name] = true
+	}
+}
+
+func (s *setupSession) hasCookie(name string) bool {
+	s.cookieMu.Lock()
+	defer s.cookieMu.Unlock()
+	return s.cookies[name]
 }
 
 // SetSetupNamespaceCheck sets how the gateway checks that a namespace in
@@ -661,6 +695,16 @@ func (g *Gateway) setupHandoffSession(w http.ResponseWriter, r *http.Request, co
 		return
 	}
 	setupHeaders(w)
+	// The handoff is same-origin, so it carries every host-only cookie of
+	// the setup host: what an earlier app's setup left (cookies are not
+	// in the entry's Clear-Site-Data, see setupEnterSession). Each is
+	// expired here, so the new app never gets them. Other sites' Domain=
+	// cookies are not touched: a host-only deletion does not reach them.
+	for _, old := range r.Cookies() {
+		if !platformCookie(old.Name) {
+			http.SetCookie(w, &http.Cookie{Name: old.Name, Value: "", Path: "/", MaxAge: -1, Secure: true})
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: setupCookie, Value: cookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		MaxAge: int(s.expires.Sub(g.now()).Seconds()),
@@ -705,13 +749,13 @@ func (g *Gateway) setupProxy(s *setupSession) *httputil.ReverseProxy {
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Proxy-Authorization")
-			stripSetupCookies(pr.Out.Header)
+			stripSetupCookies(pr.Out.Header, s.hasCookie)
 			pr.Out.Header.Set("X-Forwarded-For", clientAddr(pr.In))
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
 			pr.Out.Header.Set("X-Forwarded-Proto", "https")
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			fixSetupResponse(resp.Header, s.target, resp.Request.Host)
+			fixSetupResponse(resp.Header, s.target, resp.Request.Host, s.addCookie)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -732,9 +776,12 @@ func platformCookie(name string) bool {
 	return strings.HasPrefix(n, "__host-") || strings.HasPrefix(n, "hatchyard") || strings.HasPrefix(n, "__secure-hatchyard")
 }
 
-// stripSetupCookies drops the session cookie, and every other __Host- or
-// hatchyard cookie, from the Cookie header the app gets.
-func stripSetupCookies(h http.Header) {
+// stripSetupCookies keeps in the Cookie header the app gets only cookies
+// the app itself set during this session (set, by name): never the session
+// cookie or another __Host- or hatchyard cookie, nor what another app or
+// site on the domain left. A cookie the app's own script makes with
+// document.cookie is not forwarded either; Uptime Kuma uses none.
+func stripSetupCookies(h http.Header, set func(name string) bool) {
 	var keep []string
 	for _, line := range h.Values("Cookie") {
 		for _, part := range strings.Split(line, ";") {
@@ -743,7 +790,8 @@ func stripSetupCookies(h http.Header) {
 				continue
 			}
 			name, _, _ := strings.Cut(p, "=")
-			if platformCookie(strings.TrimSpace(name)) {
+			name = strings.TrimSpace(name)
+			if platformCookie(name) || !set(name) {
 				continue
 			}
 			keep = append(keep, p)
@@ -758,8 +806,9 @@ func stripSetupCookies(h http.Header) {
 // fixSetupResponse cleans the app's answer: no caching, redirects to the
 // app's internal address made relative, cookies host-only, Secure and at
 // Path=/, no Clear-Site-Data (its "cookies" would reach every site under
-// the domain) and no Service-Worker-Allowed.
-func fixSetupResponse(h http.Header, internal, public string) {
+// the domain) and no Service-Worker-Allowed. set is told each cookie name
+// the app sets.
+func fixSetupResponse(h http.Header, internal, public string, set func(name string)) {
 	h.Set("Cache-Control", "no-store")
 	h.Del("Expires")
 	h.Del("Clear-Site-Data")
@@ -782,21 +831,23 @@ func fixSetupResponse(h http.Header, internal, public string) {
 	cookies := h.Values("Set-Cookie")
 	h.Del("Set-Cookie")
 	for _, line := range cookies {
-		if c := fixSetCookie(line); c != "" {
+		if c, name := fixSetCookie(line); c != "" {
 			h.Add("Set-Cookie", c)
+			set(name)
 		}
 	}
 }
 
-// fixSetCookie rewrites one Set-Cookie line of the app's, or drops it ("").
-func fixSetCookie(line string) string {
+// fixSetCookie rewrites one Set-Cookie line of the app's, or drops it
+// (""), and says the cookie's name.
+func fixSetCookie(line string) (string, string) {
 	c, err := http.ParseSetCookie(line)
 	if err != nil || platformCookie(c.Name) {
-		return ""
+		return "", ""
 	}
 	c.Domain = ""
 	c.Path = "/"
 	c.Secure = true
 	c.Partitioned = false
-	return c.String()
+	return c.String(), c.Name
 }

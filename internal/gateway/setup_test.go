@@ -279,7 +279,9 @@ func TestSetupProxyServesTheAppAtTheRootOfItsHost(t *testing.T) {
 		t.Fatalf("targets %v", h.targets)
 	}
 
-	resp := h.get(t, setupTestHost, "/echo?x=1", cookie+"; theme=dark; __Host-other=1; hatchyard_s=2", map[string]string{"Authorization": "Bearer " + h.operator, "Sec-Fetch-Site": "same-origin"})
+	// Only cookies the app set in this session reach it.
+	h.get(t, setupTestHost, "/cookies", cookie, nil)
+	resp := h.get(t, setupTestHost, "/echo?x=1", cookie+"; lang=en; theme=dark; __Host-other=1; hatchyard_s=2; sid=abc", map[string]string{"Authorization": "Bearer " + h.operator, "Sec-Fetch-Site": "same-origin"})
 	if resp.StatusCode != 200 {
 		t.Fatalf("echo: %d", resp.StatusCode)
 	}
@@ -288,7 +290,7 @@ func TestSetupProxyServesTheAppAtTheRootOfItsHost(t *testing.T) {
 	if got["path"] != "/echo" || got["query"] != "x=1" || got["host"] != setupTestHost || got["proto"] != "https" {
 		t.Fatalf("app got %v", got)
 	}
-	if got["auth"] != "" || got["cookie"] != "theme=dark" {
+	if got["auth"] != "" || got["cookie"] != "lang=en; sid=abc" {
 		t.Fatalf("the gateway's headers or cookies reached the app: %v", got)
 	}
 	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Content-Security-Policy") != "default-src 'self'" || resp.Header.Get("Service-Worker-Allowed") != "" {
@@ -670,5 +672,49 @@ func TestSetupRefusalsAreRateLimited(t *testing.T) {
 	// Another address is not held back.
 	if code := h.get(t, setupTestHost, "/", "", map[string]string{"X-Forwarded-For": "198.51.100.10"}).StatusCode; code != http.StatusNotFound {
 		t.Fatalf("other address: %d", code)
+	}
+}
+
+// The handoff expires every cookie an earlier setup left on the setup host
+// (all but the platform's own), and a new session does not forward a
+// cookie its app did not set.
+func TestHandoffExpiresCookiesAnEarlierSetupLeft(t *testing.T) {
+	h := newSetupHarness(t)
+	a := h.waiting(t, "status")
+	b := h.waiting(t, "status2")
+	cookieA := h.enter(t, h.session(t, a))
+	h.get(t, setupTestHost, "/cookies", cookieA, nil) // app A sets sid and lang
+	next := h.entryPage(t, h.session(t, b))
+	left := cookieA + "; sid=abc; lang=en"
+	resp := h.get(t, setupTestHost, next, left, map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("handoff: %d", resp.StatusCode)
+	}
+	expired := map[string]bool{}
+	var cookieB string
+	for _, c := range resp.Cookies() {
+		switch {
+		case c.Name == setupCookie:
+			cookieB = c.Name + "=" + c.Value
+		case c.MaxAge < 0 && c.Path == "/" && c.Value == "" && c.Domain == "":
+			expired[c.Name] = true
+		default:
+			t.Fatalf("handoff cookie %+v", c)
+		}
+	}
+	if !expired["sid"] || !expired["lang"] || len(expired) != 2 || cookieB == "" {
+		t.Fatalf("expired %v, session %q: %v", expired, cookieB, resp.Header.Values("Set-Cookie"))
+	}
+	for _, line := range resp.Header.Values("Set-Cookie") {
+		if strings.HasPrefix(line, "sid=") && !strings.Contains(line, "Max-Age=0") {
+			t.Fatalf("not expired: %s", line)
+		}
+	}
+	// Even if the browser still sends A's cookies, app B does not get them.
+	r := h.get(t, setupTestHost, "/echo", cookieB+"; sid=abc; lang=en", nil)
+	var got map[string]string
+	json.NewDecoder(r.Body).Decode(&got)
+	if r.StatusCode != 200 || got["cookie"] != "" {
+		t.Fatalf("app B got %d %v", r.StatusCode, got)
 	}
 }
