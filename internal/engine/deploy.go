@@ -476,6 +476,9 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 	// name, and only the app itself has them (a dependency has none).
 	if depth == 0 {
 		in.Settings = creds[recipes.SettingsNeed]
+		// Domains of the app's own: Resolve checks each against the stack's
+		// domain, and deploy checks them against every Ingress.
+		in.ExtraHosts = app.ExtraHosts
 	}
 	res, err := recipes.Resolve(rec, in)
 	if err != nil {

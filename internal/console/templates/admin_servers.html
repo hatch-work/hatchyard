@@ -3,19 +3,31 @@
 <section class="card">
   <h2>Orders</h2>
   {{if .Orders}}<div class="table-wrap"><table>
-    <tr><th>Name</th><th>Account</th><th>State</th><th>Ordered</th><th>Droplet</th><th></th></tr>
-    {{range .Orders}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td><span class="pill pill-{{tone .State}}">{{.Status}}</span></td><td>{{.Created}}</td><td>{{if .DropletID}}{{.DropletID}}{{end}}</td>
+    <tr><th>Name</th><th>Account</th><th>State</th><th>Ordered</th><th></th></tr>
+    {{range .Orders}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td><span class="pill pill-{{tone .State}}">{{.Status}}</span></td><td>{{.Created}}</td>
       <td class="actions">{{if not .Deleted}}<a class="btn btn-danger-ghost" href="/admin/servers/{{.ID}}/delete">Delete</a>{{end}}</td></tr>
     {{end}}
-  </table></div>{{else}}<div class="empty">
+  </table></div>
+  <details class="tech">
+    <summary>Technical details (site admins)</summary>
+    <div class="table-wrap"><table>
+      <tr><th>Name</th><th>Droplet</th></tr>
+      {{range .Orders}}{{if .DropletID}}<tr><td>{{.Name}}</td><td><code>{{.DropletID}}</code></td></tr>
+      {{end}}{{end}}
+    </table></div>
+  </details>{{else}}<div class="empty">
     <p>Nobody has ordered a server yet.</p>
   </div>{{end}}
 </section>
 <section class="card">
   <div class="card-head"><div><h2>Orphan droplets</h2><p class="card-sub">Droplets in the DigitalOcean account with an order tag but no live order. The console deletes them once they have been orphans for the retention time.</p></div></div>
-  {{if .Orphans}}<div class="table-wrap"><table>
-    <tr><th>Droplet</th><th>Tag</th><th>First seen</th></tr>
-    {{range .Orphans}}<tr><td>{{.DropletID}}</td><td><code>{{.Tag}}</code></td><td>{{.FirstSeen}}</td></tr>
-    {{end}}
-  </table></div>{{else}}<p class="hint">None.</p>{{end}}
+  {{if .Orphans}}<p>{{len .Orphans}} waiting to be deleted.</p>
+  <details class="tech">
+    <summary>Technical details (site admins)</summary>
+    <div class="table-wrap"><table>
+      <tr><th>Droplet</th><th>Tag</th><th>First seen</th></tr>
+      {{range .Orphans}}<tr><td><code>{{.DropletID}}</code></td><td><code>{{.Tag}}</code></td><td>{{.FirstSeen}}</td></tr>
+      {{end}}
+    </table></div>
+  </details>{{else}}<p class="hint">None.</p>{{end}}
 </section>{{end}}

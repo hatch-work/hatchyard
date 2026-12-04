@@ -237,6 +237,10 @@ type App struct {
 	// and has not removed it). DataKept says a remove kept its volumes.
 	Placed   bool `json:"placed"`
 	DataKept bool `json:"data_kept"`
+	// ExtraHosts are domains of the app's own (www.example.org), served
+	// beside the names Hatchyard gives it once the next deploy applies them.
+	// Hosts lists what is served now.
+	ExtraHosts []string `json:"extra_hosts"`
 }
 
 // URLs are the app's public addresses.
@@ -256,6 +260,14 @@ type AppInput struct {
 	Size      string            `json:"size"`
 	Config    map[string]string `json:"config,omitempty"`
 	CreatedBy string            `json:"created_by,omitempty"`
+	// ExtraHosts are domains of the app's own; see App.ExtraHosts.
+	ExtraHosts []string `json:"extra_hosts,omitempty"`
+}
+
+// AppHostsInput sets an app's domains of its own (App.ExtraHosts), the
+// whole list at once.
+type AppHostsInput struct {
+	ExtraHosts []string `json:"extra_hosts"`
 }
 
 // AppSecrets is what the agent, and only the agent, reads to deploy an

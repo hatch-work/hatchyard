@@ -43,6 +43,10 @@ type Inputs struct {
 	// Prefixes overrides host prefixes by port name, for a second install
 	// of the same recipe on one domain.
 	Prefixes map[string]string
+	// ExtraHosts are domains of the app's own (www.example.org), served by
+	// its first public port beside the names Hatchyard gives it. Each is
+	// checked with CheckExtraHost against Domain.
+	ExtraHosts []string
 }
 
 // Export is one resolved export. Secret is true when it was made from a
@@ -73,6 +77,8 @@ type ResolvedHost struct {
 	Host   string
 	Port   string
 	Number int
+	// Extra marks a domain of the app's own (Inputs.ExtraHosts).
+	Extra bool
 }
 
 // ResolvedVolume is a volume with a concrete size.
@@ -264,6 +270,24 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 		}
 		first = false
 		out.Hosts = append(out.Hosts, ResolvedHost{Host: prefix + "." + in.Domain, Port: p.Name, Number: p.Port})
+	}
+	// Domains of the app's own go to its first public port.
+	if len(in.ExtraHosts) > 0 {
+		if len(out.Hosts) == 0 {
+			return nil, fmt.Errorf("%s has no public port, so it cannot have a domain of its own", r.Name)
+		}
+		if err := CheckExtraHosts(in.ExtraHosts, in.Domain); err != nil {
+			return nil, err
+		}
+		first := out.Hosts[0]
+		for _, h := range in.ExtraHosts {
+			for _, have := range out.Hosts {
+				if have.Host == h {
+					return nil, fmt.Errorf("%s is listed twice", h)
+				}
+			}
+			out.Hosts = append(out.Hosts, ResolvedHost{Host: h, Port: first.Port, Number: first.Number, Extra: true})
+		}
 	}
 
 	// Credentials present?

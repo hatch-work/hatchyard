@@ -158,11 +158,16 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if len(existing) >= MaxApps {
 		return App{}, refuse(http.StatusConflict, "this stack already has %d apps, the most it may hold; remove one and delete its record first", MaxApps)
 	}
+	extra, err := checkExtraHosts(in.ExtraHosts, "", existing)
+	if err != nil {
+		return App{}, err
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
+		ExtraHosts: extra,
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
@@ -171,6 +176,67 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 		return App{}, fmt.Errorf("the app could not be stored: %w", err)
 	}
 	g.audit(ctx, keyName, "apps.create", fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size), StatusOK, "")
+	return a, nil
+}
+
+// checkExtraHosts checks the domains of an app's own: each a public name
+// recipes.CheckExtraHost accepts, none twice, and none another app (any
+// in others but the one with id self) serves or has asked for. The
+// gateway does not know the stack's domain or the cluster's Ingresses;
+// the engine checks both again before it applies anything.
+func checkExtraHosts(hosts []string, self string, others []App) ([]string, error) {
+	out := []string{}
+	for _, h := range hosts {
+		out = append(out, strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), ".")))
+	}
+	if err := recipes.CheckExtraHosts(out, ""); err != nil {
+		return nil, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	for _, o := range others {
+		if o.ID == self {
+			continue
+		}
+		for _, h := range out {
+			if contains(o.Hosts, h) || contains(o.ExtraHosts, h) {
+				return nil, refuse(http.StatusConflict, "%s is already a domain of app %s", h, o.Name)
+			}
+		}
+	}
+	return out, nil
+}
+
+// SetAppExtraHosts replaces the domains of an app's own. Nothing changes on
+// the box until a recipe request deploys the app again.
+func (g *Gateway) SetAppExtraHosts(ctx context.Context, keyName, id string, hosts []string) (App, error) {
+	if !appIDRe.MatchString(id) {
+		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	g.appsMu.Lock()
+	defer g.appsMu.Unlock()
+	all, err := g.store.ListApps()
+	if err != nil {
+		return App{}, fmt.Errorf("the apps could not be read: %w", err)
+	}
+	extra, err := checkExtraHosts(hosts, id, all)
+	if err != nil {
+		return App{}, err
+	}
+	now := g.now().UTC()
+	a, err := g.store.UpdateApp(id, func(a *App) error {
+		if a.State == "removing" {
+			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		a.ExtraHosts = extra
+		a.UpdatedAt = now
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	if err != nil {
+		return App{}, err
+	}
+	g.audit(ctx, keyName, "apps.hosts", fmt.Sprintf(`{"app":%q,"extra_hosts":%q}`, id, strings.Join(extra, ",")), StatusOK, "")
 	return a, nil
 }
 

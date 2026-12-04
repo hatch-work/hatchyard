@@ -63,8 +63,12 @@ func services(r *recipes.Resolved, labels, selector map[string]string) []*corev1
 func ingresses(r *recipes.Resolved, labels map[string]string, class string) []*networkingv1.Ingress {
 	var out []*networkingv1.Ingress
 	for _, h := range r.Hosts {
+		name := ingressName(r.App, h.Port)
+		if h.Extra {
+			name = domainIngressName(r.App, h.Host)
+		}
 		out = append(out, ingress.Build(ingress.Spec{
-			Name: ingressName(r.App, h.Port), Namespace: r.Namespace, Labels: meta("", "", labels).Labels,
+			Name: name, Namespace: r.Namespace, Labels: meta("", "", labels).Labels,
 			Host: h.Host, Service: r.App, Port: int32(h.Number), Class: class,
 		}))
 	}
@@ -112,7 +116,12 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, node
 	in := []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{sameNamespace}}}
 	if len(r.Hosts) > 0 {
 		var ports []networkingv1.NetworkPolicyPort
+		opened := map[int]bool{}
 		for _, h := range r.Hosts {
+			if opened[h.Number] {
+				continue
+			}
+			opened[h.Number] = true
 			ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(int32(h.Number)))})
 		}
 		in = append(in, networkingv1.NetworkPolicyIngressRule{

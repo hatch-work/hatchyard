@@ -268,7 +268,7 @@ func (s *Store) CompleteOrder(accountID int64, id, tokenHash string, in Install,
 	if in.AccountID != accountID {
 		return errors.New("an ordered server's install must belong to the order's account")
 	}
-	if _, err := tx.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	if _, err := tx.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return ErrInstallTaken

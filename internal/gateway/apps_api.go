@@ -11,6 +11,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps", g.apiListApps)
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
 	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
+	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
 	// Whether a key is the live agent key (by hash; the key is never sent).
@@ -78,6 +79,20 @@ func (g *Gateway) apiDeleteApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) apiSetAppExtraHosts(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var in AppHostsInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a, err := g.SetAppExtraHosts(r.Context(), key.Name, r.PathValue("id"), in.ExtraHosts)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
 }
 
 func (g *Gateway) apiPutAppCredential(w http.ResponseWriter, r *http.Request) {

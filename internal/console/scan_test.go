@@ -38,6 +38,10 @@ import (
 //     that made the invite
 //   - client keys from the fake gateway: allowed in exactly one response, the
 //     one that created the key
+//   - server IPs: every pin_ip in the installs table. A server's IP shows
+//     only in the DNS record an admin or developer must create (an app's
+//     domains and the stack's settings), in an sslip.io MCP address on
+//     Connect your AI, and under a site admin's Technical details
 //
 // Any finding fails the whole test run, naming the request but never the
 // secret.
@@ -70,6 +74,7 @@ type scanner struct {
 	inviteHash  map[string]bool
 	inviteSeen  map[string]int // invite hash -> responses showing the token
 	clientSeen  map[string]int // client key -> responses showing it
+	serverIPs   map[string]bool
 	problems    []string
 	responses   int
 }
@@ -86,8 +91,17 @@ func newScanner() *scanner {
 		inviteHash:  map[string]bool{},
 		inviteSeen:  map[string]int{},
 		clientSeen:  map[string]int{},
+		serverIPs:   map[string]bool{},
 	}
 }
+
+// ipShownPath are the pages that may show a server's IP: an app's
+// domains, the stack's settings (and saving its base domain), and Connect
+// your AI (an sslip.io MCP address holds the IP, and the page says so).
+var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys)$`)
+
+// techDetails is a site admin's Technical details disclosure.
+var techDetails = regexp.MustCompile(`(?s)<details class="tech">.*?</details>`)
 
 // teeWriter passes the response through and keeps a copy of the body.
 type teeWriter struct {
@@ -222,6 +236,21 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
+	var ips []string
+	if rows, err := db.Query(`SELECT pin_ip FROM installs WHERE pin_ip != ''`); err == nil {
+		for rows.Next() {
+			var ip string
+			if rows.Scan(&ip) == nil {
+				ips = append(ips, ip)
+			}
+		}
+		rows.Close()
+	}
+	sc.mu.Lock()
+	for _, ip := range ips {
+		sc.serverIPs[ip] = true
+	}
+	sc.mu.Unlock()
 	if rows, err := db.Query(`SELECT sealed_key FROM installs`); err == nil {
 		for rows.Next() {
 			var b []byte
@@ -333,6 +362,14 @@ func (sc *scanner) check(method, path string, h http.Header, body []byte) {
 			add("a session id")
 		}
 	}
+	if !ipShownPath.MatchString(path) && !strings.HasPrefix(path, "/api/") {
+		shown := techDetails.ReplaceAllString(text, "")
+		for ip := range sc.serverIPs {
+			if strings.Contains(shown, ip) {
+				add("a server's IP")
+			}
+		}
+	}
 	invitesHere := map[string]bool{}
 	for _, wh := range windowHashes {
 		if kind, ok := sc.tokenHashes[wh]; ok {
@@ -402,6 +439,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sealed := []byte("sealed-bytes-for-the-scanner-self-test")
 	sc.sealed[base64.StdEncoding.EncodeToString(sealed)] = true
 	clientKey := "hy_CLIENTKEY" + strings.Repeat("z", 20)
+	sc.serverIPs["203.0.113.99"] = true
+	stack := "/installs/0123456789abcdef0123456789abcdef"
 
 	cases := []struct {
 		name, method, path, body string
@@ -421,6 +460,11 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"credential value", "GET", "/credentials", "<td>sk-ant-scanner-self-test</td>", 1},
 		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
 		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},
+		{"server IP on the overview", "GET", stack, "<dd>yard.203.0.113.99.sslip.io</dd>", 1},
+		{"server IP in technical details", "GET", stack, `<details class="tech"><code>203.0.113.99</code></details>`, 0},
+		{"server IP in a DNS record", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", "<code>203.0.113.99</code>", 0},
+		{"server IP in the MCP address", "GET", stack + "/keys", "https://yard.203.0.113.99.sslip.io/mcp", 0},
+		{"server IP on an order", "GET", "/servers/0123456789abcdef0123456789abcdef", "203.0.113.99", 1},
 	}
 	for _, tc := range cases {
 		before := len(sc.problems)

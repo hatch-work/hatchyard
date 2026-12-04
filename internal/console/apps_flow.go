@@ -273,7 +273,8 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 
 	// Then write: the app record on the stack, the team's record, the
 	// bindings, the values, the console's rows, the queue.
-	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: rec.Name, Size: size, Config: cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email)})
+	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: rec.Name, Size: size, Config: cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
+		ExtraHosts: baseDomainHosts(in, rec, name)})
 	if err != nil {
 		status, msg := appGatewayProblem(err)
 		again(status, msg+" Nothing was installed.")
@@ -396,7 +397,6 @@ func (s *Server) appRequest(w http.ResponseWriter, r *http.Request, in *Install)
 	if !ok {
 		return
 	}
-	st := stateOf(r)
 	action := r.PostForm.Get("action")
 	again := func(status int, msg string) { s.renderApp(w, r, in, c, a, status, msg, "") }
 	purge := r.PostForm.Get("purge") != ""
@@ -418,33 +418,42 @@ func (s *Server) appRequest(w http.ResponseWriter, r *http.Request, in *Install)
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
 	defer cancel()
 	if action != "remove" {
-		rec, ok := s.recipes[a.Recipe]
-		if !ok {
-			again(http.StatusConflict, "This console does not know the recipe "+shorten(a.Recipe)+", so it cannot send its credentials. Nothing was queued.")
-			return
-		}
-		rows, err := s.store.AppCreds(st.member.TeamID, in.InstallID, a.ID)
-		if err != nil {
-			panic(err)
-		}
-		chosen := map[string]string{}
-		for _, cr := range rows {
-			chosen[cr.Need] = cr.CredentialID
-		}
-		plan, missing, err := s.planPush(ctx, st.member.TeamID, appRef(in.InstallID, a.ID), rec, a, chosen, nil)
-		if err != nil || len(missing) > 0 {
-			plan.wipe()
-			status, msg := pushProblem(err, missing)
-			again(status, msg+" Nothing was sent or queued.")
-			return
-		}
-		if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
-			status, msg := appGatewayProblem(err)
-			again(status, msg+" "+pushedSoFar(done)+"Nothing was queued.")
+		if status, msg := s.pushCurrent(ctx, r, in, c, a); status != 0 {
+			again(status, msg)
 			return
 		}
 	}
 	s.queueApp(w, r, in, c, a, action, purge, again)
+}
+
+// pushCurrent sends the stack fresh values of the credentials the app
+// uses, before a deploy. On failure it returns a status and a sentence
+// that says what the stack already took; nothing was queued.
+func (s *Server) pushCurrent(ctx context.Context, r *http.Request, in *Install, c *client.Client, a gateway.App) (int, string) {
+	st := stateOf(r)
+	rec, ok := s.recipes[a.Recipe]
+	if !ok {
+		return http.StatusConflict, "This console does not know the recipe " + shorten(a.Recipe) + ", so it cannot send its credentials. Nothing was queued."
+	}
+	rows, err := s.store.AppCreds(st.member.TeamID, in.InstallID, a.ID)
+	if err != nil {
+		panic(err)
+	}
+	chosen := map[string]string{}
+	for _, cr := range rows {
+		chosen[cr.Need] = cr.CredentialID
+	}
+	plan, missing, err := s.planPush(ctx, st.member.TeamID, appRef(in.InstallID, a.ID), rec, a, chosen, nil)
+	if err != nil || len(missing) > 0 {
+		plan.wipe()
+		status, msg := pushProblem(err, missing)
+		return status, msg + " Nothing was sent or queued."
+	}
+	if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
+		status, msg := appGatewayProblem(err)
+		return status, msg + " " + pushedSoFar(done) + "Nothing was queued."
+	}
+	return 0, ""
 }
 
 // pushedSoFar says which values the stack took before an error.

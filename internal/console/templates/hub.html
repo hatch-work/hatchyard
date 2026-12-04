@@ -3,7 +3,7 @@
   <h2>Pick a stack</h2>
   <ul class="stack-list">
     {{range .Installs}}<li><a class="stack-item" href="/installs/{{.ID}}{{$.Hub.Sub}}">
-      <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{.URL}}</span></span>
+      <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{template "stackdomain" .}}</span></span>
       <span class="btn btn-secondary">Open</span>
     </a></li>
     {{end}}

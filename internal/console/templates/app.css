@@ -552,6 +552,11 @@ pre.code-hero { font-size: 0.875rem; padding: 0.875rem 1rem; background: var(--b
 .app-card .requires { font-size: 0.75rem; color: var(--muted-foreground); margin: 0; }
 .app-card .app-actions { margin-top: auto; display: grid; gap: 0.75rem; padding-top: 0.75rem; }
 .app-card details { border-top: 1px solid var(--border); padding-top: 0.25rem; }
+details.tech { border-top: 1px solid var(--border); margin-top: 0.75rem; padding-top: 0.25rem; }
+details.tech summary {
+  min-height: 2.25rem; display: flex; align-items: center; cursor: pointer;
+  color: var(--muted-foreground); font-weight: 500; font-size: var(--text-compact);
+}
 .app-card summary {
   min-height: 2.25rem; display: flex; align-items: center; cursor: pointer;
   color: var(--muted-foreground); font-weight: 500; font-size: var(--text-compact);

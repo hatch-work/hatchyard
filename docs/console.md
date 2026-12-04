@@ -258,6 +258,56 @@ stay in the database after their server is deleted, with region, size and
 dates, for billing, and an account with orders can be turned off but not
 deleted.
 
+## Your own domain
+
+The console shows a stack by its name and its domain, never by its server's
+IP address or an internal id. A site admin can still read the gateway address
+and install id under **Technical details** on the stack's overview and
+settings, and droplet ids on **All ordered servers**.
+
+A stack ordered from the console has no domain of its own: its addresses are
+sslip.io names made from the server's IP (`yard.<ip>.sslip.io`), so anyone who
+sees one can read the IP from it. **Connect your AI** still shows its MCP
+address, with a note saying so, and the stack list shows "No domain yet". We
+recommend a domain you own.
+
+**A domain for one app.** Open the app, then **Domains and certificates**.
+Admins and developers of the team that installed the app can add a domain:
+
+1. Type the name, for example `status.example.org` (lower case; not a
+   wildcard, not a name under the stack's own domain, and not one another app
+   already has). The console checks it and shows the DNS record to create: an
+   **A record** for the name with the server's IP address as its value. This
+   is the one place the console shows the IP, to admins and developers only,
+   because the record cannot be made without it.
+2. Create the record at your DNS provider and remove any other A or AAAA
+   record for that name. A new record usually works within minutes; some
+   providers take up to an hour, and an old answer can stay cached for a while.
+3. Choose **Check DNS**. The console looks the name up itself. Once every
+   address the name has is the server's, it adds the domain to the app and
+   deploys the app again, so its new Ingress serves the name.
+
+**Certificates are automatic.** Traefik asks Let's Encrypt for a certificate
+for every name an app serves, using an HTTP challenge on port 80, so port 80
+must stay open to the internet. The page shows "Certificate issued" once
+`https://<name>` answers with a valid certificate, and "Waiting for the
+certificate" until then; that is usually a few minutes after the deploy.
+Every name gets its own certificate (a wildcard certificate would need a DNS
+challenge, which Hatchyard does not use).
+
+Removing a domain from the app deploys it again without that name.
+
+**A base domain for new apps.** In the stack's **Settings**, an admin or
+developer can set a base domain, such as `apps.example.org`. Every app
+installed after that also answers at `<app>.apps.example.org`. The settings
+show the one record it needs: a wildcard A record, `*.apps.example.org`,
+pointing at the server. Apps installed before keep their domains.
+
+The console's DNS check and certificate probe only touch the name being
+added. The probe connects to that name on port 443 and refuses any address
+that is not public (loopback, private networks, link-local and cloud metadata
+addresses), whatever the console's other settings.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

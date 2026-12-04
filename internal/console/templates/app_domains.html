@@ -1,0 +1,54 @@
+{{define "content"}}{{template "stacktabs" .}}
+{{with .Domains}}<div class="cols">
+<div>
+  <section class="card">
+    <div class="card-head"><div><h2>Domains</h2><p class="card-sub">Every name {{$.App.Name}} answers at. Certificates are issued automatically by Let's Encrypt for each name that points at the server.</p></div></div>
+    {{if .Hosts}}<div class="table-wrap"><table>
+      <tr><th>Domain</th><th>Certificate</th><th></th></tr>
+      {{range .Hosts}}<tr><td>{{if .Live}}<a href="{{.URL}}" rel="noreferrer">{{.Host}}</a>{{else}}{{.Host}}{{end}}{{if .Own}} <span class="pill pill-neutral pill-plain">your domain</span>{{end}}</td>
+        <td>{{if not .Live}}<span class="pill pill-info">Waiting for the next deploy</span>{{else if eq .Cert "issued"}}<span class="pill pill-ok">Certificate issued</span>{{else}}<span class="pill pill-warn">Waiting for the certificate</span>{{end}}</td>
+        <td class="actions">{{if and $.Domains.CanEdit .Own}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="host" value="{{.Host}}">
+          <button type="submit" name="action" value="remove" class="btn-danger-ghost">Remove</button>
+        </form>{{end}}</td></tr>
+      {{end}}
+    </table></div>{{else}}<p class="hint">None yet. The app gets its names once it is running.</p>{{end}}
+    <p class="hint">A certificate usually arrives within a few minutes of the name pointing at the server. If it keeps waiting, check that the name's DNS points only at the server and that port 80 is open to the internet: Let's Encrypt checks the name over port 80.</p>
+  </section>
+  {{template "ipnote" $}}
+</div>
+<div>
+  {{if .CanEdit}}<section class="card">
+    <h2>Add a domain</h2>
+    <p>Use a name you own, such as status.example.org or example.org. It goes to the app's first public address.</p>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains" class="form" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <div class="field">
+        <label for="host">Domain</label>
+        <input id="host" name="host" type="text" maxlength="253" value="{{.Host}}" required placeholder="status.example.org" spellcheck="false" autocapitalize="off">
+        <p class="help">Lower-case letters, digits, dashes and dots. An app may have up to {{.Max}} domains of its own.</p>
+      </div>
+      <button type="submit" name="action" value="add">Add a domain</button>
+    </form>
+  </section>
+  {{with .Record}}<section class="card">
+    <h2>Point {{.Host}} at the server</h2>
+    <p>Create this record at your DNS provider, then check it here. The value is the server's IP address: it is shown here, to admins and developers only, because the record cannot be made without it.</p>
+    <div class="table-wrap"><table>
+      <tr><th>Type</th><th>Name</th><th>Value</th></tr>
+      <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td></tr>
+      {{if .IPv6}}<tr><td>AAAA</td><td><code>{{.Name}}</code></td><td><code>{{.IPv6}}</code></td></tr>{{end}}
+    </table></div>
+    <p class="help">Remove any other A or AAAA record for the name. A new record usually works within minutes; some providers take up to an hour.</p>
+    {{if .Checked}}{{if .Found}}<p class="hint">It resolves to {{range $i, $f := .Found}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}} right now.</p>{{end}}{{end}}
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains" class="form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="host" value="{{.Host}}">
+      <button type="submit" name="action" value="check">Check DNS</button>
+    </form>
+    <p class="help">Once the name points at the server, the console adds it to the app and deploys the app again. The certificate is issued automatically after that.</p>
+  </section>{{end}}{{else}}<section class="card"><p class="hint">Only admins and developers of the team that installed this app can add or remove its domains.</p></section>{{end}}
+</div>
+</div>{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/{{.App.ID}}">Back to {{.App.Name}}</a></div>{{end}}

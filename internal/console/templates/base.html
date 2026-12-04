@@ -106,6 +106,20 @@
 
 {{define "check"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>{{end}}
 
+{{define "stackdomain"}}{{if .Domain}}{{.Domain}}{{else}}No domain yet{{end}}{{end}}
+
+{{define "ipnote"}}{{if .Install}}{{if .Install.IPBased}}<div class="callout callout-warn">
+  <p><strong>Add your own domain.</strong> This stack has no domain of its own, so its addresses are sslip.io names made from the server's IP address: anyone who sees one, such as this MCP address, can read the server's IP from it. We recommend a domain you own. Give your apps their own names under Domains on each app's page, or set a base domain in the <a href="/installs/{{.Install.ID}}/edit">stack's settings</a>; certificates are issued automatically. The stack's own address (and this MCP address) is set when the stack is installed: install it with your domain, as "Your own domain" in the install guide explains, to keep the IP out of it too.</p>
+</div>{{end}}{{end}}{{end}}
+
+{{define "techdetails"}}{{if and .Account .Account.Admin .Install}}<details class="tech">
+  <summary>Technical details (site admins)</summary>
+  <dl class="meta">
+    <dt>Gateway</dt><dd><code>{{.Install.URL}}</code></dd>
+    <dt>Install id</dt><dd><code>{{.Install.Install}}</code></dd>
+  </dl>
+</details>{{end}}{{end}}
+
 {{define "stacktabs"}}{{if .Install}}<nav aria-label="Stack">
 <ul class="tabs">
   <li><a href="/installs/{{.Install.ID}}"{{if eq .Nav.Tab "overview"}} aria-current="page"{{end}}>Overview</a></li>

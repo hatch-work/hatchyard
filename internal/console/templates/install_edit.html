@@ -1,4 +1,5 @@
 {{define "content"}}<section class="card card-narrow">
+<h2>Name</h2>
 <form method="post" action="/installs/{{.Install.ID}}/edit" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
@@ -11,4 +12,31 @@
     <a class="btn btn-ghost" href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a>
   </div>
 </form>
+</section>
+<section class="card card-narrow">
+  <h2>Domain</h2>
+  <dl class="meta">
+    <dt>Stack domain</dt><dd>{{template "stackdomain" .Install}}</dd>
+  </dl>
+  {{template "ipnote" .}}
+  {{with .Domains}}<h3>Base domain for new apps</h3>
+  <p>With a base domain such as apps.example.org, each new app also answers at &lt;app&gt;.apps.example.org, with its own certificate. Apps installed before keep their domains; add one to them on their Domains page.</p>
+  <form method="post" action="/installs/{{$.Install.ID}}/domain" class="form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="field">
+      <label for="base">Base domain</label>
+      <input id="base" name="base" type="text" maxlength="253" value="{{.Host}}" placeholder="apps.example.org" spellcheck="false" autocapitalize="off">
+      <p class="help">A domain you own, in lower case. Leave it empty to turn this off.</p>
+    </div>
+    <button type="submit" class="btn-secondary">Save the base domain</button>
+  </form>
+  {{with .Record}}<h3>The DNS record it needs</h3>
+  <p>Create this record at your DNS provider, so every name under {{.Host}} reaches the server. The value is the server's IP address: it is shown here, to admins and developers only, because the record cannot be made without it. Each app's certificate is issued once its name resolves here; port 80 must be open for that.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Type</th><th>Name</th><th>Value</th></tr>
+    <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td></tr>
+    {{if .IPv6}}<tr><td>AAAA</td><td><code>{{.Name}}</code></td><td><code>{{.IPv6}}</code></td></tr>{{end}}
+  </table></div>{{end}}{{end}}
+  {{if not .CanDeploy}}<p class="hint">Only admins and developers of your team can set a base domain.</p>{{end}}
+  {{template "techdetails" .}}
 </section>{{end}}

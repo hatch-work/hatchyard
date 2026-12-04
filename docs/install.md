@@ -295,6 +295,40 @@ You are asked to type the tool's name to confirm. Without a terminal, add
 `--yes`. The `--yes` flag only matters together with `--purge`. You cannot remove a tool that another one needs: remove `jenkins`
 before `gitea`.
 
+## Your own domain
+
+An sslip.io name such as `yard.203.0.113.10.sslip.io` is made from the box's
+IP address, so anyone who sees it can read the IP. To keep the IP out of your
+addresses, use a domain you own.
+
+**For the stack itself** (the gateway, the MCP address and the platform
+tools), the domain is set when you install: point `yard.example.com`, or a
+wildcard `*.example.com`, at the box with an **A record** whose value is the
+box's public IP address, then run `hatchyard up --domain example.com` as in
+[Install the gateway](#install-the-gateway).
+
+**For an app**, add the domain in the console: open the app, then **Domains
+and certificates**. The console shows the A record to create, checks it, and
+deploys the app again so it answers at the new name. A **base domain** in the
+stack's settings gives every new app `<app>.<base>` (one wildcard record,
+`*.<base>`). See [Your own domain](console.md#your-own-domain) in the console
+guide.
+
+**Certificates are automatic.** You never upload one. Traefik asks Let's
+Encrypt for a certificate for each name as soon as something serves it, and
+renews it. Let's Encrypt checks the name over plain HTTP, so:
+
+- Port 80 must be open to the internet (it redirects to HTTPS afterwards).
+- The name must point only at the box. Remove any other A or AAAA record for
+  it, or the check can reach somewhere else and fail.
+- DNS changes take time to spread: usually minutes, sometimes up to an hour.
+  Until then the name does not answer or shows a certificate warning; nothing
+  is broken, the certificate is issued once the name points at the box.
+
+Each name gets its own certificate. A wildcard DNS record is fine, but there
+is no wildcard certificate: that would need a DNS challenge, which Hatchyard
+does not use.
+
 ## When an address does not answer yet
 
 You may see "does not answer" from `hatchyard up`, `hatchyard add` or

@@ -54,6 +54,8 @@ type fakeGateway struct {
 	// fails the next ones; appDeleteRefuse fails DELETE /api/apps/{id}.
 	putFailAfter    int
 	appDeleteRefuse int
+	// hostSets are the lists PUT /api/apps/{id}/extra-hosts got.
+	hostSets [][]string
 }
 
 // secretPut is one PUT /api/apps/{id}/secrets/{name} the fake saw.
@@ -253,6 +255,22 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in gateway.AppHostsInput
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for i := range g.apps {
+			if g.apps[i].ID == r.PathValue("id") {
+				g.hostSets = append(g.hostSets, in.ExtraHosts)
+				g.apps[i].ExtraHosts = in.ExtraHosts
+				writeJSON(w, g.apps[i])
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
 	}))
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", authed(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

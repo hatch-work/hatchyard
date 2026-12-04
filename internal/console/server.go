@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -121,6 +122,10 @@ type Server struct {
 	// resolver is the DNS resolver for gateway names; nil means the
 	// system's. Only tests set it.
 	resolver *net.Resolver
+	// lookupIP and probeCert replace the DNS lookup and the certificate
+	// probe of the domain pages. Only tests set them.
+	lookupIP  func(ctx context.Context, host string) ([]netip.Addr, error)
+	probeCert func(ctx context.Context, host string) bool
 }
 
 // New checks the configuration and builds the server.
@@ -223,7 +228,7 @@ func New(cfg Config) (*Server, error) {
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
-		"apps", "app_new", "app", "apps_cleanup", "map", "market_app"} {
+		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -613,6 +618,8 @@ type page struct {
 	Templates []cardRow
 	Blocks    []cardRow
 	Item      *itemView
+	// Domains is an app's domains page, or the stack's base domain.
+	Domains *domainsInfo
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
 	// Nav is the sidebar and page header; render fills it in.

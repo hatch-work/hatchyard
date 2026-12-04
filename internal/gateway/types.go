@@ -43,6 +43,7 @@ type (
 	InstallRequest = model.InstallRequest
 	App            = model.App
 	AppInput       = model.AppInput
+	AppHostsInput  = model.AppHostsInput
 	AppSecrets     = model.AppSecrets
 	AppStatus      = model.AppStatus
 )

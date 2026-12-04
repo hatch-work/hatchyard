@@ -211,6 +211,10 @@ CREATE TABLE app_credentials (
   FOREIGN KEY (team_id, stack_id, app_id) REFERENCES stack_apps(team_id, stack_id, app_id) ON DELETE CASCADE
 );
 `,
+	`
+-- A stack's base domain: new apps also answer at <app>.<base>.
+ALTER TABLE installs ADD COLUMN base_domain TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

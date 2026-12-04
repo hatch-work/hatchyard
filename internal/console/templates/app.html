@@ -10,6 +10,7 @@
       <dt>Address</dt><dd>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}<span class="muted">None yet. It appears once the app is running.</span>{{end}}</dd>
       <dt>Last change</dt><dd>{{.Updated}}</dd>
     </dl>
+    <div class="card-foot"><a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/apps/{{.ID}}/domains">Domains and certificates</a></div>
     {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}
     {{if .OtherConnection}}<p class="callout">This app belongs to a different connection to that server (another address or operator key), so this install can look at it but not change it or send its values.</p>{{else if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}

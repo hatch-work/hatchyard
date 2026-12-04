@@ -34,6 +34,17 @@ func (c *Client) DeleteApp(ctx context.Context, id string) error {
 	return c.do(ctx, "DELETE", "/api/apps/"+url.PathEscape(id), nil, nil)
 }
 
+// SetAppExtraHosts replaces an app's domains of its own; the next deploy
+// applies them.
+func (c *Client) SetAppExtraHosts(ctx context.Context, id string, hosts []string) (gateway.App, error) {
+	var out gateway.App
+	if hosts == nil {
+		hosts = []string{}
+	}
+	err := c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/extra-hosts", gateway.AppHostsInput{ExtraHosts: hosts}, &out)
+	return out, err
+}
+
 // PutAppCredential stores one credential field ("<need>.<field>") for an
 // app. The gateway never gives it back to an operator key.
 func (c *Client) PutAppCredential(ctx context.Context, id, name string, value []byte) error {

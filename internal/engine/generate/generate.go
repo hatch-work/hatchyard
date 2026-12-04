@@ -77,6 +77,13 @@ func previewName(app string) string       { return app + "-preview" }
 func volumeName(app, vol string) string   { return app + "-v-" + vol }
 func ingressName(app, port string) string { return app + "-h-" + port }
 
+// domainIngressName names the Ingress of a domain of the app's own by a
+// hash of the name, so it stays the same however the list is ordered.
+func domainIngressName(app, host string) string {
+	sum := sha256.Sum256([]byte(host))
+	return app + "-x-" + hex.EncodeToString(sum[:5])
+}
+
 var labelValueRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // Generate builds the app's objects. r must come from recipes.Resolve.

@@ -23,14 +23,22 @@ type Install struct {
 	// PinIP, for an ordered server, is the droplet IP DigitalOcean reported:
 	// the console always connects there, whatever DNS says for the URL.
 	PinIP string
+	// BaseDomain, when set, is a domain of the customer's own under which
+	// new apps also get <app>.<base> (a wildcard DNS record points it at
+	// the server). Checked with recipes.CheckExtraHost.
+	BaseDomain string
 }
 
-const installColumns = `id, account_id, name, url, install_id, sealed_key, created_at, pin_ip`
+// installInsertColumns are the columns a new install is stored with; the
+// base domain is set later, in the stack's settings.
+const installInsertColumns = `id, account_id, name, url, install_id, sealed_key, created_at, pin_ip`
+
+const installColumns = installInsertColumns + `, base_domain`
 
 func scanInstall(row rowScanner) (Install, error) {
 	var in Install
 	var created string
-	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP); err != nil {
+	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP, &in.BaseDomain); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Install{}, ErrNotFound
 		}
@@ -43,7 +51,7 @@ func scanInstall(row rowScanner) (Install, error) {
 // CreateInstall stores a checked install. ErrInstallTaken when the account
 // already has that gateway install.
 func (s *Store) CreateInstall(in Install) error {
-	_, err := s.db.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrInstallTaken
@@ -83,6 +91,19 @@ func (s *Store) ListInstalls(accountID int64) ([]Install, error) {
 // RenameInstall changes the name of one of the account's installs.
 func (s *Store) RenameInstall(accountID int64, id, name string) error {
 	res, err := s.db.Exec(`UPDATE installs SET name = ? WHERE id = ? AND account_id = ?`, name, id, accountID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetInstallBaseDomain sets (or, with "", clears) the base domain of one of
+// the account's installs.
+func (s *Store) SetInstallBaseDomain(accountID int64, id, base string) error {
+	res, err := s.db.Exec(`UPDATE installs SET base_domain = ? WHERE id = ? AND account_id = ?`, base, id, accountID)
 	if err != nil {
 		return err
 	}

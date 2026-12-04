@@ -170,4 +170,8 @@ CREATE UNIQUE INDEX install_requests_open ON install_requests(target) WHERE stat
 ALTER TABLE apps ADD COLUMN placed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE apps ADD COLUMN data_kept INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+-- Domains of an app's own (www.example.org), applied by its next deploy.
+ALTER TABLE apps ADD COLUMN extra_hosts_json TEXT NOT NULL DEFAULT '[]';
+`,
 }

@@ -86,6 +86,7 @@ func sweepForm(csrf string) url.Values {
 		"new": {"another intruder password"}, "token": {"not-the-setup-token"},
 		"role": {"admin"}, "days": {"30"}, "label": {"taken over"}, "type": {"github.token"}, "scope": {"team"},
 		"f_token": {sweepToken}, "recipe": {"uptime-kuma"}, "size": {"small"}, "app": {"install/x/app/y"},
+		"host": {"taken.acme.org"}, "base": {"apps.acme.org"},
 	}
 }
 

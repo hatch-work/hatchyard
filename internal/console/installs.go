@@ -37,12 +37,25 @@ func shorten(v string) string {
 
 // installRow is what the pages draw for an install. It has no key field, so
 // a template cannot show the stored key even by mistake.
+//
+// People see a stack by its name and its domain. URL and Install (the
+// gateway's address, which for a server without a domain holds its IP,
+// and the gateway's install id) are drawn only for site admins, under
+// Technical details.
 type installRow struct {
-	ID      string
-	Name    string
-	URL     string
-	Added   string
-	Install string // the gateway's install id
+	ID    string
+	Name  string
+	Added string
+	// Domain is the stack's own domain (the gateway is yard.<Domain>), or
+	// empty when the stack has none: its address is made from its IP.
+	Domain string
+	// IPBased says the stack's address embeds its IP (an sslip.io name or
+	// a bare address); the pages then recommend a domain.
+	IPBased bool
+	// BaseDomain is where new apps also get <app>.<base>.
+	BaseDomain string
+	URL        string // site admins only
+	Install    string // site admins only: the gateway's install id
 }
 
 type bundleRow struct {
@@ -63,7 +76,13 @@ type requestRow struct {
 }
 
 func rowOf(in Install) installRow {
-	return installRow{ID: in.ID, Name: in.Name, URL: in.URL, Added: day(in.CreatedAt), Install: in.InstallID}
+	domain, ipBased := stackDomainOf(in.URL)
+	row := installRow{ID: in.ID, Name: in.Name, Added: day(in.CreatedAt), IPBased: ipBased, BaseDomain: in.BaseDomain,
+		URL: in.URL, Install: in.InstallID}
+	if !ipBased {
+		row.Domain = domain
+	}
+	return row
 }
 
 // installHandler serves a route that takes an install id. It only ever gets
@@ -105,6 +124,9 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/apps/{app}/forget", s.appForget},
 		{"GET /installs/{id}/apps/cleanup", s.appsCleanupPage},
 		{"POST /installs/{id}/apps/cleanup", s.appsCleanup},
+		{"GET /installs/{id}/apps/{app}/domains", s.appDomainsPage},
+		{"POST /installs/{id}/apps/{app}/domains", s.appDomains},
+		{"POST /installs/{id}/domain", s.installBaseDomain},
 	}
 }
 
@@ -385,9 +407,30 @@ func (s *Server) installEditPage(w http.ResponseWriter, r *http.Request, in *Ins
 }
 
 func (s *Server) renderInstallEdit(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, name string) {
+	s.renderSettings(w, r, status, in, errMsg, "", name)
+}
+
+func (s *Server) renderInstallEditNotice(w http.ResponseWriter, r *http.Request, in *Install, notice string) {
+	s.renderSettings(w, r, http.StatusOK, in, "", notice, in.Name)
+}
+
+// renderSettings draws the stack's settings: its name, and for admins and
+// developers its base domain with the wildcard record it needs (the one
+// other place the server's IP is shown).
+func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, notice, name string) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	s.render(w, status, "install_edit", page{Title: "Rename " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Name: name})
+	p := page{Title: "Settings of " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name,
+		CanDeploy: s.canDeploy(r)}
+	if p.CanDeploy {
+		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain}
+		if in.BaseDomain != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), dnsTimeout)
+			defer cancel()
+			p.Domains.Record = s.recordFor(ctx, in, in.BaseDomain, "*."+in.BaseDomain)
+		}
+	}
+	s.render(w, status, "install_edit", p)
 }
 
 func (s *Server) installEdit(w http.ResponseWriter, r *http.Request, in *Install) {
