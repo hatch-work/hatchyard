@@ -49,15 +49,15 @@ pipeline {
                                         --dockerfile "${params.DOCKERFILE}" \\
                                         --destination "${tag}" \\
                                         --digest-file /build-out/digest \\
-                                        --cache=false --snapshot-mode=redo --cleanup
+                                        --cache=false --snapshot-mode=redo
                                       rm -f /kaniko/.docker/config.json
+                                      cp /build-out/digest digest.txt
                                     """
                                 }
-                                script {
-                                    def digest = sh(script: 'cat /build-out/digest', returnStdout: true).trim()
-                                    writeFile file: 'digest.txt', text: digest
-                                    stash name: 'digest', includes: 'digest.txt'
-                                }
+                                // One shell step only: kaniko's build consumes the container's
+                                // own filesystem, so nothing may run in it afterwards (seen live
+                                // with --cleanup: the next step died at once).
+                                stash name: 'digest', includes: 'digest.txt'
                             }
                         }
                     }
