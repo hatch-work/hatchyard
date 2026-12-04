@@ -41,12 +41,15 @@ func TestDockerfileBasePinnedAndNonRoot(t *testing.T) {
 		t.Fatal("no FROM line")
 	}
 	for _, m := range from {
-		if !strings.HasPrefix(m[1], "nginxinc/nginx-unprivileged:") || !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(m[1]) {
-			t.Errorf("base image must be nginxinc/nginx-unprivileged pinned by digest, got %s", m[1])
+		if !strings.HasPrefix(m[1], "cgr.dev/chainguard/nginx@") || !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(m[1]) {
+			t.Errorf("base image must be cgr.dev/chainguard/nginx pinned by digest, got %s", m[1])
 		}
 	}
 	if !regexp.MustCompile(`(?m)^USER\s+(\d+)`).MatchString(df) || regexp.MustCompile(`(?m)^USER\s+(0|root)\b`).MatchString(df) {
 		t.Error("Dockerfile must set a numeric non-root USER")
+	}
+	if !regexp.MustCompile(`(?m)^COPY\s+index\.html\s+/usr/share/nginx/html/index\.html\s*$`).MatchString(df) {
+		t.Error("Dockerfile must copy index.html to /usr/share/nginx/html/index.html")
 	}
 	if !regexp.MustCompile(`(?m)^EXPOSE\s+8080\s*$`).MatchString(df) {
 		t.Error("Dockerfile must expose 8080")

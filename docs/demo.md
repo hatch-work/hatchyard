@@ -103,6 +103,23 @@ Every step above is a line: when, which tool, allowed or not, how long. The
 scan results the pipeline sent appear as `scans.report`. Finish by revoking the
 key to show the AI loses access at once: `hatchyard keys revoke claude`.
 
+## Optional: see the policy block
+
+The demo site uses a base image that scans clean, so the default policy lets it
+through. To see the policy stop a build, push a commit that goes back to an old,
+known-vulnerable base. In `demo/site/Dockerfile` of the `site` repository,
+change the `FROM` line to:
+
+```
+FROM nginx:1.21.0@sha256:47ae43cdfc7064d28800bc42e79a429540c7c80168e8c8952778c0d5af1c09db
+```
+
+(On 2026-12-04 this image had 27 critical and 138 high findings.) Push it and
+watch Jenkins: the Report stage blocks the build with "Not deployed: N critical
+vulnerabilities", and nothing new reaches the cluster. The check shows up in
+`hatchyard logs` as a scan with the blocked answer. Then revert the commit
+(`git revert HEAD && git push`) and the next build deploys again.
+
 ## 7. Recording checklist
 
 - Terminal: 100 columns by 30 rows, a large font, dark theme; browser at the

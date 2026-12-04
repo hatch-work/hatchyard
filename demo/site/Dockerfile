@@ -1,5 +1,6 @@
-# nginx that runs without root, listening on 8080. Pinned by digest.
-FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+# nginx from Chainguard: no shell, no package manager, runs as user 65532,
+# listens on 8080. Pinned by digest; see README.md for the scan result.
+FROM cgr.dev/chainguard/nginx@sha256:4d55e189f7a719394e102b83d5037f95461d13b90eddb46a7a9e16653d10b4dc
 COPY index.html /usr/share/nginx/html/index.html
 EXPOSE 8080
-USER 101
+USER 65532

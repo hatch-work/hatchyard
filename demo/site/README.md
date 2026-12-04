@@ -15,3 +15,22 @@ A one-page site the demo pushes to Gitea, builds, scans and deploys.
 
 - The cluster must be able to pull images from Gitea's registry. The Hatchyard
   bundle handles this.
+
+## Base image
+
+`cgr.dev/chainguard/nginx`, pinned by digest in the `Dockerfile`:
+`sha256:4d55e189f7a719394e102b83d5037f95461d13b90eddb46a7a9e16653d10b4dc`.
+It has no shell and no package manager, runs as user 65532 and listens on
+8080. It was chosen because it scans clean: the previous base,
+`nginxinc/nginx-unprivileged:stable-alpine`, had 5 critical and 28 high
+findings, which stops the demo at "Not deployed" under the default policy.
+
+Scan result: `trivy image --severity HIGH,CRITICAL` found 0 critical and 0
+high on 2026-12-04.
+
+New findings appear over time, so rescan before a recording. To move to a newer
+build, pull `cgr.dev/chainguard/nginx:latest`, scan it, and put its new digest
+in the `Dockerfile`.
+
+The deployment mounts three empty folders because the root filesystem is
+read-only: `/var/lib/nginx/tmp`, `/var/log/nginx` and `/run`.
