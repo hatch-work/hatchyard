@@ -3,18 +3,24 @@ package engine
 // Bootstrap: the app's first-run setup (recipes/bootstrap.go), run once the
 // app is ready and before it has a public address.
 //
-// The engine applies the app without its Ingress, waits for it, then sends
-// the recipe's steps to a ready pod through the cluster (Cluster.AppRequest:
-// a port-forward stream, nothing listening on the box). Generated values and
-// captures are kept in the gateway as they are made, so a retry after a
-// failed step skips the steps that already captured what they make. The
-// outputs go to the gateway with the agent key; only then is the Ingress
-// applied. A failed bootstrap leaves the app private, in state needs-setup,
-// with the reason.
+// The engine applies the app without its Ingress (deleting one left from
+// before), waits for it, then sends the recipe's steps to a ready pod
+// through the cluster (Cluster.AppRequest: a port-forward stream, nothing
+// listening on the box). Generated values are kept in the gateway before the
+// first request, so every try uses the same ones; captures (a session token)
+// are never kept. When a step's answer says the work was done before (the
+// admin exists), the recipe's on_conflict steps run instead, from the start,
+// so a retry always reaches the same end state. The outputs go to the
+// gateway with the agent key; only then is the Ingress applied. A failed
+// bootstrap leaves the app private, in state needs-setup, with the reason.
 //
-// A recipe with bootstrap: manual stays private until a person confirmed
-// its setup was done (the publish action). The confirmation is kept as the
-// generated value recipes.SetupConfirmed.
+// A recipe with bootstrap: manual stays private until a person published
+// it. Publishing first asks the app, through the recipe's setup_check,
+// whether its setup is done; the confirmation is kept as the generated
+// value recipes.SetupConfirmed.
+//
+// An app that was running before this engine existed was set up by hand
+// then: it is marked recipes.SetupLegacy and keeps its address.
 
 import (
 	"context"
@@ -48,6 +54,8 @@ func bootPending(rec *recipes.Recipe, app gateway.App, secrets gateway.AppSecret
 	switch {
 	case b == nil:
 		return false
+	case secrets.Generated[app.Name+"."+recipes.SetupLegacy] != "":
+		return false
 	case b.Manual:
 		return secrets.Generated[app.Name+"."+recipes.SetupConfirmed] == ""
 	}
@@ -57,6 +65,13 @@ func bootPending(rec *recipes.Recipe, app gateway.App, secrets gateway.AppSecret
 		}
 	}
 	return false
+}
+
+// legacyApp says the app was public before its setup could be pending: it
+// was installed before automatic setup existed. An app installed since
+// never reaches running with an address until its setup is done.
+func legacyApp(app gateway.App) bool {
+	return app.State == "running" && len(app.Hosts) > 0
 }
 
 // manualMessage tells a person how to finish a manual setup.
@@ -74,92 +89,143 @@ func manualMessage(rec *recipes.Recipe, res *recipes.Resolved) string {
 		rec.Title, port, port, res.Namespace, res.App, port, port, port)
 }
 
+// portOf is the number of the named port.
+func portOf(res *recipes.Resolved, name string) int {
+	for _, p := range res.Ports {
+		if p.Name == name {
+			return p.Port
+		}
+	}
+	return 0
+}
+
+// setupCheck asks the app whether a manual setup is done.
+func (e *Engine) setupCheck(ctx context.Context, r *run, app gateway.App, n *node) error {
+	b := n.recipe.Bootstrap
+	c := b.SetupCheck
+	if c == nil {
+		r.logf("%s has no setup check; publishing on the word of the person who did the setup.", app.Name)
+		return nil
+	}
+	port := portOf(n.resolved, b.Port)
+	if port == 0 {
+		return fmt.Errorf("the setup check's port %s is not one of the app's ports", b.Port)
+	}
+	ans, err := e.request(ctx, r, app, n.resolved.App, port, cluster.HTTPCall{Method: "GET", Path: c.Path})
+	if err != nil {
+		return fmt.Errorf("could not ask %s whether its setup is done: %w", app.Name, err)
+	}
+	done, err := c.SetupDone(ans.Status, ans.Body)
+	if err != nil {
+		return fmt.Errorf("could not tell from %s whether its setup is done: %w", app.Name, err)
+	}
+	if !done {
+		return fmt.Errorf("%s still shows its setup page, so no admin was made yet. Make the admin first (whoever opens a public setup page would become the admin), then publish again", n.recipe.Title)
+	}
+	return nil
+}
+
+// request sends one call, trying again when the app cannot be reached.
+func (e *Engine) request(ctx context.Context, r *run, app gateway.App, name string, port int, call cluster.HTTPCall) (cluster.AppAnswer, error) {
+	var ans cluster.AppAnswer
+	var err error
+	for try := 1; ; try++ {
+		ans, err = e.Cluster.AppRequest(ctx, app.Namespace, app.ID, name, port, call, recipes.MaxBootAnswer)
+		if err == nil || try >= bootTries || ctx.Err() != nil {
+			return ans, err
+		}
+		r.logf("Could not reach %s (%v); trying again…", app.Name, err)
+		select {
+		case <-time.After(e.bootWait()):
+		case <-ctx.Done():
+		}
+	}
+}
+
+// conflict is a step whose answer says the work may have been done before.
+type conflict struct{ err error }
+
+func (c *conflict) Error() string { return c.err.Error() }
+func (c *conflict) Unwrap() error { return c.err }
+
+// runSteps sends one sequence and returns the boot values it ends with.
+func (e *Engine) runSteps(ctx context.Context, r *run, app gateway.App, n *node, port int, steps []recipes.BootStep, start map[string]string) (map[string]string, error) {
+	vals := map[string]string{}
+	for k, v := range start {
+		vals[k] = v
+	}
+	res := n.resolved
+	for i, s := range steps {
+		what := s.Name
+		if what == "" {
+			what = fmt.Sprintf("step %d", i+1)
+		}
+		req, err := res.StepRequest(s, vals)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		r.logf("Setting up %s: %s…", app.Name, what)
+		ans, err := e.request(ctx, r, app, res.App, port, cluster.HTTPCall{Method: req.Method, Path: req.Path, Headers: req.Headers, Body: req.Body})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		if !s.Expect.OK(ans.Status) {
+			return nil, &conflict{fmt.Errorf("%s: the app answered %s %s with status %d: %s", what, req.Method, req.Path, ans.Status, excerpt(ans.Body))}
+		}
+		for _, name := range sortedNames(s.Capture) {
+			v, err := recipes.Capture(ans.Body, s.Capture[name])
+			if err != nil {
+				return nil, &conflict{fmt.Errorf("%s: %w", what, err)}
+			}
+			r.remember(v)
+			vals[name] = v
+		}
+	}
+	return vals, nil
+}
+
 // bootstrap runs the recipe's steps against the app and keeps the outputs.
 func (e *Engine) bootstrap(ctx context.Context, r *run, app gateway.App, n *node, secrets gateway.AppSecrets) error {
 	res := n.resolved
 	b := n.recipe.Bootstrap
-	port := 0
-	for _, p := range res.Ports {
-		if p.Name == b.Port {
-			port = p.Port
-		}
-	}
+	port := portOf(res, b.Port)
 	if port == 0 {
 		return fmt.Errorf("the bootstrap port %s is not one of the app's ports", b.Port)
 	}
 	key := func(name string) string { return app.Name + "." + name }
 
-	// Values kept from an earlier try: generated ones and captures.
+	// Generated values: kept before the first request, so every try uses
+	// the same admin password.
 	have := map[string]string{}
 	for name := range b.Generate {
 		if v := secrets.Generated[key(name)]; v != "" {
 			have[name] = v
 		}
 	}
-	for _, s := range b.Steps {
-		for name := range s.Capture {
-			if v := secrets.Generated[key(name)]; v != "" {
-				have[name] = v
-			}
-		}
-	}
-	vals, err := res.NewBootValues(have)
+	gen, err := res.NewBootValues(have)
 	if err != nil {
 		return err
 	}
 	for _, name := range sortedNames(b.Generate) {
-		r.remember(vals[name])
+		r.remember(gen[name])
 		if have[name] == "" {
-			if err := e.Gateway.PutAppGenerated(ctx, app.ID, key(name), []byte(vals[name])); err != nil {
+			if err := e.Gateway.PutAppGenerated(ctx, app.ID, key(name), []byte(gen[name])); err != nil {
 				return fmt.Errorf("could not keep the generated value %s in the gateway: %w", name, err)
 			}
 		}
 	}
 
-	for i, s := range b.Steps {
-		what := s.Name
-		if what == "" {
-			what = fmt.Sprintf("step %d", i+1)
-		}
-		if len(s.Capture) > 0 && allKnown(s.Capture, vals) {
-			r.logf("Setting up %s: %s was done before.", app.Name, what)
-			continue
-		}
-		req, err := res.BootRequest(i, vals)
+	vals, err := e.runSteps(ctx, r, app, n, port, b.Steps, gen)
+	var c *conflict
+	if errors.As(err, &c) && b.OnConflict != nil {
+		r.logf("Setting up %s met earlier work (%s); recovering…", app.Name, r.scrub(c.Error()))
+		vals, err = e.runSteps(ctx, r, app, n, port, b.OnConflict.Steps, gen)
 		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
+			return fmt.Errorf("%s; recovering failed too: %w", c.Error(), err)
 		}
-		r.logf("Setting up %s: %s…", app.Name, what)
-		call := cluster.HTTPCall{Method: req.Method, Path: req.Path, Headers: req.Headers, Body: req.Body}
-		var ans cluster.AppAnswer
-		for try := 1; ; try++ {
-			ans, err = e.Cluster.AppRequest(ctx, app.Namespace, app.ID, res.App, port, call, recipes.MaxBootAnswer)
-			if err == nil || try >= bootTries || ctx.Err() != nil {
-				break
-			}
-			r.logf("Could not reach %s (%v); trying again…", app.Name, err)
-			select {
-			case <-time.After(e.bootWait()):
-			case <-ctx.Done():
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		if !s.Expect.OK(ans.Status) {
-			return fmt.Errorf("%s: the app answered %s %s with status %d: %s", what, req.Method, req.Path, ans.Status, excerpt(ans.Body))
-		}
-		for _, name := range sortedNames(s.Capture) {
-			v, err := recipes.Capture(ans.Body, s.Capture[name])
-			if err != nil {
-				return fmt.Errorf("%s: %w", what, err)
-			}
-			r.remember(v)
-			vals[name] = v
-			if err := e.Gateway.PutAppGenerated(ctx, app.ID, key(name), []byte(v)); err != nil {
-				return fmt.Errorf("could not keep %s in the gateway: %w", name, err)
-			}
-		}
+	}
+	if err != nil {
+		return err
 	}
 	outs, err := res.BootOutputs(vals)
 	if err != nil {
@@ -179,15 +245,6 @@ func (e *Engine) bootWait() time.Duration {
 		return e.Poll
 	}
 	return 2 * time.Second
-}
-
-func allKnown(m map[string]string, vals map[string]string) bool {
-	for name := range m {
-		if vals[name] == "" {
-			return false
-		}
-	}
-	return true
 }
 
 func sortedNames[V any](m map[string]V) []string {

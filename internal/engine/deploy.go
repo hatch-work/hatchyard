@@ -306,17 +306,21 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 	for _, v := range secrets.Outputs {
 		r.remember(v)
 	}
-	if publish && secrets.Generated[app.Name+"."+recipes.SetupConfirmed] == "" {
-		at := e.now().UTC().Format(time.RFC3339)
-		if err := e.Gateway.PutAppGenerated(ctx, app.ID, app.Name+"."+recipes.SetupConfirmed, []byte(at)); err != nil {
-			return Result{}, fmt.Errorf("could not keep in the gateway that the setup was done: %w", err)
-		}
-		secrets.Generated[app.Name+"."+recipes.SetupConfirmed] = at
-		r.logf("The setup of %s was confirmed; it gets its public address now.", app.Name)
-	}
 	// Until its setup is done the app gets no public address: its Ingress
-	// is held back.
+	// is held back, and one left from before is deleted, so the cluster
+	// says what the record says.
 	pending := bootPending(rec, app, secrets)
+	if pending && legacyApp(app) {
+		// Installed before automatic setup existed: its admin was made by
+		// hand then. It keeps its address and is not set up again.
+		at := e.now().UTC().Format(time.RFC3339)
+		if err := e.Gateway.PutAppGenerated(ctx, app.ID, app.Name+"."+recipes.SetupLegacy, []byte(at)); err != nil {
+			return Result{}, fmt.Errorf("could not keep in the gateway that %s was set up before automatic setup existed: %w", app.Name, err)
+		}
+		secrets.Generated[app.Name+"."+recipes.SetupLegacy] = at
+		r.logf("%s was installed before automatic setup existed; its admin was made then, so it is not set up again.", app.Name)
+		pending = false
+	}
 
 	// Plan: dependencies first, then the app.
 	var nodes []*node
@@ -406,6 +410,7 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		for _, o := range topNode.objects {
 			if o.GetKind() == "Ingress" {
 				held = append(held, o)
+				delete(rendered, o.GetKind()+"/"+o.GetName())
 				continue
 			}
 			kept = append(kept, o)
@@ -440,14 +445,39 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 	}
 	if pending {
 		topNode := nodes[len(nodes)-1]
-		if rec.Bootstrap.Manual {
-			return Result{}, &SetupError{Msg: manualMessage(rec, topNode.resolved)}
+		// No public address while private: an Ingress from before goes.
+		pruned, err := e.Cluster.PruneApp(ctx, app.Namespace, app.ID, rendered)
+		if err != nil {
+			return Result{}, err
 		}
-		if err := e.bootstrap(ctx, r, app, topNode, secrets); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return Result{}, err
+		for _, p := range pruned {
+			r.logf("Deleted %s: the app stays private until its setup is done.", p)
+		}
+		switch {
+		case rec.Bootstrap.Manual && !publish:
+			return Result{}, &SetupError{Msg: manualMessage(rec, topNode.resolved)}
+		case rec.Bootstrap.Manual:
+			if err := e.setupCheck(ctx, r, app, topNode); err != nil {
+				if errors.Is(err, context.Canceled) {
+					return Result{}, err
+				}
+				return Result{}, &SetupError{Failed: true, Msg: fmt.Sprintf("%s was not published, and stays private: %s", app.Name, r.scrub(err.Error()))}
 			}
-			return Result{}, &SetupError{Failed: true, Msg: fmt.Sprintf("%s runs, but its first-run setup failed, so it stays private with no public address: %s. Fix the cause and choose Upgrade to try the setup again.", app.Name, r.scrub(err.Error()))}
+			at := e.now().UTC().Format(time.RFC3339)
+			if err := e.Gateway.PutAppGenerated(ctx, app.ID, app.Name+"."+recipes.SetupConfirmed, []byte(at)); err != nil {
+				return Result{}, fmt.Errorf("could not keep in the gateway that the setup was done: %w", err)
+			}
+			r.logf("The setup of %s is done; it gets its public address now.", app.Name)
+		default:
+			if err := e.bootstrap(ctx, r, app, topNode, secrets); err != nil {
+				if errors.Is(err, context.Canceled) {
+					return Result{}, err
+				}
+				return Result{}, &SetupError{Failed: true, Msg: fmt.Sprintf("%s runs, but its first-run setup failed, so it stays private with no public address: %s. Fix the cause and choose Upgrade to try the setup again.", app.Name, r.scrub(err.Error()))}
+			}
+		}
+		for _, o := range held {
+			rendered[o.GetKind()+"/"+o.GetName()] = true
 		}
 		if len(held) > 0 {
 			manifests, err := generate.YAML(held)

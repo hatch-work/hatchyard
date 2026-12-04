@@ -5,15 +5,21 @@ package recipes
 // Many apps start with an open setup page: whoever reaches it first becomes
 // the admin. A recipe says how to finish that setup without a person, as
 // data: values to generate (an admin password), then a short list of HTTP
-// requests the agent sends to the app's own Service inside the cluster,
-// each with a JSON body whose string values may hold ${...} references, the
-// status it must answer, and fields to capture from the JSON answer. The
-// outputs (the admin login, an API token) are sealed in the gateway. The
-// engine gives the app no public address until its bootstrap succeeded.
+// requests the agent sends to the app inside the cluster, each with a JSON
+// body whose string values may hold ${...} references, the status it must
+// answer, and fields to capture from the JSON answer. The outputs (the admin
+// login, an API token) are sealed in the gateway. The engine gives the app
+// no public address until its bootstrap succeeded.
+//
+// Generated values are kept from the first try; captures never are. When a
+// step answers in a way that says earlier work is already there (the admin
+// exists), the engine runs on_conflict's steps instead, from the start, with
+// the same generated values: so every retry reaches the same end state.
 //
 // An app with no headless setup says bootstrap: manual. It is never made
 // public by the engine until a person finished its setup privately and
-// confirmed it.
+// published it; a setup_check, when the recipe has one, must then say the
+// setup is done.
 //
 // No recipe code runs: there is no shell, no script and no image of the
 // recipe's choosing. References are replaced in Go, in string values only,
@@ -28,18 +34,25 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/net/http/httpguts"
 	"gopkg.in/yaml.v3"
 )
 
 // Limits of a bootstrap.
 const (
-	// MaxBootSteps is how many requests one bootstrap may send.
+	// MaxBootSteps is how many requests one sequence may send.
 	MaxBootSteps = 10
 	// MaxBootHeaders is how many headers one step may set.
 	MaxBootHeaders = 10
-	// MaxBootAnswer caps the answer the agent reads from one step.
+	// MaxBootAnswer caps the answer body the agent reads from one step.
 	MaxBootAnswer = 1 << 20
+	// MaxBootValue caps one captured value: the gateway keeps values of at
+	// most this size.
+	MaxBootValue = 16 << 10
 )
+
+// BootMethods are the methods a step may use.
+var BootMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 // Output names with a meaning beyond being kept.
 const (
@@ -52,23 +65,50 @@ const (
 	OutputAPIToken = "api_token"
 )
 
-// SetupConfirmed is the generated value the engine keeps once a person
-// confirmed they finished a manual setup. No recipe may use the name.
-const SetupConfirmed = "setup_confirmed"
+// Generated values the engine keeps for itself. No recipe may use the names.
+const (
+	// SetupConfirmed: a person finished a manual setup and published it.
+	SetupConfirmed = "setup_confirmed"
+	// SetupLegacy: the app was installed before automatic setup existed;
+	// its admin was made by hand then, and it is not set up again.
+	SetupLegacy = "setup_legacy"
+)
+
+var reservedBootNames = map[string]bool{SetupConfirmed: true, SetupLegacy: true}
 
 // Bootstrap is the app's first-run setup: Manual, or a sequence of steps.
 type Bootstrap struct {
 	// Manual says the app has no headless setup: it stays private until a
-	// person finished it and confirmed.
-	Manual bool
-	// Port is the port the steps are sent to.
+	// person finished it and published it.
+	Manual bool `yaml:"manual"`
+	// Port is the port the steps (or the setup check) are sent to.
 	Port string `yaml:"port"`
 	// Generate are values made once, by name.
 	Generate map[string]BootGenerate `yaml:"generate"`
 	Steps    []BootStep              `yaml:"steps"`
+	// OnConflict runs instead of Steps when a step's answer says the work
+	// was done before (an unexpected status, or no field to capture).
+	OnConflict *BootRecover `yaml:"on_conflict"`
 	// Outputs are the values kept in the gateway, by name: references to
 	// generated and captured values.
 	Outputs map[string]string `yaml:"outputs"`
+	// SetupCheck, for a manual setup, tells whether a person finished it.
+	SetupCheck *SetupCheck `yaml:"setup_check"`
+}
+
+// BootRecover is the steps that reach the same end state when the first
+// try met earlier work.
+type BootRecover struct {
+	Steps []BootStep `yaml:"steps"`
+}
+
+// SetupCheck is a GET whose JSON answer says whether a manual setup is
+// done: it is done when Field's value is none of Not.
+type SetupCheck struct {
+	Path   string     `yaml:"path"`
+	Expect StatusList `yaml:"expect"`
+	Field  string     `yaml:"field"`
+	Not    []string   `yaml:"not"`
 }
 
 // BootGenerate is a random value of Length letters and digits, or a fixed
@@ -121,7 +161,7 @@ func (s StatusList) OK(status int) bool {
 	return slices.Contains(s, status)
 }
 
-// UnmarshalYAML reads "manual" or the steps.
+// UnmarshalYAML reads "manual" or the mapping.
 func (b *Bootstrap) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind == yaml.ScalarNode {
 		b.Manual = n.Value == "manual"
@@ -201,11 +241,20 @@ func (p *parser) bootRefs(r *Recipe, loc []string, where, text string, kinds map
 	p.checkLiteral(field{loc: loc, where: where, text: text}, refs)
 }
 
-// checkBootstrap checks a recipe's bootstrap and that nothing else uses the
-// boot references.
+// checkPath checks a step's path.
+func (p *parser) checkBootPath(loc []string, where, path string) bool {
+	if path == "" || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.Contains(path, "..") ||
+		strings.ContainsAny(path, "# \t\r\n\\") {
+		p.at(RulePath, fmt.Sprintf("%s: path %q must start with one / and hold no .., #, spaces or backslashes", where, path), loc...)
+		return false
+	}
+	return true
+}
+
+// checkBootstrap checks a recipe's bootstrap.
 func (p *parser) checkBootstrap(r *Recipe) {
 	for _, s := range r.Secrets {
-		if s.Name == SetupConfirmed {
+		if reservedBootNames[s.Name] {
 			p.at(RuleIdent, fmt.Sprintf("secret name %q is kept for Hatchyard; choose another", s.Name), "secrets")
 		}
 	}
@@ -213,15 +262,16 @@ func (p *parser) checkBootstrap(r *Recipe) {
 	if b == nil {
 		return
 	}
-	if b.Manual {
-		if !r.hasPublicPort() {
-			p.at(RuleBootstrap, "bootstrap: manual keeps the app private until its setup is done, but it has no public port; leave bootstrap out", "bootstrap")
-		}
+	if n, _, ok := find(p.root, "bootstrap"); ok && n.Kind == yaml.ScalarNode && n.Value != "manual" {
+		p.at(RuleBootstrap, fmt.Sprintf("bootstrap must be manual or a mapping, not %q", n.Value), "bootstrap")
 		return
 	}
-	if n, _, ok := find(p.root, "bootstrap"); ok && n.Kind == yaml.ScalarNode {
-		p.at(RuleBootstrap, fmt.Sprintf("bootstrap must be manual or a mapping with port, steps and outputs, not %q", n.Value), "bootstrap")
+	if b.Manual {
+		p.checkManual(r, b)
 		return
+	}
+	if b.SetupCheck != nil {
+		p.at(RuleBootstrap, "setup_check is for a manual setup; an automatic one is checked by its own steps", "bootstrap", "setup_check")
 	}
 	if _, ok := r.port(b.Port); !ok {
 		p.at(RulePortRef, fmt.Sprintf("bootstrap port %q is not in run.ports", b.Port), "bootstrap", "port")
@@ -233,28 +283,22 @@ func (p *parser) checkBootstrap(r *Recipe) {
 		p.at(RuleBootstrap, "bootstrap needs at least one output; without one Hatchyard cannot tell it was done", "bootstrap", "outputs")
 	}
 
-	// Generated and captured values share one name space with secrets.
-	known := map[string]bool{}
-	taken := map[string]bool{SetupConfirmed: true}
+	// Generated values share one name space with secrets; captures may not
+	// take those names, but the two sequences may capture the same names.
+	taken := map[string]bool{}
+	for k := range reservedBootNames {
+		taken[k] = true
+	}
 	for _, s := range r.Secrets {
 		taken[s.Name] = true
 	}
-	claim := func(loc []string, what, name string) {
-		switch {
-		case !identRe.MatchString(name):
-			p.at(RuleIdent, fmt.Sprintf("%s name %q must be lower-case letters, digits and underscores, starting with a letter", what, name), loc...)
-		case name == SetupConfirmed:
-			p.at(RuleIdent, fmt.Sprintf("%s name %q is kept for Hatchyard; choose another", what, name), loc...)
-		case taken[name]:
-			p.at(RuleDuplicate, fmt.Sprintf("%s name %q is already a secret, a generated value or a capture", what, name), loc...)
-		}
-		taken[name] = true
-		known[name] = true
-	}
+	generated := map[string]bool{}
 	for _, name := range sortedKeys(b.Generate) {
 		g := b.Generate[name]
 		loc := []string{"bootstrap", "generate", name}
-		claim(loc, "generated value", name)
+		p.claimBootName(loc, "generated value", name, taken)
+		taken[name] = true
+		generated[name] = true
 		switch {
 		case (g.Length == 0) == (g.Value == ""):
 			p.at(RuleBootstrap, fmt.Sprintf("generated value %s needs exactly one of length or value", name), loc...)
@@ -264,13 +308,60 @@ func (p *parser) checkBootstrap(r *Recipe) {
 			p.bootRefs(r, append(loc, "value"), "bootstrap.generate."+name, g.Value, bootGenKinds, nil)
 		}
 	}
-	for i, s := range b.Steps {
-		loc := []string{"bootstrap", "steps", strconv.Itoa(i)}
-		where := fmt.Sprintf("bootstrap.steps[%d]", i)
-		if s.Path == "" || !strings.HasPrefix(s.Path, "/") || strings.HasPrefix(s.Path, "//") || strings.Contains(s.Path, "..") ||
-			strings.ContainsAny(s.Path, "# \t\r\n\\") {
-			p.at(RulePath, fmt.Sprintf("%s: path %q must start with one / and hold no .., #, spaces or backslashes", where, s.Path), append(loc, "path")...)
-		} else {
+	main := p.checkSteps(r, b.Steps, []string{"bootstrap", "steps"}, "bootstrap.steps", generated, taken)
+	paths := []map[string]bool{main}
+	if b.OnConflict != nil {
+		if len(b.OnConflict.Steps) == 0 || len(b.OnConflict.Steps) > MaxBootSteps {
+			p.at(RuleBootstrap, fmt.Sprintf("on_conflict needs 1 to %d steps", MaxBootSteps), "bootstrap", "on_conflict", "steps")
+		}
+		paths = append(paths, p.checkSteps(r, b.OnConflict.Steps, []string{"bootstrap", "on_conflict", "steps"}, "bootstrap.on_conflict.steps", generated, taken))
+	}
+	for _, name := range sortedKeys(b.Outputs) {
+		loc := []string{"bootstrap", "outputs", name}
+		if !identRe.MatchString(name) {
+			p.at(RuleIdent, fmt.Sprintf("output name %q must be lower-case letters, digits and underscores, starting with a letter", name), loc...)
+		}
+		// Every way through must make every output.
+		for i, known := range paths {
+			where := "bootstrap.outputs." + name
+			if i == 1 {
+				where += " (after on_conflict)"
+			}
+			p.bootRefs(r, loc, where, b.Outputs[name], bootOutKinds, known)
+		}
+	}
+	_, hasUser := b.Outputs[OutputAdminUsername]
+	_, hasPass := b.Outputs[OutputAdminPassword]
+	if hasUser != hasPass {
+		p.at(RuleBootstrap, fmt.Sprintf("outputs %s and %s go together: they are the admin login", OutputAdminUsername, OutputAdminPassword), "bootstrap", "outputs")
+	}
+}
+
+func (p *parser) claimBootName(loc []string, what, name string, taken map[string]bool) {
+	switch {
+	case !identRe.MatchString(name):
+		p.at(RuleIdent, fmt.Sprintf("%s name %q must be lower-case letters, digits and underscores, starting with a letter", what, name), loc...)
+	case reservedBootNames[name]:
+		p.at(RuleIdent, fmt.Sprintf("%s name %q is kept for Hatchyard; choose another", what, name), loc...)
+	case taken[name]:
+		p.at(RuleDuplicate, fmt.Sprintf("%s name %q is already a secret, a generated value or a capture", what, name), loc...)
+	}
+}
+
+// checkSteps checks one sequence and returns the boot values known after it.
+func (p *parser) checkSteps(r *Recipe, steps []BootStep, base []string, wbase string, generated, taken map[string]bool) map[string]bool {
+	known := map[string]bool{}
+	for k := range generated {
+		known[k] = true
+	}
+	captured := map[string]bool{}
+	for i, s := range steps {
+		loc := append(slices.Clone(base), strconv.Itoa(i))
+		where := fmt.Sprintf("%s[%d]", wbase, i)
+		if !slices.Contains(BootMethods, s.Method) {
+			p.at(RuleBootstrap, fmt.Sprintf("%s: method %q is not one of %s", where, s.Method, strings.Join(BootMethods, ", ")), append(loc, "method")...)
+		}
+		if p.checkBootPath(append(loc, "path"), where, s.Path) {
 			p.bootRefs(r, append(loc, "path"), where+".path", s.Path, bootKinds, known)
 		}
 		if len(s.Headers) > MaxBootHeaders {
@@ -286,25 +377,32 @@ func (p *parser) checkBootstrap(r *Recipe) {
 				p.at(RuleBootstrap, fmt.Sprintf("%s: the agent sets %s itself", where, h), hloc...)
 				continue
 			}
+			if !httpguts.ValidHeaderFieldValue(s.Headers[h]) {
+				p.at(RuleBootstrap, fmt.Sprintf("%s: header %s holds a character a header may not", where, h), hloc...)
+				continue
+			}
 			p.bootRefs(r, hloc, where+".headers."+h, s.Headers[h], bootKinds, known)
 		}
 		if s.JSON != nil {
 			if s.Method == "GET" || s.Method == "DELETE" {
 				p.at(RuleBootstrap, fmt.Sprintf("%s: a %s sends no body; leave json out", where, s.Method), append(loc, "json")...)
 			}
-			walkJSON(s.JSON, nil, func(path []string, key bool, text string) {
+			walkJSON(s.JSON, nil, func(path []string, kind int, text string) {
 				jloc := append(append(slices.Clone(loc), "json"), path...)
 				w := where + ".json"
 				if len(path) > 0 {
 					w += "." + strings.Join(path, ".")
 				}
-				if key {
+				switch kind {
+				case jsonBadKey:
+					p.at(RuleBootstrap, fmt.Sprintf("%s: every key must be a string", w), jloc...)
+				case jsonKey:
 					if strings.Contains(text, "${") {
 						p.at(RuleRefPlace, fmt.Sprintf("%s: a key cannot hold a reference; only string values can", w), jloc...)
 					}
-					return
+				default:
+					p.bootRefs(r, jloc, w, text, bootKinds, known)
 				}
-				p.bootRefs(r, jloc, w, text, bootKinds, known)
 			})
 		}
 		for _, st := range s.Expect {
@@ -317,39 +415,82 @@ func (p *parser) checkBootstrap(r *Recipe) {
 			if !capturePath.MatchString(s.Capture[name]) {
 				p.at(RuleBootstrap, fmt.Sprintf("%s: capture %s path %q must be field names joined by dots, like data.token", where, name, s.Capture[name]), cloc...)
 			}
-			claim(cloc, "capture", name)
+			p.claimBootName(cloc, "capture", name, mergeSets(taken, captured))
+			captured[name] = true
+			known[name] = true
 		}
 	}
-	for _, name := range sortedKeys(b.Outputs) {
-		loc := []string{"bootstrap", "outputs", name}
-		if !identRe.MatchString(name) {
-			p.at(RuleIdent, fmt.Sprintf("output name %q must be lower-case letters, digits and underscores, starting with a letter", name), loc...)
-		}
-		p.bootRefs(r, loc, "bootstrap.outputs."+name, b.Outputs[name], bootOutKinds, known)
+	return known
+}
+
+func mergeSets(a, b map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for k := range a {
+		out[k] = true
 	}
-	_, hasUser := b.Outputs[OutputAdminUsername]
-	_, hasPass := b.Outputs[OutputAdminPassword]
-	if hasUser != hasPass {
-		p.at(RuleBootstrap, fmt.Sprintf("outputs %s and %s go together: they are the admin login", OutputAdminUsername, OutputAdminPassword), "bootstrap", "outputs")
+	for k := range b {
+		out[k] = true
+	}
+	return out
+}
+
+// checkManual checks bootstrap: manual and its setup check.
+func (p *parser) checkManual(r *Recipe, b *Bootstrap) {
+	if !r.hasPublicPort() {
+		p.at(RuleBootstrap, "bootstrap: manual keeps the app private until its setup is done, but it has no public port; leave bootstrap out", "bootstrap")
+	}
+	if len(b.Generate) > 0 || len(b.Steps) > 0 || len(b.Outputs) > 0 || b.OnConflict != nil {
+		p.at(RuleBootstrap, "a manual bootstrap has no generate, steps, on_conflict or outputs: a person does the setup", "bootstrap")
+	}
+	c := b.SetupCheck
+	if c == nil {
+		return
+	}
+	if _, ok := r.port(b.Port); !ok {
+		p.at(RulePortRef, fmt.Sprintf("bootstrap port %q is not in run.ports; the setup check is sent to it", b.Port), "bootstrap", "port")
+	}
+	loc := []string{"bootstrap", "setup_check"}
+	if p.checkBootPath(append(loc, "path"), "bootstrap.setup_check", c.Path) && strings.Contains(c.Path, "${") {
+		p.at(RuleRefPlace, "bootstrap.setup_check.path: the setup check takes no references", append(loc, "path")...)
+	}
+	if !capturePath.MatchString(c.Field) {
+		p.at(RuleBootstrap, fmt.Sprintf("bootstrap.setup_check: field %q must be field names joined by dots, like data.state", c.Field), append(loc, "field")...)
+	}
+	if len(c.Not) == 0 {
+		p.at(RuleBootstrap, "bootstrap.setup_check: not must list the values that mean the setup is not done", append(loc, "not")...)
+	}
+	for _, st := range c.Expect {
+		if st < 100 || st > 599 {
+			p.at(RuleBootstrap, fmt.Sprintf("bootstrap.setup_check: expect %d is not an HTTP status", st), append(loc, "expect")...)
+		}
 	}
 }
 
+// Kinds walkJSON reports.
+const (
+	jsonValue = iota
+	jsonKey
+	jsonBadKey
+)
+
 // walkJSON calls fn for every map key and string value under v, with its
 // path.
-func walkJSON(v any, path []string, fn func(path []string, key bool, text string)) {
+func walkJSON(v any, path []string, fn func(path []string, kind int, text string)) {
 	switch x := v.(type) {
 	case map[string]any:
 		for _, k := range sortedKeys(x) {
 			p := append(slices.Clone(path), k)
-			fn(p, true, k)
+			fn(p, jsonKey, k)
 			walkJSON(x[k], p, fn)
 		}
+	case map[any]any:
+		fn(path, jsonBadKey, "")
 	case []any:
 		for i, y := range x {
 			walkJSON(y, append(slices.Clone(path), strconv.Itoa(i)), fn)
 		}
 	case string:
-		fn(path, false, x)
+		fn(path, jsonValue, x)
 	}
 }
 
@@ -362,7 +503,7 @@ type BootRequest struct {
 }
 
 // BootValue replaces the references in s with the app's values and the boot
-// values. escape, when set, is applied to each replaced value (a path).
+// values. escape, when set, is applied to each replaced value.
 func (r *Resolved) BootValue(s string, boot map[string]string, escape func(string) string) (string, error) {
 	v, _, err := expand(s, func(ref Ref) (string, bool, error) {
 		var val string
@@ -390,16 +531,29 @@ func (r *Resolved) BootValue(s string, boot map[string]string, escape func(strin
 	return v, err
 }
 
-// BootRequest builds step i of the bootstrap with boot's values.
-func (r *Resolved) BootRequest(i int, boot map[string]string) (BootRequest, error) {
-	b := r.Recipe.Bootstrap
-	if b == nil || i < 0 || i >= len(b.Steps) {
-		return BootRequest{}, fmt.Errorf("there is no bootstrap step %d", i)
+// bootPath fills a path: values in the path part are path-escaped, values
+// after the ? are query-escaped, so no value adds a segment or a parameter.
+func (r *Resolved) bootPath(s string, boot map[string]string) (string, error) {
+	pathPart, query, hasQuery := strings.Cut(s, "?")
+	out, err := r.BootValue(pathPart, boot, url.PathEscape)
+	if err != nil || !hasQuery {
+		return out, err
 	}
-	s := b.Steps[i]
+	q, err := r.BootValue(query, boot, url.QueryEscape)
+	if err != nil {
+		return "", err
+	}
+	return out + "?" + q, nil
+}
+
+// StepRequest builds a step with boot's values.
+func (r *Resolved) StepRequest(s BootStep, boot map[string]string) (BootRequest, error) {
+	if !slices.Contains(BootMethods, s.Method) {
+		return BootRequest{}, fmt.Errorf("method %q is not allowed", s.Method)
+	}
 	out := BootRequest{Method: s.Method, Headers: map[string]string{}}
 	var err error
-	if out.Path, err = r.BootValue(s.Path, boot, url.PathEscape); err != nil {
+	if out.Path, err = r.bootPath(s.Path, boot); err != nil {
 		return out, err
 	}
 	for k, v := range s.Headers {
@@ -407,8 +561,8 @@ func (r *Resolved) BootRequest(i int, boot map[string]string) (BootRequest, erro
 		if err != nil {
 			return out, err
 		}
-		if strings.ContainsAny(hv, "\r\n") {
-			return out, fmt.Errorf("header %s would hold a line break", k)
+		if !httpguts.ValidHeaderFieldValue(hv) {
+			return out, fmt.Errorf("header %s would hold a character a header may not", k)
 		}
 		out.Headers[k] = hv
 	}
@@ -422,6 +576,15 @@ func (r *Resolved) BootRequest(i int, boot map[string]string) (BootRequest, erro
 		}
 	}
 	return out, nil
+}
+
+// BootRequest builds step i of the bootstrap's main sequence.
+func (r *Resolved) BootRequest(i int, boot map[string]string) (BootRequest, error) {
+	b := r.Recipe.Bootstrap
+	if b == nil || i < 0 || i >= len(b.Steps) {
+		return BootRequest{}, fmt.Errorf("there is no bootstrap step %d", i)
+	}
+	return r.StepRequest(b.Steps[i], boot)
 }
 
 func (r *Resolved) bootJSON(v any, boot map[string]string) (any, error) {
@@ -453,8 +616,8 @@ func (r *Resolved) bootJSON(v any, boot map[string]string) (any, error) {
 }
 
 // Capture reads the dotted path from a JSON answer as text. A number or
-// boolean is written as JSON writes it; an object, a list or null is an
-// error.
+// boolean is written as JSON writes it; an object, a list, null, an empty
+// string or a value over MaxBootValue bytes is an error.
 func Capture(answer []byte, path string) (string, error) {
 	var v any
 	dec := json.NewDecoder(strings.NewReader(string(answer)))
@@ -480,18 +643,36 @@ func Capture(answer []byte, path string) (string, error) {
 			return "", fmt.Errorf("the answer has no %s", path)
 		}
 	}
+	var out string
 	switch x := v.(type) {
 	case string:
-		if x == "" {
-			return "", fmt.Errorf("the answer's %s is empty", path)
-		}
-		return x, nil
+		out = x
 	case json.Number:
-		return x.String(), nil
+		out = x.String()
 	case bool:
-		return strconv.FormatBool(x), nil
+		out = strconv.FormatBool(x)
+	default:
+		return "", fmt.Errorf("the answer's %s is not a single value", path)
 	}
-	return "", fmt.Errorf("the answer's %s is not a single value", path)
+	if out == "" {
+		return "", fmt.Errorf("the answer's %s is empty", path)
+	}
+	if len(out) > MaxBootValue {
+		return "", fmt.Errorf("the answer's %s is longer than %d bytes", path, MaxBootValue)
+	}
+	return out, nil
+}
+
+// SetupDone reads a setup check's answer: whether the setup is done.
+func (c *SetupCheck) SetupDone(status int, answer []byte) (bool, error) {
+	if !c.Expect.OK(status) {
+		return false, fmt.Errorf("the setup check answered with status %d", status)
+	}
+	v, err := Capture(answer, c.Field)
+	if err != nil {
+		return false, err
+	}
+	return !slices.Contains(c.Not, v), nil
 }
 
 // NewBootValues returns have plus a value for every generated value have

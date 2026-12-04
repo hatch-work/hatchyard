@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -66,6 +67,9 @@ func (k *Kube) AppRequest(ctx context.Context, ns, appID, app string, port int, 
 	}
 	if !owned {
 		return AppAnswer{}, fmt.Errorf("namespace %s does not exist", ns)
+	}
+	if !slices.Contains(appMethods, call.Method) {
+		return AppAnswer{}, fmt.Errorf("the method %q is not one an app request may use", call.Method)
 	}
 	if port < 1 || port > 65535 {
 		return AppAnswer{}, fmt.Errorf("port %d is not a port", port)
@@ -109,19 +113,64 @@ func (k *Kube) AppRequest(ctx context.Context, ns, appID, app string, port int, 
 	if err := req.Write(stream); err != nil {
 		return AppAnswer{}, fmt.Errorf("the request to %s could not be sent: %w", app, err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(stream), req)
+	// Nothing past the caps is read: first the status line and headers,
+	// then the body.
+	capped := &capReader{r: stream, n: maxAnswerHead}
+	resp, err := http.ReadResponse(bufio.NewReader(capped), req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return AppAnswer{}, fmt.Errorf("%s did not answer within %s", app, appRequestTimeout)
 		}
+		if capped.hit {
+			return AppAnswer{}, fmt.Errorf("%s's answer has more than %d bytes of headers", app, maxAnswerHead)
+		}
 		return AppAnswer{}, fmt.Errorf("%s's answer could not be read: %w", app, err)
 	}
 	defer resp.Body.Close()
+	lines := 0
+	for _, vs := range resp.Header {
+		lines += len(vs)
+	}
+	if lines > maxAnswerHeaders {
+		return AppAnswer{}, fmt.Errorf("%s's answer has %d headers, more than %d", app, lines, maxAnswerHeaders)
+	}
+	capped.n += maxBody
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		return AppAnswer{}, fmt.Errorf("%s's answer could not be read: %w", app, err)
 	}
 	return AppAnswer{Status: resp.StatusCode, Body: body}, nil
+}
+
+// Caps on an app's answer: the bytes of the status line and headers, and
+// the number of header lines.
+const (
+	maxAnswerHead    = 32 << 10
+	maxAnswerHeaders = 64
+)
+
+// appMethods are the methods an app request may use.
+var appMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
+
+// capReader reads at most n bytes; n can be raised between reads. hit says
+// the cap stopped a read.
+type capReader struct {
+	r   io.Reader
+	n   int64
+	hit bool
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		c.hit = true
+		return 0, io.EOF
+	}
+	if int64(len(p)) > c.n {
+		p = p[:c.n]
+	}
+	k, err := c.r.Read(p)
+	c.n -= int64(k)
+	return k, err
 }
 
 // readyPod is a running, ready pod of app in ns.

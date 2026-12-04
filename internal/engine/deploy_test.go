@@ -47,6 +47,7 @@ type fakeCluster struct {
 	// answers are the app's answers to bootstrap requests, by "METHOD
 	// path"; requests records them.
 	answers  map[string]cluster.AppAnswer
+	app      func(cluster.HTTPCall) cluster.AppAnswer
 	reqErr   error
 	requests []cluster.HTTPCall
 }
@@ -58,6 +59,9 @@ func (c *fakeCluster) AppRequest(ctx context.Context, ns, appID, app string, por
 	c.mu.Unlock()
 	if c.reqErr != nil {
 		return cluster.AppAnswer{}, c.reqErr
+	}
+	if c.app != nil {
+		return c.app(call), nil
 	}
 	a, ok := c.answers[call.Method+" "+call.Path]
 	if !ok {

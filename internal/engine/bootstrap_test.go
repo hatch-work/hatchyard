@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -93,10 +94,53 @@ func TestBootstrapRunsBeforeThePublicAddress(t *testing.T) {
 	}
 }
 
+// webUI is a fake Open WebUI: one admin may sign up, once; signing in
+// needs that admin's password; an API key needs a live session, and keys
+// can be turned off.
+type webUI struct {
+	email, password string
+	sessions        int
+	keysOff         bool
+	expired         bool // every session made so far has expired
+}
+
+func (w *webUI) serve(call cluster.HTTPCall) cluster.AppAnswer {
+	var in map[string]string
+	_ = json.Unmarshal(call.Body, &in)
+	session := func() cluster.AppAnswer {
+		w.sessions++
+		w.expired = false
+		return cluster.AppAnswer{Status: 200, Body: []byte(`{"token":"` + sessionValue + `"}`)}
+	}
+	switch call.Method + " " + call.Path {
+	case "POST /api/v1/auths/signup":
+		if w.email != "" {
+			return cluster.AppAnswer{Status: 400, Body: []byte(`{"detail":"Uh-oh! This email is already registered."}`)}
+		}
+		w.email, w.password = in["email"], in["password"]
+		return session()
+	case "POST /api/v1/auths/signin":
+		if in["email"] != w.email || in["password"] != w.password {
+			return cluster.AppAnswer{Status: 400, Body: []byte(`{"detail":"wrong password"}`)}
+		}
+		return session()
+	case "POST /api/v1/auths/api_key":
+		if w.expired || call.Headers["Authorization"] != "Bearer "+sessionValue {
+			return cluster.AppAnswer{Status: 401, Body: []byte(`{"detail":"Your session has expired"}`)}
+		}
+		if w.keysOff {
+			return cluster.AppAnswer{Status: 403, Body: []byte(`{"detail":"API keys are off"}`)}
+		}
+		return cluster.AppAnswer{Status: 200, Body: []byte(`{"api_key":"` + apiKeyValue + `"}`)}
+	}
+	return cluster.AppAnswer{Status: 404, Body: []byte(`{"detail":"not found"}`)}
+}
+
 func TestFailedBootstrapKeepsTheAppPrivate(t *testing.T) {
 	app := testApp(t, "chat", "open-webui")
 	h := newHarness(t, app)
-	h.c.answers["POST /api/v1/auths/api_key"] = cluster.AppAnswer{Status: 403, Body: []byte(`{"detail":"API keys are off"}`)}
+	ui := &webUI{keysOff: true}
+	h.c.app = ui.serve
 	_, err := h.e.Run(context.Background(), request("add", app))
 	if err == nil || !strings.Contains(err.Error(), "stays private") || !strings.Contains(err.Error(), "status 403") {
 		t.Fatalf("err %v", err)
@@ -113,25 +157,111 @@ func TestFailedBootstrapKeepsTheAppPrivate(t *testing.T) {
 	if len(h.g.outputs) != 0 {
 		t.Fatalf("outputs kept: %v", h.g.outputs)
 	}
-	// The signup's session was kept, so the retry does not sign up again.
-	if h.g.generated["chat.session"] != sessionValue || h.g.generated["chat.admin_password"] == "" {
+	// The password was kept before the first request; the session never is.
+	if h.g.generated["chat.admin_password"] == "" || h.g.generated["chat.session"] != "" {
 		t.Fatalf("generated %v", keys(h.g.generated))
 	}
 
-	// Retry: the gateway now has what the first try kept.
+	// Retry, once keys are on and the old session has expired: the signup
+	// now answers 400, so the recovery signs in with the kept password and
+	// makes the key. Same end state as a first try.
+	ui.keysOff, ui.expired = false, true
 	h2 := newHarness(t, app)
+	h2.c.app = ui.serve
 	h2.g.secrets.Generated = h.g.generated
 	if _, err := h2.e.Run(context.Background(), request("upgrade", app)); err != nil {
 		t.Fatalf("retry: %v\n%s", err, h2.logs)
 	}
-	if len(h2.c.requests) != 1 || h2.c.requests[0].Path != "/api/v1/auths/api_key" {
-		t.Fatalf("retry requests %+v", h2.c.requests)
+	var paths []string
+	for _, r := range h2.c.requests {
+		paths = append(paths, r.Path)
 	}
-	if h2.g.outputs["chat.admin_password"] != h.g.generated["chat.admin_password"] {
-		t.Fatal("the retry made a new password")
+	if strings.Join(paths, ",") != "/api/v1/auths/signup,/api/v1/auths/signin,/api/v1/auths/api_key" {
+		t.Fatalf("retry requests %v", paths)
+	}
+	o := h2.g.outputs
+	if o["chat.admin_password"] != h.g.generated["chat.admin_password"] || o["chat.admin_password"] != ui.password ||
+		o["chat.admin_username"] != ui.email || o["chat.api_token"] != apiKeyValue {
+		t.Fatalf("retry outputs %v", o)
 	}
 	if last := h2.g.reports[len(h2.g.reports)-1]; last.State != "running" {
 		t.Fatalf("retry report %+v", last)
+	}
+	// A third try after a lost answer (the outputs never reached the
+	// gateway) gets there the same way.
+	h3 := newHarness(t, app)
+	h3.c.app = ui.serve
+	h3.g.secrets.Generated = h.g.generated
+	if _, err := h3.e.Run(context.Background(), request("upgrade", app)); err != nil || h3.g.outputs["chat.admin_password"] != ui.password {
+		t.Fatalf("third try: %v %v", err, h3.g.outputs)
+	}
+}
+
+func TestRecoveryThatFailsStaysPrivate(t *testing.T) {
+	app := testApp(t, "chat", "open-webui")
+	h := newHarness(t, app)
+	// Someone else's admin is there already: the generated password does
+	// not sign in.
+	ui := &webUI{email: "admin@chat.local", password: "not-ours"}
+	h.c.app = ui.serve
+	_, err := h.e.Run(context.Background(), request("add", app))
+	if err == nil || !strings.Contains(err.Error(), "recovering failed too") {
+		t.Fatalf("err %v", err)
+	}
+	if last := h.g.reports[len(h.g.reports)-1]; last.State != "needs-setup" {
+		t.Fatalf("last report %+v", last)
+	}
+}
+
+func TestPendingSetupDeletesAnIngressFromBefore(t *testing.T) {
+	for _, recipe := range []string{"open-webui", "uptime-kuma"} {
+		app := testApp(t, "x", recipe)
+		h := newHarness(t, app)
+		h.c.reqErr = errors.New("unreachable")
+		h.e.Run(context.Background(), request("upgrade", app))
+		if h.c.kept == nil {
+			t.Fatalf("%s: nothing was pruned", recipe)
+		}
+		for k := range h.c.kept {
+			if strings.HasPrefix(k, "Ingress/") {
+				t.Fatalf("%s: the prune keeps %s while the app is private", recipe, k)
+			}
+		}
+		if last := h.g.reports[len(h.g.reports)-1]; last.State != "needs-setup" || len(last.Hosts) != 0 {
+			t.Fatalf("%s: last report %+v", recipe, last)
+		}
+	}
+}
+
+func TestLegacyAppIsNotSetUpAgain(t *testing.T) {
+	for _, tc := range []struct{ name, recipe, host string }{{"chat", "open-webui", "chat.example.com"}, {"status", "uptime-kuma", "status.example.com"}} {
+		app := testApp(t, tc.name, tc.recipe)
+		app.State, app.Hosts, app.Placed = "running", []string{tc.host}, true
+		h := newHarness(t, app)
+		res, err := h.e.Run(context.Background(), request("upgrade", app))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.recipe, err)
+		}
+		if len(h.c.requests) != 0 || len(h.g.outputs) != 0 {
+			t.Fatalf("%s: set up again: %v", tc.recipe, h.c.requests)
+		}
+		if h.g.generated[tc.name+"."+recipes.SetupLegacy] == "" {
+			t.Fatalf("%s: not marked legacy: %v", tc.recipe, keys(h.g.generated))
+		}
+		// The address stays, in the record and on the cluster.
+		if strings.Join(res.URLs, ",") != "https://"+tc.host || !hasKind(kinds(h, len(h.c.applies)-1), "Ingress") || !h.c.kept["Ingress/"+tc.name+"-h-http"] {
+			t.Fatalf("%s: urls %v kept %v", tc.recipe, res.URLs, h.c.kept)
+		}
+		if last := h.g.reports[len(h.g.reports)-1]; last.State != "running" || len(last.Hosts) != 1 {
+			t.Fatalf("%s: last report %+v", tc.recipe, last)
+		}
+		// Marked once, the next upgrade needs no guess.
+		h2 := newHarness(t, app)
+		h2.g.secrets.Generated = h.g.generated
+		h2.g.apps[app.ID] = func() gateway.App { a := app; a.State, a.Hosts = "failed", nil; return a }()
+		if _, err := h2.e.Run(context.Background(), request("upgrade", app)); err != nil || len(h2.c.requests) != 0 {
+			t.Fatalf("%s: second upgrade: %v", tc.recipe, err)
+		}
 	}
 }
 
@@ -186,13 +316,35 @@ func TestManualSetupStaysPrivateUntilPublished(t *testing.T) {
 	if _, err := h.e.Run(context.Background(), request("upgrade", app)); err != nil || hasKind(kinds(h, 0), "Ingress") {
 		t.Fatalf("upgrade: %v", err)
 	}
-	// Publish: the confirmation is kept and the Ingress applied.
+	// Publish while the app still shows its setup page is refused.
+	entry := `{"type":"setup"}`
+	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer {
+		if call.Method+" "+call.Path != "GET /api/entry-page" {
+			return cluster.AppAnswer{Status: 404}
+		}
+		return cluster.AppAnswer{Status: 200, Body: []byte(entry)}
+	}
+	h.c.applies = nil
+	_, err = h.e.Run(context.Background(), request("publish", app))
+	if err == nil || !strings.Contains(err.Error(), "no admin was made") {
+		t.Fatalf("publish before setup: %v", err)
+	}
+	for i := range h.c.applies {
+		if hasKind(kinds(h, i), "Ingress") {
+			t.Fatal("published before setup")
+		}
+	}
+	if h.g.generated["status."+recipes.SetupConfirmed] != "" {
+		t.Fatal("confirmed before setup")
+	}
+	// Publish: the check passes, the confirmation is kept and the Ingress applied.
+	entry = `{"type":"entryPage","entryPage":"dashboard"}`
 	h.c.applies = nil
 	res, err = h.e.Run(context.Background(), request("publish", app))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(res.URLs, ",") != "https://status.example.com" || !hasKind(kinds(h, 0), "Ingress") {
+	if strings.Join(res.URLs, ",") != "https://status.example.com" || !hasKind(kinds(h, len(h.c.applies)-1), "Ingress") {
 		t.Fatalf("publish urls %v", res.URLs)
 	}
 	if h.g.generated["status."+recipes.SetupConfirmed] == "" {

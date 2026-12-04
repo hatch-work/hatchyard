@@ -225,7 +225,7 @@ func TestShippedBootstraps(t *testing.T) {
 	if b := all["open-webui"].Bootstrap; !b.Automatic() || !b.HasLogin() || b.Outputs[recipes.OutputAPIToken] == "" {
 		t.Fatalf("open-webui bootstrap %+v", b)
 	}
-	if b := all["uptime-kuma"].Bootstrap; b == nil || !b.Manual {
+	if b := all["uptime-kuma"].Bootstrap; b == nil || !b.Manual || b.SetupCheck == nil || all["open-webui"].Bootstrap.OnConflict == nil {
 		t.Fatalf("uptime-kuma bootstrap %+v", b)
 	}
 	if all["postgres"].Bootstrap != nil {

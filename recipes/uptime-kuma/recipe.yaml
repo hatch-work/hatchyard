@@ -33,9 +33,13 @@ upgrade:
   auto: patch
 # Uptime Kuma makes its first admin only through its web page (over
 # socket.io); there is no HTTP request that does it. So it stays private,
-# with no public address, until a person finished the setup through a
-# private tunnel and confirmed it in the console.
-bootstrap: manual
+# with no public address, until a person finished the setup privately and
+# published it in the console. Publishing asks the app first: its entry
+# page says "setup" while no admin exists.
+bootstrap:
+  manual: true
+  port: http
+  setup_check: { path: /api/entry-page, field: type, not: [setup, setup-database] }
 tools: none
 listing:
   icon: icon.svg     # from louislam/uptime-kuma (MIT); see ASSETS.md

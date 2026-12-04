@@ -70,6 +70,22 @@ bootstrap:
       headers: { Authorization: "Bearer ${boot.session}" }
       expect: 200
       capture: { key: api_key }
+  # A retry after the admin was made (the signup answers 400): sign in with
+  # the same generated password and make the API key again.
+  on_conflict:
+    steps:
+      - name: sign in as the admin
+        method: POST
+        path: /api/v1/auths/signin
+        json: { email: "${boot.admin_email}", password: "${boot.admin_password}" }
+        expect: 200
+        capture: { session: token }
+      - name: create an API key
+        method: POST
+        path: /api/v1/auths/api_key
+        headers: { Authorization: "Bearer ${boot.session}" }
+        expect: 200
+        capture: { key: api_key }
   outputs:
     admin_username: ${boot.admin_email}
     admin_password: ${boot.admin_password}
