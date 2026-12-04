@@ -163,6 +163,11 @@ type agent struct {
 	key       string
 	installID string
 	q         installQueue
+	// agentKey is the box's agent key once a recipe request loaded it; it
+	// is scrubbed like the operator key.
+	agentKey string
+	// lastSweep is when kept app data was last swept.
+	lastSweep time.Time
 	// mu guards writing to out and errOut, and every capture.
 	mu     sync.Mutex
 	out    io.Writer
@@ -183,7 +188,7 @@ func newAgent(ctx context.Context, io IO, dir string) (*agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &agent{dir: dir, url: cfg.Gateway.URL, key: key, installID: cfg.Gateway.InstallID,
+	a := &agent{dir: dir, url: cfg.Gateway.URL, key: key, agentKey: agentKey(dir), installID: cfg.Gateway.InstallID,
 		q: agentDeps.newQueue(cfg.Gateway.URL, key), out: io.Stdout, errOut: io.Stderr}
 	if a.installID != "" {
 		return a, nil
@@ -236,6 +241,9 @@ func (a *agent) scrub(s string) string {
 	if a.key != "" {
 		s = strings.ReplaceAll(s, a.key, "[redacted]")
 	}
+	if a.agentKey != "" {
+		s = strings.ReplaceAll(s, a.agentKey, "[redacted]")
+	}
 	return cluster.ScrubLog(s)
 }
 
@@ -244,6 +252,7 @@ func (a *agent) loop(ctx context.Context) {
 	a.logf("waiting for install requests from %s", a.url)
 	b := backoff{}
 	for ctx.Err() == nil {
+		a.maybeSweep(ctx)
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break
@@ -264,7 +273,11 @@ func (a *agent) loop(ctx context.Context) {
 
 // handle checks, runs and reports one request.
 func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
-	a.logf("request %s: %s %s", req.ID, req.Action, req.Bundle)
+	if req.Kind == "recipe" {
+		a.logf("request %s: %s app %s (%s)", req.ID, req.Action, req.App, req.Recipe)
+	} else {
+		a.logf("request %s: %s %s", req.ID, req.Action, req.Bundle)
+	}
 	if req.InstallID != a.installID {
 		a.finish(ctx, req.ID, "failed", "This request is for another Hatchyard install: its install id does not match this box's, so nothing was run.", true)
 		return
@@ -298,6 +311,13 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 // check refuses a request this agent must not run, saying why. Nothing is
 // taken from the request but action, bundle, set and purge.
 func (a *agent) check(req gateway.InstallRequest) string {
+	switch req.Kind {
+	case "recipe":
+		return a.checkRecipe(req)
+	case "", "bundle":
+	default:
+		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle or recipe), so nothing was run.", req.Kind)
+	}
 	switch req.Action {
 	case "add", "upgrade", "remove":
 	default:
@@ -379,12 +399,16 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	}()
 
 	var err error
-	switch req.Action {
-	case "add":
+	switch {
+	case req.Kind == "recipe":
+		rctx, cancel := start()
+		err = a.runRecipe(rctx, runIO, req)
+		cancel()
+	case req.Action == "add":
 		err = addBundle(start, runIO, a.dir, req.Bundle, req.Set)
-	case "upgrade":
+	case req.Action == "upgrade":
 		err = upgradeOne(start, runIO, a.dir, req.Bundle)
-	case "remove":
+	case req.Action == "remove":
 		err = removeBundle(start, runIO, a.dir, req.Bundle, req.Purge, true)
 	}
 	close(quit)

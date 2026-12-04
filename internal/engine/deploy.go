@@ -1,0 +1,495 @@
+// Package engine deploys recipe apps on the box (section 4 of
+// docs/specs/2026-12-04-hatchyard-engine.md). The installer agent hands it
+// a {kind: recipe} request; it reads the app record and the app's values
+// from the gateway, resolves the recipe and its dependencies, checks hosts
+// and names, generates the objects, applies them into the app's own
+// namespace, waits for them to be ready and reports back.
+//
+// Recipes are untrusted. Only the recipes built into this binary are
+// accepted, and only when their bytes match the digest the gateway
+// recorded with the app; the signed index of the registry comes later.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/engine/generate"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+)
+
+// Cluster is what the engine does to the cluster. *cluster.Kube is one.
+type Cluster interface {
+	EnsureAppNamespace(ctx context.Context, ns string, labels map[string]string) error
+	Apply(ctx context.Context, ns string, manifests []byte) error
+	IngressHosts(ctx context.Context) ([]cluster.IngressHost, error)
+	NodeIPs(ctx context.Context) ([]string, error)
+	AppReady(ctx context.Context, ns, name, kind string) (bool, string, error)
+	AppLogTail(ctx context.Context, ns, app string, lines int) string
+	RemoveApp(ctx context.Context, ns string, purge bool, now time.Time) error
+	KeepAppData(ctx context.Context, ns string) error
+}
+
+// Gateway is what the engine asks of the gateway. App comes through the
+// operator key; AppSecrets, PutAppGenerated and ReportApp only answer the
+// agent key.
+type Gateway interface {
+	App(ctx context.Context, id string) (gateway.App, error)
+	AppSecrets(ctx context.Context, id string) (gateway.AppSecrets, error)
+	PutAppGenerated(ctx context.Context, id, name string, value []byte) error
+	ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error)
+}
+
+// Defaults.
+const (
+	// MaxDepth is how deep requires may go (section 4.2).
+	MaxDepth = 3
+	// LogLines is how many log lines a failed start reports.
+	LogLines = 50
+	// DefaultPullGrace is added to a recipe's health.start for pulling the
+	// image and scheduling.
+	DefaultPullGrace = 5 * time.Minute
+)
+
+// Engine deploys apps.
+type Engine struct {
+	Cluster Cluster
+	Gateway Gateway
+	// Recipes is the recipe catalog this box trusts: the embedded one.
+	Recipes fs.FS
+	// Types is the credential type registry; nil means the built-in types.
+	Types        recipes.CredentialTypes
+	Domain       string
+	IngressClass string
+	// Log gets progress lines; they are scrubbed of every value the engine
+	// handles before they are written.
+	Log func(string)
+	Now func() time.Time
+	// Poll is how often readiness is checked (5s); Progress how often a
+	// progress line is written while waiting (10s).
+	Poll, Progress time.Duration
+	PullGrace      time.Duration
+	// MaxWait, when set, caps how long one app is waited for (tests).
+	MaxWait time.Duration
+}
+
+// Result is what a finished deploy reports.
+type Result struct {
+	Hosts []string
+	URLs  []string
+}
+
+// node is one app to deploy: the app itself or a dependency.
+type node struct {
+	recipe   *recipes.Recipe
+	resolved *recipes.Resolved
+	objects  []generate.Object
+}
+
+// run is one request in progress, with the values to scrub.
+type run struct {
+	e      *Engine
+	values []string
+}
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+// scrub replaces every value the run handled, and secret-looking tokens.
+func (r *run) scrub(s string) string {
+	for _, v := range r.values {
+		if len(v) >= 4 {
+			s = strings.ReplaceAll(s, v, "[redacted]")
+		}
+	}
+	return cluster.ScrubLog(s)
+}
+
+func (r *run) logf(format string, args ...any) {
+	if r.e.Log != nil {
+		r.e.Log(r.scrub(fmt.Sprintf(format, args...)))
+	}
+}
+
+func (r *run) remember(vals ...string) {
+	for _, v := range vals {
+		if v != "" {
+			r.values = append(r.values, v)
+		}
+	}
+	// Longest first, so a value inside another is not left half shown.
+	sort.Slice(r.values, func(i, j int) bool { return len(r.values[i]) > len(r.values[j]) })
+}
+
+// Run carries out one recipe request: add, upgrade or remove. The error is
+// already scrubbed. The app's state is reported to the gateway as it goes.
+func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, error) {
+	r := &run{e: e}
+	if req.Kind != "recipe" || req.App == "" {
+		return Result{}, errors.New("this is not a recipe request")
+	}
+	app, err := e.Gateway.App(ctx, req.App)
+	if err != nil {
+		return Result{}, fmt.Errorf("could not read app %s from the gateway: %w", req.App, err)
+	}
+	if want := app.Recipe + "@" + app.RecipeVersion; req.Recipe != "" && req.Recipe != want {
+		return Result{}, fmt.Errorf("the request is for %s, but app %s is now %s; queue it again", req.Recipe, app.Name, want)
+	}
+	if app.Namespace != cluster.AppNamespacePrefix+app.Name {
+		return Result{}, fmt.Errorf("app %s has namespace %s, not %s%s", app.Name, app.Namespace, cluster.AppNamespacePrefix, app.Name)
+	}
+	if req.Action == "remove" {
+		return Result{}, e.remove(ctx, r, app, req.Purge)
+	}
+	if req.Action != "add" && req.Action != "upgrade" {
+		return Result{}, fmt.Errorf("the action %q is not add, upgrade or remove", req.Action)
+	}
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: req.Action + " started"})
+	res, err := e.deploy(ctx, r, app)
+	if err != nil {
+		msg := r.scrub(err.Error())
+		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
+		return Result{}, errors.New(msg)
+	}
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "running", Message: "ready", Hosts: res.Hosts})
+	return res, nil
+}
+
+// report tells the gateway the app's state; a failure is logged, not fatal.
+func (e *Engine) report(ctx context.Context, r *run, id string, st gateway.AppStatus) {
+	st.Message = r.scrub(st.Message)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := e.Gateway.ReportApp(rctx, id, st); err != nil {
+		r.logf("could not report the app's state (%s) to the gateway: %v", st.State, err)
+	}
+}
+
+func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool) error {
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "removing"})
+	if purge {
+		r.logf("Removing %s and deleting its data…", app.Name)
+	} else {
+		r.logf("Removing %s; its data is kept %d days…", app.Name, cluster.RetainDays)
+	}
+	if err := e.Cluster.RemoveApp(ctx, app.Namespace, purge, e.now()); err != nil {
+		msg := r.scrub(err.Error())
+		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
+		return errors.New(msg)
+	}
+	msg := fmt.Sprintf("removed; the data is kept until %s", e.now().AddDate(0, 0, cluster.RetainDays).UTC().Format("2006-01-02"))
+	if purge {
+		msg = "removed with its data"
+	}
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "removed", Message: msg, Hosts: []string{}, Purged: purge})
+	r.logf("%s is %s.", app.Name, msg)
+	return nil
+}
+
+// loadRecipe takes the app's recipe from the embedded catalog and checks
+// it is byte for byte the one the gateway recorded.
+func (e *Engine) loadRecipe(app gateway.App) (map[string]*recipes.Recipe, *recipes.Recipe, error) {
+	types := e.Types
+	if types == nil {
+		types = recipes.BuiltinTypes
+	}
+	all, err := recipes.LoadAll(e.Recipes, types)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the recipes built into hatchyard on this box do not load: %w", err)
+	}
+	rec, ok := all[app.Recipe]
+	if !ok {
+		return nil, nil, fmt.Errorf("the recipe %s is not built into hatchyard on this box; only built-in recipes can be installed for now. Update hatchyard on the box if the console's is newer", app.Recipe)
+	}
+	digest, err := recipes.Digest(e.Recipes, app.Recipe)
+	if err != nil {
+		return nil, nil, err
+	}
+	if digest != app.RecipeSHA256 {
+		return nil, nil, fmt.Errorf("the recipe %s on this box is not the one app %s was recorded with (version %s here, %s there); run the same hatchyard version on the box and the gateway", app.Recipe, app.Name, rec.Version, app.RecipeVersion)
+	}
+	return all, rec, nil
+}
+
+func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App) (Result, error) {
+	all, rec, err := e.loadRecipe(app)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := recipes.CheckInputs(rec, app.Size, app.Config); err != nil {
+		return Result{}, err
+	}
+	if rec.Source.Image == "" {
+		return Result{}, fmt.Errorf("%s is built from source, which this hatchyard cannot do yet", rec.Name)
+	}
+	secrets, err := e.Gateway.AppSecrets(ctx, app.ID)
+	if err != nil {
+		return Result{}, fmt.Errorf("could not read the app's values from the gateway: %w", err)
+	}
+	if secrets.HashKey == "" {
+		return Result{}, errors.New("the gateway sent no hash key for the app")
+	}
+	for _, fields := range secrets.Creds {
+		for _, v := range fields {
+			r.remember(v)
+		}
+	}
+	for _, v := range secrets.Generated {
+		r.remember(v)
+	}
+
+	// Plan: dependencies first, then the app.
+	var nodes []*node
+	top, err := e.resolve(ctx, r, all, rec, app, secrets, app.Name, app.Size, app.Config, secrets.Creds, 0, &nodes)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// Hosts: none of the app's may be served by anything else.
+	existing, err := e.Cluster.IngressHosts(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	var others []string
+	for _, h := range existing {
+		if h.Namespace != app.Namespace {
+			others = append(others, h.Host)
+		}
+	}
+	for _, n := range nodes {
+		if err := n.resolved.CheckHosts(others); err != nil {
+			return Result{}, err
+		}
+	}
+
+	// Generate.
+	ips, err := e.Cluster.NodeIPs(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	var deps []*recipes.Resolved
+	for _, n := range nodes {
+		if n.resolved != top {
+			deps = append(deps, n.resolved)
+		}
+	}
+	var sets [][]generate.Object
+	for _, n := range nodes {
+		place := generate.App{IngressClass: e.IngressClass, NodeIPs: ips, Dependency: n.resolved != top}
+		if n.resolved == top {
+			place.Deps = deps
+		}
+		objs, err := generate.Generate(n.resolved, place)
+		if err != nil {
+			return Result{}, fmt.Errorf("could not build %s's objects: %w", n.resolved.App, err)
+		}
+		n.objects = objs
+		sets = append(sets, objs)
+	}
+	if err := generate.CheckNames(sets...); err != nil {
+		return Result{}, err
+	}
+
+	// Namespace: through its own closed path, never Apply.
+	var nsLabels map[string]string
+	for _, n := range nodes {
+		kept := n.objects[:0:0]
+		for _, o := range n.objects {
+			if o.GetKind() == "Namespace" && o.GetAPIVersion() == "v1" {
+				if o.GetName() != app.Namespace {
+					return Result{}, fmt.Errorf("the generator made namespace %s for app %s", o.GetName(), app.Name)
+				}
+				nsLabels = o.GetLabels()
+				continue
+			}
+			kept = append(kept, o)
+		}
+		n.objects = kept
+	}
+	if nsLabels == nil {
+		return Result{}, errors.New("the generator made no namespace for the app")
+	}
+	r.logf("Preparing namespace %s…", app.Namespace)
+	if err := e.Cluster.EnsureAppNamespace(ctx, app.Namespace, nsLabels); err != nil {
+		return Result{}, err
+	}
+	if err := e.Cluster.KeepAppData(ctx, app.Namespace); err != nil {
+		return Result{}, err
+	}
+
+	// Apply and wait, dependencies first.
+	for _, n := range nodes {
+		manifests, err := generate.YAML(n.objects)
+		if err != nil {
+			return Result{}, err
+		}
+		r.logf("Applying %s (%s %s)…", n.resolved.App, n.recipe.Name, n.recipe.Version)
+		if err := e.Cluster.Apply(ctx, app.Namespace, manifests); err != nil {
+			if strings.Contains(err.Error(), "does not know the kind Rollout") {
+				return Result{}, fmt.Errorf("%s upgrades blue/green, which needs Argo Rollouts on the cluster, and it is not installed", n.recipe.Name)
+			}
+			return Result{}, err
+		}
+		if err := e.wait(ctx, r, app.Namespace, n); err != nil {
+			return Result{}, err
+		}
+	}
+	res := Result{Hosts: []string{}, URLs: []string{}}
+	for _, h := range top.Hosts {
+		res.Hosts = append(res.Hosts, h.Host)
+		res.URLs = append(res.URLs, "https://"+h.Host)
+	}
+	if len(res.URLs) > 0 {
+		r.logf("%s is ready at %s", app.Name, strings.Join(res.URLs, ", "))
+	} else {
+		r.logf("%s is ready.", app.Name)
+	}
+	return res, nil
+}
+
+// resolve resolves one app (and, first, what it requires) and appends
+// them to nodes in install order.
+func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Recipe, rec *recipes.Recipe, app gateway.App, secrets gateway.AppSecrets,
+	name, size string, config map[string]string, creds map[string]map[string]string, depth int, nodes *[]*node) (*recipes.Resolved, error) {
+	if depth > MaxDepth {
+		return nil, fmt.Errorf("%s requires recipes more than %d deep", app.Recipe, MaxDepth)
+	}
+	deps := map[string]map[string]recipes.Export{}
+	for _, q := range rec.Requires {
+		dep, ok := all[q.Recipe]
+		if !ok {
+			return nil, fmt.Errorf("%s requires %s, which is not built into hatchyard on this box", rec.Name, q.Recipe)
+		}
+		if len(dep.RequiredCredentialFields()) > 0 {
+			return nil, fmt.Errorf("%s requires %s, which needs a credential of its own; that is not supported yet", rec.Name, q.Recipe)
+		}
+		depSize := q.Size
+		if depSize == "" || depSize == "inherit" {
+			depSize = size
+		}
+		if _, ok := dep.Sizes[depSize]; !ok {
+			depSize = "small"
+		}
+		res, err := e.resolve(ctx, r, all, dep, app, secrets, recipes.DependencyApp(name, q.As), depSize, nil, nil, depth+1, nodes)
+		if err != nil {
+			return nil, err
+		}
+		deps[q.As] = res.Exports
+	}
+
+	// Generated secrets: kept in the gateway, made once.
+	have := map[string]string{}
+	for _, s := range rec.Secrets {
+		if v := secrets.Generated[name+"."+s.Name]; v != "" {
+			have[s.Name] = v
+		}
+	}
+	made, err := recipes.NewSecrets(rec, have)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range rec.Secrets {
+		v := made[s.Name]
+		r.remember(v)
+		if have[s.Name] == "" {
+			if err := e.Gateway.PutAppGenerated(ctx, app.ID, name+"."+s.Name, []byte(v)); err != nil {
+				return nil, fmt.Errorf("could not keep %s's generated value %s in the gateway: %w", name, s.Name, err)
+			}
+		}
+	}
+
+	in := recipes.Inputs{
+		App: name, InstallID: secrets.HashKey, Namespace: app.Namespace, Domain: e.Domain, Size: size,
+		Config: config, Secrets: made, Creds: map[string]map[string]string{}, Deps: deps,
+	}
+	for _, n := range rec.Needs {
+		if c, ok := creds[n.As]; ok {
+			in.Creds[n.As] = c
+		}
+	}
+	res, err := recipes.Resolve(rec, in)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	for _, x := range res.Exports {
+		if x.Secret {
+			r.remember(x.Value)
+		}
+	}
+	*nodes = append(*nodes, &node{recipe: rec, resolved: res})
+	return res, nil
+}
+
+// wait waits for the node's workload to be ready, up to health.start plus
+// the pull grace, writing a progress line every e.Progress.
+func (e *Engine) wait(ctx context.Context, r *run, ns string, n *node) error {
+	kind, name := "", ""
+	for _, o := range n.objects {
+		if k := o.GetKind(); k == "Deployment" || k == "Rollout" {
+			kind, name = k, o.GetName()
+		}
+	}
+	if kind == "" {
+		return nil
+	}
+	poll, progress, grace := e.Poll, e.Progress, e.PullGrace
+	if poll <= 0 {
+		poll = 5 * time.Second
+	}
+	if progress <= 0 {
+		progress = 10 * time.Second
+	}
+	if grace <= 0 {
+		grace = DefaultPullGrace
+	}
+	timeout := time.Duration(n.resolved.StartSeconds)*time.Second + grace
+	if e.MaxWait > 0 && timeout > e.MaxWait {
+		timeout = e.MaxWait
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	lastSaid := time.Time{}
+	for {
+		ok, msg, err := e.Cluster.AppReady(ctx, ns, name, kind)
+		if err == nil && ok {
+			r.logf("%s is ready (%s).", n.resolved.App, msg)
+			return nil
+		}
+		if time.Since(lastSaid) >= progress {
+			if err != nil {
+				msg = err.Error()
+			}
+			r.logf("Waiting for %s: %s", n.resolved.App, msg)
+			lastSaid = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			tail := e.Cluster.AppLogTail(ctx, ns, n.resolved.App, LogLines)
+			what := fmt.Sprintf("%s did not become ready within %s", n.resolved.App, timeout)
+			if kind == "Rollout" {
+				what += "; the earlier version, if any, keeps serving"
+			}
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ctx.Err()
+			}
+			if tail != "" {
+				return fmt.Errorf("%s. Last lines of its log:\n%s", what, r.scrub(tail))
+			}
+			return errors.New(what)
+		case <-t.C:
+		}
+	}
+}

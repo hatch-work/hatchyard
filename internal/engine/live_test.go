@@ -1,0 +1,113 @@
+//go:build live
+
+// The live deploy test installs uptime-kuma on a real cluster through the
+// engine and an in-process gateway, waits for it to be ready, removes it
+// keeping its volume, and purges it. It needs a cluster you can throw
+// apps at (k3s or k3d with Traefik and local-path storage):
+//
+//	HATCHYARD_LIVE_KUBECONFIG=~/.kube/config HATCHYARD_LIVE_DOMAIN=127.0.0.1.sslip.io \
+//	  go test -tags live -timeout 20m ./internal/engine/ -run TestLive -v
+//
+// Without HATCHYARD_LIVE_KUBECONFIG it skips.
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	recipesfs "github.com/hatch-work/hatchyard/recipes"
+
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+// inProcess is the engine's gateway over a gateway in this process.
+type inProcess struct{ g *gateway.Gateway }
+
+func (p inProcess) App(ctx context.Context, id string) (gateway.App, error) {
+	return p.g.GetApp(ctx, id)
+}
+func (p inProcess) AppSecrets(ctx context.Context, id string) (gateway.AppSecrets, error) {
+	return p.g.AppSecretsFor(ctx, "live-agent", id)
+}
+func (p inProcess) PutAppGenerated(ctx context.Context, id, name string, v []byte) error {
+	return p.g.PutAppGenerated(ctx, "live-agent", id, name, v)
+}
+func (p inProcess) ReportApp(ctx context.Context, id string, st gateway.AppStatus) (gateway.App, error) {
+	return p.g.ReportApp(ctx, "live-agent", id, st)
+}
+
+func TestLiveUptimeKuma(t *testing.T) {
+	kubeconfig := os.Getenv("HATCHYARD_LIVE_KUBECONFIG")
+	if kubeconfig == "" {
+		t.Skip("set HATCHYARD_LIVE_KUBECONFIG to a cluster to install uptime-kuma on")
+	}
+	domain := os.Getenv("HATCHYARD_LIVE_DOMAIN")
+	if domain == "" {
+		domain = "127.0.0.1.sslip.io"
+	}
+	kube, _, err := cluster.Connect(kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "gw.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sec, err := gateway.NewSecrets(st, []byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := gateway.New(st, gateway.Options{Secrets: sec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	name := "live-kuma"
+	app, err := g.CreateApp(ctx, "live", gateway.AppInput{Name: name, Recipe: "uptime-kuma", Size: "small"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Cluster: kube, Gateway: inProcess{g}, Recipes: recipesfs.FS, Domain: domain, Log: func(s string) { t.Log(s) }}
+	t.Cleanup(func() { _ = kube.RemoveApp(context.Background(), app.Namespace, true, time.Now()) })
+
+	req := gateway.InstallRequest{ID: "live-1", Kind: "recipe", Action: "add", App: app.ID, Recipe: app.Recipe + "@" + app.RecipeVersion}
+	res, err := e.Run(ctx, req)
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if len(res.URLs) != 1 || res.URLs[0] != "https://status."+domain {
+		t.Fatalf("urls %v", res.URLs)
+	}
+	got, _ := g.GetApp(ctx, app.ID)
+	if got.State != "running" {
+		t.Fatalf("state %q: %s", got.State, got.Message)
+	}
+
+	// Upgrade: render and apply again.
+	req.ID, req.Action = "live-2", "upgrade"
+	if _, err := e.Run(ctx, req); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+
+	// Remove keeps the volume, marked with its day.
+	req.ID, req.Action = "live-3", "remove"
+	if _, err := e.Run(ctx, req); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if ok, _, _ := kube.AppReady(ctx, app.Namespace, name, "Deployment"); ok {
+		t.Fatal("the deployment is still there")
+	}
+	// Purge.
+	req.ID, req.Purge = "live-4", true
+	if _, err := e.Run(ctx, req); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+}

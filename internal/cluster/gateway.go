@@ -40,6 +40,7 @@ const (
 	gatewayMasterKey    = "key"
 	gatewayBootSecret   = "hatchyard-bootstrap"
 	gatewayBootKey      = "operator-key-sha256"
+	gatewayAgentKey     = "agent-key-sha256"
 	gatewayPort         = 8080
 	gatewayUser         = 65532
 	gatewayMasterBytes  = 32
@@ -166,6 +167,15 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: gatewayBootSecret},
 					Key:                  gatewayBootKey,
+				},
+			}},
+			// The agent key's hash, set by hatchyard up on the box
+			// (EnsureAgentKey); optional so a gateway starts without it.
+			{Name: "HATCHYARD_AGENT_KEY_SHA256", ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: gatewayBootSecret},
+					Key:                  gatewayAgentKey,
+					Optional:             ptr(true),
 				},
 			}},
 		},

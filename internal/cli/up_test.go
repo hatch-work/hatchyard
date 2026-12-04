@@ -122,6 +122,12 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 		}
 		return "inst-from-up", nil
 	}
+	upDeps.ensureAgentKey = func(ctx context.Context, k *cluster.Kube, haveKey bool) (string, error) {
+		if haveKey {
+			return "", nil
+		}
+		return "hy_agentkeyfortests", nil
+	}
 	return f
 }
 

@@ -33,6 +33,9 @@ const (
 	systemConfigDir = "/etc/hatchyard"
 	// operatorKeyFile is the operator key's file name in the config dir.
 	operatorKeyFile = "operator.key"
+	// agentKeyFile is the installer agent's own key: it reads the values
+	// the console pushes for apps, and nothing else.
+	agentKeyFile = "agent.key"
 	// policyFile is the policy's file name in the config dir.
 	policyFile = "policy.yaml"
 	// gatewayNamespace is the namespace the gateway runs in.

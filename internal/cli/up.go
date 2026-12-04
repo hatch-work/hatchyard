@@ -44,7 +44,10 @@ var upDeps = struct {
 	goos             func() string
 	// installID asks the gateway at url for its install id (GET /api/install).
 	installID func(ctx context.Context, url, key string) (string, error)
+	// ensureAgentKey makes the agent's key when the box has none.
+	ensureAgentKey func(ctx context.Context, k *cluster.Kube, haveKey bool) (string, error)
 }{
+	ensureAgentKey:   cluster.EnsureAgentKey,
 	connect:          cluster.Connect,
 	ensureK3s:        cluster.EnsureK3s,
 	applyTraefikACME: cluster.ApplyTraefikACME,
@@ -231,6 +234,20 @@ func runUp(args []string, io IO) int {
 		Bundles:      map[string]config.Installed{},
 	}); err != nil {
 		return fail(io, err)
+	}
+	// 7b. The agent's own key: the only key that can read the credential
+	// values the console pushes for apps.
+	agentKeyPath := filepath.Join(cfgDir, agentKeyFile)
+	if agentKey, err := upDeps.ensureAgentKey(ctx, kube, fileExists(agentKeyPath)); agentKey != "" || err != nil {
+		if agentKey != "" {
+			if werr := writeFile0600(agentKeyPath, []byte(agentKey+"\n")); werr != nil {
+				return fail(io, fmt.Errorf("%s The agent key was not saved; run again to make a new one: %s", sentence(werr), rerun))
+			}
+		}
+		if err != nil {
+			return fail(io, fmt.Errorf("%s Then run again: %s", sentence(err), rerun))
+		}
+		log("Made the installer agent's key and saved it in " + agentKeyPath + ".")
 	}
 	if !keyPrinted {
 		fmt.Fprintf(io.Stdout, "Gateway: %s\nYour operator key was shown when it was made. It is saved at %s.\n", url, keyPath)
