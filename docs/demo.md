@@ -1,0 +1,109 @@
+# The demo
+
+A script you can follow, and record. It takes a bare server to a site that an
+AI created, built, scanned and deployed, with every call in the log. It runs
+about ten minutes once the box is up.
+
+## Before you start
+
+- A fresh Ubuntu 24.04 box with 2 vCPU and 8 GB, ports 80 and 443 open.
+  A DigitalOcean droplet works; so does any host.
+- A name: your own domain with the DNS records from [Install](install.md), or
+  no domain, using `<ip>.sslip.io`. The steps below use `example.com`; swap in
+  yours.
+- Claude Code on your own computer (or any MCP client).
+- The [sample site](../demo/site/README.md), in `demo/site/` of this repository.
+
+## 1. Install on a fresh box
+
+```sh
+curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
+```
+
+Until hatchyard.dev is live, use the same script from GitHub:
+`https://raw.githubusercontent.com/hatch-work/hatchyard/main/deploy/install.sh`.
+Keep the operator key it prints off screen (see the recording checklist).
+Then, as root, set the address the next commands need:
+
+```sh
+sudo -i
+export HATCHYARD_GATEWAY=https://yard.example.com
+```
+
+## 2. Add the tools
+
+```sh
+hatchyard add gitea
+hatchyard add argocd
+hatchyard add jenkins
+hatchyard status
+```
+
+`status` should show all three healthy.
+
+## 3. Make a client key
+
+```sh
+hatchyard keys create --name claude \
+  --grant gitea:read,write --grant jenkins:read,build --grant argocd:read,deploy --grant scans:read
+```
+
+Copy the key; it is shown once.
+
+## 4. Connect Claude Code
+
+Follow [Connect your AI](connect-your-ai.md). In short:
+
+```sh
+claude mcp add --transport http hatchyard https://yard.example.com/mcp --header "Authorization: Bearer hy_..."
+```
+
+Ask Claude to list its Hatchyard tools. You should see the `gitea.`, `jenkins.`,
+`argocd.` and `scans.` tools your key allows.
+
+## 5. Give the prompts, in order
+
+Copy the sample site into a folder the AI can read, and set your domain in its
+deploy files first (`sed -i 's/example\.com/yourdomain.tld/g' deploy/*.yaml`;
+see the [sample's README](../demo/site/README.md)). Then:
+
+1. "Create a repository called `site` in the `yard` organisation on Gitea."
+   Tool: `gitea.create_org_repo`. Check with "Search Gitea for a repository
+   called site" (`gitea.repo_search`).
+2. "Push the files of this folder to that repository." The AI uses
+   `gitea.repo_create_file` for each file.
+3. "Build it with Jenkins." `jenkins.build_start`, then `jenkins.build_status`
+   and `jenkins.build_log`. Jenkins builds the image, pushes it to Gitea's
+   registry and scans it.
+4. "What did the scan find?" `scans.latest` for `yard/site`. If the policy blocks
+   the image, the AI explains why and nothing is deployed.
+5. "Create an ArgoCD application for it, path `deploy`, and deploy it."
+   `argocd.deploy_and_wait`. Check with `argocd.app_get`.
+6. Open `https://site.example.com` in a browser. The page answers over HTTPS.
+
+## 6. Check the log
+
+On the box:
+
+```sh
+hatchyard logs --client claude --since 1h
+```
+
+Every step above is a line: when, which tool, allowed or not, how long. The
+scan results the pipeline sent appear as `scans.report`. Finish by revoking the
+key to show the AI loses access at once: `hatchyard keys revoke claude`.
+
+## 7. Recording checklist
+
+- Terminal: 100 columns by 30 rows, a large font, dark theme; browser at the
+  same width.
+- Hide secrets: the operator key and the client key are shown once. Turn off
+  recording, or paste them from a file, at the moments they print. Never leave
+  a real key in a take; make a new key and revoke the old one if one slips.
+- Use a throwaway box and delete it afterwards.
+- Take 1: steps 1 and 2 (install and add). Cut the waiting; keep the start of
+  each and the final "ready" lines.
+- Take 2: steps 3 and 4 (key and connect). Blur or skip the key.
+- Take 3: step 5 in one go. Cut the Jenkins wait down to a few seconds, but
+  keep the scan answer in full.
+- Take 4: the browser showing the site, then `hatchyard logs`.

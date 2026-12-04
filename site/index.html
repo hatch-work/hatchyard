@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- Hosting waits for the domain: hatchyard.dev is not registered yet. This is one static file with no scripts, no trackers and no outside fonts. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hatchyard</title>
+<meta name="description" content="Install a development stack on your own server, with one gateway your AI can operate.">
+<style>
+  :root { --bg: #fbfaf7; --fg: #1d1d1b; --muted: #5d5d57; --line: #d9d6cc; --code: #efede6; --link: #0b5cad; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --fg: #ecebe6; --muted: #a3a29a; --line: #34332f; --code: #222220; --link: #7db4f0; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 18px/1.6 system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 0 auto; padding: 3rem 1rem 4rem; }
+  h1 { font-size: 2.4rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 .5rem; }
+  p { margin: .75rem 0; }
+  .lead { font-size: 1.2rem; color: var(--muted); }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 1rem; overflow-x: auto; font-size: .9rem; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  a { color: var(--link); }
+  ul { padding-left: 1.2rem; }
+  footer { margin-top: 3rem; color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hatchyard</h1>
+  <p class="lead">Install a development stack on your own server and put one gateway in front of it, so the AI you already use can operate it.</p>
+
+  <h2>Install</h2>
+  <p>One Linux box, one line:</p>
+  <pre><code>curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com</code></pre>
+  <p>Use your own domain and email. No domain? Use <code>--domain &lt;your-ip&gt;.sslip.io</code>.</p>
+  <p>This site is not live yet. Until it is, use the same script from GitHub:</p>
+  <pre><code>curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/main/deploy/install.sh | sh -s -- --domain example.com --email you@example.com</code></pre>
+
+  <h2>What you get</h2>
+  <ul>
+    <li>Git hosting (Gitea), builds with security scans (Jenkins) and deployments to Kubernetes (ArgoCD).</li>
+    <li>One HTTPS endpoint for your AI, over MCP, with a key per client and only the permissions you grant.</li>
+    <li>A log of every call. The tools' own passwords never leave the gateway.</li>
+  </ul>
+
+  <h2>Read more</h2>
+  <ul>
+    <li><a href="https://github.com/hatch-work/hatchyard/blob/main/docs/install.md">Install guide</a></li>
+    <li><a href="https://github.com/hatch-work/hatchyard/blob/main/docs/connect-your-ai.md">Connect your AI</a></li>
+    <li><a href="https://github.com/hatch-work/hatchyard/blob/main/docs/demo.md">The demo, step by step</a></li>
+    <li><a href="https://github.com/hatch-work/hatchyard/blob/main/docs/releasing.md">Releasing, and checking a release</a></li>
+    <li><a href="https://github.com/hatch-work/hatchyard">Source on GitHub</a></li>
+  </ul>
+
+  <footer>Open source, AGPL-3.0.</footer>
+</main>
+</body>
+</html>

@@ -1,16 +1,24 @@
 # Hatchyard
 
-> **Status: the stack installs, but it has not yet been tested end to end on a real box.** Expect rough edges. The design is in [docs/specs/2026-12-02-hatchyard-design.md](docs/specs/2026-12-02-hatchyard-design.md).
+> **Status: early.** The stack has run end to end on a fresh server (gateway, Gitea, Jenkins, ArgoCD). Expect rough edges. The design is in [docs/specs/2026-12-02-hatchyard-design.md](docs/specs/2026-12-02-hatchyard-design.md).
 
 Hatchyard installs a development stack on your own server and puts one gateway in front of it, so the AI you already use can operate it. You pick the tools from a marketplace of bundles: Git hosting, builds with security scans, deployments to Kubernetes. Your AI connects once, through MCP, and can create repositories, push code, run builds and deploy, with the permissions you grant and a log of every call.
 
 ## Get started
 
-One Linux box, one line. **Not live yet.** For now, follow the [install guide](docs/install.md).
+One Linux box, one line:
 
 ```sh
-curl -fsSL https://hatchyard.dev/install.sh | sh
+curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
+
+The site is not live yet. Until it is, use the same script from GitHub:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/main/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+```
+
+No domain? Use `--domain <your-ip>.sslip.io`. If the download says there is no release yet, build from source; the [install guide](docs/install.md) shows how and how to check a release.
 
 The installer puts Kubernetes (k3s) on the box, unless you point it at a cluster you already have, then installs the gateway and the bundles you choose.
 
@@ -31,7 +39,7 @@ Everything is one binary, `hatchyard`:
 | `hatchyard logs` | Show the audit log of every call. |
 | `hatchyard serve` | Run the gateway. The installer runs this for you inside the cluster. |
 
-Step by step: [Install Hatchyard](docs/install.md).
+Step by step: [Install Hatchyard](docs/install.md). To see it all work, follow the [demo](docs/demo.md). Maintainers: [Releasing](docs/releasing.md).
 
 ## Connecting your AI
 

@@ -5,13 +5,25 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
 
 ## What you need
 
-- A Linux box with a public IP address. You need root, so you can use `sudo`.
-- A domain name you control. This guide uses `example.com`; use yours.
-- DNS records that point at the box's public IP address:
-  - `yard.example.com` (the gateway), and
-  - one for each tool you plan to add: `gitea.example.com`,
-    `jenkins.example.com`, `argocd.example.com`.
-  - Or one wildcard record, `*.example.com`, which covers all of them.
+- A fresh Ubuntu 24.04 box with a public IP address, and root (or `sudo`).
+  2 vCPU and 8 GB of memory is enough for the gateway with Gitea, Jenkins and
+  ArgoCD all installed; that size was tested. A DigitalOcean droplet is one
+  example; any host works.
+- Ports 80 and 443 open to the internet. Port 80 is needed to get
+  certificates, and it redirects to HTTPS afterwards. Keep 6443 (the
+  Kubernetes API) closed to the internet.
+- A name for the box. Either:
+  - **A domain you control.** This guide uses `example.com`; use yours. Point
+    these records at the box's public IP address: `yard.example.com` (the
+    gateway), and one for each tool you plan to add (`gitea.example.com`,
+    `jenkins.example.com`, `argocd.example.com`), or one wildcard record,
+    `*.example.com`, which covers all of them. Make the records first; the
+    certificates can only be issued once the names point at the box.
+  - **No domain at all.** Use the box's IP address with `sslip.io`, a free
+    service that turns `<ip>.sslip.io` into that IP. Pass
+    `--domain 203.0.113.10.sslip.io` and the gateway is at
+    `yard.203.0.113.10.sslip.io`, Gitea at `gitea.203.0.113.10.sslip.io`, and
+    so on. Certificates work the same way. This was tested end to end.
 - Kubernetes 1.30 or newer (k3s installed by Hatchyard already is). This only
   matters with `--kubeconfig` and a cluster of your own: Jenkins limits what
   its build pipeline may do outside its namespace with a
@@ -19,15 +31,60 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
   `hatchyard add jenkins` stops there with
   `jenkins needs Kubernetes 1.30 or newer (it uses a ValidatingAdmissionPolicy); this cluster does not have it.`
 
-Make the DNS records first. The certificates (HTTPS) can only be issued once
-the names point at the box.
-
 Installing Kubernetes needs Linux. On another system, `up` stops with:
 `Installing Kubernetes needs Linux. On this machine, pass --kubeconfig for an existing cluster.`
 
 ## Get the program
 
-The release download is not live yet, so for now build `hatchyard` from source.
+One line, on the box. It downloads a release, checks it, installs `hatchyard`,
+and, because of the arguments after `--`, runs `hatchyard up` for you (as root,
+through `sudo`):
+
+```sh
+curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
+```
+
+The site hatchyard.dev is not live yet. Until it is, take the same script from
+GitHub; it is the same file:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/main/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+```
+
+With no arguments, the script only installs the program and prints what to run
+next. Settings, as environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `HATCHYARD_VERSION` | Install this release (for example `v0.1.0`) instead of the latest. |
+| `HATCHYARD_DOWNLOAD_URL` | Take the files from this address instead of GitHub: a mirror, or a box with no internet. It must be https. |
+| `HATCHYARD_BIN_DIR` | Install here instead of `/usr/local/bin`. |
+
+If the download says there is no release yet, build from source (below).
+
+## Check a release
+
+The installer checks the download against `SHA256SUMS`. If `cosign` is
+installed it also checks the signature on that file. You can do both by hand.
+Download `SHA256SUMS`, `SHA256SUMS.sigstore.json` and the binary from the
+[release page](https://github.com/hatch-work/hatchyard/releases), then in that
+folder:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/hatch-work/hatchyard/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+```
+
+The first command checks each file against `SHA256SUMS`. The second checks that
+`SHA256SUMS` was signed by this repository's release workflow. The gateway
+image is signed too; see [Releasing](releasing.md).
+
+## Build from source
+
 You need Go 1.27 or newer.
 
 ```sh
@@ -37,14 +94,11 @@ go build -o hatchyard ./cmd/hatchyard
 sudo install hatchyard /usr/local/bin/
 ```
 
-A one-line installer will replace these steps.
-
 **Important:** a build from source is a development build. It does not know
 which gateway image to install, so `up` stops with "This is a development build
 of hatchyard, so it does not know which gateway image to install. Name one with
---gateway-image". There is no published gateway image yet, so a complete
-install cannot work until the first release publishes it. Until then, this guide
-shows what the install will look like.
+--gateway-image". Name a gateway image you built or took from a release, for
+example `--gateway-image ghcr.io/hatch-work/hatchyard@sha256:...`.
 
 ## Install the gateway
 
@@ -173,7 +227,7 @@ hatchyard upgrade
 ```
 
 With no name, this updates the gateway. On a machine where `hatchyard up`
-installed Kubernetes (k3s), it also refreshes the HTTPS settings in Traefik, so a
+installed Kubernetes (k3s), it refreshes the HTTPS settings in Traefik, so a
 newer version can bring in setting changes. It also tells you which tools have a
 newer version. To upgrade a tool:
 
@@ -247,4 +301,5 @@ setup is done, so they do not stay in the cluster.
 
 ## Next
 
-Give your AI a key: [Connect your AI](connect-your-ai.md).
+Give your AI a key: [Connect your AI](connect-your-ai.md). To see the whole
+stack work, follow the [demo](demo.md).
