@@ -103,7 +103,7 @@ func TestOwnerDeclinesAndRevokes(t *testing.T) {
 	team := f.team(t)
 	ref := appRef(gwInstallID, appID)
 	creds := f.admin.do("GET", "/credentials", nil).Body.String()
-	if !strings.Contains(creds, "/credentials/"+bossCred+"/decline") || !strings.Contains(creds, " box (127.0.0.1:") {
+	if !strings.Contains(creds, "/credentials/"+bossCred+"/decline") || !strings.Contains(creds, " box") || strings.Contains(creds, "127.0.0.1") {
 		t.Fatalf("owner's page: %s", creds)
 	}
 	if rec := f.admin.do("POST", "/credentials/"+bossCred+"/decline", url.Values{"csrf": {f.admin.csrf("/credentials")}, "app": {ref}}); rec.Code != http.StatusOK {

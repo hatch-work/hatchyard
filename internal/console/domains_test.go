@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -10,33 +11,47 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // serverIP is the fake stack's public address in these tests.
 const serverIP = "93.184.216.34"
 
-// fakeNames answers the console's lookups and certificate probes.
+// fakeNames answers the console's lookups, TXT lookups and certificate
+// probes. A name with no entry of its own resolves through a "*.<parent>"
+// entry, as a wildcard record does.
 type fakeNames struct {
-	mu      sync.Mutex
-	names   map[string][]string
-	certs   map[string]bool
-	probed  []string
-	lookups []string
+	mu     sync.Mutex
+	names  map[string][]string
+	txts   map[string][]string
+	certs  map[string]bool
+	probed []string
 }
 
 func (d *fakeNames) install(s *Server) {
 	s.lookupIP = func(_ context.Context, host string) ([]netip.Addr, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		d.lookups = append(d.lookups, host)
+		addrs, ok := d.names[host]
+		if _, parent, cut := strings.Cut(host, "."); !ok && cut {
+			addrs = d.names["*."+parent]
+		}
 		var out []netip.Addr
-		for _, a := range d.names[host] {
+		for _, a := range addrs {
 			out = append(out, netip.MustParseAddr(a))
 		}
 		if len(out) == 0 {
 			return nil, errors.New("no such host")
 		}
 		return out, nil
+	}
+	s.lookupTXT = func(_ context.Context, name string) ([]string, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if v, ok := d.txts[name]; ok {
+			return v, nil
+		}
+		return nil, errors.New("no such record")
 	}
 	s.probeCert = func(_ context.Context, host string) bool {
 		d.mu.Lock()
@@ -52,10 +67,22 @@ func (d *fakeNames) set(host string, addrs ...string) {
 	d.mu.Unlock()
 }
 
+func (d *fakeNames) txt(name string, values ...string) {
+	d.mu.Lock()
+	d.txts[name] = values
+	d.mu.Unlock()
+}
+
+func (d *fakeNames) probes() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.probed)
+}
+
 func newDomainTeam(t *testing.T) (*appTeam, *fakeNames, string) {
 	t.Helper()
 	f := newAppTeam(t)
-	d := &fakeNames{names: map[string][]string{"127.0.0.1": {serverIP}}, certs: map[string]bool{"status.example.test": true}}
+	d := &fakeNames{names: map[string][]string{"127.0.0.1": {serverIP}}, txts: map[string][]string{}, certs: map[string]bool{"status.example.test": true}}
 	d.install(f.e.srv)
 	code, appID := installApp(f.admin, f.adminIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}})
 	if code != http.StatusSeeOther {
@@ -65,6 +92,27 @@ func newDomainTeam(t *testing.T) (*appTeam, *fakeNames, string) {
 	f.g.apps[0].State, f.g.apps[0].Placed, f.g.apps[0].Hosts = "running", true, []string{"status.example.test"}
 	f.g.mu.Unlock()
 	return f, d, appID
+}
+
+// teamToken is the team's TXT proof token.
+func teamToken(t *testing.T, f *appTeam) string {
+	t.Helper()
+	tok, err := f.e.store.TeamDomainToken(f.team(t), f.e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+type domainPoster struct {
+	b    *browser
+	base string
+	tok  string
+}
+
+func (p domainPoster) post(action, host string) (int, string) {
+	rec := p.b.do("POST", p.base, url.Values{"csrf": {p.tok}, "action": {action}, "host": {host}})
+	return rec.Code, rec.Body.String()
 }
 
 func TestAppDomainAddCheckAndRemove(t *testing.T) {
@@ -80,17 +128,12 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 	if strings.Contains(body, serverIP) {
 		t.Fatal("the domains page shows the server's IP before a domain is being added")
 	}
-
-	tok := f.dev.csrf(base)
-	post := func(action, host string) (int, string) {
-		rec := f.dev.do("POST", base, url.Values{"csrf": {tok}, "action": {action}, "host": {host}})
-		return rec.Code, rec.Body.String()
-	}
+	p := domainPoster{f.dev, base, f.dev.csrf(base)}
 
 	// Names the console refuses, before the gateway hears of them.
 	for _, bad := range []string{"", "localhost", "metadata.google.internal", "169.254.169.254", "10.0.0.1.sslip.io",
 		"*.acme.org", "hatchyard.acme.org", "status.example.test", "a b.acme.org", "acme", "x.test", "console.example.test"} {
-		if code, _ := post("add", bad); code != http.StatusBadRequest {
+		if code, _ := p.post("add", bad); code != http.StatusBadRequest {
 			t.Errorf("add %q: %d, want 400", bad, code)
 		}
 	}
@@ -98,35 +141,52 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 		t.Fatal("a refused name reached the gateway")
 	}
 
-	// Add: the record to create, with the server's IP, and Check DNS.
-	code, body := post("add", "Status.Acme.org.")
-	if code != http.StatusOK || !strings.Contains(body, serverIP) || !strings.Contains(body, "status.acme.org") || !strings.Contains(body, `value="check"`) {
+	// Add: the A record with the server's IP, the TXT record with the
+	// team's token, and Check DNS.
+	token := teamToken(t, f)
+	code, body := p.post("add", "Status.Acme.org.")
+	if code != http.StatusOK || !strings.Contains(body, serverIP) || !strings.Contains(body, "_hatchyard-verify.status.acme.org") ||
+		!strings.Contains(body, token) || !strings.Contains(body, `value="check"`) {
 		t.Fatalf("add: %d\n%s", code, body)
 	}
 	if len(f.g.hostSets) != 0 || len(f.g.queued) != 1 {
 		t.Fatal("adding changed the stack before DNS was checked")
 	}
 
-	// The name points elsewhere: nothing changes.
-	d.set("status.acme.org", "198.51.100.200")
-	code, body = post("check", "status.acme.org")
-	if code != http.StatusOK || !strings.Contains(body, "points somewhere other than this server") || len(f.g.hostSets) != 0 {
-		t.Fatalf("check elsewhere: %d\n%s", code, body)
+	// It points somewhere private: nothing changes, and the private
+	// answer is never shown.
+	d.set("status.acme.org", "10.1.2.3")
+	d.txt("_hatchyard-verify.status.acme.org", token)
+	code, body = p.post("check", "status.acme.org")
+	if code != http.StatusOK || !strings.Contains(body, "points somewhere else") || strings.Contains(body, "10.1.2.3") || len(f.g.hostSets) != 0 {
+		t.Fatalf("check private: %d\n%s", code, body)
 	}
 	// Half of it elsewhere (an old AAAA record) is still a mismatch.
-	d.set("status.acme.org", serverIP, "2001:db8::1")
-	if code, body = post("check", "status.acme.org"); len(f.g.hostSets) != 0 {
+	d.set("status.acme.org", serverIP, "2606:4700::1")
+	if code, body = p.post("check", "status.acme.org"); len(f.g.hostSets) != 0 {
 		t.Fatalf("check half: %d\n%s", code, body)
 	}
 
-	// It points here: the domain is kept on the app and the app deployed.
+	// It points here, but the TXT proof is missing or wrong: nothing
+	// changes. A co-tenant on the same IP cannot claim the name.
 	d.set("status.acme.org", serverIP)
-	code, body = post("check", "status.acme.org")
+	d.txt("_hatchyard-verify.status.acme.org", "hatchyard-verify-someone-else")
+	code, body = p.post("check", "status.acme.org")
+	if code != http.StatusOK || !strings.Contains(body, "_hatchyard-verify.status.acme.org") || !strings.Contains(body, "proves the name is yours") || len(f.g.hostSets) != 0 {
+		t.Fatalf("check without proof: %d\n%s", code, body)
+	}
+
+	// Both: the domain is kept on the app and the app deployed.
+	d.txt("_hatchyard-verify.status.acme.org", "some other record", token)
+	code, body = p.post("check", "status.acme.org")
 	if code != http.StatusOK || !strings.Contains(body, "is added to status") {
 		t.Fatalf("check: %d\n%s", code, body)
 	}
 	if len(f.g.hostSets) != 1 || !slices.Equal(f.g.hostSets[0], []string{"status.acme.org"}) {
 		t.Fatalf("host sets %v", f.g.hostSets)
+	}
+	if ok, _ := f.e.store.DomainVerified(f.team(t), "status.acme.org"); !ok {
+		t.Fatal("the proof is not kept")
 	}
 	last := f.g.queued[len(f.g.queued)-1]
 	if last.Kind != "recipe" || last.Action != "upgrade" || last.App != appID {
@@ -140,93 +200,243 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 	f.g.mu.Lock()
 	f.g.apps[0].Hosts = []string{"status.example.test", "status.acme.org"}
 	f.g.mu.Unlock()
-	body = f.dev.do("GET", base, nil).Body.String()
-	if !strings.Contains(body, "Waiting for the certificate") {
+	if body = f.dev.do("GET", base, nil).Body.String(); !strings.Contains(body, "Waiting for the certificate") {
 		t.Fatalf("no waiting certificate:\n%s", body)
 	}
 	d.mu.Lock()
 	d.certs["status.acme.org"] = true
-	probed := slices.Clone(d.probed)
 	d.mu.Unlock()
-	if !slices.Contains(probed, "status.acme.org") {
-		t.Fatalf("probed %v", probed)
-	}
+	f.e.clock.Advance(certCacheFor + time.Second)
 	if body = f.dev.do("GET", base, nil).Body.String(); strings.Count(body, "Certificate issued") != 2 {
 		t.Fatalf("certificates:\n%s", body)
 	}
 
-	// A second app may not take it.
-	if code, _ := post("add", "status.acme.org"); code != http.StatusBadRequest {
+	// A second add of it is refused.
+	if code, _ := p.post("add", "status.acme.org"); code != http.StatusBadRequest {
 		t.Fatalf("add again: %d", code)
 	}
 
-	// Remove: the list without it, and a deploy.
+	// Remove: the list without it, a deploy, and the proof forgotten.
 	queued := len(f.g.queued)
-	code, body = post("remove", "status.acme.org")
+	code, body = p.post("remove", "status.acme.org")
 	if code != http.StatusOK || len(f.g.hostSets) != 2 || len(f.g.hostSets[1]) != 0 || len(f.g.queued) != queued+1 {
 		t.Fatalf("remove: %d %v\n%s", code, f.g.hostSets, body)
 	}
-	// Only a domain of the app's own can be removed.
-	if code, _ := post("remove", "status.example.test"); code != http.StatusBadRequest {
+	if ok, _ := f.e.store.DomainVerified(f.team(t), "status.acme.org"); ok {
+		t.Fatal("the proof outlived the removal")
+	}
+	// Until the deploy, the app still serves it: it shows as removing,
+	// with a retry, and not among the active names.
+	if !strings.Contains(body, "Being removed") || !strings.Contains(body, `value="retry"`) || strings.Count(body, "Certificate issued") != 1 {
+		t.Fatalf("removing:\n%s", body)
+	}
+	queued = len(f.g.queued)
+	if code, body = p.post("retry", "status.acme.org"); code != http.StatusOK || len(f.g.queued) != queued+1 {
+		t.Fatalf("retry: %d\n%s", code, body)
+	}
+	// Only a domain of the app's own can be removed, and only one being
+	// removed retried.
+	if code, _ := p.post("remove", "status.example.test"); code != http.StatusBadRequest {
 		t.Fatalf("remove a platform host: %d", code)
+	}
+	if code, _ := p.post("retry", "status.example.test"); code != http.StatusBadRequest {
+		t.Fatalf("retry a platform host: %d", code)
+	}
+
+	// Adding it back means proving it again: without the TXT record, no.
+	f.g.mu.Lock()
+	f.g.apps[0].Hosts = []string{"status.example.test"}
+	f.g.mu.Unlock()
+	d.txt("_hatchyard-verify.status.acme.org")
+	if code, body = p.post("check", "status.acme.org"); len(f.g.hostSets) != 2 {
+		t.Fatalf("re-add without proof: %d\n%s", code, body)
+	}
+	// With it, yes: the third change of the name today.
+	d.txt("_hatchyard-verify.status.acme.org", token)
+	if code, body = p.post("check", "status.acme.org"); len(f.g.hostSets) != 3 {
+		t.Fatalf("re-add: %d\n%s", code, body)
+	}
+	// A fourth change of the same name today is refused, in plain words.
+	code, body = p.post("remove", "status.acme.org")
+	if code != http.StatusTooManyRequests || !strings.Contains(body, "3 times") || !strings.Contains(body, "Let&#39;s Encrypt") || len(f.g.hostSets) != 3 {
+		t.Fatalf("fourth change: %d\n%s", code, body)
+	}
+	f.e.clock.Advance(25 * time.Hour)
+	f.dev.mustSignIn("dev@example.test", "a long test password")
+	p.tok = f.dev.csrf(base)
+	if code, _ := p.post("remove", "status.acme.org"); code != http.StatusOK || len(f.g.hostSets) != 4 {
+		t.Fatalf("a day later: %d", code)
 	}
 }
 
-// A contributor sees the domains but not the server's IP, and cannot add
-// or remove one.
+// At most 10 domains a day on one stack.
+func TestDomainAddsPerStackPerDay(t *testing.T) {
+	f, d, appID := newDomainTeam(t)
+	for i := 0; i < maxDomainAddsPerDay; i++ {
+		if err := f.e.store.RecordDomainChange(gwInstallID, fmt.Sprintf("d%d.acme.org", i), "add", f.e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "/installs/" + f.devIn + "/apps/" + appID + "/domains"
+	p := domainPoster{f.dev, base, f.dev.csrf(base)}
+	d.set("new.acme.org", serverIP)
+	d.txt("_hatchyard-verify.new.acme.org", teamToken(t, f))
+	for _, action := range []string{"add", "check"} {
+		code, body := p.post(action, "new.acme.org")
+		if code != http.StatusTooManyRequests || !strings.Contains(body, "10 domains in the last 24 hours") || strings.Contains(body, serverIP) {
+			t.Fatalf("%s: %d\n%s", action, code, body)
+		}
+	}
+	if len(f.g.hostSets) != 0 {
+		t.Fatal("the limit let a domain through")
+	}
+	f.e.clock.Advance(25 * time.Hour)
+	f.dev.mustSignIn("dev@example.test", "a long test password")
+	p.tok = f.dev.csrf(base)
+	if code, _ := p.post("check", "new.acme.org"); code != http.StatusOK || len(f.g.hostSets) != 1 {
+		t.Fatalf("a day later: %d", code)
+	}
+}
+
+// One page view probes at most 3 certificates, and an answer is kept 10
+// minutes.
+func TestCertificateProbesAreCappedAndCached(t *testing.T) {
+	f, d, appID := newDomainTeam(t)
+	hosts := []string{"a.acme.org", "b.acme.org", "c.acme.org", "d.acme.org", "e.acme.org"}
+	f.g.mu.Lock()
+	f.g.apps[0].Hosts = hosts
+	f.g.mu.Unlock()
+	page := "/installs/" + f.conIn + "/apps/" + appID + "/domains"
+	f.con.do("GET", page, nil)
+	if n := len(d.probes()); n != maxProbesPerView {
+		t.Fatalf("first view probed %d", n)
+	}
+	body := f.con.do("GET", page, nil).Body.String()
+	if n := len(d.probes()); n != len(hosts) {
+		t.Fatalf("second view: %d probes in all", n)
+	}
+	if strings.Contains(body, "Not checked yet") {
+		t.Fatal("a cached host shows as not checked")
+	}
+	f.con.do("GET", page, nil)
+	if n := len(d.probes()); n != len(hosts) {
+		t.Fatalf("cached answers were probed again: %d", n)
+	}
+	f.e.clock.Advance(certCacheFor + time.Second)
+	f.con.do("GET", page, nil)
+	if n := len(d.probes()); n != len(hosts)+maxProbesPerView {
+		t.Fatalf("after 10 minutes: %d", n)
+	}
+}
+
+// A contributor sees the domains but not the server's IP or the team's
+// token, and cannot add or remove one.
 func TestContributorCannotChangeDomains(t *testing.T) {
 	f, d, appID := newDomainTeam(t)
 	d.set("status.acme.org", serverIP)
+	token := teamToken(t, f)
+	d.txt("_hatchyard-verify.status.acme.org", token)
 	base := "/installs/" + f.conIn + "/apps/" + appID + "/domains"
 	page := f.con.do("GET", base, nil)
-	if body := page.Body.String(); page.Code != http.StatusOK || strings.Contains(body, serverIP) || strings.Contains(body, `value="add"`) {
+	if body := page.Body.String(); page.Code != http.StatusOK || strings.Contains(body, serverIP) || strings.Contains(body, token) || strings.Contains(body, `value="add"`) {
 		t.Fatalf("contributor page: %d\n%s", page.Code, body)
 	}
 	tok := f.con.csrf(base)
-	for _, action := range []string{"add", "check", "remove"} {
+	for _, action := range []string{"add", "check", "remove", "retry"} {
 		rec := f.con.do("POST", base, url.Values{"csrf": {tok}, "action": {action}, "host": {"status.acme.org"}})
 		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), serverIP) {
 			t.Errorf("contributor %s: %d", action, rec.Code)
 		}
 	}
-	if rec := f.con.do("POST", "/installs/"+f.conIn+"/domain", url.Values{"csrf": {tok}, "base": {"apps.acme.org"}}); rec.Code != http.StatusForbidden {
-		t.Errorf("contributor base domain: %d", rec.Code)
+	for _, action := range []string{"", "check"} {
+		if rec := f.con.do("POST", "/installs/"+f.conIn+"/domain", url.Values{"csrf": {tok}, "action": {action}, "base": {"apps.acme.org"}}); rec.Code != http.StatusForbidden {
+			t.Errorf("contributor base domain %q: %d", action, rec.Code)
+		}
 	}
-	if body := f.con.do("GET", "/installs/"+f.conIn+"/edit", nil).Body.String(); strings.Contains(body, serverIP) {
-		t.Error("the contributor's settings show the server's IP")
+	if body := f.con.do("GET", "/installs/"+f.conIn+"/edit", nil).Body.String(); strings.Contains(body, serverIP) || strings.Contains(body, token) {
+		t.Error("the contributor's settings show the server's IP or the token")
 	}
 	if len(f.g.hostSets) != 0 {
 		t.Fatal("a contributor changed the stack")
 	}
 }
 
-// With a base domain, a new app also gets <app>.<base>, and the settings
-// show admins and developers the wildcard record.
+// A base domain is used only once the team's TXT proof and the wildcard
+// record are both checked; then a new app also gets <app>.<base>.
 func TestBaseDomain(t *testing.T) {
-	f, _, _ := newDomainTeam(t)
+	f, d, _ := newDomainTeam(t)
 	settings := "/installs/" + f.devIn + "/edit"
 	tok := f.dev.csrf(settings)
+	post := func(form url.Values) (int, string) {
+		form.Set("csrf", tok)
+		rec := f.dev.do("POST", "/installs/"+f.devIn+"/domain", form)
+		return rec.Code, rec.Body.String()
+	}
 	for _, bad := range []string{"*.acme.org", "localhost", "10.0.0.1.sslip.io", "hatchyard.acme.org", "example.test"} {
-		if rec := f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {tok}, "base": {bad}}); rec.Code != http.StatusBadRequest {
-			t.Errorf("base %q: %d", bad, rec.Code)
+		if code, _ := post(url.Values{"base": {bad}}); code != http.StatusBadRequest {
+			t.Errorf("base %q: %d", bad, code)
 		}
 	}
-	rec := f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {tok}, "base": {"Apps.Acme.org"}})
-	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || !strings.Contains(body, serverIP) {
-		t.Fatalf("set base: %d\n%s", rec.Code, body)
+	token := teamToken(t, f)
+	code, body := post(url.Values{"base": {"Apps.Acme.org"}})
+	if code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || !strings.Contains(body, serverIP) ||
+		!strings.Contains(body, "_hatchyard-verify.apps.acme.org") || !strings.Contains(body, token) || !strings.Contains(body, "Not in use yet") {
+		t.Fatalf("set base: %d\n%s", code, body)
 	}
-	if code, _ := installApp(f.dev, f.devIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"web"}, "size": {"small"}}); code != http.StatusSeeOther {
-		t.Fatalf("install: %d", code)
+	install := func(name string) []string {
+		t.Helper()
+		if code, msg := installApp(f.dev, f.devIn, url.Values{"recipe": {"uptime-kuma"}, "name": {name}, "size": {"small"}}); code != http.StatusSeeOther {
+			t.Fatalf("install %s: %d %s", name, code, msg)
+		}
+		return f.g.appInputs[len(f.g.appInputs)-1].ExtraHosts
 	}
-	in := f.g.appInputs[len(f.g.appInputs)-1]
-	if !slices.Equal(in.ExtraHosts, []string{"web.apps.acme.org"}) {
-		t.Fatalf("extra hosts %v", in.ExtraHosts)
+	// Unchecked: no names under it.
+	if hs := install("web0"); len(hs) != 0 {
+		t.Fatalf("an unchecked base domain gave %v", hs)
 	}
-	// Cleared, new apps get none.
-	f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {tok}, "base": {""}})
-	installApp(f.dev, f.devIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"web2"}, "size": {"small"}})
-	if in := f.g.appInputs[len(f.g.appInputs)-1]; len(in.ExtraHosts) != 0 {
-		t.Fatalf("extra hosts after clearing %v", in.ExtraHosts)
+	// The wildcard without the proof, then the proof without the wildcard.
+	d.set("*.apps.acme.org", serverIP)
+	if code, body = post(url.Values{"action": {"check"}}); !strings.Contains(body, "proves the domain is yours") || strings.Contains(body, "New apps also get") {
+		t.Fatalf("check without proof: %d\n%s", code, body)
+	}
+	d.set("*.apps.acme.org")
+	d.txt("_hatchyard-verify.apps.acme.org", token)
+	if code, body = post(url.Values{"action": {"check"}}); !strings.Contains(body, "do not resolve yet") {
+		t.Fatalf("check without wildcard: %d\n%s", code, body)
+	}
+	if hs := install("web1"); len(hs) != 0 {
+		t.Fatalf("a half-checked base domain gave %v", hs)
+	}
+	// Both.
+	d.set("*.apps.acme.org", serverIP)
+	if code, body = post(url.Values{"action": {"check"}}); code != http.StatusOK || !strings.Contains(body, "New apps also get") {
+		t.Fatalf("check: %d\n%s", code, body)
+	}
+	if hs := install("web"); !slices.Equal(hs, []string{"web.apps.acme.org"}) {
+		t.Fatalf("extra hosts %v", hs)
+	}
+	// Changed, it must be checked again; cleared, new apps get none.
+	post(url.Values{"base": {"other.acme.org"}})
+	if hs := install("web2"); len(hs) != 0 {
+		t.Fatalf("a changed base domain gave %v", hs)
+	}
+	if ok, _ := f.e.store.DomainVerified(f.team(t), "apps.acme.org"); ok {
+		t.Fatal("the old base domain's proof outlived the change")
+	}
+	post(url.Values{"base": {""}})
+	if hs := install("web3"); len(hs) != 0 {
+		t.Fatalf("extra hosts after clearing %v", hs)
+	}
+}
+
+// The credential approval page names a stack by its domain, never by an
+// sslip.io address.
+func TestStackLabel(t *testing.T) {
+	if got := stackLabel("https://yard.203.0.113.7.sslip.io"); strings.Contains(got, "203") {
+		t.Fatalf("sslip label %q", got)
+	}
+	if got := stackLabel("https://yard.acme.org"); got != "acme.org" {
+		t.Fatalf("label %q", got)
 	}
 }
 

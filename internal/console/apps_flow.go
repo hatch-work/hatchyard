@@ -263,6 +263,25 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		again(http.StatusBadRequest, bad+" Nothing was installed.")
 		return
 	}
+	// The name under the stack's base domain: only one the team proved it
+	// owns, and within the stack's limits on new domains.
+	extra, bad := baseDomainHosts(in, rec, name)
+	if bad != "" {
+		again(http.StatusBadRequest, bad+" Nothing was installed.")
+		return
+	}
+	for _, h := range extra {
+		if ok, err := s.store.DomainVerified(m.TeamID, h); err != nil {
+			panic(err)
+		} else if !ok {
+			again(http.StatusConflict, "Your team has not proved it owns "+in.BaseDomain+". Check its records in the stack's settings, or clear the base domain. Nothing was installed.")
+			return
+		}
+		if msg := s.domainLimit(in, h, true); msg != "" {
+			again(http.StatusTooManyRequests, "The app would also answer at "+h+", but: "+msg+" Or clear the stack's base domain for now.")
+			return
+		}
+	}
 	c, ok := s.installClient(in)
 	if !ok {
 		again(http.StatusInternalServerError, keyUnreadable)
@@ -274,11 +293,16 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 	// Then write: the app record on the stack, the team's record, the
 	// bindings, the values, the console's rows, the queue.
 	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: rec.Name, Size: size, Config: cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
-		ExtraHosts: baseDomainHosts(in, rec, name)})
+		ExtraHosts: extra})
 	if err != nil {
 		status, msg := appGatewayProblem(err)
 		again(status, msg+" Nothing was installed.")
 		return
+	}
+	for _, h := range extra {
+		if err := s.store.RecordDomainChange(in.InstallID, h, "add", s.now()); err != nil {
+			panic(err)
+		}
 	}
 	if !isInstallID(a.ID) {
 		again(http.StatusBadGateway, "The gateway recorded the app but answered in a way this console does not understand. Look at the stack's apps.")
@@ -695,9 +719,14 @@ func (s *Server) ownerRows(r *http.Request, bs []vault.Binding) []waitRow {
 		if stack, app, ok := parseAppRef(b.AppRef); ok {
 			if sa, err := s.store.StackApp(m.TeamID, stack, app); err == nil {
 				row.App = sa.AppName
-				row.Stack = hostOf(sa.URL)
+				// By its domain or name, never by an address that holds the
+				// server's IP.
+				row.Stack = stackLabel(sa.URL)
 				if in, ok := s.teamConnection(m.TeamID, sa); ok {
-					row.Stack = in.Name + " (" + hostOf(in.URL) + ")"
+					row.Stack = in.Name
+					if d, ipBased := stackDomainOf(in.URL); !ipBased {
+						row.Stack += " (" + d + ")"
+					}
 				}
 			}
 		}
@@ -706,12 +735,13 @@ func (s *Server) ownerRows(r *http.Request, bs []vault.Binding) []waitRow {
 	return out
 }
 
-func hostOf(u string) string {
-	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
-	if i := strings.IndexByte(u, '/'); i >= 0 {
-		u = u[:i]
+// stackLabel names a stack by its domain, or as "a stack without a domain"
+// when its address is made from its IP.
+func stackLabel(gwURL string) string {
+	if d, ipBased := stackDomainOf(gwURL); !ipBased {
+		return d
 	}
-	return u
+	return "a stack without a domain"
 }
 
 func (s *Server) credentialApprove(w http.ResponseWriter, r *http.Request, c *vault.Credential) {

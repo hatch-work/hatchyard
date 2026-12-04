@@ -52,7 +52,8 @@ type installRow struct {
 	// IPBased says the stack's address embeds its IP (an sslip.io name or
 	// a bare address); the pages then recommend a domain.
 	IPBased bool
-	// BaseDomain is where new apps also get <app>.<base>.
+	// BaseDomain is where new apps also get <app>.<base>: set only once
+	// the base domain is verified.
 	BaseDomain string
 	URL        string // site admins only
 	Install    string // site admins only: the gateway's install id
@@ -77,8 +78,11 @@ type requestRow struct {
 
 func rowOf(in Install) installRow {
 	domain, ipBased := stackDomainOf(in.URL)
-	row := installRow{ID: in.ID, Name: in.Name, Added: day(in.CreatedAt), IPBased: ipBased, BaseDomain: in.BaseDomain,
+	row := installRow{ID: in.ID, Name: in.Name, Added: day(in.CreatedAt), IPBased: ipBased,
 		URL: in.URL, Install: in.InstallID}
+	if in.BaseVerified {
+		row.BaseDomain = in.BaseDomain
+	}
 	if !ipBased {
 		row.Domain = domain
 	}
@@ -407,27 +411,28 @@ func (s *Server) installEditPage(w http.ResponseWriter, r *http.Request, in *Ins
 }
 
 func (s *Server) renderInstallEdit(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, name string) {
-	s.renderSettings(w, r, status, in, errMsg, "", name)
+	s.renderSettings(w, r, status, in, errMsg, "", name, nil)
 }
 
 func (s *Server) renderInstallEditNotice(w http.ResponseWriter, r *http.Request, in *Install, notice string) {
-	s.renderSettings(w, r, http.StatusOK, in, "", notice, in.Name)
+	s.renderSettings(w, r, http.StatusOK, in, "", notice, in.Name, nil)
 }
 
 // renderSettings draws the stack's settings: its name, and for admins and
-// developers its base domain with the wildcard record it needs (the one
-// other place the server's IP is shown).
-func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, notice, name string) {
+// developers its base domain with the records it needs (the wildcard A
+// record, one other place the server's IP is shown, and the team's TXT
+// proof). checked is a record just checked, with what the check found.
+func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, notice, name string, checked *dnsRecord) {
 	st := stateOf(r)
 	row := rowOf(*in)
 	p := page{Title: "Settings of " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name,
 		CanDeploy: s.canDeploy(r)}
 	if p.CanDeploy {
-		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain}
-		if in.BaseDomain != "" {
+		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain, BaseVerified: in.BaseVerified, Record: checked}
+		if in.BaseDomain != "" && checked == nil {
 			ctx, cancel := context.WithTimeout(r.Context(), dnsTimeout)
 			defer cancel()
-			p.Domains.Record = s.recordFor(ctx, in, in.BaseDomain, "*."+in.BaseDomain)
+			p.Domains.Record = s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain)
 		}
 	}
 	s.render(w, status, "install_edit", p)

@@ -27,24 +27,30 @@ type Install struct {
 	// new apps also get <app>.<base> (a wildcard DNS record points it at
 	// the server). Checked with recipes.CheckExtraHost.
 	BaseDomain string
+	// BaseVerified says the team proved it owns BaseDomain (its TXT record)
+	// and that *.<base> points at the server. Until then no app gets a
+	// name under it.
+	BaseVerified bool
 }
 
 // installInsertColumns are the columns a new install is stored with; the
 // base domain is set later, in the stack's settings.
 const installInsertColumns = `id, account_id, name, url, install_id, sealed_key, created_at, pin_ip`
 
-const installColumns = installInsertColumns + `, base_domain`
+const installColumns = installInsertColumns + `, base_domain, base_verified`
 
 func scanInstall(row rowScanner) (Install, error) {
 	var in Install
 	var created string
-	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP, &in.BaseDomain); err != nil {
+	var verified int
+	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP, &in.BaseDomain, &verified); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Install{}, ErrNotFound
 		}
 		return Install{}, err
 	}
 	in.CreatedAt = parseTS(created)
+	in.BaseVerified = verified == 1
 	return in, nil
 }
 
@@ -101,9 +107,9 @@ func (s *Store) RenameInstall(accountID int64, id, name string) error {
 }
 
 // SetInstallBaseDomain sets (or, with "", clears) the base domain of one of
-// the account's installs.
-func (s *Store) SetInstallBaseDomain(accountID int64, id, base string) error {
-	res, err := s.db.Exec(`UPDATE installs SET base_domain = ? WHERE id = ? AND account_id = ?`, base, id, accountID)
+// the account's installs, and whether it is verified.
+func (s *Store) SetInstallBaseDomain(accountID int64, id, base string, verified bool) error {
+	res, err := s.db.Exec(`UPDATE installs SET base_domain = ?, base_verified = ? WHERE id = ? AND account_id = ?`, base, boolInt(verified), id, accountID)
 	if err != nil {
 		return err
 	}

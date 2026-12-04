@@ -131,7 +131,7 @@ func (s *Store) SetAppCreds(teamID int64, stackID, appID string, creds []appCred
 // checks each one's key (Server.sameConnection): the id and the address
 // alone prove nothing.
 func (s *Store) TeamInstallsAt(teamID int64, stackID, url string) ([]Install, error) {
-	rows, err := s.db.Query(`SELECT i.id, i.account_id, i.name, i.url, i.install_id, i.sealed_key, i.created_at, i.pin_ip, i.base_domain
+	rows, err := s.db.Query(`SELECT i.id, i.account_id, i.name, i.url, i.install_id, i.sealed_key, i.created_at, i.pin_ip, i.base_domain, i.base_verified
 		FROM installs i JOIN memberships m ON m.account_id = i.account_id
 		WHERE m.team_id = ? AND i.install_id = ? AND i.url = ? ORDER BY i.created_at, i.id`, teamID, stackID, url)
 	if err != nil {

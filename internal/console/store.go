@@ -215,6 +215,35 @@ CREATE TABLE app_credentials (
 -- A stack's base domain: new apps also answer at <app>.<base>.
 ALTER TABLE installs ADD COLUMN base_domain TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Proving a team owns a domain: a TXT record _hatchyard-verify.<name>
+-- holding the team's token. A proof is kept per team and name until the
+-- team takes the name off (an app's domain removed, a base domain changed).
+CREATE TABLE domain_tokens (
+  team_id    INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  token      TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE verified_domains (
+  team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  host        TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('host', 'base')),
+  verified_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, host)
+);
+-- Each domain added to or removed from an app, by stack (the gateway's
+-- install id): Let's Encrypt limits how often one server may ask.
+CREATE TABLE domain_changes (
+  stack_id TEXT NOT NULL,
+  host     TEXT NOT NULL,
+  action   TEXT NOT NULL CHECK (action IN ('add', 'remove')),
+  at       TEXT NOT NULL
+);
+CREATE INDEX domain_changes_stack ON domain_changes(stack_id, at);
+-- A base domain is used only once its TXT proof and its wildcard record
+-- were both checked.
+ALTER TABLE installs ADD COLUMN base_verified INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

@@ -20,8 +20,11 @@ package console
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -42,8 +45,6 @@ const (
 	// dnsTimeout bounds one DNS lookup; probeTimeout one certificate probe.
 	dnsTimeout   = 5 * time.Second
 	probeTimeout = 5 * time.Second
-	// maxProbes caps the certificate probes one page makes.
-	maxProbes = 12
 )
 
 // ipNameSuffixes are DNS services whose names are made from an IP address.
@@ -81,21 +82,51 @@ func platformDomain(in *Install) string {
 }
 
 // baseDomainHosts is the extra host a new app gets from its stack's base
-// domain: <app>.<base>, when the stack has one and the recipe serves a
-// public port.
-func baseDomainHosts(in *Install, rec *recipes.Recipe, name string) []string {
-	if in.BaseDomain == "" {
-		return nil
+// domain: <app>.<base>, when the stack has a verified one and the recipe
+// serves a public port. problem says why a name the form promised cannot
+// be given.
+func baseDomainHosts(in *Install, rec *recipes.Recipe, name string) (hosts []string, problem string) {
+	if in.BaseDomain == "" || !in.BaseVerified {
+		return nil, ""
 	}
 	public := false
 	for _, p := range rec.Run.Ports {
 		public = public || p.Public
 	}
-	host := name + "." + in.BaseDomain
-	if !public || recipes.CheckExtraHost(host, platformDomain(in)) != nil {
-		return nil
+	if !public {
+		return nil, ""
 	}
-	return []string{host}
+	host := name + "." + in.BaseDomain
+	if err := recipes.CheckExtraHost(host, platformDomain(in)); err != nil {
+		return nil, "The app would also answer at " + host + ", which cannot be used: " + sentence(err.Error()) + " Choose another name, or clear the stack's base domain."
+	}
+	return []string{host}, ""
+}
+
+// Let's Encrypt limits how many certificates one server may ask for, and
+// the whole stack shares one account, so the console limits domain changes.
+const (
+	// maxDomainAddsPerDay is how many domains one stack may add a day.
+	maxDomainAddsPerDay = 10
+	// maxHostChangesPerDay is how often one name may be added or removed
+	// on a stack a day.
+	maxHostChangesPerDay = 3
+)
+
+// domainLimit says, in plain words, why host may not be added (add) or
+// removed now, or "" when it may.
+func (s *Server) domainLimit(in *Install, host string, add bool) string {
+	adds, ofHost, err := s.store.DomainChangeCounts(in.InstallID, host, s.now().Add(-24*time.Hour))
+	if err != nil {
+		panic(err)
+	}
+	if add && adds >= maxDomainAddsPerDay {
+		return fmt.Sprintf("This stack has added %d domains in the last 24 hours, the most it may add in a day. Each new domain asks Let's Encrypt for a certificate, and Let's Encrypt limits how many one server may ask for. Try again tomorrow. Nothing was changed.", adds)
+	}
+	if ofHost >= maxHostChangesPerDay {
+		return fmt.Sprintf("%s was added or removed %d times on this stack in the last 24 hours, the most allowed in a day, so Let's Encrypt is not asked for it again. Try again tomorrow. Nothing was changed.", host, ofHost)
+	}
+	return ""
 }
 
 // cleanDomain lower-cases a typed domain and drops a trailing dot and a
@@ -212,6 +243,52 @@ func publicOnly(address string) error {
 	return nil
 }
 
+// --- certificate status, cached ---
+
+const (
+	// certCacheFor is how long a certificate probe's answer is kept, per
+	// host; maxProbesPerView is how many hosts one page view may probe.
+	certCacheFor     = 10 * time.Minute
+	maxProbesPerView = 3
+)
+
+type certEntry struct {
+	issued bool
+	at     time.Time
+}
+
+// certCache keeps certificate probe answers, so a page view (by anyone
+// who can see the app) probes at most a few hosts, each at most every 10
+// minutes.
+type certCache struct {
+	mu sync.Mutex
+	m  map[string]certEntry
+}
+
+func (c *certCache) get(host string, now time.Time) (bool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[host]
+	if !ok || now.Sub(e.at) >= certCacheFor {
+		return false, false
+	}
+	return e.issued, true
+}
+
+func (c *certCache) put(host string, issued bool, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]certEntry{}
+	}
+	for h, e := range c.m { // keep it small: drop stale answers
+		if now.Sub(e.at) >= certCacheFor {
+			delete(c.m, h)
+		}
+	}
+	c.m[host] = certEntry{issued: issued, at: now}
+}
+
 // --- the pages ---
 
 // domainRow is one host of an app on its domains page.
@@ -222,35 +299,49 @@ type domainRow struct {
 	Own bool
 	// Live says the app serves it now; otherwise it waits for a deploy.
 	Live bool
-	// Cert is "issued" or "waiting", for a live host.
+	// Cert is "issued", "waiting", or "" when not checked in this view.
 	Cert string
 }
 
-// dnsRecord is the record to create for a domain, and what a check found.
+// dnsRecord is what a new domain needs in DNS, and what a check found.
 type dnsRecord struct {
 	Host     string
 	Type     string // A, or AAAA for a server with only an IPv6 address
 	Name     string // the record's name: the host, or *.<base>
 	Value    string // the server's IP
 	IPv6     string // the server's IPv6 address, when it has one too
-	Checked  bool
-	Found    []string // what the name resolves to now
-	Problem  string
+	TXTName  string // _hatchyard-verify.<host or base>
+	TXTValue string // the team's token
+	Verified bool   // the team already proved it owns the name
 	Wildcard bool
+	Checked  bool
+	AOK      bool
+	TXTOK    bool
+	// Found is what the name resolves to now: public addresses only. A
+	// private answer (a split-horizon or internal zone) is never shown.
+	Found   []string
+	Problem string
 }
 
 // domainsInfo is what the domains page and the stack settings draw.
 type domainsInfo struct {
-	Hosts   []domainRow
-	Record  *dnsRecord
-	Host    string // the add form's value
-	CanEdit bool
-	Max     int
+	Hosts    []domainRow // served now or waiting for a deploy
+	Removing []domainRow // removed from the app, still served until a deploy
+	Record   *dnsRecord
+	Host     string // the add form's value
+	CanEdit  bool
+	Max      int
+	// BaseVerified, on the settings, says the base domain is in use.
+	BaseVerified bool
 }
 
-// recordFor is the DNS record that points name at the stack, or nil when
-// the console does not know the stack's public address.
-func (s *Server) recordFor(ctx context.Context, in *Install, host, name string) *dnsRecord {
+// verifyName is the TXT record that proves a team owns name.
+func verifyName(name string) string { return "_hatchyard-verify." + name }
+
+// recordFor is what pointing name at the stack takes, with the team's TXT
+// proof for host, or nil when the console does not know the stack's public
+// address.
+func (s *Server) recordFor(ctx context.Context, in *Install, teamID int64, host, name string) *dnsRecord {
 	rec := &dnsRecord{Host: host, Name: name, Wildcard: strings.HasPrefix(name, "*.")}
 	for _, a := range s.stackAddrs(ctx, in) {
 		switch {
@@ -266,31 +357,91 @@ func (s *Server) recordFor(ctx context.Context, in *Install, host, name string) 
 	if rec.Value == "" {
 		return nil
 	}
+	tok, err := s.store.TeamDomainToken(teamID, s.now())
+	if err != nil {
+		panic(err)
+	}
+	rec.TXTName, rec.TXTValue = verifyName(host), tok
+	if rec.Verified, err = s.store.DomainVerified(teamID, host); err != nil {
+		panic(err)
+	}
 	return rec
 }
 
-// checkDNS looks host up and says whether every address it has is the
+// lookupTXTRecords reads a name's TXT records, with a timeout. Tests
+// replace it (Server.lookupTXT).
+func (s *Server) lookupTXTRecords(ctx context.Context, name string) ([]string, error) {
+	if s.lookupTXT != nil {
+		return s.lookupTXT(ctx, name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
+	defer cancel()
+	res := s.resolver
+	if res == nil {
+		res = net.DefaultResolver
+	}
+	return res.LookupTXT(ctx, name)
+}
+
+// pointsHere looks name up and says whether every address it has is the
 // server's. Let's Encrypt may use any of them, so one elsewhere (an old
-// AAAA record, say) is a mismatch.
-func (s *Server) checkDNS(ctx context.Context, in *Install, rec *dnsRecord) bool {
-	rec.Checked = true
-	found, err := s.lookup(ctx, rec.Host)
-	if err != nil || len(found) == 0 {
-		rec.Problem = rec.Host + " does not resolve yet. Create the record below; a new record usually works within minutes, but some DNS providers take up to an hour."
-		return false
+// AAAA record, say) is a mismatch. Only public answers go into found.
+func (s *Server) pointsHere(ctx context.Context, in *Install, name string) (ok, resolved bool, found []string) {
+	addrs, err := s.lookup(ctx, name)
+	if err != nil || len(addrs) == 0 {
+		return false, false, nil
 	}
 	server := s.stackAddrs(ctx, in)
-	ok := true
-	for _, a := range found {
-		rec.Found = append(rec.Found, a.String())
+	ok = true
+	for _, a := range addrs {
 		if !slices.Contains(server, a) {
 			ok = false
 		}
+		if addrClass(a) == addrPublic && !slices.Contains(found, a.String()) {
+			found = append(found, a.String())
+		}
 	}
-	if !ok {
-		rec.Problem = rec.Host + " points somewhere other than this server. Change its records so they hold only the value below (remove any other A or AAAA record for it), then check again. An old answer can stay cached for a while."
+	return ok, true, found
+}
+
+// checkDNS checks a record: the name (or for a wildcard, a random name
+// under it) points only at the server, and the team's TXT proof is there,
+// unless the team proved the name before.
+func (s *Server) checkDNS(ctx context.Context, in *Install, rec *dnsRecord) bool {
+	rec.Checked = true
+	probe := rec.Host
+	if rec.Wildcard {
+		b := make([]byte, 6)
+		rand.Read(b)
+		probe = "hy" + hex.EncodeToString(b) + "." + rec.Host
 	}
-	return ok
+	ok, resolved, found := s.pointsHere(ctx, in, probe)
+	rec.AOK, rec.Found = ok, found
+	rec.TXTOK = rec.Verified
+	if !rec.TXTOK {
+		txts, _ := s.lookupTXTRecords(ctx, rec.TXTName)
+		for _, t := range txts {
+			if strings.TrimSpace(t) == rec.TXTValue {
+				rec.TXTOK = true
+			}
+		}
+	}
+	var problems []string
+	switch {
+	case !resolved && rec.Wildcard:
+		problems = append(problems, "Names under "+rec.Host+" do not resolve yet: create the wildcard record "+rec.Name+".")
+	case !resolved:
+		problems = append(problems, rec.Host+" does not resolve yet: create its "+rec.Type+" record.")
+	case !ok:
+		problems = append(problems, rec.Name+" points somewhere else. Change its records so they hold only the value below (remove any other A or AAAA record for it).")
+	}
+	if !rec.TXTOK {
+		problems = append(problems, "The TXT record "+rec.TXTName+" with your team's token is not there yet; it proves the name is yours.")
+	}
+	if len(problems) > 0 {
+		rec.Problem = strings.Join(problems, " ") + " A new record usually works within minutes, but some DNS providers take up to an hour, and an old answer can stay cached for a while. Nothing was changed."
+	}
+	return rec.AOK && rec.TXTOK
 }
 
 func (s *Server) appDomainsPage(w http.ResponseWriter, r *http.Request, in *Install) {
@@ -302,21 +453,35 @@ func (s *Server) appDomainsPage(w http.ResponseWriter, r *http.Request, in *Inst
 }
 
 // renderDomains draws an app's domains: every host it has, with the
-// certificate's state for those it serves now, and for a member who may
-// change the app, the add form and the record a new domain needs.
+// certificate's state for those it serves now, the ones being removed, and
+// for a member who may change the app, the add form and the records a new
+// domain needs.
 func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string, rec *dnsRecord, typed string) {
 	st := stateOf(r)
 	row := rowOf(*in)
 	ar := s.appRowOf(r, in, a)
 	info := &domainsInfo{CanEdit: s.canDeploy(r) && ar.Ours, Record: rec, Host: typed, Max: recipes.MaxExtraHosts}
 	if !info.CanEdit {
-		info.Record = nil // the server's IP is only for those who can add a domain
+		info.Record = nil // the server's IP and the token are only for those who can add a domain
 	}
 	for _, h := range a.Hosts {
 		if len(h) > 253 || !hostShownRe.MatchString(h) {
 			continue
 		}
-		info.Hosts = append(info.Hosts, domainRow{Host: h, URL: "https://" + h, Own: slices.Contains(a.ExtraHosts, h), Live: true})
+		d := domainRow{Host: h, URL: "https://" + h, Own: slices.Contains(a.ExtraHosts, h), Live: true}
+		if !d.Own {
+			// Served, not on the record, and last taken off by the console:
+			// a removal whose deploy has not happened (or failed).
+			last, err := s.store.LastDomainChange(in.InstallID, h)
+			if err != nil {
+				panic(err)
+			}
+			if last == "remove" {
+				info.Removing = append(info.Removing, d)
+				continue
+			}
+		}
+		info.Hosts = append(info.Hosts, d)
 	}
 	for _, h := range a.ExtraHosts {
 		if len(h) > 253 || !hostShownRe.MatchString(h) || slices.Contains(a.Hosts, h) {
@@ -324,22 +489,32 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 		}
 		info.Hosts = append(info.Hosts, domainRow{Host: h, URL: "https://" + h, Own: true})
 	}
-	// Probe the live hosts' certificates at once, a few at most.
+	// Certificates: cached answers first, then a few probes at once.
+	now := s.now()
 	ctx, cancel := context.WithTimeout(r.Context(), probeTimeout+time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
-	for i := range info.Hosts[:min(len(info.Hosts), maxProbes)] {
-		if !info.Hosts[i].Live {
+	probes := 0
+	for i := range info.Hosts {
+		d := &info.Hosts[i]
+		if !d.Live {
 			continue
 		}
+		if issued, ok := s.certs.get(d.Host, now); ok {
+			d.Cert = certWord(issued)
+			continue
+		}
+		if probes >= maxProbesPerView {
+			continue
+		}
+		probes++
 		wg.Add(1)
 		go func(d *domainRow) {
 			defer wg.Done()
-			d.Cert = "waiting"
-			if s.certIssued(ctx, d.Host) {
-				d.Cert = "issued"
-			}
-		}(&info.Hosts[i])
+			issued := s.certIssued(ctx, d.Host)
+			s.certs.put(d.Host, issued, now)
+			d.Cert = certWord(issued)
+		}(d)
 	}
 	wg.Wait()
 	p := page{Title: "Domains of " + ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
@@ -347,9 +522,18 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 	s.render(w, status, "app_domains", p)
 }
 
-// appDomains adds a domain (action add: check the name and show the record
-// to create; action check: look the name up and, once it points at the
-// server, keep it on the app and deploy) or removes one (action remove).
+func certWord(issued bool) string {
+	if issued {
+		return "issued"
+	}
+	return "waiting"
+}
+
+// appDomains adds a domain (action add: check the name and show the
+// records to create; action check: look them up and, once the name points
+// at the server and the team's TXT proof is there, keep it on the app and
+// deploy), removes one (action remove), or deploys again to finish a
+// removal (action retry).
 func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install) {
 	c, a, ok := s.loadOurApp(w, r, in)
 	if !ok {
@@ -370,8 +554,23 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 			again(http.StatusBadRequest, "That is not a domain of this app's own. Nothing was changed.", nil)
 			return
 		}
+		if msg := s.domainLimit(in, host, false); msg != "" {
+			again(http.StatusTooManyRequests, msg, nil)
+			return
+		}
 		rest := slices.DeleteFunc(slices.Clone(a.ExtraHosts), func(h string) bool { return h == host })
-		s.setDomains(ctx, w, r, in, c, a, rest, "domain_removed", host+" is removed from "+a.Name+".")
+		s.setDomains(ctx, w, r, in, c, a, rest, host, "remove", host+" is removed from "+a.Name+".")
+		return
+	case "retry":
+		last, err := s.store.LastDomainChange(in.InstallID, host)
+		if err != nil {
+			panic(err)
+		}
+		if last != "remove" || slices.Contains(a.ExtraHosts, host) || !slices.Contains(a.Hosts, host) {
+			again(http.StatusBadRequest, "That domain is not being removed. Nothing was changed.", nil)
+			return
+		}
+		s.redeploy(ctx, w, r, in, c, a, host+" is being removed from "+a.Name+".")
 		return
 	default:
 		again(http.StatusBadRequest, "Choose to add, check or remove a domain. Nothing was changed.", nil)
@@ -391,7 +590,11 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 		again(http.StatusBadRequest, bad+" Nothing was changed.", nil)
 		return
 	}
-	rec := s.recordFor(ctx, in, host, host)
+	if msg := s.domainLimit(in, host, true); msg != "" {
+		again(http.StatusTooManyRequests, msg, nil)
+		return
+	}
+	rec := s.recordFor(ctx, in, st.member.TeamID, host, host)
 	if rec == nil {
 		again(http.StatusConflict, "The console does not know this server's public address, so it cannot say which record to create or check it. A domain needs a server with a public address, reachable on ports 80 and 443. Nothing was changed.", nil)
 		return
@@ -405,13 +608,17 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 		again(http.StatusOK, rec.Problem, rec)
 		return
 	}
-	s.setDomains(ctx, w, r, in, c, a, append(slices.Clone(a.ExtraHosts), host), "domain_added",
-		host+" points at this server and is added to "+a.Name+".")
+	if err := s.store.SetDomainVerified(st.member.TeamID, host, "host", s.now()); err != nil {
+		panic(err)
+	}
+	s.setDomains(ctx, w, r, in, c, a, append(slices.Clone(a.ExtraHosts), host), host, "add",
+		host+" is yours, points at this server and is added to "+a.Name+".")
 }
 
-// setDomains stores the app's domains of its own on the stack and, when
-// the app is on the server, deploys it again so its Ingresses follow.
-func (s *Server) setDomains(ctx context.Context, w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, hosts []string, event, done string) {
+// setDomains stores the app's domains of its own on the stack, notes the
+// change (for the limits, and a removal's state), and when the app is on
+// the server, deploys it again so its Ingresses follow.
+func (s *Server) setDomains(ctx context.Context, w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, hosts []string, host, change, done string) {
 	st := stateOf(r)
 	updated, err := c.SetAppExtraHosts(ctx, a.ID, hosts)
 	if err != nil {
@@ -424,34 +631,80 @@ func (s *Server) setDomains(ctx context.Context, w http.ResponseWriter, r *http.
 	} else {
 		a.ExtraHosts = hosts
 	}
-	s.audit(st.account.ID, event, "stack "+in.InstallID+" app "+a.ID)
+	if err := s.store.RecordDomainChange(in.InstallID, host, change, s.now()); err != nil {
+		panic(err)
+	}
+	if change == "remove" {
+		// Adding it back means proving it again.
+		if err := s.store.ForgetDomainVerified(st.member.TeamID, host); err != nil {
+			panic(err)
+		}
+	}
+	s.audit(st.account.ID, "domain_"+change, "stack "+in.InstallID+" app "+a.ID+" host "+host)
 	if installAction(a) == "add" {
 		s.renderDomains(w, r, in, c, a, http.StatusOK, "", done+" It is used when the app is installed.", nil, "")
 		return
 	}
+	s.redeploy(ctx, w, r, in, c, a, done)
+}
+
+// redeploy sends the app's values and queues an upgrade, so its Ingresses
+// follow its domains.
+func (s *Server) redeploy(ctx context.Context, w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, done string) {
+	st := stateOf(r)
 	if status, msg := s.pushCurrent(ctx, r, in, c, a); status != 0 {
-		s.renderDomains(w, r, in, c, a, status, "The domains are saved, but the app was not deployed again: "+msg+" Use Upgrade on the app's page.", "", nil, "")
+		s.renderDomains(w, r, in, c, a, status, "The domains are saved, but the app was not deployed again: "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
 		return
 	}
 	if _, err := c.QueueInstall(ctx, appInput("upgrade", a.ID, false, st.account.Email)); err != nil {
 		_, msg := appGatewayProblem(err)
-		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, "The domains are saved, but the deploy was not queued. "+msg+" Use Upgrade on the app's page.", "", nil, "")
+		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, "The domains are saved, but the deploy was not queued. "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
 		return
 	}
 	s.audit(st.account.ID, "app_request_queued", "stack "+in.InstallID+" app "+a.ID+" upgrade")
-	s.renderDomains(w, r, in, c, a, http.StatusOK, "", done+" The app is deployed again to serve it; the certificate follows within a few minutes.", nil, "")
+	s.renderDomains(w, r, in, c, a, http.StatusOK, "", done+" The app is deployed again to follow; a new name's certificate follows within a few minutes.", nil, "")
 }
 
 // --- the stack's base domain ---
 
-// installBaseDomain sets or clears the stack's base domain. Only admins
-// and developers may: it decides the names new apps get.
+// installBaseDomain sets, checks or clears the stack's base domain. Only
+// admins and developers may: it decides the names new apps get. A base
+// domain is saved unverified; action check looks for the team's TXT proof
+// at _hatchyard-verify.<base> and that *.<base> points at the server, and
+// only then do new apps get names under it.
 func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *Install) {
 	if !s.canDeploy(r) {
 		s.deployRefused(w)
 		return
 	}
 	st := stateOf(r)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*dnsTimeout)
+	defer cancel()
+	if r.PostForm.Get("action") == "check" {
+		if in.BaseDomain == "" {
+			s.renderInstallEdit(w, r, http.StatusBadRequest, in, "Save a base domain first. Nothing was changed.", in.Name)
+			return
+		}
+		rec := s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain)
+		if rec == nil {
+			s.renderInstallEdit(w, r, http.StatusConflict, in, "The console does not know this server's public address, so it cannot check the records. Nothing was changed.", in.Name)
+			return
+		}
+		if !s.checkDNS(ctx, in, rec) {
+			s.renderSettings(w, r, http.StatusOK, in, rec.Problem, "", in.Name, rec)
+			return
+		}
+		if err := s.store.SetDomainVerified(st.member.TeamID, in.BaseDomain, "base", s.now()); err != nil {
+			panic(err)
+		}
+		if err := s.store.SetInstallBaseDomain(st.account.ID, in.ID, in.BaseDomain, true); err != nil {
+			panic(err)
+		}
+		in.BaseVerified = true
+		s.audit(st.account.ID, "install_base_domain_verified", "install "+in.ID)
+		s.renderInstallEditNotice(w, r, in, "The base domain is yours and points at this server. New apps also get <app>."+in.BaseDomain+".")
+		return
+	}
 	base := cleanDomain(r.PostForm.Get("base"))
 	if base != "" {
 		if err := recipes.CheckExtraHost(base, platformDomain(in)); err != nil {
@@ -463,17 +716,27 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 			return
 		}
 	}
-	if err := s.store.SetInstallBaseDomain(st.account.ID, in.ID, base); errors.Is(err, ErrNotFound) {
+	if base == in.BaseDomain {
+		s.renderInstallEditNotice(w, r, in, "The base domain is unchanged.")
+		return
+	}
+	if old := in.BaseDomain; old != "" {
+		// Using it again means proving it again.
+		if err := s.store.ForgetDomainVerified(st.member.TeamID, old); err != nil {
+			panic(err)
+		}
+	}
+	if err := s.store.SetInstallBaseDomain(st.account.ID, in.ID, base, false); errors.Is(err, ErrNotFound) {
 		s.installNotFound(w)
 		return
 	} else if err != nil {
 		panic(err)
 	}
-	in.BaseDomain = base
+	in.BaseDomain, in.BaseVerified = base, false
 	s.audit(st.account.ID, "install_base_domain", "install "+in.ID)
 	notice := "The base domain is cleared. New apps get only the stack's own names."
 	if base != "" {
-		notice = "New apps also get <app>." + base + ". Apps installed before keep their domains."
+		notice = "The base domain is saved. Create the two records below and choose Check DNS; until both are there, new apps get no name under " + base + "."
 	}
 	s.renderInstallEditNotice(w, r, in, notice)
 }

@@ -126,6 +126,9 @@ type Server struct {
 	// probe of the domain pages. Only tests set them.
 	lookupIP  func(ctx context.Context, host string) ([]netip.Addr, error)
 	probeCert func(ctx context.Context, host string) bool
+	lookupTXT func(ctx context.Context, name string) ([]string, error)
+	// certs caches certificate probe answers per host.
+	certs certCache
 }
 
 // New checks the configuration and builds the server.
