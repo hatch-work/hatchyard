@@ -55,6 +55,10 @@ func fakeAPI(t *testing.T, log *[]seen) *httptest.Server {
 		w.WriteHeader(403)
 		w.Write([]byte(`{"kind":"Status","message":"pods \"x\" is forbidden: User \"system:serviceaccount:hatchyard:hatchyard-gateway\" cannot get resource \"pods/log\" in API group \"\" in the namespace \"locked\""}`))
 	})
+	mux.HandleFunc("/apis/networking.k8s.io/v1/namespaces/gitea/ingresses", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Write([]byte(`{"items":[{"spec":{"rules":[{"host":"site.example.com"},{"host":"*.wild.example.com"}]}},{"spec":{"rules":[{"host":"api.example.com"},{"host":"site.example.com"},{}]}}]}`))
+	})
 	mux.HandleFunc("/apis/apps/v1/namespaces/gitea/deployments/gitea", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
 		w.Write([]byte(`{"metadata":{"name":"gitea"}}`))
@@ -96,7 +100,7 @@ func call(t *testing.T, e *Executor, op string, args string) (map[string]any, []
 
 func TestBundleShape(t *testing.T) {
 	b := Bundle()
-	if b.Name != "kube" || len(b.Tools) != 4 {
+	if b.Name != "kube" || len(b.Tools) != 5 {
 		t.Fatalf("bundle = %+v", b)
 	}
 	for _, tl := range b.Tools {
@@ -104,7 +108,7 @@ func TestBundleShape(t *testing.T) {
 			t.Fatalf("tool = %+v", tl)
 		}
 	}
-	if len(b.Scopes["read"]) != 3 || len(b.Scopes["restart"]) != 1 || b.Scopes["restart"][0] != "kube.deployment_restart" {
+	if len(b.Scopes["read"]) != 4 || len(b.Scopes["restart"]) != 1 || b.Scopes["restart"][0] != "kube.deployment_restart" {
 		t.Fatalf("scopes = %v", b.Scopes)
 	}
 }
@@ -185,5 +189,23 @@ func TestDeploymentRestartRefusesReservedNamespaces(t *testing.T) {
 	}
 	if len(*log) != 0 {
 		t.Fatalf("the API was called for a reserved namespace: %+v", *log)
+	}
+}
+
+func TestIngressHostsListsHttpsUrls(t *testing.T) {
+	e, log := newExec(t, "")
+	m, _, err := call(t, e, "ingress_hosts", `{"namespace":"gitea"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls, _ := m["urls"].([]any)
+	if len(urls) != 2 || urls[0] != "https://api.example.com" || urls[1] != "https://site.example.com" {
+		t.Fatalf("urls = %v", m)
+	}
+	if got := (*log)[len(*log)-1]; got.method != "GET" || got.path != "/apis/networking.k8s.io/v1/namespaces/gitea/ingresses" {
+		t.Fatalf("request = %+v", got)
+	}
+	if _, _, err := call(t, e, "ingress_hosts", `{}`); err == nil {
+		t.Fatal("missing namespace accepted")
 	}
 }

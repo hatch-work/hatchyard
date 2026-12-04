@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -83,7 +84,7 @@ func New(apiURL, tokenFile, caFile string, client *http.Client) (*Executor, erro
 // Kind is "kube".
 func (*Executor) Kind() string { return "kube" }
 
-// Bundle is the built-in kube bundle: four tools, two scopes.
+// Bundle is the built-in kube bundle: five tools, two scopes.
 func Bundle() gateway.Bundle {
 	up := func(op string) json.RawMessage { return json.RawMessage(`{"kind":"kube","op":"` + op + `"}`) }
 	nsProp := `"namespace":{"type":"string","description":"The namespace"}`
@@ -94,9 +95,10 @@ func Bundle() gateway.Bundle {
 			{Name: "kube.workloads_list", Description: "List the deployments, stateful sets and pods in a namespace with their readiness.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `},"required":["namespace"]}`), Upstream: up("workloads_list")},
 			{Name: "kube.pod_logs", Description: "Read the last lines of a pod's log (at most 2000 lines).", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `,"pod":{"type":"string"},"container":{"type":"string","description":"Only when the pod has several"},"tail":{"type":"integer","description":"How many lines, default 200"}},"required":["namespace","pod"]}`), Upstream: up("pod_logs")},
 			{Name: "kube.deployment_restart", Description: "Restart a deployment by rolling its pods, the way kubectl rollout restart does.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `,"name":{"type":"string","description":"The deployment"}},"required":["namespace","name"]}`), Upstream: up("deployment_restart")},
+			{Name: "kube.ingress_hosts", Description: "List the public https URLs of what runs in a namespace, from its Ingress hosts.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + nsProp + `},"required":["namespace"]}`), Upstream: up("ingress_hosts")},
 		},
 		Scopes: map[string][]string{
-			"read":    {"kube.namespaces_list", "kube.workloads_list", "kube.pod_logs"},
+			"read":    {"kube.namespaces_list", "kube.workloads_list", "kube.pod_logs", "kube.ingress_hosts"},
 			"restart": {"kube.deployment_restart"},
 		},
 	}
@@ -133,6 +135,15 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, _ strin
 			return nil, err
 		}
 		return e.workloads(ctx, a.Namespace)
+	case "ingress_hosts":
+		if err := needName("namespace", a.Namespace); err != nil {
+			return nil, err
+		}
+		urls, err := e.IngressURLs(ctx, a.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"namespace": a.Namespace, "urls": urls})
 	case "pod_logs":
 		if err := needName("namespace", a.Namespace); err != nil {
 			return nil, err
@@ -347,6 +358,42 @@ func (e *Executor) workloads(ctx context.Context, ns string) (json.RawMessage, e
 		out = []workload{}
 	}
 	return json.Marshal(out)
+}
+
+// IngressURLs returns https://<host> for every host of every Ingress rule in
+// a namespace, sorted and without repeats; an empty list when there are none.
+func (e *Executor) IngressURLs(ctx context.Context, ns string) ([]string, error) {
+	data, err := e.do(ctx, "GET", "/apis/networking.k8s.io/v1/namespaces/"+url.PathEscape(ns)+"/ingresses", "", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Spec struct {
+				Rules []struct {
+					Host string `json:"host"`
+				} `json:"rules"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("the cluster's answer was not understood")
+	}
+	seen := map[string]bool{}
+	urls := []string{}
+	for _, it := range list.Items {
+		for _, r := range it.Spec.Rules {
+			if r.Host == "" || strings.Contains(r.Host, "*") {
+				continue
+			}
+			if u := "https://" + r.Host; !seen[u] {
+				seen[u] = true
+				urls = append(urls, u)
+			}
+		}
+	}
+	sort.Strings(urls)
+	return urls, nil
 }
 
 func (e *Executor) podLogs(ctx context.Context, a args) (json.RawMessage, error) {

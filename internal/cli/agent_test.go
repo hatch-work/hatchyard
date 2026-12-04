@@ -765,7 +765,7 @@ func TestUpInstallIDFailureIsNotFatal(t *testing.T) {
 }
 
 func TestAgentUpgradeAtSameRevisionReappliesAChangedPolicy(t *testing.T) {
-	h := newAgentHarness(t, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: "before-the-policy-changed"}})
+	h := newAgentHarness(t, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3, Rendered: "before-the-policy-changed"}})
 	h.q.pending = []gateway.InstallRequest{agentRequest("r1", "upgrade", "gitea")}
 	h.q.wantFinals = 1
 	if code, _, errOut := h.run(t); code != 0 {

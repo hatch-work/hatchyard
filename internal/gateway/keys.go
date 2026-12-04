@@ -137,6 +137,9 @@ func (g *Gateway) Allowed(key Key, tool string) bool {
 }
 
 func (g *Gateway) allowed(key Key, tool string) bool {
+	if tool == InstalledTool {
+		return true
+	}
 	for _, gr := range key.Grants {
 		bundle, scope, err := ParseGrant(gr)
 		if err != nil || scope == OperatorGrant {

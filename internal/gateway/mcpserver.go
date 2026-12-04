@@ -216,6 +216,7 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
+		ctx = context.WithValue(ctx, keyCtx, key)
 		out, err := g.executeSafely(ctx, tool, args)
 		if err != nil {
 			var ue *UpstreamError

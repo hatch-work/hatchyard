@@ -75,7 +75,7 @@
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: deploy_and_wait
-  description: "Deploy a repository's manifests and wait until the application is healthy: creates the application if it does not exist, syncs it, and reports the final health and sync state (up to 10 minutes)."
+  description: "Deploy a repository's manifests and wait until the application is healthy: creates the application if it does not exist, syncs it, and reports the final health, sync state and public URLs (up to 10 minutes)."
   input_schema:
     type: object
     properties:
@@ -89,5 +89,47 @@
   upstream:
     kind: argocd
     op: deploy_and_wait
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
+    timeout_seconds: 660
+
+- name: app_history
+  description: List an application's past deployments newest first with their ids, revisions and dates, and whether auto-sync is on.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+    required: [name]
+  upstream:
+    kind: argocd
+    op: app_history
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
+
+- name: app_rollback
+  description: Redeploy an earlier deployment by its id from app_history; this switches auto-sync off for the application, which the result says.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+      id: { type: integer, description: "The deployment id from app_history" }
+    required: [name, id]
+  upstream:
+    kind: argocd
+    op: app_rollback
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
+
+- name: app_autosync
+  description: Turn an application's automatic sync on or off; with it on, ArgoCD applies every new commit by itself.
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+      enabled: { type: boolean, description: "true to turn auto-sync on, false to turn it off" }
+    required: [name, enabled]
+  upstream:
+    kind: argocd
+    op: app_autosync
     url: "https://{{ .Host }}"
     auth: { secret: api-token }

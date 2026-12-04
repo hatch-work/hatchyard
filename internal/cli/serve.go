@@ -18,6 +18,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/tools/argocd"
 	"github.com/hatch-work/hatchyard/internal/tools/fake"
+	"github.com/hatch-work/hatchyard/internal/tools/jenkins"
 	"github.com/hatch-work/hatchyard/internal/tools/kube"
 	"github.com/hatch-work/hatchyard/internal/tools/openapi"
 )
@@ -90,10 +91,15 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	// Executors for the upstream kinds bundles may use: http is built in;
 	// openapi runs the tools generated from a tool's OpenAPI document.
 	g.RegisterExecutor(openapi.Executor{})
-	g.RegisterExecutor(&argocd.Executor{})
+	g.RegisterExecutor(&jenkins.Executor{})
+	ax := &argocd.Executor{}
+	g.RegisterExecutor(ax)
 	// Built-in bundles: the gateway's own tools.
 	if err := g.RegisterBundle(ctx, gateway.ScansBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in scans bundle could not be registered: %v", err))
+	}
+	if err := g.RegisterBundle(ctx, gateway.InstalledBundle(g)); err != nil {
+		return fail(io, fmt.Errorf("the built-in hatchyard bundle could not be registered: %v", err))
 	}
 	if *devFake {
 		if err := g.RegisterBundle(ctx, fake.Bundle()); err != nil {
@@ -112,6 +118,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			return fail(io, err)
 		}
 		g.RegisterExecutor(kx)
+		ax.URLs = kx.IngressURLs
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube bundle could not be registered: %v", err))
 		}

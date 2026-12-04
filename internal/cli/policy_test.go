@@ -14,7 +14,7 @@ func TestPolicyApplyReappliesPolicyUsersAndRestarts(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{
-		"gitea":   {Version: "1.22.6", Revision: 2},
+		"gitea":   {Version: "1.22.6", Revision: 3},
 		"jenkins": {Version: "x", Revision: 1, Set: map[string]string{"a": "b"}},
 	})
 	if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), []byte("scans:\n  block_on: high\n"), 0o600); err != nil {
@@ -42,7 +42,7 @@ func TestPolicyApplyReappliesPolicyUsersAndRestarts(t *testing.T) {
 func TestPolicyApplyNoUsers(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3}})
 	code, out, _ := run(t, "policy", "apply", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "No installed tool uses the policy.") || len(f.ops.calls) != 0 {
 		t.Fatalf("exit %d stdout %q calls %v", code, out, f.ops.calls)
@@ -81,7 +81,7 @@ func TestPolicyApplyWaitsForTheLock(t *testing.T) {
 func TestUpgradeReappliesWhenRenderChanged(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: "old"}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3, Rendered: "old"}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "gitea: its settings changed; applying them.") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
@@ -103,7 +103,7 @@ func TestUpgradeReappliesWhenRenderChanged(t *testing.T) {
 func TestUpgradeUpToDateWhenRenderSame(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: fakeRender(bundles.Target{})}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3, Rendered: fakeRender(bundles.Target{})}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "gitea is already up to date") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
@@ -116,7 +116,7 @@ func TestUpgradeUpToDateWhenRenderSame(t *testing.T) {
 func TestUpgradeDecidesUnderTheLock(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: fakeRender(bundles.Target{})}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3, Rendered: fakeRender(bundles.Target{})}})
 	if err := os.WriteFile(filepath.Join(dir, lockFile), []byte("pid 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

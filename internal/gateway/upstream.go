@@ -31,7 +31,13 @@ type upstreamHead struct {
 		Prefix string `json:"prefix"`
 		Secret string `json:"secret"`
 	} `json:"auth"`
+	// TimeoutSeconds lets a tool that waits for something (a deploy, a build)
+	// outlast the default call limit; it is capped at MaxUpstreamWait.
+	TimeoutSeconds int `json:"timeout_seconds"`
 }
+
+// MaxUpstreamWait is the longest any one tool call may run.
+const MaxUpstreamWait = 25 * time.Minute
 
 // Execute runs a tool: its in-process handler when it has one, else the
 // executor registered for its upstream kind, with the named secret resolved.
@@ -41,14 +47,19 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
 	}
+	var head upstreamHead
+	if tool.Handler == nil {
+		if err := json.Unmarshal(tool.Upstream, &head); err != nil || head.Kind == "" {
+			return nil, fmt.Errorf("tool %s has no usable upstream", tool.Name)
+		}
+		if w := time.Duration(head.TimeoutSeconds) * time.Second; w > timeout {
+			timeout = min(w, MaxUpstreamWait)
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if tool.Handler != nil {
 		return tool.Handler(ctx, args)
-	}
-	var head upstreamHead
-	if err := json.Unmarshal(tool.Upstream, &head); err != nil || head.Kind == "" {
-		return nil, fmt.Errorf("tool %s has no usable upstream", tool.Name)
 	}
 	g.mu.RLock()
 	exec, ok := g.executors[head.Kind]

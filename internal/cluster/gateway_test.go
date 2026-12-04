@@ -276,8 +276,9 @@ func TestGatewayManifestsLeastPrivilege(t *testing.T) {
 		"apps|deployments|get": true, "apps|deployments|list": true,
 		"apps|statefulsets|get": true, "apps|statefulsets|list": true,
 		"|pods|get": true, "|pods|list": true,
-		"|pods/log|get":          true,
-		"apps|deployments|patch": true,
+		"|pods/log|get":                   true,
+		"apps|deployments|patch":          true,
+		"networking.k8s.io|ingresses|get": true, "networking.k8s.io|ingresses|list": true,
 	}
 	for k := range want {
 		if !got[k] {

@@ -10,7 +10,7 @@ import (
 func twoBundles() map[string]config.Installed {
 	return map[string]config.Installed{
 		"gitea":  {Version: "1.22.6", Revision: 1},
-		"argocd": {Version: "3.1.0", Revision: 1},
+		"argocd": {Version: "3.1.0", Revision: 2},
 	}
 }
 

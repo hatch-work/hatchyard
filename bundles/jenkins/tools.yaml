@@ -58,7 +58,7 @@
     auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
 
 - name: build_start
-  description: Start the build job for a commit. It builds the repository's Dockerfile in the cluster, scans the image, and hands it to the ArgoCD application when the policy allows.
+  description: Start the build job for a commit and return its queue_id; the build pushes an image, scans it, and hands it to the ArgoCD application when the policy allows.
   input_schema:
     type: object
     properties:
@@ -68,9 +68,22 @@
       APP: { type: string, description: "The ArgoCD application to update (default: the repository name)" }
     required: [REPO_FULL_NAME, SHA, REF]
   upstream:
-    kind: http
-    method: POST
-    url: "https://{{ .Host }}/job/build/buildWithParameters"
-    query: { REPO_FULL_NAME: "{REPO_FULL_NAME}", SHA: "{SHA}", REF: "{REF}", APP: "{APP}" }
-    body: none
-    auth: { header: Authorization, prefix: "Basic ", secret: admin-basic }
+    kind: jenkins
+    op: build_start
+    url: "https://{{ .Host }}"
+    auth: { secret: admin-basic }
+
+- name: build_wait
+  description: Wait for a started build to finish (up to 20 minutes) and return its result, build number and the last 50 log lines; give the queue_id from build_start.
+  input_schema:
+    type: object
+    properties:
+      queue_id: { type: integer, description: "The queue_id that build_start returned" }
+      job: { type: string, description: "The job, default build; only with number" }
+      number: { type: integer, description: "A run number to wait for instead of a queue_id" }
+  upstream:
+    kind: jenkins
+    op: build_wait
+    url: "https://{{ .Host }}"
+    auth: { secret: admin-basic }
+    timeout_seconds: 1260

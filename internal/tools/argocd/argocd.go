@@ -39,6 +39,10 @@ type Executor struct {
 	HTTP *http.Client
 	// Poll is how often the application is read while waiting; 0 means 5 s.
 	Poll time.Duration
+	// URLs, when set, returns the public https URLs of what runs in a
+	// namespace (the Ingress hosts). deploy_and_wait adds them to its result;
+	// a failure here never fails a deploy.
+	URLs func(ctx context.Context, namespace string) ([]string, error)
 }
 
 // Kind is "argocd".
@@ -94,24 +98,60 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 	if err := json.Unmarshal(upstream, &up); err != nil {
 		return nil, fmt.Errorf("the argocd upstream is not valid: %v", err)
 	}
-	if up.Op != "deploy_and_wait" {
-		return nil, fmt.Errorf("the argocd executor has no operation %q", up.Op)
-	}
 	base := strings.TrimRight(up.URL, "/")
 	if !strings.Contains(base, "://") {
 		base = "https://" + base
 	}
-	var a deployArgs
-	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return nil, fmt.Errorf("arguments must be a JSON object: %v", err)
+	c := &client{exec: e, base: base, token: secret}
+	switch up.Op {
+	case "deploy_and_wait":
+		var a deployArgs
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if err := a.validate(); err != nil {
+			return nil, err
+		}
+		return c.deployAndWait(ctx, a)
+	case "app_history", "app_rollback", "app_autosync":
+		var a appArgs
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if !namePattern.MatchString(a.Name) || len(a.Name) > 63 {
+			return nil, fmt.Errorf("name must be the application name: lower-case letters, digits and dashes")
+		}
+		switch up.Op {
+		case "app_history":
+			return c.history(ctx, a.Name)
+		case "app_rollback":
+			if a.ID <= 0 {
+				return nil, fmt.Errorf("id must be a deployment id from argocd.app_history")
+			}
+			return c.rollback(ctx, a.Name, a.ID)
+		default:
+			if a.Enabled == nil {
+				return nil, fmt.Errorf("enabled must be true or false")
+			}
+			return c.autosync(ctx, a.Name, *a.Enabled)
 		}
 	}
-	if err := a.validate(); err != nil {
-		return nil, err
+	return nil, fmt.Errorf("the argocd executor has no operation %q", up.Op)
+}
+
+func decodeArgs(raw json.RawMessage, into any) error {
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, into); err != nil {
+			return fmt.Errorf("arguments must be a JSON object: %v", err)
+		}
 	}
-	c := &client{exec: e, base: base, token: secret}
-	return c.deployAndWait(ctx, a)
+	return nil
+}
+
+type appArgs struct {
+	Name    string `json:"name"`
+	ID      int    `json:"id"`
+	Enabled *bool  `json:"enabled"`
 }
 
 type client struct {
@@ -219,7 +259,13 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		}
 		json.Unmarshal(data, &last)
 		if last.Status.Health.Status == "Healthy" && last.Status.Sync.Status == "Synced" {
-			return json.Marshal(map[string]any{"name": a.Name, "created": created, "health": "Healthy", "sync": "Synced", "revision": last.Status.Sync.Revision, "namespace": a.Namespace})
+			out := map[string]any{"name": a.Name, "created": created, "health": "Healthy", "sync": "Synced", "revision": last.Status.Sync.Revision, "namespace": a.Namespace}
+			if c.exec.URLs != nil {
+				if urls, err := c.exec.URLs(ctx, a.Namespace); err == nil && len(urls) > 0 {
+					out["urls"] = urls
+				}
+			}
+			return json.Marshal(out)
 		}
 		if last.Status.Health.Status == "Degraded" {
 			return nil, fmt.Errorf("application %s is Degraded after the sync; read argocd.app_get for the resources that failed", a.Name)
@@ -240,4 +286,118 @@ func orUnknown(s string) string {
 		return "Unknown"
 	}
 	return s
+}
+
+// appDoc is the part of an application the history, rollback and auto-sync
+// tools read.
+type appDoc struct {
+	Spec struct {
+		SyncPolicy struct {
+			Automated *json.RawMessage `json:"automated"`
+		} `json:"syncPolicy"`
+	} `json:"spec"`
+	Status struct {
+		History []struct {
+			ID              int    `json:"id"`
+			Revision        string `json:"revision"`
+			DeployedAt      string `json:"deployedAt"`
+			DeployStartedAt string `json:"deployStartedAt"`
+		} `json:"history"`
+	} `json:"status"`
+}
+
+func (c *client) readApp(ctx context.Context, name string) (appDoc, error) {
+	var doc appDoc
+	status, data, err := c.do(ctx, "GET", "/api/v1/applications/"+url.PathEscape(name), nil)
+	if err != nil {
+		return doc, err
+	}
+	if status == 404 {
+		return doc, fmt.Errorf("there is no application %q; argocd.app_list shows the ones that exist", name)
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return doc, fmt.Errorf("ArgoCD's answer was not understood")
+	}
+	return doc, nil
+}
+
+func (a *appDoc) autoSync() bool {
+	r := a.Spec.SyncPolicy.Automated
+	return r != nil && string(*r) != "null"
+}
+
+func (c *client) history(ctx context.Context, name string) (json.RawMessage, error) {
+	doc, err := c.readApp(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	deploys := make([]map[string]any, 0, len(doc.Status.History))
+	// Newest first: ArgoCD lists oldest first.
+	for i := len(doc.Status.History) - 1; i >= 0; i-- {
+		h := doc.Status.History[i]
+		deploys = append(deploys, map[string]any{"id": h.ID, "revision": h.Revision, "deployed_at": h.DeployedAt, "deploy_started_at": h.DeployStartedAt})
+	}
+	return json.Marshal(map[string]any{"name": name, "auto_sync": doc.autoSync(), "history": deploys})
+}
+
+// setAutoSync turns an application's automated sync on or off.
+func (c *client) setAutoSync(ctx context.Context, name string, on bool) error {
+	automated := "null"
+	if on {
+		automated = `{"prune":false,"selfHeal":true}`
+	}
+	patch := `{"spec":{"syncPolicy":{"automated":` + automated + `}}}`
+	_, _, err := c.do(ctx, "PATCH", "/api/v1/applications/"+url.PathEscape(name), map[string]any{"patch": patch, "patchType": "merge"})
+	return err
+}
+
+func (c *client) autosync(ctx context.Context, name string, on bool) (json.RawMessage, error) {
+	if _, err := c.readApp(ctx, name); err != nil {
+		return nil, err
+	}
+	if err := c.setAutoSync(ctx, name, on); err != nil {
+		return nil, err
+	}
+	note := "Auto-sync is now off: the cluster only changes when argocd.app_sync runs."
+	if on {
+		note = "Auto-sync is now on (self-heal on, pruning off): ArgoCD applies new commits to the cluster by itself."
+	}
+	return json.Marshal(map[string]any{"name": name, "auto_sync": on, "note": note})
+}
+
+// rollback redeploys a deployment from the history. ArgoCD refuses a rollback
+// while automated sync is on, so it is switched off first and the result says so.
+func (c *client) rollback(ctx context.Context, name string, id int) (json.RawMessage, error) {
+	doc, err := c.readApp(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	revision, found := "", false
+	for _, h := range doc.Status.History {
+		if h.ID == id {
+			revision, found = h.Revision, true
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("application %s has no deployment with id %d; argocd.app_history lists the ids", name, id)
+	}
+	disabled := doc.autoSync()
+	if disabled {
+		if err := c.setAutoSync(ctx, name, false); err != nil {
+			return nil, err
+		}
+	}
+	if _, _, err := c.do(ctx, "POST", "/api/v1/applications/"+url.PathEscape(name)+"/rollback", map[string]any{"id": id, "prune": false}); err != nil {
+		if disabled {
+			return nil, fmt.Errorf("the rollback failed and auto-sync is now off for %s (turn it back on with argocd.app_autosync): %v", name, err)
+		}
+		return nil, err
+	}
+	out := map[string]any{"name": name, "rolled_back_to": id, "revision": revision, "auto_sync": false}
+	if disabled {
+		out["note"] = "Rolled back. Auto-sync is now OFF for " + name + ", because ArgoCD refuses a rollback while it is on and would otherwise undo it; turn it back on with argocd.app_autosync (enabled true) or push the fix and run argocd.app_sync."
+	} else {
+		out["note"] = "Rolled back. Auto-sync was already off; use argocd.app_sync after fixing the repository, or argocd.app_autosync to turn it on."
+	}
+	return json.Marshal(out)
 }

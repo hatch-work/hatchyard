@@ -1,6 +1,6 @@
 name: argocd
 version: 3.1.0
-revision: 1
+revision: 2
 summary: "Deploys your applications to the cluster from Git: ArgoCD keeps what runs equal to what the repository says, and the gateway lets an AI create, sync and watch applications."
 requires: [gitea]
 
@@ -34,6 +34,6 @@ tools:
   custom: tools.yaml
 
 scopes:
-  read: [app_list, app_get]
-  deploy: [app_create, app_sync, deploy_and_wait]
+  read: [app_list, app_get, app_history]
+  deploy: [app_create, app_sync, deploy_and_wait, app_rollback, app_autosync]
   admin: [app_delete]

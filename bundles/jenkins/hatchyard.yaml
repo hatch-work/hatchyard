@@ -1,6 +1,6 @@
 name: jenkins
 version: 2.580.3
-revision: 2
+revision: 3
 # The build pipeline gives application namespaces a registry pull secret; the
 # installer grants exactly that (see clusterAccess in the bundle rules).
 clusterAccess: [app-pull-secrets]
@@ -40,7 +40,7 @@ tools:
 
 scopes:
   read: [jobs_list, builds_list, build_status, build_log]
-  build: [build_start]
+  build: [build_start, build_wait]
 
 policy:
   scans:
