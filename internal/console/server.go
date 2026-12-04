@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hatch-work/hatchyard/bundles"
+	hb "github.com/hatch-work/hatchyard/internal/bundles"
 )
 
 //go:embed templates/*
@@ -77,6 +80,7 @@ type Server struct {
 	gatewayHTTP          *http.Client
 	allowPrivateGateways bool
 	installAdds          *installAddLimit
+	catalog              *hb.Catalog
 	// allowLoopbackHTTP lets a gateway address be plain http to 127.0.0.1.
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
@@ -98,6 +102,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	cat, err := hb.NewCatalog(bundles.FS)
+	if err != nil {
+		return nil, fmt.Errorf("the embedded marketplace is broken: %w", err)
+	}
 	s := &Server{
 		store:      cfg.Store,
 		sealer:     cfg.Sealer,
@@ -113,6 +121,7 @@ func New(cfg Config) (*Server, error) {
 
 		allowPrivateGateways: cfg.AllowPrivateGateways,
 		installAdds:          newInstallAddLimit(),
+		catalog:              cat,
 	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
 		return nil, err
@@ -127,7 +136,7 @@ func New(cfg Config) (*Server, error) {
 		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
-		"install_new", "install", "install_edit", "install_remove"} {
+		"install_new", "install", "install_edit", "install_remove", "market", "request"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -351,6 +360,10 @@ type page struct {
 	Requests     []requestRow
 	RequestsRead bool
 	LastContact  string
+	// Marketplace and requests.
+	Tools   []toolRow
+	Request *requestRow
+	Refresh bool
 }
 
 // render executes a page into a buffer first, so a template error is a clean

@@ -30,6 +30,9 @@ type fakeGateway struct {
 	mu        sync.Mutex
 	authSeen  []string // Authorization headers seen, for redirect tests
 	paths     []string
+	queued    []gateway.InstallInput
+	refuse    int // when set, POST /api/installs answers this status
+	refuseMsg string
 }
 
 func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
@@ -56,14 +59,30 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 	}))
 	mux.HandleFunc("GET /api/bundles", authed(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.bundles) }))
 	mux.HandleFunc("GET /api/installs", authed(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("limit") != "20" {
-			t.Errorf("the overview asked for limit %q, want 20", r.URL.Query().Get("limit"))
+		if l := r.URL.Query().Get("limit"); l != "20" && l != "100" {
+			t.Errorf("the console asked for limit %q, want 20 or 100", l)
 		}
 		out := g.requests
 		if out == nil {
 			out = []gateway.InstallRequest{}
 		}
 		writeJSON(w, out)
+	}))
+	mux.HandleFunc("POST /api/installs", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in gateway.InstallInput
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.refuse != 0 {
+			w.WriteHeader(g.refuse)
+			json.NewEncoder(w).Encode(map[string]string{"error": g.refuseMsg})
+			return
+		}
+		g.queued = append(g.queued, in)
+		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Action: in.Action, Bundle: in.Bundle, RequestedBy: in.RequestedBy, State: "pending"}
+		g.requests = append(g.requests, req)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, req)
 	}))
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.hits.Add(1)

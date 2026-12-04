@@ -1,0 +1,27 @@
+{{define "content"}}<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a></p>
+{{if .BundlesRead}}{{range .Tools}}<section class="card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
+  <h2>{{.Name}} <span class="hint">version {{.Version}}</span></h2>
+  <p>{{.Summary}}</p>
+  {{if .Requires}}<p class="hint">Requires {{.Requires}}</p>{{end}}
+  {{if .Installed}}<p>Installed here (revision {{.Revision}}).</p>
+  <form method="post" action="/installs/{{$.Install.ID}}/requests">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="bundle" value="{{.Name}}">
+    <button type="submit" name="action" value="upgrade">Upgrade</button>
+  </form>
+  <form method="post" action="/installs/{{$.Install.ID}}/requests">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="bundle" value="{{.Name}}">
+    <p><label><input type="checkbox" name="purge" value="1"> Delete its data too</label></p>
+    <p><label>To delete its data, type the tool's name, {{.Name}}: <input type="text" name="confirm" autocomplete="off"></label></p>
+    <p class="hint">Deleting data cannot be undone, and the installer agent does not ask again.</p>
+    <button type="submit" name="action" value="remove">Remove</button>
+  </form>
+  {{else}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="bundle" value="{{.Name}}">
+    {{range .SetKeys}}<p><label>{{.}}: <input type="text" name="set.{{.}}" autocomplete="off"></label></p>
+    {{end}}<button type="submit" name="action" value="add">Install</button>
+  </form>{{end}}
+</section>
+{{end}}{{else}}<p class="hint">The console cannot read what is installed right now, so it cannot offer buttons.</p>{{end}}{{end}}

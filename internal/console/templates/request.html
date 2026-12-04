@@ -1,0 +1,8 @@
+{{define "content"}}{{if .Request}}<section class="card">
+  <h2>{{.Request.Action}} {{.Request.Bundle}}</h2>
+  <p>State: <strong>{{.Request.State}}</strong>{{if .Request.Progress}}: {{.Request.Progress}}{{end}}</p>
+  {{if .Request.Message}}<p>{{.Request.Message}}</p>{{end}}
+  {{if .Request.Hint}}<p class="notice">{{.Request.Hint}}</p>{{end}}
+  <p class="hint">Asked {{.Request.Created}} · last change {{.Request.Updated}}{{if .Refresh}} · this page refreshes every 5 seconds{{end}}</p>
+</section>{{end}}
+<p><a href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a> · <a href="/installs/{{.Install.ID}}/market">Marketplace</a></p>{{end}}

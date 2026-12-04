@@ -51,6 +51,7 @@ type bundleRow struct {
 }
 
 type requestRow struct {
+	ID       string // set only when it is safe to link
 	Action   string
 	Bundle   string
 	State    string
@@ -58,6 +59,7 @@ type requestRow struct {
 	Message  string
 	Created  string
 	Updated  string
+	Hint     string // plain advice for a request nobody is working on
 }
 
 func rowOf(in Install) installRow {
@@ -83,6 +85,9 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/edit", s.installEdit},
 		{"GET /installs/{id}/remove", s.installRemovePage},
 		{"POST /installs/{id}/remove", s.installRemove},
+		{"GET /installs/{id}/market", s.marketPage},
+		{"POST /installs/{id}/requests", s.queueRequest},
+		{"GET /installs/{id}/requests/{rid}", s.requestPage},
 	}
 }
 
@@ -304,7 +309,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		p.RequestsRead = true
 		var last time.Time
 		for _, q := range reqs[:min(len(reqs), overviewRequests)] {
-			p.Requests = append(p.Requests, requestRow{Action: shorten(q.Action), Bundle: shorten(q.Bundle), State: shorten(q.State),
+			p.Requests = append(p.Requests, requestRow{ID: linkableRequestID(q.ID), Action: shorten(q.Action), Bundle: shorten(q.Bundle), State: shorten(q.State),
 				Progress: shorten(q.Progress), Message: shorten(q.Message), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)})
 			// A request leaves pending only when an agent takes it, so the
 			// newest change to a taken request is the agent's last contact.
