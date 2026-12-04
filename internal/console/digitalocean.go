@@ -1,0 +1,268 @@
+package console
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DropletRequest is what the console asks DigitalOcean to create.
+type DropletRequest struct {
+	Name     string
+	Region   string
+	Size     string
+	Image    string
+	UserData string
+	Tags     []string
+}
+
+// Droplet is what the console reads back about a droplet.
+type Droplet struct {
+	ID         int64
+	Status     string
+	PublicIPv4 string
+	Tags       []string
+}
+
+// HasTag reports whether the droplet carries tag.
+func (d Droplet) HasTag(tag string) bool {
+	for _, t := range d.Tags {
+		if t == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// DOClient is the part of the DigitalOcean API the console uses. The tests
+// use a fake; only the real one (NewDigitalOcean) ever reaches DigitalOcean.
+type DOClient interface {
+	// CreateDroplet creates one droplet and returns its id.
+	CreateDroplet(ctx context.Context, req DropletRequest) (int64, error)
+	// Droplet reads one droplet.
+	Droplet(ctx context.Context, id int64) (Droplet, error)
+	// DeleteDropletsByTag deletes every droplet carrying tag. The console
+	// only ever passes an order's own tag.
+	DeleteDropletsByTag(ctx context.Context, tag string) error
+}
+
+// errDropletGone is a droplet DigitalOcean no longer has.
+var errDropletGone = errors.New("DigitalOcean has no droplet with that id")
+
+// doTimeout bounds every request to the DigitalOcean API.
+const doTimeout = 30 * time.Second
+
+// doAPI is the real DigitalOcean API client. The token is held only here and
+// sent only to base, over https.
+type doAPI struct {
+	base  string
+	token string
+	http  *http.Client
+}
+
+// LoadDOToken reads the DigitalOcean API token from a file. Errors name the
+// file, never its contents.
+func LoadDOToken(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("the DigitalOcean token file %s does not exist", path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("the DigitalOcean token file %s could not be read; check its permissions", path)
+	}
+	tok := strings.TrimSpace(string(b))
+	if tok == "" || len(tok) > 512 || strings.ContainsAny(tok, " \t\r\n") {
+		return "", fmt.Errorf("the DigitalOcean token file %s must hold one API token and nothing else", path)
+	}
+	return tok, nil
+}
+
+// NewDigitalOcean is the real client for api.digitalocean.com.
+func NewDigitalOcean(token string) DOClient {
+	return newDOAPI("https://api.digitalocean.com", token, nil)
+}
+
+// newDOAPI builds a client for base, which must be https. hc is for tests
+// (an httptest TLS server's client); nil means a plain one.
+func newDOAPI(base, token string, hc *http.Client) *doAPI {
+	c := &http.Client{}
+	if hc != nil {
+		*c = *hc
+	}
+	c.Timeout = doTimeout
+	// The token goes only to the address it was meant for.
+	c.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("DigitalOcean answered with a redirect, which the console does not follow")
+	}
+	return &doAPI{base: strings.TrimRight(base, "/"), token: token, http: c}
+}
+
+// doError is a failed DigitalOcean request: the status and DigitalOcean's own
+// short id and message, with the token scrubbed out.
+type doError struct {
+	op     string
+	status int
+	id     string
+	msg    string
+}
+
+func (e *doError) Error() string {
+	s := fmt.Sprintf("DigitalOcean %s: status %d", e.op, e.status)
+	if e.id != "" {
+		s += " (" + e.id + ")"
+	}
+	if e.msg != "" {
+		s += ": " + e.msg
+	}
+	return s
+}
+
+func (c *doAPI) do(ctx context.Context, op, method, path string, body, out any, want ...int) error {
+	if !strings.HasPrefix(c.base, "https://") {
+		return errors.New("the DigitalOcean API address must be https")
+	}
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return fmt.Errorf("DigitalOcean %s: the request could not be built", op)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// A url.Error names the address, never the header; keep only the
+		// cause, scrubbed in case it echoes anything.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("DigitalOcean %s: %s", op, c.scrub(err.Error()))
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	ok := false
+	for _, w := range want {
+		ok = ok || resp.StatusCode == w
+	}
+	if !ok {
+		var e struct {
+			ID      string `json:"id"`
+			Message string `json:"message"`
+		}
+		json.Unmarshal(raw, &e)
+		de := &doError{op: op, status: resp.StatusCode, id: c.scrub(shortText(e.ID, 64)), msg: c.scrub(shortText(e.Message, 200))}
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%w: %v", errDropletGone, de)
+		}
+		return de
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("DigitalOcean %s: the answer could not be read", op)
+		}
+	}
+	return nil
+}
+
+// scrub removes the token from text that goes into an error.
+func (c *doAPI) scrub(s string) string {
+	if c.token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.token, "(token)")
+}
+
+func shortText(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len([]rune(s)) > n {
+		return string([]rune(s)[:n]) + "…"
+	}
+	return s
+}
+
+type doDroplet struct {
+	ID       int64    `json:"id"`
+	Status   string   `json:"status"`
+	Tags     []string `json:"tags"`
+	Networks struct {
+		V4 []struct {
+			IP   string `json:"ip_address"`
+			Type string `json:"type"`
+		} `json:"v4"`
+	} `json:"networks"`
+}
+
+func (c *doAPI) CreateDroplet(ctx context.Context, r DropletRequest) (int64, error) {
+	body := map[string]any{
+		"name":       r.Name,
+		"region":     r.Region,
+		"size":       r.Size,
+		"image":      r.Image,
+		"user_data":  r.UserData,
+		"tags":       r.Tags,
+		"ipv6":       false,
+		"monitoring": true,
+	}
+	var out struct {
+		Droplet doDroplet `json:"droplet"`
+	}
+	if err := c.do(ctx, "create droplet", http.MethodPost, "/v2/droplets", body, &out, http.StatusAccepted, http.StatusCreated); err != nil {
+		return 0, err
+	}
+	if out.Droplet.ID <= 0 {
+		return 0, errors.New("DigitalOcean create droplet: the answer had no droplet id")
+	}
+	return out.Droplet.ID, nil
+}
+
+func (c *doAPI) Droplet(ctx context.Context, id int64) (Droplet, error) {
+	var out struct {
+		Droplet doDroplet `json:"droplet"`
+	}
+	if err := c.do(ctx, "read droplet", http.MethodGet, "/v2/droplets/"+strconv.FormatInt(id, 10), nil, &out, http.StatusOK); err != nil {
+		return Droplet{}, err
+	}
+	d := Droplet{ID: out.Droplet.ID, Status: out.Droplet.Status, Tags: out.Droplet.Tags}
+	for _, n := range out.Droplet.Networks.V4 {
+		if n.Type == "public" {
+			d.PublicIPv4 = n.IP
+			break
+		}
+	}
+	return d, nil
+}
+
+func (c *doAPI) DeleteDropletsByTag(ctx context.Context, tag string) error {
+	if !strings.HasPrefix(tag, orderTagPrefix) {
+		return errors.New("the console only deletes droplets by an order's own tag")
+	}
+	err := c.do(ctx, "delete droplets", http.MethodDelete, "/v2/droplets?tag_name="+url.QueryEscape(tag), nil, nil, http.StatusNoContent, http.StatusAccepted)
+	if errors.Is(err, errDropletGone) {
+		return nil // nothing carries the tag: already gone
+	}
+	return err
+}

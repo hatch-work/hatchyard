@@ -1,0 +1,9 @@
+{{define "content"}}{{with .Order}}<section class="card">
+  <p>State: <strong>{{.Status}}</strong></p>
+  {{if .Reason}}<p class="error">{{.Reason}}</p>{{end}}
+  {{if .Waiting}}<p class="hint">Setting up a server takes about 15 minutes. This page refreshes every 5 seconds.</p>{{end}}
+  {{if .Install}}<p><a href="/installs/{{.Install}}">Open the install</a></p>{{end}}
+  <p class="hint">Ordered {{.Created}} · {{.Size}} in {{.Region}}</p>
+</section>
+{{if not .Deleted}}<p><a href="/servers/{{.ID}}/delete">Delete this server</a></p>{{end}}{{end}}
+<p><a href="/servers">Back to your servers</a></p>{{end}}

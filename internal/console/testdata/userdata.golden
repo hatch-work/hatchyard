@@ -1,0 +1,83 @@
+#!/bin/sh
+# Hatchyard server for console order 0123456789abcdef0123456789abcdef.
+# Made by the Hatchyard console; cloud-init runs it once, as root, at first
+# boot. Everything it prints goes to /var/log/hatchyard-order.log, readable
+# only by root, because hatchyard up prints the operator key.
+set -u
+umask 077
+exec >>/var/log/hatchyard-order.log 2>&1
+export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CONSOLE='https://console.example.test'
+TOKEN='TESTTOKENtesttokenTESTTOKENtesttokenTESTTOK'
+EMAIL='buyer@example.test'
+STEP=booting
+
+# post sends a JSON body, read from stdin so it never shows in the process
+# list, to the console. It prints the HTTP status.
+post() {
+  curl -sS --proto '=https' --tlsv1.2 -m 60 -o /dev/null -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' --data-binary @- "$CONSOLE$1"
+}
+
+# progress tells the console which step is running. It never stops the setup.
+progress() {
+  printf '{"token":"%s","step":"%s","failed":%s}' "$TOKEN" "$1" "$2" | post /api/register/progress >/dev/null 2>&1 || true
+}
+
+step() {
+  STEP=$1
+  echo "hatchyard order: $1"
+  progress "$1" false
+}
+
+fail() {
+  echo "hatchyard order: $STEP failed"
+  progress "$STEP" true
+  exit 1
+}
+
+step booting
+IP=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  IP=$(curl -fsS -m 10 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address) && break
+  sleep 6
+done
+case "$IP" in
+  '' | *[!0-9.]*) fail ;;
+esac
+DOMAIN="$IP.sslip.io"
+
+step installing_hatchyard
+cat >/root/hatchyard-install.sh <<'HATCHYARD_INSTALL_SH_END'
+(deploy/install.sh)
+HATCHYARD_INSTALL_SH_END
+HATCHYARD_VERSION='v1.2.3' sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
+rm -f /root/hatchyard-install.sh
+
+step adding_gitea
+/usr/local/bin/hatchyard add gitea || fail
+
+step adding_argocd
+/usr/local/bin/hatchyard add argocd || fail
+
+step adding_jenkins
+/usr/local/bin/hatchyard add jenkins || fail
+
+step starting_agent
+/usr/local/bin/hatchyard agent install || fail
+
+step registering
+KEY=$(tr -d ' \t\r\n' </etc/hatchyard/operator.key) || fail
+case "$KEY" in
+  '' | *[!A-Za-z0-9_-]*) fail ;;
+esac
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  code=$(printf '{"token":"%s","gateway_url":"https://yard.%s","operator_key":"%s"}' "$TOKEN" "$DOMAIN" "$KEY" | post /api/register) || code=000
+  case "$code" in
+    200) echo "hatchyard order: registered with the console"; exit 0 ;;
+    400 | 403 | 409 | 415) break ;;
+  esac
+  sleep 30
+done
+fail

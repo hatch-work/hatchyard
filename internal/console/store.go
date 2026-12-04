@@ -98,6 +98,29 @@ CREATE TABLE installs (
   UNIQUE (account_id, install_id)
 );
 `,
+	`
+-- Servers ordered from the console: one DigitalOcean droplet each, in our
+-- DigitalOcean account. Rows stay after the server is deleted, for billing.
+CREATE TABLE orders (
+  id               TEXT PRIMARY KEY,       -- 32 random hex characters
+  account_id       INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  name             TEXT NOT NULL,
+  state            TEXT NOT NULL,          -- creating, booting, installing, ready, failed, deleted
+  step             TEXT NOT NULL DEFAULT '',
+  reason           TEXT NOT NULL DEFAULT '',
+  token_hash       TEXT UNIQUE,            -- SHA-256 of the registration token; NULL once used or void
+  token_expires_at TEXT NOT NULL,
+  droplet_id       INTEGER NOT NULL DEFAULT 0,
+  region           TEXT NOT NULL,
+  size             TEXT NOT NULL,
+  image            TEXT NOT NULL,
+  install_row      TEXT REFERENCES installs(id) ON DELETE SET NULL,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  deleted_at       TEXT
+);
+CREATE INDEX orders_account ON orders(account_id);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

@@ -42,6 +42,9 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY", "")
 	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("PORT", "")
+	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE"} {
+		t.Setenv(k, "")
+	}
 	return dir
 }
 
@@ -150,5 +153,37 @@ func TestConsoleAllowPrivateGateways(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "ALLOW_PRIVATE_GATEWAYS") {
 		t.Fatalf("bad value at start: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestConsoleProvisionSettings(t *testing.T) {
+	dir := consoleEnv(t)
+	if p, err := consoleProvision(); p != nil || err != nil {
+		t.Fatalf("no token file: %+v %v", p, err)
+	}
+	const tok = "dop_v1_generated_cli_test_token_abcdef"
+	path := filepath.Join(dir, "do-token")
+	if err := os.WriteFile(path, []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE", path)
+	p, err := consoleProvision()
+	if err != nil || p == nil || p.DO == nil || p.Region != "nyc3" || p.Size != "s-2vcpu-8gb" || p.Image != "ubuntu-24-04-x64" {
+		t.Fatalf("defaults: %+v %v", p, err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_DO_REGION", "ams3")
+	if p, _ := consoleProvision(); p.Region != "ams3" {
+		t.Fatalf("region: %s", p.Region)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE", filepath.Join(dir, "missing"))
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "DigitalOcean token file") {
+		t.Fatalf("missing token file: exit=%d stderr=%q", code, stderr.String())
+	}
+	t.Setenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE", path)
+	t.Setenv("HATCHYARD_CONSOLE_DO_SIZE", "Big One")
+	stderr.Reset()
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_DO_SIZE") || strings.Contains(stderr.String(), tok) {
+		t.Fatalf("bad size: exit=%d stderr=%q", code, stderr.String())
 	}
 }

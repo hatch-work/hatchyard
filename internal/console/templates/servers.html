@@ -1,0 +1,11 @@
+{{define "content"}}<section class="card">
+  <h2>Servers</h2>
+  {{if .OrderingOff}}<p class="notice">Ordering servers is not set up on this console yet. You can still add a server you run yourself with <a href="/installs/new">Add an install</a>.</p>{{end}}
+  {{if .Orders}}<table>
+    <tr><th>Name</th><th>State</th><th>Ordered</th></tr>
+    {{range .Orders}}<tr><td><a href="/servers/{{.ID}}">{{.Name}}</a></td><td>{{.Status}}</td><td>{{.Created}}</td></tr>
+    {{end}}
+  </table>{{else}}<p>You have not ordered a server yet.</p>{{end}}
+  {{if not .OrderingOff}}<p><a href="/servers/new">Order a server</a></p>{{end}}
+</section>
+<p><a href="/">Back to your installs</a></p>{{end}}

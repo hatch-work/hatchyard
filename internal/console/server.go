@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +57,9 @@ type Config struct {
 	// 192.168/16, for a console run on a LAN. Off by default. Loopback,
 	// link-local and cloud metadata addresses stay refused either way.
 	AllowPrivateGateways bool
+	// Provision turns on ordering servers on DigitalOcean (spec §2.5). nil
+	// means ordering is not set up.
+	Provision *ProvisionConfig
 }
 
 // Server is the console's HTTP side.
@@ -86,6 +90,13 @@ type Server struct {
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
 	allowLoopbackHTTP bool
+
+	provision    *ProvisionConfig
+	orderCreates *rateLimit
+	apiCalls     *rateLimit
+	// orderGatewayURL is the only gateway address an ordered server at a
+	// public IP may register. Tests point it at their httptest gateways.
+	orderGatewayURL func(ip string) string
 }
 
 // New checks the configuration and builds the server.
@@ -124,6 +135,17 @@ func New(cfg Config) (*Server, error) {
 		installAdds:          newInstallAddLimit(),
 		keyCreates:           newKeyLimit(),
 		catalog:              cat,
+
+		orderCreates:    newRateLimit(ordersPerHour, time.Hour),
+		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
+		orderGatewayURL: sslipGatewayURL,
+	}
+	if cfg.Provision != nil {
+		if err := checkProvision(cfg.Provision); err != nil {
+			return nil, err
+		}
+		pc := *cfg.Provision
+		s.provision = &pc
 	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
 		return nil, err
@@ -138,7 +160,8 @@ func New(cfg Config) (*Server, error) {
 		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
 	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
-		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans"} {
+		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
+		"servers", "server_new", "server", "server_delete"} {
 		t, err := template.ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -149,6 +172,23 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// doSlug is a DigitalOcean region, size or image slug.
+var doSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+func checkProvision(p *ProvisionConfig) error {
+	if p.DO == nil {
+		return errors.New("ordering servers needs a DigitalOcean client")
+	}
+	for _, v := range []struct{ name, val string }{
+		{"HATCHYARD_CONSOLE_DO_REGION", p.Region}, {"HATCHYARD_CONSOLE_DO_SIZE", p.Size}, {"HATCHYARD_CONSOLE_DO_IMAGE", p.Image},
+	} {
+		if !doSlug.MatchString(v.val) {
+			return fmt.Errorf("%s must be a DigitalOcean slug such as nyc3, s-2vcpu-8gb or ubuntu-24-04-x64 (got %q)", v.name, v.val)
+		}
+	}
+	return nil
 }
 
 // CheckPublicURL reports whether u can be the console's public address: an
@@ -245,6 +285,16 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	for _, rt := range installRoutes(s) {
 		handle(rt.pattern, s.withInstall(rt.h))
 	}
+	handle("GET /servers", s.requireSession(s.ordersPage))
+	handle("GET /servers/new", s.requireSession(s.orderNewPage))
+	handle("POST /servers", s.requireSession(s.orderCreate))
+	for _, rt := range orderRoutes(s) {
+		handle(rt.pattern, s.withOrder(rt.h))
+	}
+	// The ordered server's calls. No session: the registration token in the
+	// JSON body is the only credential (see sessionAndCSRF).
+	handle("POST /api/register", s.apiRegister)
+	handle("POST /api/register/progress", s.apiProgress)
 	handle("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
 	})
@@ -303,6 +353,15 @@ func loggablePath(p string) string {
 // token and it does not come from another site.
 func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /api/ calls come from ordered servers, not browsers. They are never
+		// signed in (no session is loaded, so a cookie gives them nothing)
+		// and carry their own token, so they skip the form CSRF check; they
+		// must be JSON, which a cross-site form cannot send.
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+			next.ServeHTTP(w, withState(r, &reqState{}))
+			return
+		}
 		st := s.loadSession(w, r)
 		r = withState(r, st)
 		switch r.Method {
@@ -402,6 +461,10 @@ type page struct {
 	CallsRead bool
 	Scans     []scanRow
 	ScansRead bool
+	// Ordered servers.
+	Orders      []orderRow
+	Order       *orderRow
+	OrderingOff bool
 }
 
 // render executes a page into a buffer first, so a template error is a clean

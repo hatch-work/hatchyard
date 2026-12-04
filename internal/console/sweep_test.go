@@ -111,6 +111,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	}
 	newInvite(t, a, "")
 	unknownToken, _ := randomToken()
+	do := newFakeDO()
+	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"}
+	orderID := a.mustOrder("First's server")
 
 	// Each pattern's concrete path, with the first account's ids.
 	fill := func(pattern string) (method, path string) {
@@ -121,6 +124,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		}
 		r := strings.NewReplacer(
 			"{$}", "",
+			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
 			"{id}", id,
 			"{rid}", rid,
@@ -146,6 +150,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /invite/{token}":  http.StatusNotFound,
 		"POST /invite/{token}": http.StatusNotFound,
 		"/":                    http.StatusNotFound,
+		// The ordered server's API: a form post is not JSON.
+		"POST /api/register":          http.StatusUnsupportedMediaType,
+		"POST /api/register/progress": http.StatusUnsupportedMediaType,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -155,6 +162,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /account": true, "POST /account/password": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
+		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
+		"POST /api/register": true, "POST /api/register/progress": true,
 	}
 
 	routes := registeredRoutes(e.srv)
@@ -248,7 +257,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		if g.hits.Load() != hits {
 			t.Errorf("second account %s reached the first account's gateway", p)
 		}
-		if strings.Contains(body, id) || strings.Contains(body, "First's box") || strings.Contains(body, "first@example.test") {
+		if strings.Contains(body, id) || strings.Contains(body, "First's box") || strings.Contains(body, "first@example.test") ||
+			strings.Contains(body, orderID) || strings.Contains(body, "First's server") {
 			t.Errorf("second account %s shows the first account's data", p)
 		}
 		if own[p] {
@@ -277,6 +287,12 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	}
 	if inst, err := e.store.Install(acctA, id); err != nil || inst.Name != "First's box" {
 		t.Fatalf("first account's install changed: %+v %v", inst, err)
+	}
+	if o, err := e.store.Order(acctA, orderID); err != nil || o.State != orderBooting || o.Name != "First's server" {
+		t.Fatalf("first account's order changed: %+v %v", o, err)
+	}
+	if len(do.deletedTags) != 0 {
+		t.Fatalf("droplets were deleted: %v", do.deletedTags)
 	}
 	if len(g.revoked) != 0 || len(g.keyReqs) != 1 || len(g.queued) != 1 {
 		t.Fatalf("the gateway saw other changes: revoked %v keys %d queued %d", g.revoked, len(g.keyReqs), len(g.queued))
@@ -308,6 +324,7 @@ func accountRows(t *testing.T, db *sql.DB, acct int64) string {
 		`SELECT id_hash, csrf, created_at, last_seen_at, '', '', '' FROM sessions WHERE account_id = ? ORDER BY id_hash`,
 		`SELECT id, name, url, install_id, hex(sealed_key), created_at, '' FROM installs WHERE account_id = ? ORDER BY id`,
 		`SELECT id, token_hash, email_lock, expires_at, COALESCE(used_at, ''), '', '' FROM invites WHERE created_by = ? ORDER BY id`,
+		`SELECT id, name, state, step || reason, COALESCE(token_hash, ''), droplet_id, COALESCE(install_row, '') || COALESCE(deleted_at, '') FROM orders WHERE account_id = ? ORDER BY id`,
 	} {
 		rows, err := db.Query(q, acct)
 		if err != nil {

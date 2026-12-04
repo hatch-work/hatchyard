@@ -63,6 +63,27 @@ func consoleAllowPrivateGateways() (bool, error) {
 	}
 }
 
+// consoleProvision reads the ordering settings. With no
+// HATCHYARD_CONSOLE_DO_TOKEN_FILE, ordering is off (nil). The token is read
+// from the file and never printed.
+func consoleProvision() (*console.ProvisionConfig, error) {
+	path := os.Getenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE")
+	if path == "" {
+		return nil, nil
+	}
+	tok, err := console.LoadDOToken(path)
+	if err != nil {
+		return nil, err
+	}
+	return &console.ProvisionConfig{
+		DO:      console.NewDigitalOcean(tok),
+		Region:  envOr("HATCHYARD_CONSOLE_DO_REGION", "nyc3"),
+		Size:    envOr("HATCHYARD_CONSOLE_DO_SIZE", "s-2vcpu-8gb"),
+		Image:   envOr("HATCHYARD_CONSOLE_DO_IMAGE", "ubuntu-24-04-x64"),
+		Version: Version,
+	}, nil
+}
+
 // runConsoleContext is console with a caller-controlled lifetime (tests).
 // Configuration comes from the environment, so a container host can set it.
 func runConsoleContext(ctx context.Context, args []string, io IO) int {
@@ -83,6 +104,10 @@ Runs the hosted web console. It is configured by environment variables:
   HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS
                                        1 to let gateway addresses be on private networks (10/8,
                                        192.168/16 and so on), for a console on a LAN; off by default
+  HATCHYARD_CONSOLE_DO_TOKEN_FILE      a file holding a DigitalOcean API token; turns on ordering servers
+  HATCHYARD_CONSOLE_DO_REGION          the region ordered servers go to (default nyc3)
+  HATCHYARD_CONSOLE_DO_SIZE            their size (default s-2vcpu-8gb)
+  HATCHYARD_CONSOLE_DO_IMAGE           their image (default ubuntu-24-04-x64)
 `)
 	}
 	if err := fs.Parse(args); err != nil {
@@ -106,6 +131,10 @@ Runs the hosted web console. It is configured by environment variables:
 		return fail(io, err)
 	}
 	allowPrivate, err := consoleAllowPrivateGateways()
+	if err != nil {
+		return fail(io, err)
+	}
+	provision, err := consoleProvision()
 	if err != nil {
 		return fail(io, err)
 	}
@@ -134,6 +163,7 @@ Runs the hosted web console. It is configured by environment variables:
 		Log:        io.Stderr,
 
 		AllowPrivateGateways: allowPrivate,
+		Provision:            provision,
 	})
 	if err != nil {
 		return fail(io, err)

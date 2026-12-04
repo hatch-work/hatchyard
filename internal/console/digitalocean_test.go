@@ -1,0 +1,174 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const testDOToken = "dop_v1_generated_test_token_0123456789abcdef"
+
+// doServer is an httptest TLS stand-in for the DigitalOcean API.
+type doServer struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	reqs []*http.Request
+	body []map[string]any
+	h    http.HandlerFunc
+}
+
+func newDOServer(t *testing.T, h http.HandlerFunc) (*doServer, *doAPI) {
+	d := &doServer{h: h}
+	d.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		json.NewDecoder(r.Body).Decode(&b)
+		d.mu.Lock()
+		d.reqs = append(d.reqs, r)
+		d.body = append(d.body, b)
+		d.mu.Unlock()
+		d.h(w, r)
+	}))
+	t.Cleanup(d.srv.Close)
+	return d, newDOAPI(d.srv.URL, testDOToken, d.srv.Client())
+}
+
+func TestDOClientCreatesReadsAndDeletes(t *testing.T) {
+	d, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testDOToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v2/droplets":
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"droplet":{"id":4242,"status":"new"}}`))
+		case r.Method == "GET" && r.URL.Path == "/v2/droplets/4242":
+			w.Write([]byte(`{"droplet":{"id":4242,"status":"active","tags":["hatchyard-order-x"],"networks":{"v4":[
+				{"ip_address":"10.10.0.5","type":"private"},{"ip_address":"203.0.113.10","type":"public"}]}}}`))
+		case r.Method == "DELETE" && r.URL.Path == "/v2/droplets":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"id":"not_found","message":"The resource you were accessing could not be found."}`))
+		}
+	})
+	ctx := context.Background()
+	id, err := c.CreateDroplet(ctx, DropletRequest{Name: "hatchyard-0123", Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64",
+		UserData: "#!/bin/sh\n", Tags: []string{"hatchyard-order-x"}})
+	if err != nil || id != 4242 {
+		t.Fatalf("create: %d %v", id, err)
+	}
+	b := d.body[0]
+	if b["region"] != "nyc3" || b["size"] != "s-2vcpu-8gb" || b["image"] != "ubuntu-24-04-x64" || b["user_data"] != "#!/bin/sh\n" {
+		t.Fatalf("create body: %v", b)
+	}
+	if tags, _ := b["tags"].([]any); len(tags) != 1 || tags[0] != "hatchyard-order-x" {
+		t.Fatalf("create tags: %v", b["tags"])
+	}
+	drop, err := c.Droplet(ctx, 4242)
+	if err != nil || drop.PublicIPv4 != "203.0.113.10" || !drop.HasTag("hatchyard-order-x") {
+		t.Fatalf("read: %+v %v", drop, err)
+	}
+	if err := c.DeleteDropletsByTag(ctx, "hatchyard-order-x"); err != nil {
+		t.Fatal(err)
+	}
+	if q := d.reqs[2].URL.Query().Get("tag_name"); q != "hatchyard-order-x" {
+		t.Fatalf("delete by tag: %q", q)
+	}
+	if _, err := c.Droplet(ctx, 7); !errors.Is(err, errDropletGone) {
+		t.Fatalf("missing droplet: %v", err)
+	}
+}
+
+func TestDOClientNeverDeletesWithoutAnOrderTag(t *testing.T) {
+	d, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, tag := range []string{"", "production", "hatchyard-orde"} {
+		if err := c.DeleteDropletsByTag(context.Background(), tag); err == nil {
+			t.Errorf("deleted by tag %q", tag)
+		}
+	}
+	if len(d.reqs) != 0 {
+		t.Fatal("a delete reached DigitalOcean")
+	}
+}
+
+func TestDOClientKeepsTheTokenOutOfErrors(t *testing.T) {
+	_, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"id":"unprocessable_entity","message":"bad token ` + testDOToken + ` here"}`))
+	})
+	_, err := c.CreateDroplet(context.Background(), DropletRequest{Tags: []string{"hatchyard-order-x"}})
+	if err == nil || strings.Contains(err.Error(), testDOToken) || !strings.Contains(err.Error(), "422") {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+func TestDOClientRefusesPlainHTTPAndRedirects(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the client sent a request over plain http")
+	}))
+	defer plain.Close()
+	c := newDOAPI(plain.URL, testDOToken, nil)
+	if _, err := c.Droplet(context.Background(), 1); err == nil {
+		t.Fatal("plain http was used")
+	}
+
+	var other *doServer
+	other, _ = newDOServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	_, c = newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.srv.URL+"/v2/droplets/1", http.StatusFound)
+	})
+	if _, err := c.Droplet(context.Background(), 1); err == nil || strings.Contains(err.Error(), testDOToken) {
+		t.Fatalf("redirect: %v", err)
+	}
+	if len(other.reqs) != 0 {
+		t.Fatal("the client followed a redirect")
+	}
+	if c.http.Timeout != doTimeout {
+		t.Fatalf("timeout %v", c.http.Timeout)
+	}
+}
+
+func TestLoadDOToken(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "token")
+	os.WriteFile(good, []byte(testDOToken+"\n"), 0o600)
+	if tok, err := LoadDOToken(good); err != nil || tok != testDOToken {
+		t.Fatalf("good file: %v", err)
+	}
+	for name, content := range map[string]string{"empty": "\n", "two": "a b\n"} {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(content), 0o600)
+		if _, err := LoadDOToken(p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	bad := filepath.Join(dir, "bad")
+	os.WriteFile(bad, []byte("x y "+testDOToken), 0o600)
+	if _, err := LoadDOToken(bad); err == nil || strings.Contains(err.Error(), testDOToken) {
+		t.Fatalf("bad file error: %v", err)
+	}
+	if _, err := LoadDOToken(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("missing file accepted")
+	}
+}
+
+func TestNewRefusesABadProvisionConfig(t *testing.T) {
+	e := newEnv(t, "")
+	for _, p := range []*ProvisionConfig{
+		{Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"},
+		{DO: newFakeDO(), Region: "NYC 3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"},
+		{DO: newFakeDO(), Region: "nyc3", Size: "", Image: "ubuntu-24-04-x64"},
+	} {
+		if _, err := New(Config{Store: e.store, Sealer: e.srv.sealer, PublicURL: testPublicURL, Provision: p}); err == nil {
+			t.Errorf("accepted %+v", p)
+		}
+	}
+}

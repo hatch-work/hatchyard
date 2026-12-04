@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,8 +23,12 @@ import (
 // the secrets from the requests themselves and from the database:
 //
 //   - passwords: every value posted in a password, current or new field
-//   - operator keys: every value posted in a key field, and every sealed key
-//     in the installs table in any common encoding
+//   - operator keys: every value posted in a key field or sent as
+//     operator_key to /api/register, and every sealed key in the installs
+//     table in any common encoding
+//   - registration tokens: every token sent to /api/register, and by hash
+//     every token_hash in the orders table, so a token is caught even if it
+//     only ever travelled in a droplet's user data
 //   - session ids: every session cookie sent or set
 //   - the setup token and session ids again by hash: every 43-character
 //     token-shaped run in a body is hashed and compared with the stored
@@ -56,6 +61,7 @@ type scanner struct {
 	mu          sync.Mutex
 	passwords   map[string]bool
 	opKeys      map[string]bool
+	regTokens   map[string]bool
 	sessionIDs  map[string]bool
 	sealed      map[string]bool   // encodings of every sealed key seen
 	tokenHashes map[string]string // hash -> what it is (setup token, session id)
@@ -70,6 +76,7 @@ func newScanner() *scanner {
 	return &scanner{
 		passwords:   map[string]bool{},
 		opKeys:      map[string]bool{},
+		regTokens:   map[string]bool{},
 		sessionIDs:  map[string]bool{},
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
@@ -98,6 +105,13 @@ func (sc *scanner) wrap(s *Server, next http.Handler) http.Handler {
 			if err == nil {
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				form, _ = url.ParseQuery(string(body))
+				var api struct {
+					Token       string `json:"token"`
+					OperatorKey string `json:"operator_key"`
+				}
+				if json.Unmarshal(body, &api) == nil {
+					form = url.Values{"key": {api.OperatorKey}, "regtoken": {api.Token}}
+				}
 			}
 		}
 		sc.noteRequest(r, form)
@@ -123,6 +137,11 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 	for _, v := range form["key"] {
 		if v = strings.TrimSpace(v); len(v) >= 16 {
 			sc.opKeys[v] = true
+		}
+	}
+	for _, v := range form["regtoken"] {
+		if len(v) >= 16 {
+			sc.regTokens[v] = true
 		}
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
@@ -163,6 +182,15 @@ func (sc *scanner) noteStore(s *Server) {
 			var h string
 			if rows.Scan(&h) == nil {
 				hashes = append(hashes, struct{ h, kind string }{h, "a session id"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT token_hash FROM orders WHERE token_hash IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "a registration token"})
 			}
 		}
 		rows.Close()
@@ -251,6 +279,11 @@ func (sc *scanner) check(method, path string, h http.Header, body []byte) {
 			add("an operator key")
 		}
 	}
+	for v := range sc.regTokens {
+		if strings.Contains(text, v) {
+			add("a registration token")
+		}
+	}
 	for v := range sc.sealed {
 		if len(v) >= 16 && strings.Contains(text, v) {
 			add("a sealed operator key")
@@ -319,6 +352,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	inviteTok, _ := randomToken()
 	sc.passwords["a generated test password"] = true
 	sc.opKeys[gwKeyA] = true
+	regTok, _ := randomToken()
+	sc.tokenHashes[hashToken(regTok)] = "a registration token"
 	sc.sessionIDs[sessionID] = true
 	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
 	sc.inviteHash[hashToken(inviteTok)] = true
@@ -339,6 +374,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"invite again", "GET", "/invite/x", `action="/invite/` + inviteTok + `"`, 1},
 		{"client key on create", "POST", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 0},
 		{"client key again", "GET", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 1},
+		{"registration token", "GET", "/servers/0123456789abcdef0123456789abcdef", "TOKEN='" + regTok + "'", 1},
 		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
 	}
 	for _, tc := range cases {
@@ -356,7 +392,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		t.Errorf("headers: %d findings, want 1", got)
 	}
 	for _, p := range sc.problems {
-		for _, secret := range []string{sessionID, setupTok, inviteTok, gwKeyA, clientKey} {
+		for _, secret := range []string{sessionID, setupTok, inviteTok, gwKeyA, clientKey, regTok} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

@@ -1,0 +1,187 @@
+package console
+
+import (
+	"bytes"
+	"errors"
+	"regexp"
+	"strings"
+	"text/template"
+
+	"github.com/hatch-work/hatchyard/deploy"
+)
+
+// orderTools are the tools an ordered server comes with, installed in this
+// order. hatchyard add takes one tool at a time.
+var orderTools = []string{"gitea", "argocd", "jenkins"}
+
+// orderStep is one step the first-boot script reports, and how the status
+// page names it.
+type orderStep struct {
+	name  string
+	label string
+}
+
+// orderSteps are every step name the script may report, in order.
+var orderSteps = []orderStep{
+	{"booting", "Starting the server"},
+	{"installing_hatchyard", "Installing Kubernetes and the Hatchyard gateway"},
+	{"adding_gitea", "Installing Gitea"},
+	{"adding_argocd", "Installing Argo CD"},
+	{"adding_jenkins", "Installing Jenkins"},
+	{"starting_agent", "Starting the agent"},
+	{"registering", "Connecting the server to your console"},
+}
+
+func stepLabel(name string) (string, bool) {
+	for _, s := range orderSteps {
+		if s.name == name {
+			return s.label, true
+		}
+	}
+	return "", false
+}
+
+// installScriptEnd is the heredoc delimiter the embedded install.sh sits
+// between. The script must never contain it on a line of its own.
+const installScriptEnd = "HATCHYARD_INSTALL_SH_END"
+
+// userDataInput is everything the first-boot script is made from. Every value
+// is checked against a narrow pattern before it is written into the script.
+type userDataInput struct {
+	OrderID    string // 32 hex characters
+	ConsoleURL string // the console's https address
+	Token      string // the registration token, 43 base64url characters
+	Email      string // the account's email, for Let's Encrypt
+	Version    string // the hatchyard release to install; "" means the latest
+}
+
+var (
+	safeConsoleURL = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$`)
+	safeToken      = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+	// safeEmail is narrower than what email allows, so the address can sit
+	// in a shell script and a Let's Encrypt account without quoting worries.
+	safeEmail      = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$`)
+	releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+)
+
+// errUnsafeEmail is an account email the first-boot script cannot carry.
+var errUnsafeEmail = errors.New("the account email has characters the server setup cannot use")
+
+// pinnedVersion is the release an ordered server installs: the console's own
+// when it is a release build, so the agent's catalog matches the console's.
+func pinnedVersion(v string) string {
+	if releaseVersion.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+var userDataTmpl = template.Must(template.New("userdata").Parse(`#!/bin/sh
+# Hatchyard server for console order {{.OrderID}}.
+# Made by the Hatchyard console; cloud-init runs it once, as root, at first
+# boot. Everything it prints goes to /var/log/hatchyard-order.log, readable
+# only by root, because hatchyard up prints the operator key.
+set -u
+umask 077
+exec >>/var/log/hatchyard-order.log 2>&1
+export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CONSOLE='{{.ConsoleURL}}'
+TOKEN='{{.Token}}'
+EMAIL='{{.Email}}'
+STEP=booting
+
+# post sends a JSON body, read from stdin so it never shows in the process
+# list, to the console. It prints the HTTP status.
+post() {
+  curl -sS --proto '=https' --tlsv1.2 -m 60 -o /dev/null -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' --data-binary @- "$CONSOLE$1"
+}
+
+# progress tells the console which step is running. It never stops the setup.
+progress() {
+  printf '{"token":"%s","step":"%s","failed":%s}' "$TOKEN" "$1" "$2" | post /api/register/progress >/dev/null 2>&1 || true
+}
+
+step() {
+  STEP=$1
+  echo "hatchyard order: $1"
+  progress "$1" false
+}
+
+fail() {
+  echo "hatchyard order: $STEP failed"
+  progress "$STEP" true
+  exit 1
+}
+
+step booting
+IP=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  IP=$(curl -fsS -m 10 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address) && break
+  sleep 6
+done
+case "$IP" in
+  '' | *[!0-9.]*) fail ;;
+esac
+DOMAIN="$IP.sslip.io"
+
+step installing_hatchyard
+cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
+{{.Script}}` + installScriptEnd + `
+{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
+rm -f /root/hatchyard-install.sh
+{{range .Tools}}
+step adding_{{.}}
+/usr/local/bin/hatchyard add {{.}} || fail
+{{end}}
+step starting_agent
+/usr/local/bin/hatchyard agent install || fail
+
+step registering
+KEY=$(tr -d ' \t\r\n' </etc/hatchyard/operator.key) || fail
+case "$KEY" in
+  '' | *[!A-Za-z0-9_-]*) fail ;;
+esac
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  code=$(printf '{"token":"%s","gateway_url":"https://yard.%s","operator_key":"%s"}' "$TOKEN" "$DOMAIN" "$KEY" | post /api/register) || code=000
+  case "$code" in
+    200) echo "hatchyard order: registered with the console"; exit 0 ;;
+    400 | 403 | 409 | 415) break ;;
+  esac
+  sleep 30
+done
+fail
+`))
+
+// renderUserData makes the first-boot script for one order.
+func renderUserData(in userDataInput) (string, error) {
+	switch {
+	case !isInstallID(in.OrderID):
+		return "", errors.New("the order id is not 32 hex characters")
+	case !safeConsoleURL.MatchString(in.ConsoleURL):
+		return "", errors.New("the console address cannot be written into the server setup")
+	case !safeToken.MatchString(in.Token):
+		return "", errors.New("the registration token is not 43 base64url characters")
+	case !safeEmail.MatchString(in.Email):
+		return "", errUnsafeEmail
+	case in.Version != "" && !releaseVersion.MatchString(in.Version):
+		return "", errors.New("the hatchyard version is not a release version")
+	}
+	script := deploy.InstallScript
+	for _, line := range strings.Split(script, "\n") {
+		if strings.TrimSpace(line) == installScriptEnd {
+			return "", errors.New("install.sh contains the line that ends it in the server setup")
+		}
+	}
+	if !strings.HasSuffix(script, "\n") {
+		script += "\n"
+	}
+	var b bytes.Buffer
+	err := userDataTmpl.Execute(&b, struct {
+		userDataInput
+		Script string
+		Tools  []string
+	}{in, script, orderTools})
+	return b.String(), err
+}
