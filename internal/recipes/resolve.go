@@ -15,9 +15,14 @@ import (
 
 // Inputs is everything an install adds to a recipe.
 type Inputs struct {
-	// App is the app's name, a DNS label of at most 40 characters; its
-	// objects are named after it.
-	App       string
+	// App is the app's name, a DNS label; its objects are named after it
+	// (the generator refuses a name that makes any object name too long).
+	// A dependency's app name is DependencyApp(consumer, alias).
+	App string
+	// InstallID is a random value the engine makes once per app (with
+	// NewInstallID) and keeps. It keys the config hash on the pods, so the
+	// hash says nothing about the values behind it.
+	InstallID string
 	Namespace string
 	Domain    string
 	Size      string // small, medium or large
@@ -83,8 +88,10 @@ type Resolved struct {
 	Namespace string
 	Domain    string
 	Size      string
+	InstallID string
 
 	Image        string
+	RunsAsRoot   bool
 	Command      []string
 	Args         []string
 	User         int64
@@ -98,6 +105,7 @@ type Resolved struct {
 	Replicas     int
 	CPU          string
 	Memory       string
+	Ephemeral    string // scratch disk: tmp dirs, writable root and logs
 
 	Health          Health
 	StartSeconds    int
@@ -115,12 +123,20 @@ const (
 	DefaultInterval = 10 * time.Second
 )
 
-var dnsLabelRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
+var dnsLabelRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// DependencyApp is the app name of the dependency installed as alias for
+// app: <app>-d-<alias>. The "-d-" part keeps its objects apart from the
+// consumer's (<app>-env, <app>-preview, <app>-v-<volume>, <app>-h-<port>).
+func DependencyApp(app, alias string) string { return app + "-d-" + alias }
 
 // Resolve applies in to r. r must come from Load or Parse.
 func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 	if !dnsLabelRe.MatchString(in.App) {
-		return nil, fmt.Errorf("app name %q must be lower-case letters, digits and dashes, start with a letter and be at most 40 characters", in.App)
+		return nil, fmt.Errorf("app name %q must be lower-case letters, digits and dashes, starting with a letter", in.App)
+	}
+	if in.InstallID == "" {
+		return nil, errors.New("the app has no install id; make one once with NewInstallID and keep it")
 	}
 	if !labelOK(in.Namespace) || in.Namespace[0] < 'a' {
 		return nil, fmt.Errorf("namespace %q is not a DNS label", in.Namespace)
@@ -136,9 +152,9 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 		return nil, fmt.Errorf("%s has no size %q; it has %s", r.Name, in.Size, strings.Join(r.sizeList(), ", "))
 	}
 	out := &Resolved{
-		Recipe: r, App: in.App, Namespace: in.Namespace, Domain: in.Domain, Size: in.Size,
-		Command: nil, Args: nil, ReadOnlyRoot: r.Run.ReadOnlyRoot,
-		CPU: size.CPU, Memory: size.Memory, Health: r.Health, Strategy: r.Strategy(),
+		Recipe: r, App: in.App, Namespace: in.Namespace, Domain: in.Domain, Size: in.Size, InstallID: in.InstallID,
+		ReadOnlyRoot: r.Run.ReadOnlyRoot, RunsAsRoot: r.RunsAsRoot(),
+		CPU: size.CPU, Memory: size.Memory, Ephemeral: r.EphemeralOf(in.Size), Health: r.Health, Strategy: r.Strategy(),
 		Ports: append([]Port(nil), r.Run.Ports...),
 	}
 	if r.Run.User != nil {
@@ -216,6 +232,11 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 		}
 		if !labelOK(prefix) {
 			return nil, fmt.Errorf("host prefix %q is not a DNS label", prefix)
+		}
+		// A second lock behind the validator: the prefix may come from the
+		// app name or the install, which the validator never saw.
+		if IsReservedHost(prefix) {
+			return nil, fmt.Errorf("%s.%s is a host Hatchyard keeps for itself; choose another app name or prefix", prefix, in.Domain)
 		}
 		first = false
 		out.Hosts = append(out.Hosts, ResolvedHost{Host: prefix + "." + in.Domain, Port: p.Name, Number: p.Port})
@@ -454,6 +475,19 @@ func (r *Recipe) sizeList() []string {
 		}
 	}
 	return out
+}
+
+// NewInstallID makes a random install id for Inputs.InstallID.
+func NewInstallID() (string, error) {
+	var b strings.Builder
+	for range 32 {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(secretAlphabet))))
+		if err != nil {
+			return "", errors.New("could not make an install id: " + err.Error())
+		}
+		b.WriteByte(secretAlphabet[n.Int64()])
+	}
+	return b.String(), nil
 }
 
 const secretAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

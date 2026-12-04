@@ -23,8 +23,9 @@ run:
     POSTGRES_DB: ${config.database}
     PGDATA: /var/lib/postgresql/data/pgdata   # a subfolder: the volume root may hold lost+found
 config:
-  user:     { type: string, default: app, describe: "The database user apps connect as." }
-  database: { type: string, default: app, describe: "The database created on first start." }
+  # The patterns keep these safe inside the url export.
+  user:     { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,62}", describe: "The database user apps connect as." }
+  database: { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,62}", describe: "The database created on first start." }
 secrets:
   - { name: password, length: 32, env: POSTGRES_PASSWORD }
 sizes:

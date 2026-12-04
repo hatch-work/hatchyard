@@ -19,7 +19,7 @@ func chatUI(t *testing.T) *recipes.Recipe {
 
 func chatInputs() recipes.Inputs {
 	return recipes.Inputs{
-		App: "chat", Namespace: "chat", Domain: "yard.example.com", Size: "medium",
+		App: "chat", Namespace: "chat", Domain: "yard.example.com", Size: "medium", InstallID: "id",
 		Secrets: map[string]string{"session_key": "s3"},
 		Creds:   map[string]map[string]string{"openai": {"key": "k"}},
 		Deps:    map[string]map[string]recipes.Export{"db": {"url": {Value: "postgres://u:p@h/d", Secret: true}}},
@@ -88,11 +88,14 @@ func TestResolveRefuses(t *testing.T) {
 		"NewSecrets":             func(in *recipes.Inputs) { in.Secrets = nil },
 		"uses for itself":        func(in *recipes.Inputs) { in.Namespace = "kube-system" },
 		"app name":               func(in *recipes.Inputs) { in.App = "Chat" },
+		"install id":             func(in *recipes.Inputs) { in.InstallID = "" },
+		"keeps for itself":       func(in *recipes.Inputs) { in.Prefixes = map[string]string{"http": "yard"} },
+		"keeps for itself.":      func(in *recipes.Inputs) { in.Prefixes = map[string]string{"http": "hatchyard-console"} },
 	}
 	for want, mutate := range cases {
 		in := chatInputs()
 		mutate(&in)
-		if _, err := recipes.Resolve(r, in); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := recipes.Resolve(r, in); err == nil || !strings.Contains(err.Error(), strings.TrimSuffix(want, ".")) {
 			t.Errorf("%s: got %v", want, err)
 		}
 	}

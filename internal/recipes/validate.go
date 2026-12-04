@@ -47,6 +47,8 @@ const (
 	RuleDuration          = "duration"
 	RuleTools             = "tools"
 	RuleVersionRange      = "version-range"
+	RuleHostReserved      = "host-reserved"
+	RuleAliasReserved     = "alias-reserved"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -56,20 +58,23 @@ const (
 
 // Bounds of v1. A recipe that needs more is a platform bundle.
 var (
-	MaxCPU      = resource.MustParse("4")
-	MinCPU      = resource.MustParse("10m")
-	MaxMemory   = resource.MustParse("16Gi")
-	MinMemory   = resource.MustParse("16Mi")
-	MaxStorage  = resource.MustParse("100Gi")
-	MinStorage  = resource.MustParse("1Mi")
-	MaxReplicas = 10
-	MaxStart    = 30 * time.Minute
+	MaxCPU       = resource.MustParse("4")
+	MinCPU       = resource.MustParse("10m")
+	MaxMemory    = resource.MustParse("16Gi")
+	MinMemory    = resource.MustParse("16Mi")
+	MaxStorage   = resource.MustParse("100Gi")
+	MinStorage   = resource.MustParse("1Mi")
+	MaxEphemeral = resource.MustParse("8Gi")
+	MinEphemeral = resource.MustParse("64Mi")
+	MaxReplicas  = 10
+	MaxStart     = 30 * time.Minute
 )
 
 var (
 	nameRe       = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
 	portNameRe   = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,13}[a-z0-9])?$`)
 	labelRe      = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
+	volumeRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,18}[a-z0-9])?$`)
 	identRe      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	commitRe     = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -91,6 +96,14 @@ var (
 	}
 	// noMount are paths a volume, tmp dir or file may not cover.
 	noMount = []string{"/proc", "/sys", "/dev", "/run/secrets/kubernetes.io"}
+	// systemDirs may not be mounted over as a whole: a volume there hides
+	// the image's own files. /tmp always gets the pod's scratch directory.
+	systemDirs = map[string]bool{"/tmp": true, "/bin": true, "/boot": true, "/etc": true, "/lib": true,
+		"/lib64": true, "/root": true, "/run": true, "/sbin": true, "/usr": true, "/var": true, "/home": true}
+	// reservedAliases would collide with the generator's own name parts
+	// (<app>-preview, <app>-env, <app>-v-<volume>, <app>-h-<port>,
+	// <app>-d-<alias>).
+	reservedAliases = map[string]bool{"preview": true, "env": true, "v": true, "h": true, "d": true}
 )
 
 // field is a value with references and where it is.
@@ -140,6 +153,8 @@ func (p *parser) checkMeta(r *Recipe) {
 	}
 	if r.Name == "hatchyard" || r.Name == "default" || strings.HasPrefix(r.Name, "kube-") {
 		p.at(RuleNameReserved, fmt.Sprintf("%s is a name Hatchyard or Kubernetes uses for itself; choose another", r.Name), "name")
+	} else if IsReservedHost(r.Name) {
+		p.at(RuleNameReserved, fmt.Sprintf("%s would be the default host %s.<domain>, which Hatchyard keeps for itself; choose another name", r.Name, r.Name), "name")
 	}
 }
 
@@ -196,6 +211,10 @@ func (p *parser) checkRun(r *Recipe) {
 			p.at(RulePath, fmt.Sprintf("%s %q must be an absolute, clean path inside the container, not /", what, v), loc...)
 			return
 		}
+		if systemDirs[v] {
+			p.at(RulePath, fmt.Sprintf("%s %q would hide a system folder of the image; mount a folder below it", what, v), loc...)
+			return
+		}
 		for _, bad := range noMount {
 			if v == bad || strings.HasPrefix(v, bad+"/") {
 				p.at(RulePath, fmt.Sprintf("%s %q is under %s, which belongs to the system", what, v, bad), loc...)
@@ -210,8 +229,8 @@ func (p *parser) checkRun(r *Recipe) {
 	vols := map[string]bool{}
 	for i, v := range r.Run.Volumes {
 		loc := []string{"run", "volumes", strconv.Itoa(i)}
-		if !labelRe.MatchString(v.Name) {
-			p.at(RuleIdent, fmt.Sprintf("volume name %q must be lower-case letters, digits and dashes, at most 30 characters", v.Name), append(loc, "name")...)
+		if !volumeRe.MatchString(v.Name) {
+			p.at(RuleIdent, fmt.Sprintf("volume name %q must be lower-case letters, digits and dashes, at most 20 characters", v.Name), append(loc, "name")...)
 		}
 		if vols[v.Name] {
 			p.at(RuleDuplicate, fmt.Sprintf("volume %q is declared more than once", v.Name), append(loc, "name")...)
@@ -288,6 +307,19 @@ func checkValue(c ConfigItem, v string) error {
 		if !slices.Contains(c.Values, v) {
 			return fmt.Errorf("%q is not one of %s", v, strings.Join(c.Values, ", "))
 		}
+	case "string":
+		if c.MaxLength > 0 && len(v) > c.MaxLength {
+			return fmt.Errorf("is longer than %d characters", c.MaxLength)
+		}
+		if c.Pattern != "" {
+			re, err := regexp.Compile(`^(?:` + c.Pattern + `)$`)
+			if err != nil {
+				return fmt.Errorf("pattern %q is not a valid regular expression", c.Pattern)
+			}
+			if !re.MatchString(v) {
+				return fmt.Errorf("%q does not match %s", v, c.Pattern)
+			}
+		}
 	}
 	return nil
 }
@@ -307,6 +339,14 @@ func (p *parser) checkConfig(r *Recipe) {
 		}
 		if c.Type != "int" && (c.Min != nil || c.Max != nil) {
 			p.at(RuleConfig, fmt.Sprintf("config %s has min or max, but only an int takes them", name), loc...)
+		}
+		if c.Type != "string" && (c.Pattern != "" || c.MaxLength > 0) {
+			p.at(RuleConfig, fmt.Sprintf("config %s has pattern or maxLength, but only a string takes them", name), loc...)
+		}
+		if c.Pattern != "" {
+			if _, err := regexp.Compile(c.Pattern); err != nil {
+				p.at(RuleConfig, fmt.Sprintf("config %s pattern %q is not a valid regular expression", name, c.Pattern), append(loc, "pattern")...)
+			}
 		}
 		if c.Min != nil && c.Max != nil && *c.Min > *c.Max {
 			p.at(RuleConfig, fmt.Sprintf("config %s has min above max", name), append(loc, "min")...)
@@ -330,6 +370,28 @@ func (p *parser) checkSizes(r *Recipe) {
 		p.checkQuantity(append(loc, "memory"), "memory of size "+s, sz.Memory, MinMemory, MaxMemory)
 		if sz.Storage != "" {
 			p.checkQuantity(append(loc, "storage"), "storage of size "+s, sz.Storage, MinStorage, MaxStorage)
+		}
+		if sz.Ephemeral != "" {
+			p.checkQuantity(append(loc, "ephemeral"), "ephemeral of size "+s, sz.Ephemeral, MinEphemeral, MaxEphemeral)
+		}
+		// The bound is per app, not per copy.
+		if n := int64(max(r.Run.Replicas, 1)); n > 1 {
+			for _, b := range []struct {
+				key, v string
+				hi     resource.Quantity
+			}{{"cpu", sz.CPU, MaxCPU}, {"memory", sz.Memory, MaxMemory}} {
+				q, err := resource.ParseQuantity(b.v)
+				if err != nil {
+					continue
+				}
+				total := q.DeepCopy()
+				for i := int64(1); i < n; i++ {
+					total.Add(q)
+				}
+				if total.Cmp(b.hi) > 0 {
+					p.at(RuleBound, fmt.Sprintf("size %s: %s %s times %d replicas is %s, above the per-app limit of %s", s, b.key, b.v, n, total.String(), b.hi.String()), append(loc, b.key)...)
+				}
+			}
 		}
 		for _, k := range sortedKeys(sz.Config) {
 			c, ok := r.Config[k]
@@ -399,6 +461,9 @@ func (p *parser) checkRequires(r *Recipe) {
 		}
 		if !labelRe.MatchString(q.As) || strings.Contains(q.As, "-") {
 			p.at(RuleIdent, fmt.Sprintf("requires as %q must be lower-case letters and digits, starting with a letter, at most 30 characters", q.As), append(loc, "as")...)
+		}
+		if reservedAliases[q.As] {
+			p.at(RuleAliasReserved, fmt.Sprintf("requires as %q is a name Hatchyard uses for the app's own objects; choose another", q.As), append(loc, "as")...)
 		}
 		if seen[q.As] {
 			p.at(RuleDuplicate, fmt.Sprintf("requires as %q is used more than once", q.As), append(loc, "as")...)
@@ -635,6 +700,8 @@ func (p *parser) checkHosts(r *Recipe) {
 		if h.Prefix != "" {
 			if !labelRe.MatchString(h.Prefix) {
 				p.at(RuleIdent, fmt.Sprintf("host prefix %q must be a DNS label: lower-case letters, digits and dashes", h.Prefix), append(loc, "prefix")...)
+			} else if IsReservedHost(h.Prefix) {
+				p.at(RuleHostReserved, fmt.Sprintf("host prefix %q is a host Hatchyard keeps for itself; choose another", h.Prefix), append(loc, "prefix")...)
 			}
 			if prefixes[h.Prefix] {
 				p.at(RuleDuplicate, fmt.Sprintf("host prefix %q is used more than once", h.Prefix), append(loc, "prefix")...)

@@ -88,6 +88,8 @@
           "min": { "type": "integer" },
           "max": { "type": "integer" },
           "values": { "$ref": "#/$defs/strings" },
+          "pattern": { "type": "string", "minLength": 1 },
+          "maxLength": { "type": "integer", "minimum": 1 },
           "env": { "type": "string" },
           "describe": { "type": "string" }
         }
@@ -239,6 +241,7 @@
         "cpu": { "type": ["string", "number"] },
         "memory": { "type": "string" },
         "storage": { "type": "string" },
+        "ephemeral": { "type": "string" },
         "config": { "$ref": "#/$defs/env" }
       }
     }

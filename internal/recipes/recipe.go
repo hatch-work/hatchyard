@@ -125,21 +125,28 @@ type Volume struct {
 
 // ConfigItem is a typed setting shown as a form field at install.
 type ConfigItem struct {
-	Type     string   `yaml:"type"` // string, int, bool or enum
-	Default  *string  `yaml:"default"`
-	Min      *int64   `yaml:"min"`
-	Max      *int64   `yaml:"max"`
-	Values   []string `yaml:"values"`
-	Env      string   `yaml:"env"`
-	Describe string   `yaml:"describe"`
+	Type    string   `yaml:"type"` // string, int, bool or enum
+	Default *string  `yaml:"default"`
+	Min     *int64   `yaml:"min"`
+	Max     *int64   `yaml:"max"`
+	Values  []string `yaml:"values"`
+	// Pattern and MaxLength constrain a string, so a value cannot, for
+	// example, re-point a URL built from it.
+	Pattern   string `yaml:"pattern"`
+	MaxLength int    `yaml:"maxLength"`
+	Env       string `yaml:"env"`
+	Describe  string `yaml:"describe"`
 }
 
 // Size is a tuning preset.
 type Size struct {
-	CPU     string            `yaml:"cpu"`
-	Memory  string            `yaml:"memory"`
-	Storage string            `yaml:"storage"`
-	Config  map[string]string `yaml:"config"`
+	CPU     string `yaml:"cpu"`
+	Memory  string `yaml:"memory"`
+	Storage string `yaml:"storage"`
+	// Ephemeral is the scratch disk (tmp dirs, writable root, logs) the
+	// container may use; DefaultEphemeral gives it per size.
+	Ephemeral string            `yaml:"ephemeral"`
+	Config    map[string]string `yaml:"config"`
 }
 
 // SecretSpec is a random value the engine makes once and keeps.
@@ -257,6 +264,18 @@ type OpenAPIAuth struct {
 
 // SizeNames are the size presets, smallest first.
 var SizeNames = []string{"small", "medium", "large"}
+
+// DefaultEphemeral is the scratch disk of each size when the recipe does
+// not say.
+var DefaultEphemeral = map[string]string{"small": "1Gi", "medium": "2Gi", "large": "4Gi"}
+
+// EphemeralOf is the scratch disk of the named size.
+func (r *Recipe) EphemeralOf(size string) string {
+	if e := r.Sizes[size].Ephemeral; e != "" {
+		return e
+	}
+	return DefaultEphemeral[size]
+}
 
 func (r *Recipe) port(name string) (Port, bool) {
 	for _, p := range r.Run.Ports {
