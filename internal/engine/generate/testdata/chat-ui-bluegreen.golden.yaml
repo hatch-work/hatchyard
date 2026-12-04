@@ -1,0 +1,371 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat
+  namespace: team-chat
+---
+apiVersion: v1
+data:
+  DEFAULT_MODEL: gpt-4.1-mini
+  MAX_UPLOAD_MB: "50"
+  PUBLIC_ORIGIN: https://chat.yard.example.com
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat-env
+  namespace: team-chat
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat
+  namespace: team-chat
+stringData:
+  DATABASE_URL: postgres://app:generated-password@team-chat-db.team-chat.svc:5432/app?sslmode=disable
+  OPENAI_API_KEY: sk-test-placeholder
+  SESSION_SECRET: generated-session_key
+  secret.session_key: generated-session_key
+type: Opaque
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat
+  namespace: team-chat
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    hatchyard.dev/app: team-chat
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat-preview
+  namespace: team-chat
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    hatchyard.dev/app: team-chat
+  type: ClusterIP
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat
+  namespace: team-chat
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: team-chat
+  strategy:
+    blueGreen:
+      activeService: team-chat
+      autoPromotionEnabled: true
+      previewService: team-chat-preview
+      scaleDownDelaySeconds: 600
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 218874a4d2e7080d5f3282c5f67c3cfc5d03e6aa4ab9659f76e1a386bba86794
+      labels:
+        app.kubernetes.io/instance: team-chat
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: chat-ui
+        app.kubernetes.io/version: 0.9.4
+        hatchyard.dev/app: team-chat
+        hatchyard.dev/recipe: chat-ui
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: DATABASE_URL
+              name: team-chat
+        - name: DEFAULT_MODEL
+          valueFrom:
+            configMapKeyRef:
+              key: DEFAULT_MODEL
+              name: team-chat-env
+        - name: MAX_UPLOAD_MB
+          valueFrom:
+            configMapKeyRef:
+              key: MAX_UPLOAD_MB
+              name: team-chat-env
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: OPENAI_API_KEY
+              name: team-chat
+        - name: PUBLIC_ORIGIN
+          valueFrom:
+            configMapKeyRef:
+              key: PUBLIC_ORIGIN
+              name: team-chat-env
+        - name: SESSION_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: SESSION_SECRET
+              name: team-chat
+        image: ghcr.io/example/chat-ui:0.9.4@sha256:2222222222222222222222222222222222222222222222222222222222222222
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /api/health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /api/health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "1"
+            memory: 1Gi
+          requests:
+            cpu: "1"
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /api/health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp-0
+        - mountPath: /app/.cache
+          name: tmp-1
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: team-chat
+      volumes:
+      - emptyDir: {}
+        name: tmp-0
+      - emptyDir: {}
+        name: tmp-1
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat-http
+  namespace: team-chat
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: chat.yard.example.com
+    http:
+      paths:
+      - backend:
+          service:
+            name: team-chat
+            port:
+              number: 8080
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - chat.yard.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: team-chat
+  namespace: team-chat
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    ports:
+    - port: 8080
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: team-chat
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: hatchyard
+  namespace: team-chat
+spec:
+  hard:
+    limits.cpu: 4250m
+    limits.memory: 4352Mi
+    persistentvolumeclaims: "1"
+    pods: "5"
+    requests.cpu: 4250m
+    requests.memory: 4352Mi
+    requests.storage: 2Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    app.kubernetes.io/instance: team-chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: chat-ui
+    app.kubernetes.io/version: 0.9.4
+    hatchyard.dev/app: team-chat
+    hatchyard.dev/recipe: chat-ui
+  name: hatchyard
+  namespace: team-chat
+spec:
+  limits:
+  - default:
+      cpu: 100m
+      memory: 128Mi
+    defaultRequest:
+      cpu: 100m
+      memory: 128Mi
+    max:
+      cpu: "4"
+      memory: 16Gi
+    type: Container

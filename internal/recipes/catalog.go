@@ -93,6 +93,26 @@ func CheckCatalog(all map[string]*Recipe) Violations {
 	return vs
 }
 
+// DepExports lists, per requires alias, the exports the recipe reads with
+// ${dep.<alias>.<export>}, sorted. Tools use it to fill placeholders.
+func (r *Recipe) DepExports() map[string][]string {
+	seen := map[string]bool{}
+	out := map[string][]string{}
+	for _, f := range r.refFields() {
+		refs, _ := refsOf(f.text)
+		for _, ref := range refs {
+			if ref.Kind == "dep" && !seen[ref.String()] {
+				seen[ref.String()] = true
+				out[ref.Path[0]] = append(out[ref.Path[0]], ref.Path[1])
+			}
+		}
+	}
+	for _, v := range out {
+		sort.Strings(v)
+	}
+	return out
+}
+
 // satisfies reports whether version meets every constraint, comparing
 // dotted numbers; a missing part counts as 0. A version that is not
 // numeric satisfies nothing.

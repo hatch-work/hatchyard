@@ -1,0 +1,347 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links
+  namespace: links
+---
+apiVersion: v1
+data:
+  LD_REQUEST_TIMEOUT: "30"
+  LD_SUPERUSER_NAME: admin
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links-env
+  namespace: links
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links
+  namespace: links
+stringData:
+  LD_SUPERUSER_PASSWORD: generated-admin_password
+  secret.admin_password: generated-admin_password
+type: Opaque
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links-data
+  namespace: links
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links
+  namespace: links
+spec:
+  ports:
+  - name: http
+    port: 9090
+    protocol: TCP
+    targetPort: http
+  selector:
+    hatchyard.dev/app: links
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links
+  namespace: links
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: links
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 7daabf1fb7ba755fc8e617fb84f836083282d512009dd79a7e48b69470346d8a
+      labels:
+        app.kubernetes.io/instance: links
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: linkding
+        app.kubernetes.io/version: 1.36.0
+        hatchyard.dev/app: links
+        hatchyard.dev/recipe: linkding
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: LD_REQUEST_TIMEOUT
+          valueFrom:
+            configMapKeyRef:
+              key: LD_REQUEST_TIMEOUT
+              name: links-env
+        - name: LD_SUPERUSER_NAME
+          valueFrom:
+            configMapKeyRef:
+              key: LD_SUPERUSER_NAME
+              name: links-env
+        - name: LD_SUPERUSER_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: LD_SUPERUSER_PASSWORD
+              name: links
+        image: registry.yard.example.com/links@sha256:4444444444444444444444444444444444444444444444444444444444444444
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 9090
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: 250m
+            memory: 256Mi
+          requests:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 18
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /etc/linkding/data
+          name: data-data
+        - mountPath: /tmp
+          name: tmp-0
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 33
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 33
+        runAsNonRoot: true
+        runAsUser: 33
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: links
+      volumes:
+      - name: data-data
+        persistentVolumeClaim:
+          claimName: links-data
+      - emptyDir: {}
+        name: tmp-0
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links-http
+  namespace: links
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: links.yard.example.com
+    http:
+      paths:
+      - backend:
+          service:
+            name: links
+            port:
+              number: 9090
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - links.yard.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: links
+  namespace: links
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    ports:
+    - port: 9090
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: links
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: hatchyard
+  namespace: links
+spec:
+  hard:
+    limits.cpu: 250m
+    limits.memory: 256Mi
+    persistentvolumeclaims: "1"
+    pods: "1"
+    requests.cpu: 250m
+    requests.memory: 256Mi
+    requests.storage: 1Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    app.kubernetes.io/instance: links
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: linkding
+    app.kubernetes.io/version: 1.36.0
+    hatchyard.dev/app: links
+    hatchyard.dev/recipe: linkding
+  name: hatchyard
+  namespace: links
+spec:
+  limits:
+  - default:
+      cpu: 100m
+      memory: 128Mi
+    defaultRequest:
+      cpu: 100m
+      memory: 128Mi
+    max:
+      cpu: "4"
+      memory: 16Gi
+    type: Container

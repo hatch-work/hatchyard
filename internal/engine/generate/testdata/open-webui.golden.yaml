@@ -1,0 +1,371 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat
+  namespace: chat
+---
+apiVersion: v1
+data:
+  DEFAULT_MODELS: gpt-4.1-mini
+  ENABLE_OLLAMA_API: "false"
+  ENABLE_SIGNUP: "false"
+  OPENAI_API_BASE_URL: https://api.openai.com/v1
+  WEBUI_URL: https://chat.yard.example.com
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat-env
+  namespace: chat
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat
+  namespace: chat
+stringData:
+  DATABASE_URL: postgres://app:generated-password@chat-db.chat.svc:5432/app?sslmode=disable
+  OPENAI_API_KEY: sk-test-placeholder
+  WEBUI_SECRET_KEY: generated-session_key
+  secret.session_key: generated-session_key
+type: Opaque
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat-data
+  namespace: chat
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat
+  namespace: chat
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    hatchyard.dev/app: chat
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat
+  namespace: chat
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: chat
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: af9230c6052eae4a71328bb53f414d61ffa609fd08f9f096439fe75e83540d5f
+      labels:
+        app.kubernetes.io/instance: chat
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: open-webui
+        app.kubernetes.io/version: 0.13.5
+        hatchyard.dev/app: chat
+        hatchyard.dev/recipe: open-webui
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: DATABASE_URL
+              name: chat
+        - name: DEFAULT_MODELS
+          valueFrom:
+            configMapKeyRef:
+              key: DEFAULT_MODELS
+              name: chat-env
+        - name: ENABLE_OLLAMA_API
+          valueFrom:
+            configMapKeyRef:
+              key: ENABLE_OLLAMA_API
+              name: chat-env
+        - name: ENABLE_SIGNUP
+          valueFrom:
+            configMapKeyRef:
+              key: ENABLE_SIGNUP
+              name: chat-env
+        - name: OPENAI_API_BASE_URL
+          valueFrom:
+            configMapKeyRef:
+              key: OPENAI_API_BASE_URL
+              name: chat-env
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: OPENAI_API_KEY
+              name: chat
+        - name: WEBUI_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: WEBUI_SECRET_KEY
+              name: chat
+        - name: WEBUI_URL
+          valueFrom:
+            configMapKeyRef:
+              key: WEBUI_URL
+              name: chat-env
+        image: ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "1"
+            memory: 2Gi
+          requests:
+            cpu: "1"
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: false
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /app/backend/data
+          name: data-data
+        - mountPath: /tmp
+          name: tmp-0
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: chat
+      volumes:
+      - name: data-data
+        persistentVolumeClaim:
+          claimName: chat-data
+      - emptyDir: {}
+        name: tmp-0
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat-http
+  namespace: chat
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: chat.yard.example.com
+    http:
+      paths:
+      - backend:
+          service:
+            name: chat
+            port:
+              number: 8080
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - chat.yard.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: chat
+  namespace: chat
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    ports:
+    - port: 8080
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: chat
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: hatchyard
+  namespace: chat
+spec:
+  hard:
+    limits.cpu: 1250m
+    limits.memory: 2304Mi
+    persistentvolumeclaims: "2"
+    pods: "2"
+    requests.cpu: 1250m
+    requests.memory: 2304Mi
+    requests.storage: 12Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: open-webui
+    app.kubernetes.io/version: 0.13.5
+    hatchyard.dev/app: chat
+    hatchyard.dev/recipe: open-webui
+  name: hatchyard
+  namespace: chat
+spec:
+  limits:
+  - default:
+      cpu: 100m
+      memory: 128Mi
+    defaultRequest:
+      cpu: 100m
+      memory: 128Mi
+    max:
+      cpu: "4"
+      memory: 16Gi
+    type: Container

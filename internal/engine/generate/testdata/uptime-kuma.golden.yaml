@@ -1,0 +1,319 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status
+  namespace: status
+---
+apiVersion: v1
+data:
+  DATA_DIR: /app/data/
+  UPTIME_KUMA_PORT: "3001"
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status-env
+  namespace: status
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status-data
+  namespace: status
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status
+  namespace: status
+spec:
+  ports:
+  - name: http
+    port: 3001
+    protocol: TCP
+    targetPort: http
+  selector:
+    hatchyard.dev/app: status
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status
+  namespace: status
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: status
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 5cdb6dd1a08dddb352860562071a37fbe16bbc9924f43b104916fbdf0ec251ee
+      labels:
+        app.kubernetes.io/instance: status
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: uptime-kuma
+        app.kubernetes.io/version: 2.5.13
+        hatchyard.dev/app: status
+        hatchyard.dev/recipe: uptime-kuma
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: DATA_DIR
+          valueFrom:
+            configMapKeyRef:
+              key: DATA_DIR
+              name: status-env
+        - name: UPTIME_KUMA_PORT
+          valueFrom:
+            configMapKeyRef:
+              key: UPTIME_KUMA_PORT
+              name: status-env
+        image: docker.io/louislam/uptime-kuma:2.5.13@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 3001
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: 250m
+            memory: 256Mi
+          requests:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: false
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 9
+          httpGet:
+            path: /
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /app/data
+          name: data-data
+        - mountPath: /tmp
+          name: tmp-0
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: status
+      volumes:
+      - name: data-data
+        persistentVolumeClaim:
+          claimName: status-data
+      - emptyDir: {}
+        name: tmp-0
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status-http
+  namespace: status
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: status.yard.example.com
+    http:
+      paths:
+      - backend:
+          service:
+            name: status
+            port:
+              number: 3001
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - status.yard.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: status
+  namespace: status
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    ports:
+    - port: 3001
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: status
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: hatchyard
+  namespace: status
+spec:
+  hard:
+    limits.cpu: 250m
+    limits.memory: 256Mi
+    persistentvolumeclaims: "1"
+    pods: "1"
+    requests.cpu: 250m
+    requests.memory: 256Mi
+    requests.storage: 1Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    app.kubernetes.io/instance: status
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: uptime-kuma
+    app.kubernetes.io/version: 2.5.13
+    hatchyard.dev/app: status
+    hatchyard.dev/recipe: uptime-kuma
+  name: hatchyard
+  namespace: status
+spec:
+  limits:
+  - default:
+      cpu: 100m
+      memory: 128Mi
+    defaultRequest:
+      cpu: 100m
+      memory: 128Mi
+    max:
+      cpu: "4"
+      memory: 16Gi
+    type: Container

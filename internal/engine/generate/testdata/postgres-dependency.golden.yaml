@@ -1,0 +1,265 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db
+  namespace: chat
+---
+apiVersion: v1
+data:
+  PGDATA: /var/lib/postgresql/data/pgdata
+  POSTGRES_DB: app
+  POSTGRES_USER: app
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db-env
+  namespace: chat
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db
+  namespace: chat
+stringData:
+  POSTGRES_PASSWORD: generated-password
+  secret.password: generated-password
+type: Opaque
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db-data
+  namespace: chat
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db
+  namespace: chat
+spec:
+  ports:
+  - name: postgres
+    port: 5432
+    protocol: TCP
+    targetPort: postgres
+  selector:
+    hatchyard.dev/app: chat-db
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db
+  namespace: chat
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: chat-db
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 16cbb348314b15ac39666aaff317525f0bffb019d7d7a23940fd3a25cc14cc73
+      labels:
+        app.kubernetes.io/instance: chat-db
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/version: "17.12"
+        hatchyard.dev/app: chat-db
+        hatchyard.dev/recipe: postgres
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: PGDATA
+          valueFrom:
+            configMapKeyRef:
+              key: PGDATA
+              name: chat-db-env
+        - name: POSTGRES_DB
+          valueFrom:
+            configMapKeyRef:
+              key: POSTGRES_DB
+              name: chat-db-env
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_PASSWORD
+              name: chat-db
+        - name: POSTGRES_USER
+          valueFrom:
+            configMapKeyRef:
+              key: POSTGRES_USER
+              name: chat-db-env
+        image: docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: postgres
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 5432
+          name: postgres
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: postgres
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: 250m
+            memory: 256Mi
+          requests:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 6
+          periodSeconds: 10
+          tcpSocket:
+            port: postgres
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/postgresql/data
+          name: data-data
+        - mountPath: /tmp
+          name: tmp-0
+        - mountPath: /var/run/postgresql
+          name: tmp-1
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 999
+        runAsNonRoot: true
+        runAsUser: 999
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: chat-db
+      volumes:
+      - name: data-data
+        persistentVolumeClaim:
+          claimName: chat-db-data
+      - emptyDir: {}
+        name: tmp-0
+      - emptyDir: {}
+        name: tmp-1
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: chat-db
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: chat-db
+    hatchyard.dev/recipe: postgres
+  name: chat-db
+  namespace: chat
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: chat-db
+  policyTypes:
+  - Ingress
+  - Egress
