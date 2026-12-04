@@ -37,15 +37,17 @@ controller:
     - name: GITEA_TOKEN
       valueFrom: { secretKeyRef: { name: jenkins-env, key: gitea-token } }
     - name: REGISTRY
-      value: gitea.{{ .Domain }}
+      value: registry.registry.svc.cluster.local:5000
     - name: REGISTRY_PULL_USER
-      value: hatchyard-deploy
+      value: pull
     - name: REGISTRY_PULL_TOKEN
       valueFrom: { secretKeyRef: { name: jenkins-env, key: pull-token } }
     - name: AUDIT_WEBHOOK_TOKEN
       valueFrom: { secretKeyRef: { name: jenkins-env, key: webhook-token } }
     - name: HATCHYARD_SCANS_URL
       value: https://yard.{{ .Domain }}/api/scans
+    - name: HATCHYARD_REGISTRY_TOKEN_URL
+      value: https://yard.{{ .Domain }}/api/registry/build-tokens
     - name: HATCHYARD_SCANS_KEY
       valueFrom: { secretKeyRef: { name: jenkins-env, key: scans-key } }
     - name: POLICY_BLOCK_ON

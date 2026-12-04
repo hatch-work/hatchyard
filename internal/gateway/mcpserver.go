@@ -45,6 +45,8 @@ func (g *Gateway) Handler() http.Handler {
 	// /api/scans is open to the scans:report grant, not only operators; the
 	// more specific pattern wins over /api/.
 	mux.Handle("POST /api/scans", g.authenticate(http.HandlerFunc(g.apiPostScan)))
+	// Likewise the CI pipeline's build tokens: the registry:push grant only.
+	mux.Handle("POST /api/registry/build-tokens", g.authenticate(http.HandlerFunc(g.apiBuildToken)))
 	// The agent's routes: the agent grant only, never an operator key.
 	g.registerAgentRoutes(mux)
 	// The in-cluster registry's token realm: basic auth as its pull user,

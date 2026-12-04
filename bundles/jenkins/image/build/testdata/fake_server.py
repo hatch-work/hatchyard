@@ -1,9 +1,17 @@
-"""A recording fake for build_test.sh: Gitea statuses, ArgoCD and the gateway.
+"""A recording fake for build_test.sh: Gitea, ArgoCD, the gateway.
 
 Usage: fake_server.py <port> <log.jsonl>
 Every request is appended to the log as one JSON line {"method", "path",
-"auth", "body"}. Answers: GET /api/v1/applications/<name> with a small app
-document, 200 with {} for everything else, and stops on POST /__stop.
+"auth", "body"}. Answers:
+  GET  /api/v1/applications/<name>   an application document named <name>, marked as
+                                     Acme/Site's (FAKE_ANNOTATION overrides, also to ""),
+                                     deploying into FAKE_NS (default site) and running
+                                     FAKE_DEPLOYED_SHA when that is set
+  GET  .../compare/<base>...<head>   total_commits: with FAKE_NEWER, head b*40 is ahead of
+                                     base a*40 and not the other way round; else 1
+  GET  .../commits/<sha>/statuses    the statuses posted so far, newest first
+  POST /api/registry/build-tokens    {"token": "reg-tok-1"}
+  anything else                      200 with {}; POST /__stop stops the server.
 """
 import json
 import os
@@ -12,6 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port, log = int(sys.argv[1]), sys.argv[2]
+statuses = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,9 +45,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._record()
-        if self.path.startswith("/api/v1/applications/"):
-            name = self.path.rsplit("/", 1)[-1]
-            self._answer({"metadata": {"name": name}, "spec": {"destination": {"namespace": "site"}, "source": {"repoURL": "https://gitea.example/acme/site-deploy.git", "path": ".", "kustomize": {"images": ["old=gitea.example/acme/site:old"]}}}})
+        path = self.path.split("?")[0]
+        if path.startswith("/api/v1/applications/"):
+            name = path.rsplit("/", 1)[-1]
+            notes = {"hatchyard.dev/source-repo": os.environ.get("FAKE_ANNOTATION", "Acme/Site")}
+            if os.environ.get("FAKE_DEPLOYED_SHA"):
+                notes["hatchyard.dev/deployed-sha"] = os.environ["FAKE_DEPLOYED_SHA"]
+            self._answer({"metadata": {"name": name, "annotations": notes},
+                          "spec": {"destination": {"namespace": os.environ.get("FAKE_NS", "site")},
+                                   "source": {"repoURL": "https://gitea.example/acme/site-deploy.git", "path": ".",
+                                              "kustomize": {"images": ["old=gitea.example/acme/site:old"]}}}})
+            return
+        if "/compare/" in path:
+            base, _, head = path.rsplit("/", 1)[-1].partition("...")
+            total = 1
+            if os.environ.get("FAKE_NEWER"):
+                total = 2 if (base[:1], head[:1]) == ("a", "b") else 0
+            self._answer({"total_commits": total})
+            return
+        if path.endswith("/statuses"):
+            self._answer(list(reversed(statuses)))
             return
         self._answer({})
 
@@ -47,7 +73,12 @@ class Handler(BaseHTTPRequestHandler):
             self._answer({"stopped": True})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
-        self._record()
+        body = self._record()
+        if self.path == "/api/registry/build-tokens":
+            self._answer({"token": "reg-tok-1", "expires": "2099-01-01T00:00:00Z"})
+            return
+        if "/statuses/" in self.path and isinstance(body, dict):
+            statuses.append({"context": body.get("context"), "status": body.get("state")})
         if self.path.endswith("/sync") and os.environ.get("FAKE_SYNC_BUSY"):
             # ArgoCD when its automated sync already picked the change up.
             self._answer({"error": "another operation is already in progress", "code": 9}, 400)

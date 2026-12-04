@@ -2,14 +2,20 @@
 """The repository's .hatchyard/pipeline.yaml, read strictly.
 
   pipeline.py plan <srcdir> <repo>                 one line per build to start:
-                                                   component<TAB>dockerfile<TAB>context<TAB>app
+                                                   component<TAB>dockerfile<TAB>context
                                                    (nothing for on_push: audit-only)
   pipeline.py resolve <srcdir> <dockerfile> <ctx>  the dockerfile and context to build,
                                                    validated; the file fills in what is not passed
+  pipeline.py appname <org/repo> [component]       the ArgoCD application this repository deploys to
+  pipeline.py image <org/repo> [component]         the repository's image name in the registry
+  pipeline.py check-app <app.json> <org/repo> <app>  refuse an application that is not this repository's;
+                                                   prints namespace<TAB>deployed commit
 
 The file is a tiny subset of YAML (scalars, one list of components); anything
 else, and every unknown key, is refused. Nothing from the repository is run.
 """
+import hashlib
+import json
 import os
 import re
 import sys
@@ -17,7 +23,14 @@ import sys
 FILE = ".hatchyard/pipeline.yaml"
 MAX_COMPONENTS = 5
 TOP = {"on_push", "dockerfile", "context", "components"}
-COMP = {"name", "dockerfile", "context", "app"}
+COMP = {"name", "dockerfile", "context"}
+ANNOTATION = "hatchyard.dev/source-repo"
+DEPLOYED = "hatchyard.dev/deployed-sha"
+REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+# Names and namespaces of the stack itself: never a deploy target.
+PLATFORM = {"gitea", "argocd", "argo-rollouts", "rollouts", "jenkins", "registry", "traefik", "cert-manager",
+            "default", "hatchyard", "vault", "monitoring", "uptime-kuma"}
+PLATFORM_PREFIX = ("kube-", "hatchyard", "argocd", "argo-", "gitea", "jenkins", "traefik", "cert-manager")
 ON_PUSH = ("build+scan+deploy", "audit-only")
 NAME = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 PATH = re.compile(r"^[A-Za-z0-9._/-]+$")
@@ -46,6 +59,8 @@ def keyvalue(body, allowed, where):
     key, sep, rest = body.partition(":")
     if not sep or not re.fullmatch(r"[a-z_]+", key):
         raise Refused(f"{where}: expected key: value")
+    if key == "app":
+        raise Refused(f"{where}: app is not configurable; the application is always <org>-<repo>[-<component>]")
     if key not in allowed:
         raise Refused(f"{where}: unknown key {key!r} (allowed: {', '.join(sorted(allowed))})")
     return key, rest
@@ -117,7 +132,7 @@ def plan(src, repo):
         return []
     comps = cfg.get("components")
     if comps is None:
-        rows = [("", cfg.get("dockerfile", DEFAULT_DOCKERFILE), cfg.get("context", DEFAULT_CONTEXT), "")]
+        rows = [("", cfg.get("dockerfile", DEFAULT_DOCKERFILE), cfg.get("context", DEFAULT_CONTEXT))]
     else:
         if "dockerfile" in cfg or "context" in cfg:
             raise Refused("give either dockerfile/context or components, not both")
@@ -125,7 +140,6 @@ def plan(src, repo):
             raise Refused("components is empty")
         if len(comps) > MAX_COMPONENTS:
             raise Refused(f"at most {MAX_COMPONENTS} components, got {len(comps)}")
-        repo_name = repo.rsplit("/", 1)[-1].lower()
         rows, seen = [], set()
         for c in comps:
             name = c.get("name", "")
@@ -135,25 +149,79 @@ def plan(src, repo):
                 raise Refused(f"component {name!r} is listed twice")
             seen.add(name)
             multi = len(comps) > 1
-            app = c.get("app") or (f"{repo_name}-{name}" if multi else "")
-            if app and (not NAME.fullmatch(app) or len(app) > 63):
-                raise Refused(f"app {app!r} must be an ArgoCD application name")
-            rows.append((name if multi else "", c.get("dockerfile", DEFAULT_DOCKERFILE), c.get("context", DEFAULT_CONTEXT), app))
-    for _, d, c, _ in rows:
+            rows.append((name if multi else "", c.get("dockerfile", DEFAULT_DOCKERFILE), c.get("context", DEFAULT_CONTEXT)))
+        for comp, _, _ in rows:
+            if comp and is_platform(app_name(repo, comp)):
+                raise Refused(f"component {comp!r} would deploy to {app_name(repo, comp)!r}, a name the stack keeps for itself")
+    for _, d, c in rows:
         check_path(d, "dockerfile", False, src)
         check_path(c, "context", True, src)
     return rows
 
 
 def resolve(src, dockerfile, context):
-    # The defaults mean "not passed": the file may set those.
-    if dockerfile in ("", DEFAULT_DOCKERFILE) or context in ("", DEFAULT_CONTEXT):
+    # Only an empty value means "not passed": what is passed, even the
+    # default's own spelling, wins over the file.
+    if not dockerfile or not context:
         cfg = load(src)
-        if dockerfile in ("", DEFAULT_DOCKERFILE):
-            dockerfile = cfg.get("dockerfile", DEFAULT_DOCKERFILE)
-        if context in ("", DEFAULT_CONTEXT):
-            context = cfg.get("context", DEFAULT_CONTEXT)
+        dockerfile = dockerfile or cfg.get("dockerfile", DEFAULT_DOCKERFILE)
+        context = context or cfg.get("context", DEFAULT_CONTEXT)
     return check_path(dockerfile, "dockerfile", False, src), check_path(context, "context", True, src)
+
+
+def check_repo(repo):
+    if not REPO.fullmatch(repo or ""):
+        raise Refused(f"{repo!r} is not an org/repo name")
+    return repo
+
+
+def dns(part):
+    """A DNS label from a Gitea name: lower-case, every run of other characters one '-'."""
+    return re.sub(r"[^a-z0-9]+", "-", part.lower()).strip("-") or "x"
+
+
+def app_name(repo, component=""):
+    """<org>-<repo>[-<component>] as a DNS label (at most 63 characters; longer
+    names are cut and given a hash of the whole name, so the result is stable)."""
+    org, name = check_repo(repo).split("/", 1)
+    full = "-".join(p for p in (dns(org), dns(name), component) if p)
+    if len(full) > 63:
+        full = full[:54].rstrip("-") + "-" + hashlib.sha1(full.encode()).hexdigest()[:8]
+    return full
+
+
+def image_repository(repo, component=""):
+    org, name = check_repo(repo).split("/", 1)
+    return f"{dns(org)}/{dns(name)}" + (f"-{component}" if component else "")
+
+
+def is_platform(name):
+    return name in PLATFORM or name.startswith(PLATFORM_PREFIX)
+
+
+def check_app(path, repo, expected):
+    """The application must be named for this repository, must say it was made
+    for exactly this org/repo, and must not be one of the stack's own."""
+    check_repo(repo)
+    if is_platform(expected):
+        raise Refused(f"{expected!r} is a name the stack keeps for itself")
+    try:
+        with open(path, encoding="utf-8") as f:
+            app = json.load(f)
+        meta, spec = app.get("metadata") or {}, app.get("spec") or {}
+    except (OSError, ValueError, AttributeError):
+        raise Refused("ArgoCD's answer about the application could not be read")
+    if meta.get("name") != expected:
+        raise Refused(f"ArgoCD answered for {meta.get('name')!r}, not {expected!r}")
+    notes = meta.get("annotations") or {}
+    said = notes.get(ANNOTATION, "")
+    if said.lower() != repo.lower():
+        raise Refused(f"application {expected} is not marked as {repo}'s ({ANNOTATION} is {said!r}); "
+                      f"create it for this repository, named {expected}")
+    ns = (spec.get("destination") or {}).get("namespace", "")
+    if not NAME.fullmatch(ns) or is_platform(ns):
+        raise Refused(f"application {expected} deploys into {ns!r}, which a build may not write to")
+    return ns, notes.get(DEPLOYED, "")
 
 
 def main(argv):
@@ -163,8 +231,14 @@ def main(argv):
                 print("\t".join(row))
         elif len(argv) == 4 and argv[0] == "resolve":
             print("\t".join(resolve(argv[1], argv[2], argv[3])))
+        elif len(argv) in (2, 3) and argv[0] == "appname":
+            print(app_name(argv[1], argv[2] if len(argv) == 3 else ""))
+        elif len(argv) in (2, 3) and argv[0] == "image":
+            print(image_repository(argv[1], argv[2] if len(argv) == 3 else ""))
+        elif len(argv) == 4 and argv[0] == "check-app":
+            print("\t".join(check_app(argv[1], argv[2], argv[3])))
         else:
-            raise Refused("usage: pipeline.py plan <srcdir> <repo> | resolve <srcdir> <dockerfile> <context>")
+            raise Refused("usage: pipeline.py plan|resolve|appname|image|check-app ...")
     except Refused as e:
         print(f"pipeline: {e}", file=sys.stderr)
         return 2

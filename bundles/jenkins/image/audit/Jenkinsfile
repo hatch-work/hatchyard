@@ -54,7 +54,9 @@ pipeline {
         // says on_push: audit-only). Other branches stop at the audit.
         stage('Build') {
             steps {
-                sh 'bash "$AUDIT/audit.sh" plan'
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$AUDIT/audit.sh" plan'
+                }
                 script {
                     def plan = readFile('out/plan.tsv').readLines().findAll { it.trim() }
                     for (line in plan) {
@@ -66,7 +68,8 @@ pipeline {
                             string(name: 'COMPONENT', value: f[0]),
                             string(name: 'DOCKERFILE', value: f[1]),
                             string(name: 'CONTEXT', value: f[2]),
-                            string(name: 'APP', value: f[3]),
+                            // A build started by a push does not deploy over a newer commit.
+                            string(name: 'AUTO', value: 'true'),
                         ]
                     }
                 }

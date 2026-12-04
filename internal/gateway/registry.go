@@ -22,8 +22,8 @@ func (g *Gateway) validateBundle(b Bundle) error {
 		// may register one with an upstream of their choosing.
 		return fmt.Errorf("bundle names starting with %s are kept for apps' own tools", AppToolBundlePrefix)
 	}
-	if len(b.Tools) == 0 {
-		return fmt.Errorf("bundle %s has no tools; a bundle needs at least one tool", b.Name)
+	if len(b.Tools) == 0 && len(b.GrantOnly) == 0 {
+		return fmt.Errorf("bundle %s has no tools; a bundle needs at least one tool or a grant-only scope", b.Name)
 	}
 	tools := map[string]bool{}
 	for _, t := range b.Tools {

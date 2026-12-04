@@ -7,13 +7,20 @@
 #   image-ref       print the image reference to build: <registry>/<org>/<repo>[-<component>]:<sha>
 #   resolve         DOCKERFILE and CONTEXT (parameters, else .hatchyard/pipeline.yaml of the
 #                   checkout in src/): validated, written to out/dockerfile.txt and out/context.txt
-#   docker-config   write the registry credential for kaniko to the given path
+#   registry-token <pull|push,pull> <path>
+#                   a registry token for this build's own image only, from the gateway
+#                   (the registry:push grant), as a docker config at <path>
 #   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
 #   report          verdict under the policy; hatchyard/build commit status; fails when blocked
-#   pull-secret     give the application's namespace the registry credential (Secret gitea-registry)
-#   deploy          set the image on the ArgoCD application and sync it (refuses a blocked image)
+#   pull-secret     give the application's namespace the registry pull credential (Secret hatchyard-registry)
+#   deploy          set the image on the repository's ArgoCD application and sync it (refuses a
+#                   blocked image, an application that is not this repository's, a superseded build)
 #   notify          send out/summary.json to the gateway; best effort
 #   unposted-error  a build that broke before report: tell Gitea
+#
+# The ArgoCD application is never chosen by the repository: it is always
+# <org>-<repo>[-<component>] and must carry the annotation hatchyard.dev/source-repo
+# naming exactly this org/repo (set when it was created).
 set -euo pipefail
 
 : "${GITEA_URL:?}"
@@ -25,17 +32,27 @@ mkdir -p "$OUT"
 
 die() { echo "build: $*" >&2; exit 2; }
 
-image_ref() {
-  : "${REGISTRY:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
-  local lower
-  lower=$(printf '%s' "$REPO_FULL_NAME" | tr '[:upper:]' '[:lower:]')
-  # One image per component when a repository builds several.
+pipeline() { "$PY" "$BUILD/pipeline.py" "$@"; }
+
+check_names() {
+  : "${REPO_FULL_NAME:?}"
   if [ -n "${COMPONENT:-}" ]; then
     [[ $COMPONENT =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#COMPONENT} -le 30 ]] || die "COMPONENT is not a component name"
-    lower="$lower-$COMPONENT"
   fi
-  [ -z "${APP:-}" ] || { [[ $APP =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#APP} -le 63 ]] || die "APP is not an ArgoCD application name"; }
-  echo "$REGISTRY/$lower:$SHA"
+  # APP is not a setting any more: the application is derived from the repository.
+  if [ -n "${APP:-}" ] && [ "$APP" != "$(app_name)" ]; then
+    die "this repository deploys to application $(app_name), not $APP"
+  fi
+}
+
+app_name() { pipeline appname "$REPO_FULL_NAME" "${COMPONENT:-}"; }
+
+image_ref() {
+  : "${REGISTRY:?}" "${SHA:?}"
+  check_names
+  local repo
+  repo=$(pipeline image "$REPO_FULL_NAME" "${COMPONENT:-}") || die "not an image name: $REPO_FULL_NAME"
+  echo "$REGISTRY/$repo:$SHA"
 }
 
 # resolve: relative paths only, no .., both must exist in the checkout the
@@ -43,42 +60,82 @@ image_ref() {
 # .hatchyard/pipeline.yaml; the kaniko step reads only the two files written here.
 resolve() {
   local picked
-  picked=$("$PY" "$BUILD/pipeline.py" resolve "${SRC:-src}" "${DOCKERFILE:-Dockerfile}" "${CONTEXT:-.}") || die "the build's Dockerfile or context is not usable"
+  picked=$(pipeline resolve "${SRC:-src}" "${DOCKERFILE:-}" "${CONTEXT:-}") || die "the build's Dockerfile or context is not usable"
   printf '%s' "${picked%%$'\t'*}" > "$OUT/dockerfile.txt"
   printf '%s' "${picked#*$'\t'}" > "$OUT/context.txt"
   echo "build: dockerfile $(cat "$OUT/dockerfile.txt"), context $(cat "$OUT/context.txt")"
 }
 
-# docker-config <path>: kaniko reads /kaniko/.docker/config.json; the Gitea
-# credential also opens Gitea's registry.
-docker_config() {
-  : "${REGISTRY:?}" "${GITEA_USER:?}" "${GITEA_TOKEN:?}"
-  local path=${1:?path}
+# registry_token <actions> <path>: the gateway mints a token for this build's
+# image repository only (push and pull, or pull), valid for the build's
+# deadline. The pipeline's gateway key holds registry:push and can ask for
+# nothing else; the repository comes from the webhook's org/repo, never from
+# the repository's files. The docker config goes to <path>, mode 0600.
+registry_token() {
+  : "${HATCHYARD_REGISTRY_TOKEN_URL:?}" "${HATCHYARD_SCANS_KEY:?}" "${REGISTRY:?}"
+  check_names
+  local actions=${1:?actions} path=${2:?path} repo
+  repo=$(pipeline image "$REPO_FULL_NAME" "${COMPONENT:-}") || die "not an image name: $REPO_FULL_NAME"
+  "$PY" -c 'import json,sys; print(json.dumps({"repository": sys.argv[1], "actions": sys.argv[2].split(","), "ttl_seconds": 2700, "subject": "ci"}))' \
+    "$repo" "$actions" > "$OUT/token-request.json"
+  curl -fsS --max-time 30 -o "$OUT/token-answer.json" -X POST -H "Authorization: Bearer $HATCHYARD_SCANS_KEY" -H 'Content-Type: application/json' \
+    --data-binary @"$OUT/token-request.json" "$HATCHYARD_REGISTRY_TOKEN_URL" || { rm -f "$OUT/token-answer.json"; die "the gateway would not give a registry token for $repo"; }
   mkdir -p "$(dirname "$path")"
-  "$PY" -c 'import base64,json,sys; print(json.dumps({"auths": {sys.argv[1]: {"auth": base64.b64encode((sys.argv[2] + ":" + sys.argv[3]).encode()).decode()}}}))' \
-    "$REGISTRY" "$GITEA_USER" "$GITEA_TOKEN" > "$path"
+  ( umask 077; "$PY" -c 'import json,sys; t=json.load(open(sys.argv[1]))["token"]; print(json.dumps({"auths": {sys.argv[2]: {"registrytoken": t}}}))' \
+      "$OUT/token-answer.json" "$REGISTRY" > "$path" ) || { rm -f "$OUT/token-answer.json" "$path"; die "the gateway's answer held no registry token"; }
+  rm -f "$OUT/token-answer.json" "$OUT/token-request.json"
   chmod 0600 "$path"
-  echo "build: registry credential written"
+  echo "build: registry token for $repo ($actions) written"
 }
 
-# status <state> <description>: the hatchyard/build commit status on Gitea.
-status() {
+# post_status <context> <state> <description>
+post_status() {
   : "${GITEA_TOKEN:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
-  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[1], "context": sys.argv[4], "description": sys.argv[2][:250], "target_url": sys.argv[3]}))' \
-    "$1" "$2" "${BUILD_URL:-}" "hatchyard/build${COMPONENT:+-$COMPONENT}" > "$OUT/status.json"
+  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[2], "context": sys.argv[1], "description": sys.argv[3][:250], "target_url": sys.argv[4]}))' \
+    "$1" "$2" "$3" "${BUILD_URL:-}" > "$OUT/status.json"
   curl -fsS -o /dev/null -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @"$OUT/status.json" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/statuses/$SHA"
+}
+
+# status <state> <description>: hatchyard/build (one image) or
+# hatchyard/build-<component>; with components, hatchyard/build is the summary
+# of all of them, so a protection rule on hatchyard/build still works.
+status() {
+  post_status "hatchyard/build${COMPONENT:+-$COMPONENT}" "$1" "$2"
   echo "$1" > "$OUT/status-posted"
   echo "build: status $1: $2"
+  [ -z "${COMPONENT:-}" ] || summary_status || true
+}
+
+summary_status() {
+  curl -fsS "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/commits/$SHA/statuses?limit=50" -H "Authorization: token $GITEA_TOKEN" > "$OUT/statuses.json" || return 1
+  local line
+  line=$("$PY" -c '
+import json, sys
+latest = {}
+for s in json.load(open(sys.argv[1])):  # newest first
+    c = s.get("context", "")
+    if c.startswith("hatchyard/build-") and c not in latest:
+        latest[c] = s.get("status") or s.get("state")
+states = list(latest.values())
+bad = [c for c, s in latest.items() if s in ("failure", "error")]
+if bad: print("failure\t" + ", ".join(sorted(bad)).replace("hatchyard/build-", "") + " did not build")
+elif any(s == "pending" for s in states): print("pending\t%d of %d components built" % (sum(s in ("success", "warning") for s in states), len(states)))
+else: print("success\tall %d components built" % len(states))
+' "$OUT/statuses.json") || return 1
+  post_status hatchyard/build "${line%%$'\t'*}" "${line#*$'\t'}"
 }
 
 scan() {
-  : "${GITEA_USER:?}" "${GITEA_TOKEN:?}"
-  local ref
+  local ref cfg
   ref=$(cat "$OUT/image-ref.txt")
-  export TRIVY_CACHE_DIR=/var/jenkins_home/trivy-cache TRIVY_USERNAME=$GITEA_USER TRIVY_PASSWORD=$GITEA_TOKEN
-  trivy image --scanners vuln --severity HIGH,CRITICAL --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
-    --format json --output "$OUT/trivy-image.json" "$ref"
+  cfg="$PWD/.scan-docker"
+  registry_token pull "$cfg/config.json"
+  export TRIVY_CACHE_DIR=/var/jenkins_home/trivy-cache DOCKER_CONFIG=$cfg
+  # The registry answers plain http inside the cluster; --insecure is for that.
+  trivy image --image-src=remote --insecure --scanners vuln --severity HIGH,CRITICAL --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
+    --format json --output "$OUT/trivy-image.json" "$ref" || { rm -rf "$cfg"; die "the image could not be scanned"; }
+  rm -rf "$cfg"
   trivy convert --quiet --format table --output "$OUT/trivy-image.txt" "$OUT/trivy-image.json"
   cat "$OUT/trivy-image.txt"
 }
@@ -96,12 +153,48 @@ report() {
   [ "$state" = success ] || [ "$state" = warning ]
 }
 
+
+# app_check: ArgoCD's answer about this repository's application, checked: it
+# is named <org>-<repo>[-<component>], it carries hatchyard.dev/source-repo
+# naming exactly this org/repo, it is not one of the stack's own, and it deploys
+# into a namespace a build may write to. Sets APP_NAME, APP_NS and APP_DEPLOYED.
+app_check() {
+  : "${ARGOCD_URL:?}" "${ARGOCD_TOKEN:?}" "${REPO_FULL_NAME:?}"
+  check_names
+  APP_NAME=$(app_name)
+  curl -fsS -o "$OUT/app.json" -H "Authorization: Bearer $ARGOCD_TOKEN" "$ARGOCD_URL/api/v1/applications/$APP_NAME" \
+    || die "could not read application $APP_NAME from ArgoCD; create it for $REPO_FULL_NAME (annotation hatchyard.dev/source-repo: $REPO_FULL_NAME) with that name"
+  local picked
+  picked=$(pipeline check-app "$OUT/app.json" "$REPO_FULL_NAME" "$APP_NAME") || die "application $APP_NAME is not this repository's to deploy to"
+  APP_NS=${picked%%$'\t'*}
+  APP_DEPLOYED=${picked#*$'\t'}
+}
+
+# superseded: a build started by a push does not deploy over a newer commit.
+# The application remembers the commit it runs (hatchyard.dev/deployed-sha);
+# when that commit is a descendant of this one, this build is the older one.
+# Builds started by hand (AUTO not true) always deploy, so a person can roll back.
+superseded() {
+  [ "${AUTO:-}" = true ] && [ -n "${APP_DEPLOYED:-}" ] && [ "$APP_DEPLOYED" != "$SHA" ] && [[ $APP_DEPLOYED =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ -n "${GITEA_TOKEN:-}" ] || return 1
+  local mine ahead
+  # commits of the deployed one that this one does not have, and the reverse
+  ahead=$(compare_count "$SHA" "$APP_DEPLOYED") || return 1
+  mine=$(compare_count "$APP_DEPLOYED" "$SHA") || return 1
+  [ "$ahead" -gt 0 ] && [ "$mine" -eq 0 ]
+}
+
+# compare_count <base> <head>: how many commits head has that base does not.
+compare_count() {
+  curl -fsS -H "Authorization: token $GITEA_TOKEN" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/compare/$1...$2" 2>/dev/null \
+    | "$PY" -c 'import json,sys; print(int(json.load(sys.stdin).get("total_commits", -1)))' 2>/dev/null | grep -E '^[0-9]+$'
+}
+
 # deploy: ArgoCD gets the image by digest on the application's kustomize
 # source and is told to sync. Refuses unless report produced a non-blocking
 # verdict for this very image, so a skipped or failed report cannot deploy.
 deploy() {
-  : "${ARGOCD_URL:?}" "${ARGOCD_TOKEN:?}" "${REPO_FULL_NAME:?}"
-  local app=${APP:-${REPO_FULL_NAME##*/}} ref verdict blocking
+  local ref verdict blocking
   [ -f "$OUT/summary.json" ] || die "deploy needs the report step first"
   verdict=$("$PY" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["verdict"], "yes" if s.get("blocking") else "no")' "$OUT/summary.json")
   blocking=${verdict##* }
@@ -110,13 +203,26 @@ deploy() {
     echo "build: not deployed: the scan verdict is $verdict"
     exit 3
   fi
+  app_check
+  local app=$APP_NAME
+  if superseded; then
+    echo "build: not deployed: application $app already runs a newer commit (${APP_DEPLOYED:0:8})"
+    return 0
+  fi
   ref=$(cat "$OUT/image-ref.txt")
   local name=${ref%%:*}; name=${name%%@*}
-  # Merge-patch the kustomize image override: "<name>=<ref>" replaces any entry for the same name.
-  "$PY" - "$name" "$ref" > "$OUT/argocd-patch.json" <<'PYEOF'
+  # Merge-patch the kustomize image override, keeping the application's other
+  # overrides: "<name>=<ref>" replaces only the entry for the same name. An
+  # application that is not a kustomize or plain-manifest source is refused.
+  "$PY" - "$name" "$ref" "$SHA" "$OUT/app.json" > "$OUT/argocd-patch.json" <<'PYEOF' || die "application $app cannot take an image override"
 import json, sys
-name, ref = sys.argv[1], sys.argv[2]
-patch = {"spec": {"source": {"kustomize": {"images": [f"{name}={ref}"]}}}}
+name, ref, sha, path = sys.argv[1:5]
+src = json.load(open(path)).get("spec", {}).get("source", {})
+if src.get("helm") or src.get("chart"):
+    raise SystemExit("a Helm source takes no kustomize image")
+images = [i for i in (src.get("kustomize") or {}).get("images", []) if i.split("=", 1)[0] != name]
+images.append(f"{name}={ref}")
+patch = {"metadata": {"annotations": {"hatchyard.dev/deployed-sha": sha}}, "spec": {"source": {"kustomize": {"images": images}}}}
 print(json.dumps({"patch": json.dumps(patch), "patchType": "merge"}))
 PYEOF
   curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \
@@ -134,17 +240,17 @@ PYEOF
   esac
 }
 
-# pull-secret: the application's namespace (read from ArgoCD) gets the
-# registry credential as the Secret gitea-registry, and its default service
-# account pulls with it. Namespace, that one Secret and that one service
-# account are all this touches; the cluster's admission policy for the
-# pipeline's account (clusterAccess app-pull-secrets) holds it to exactly that.
+# pull-secret: the namespace of this repository's application (read from
+# ArgoCD, after the application is checked to be this repository's) gets the
+# registry pull credential as the Secret hatchyard-registry, and its default
+# service account pulls with it. Nothing else is written, and nowhere else. The
+# credential can only get pull tokens. On a k3s node the mirror pulls anyway;
+# the Secret is for runtimes that pull by the registry's name.
 pull_secret() {
-  : "${ARGOCD_URL:?}" "${ARGOCD_TOKEN:?}" "${REGISTRY:?}" "${REGISTRY_PULL_USER:?}" "${REGISTRY_PULL_TOKEN:?}" "${REPO_FULL_NAME:?}"
-  local app=${APP:-${REPO_FULL_NAME##*/}} sa=${K8S_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount} api=${K8S_API:-https://kubernetes.default.svc}
-  local ns token code i
-  ns=$(curl -fsS -H "Authorization: Bearer $ARGOCD_TOKEN" "$ARGOCD_URL/api/v1/applications/$app"     | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["spec"].get("destination", {}).get("namespace", ""))') || die "could not read application $app from ArgoCD"
-  [ -n "$ns" ] || die "application $app names no destination namespace"
+  : "${REGISTRY:?}" "${REGISTRY_PULL_USER:?}" "${REGISTRY_PULL_TOKEN:?}"
+  app_check
+  local sa=${K8S_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount} api=${K8S_API:-https://kubernetes.default.svc}
+  local ns=$APP_NS token code i
   token=$(cat "$sa/token")
   local ca=()
   [ -f "$sa/ca.crt" ] && ca=(--cacert "$sa/ca.crt")
@@ -158,14 +264,14 @@ pull_secret() {
 import base64, json, sys
 ns, registry, user, token = sys.argv[1:5]
 config = json.dumps({"auths": {registry: {"auth": base64.b64encode(f"{user}:{token}".encode()).decode()}}})
-print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "gitea-registry", "namespace": ns},
+print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "hatchyard-registry", "namespace": ns},
                   "type": "kubernetes.io/dockerconfigjson", "data": {".dockerconfigjson": base64.b64encode(config.encode()).decode()}}))
 PYEOF
-  code=$(kube PATCH "/api/v1/namespaces/$ns/secrets/gitea-registry?fieldManager=hatchyard-build&force=true" "$OUT/pull-secret.json" application/apply-patch+yaml)
+  code=$(kube PATCH "/api/v1/namespaces/$ns/secrets/hatchyard-registry?fieldManager=hatchyard-build&force=true" "$OUT/pull-secret.json" application/apply-patch+yaml)
   rm -f "$OUT/pull-secret.json"
   case "$code" in 200|201) ;; *) die "could not write the registry credential into $ns (status $code)" ;; esac
   # The default service account appears a moment after its namespace.
-  "$PY" -c 'import json; print(json.dumps({"imagePullSecrets": [{"name": "gitea-registry"}]}))' > "$OUT/sa-patch.json"
+  "$PY" -c 'import json; print(json.dumps({"imagePullSecrets": [{"name": "hatchyard-registry"}]}))' > "$OUT/sa-patch.json"
   for i in 1 2 3 4 5 6 7 8 9 10; do
     code=$(kube PATCH "/api/v1/namespaces/$ns/serviceaccounts/default" "$OUT/sa-patch.json" application/strategic-merge-patch+json)
     [ "$code" = 200 ] && break
@@ -190,7 +296,7 @@ for step in "$@"; do
   case "$step" in
     image-ref) image_ref ;;
     resolve) resolve ;;
-    docker-config) shift; docker_config "${1:?path}"; break ;;
+    registry-token) shift; registry_token "${1:?actions}" "${2:?path}"; break ;;
     scan) scan ;;
     report) report ;;
     pull-secret) pull_secret ;;

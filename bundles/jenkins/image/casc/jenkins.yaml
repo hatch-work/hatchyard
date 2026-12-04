@@ -3,14 +3,15 @@
 #   JENKINS_ADMIN_USER / JENKINS_ADMIN_PASSWORD   the one sign-in
 #   JENKINS_URL                                   the public address
 #   GITEA_URL                                     the Gitea to check (read by the pipelines)
-#   GITEA_USER / GITEA_TOKEN                      reads repositories, writes commit statuses, pushes images
+#   GITEA_USER / GITEA_TOKEN                      reads repositories and writes commit statuses; stays on the controller, never in a build pod
 #   AUDIT_WEBHOOK_TOKEN                           what Gitea's system webhook must present
 #   HATCHYARD_SCANS_URL / HATCHYARD_SCANS_KEY     where the pipelines send each scan result (the gateway)
 #   POLICY_BLOCK_ON                               critical | high | none, from the install's policy
 #   AUDIT_SKIP_ORGS                               organisations this install does not audit
 #   AUTO_BUILD_BRANCHES                           branches whose pushes build and deploy after a passing audit (default main,master; set as a container env var)
 #   ARGOCD_URL / ARGOCD_TOKEN                     where the build pipeline hands an image to ArgoCD
-#   REGISTRY                                      the container registry the build pushes to (Gitea's)
+#   REGISTRY                                      the in-cluster registry the build pushes to
+#   HATCHYARD_REGISTRY_TOKEN_URL                  where the build gets its token for its own image (the registry:push grant)
 #   KUBERNETES_NAMESPACE                          where the build agents run
 jenkins:
   systemMessage: "Hatchyard CI. Audits every push to a repository on the Gitea without running any of its code; builds images in the cluster and hands them to ArgoCD when the policy allows."
@@ -52,13 +53,13 @@ credentials:
           - usernamePassword:
               scope: GLOBAL
               id: "gitea"
-              description: "Gitea: read repositories, write the hatchyard/audit and hatchyard/build commit statuses, push images to the registry"
+              description: "Gitea: read repositories and write the hatchyard/audit and hatchyard/build commit statuses. Never given to a build pod"
               username: "${GITEA_USER:-hatchyard-ci}"
               password: "${GITEA_TOKEN:-}"
           - string:
               scope: GLOBAL
               id: "hatchyard-scans"
-              description: "The gateway key with the scans:report grant, presented to POST /api/scans"
+              description: "The gateway key with the scans:report and registry:push grants: posts scan results, gets a build token for the build's own image"
               secret: "${HATCHYARD_SCANS_KEY:-}"
           - string:
               scope: GLOBAL
@@ -68,7 +69,7 @@ credentials:
           - usernamePassword:
               scope: GLOBAL
               id: "registry-pull"
-              description: "Gitea: read packages only; handed to application namespaces so they can pull images"
+              description: "The registry pull user: can only get pull tokens; handed to application namespaces as the pull Secret"
               username: "${REGISTRY_PULL_USER:-hatchyard-deploy}"
               password: "${REGISTRY_PULL_TOKEN:-}"
 

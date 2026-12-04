@@ -483,7 +483,7 @@ func (c *Catalog) checkGrants(n, manifestFile string, root *yaml.Node) Violation
 			case c.manifests[b] == nil:
 				continue // reported as requires-unknown
 			default:
-				if _, ok := c.manifests[b].Scopes[scope]; ok {
+				if _, ok := c.manifests[b].Scopes[scope]; ok || slices.Contains(c.manifests[b].GrantOnly, scope) {
 					continue
 				}
 				reason = fmt.Sprintf("%s has no scope %s", b, scope)

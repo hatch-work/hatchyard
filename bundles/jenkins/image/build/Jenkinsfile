@@ -1,7 +1,8 @@
 // Hatchyard build of one commit: kaniko builds the repository's Dockerfile in
-// its own pod and pushes to the registry; trivy scans the pushed image; the
-// install's policy decides; ArgoCD gets the image when it is allowed. Nothing
-// from the repository runs on the controller.
+// its own pod and pushes to the in-cluster registry with a token for this
+// image only; trivy scans the pushed image; the install's policy decides;
+// ArgoCD gets the image when it is allowed, on the application named for this
+// repository. Nothing from the repository runs on the controller.
 pipeline {
     agent any
     options {
@@ -14,6 +15,7 @@ pipeline {
         GITEA_URL = "${env.GITEA_URL ?: ''}"
         REGISTRY = "${env.REGISTRY ?: ''}"
         ARGOCD_URL = "${env.ARGOCD_URL ?: ''}"
+        HATCHYARD_REGISTRY_TOKEN_URL = "${env.HATCHYARD_REGISTRY_TOKEN_URL ?: ''}"
         AUDIT = '/opt/hatchyard-audit'
         BUILD = '/opt/hatchyard-build'
         HATCHYARD_SCANS_URL = "${env.HATCHYARD_SCANS_URL ?: ''}"
@@ -28,39 +30,51 @@ pipeline {
                 script { currentBuild.displayName = "#${BUILD_NUMBER} ${params.REPO_FULL_NAME} ${params.SHA.take(8)}" }
                 withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
                     sh 'bash "$BUILD/build.sh" pending'
-                    // A fresh checkout is read for two things only: that the Dockerfile
-                    // and context exist, and the repository's .hatchyard/pipeline.yaml.
+                    // A fresh checkout: it is the build context (copied into the kaniko pod
+                    // below), and its .hatchyard/pipeline.yaml says which Dockerfile.
                     sh 'bash "$AUDIT/audit.sh" fetch'
                 }
-                sh 'bash "$BUILD/build.sh" resolve'
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                    sh 'bash "$BUILD/build.sh" resolve'
+                }
+                stash name: 'src', includes: 'src/**', useDefaultExcludes: false
             }
         }
         stage('Build') {
             steps {
+                // The registry token is for this image only and ends with the build. It
+                // reaches the kaniko pod as a file. The repository reaches it as a copy of
+                // the checkout above, so no Gitea credential ever enters the pod.
+                withCredentials([string(credentialsId: 'hatchyard-scans', variable: 'HATCHYARD_SCANS_KEY')]) {
+                    sh 'bash "$BUILD/build.sh" registry-token push,pull .reg/config.json'
+                }
+                stash name: 'regcfg', includes: '.reg/config.json'
+                sh 'rm -rf .reg'
                 script {
                     def tag = readFile('out/image-tag.txt').trim()
                     def dockerfile = readFile('out/dockerfile.txt').trim()
                     def contextDir = readFile('out/context.txt').trim()
-                    def giteaHost = env.GITEA_URL.replaceFirst('^https?://', '')
                     podTemplate(yaml: readFile("${env.BUILD}/kaniko-pod.yaml")) {
                         node(POD_LABEL) {
                             container('kaniko') {
-                                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
-                                    // The credential reaches kaniko through its config file and the
-                                    // git context's environment, never through the command line.
-                                    sh """
-                                      printf '{"auths":{"%s":{"auth":"%s"}}}' "\$REGISTRY" "\$(printf '%s:%s' "\$GITEA_USER" "\$GITEA_TOKEN" | base64 -w0)" > /kaniko/.docker/config.json
-                                      GIT_USERNAME="\$GITEA_USER" GIT_PASSWORD="\$GITEA_TOKEN" /kaniko/executor \\
-                                        --context "git://${giteaHost}/${params.REPO_FULL_NAME}.git#${params.REF}#${params.SHA}" \\
-                                        --context-sub-path "${contextDir}" \\
-                                        --dockerfile "${dockerfile}" \\
-                                        --destination "${tag}" \\
-                                        --digest-file /build-out/digest \\
-                                        --cache=false --snapshot-mode=redo
-                                      rm -f /kaniko/.docker/config.json
-                                      cp /build-out/digest digest.txt
-                                    """
-                                }
+                                unstash 'src'
+                                unstash 'regcfg'
+                                // Both paths are from the repository root and were checked to exist
+                                // in the checkout. kaniko gets absolute paths, so where it looks for
+                                // the Dockerfile does not depend on the context's sub-path.
+                                sh """
+                                  cp .reg/config.json /kaniko/.docker/config.json
+                                  rm -rf .reg
+                                  /kaniko/executor \\
+                                    --context "dir://\$WORKSPACE/src/${contextDir}" \\
+                                    --dockerfile "\$WORKSPACE/src/${dockerfile}" \\
+                                    --destination "${tag}" \\
+                                    --insecure-registry="${env.REGISTRY}" \\
+                                    --digest-file /build-out/digest \\
+                                    --cache=false --snapshot-mode=redo
+                                  rm -f /kaniko/.docker/config.json
+                                  cp /build-out/digest digest.txt
+                                """
                                 // One shell step only: kaniko's build consumes the container's
                                 // own filesystem, so nothing may run in it afterwards (seen live
                                 // with --cleanup: the next step died at once).
@@ -76,7 +90,7 @@ pipeline {
         }
         stage('Scan') {
             steps {
-                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
+                withCredentials([string(credentialsId: 'hatchyard-scans', variable: 'HATCHYARD_SCANS_KEY')]) {
                     sh 'bash "$BUILD/build.sh" scan'
                 }
             }
@@ -98,7 +112,8 @@ pipeline {
         }
         stage('Deploy') {
             steps {
-                withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN')]) {
+                withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN'),
+                                 usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
                     sh 'bash "$BUILD/build.sh" deploy'
                 }
             }

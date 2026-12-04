@@ -43,14 +43,15 @@ validate() {
   echo "audit: $REPO_FULL_NAME $REF $SHA"
 }
 
-# status <state> <description>: the hatchyard/audit commit status on Gitea.
+# status <state> <description>: the hatchyard/audit commit status on Gitea
+# (another context when STATUS_CONTEXT is set: plan posts hatchyard/build ones).
 status() {
   : "${GITEA_TOKEN:?}"
-  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[1], "context": "hatchyard/audit", "description": sys.argv[2][:250], "target_url": sys.argv[3]}))' \
-    "$1" "$2" "${BUILD_URL:-}" > "$OUT/status.json"
+  "$PY" -c 'import json,sys; print(json.dumps({"state": sys.argv[1], "context": sys.argv[4], "description": sys.argv[2][:250], "target_url": sys.argv[3]}))' \
+    "$1" "$2" "${BUILD_URL:-}" "${STATUS_CONTEXT:-hatchyard/audit}" > "$OUT/status.json"
   curl -fsS -o /dev/null -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @"$OUT/status.json" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/statuses/$SHA"
-  echo "$1" > "$OUT/status-posted"
+  [ -n "${STATUS_CONTEXT:-}" ] || echo "$1" > "$OUT/status-posted"
   echo "audit: status $1: $2"
 }
 
@@ -124,12 +125,41 @@ report() {
 # has not opted out with on_push: audit-only in .hatchyard/pipeline.yaml. A
 # pipeline.yaml that cannot be read is an error, so a typo is not silently ignored.
 plan() {
-  local branch=${REF#refs/heads/} b list found=no
+  local branch=${REF#refs/heads/} b list found=no why comp
   : > "$OUT/plan.tsv"
   IFS=, read -ra list <<< "${AUTO_BUILD_BRANCHES:-main,master}"
   for b in "${list[@]}"; do [[ -n $b && $b == "$branch" ]] && found=yes; done
   if [ "$found" = no ]; then echo "audit: $branch is not a default branch; no build follows"; return 0; fi
-  "$PY" "${BUILD:-/opt/hatchyard-build}/pipeline.py" plan "$SRC" "$REPO_FULL_NAME" > "$OUT/plan.tsv" || die "the repository's .hatchyard/pipeline.yaml is not usable; fix it and push again"
+  if ! "$PY" "${BUILD:-/opt/hatchyard-build}/pipeline.py" plan "$SRC" "$REPO_FULL_NAME" > "$OUT/plan.tsv" 2> "$OUT/plan-error.txt"; then
+    why=$(head -c 400 "$OUT/plan-error.txt" | tr '\n' ' ' | sed 's/^pipeline: //')
+    : > "$OUT/plan.tsv"
+    echo "audit: $why" >&2
+    # The pusher sees a red hatchyard/build with the reason, not a green check and nothing else.
+    [ -z "${GITEA_TOKEN:-}" ] || STATUS_CONTEXT=hatchyard/build status error "Not built: $why" || true
+    die "the repository's .hatchyard/pipeline.yaml is not usable; fix it and push again"
+  fi
+  # An image named <repo>-<component> would also be the image of a repository
+  # with that name: refuse rather than let two repositories share one image.
+  if [ -n "${GITEA_TOKEN:-}" ]; then
+    while IFS=$'\t' read -r comp _; do
+      [ -n "$comp" ] || continue
+      if curl -fsS -o /dev/null -H "Authorization: token $GITEA_TOKEN" "$GITEA_URL/api/v1/repos/${REPO_FULL_NAME}-$comp" 2>/dev/null; then
+        why="the image of component $comp would be the image of the repository ${REPO_FULL_NAME##*/}-$comp; rename the component"
+        : > "$OUT/plan.tsv"
+        STATUS_CONTEXT=hatchyard/build status error "Not built: $why" || true
+        die "$why"
+      fi
+    done < "$OUT/plan.tsv"
+    # With components, each one's own status starts pending, so the summary
+    # (hatchyard/build) cannot turn green before they have all built.
+    local multi=no
+    while IFS=$'\t' read -r comp _; do
+      [ -n "$comp" ] || continue
+      multi=yes
+      STATUS_CONTEXT="hatchyard/build-$comp" status pending "Waiting to build $comp" > /dev/null || true
+    done < "$OUT/plan.tsv"
+    if [ "$multi" = yes ]; then STATUS_CONTEXT=hatchyard/build status pending "Building $(wc -l < "$OUT/plan.tsv" | tr -d ' ') components" > /dev/null || true; fi
+  fi
   if [ -s "$OUT/plan.tsv" ]; then echo "audit: $(wc -l < "$OUT/plan.tsv") build(s) follow"; else echo "audit: on_push is audit-only; no build follows"; fi
 }
 

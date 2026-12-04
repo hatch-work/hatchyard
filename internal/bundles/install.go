@@ -995,6 +995,11 @@ func (r *addRun) tools() error {
 		}
 		scopes[s] = list
 	}
+	for _, s := range m.GrantOnly {
+		if _, ok := scopes[s]; !ok {
+			scopes[s] = []string{}
+		}
+	}
 	var kept []model.Tool
 	var dropped []string
 	for _, t := range tools {
@@ -1008,7 +1013,7 @@ func (r *addRun) tools() error {
 		r.in.log(addSteps, addSteps, "not exposed, because no scope lists them: "+strings.Join(dropped, ", "))
 	}
 	return r.in.GW.RegisterBundle(r.ctx, model.Bundle{
-		Name: m.Name, Revision: m.Revision, Tools: kept, Scopes: scopes,
+		Name: m.Name, Revision: m.Revision, Tools: kept, Scopes: scopes, GrantOnly: m.GrantOnly,
 	})
 }
 

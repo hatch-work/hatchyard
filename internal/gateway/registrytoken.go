@@ -202,3 +202,57 @@ func (g *Gateway) apiRegistryToken(w http.ResponseWriter, r *http.Request) {
 		ArgsSummary: fmt.Sprintf(`{"repository":%q,"actions":%q,"ttl_seconds":%d}`, in.Repository, acts, in.TTLSeconds)})
 	writeJSON(w, http.StatusOK, RegistryToken{Token: tok, Expires: now.Add(ttl).UTC()})
 }
+
+// RegistryPushGrant is what the CI pipeline holds to get build tokens. It
+// gives no tools and no other route: only POST /api/registry/build-tokens.
+const RegistryPushGrant = "registry:push"
+
+// buildTokenMaxTTL is the longest a CI build token lives: a build's deadline
+// is 45 minutes.
+const buildTokenMaxTTL = time.Hour
+
+// apiBuildToken is POST /api/registry/build-tokens: a pipeline holding the
+// registry:push grant gets a token for one repository (the build's own image),
+// pull and push or pull only, for at most buildTokenMaxTTL. The subject is
+// always "ci": the key cannot ask for another, a longer life or any other
+// action, and it is not an operator key, so no other route opens to it.
+func (g *Gateway) apiBuildToken(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	if !g.hasGrant(key, RegistryPushGrant) {
+		_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: "registry.build_token", Status: StatusRefused, Error: "no registry:push grant"})
+		writeError(w, http.StatusForbidden, "this key may not ask for build tokens")
+		return
+	}
+	var in RegistryTokenRequest
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !registryauth.ValidRepository(in.Repository) {
+		writeError(w, http.StatusBadRequest, "repository must be <team>/<app> in lowercase")
+		return
+	}
+	acts := slices.Compact(slices.Sorted(slices.Values(in.Actions)))
+	if !slices.Equal(acts, []string{"pull"}) && !slices.Equal(acts, []string{"pull", "push"}) {
+		writeError(w, http.StatusBadRequest, "a build token grants pull, or pull and push")
+		return
+	}
+	ttl := time.Duration(in.TTLSeconds) * time.Second
+	if ttl <= 0 || ttl > buildTokenMaxTTL {
+		writeError(w, http.StatusBadRequest, "ttl_seconds must be 1 to 3600")
+		return
+	}
+	seed, err := g.registrySeed(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "this gateway has no secret store")
+		return
+	}
+	now := time.Now()
+	tok, err := registryauth.Issue(seed, "ci", []registryauth.Access{{Type: "repository", Name: in.Repository, Actions: acts}}, ttl, now)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: "registry.build_token", Status: StatusOK,
+		ArgsSummary: fmt.Sprintf(`{"repository":%q,"actions":%q,"ttl_seconds":%d}`, in.Repository, acts, in.TTLSeconds)})
+	writeJSON(w, http.StatusOK, RegistryToken{Token: tok, Expires: now.Add(ttl).UTC()})
+}

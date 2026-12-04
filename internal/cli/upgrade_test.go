@@ -57,7 +57,7 @@ func TestUpgradeGateway(t *testing.T) {
 	dir := t.TempDir()
 	writeInstallClass(t, dir, "nginx", map[string]config.Installed{
 		"gitea":  {Version: "1.21.0", Revision: 0},
-		"argocd": {Version: "3.1.0", Revision: 2},
+		"argocd": {Version: "3.1.0", Revision: 3},
 	})
 	policy := []byte("scans:\n  block_on: high\n")
 	if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), policy, 0o600); err != nil {
@@ -197,7 +197,7 @@ func TestUpgradeGatewayTraefikFailureStops(t *testing.T) {
 func installedAll() map[string]config.Installed {
 	return map[string]config.Installed{
 		"gitea":   {Version: "1.22.6", Revision: 3},
-		"argocd":  {Version: "3.1.0", Revision: 2},
+		"argocd":  {Version: "3.1.0", Revision: 3},
 		"jenkins": {Version: "2.580.3", Revision: 3, Set: map[string]string{"x": "y"}},
 	}
 }
@@ -231,7 +231,7 @@ func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
 	// Only installed consumers are refreshed.
 	f = installFakes(t)
 	dir = t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3}, "argocd": {Version: "3.1.0", Revision: 2}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3}, "argocd": {Version: "3.1.0", Revision: 3}})
 	code, out, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
 	if code != 0 || strings.Join(f.ops.calls, ",") != "add gitea,add argocd,restart argocd" || !strings.Contains(out, "Refreshed: argocd (restarted)\n") {
 		t.Fatalf("exit %d calls %v stdout %q stderr %q", code, f.ops.calls, out, errOut)

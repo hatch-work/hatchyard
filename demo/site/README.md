@@ -3,9 +3,9 @@
 A one-page site the demo pushes to Gitea, builds, scans and deploys.
 
 - Push it as repository `site` in organisation `yard`. The build names the
-  image `gitea.<your domain>/yard/site` and ArgoCD finds the application by the
-  repository name.
-- Create the ArgoCD application with path `deploy`.
+  image `registry.registry.svc.cluster.local:5000/yard/site` and deploys it to the
+  ArgoCD application `yard-site` (`<org>-<repo>`).
+- Create the ArgoCD application named `yard-site` with path `deploy` and `source_repo` `yard/site`: the pipeline only touches an application marked with exactly its own repository.
 - The site is served at `site.<your domain>`, so that name must point at the
   box: add a DNS record for it, or use a wildcard record or `sslip.io`, which
   already cover it. Without it the page gets no certificate and no answer.
@@ -13,7 +13,7 @@ A one-page site the demo pushes to Gitea, builds, scans and deploys.
 
       sed -i 's/example\.com/yourdomain.tld/g' deploy/*.yaml
 
-- The cluster must be able to pull images from Gitea's registry. The Hatchyard
+- The cluster must be able to pull images from the in-cluster registry. The Hatchyard
   bundle handles this.
 
 ## Base image

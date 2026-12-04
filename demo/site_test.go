@@ -117,8 +117,8 @@ func TestRolloutRunsNonRoot(t *testing.T) {
 	}
 	// The deploy step overrides the image named <registry>/yard/<repo>.
 	img, _ := dig(c, "image").(string)
-	if !regexp.MustCompile(`^gitea\.example\.com/yard/site(:[^/\s@]+)?$`).MatchString(img) {
-		t.Errorf("image must be gitea.example.com/yard/site, got %q", img)
+	if !regexp.MustCompile(`^registry\.registry\.svc\.cluster\.local:5000/yard/site(:[^/\s@]+)?$`).MatchString(img) {
+		t.Errorf("image must be registry.registry.svc.cluster.local:5000/yard/site, got %q", img)
 	}
 }
 

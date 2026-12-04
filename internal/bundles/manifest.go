@@ -34,7 +34,10 @@ type Manifest struct {
 	Hosts   []HostSpec          `yaml:"hosts"`
 	Tools   ToolsSpec           `yaml:"tools"`
 	Scopes  map[string][]string `yaml:"scopes"`
-	Policy  map[string]any      `yaml:"policy"`
+	// GrantOnly names scopes that list no tools: a key may be granted them
+	// and the gateway checks the right itself (registry:push).
+	GrantOnly []string       `yaml:"grantOnly"`
+	Policy    map[string]any `yaml:"policy"`
 	// ClusterOnly is internal: true, a bundle reached only inside the
 	// cluster. The loader requires it to have no hosts and no health
 	// address, and every other bundle to have a health address.

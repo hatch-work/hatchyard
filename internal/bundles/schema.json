@@ -162,6 +162,7 @@
         "custom": { "type": "string", "minLength": 1 }
       }
     },
+    "grantOnly": { "description": "Scopes that carry no tools: a key may hold them and the gateway checks the right itself.", "$ref": "#/$defs/strings" },
     "scopes": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/strings" }

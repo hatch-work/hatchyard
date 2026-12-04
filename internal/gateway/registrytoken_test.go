@@ -93,3 +93,43 @@ func TestRegistryTokens(t *testing.T) {
 		t.Errorf("wrong password: %d", resp2.StatusCode)
 	}
 }
+
+func TestBuildTokensNeedTheRegistryPushGrant(t *testing.T) {
+	h := newAPIHarness(t)
+	ctx := context.Background()
+	h.g.secrets.Put(ctx, registryauth.Bundle, registryauth.SeedSecret, []byte(testRegistrySeed))
+	if err := h.g.RegisterBundle(ctx, Bundle{Name: "registry", Scopes: map[string][]string{"push": {}}, GrantOnly: []string{"push"}}); err != nil {
+		t.Fatal(err)
+	}
+	ci, _, err := h.g.CreateKey(ctx, "registry-ci", []string{RegistryPushGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := RegistryTokenRequest{Repository: "acme/site", Actions: []string{"push", "pull"}, TTLSeconds: 2700, Subject: "someone-else"}
+	code, m, raw := h.do(t, ci, "POST", "/api/registry/build-tokens", body)
+	if code != 200 {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+	v, err := registryauth.Verify(testRegistrySeed, m["token"].(string), time.Now())
+	if err != nil || len(v.Access) != 1 || v.Access[0].Name != "acme/site" || len(v.Access[0].Actions) != 2 || time.Until(v.Expires) > 46*time.Minute {
+		t.Fatalf("token = %+v, %v", v, err)
+	}
+	for _, bad := range []RegistryTokenRequest{
+		{Repository: "acme/site", Actions: []string{"push"}, TTLSeconds: 60},
+		{Repository: "acme/site", Actions: []string{"pull", "delete"}, TTLSeconds: 60},
+		{Repository: "acme/site", Actions: []string{"pull"}, TTLSeconds: 7200},
+		{Repository: "site", Actions: []string{"pull"}, TTLSeconds: 60},
+	} {
+		if code, _, _ := h.do(t, ci, "POST", "/api/registry/build-tokens", bad); code != http.StatusBadRequest {
+			t.Errorf("%+v: status %d", bad, code)
+		}
+	}
+	// The grant opens this route only: not the operator token route, and a
+	// key without it gets nothing here.
+	if code, _, _ := h.do(t, ci, "POST", "/api/registry/tokens", body); code != http.StatusForbidden {
+		t.Errorf("the CI key reached the operator route: %d", code)
+	}
+	if code, _, _ := h.do(t, h.reader, "POST", "/api/registry/build-tokens", body); code != http.StatusForbidden {
+		t.Errorf("a key without the grant got a token: %d", code)
+	}
+}

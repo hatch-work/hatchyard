@@ -1,6 +1,6 @@
 name: registry
 version: 3.1.3
-revision: 3
+revision: 4
 summary: A private container registry inside the cluster, for the images Hatchyard builds from source. It has no public address.
 requires: []
 listing:
@@ -26,9 +26,15 @@ install:
 # certificate ({{ .RegistryCert }}). pull-password is the node's sign-in at
 # the gateway's token endpoint, which grants pull and nothing else; it goes
 # into registries.yaml.
+shares: [pull-password]    # the Jenkins bundle hands it to app namespaces as the pull Secret
+
 secrets:
   - name: pull-password
     length: 32
 
 setup:
   job: setup.yaml
+
+# The CI pipeline's gateway key may hold registry:push: a build token for its own
+# image only (POST /api/registry/build-tokens). The gateway checks it itself.
+grantOnly: [push]

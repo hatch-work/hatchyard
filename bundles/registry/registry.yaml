@@ -54,7 +54,8 @@ data:
         signingalgorithms: [EdDSA]
 ---
 # Only builds (and the bundle's setup job) reach the registry: pods in
-# hatchyard-build, on 5000. The
+# hatchyard-build and the jenkins namespace (the CI's kaniko and trivy pods, which
+# hold build tokens for one image), on 5000. The
 # node's own pulls (containerd, through the Service's cluster IP) come from
 # the node, which k3s's network policy controller always admits to local
 # pods; 10.42.0.1 (the node's bridge address on a default k3s) is listed as
@@ -72,6 +73,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: hatchyard-build
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: jenkins
         - ipBlock:
             cidr: 10.42.0.1/32
         # The bundle's own readiness check.

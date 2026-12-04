@@ -5,8 +5,10 @@
 # workspace the agent, uid 1000, owns) and SETUID and SETGID (for RUN steps
 # under a USER). Seen live: with every capability dropped, the shell step
 # could not even create its control files there ("process apparently never
-# started"); NET_RAW and the runtime's other defaults are not needed. The context comes from Gitea over https (kaniko's git context),
-# the credential from the config.json the pipeline writes into the shared
+# started"); NET_RAW and the runtime's other defaults are not needed. The context is a copy of the
+# checkout the pipeline made (no Gitea credential is in this pod, and none is
+# needed),
+# the credential a token for this one image, in the config.json the pipeline writes into the shared
 # volume before the build starts.
 apiVersion: v1
 kind: Pod

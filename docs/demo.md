@@ -73,8 +73,10 @@ see the [sample's README](../demo/site/README.md)). Then:
 1. "Create a repository called `site` in the `yard` organisation on Gitea."
    Tool: `gitea.create_org_repo`. Check with "Search Gitea for a repository
    called site" (`gitea.repo_search`).
-2. "Create an ArgoCD application called `site` for that repository, path
-   `deploy`, namespace `site`." Tool: `argocd.app_create` (automatic sync is on;
+2. "Create an ArgoCD application called `yard-site` for that repository, path
+   `deploy`, namespace `site`, with source_repo `yard/site`." The name is always
+   `<org>-<repo>` and `source_repo` marks the application as that repository's: the
+   pipeline refuses any application that is not. Tool: `argocd.app_create` (automatic sync is on;
    the repository is still empty). The application must exist before the first
    build, because the build's deploy step updates it. Check with `argocd.app_get`.
 3. "Push the files of this folder to that repository." The AI uses
@@ -83,8 +85,9 @@ see the [sample's README](../demo/site/README.md)). Then:
    an image that no build has made yet. It goes away in step 4.
 4. "Is it building?" Nothing to start: the push in step 3 already did. Jenkins
    audits the commit, and when the audit passes, builds the image from the
-   repository's Dockerfile, pushes it to Gitea's registry as
-   `gitea.example.com/yard/site:<commit>` and scans it. When the policy allows,
+   repository's Dockerfile, pushes it to the cluster's registry as
+   `registry.registry.svc.cluster.local:5000/yard/site:<commit>` (with a token that
+   only allows that one image) and scans it. When the policy allows,
    its deploy step sets that image on the ArgoCD application and syncs it. Follow
    it with `jenkins.builds_list`, `jenkins.build_status` and `jenkins.build_log`
    (`jenkins.build_start` is still there to rebuild a commit by hand). A

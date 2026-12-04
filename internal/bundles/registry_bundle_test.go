@@ -32,8 +32,8 @@ func TestRegistryBundleIsInternal(t *testing.T) {
 	if m.Install.Helm != nil || !slices.Equal(m.Install.Manifests, []string{"registry.yaml"}) {
 		t.Errorf("install = %+v", m.Install)
 	}
-	if len(m.Shares) != 0 || len(m.ClusterAccess) != 0 {
-		t.Error("the registry shares nothing and needs no cluster access")
+	if !slices.Equal(m.Shares, []string{"pull-password"}) || len(m.ClusterAccess) != 0 {
+		t.Error("the registry shares only the pull password (for the Jenkins pull Secret) and needs no cluster access")
 	}
 	in := &bundles.Installer{Catalog: c, HTTP: &http.Client{Transport: refuse{t}}}
 	if err := in.Health(context.Background(), "registry", bundles.Target{Domain: "example.com"}); err != nil {

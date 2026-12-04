@@ -33,7 +33,6 @@ var (
 	repoPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	refPattern    = regexp.MustCompile(`^refs/[A-Za-z0-9_./-]+$`)
-	appPattern    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	jobPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	pathPattern   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	queuePath     = regexp.MustCompile(`/queue/item/(\d+)/?$`)
@@ -58,7 +57,6 @@ type args struct {
 	RepoFullName string `json:"REPO_FULL_NAME"`
 	SHA          string `json:"SHA"`
 	Ref          string `json:"REF"`
-	App          string `json:"APP"`
 	Dockerfile   string `json:"dockerfile"`
 	Context      string `json:"context"`
 	QueueID      int    `json:"queue_id"`
@@ -159,10 +157,7 @@ func (c *client) start(ctx context.Context, a args) (json.RawMessage, error) {
 	if !refPattern.MatchString(a.Ref) {
 		return nil, fmt.Errorf("REF must look like refs/heads/<branch>")
 	}
-	if a.App != "" && (!appPattern.MatchString(a.App) || len(a.App) > 63) {
-		return nil, fmt.Errorf("APP must be an ArgoCD application name")
-	}
-	q := url.Values{"REPO_FULL_NAME": {a.RepoFullName}, "SHA": {a.SHA}, "REF": {a.Ref}, "APP": {a.App}}
+	q := url.Values{"REPO_FULL_NAME": {a.RepoFullName}, "SHA": {a.SHA}, "REF": {a.Ref}}
 	// Left out when not given, so the job's defaults (and the repository's
 	// .hatchyard/pipeline.yaml) apply.
 	for _, p := range []struct{ key, label, val string }{{"DOCKERFILE", "dockerfile", a.Dockerfile}, {"CONTEXT", "context", a.Context}} {

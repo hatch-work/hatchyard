@@ -5,7 +5,7 @@ revision: 4
 # installer grants exactly that (see clusterAccess in the bundle rules).
 clusterAccess: [app-pull-secrets]
 summary: "Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to ArgoCD when the policy allows."
-requires: [gitea, argocd]
+requires: [gitea, argocd, registry]
 listing:
   icon: icon.svg     # the Jenkins logo (CC BY-SA 3.0), editor metadata removed; see ASSETS.md
   icon_credit: { name: "Logo: the Jenkins project, CC BY-SA 3.0", url: "https://www.jenkins.io/" }
@@ -27,7 +27,7 @@ secrets:
   - name: admin-password
     length: 32
   - name: scans-key
-    grants: [scans:report]
+    grants: [scans:report, registry:push]
 
 setup:
   job: setup.yaml

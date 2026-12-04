@@ -64,10 +64,10 @@ pipelineJob('build') {
         stringParam('REPO_FULL_NAME', '', 'org/repo on the Gitea')
         stringParam('SHA', '', 'the commit to build (40 hex characters)')
         stringParam('REF', '', 'refs/heads/<branch>')
-        stringParam('APP', '', 'the ArgoCD application to update (default: the repository name)')
-        stringParam('DOCKERFILE', 'Dockerfile', 'the Dockerfile, a relative path inside the repository (the default may be overridden by .hatchyard/pipeline.yaml)')
-        stringParam('CONTEXT', '.', 'the build context, a relative directory inside the repository')
+        stringParam('DOCKERFILE', '', 'the Dockerfile, a relative path inside the repository; empty: .hatchyard/pipeline.yaml, else Dockerfile')
+        stringParam('CONTEXT', '', 'the build context, a relative directory inside the repository; empty: .hatchyard/pipeline.yaml, else the root')
         stringParam('COMPONENT', '', 'which component of a multi-component repository this builds (empty for a single image)')
+        stringParam('AUTO', '', 'true when the audit of a push started this build: it then does not deploy over a newer commit')
     }
     definition {
         cps {
