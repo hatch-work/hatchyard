@@ -109,3 +109,45 @@ func (c *client) rolloutAction(ctx context.Context, a rolloutArgs, action, messa
 	}
 	return json.Marshal(map[string]any{"name": a.Name, "rollout": r.Name, "namespace": r.Namespace, "action": action, "message": message})
 }
+
+// keepFor says how long the old version is kept after a switch, read from the
+// Rollout's own scaleDownDelaySeconds (Argo Rollouts' default is 30 seconds
+// when it is not set). If the Rollout cannot be read it says so generally.
+func (c *client) keepFor(ctx context.Context, app string, r rolloutRef) string {
+	q := url.Values{}
+	q.Set("namespace", r.Namespace)
+	q.Set("resourceName", r.Name)
+	q.Set("group", r.Group)
+	q.Set("version", r.Version)
+	q.Set("kind", r.Kind)
+	status, data, err := c.do(ctx, "GET", "/api/v1/applications/"+url.PathEscape(app)+"/resource?"+q.Encode(), nil)
+	if err != nil || status != 200 {
+		return "a while (the Rollout's scale-down delay)"
+	}
+	var res struct {
+		Manifest string `json:"manifest"`
+	}
+	var ro struct {
+		Spec struct {
+			Strategy struct {
+				BlueGreen struct {
+					ScaleDownDelaySeconds *int64 `json:"scaleDownDelaySeconds"`
+				} `json:"blueGreen"`
+			} `json:"strategy"`
+		} `json:"spec"`
+	}
+	if json.Unmarshal(data, &res) != nil || json.Unmarshal([]byte(res.Manifest), &ro) != nil {
+		return "a while (the Rollout's scale-down delay)"
+	}
+	secs := int64(30)
+	if v := ro.Spec.Strategy.BlueGreen.ScaleDownDelaySeconds; v != nil {
+		secs = *v
+	}
+	switch {
+	case secs%60 == 0 && secs >= 120:
+		return fmt.Sprintf("%d minutes", secs/60)
+	case secs == 60:
+		return "1 minute"
+	}
+	return fmt.Sprintf("%d seconds", secs)
+}

@@ -298,7 +298,7 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 			// reaching here means traffic is on it.
 			if ros, err := c.rollouts(ctx, a.Name); err == nil && len(ros) > 0 {
 				out["blue_green"] = true
-				out["message"] = "new version live; previous version kept for 10 minutes for instant switch-back (argocd.app_history, then argocd.app_rollback)"
+				out["message"] = "new version live; previous version kept for " + c.keepFor(ctx, a.Name, ros[0]) + " for instant switch-back (argocd.app_history, then argocd.app_rollback)"
 			}
 			if c.exec.URLs != nil {
 				if urls, err := c.exec.URLs(ctx, a.Namespace); err == nil && len(urls) > 0 {

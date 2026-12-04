@@ -25,6 +25,7 @@ type fakeArgo struct {
 	auth      []string
 	fail      int // status to answer with for every request, 0 = ok
 
+	manifest  string           // the Rollout as JSON
 	nodes     []map[string]any // the resource tree
 	history   []map[string]any
 	actions   []string
@@ -62,6 +63,12 @@ func (f *fakeArgo) handler() http.Handler {
 		name, action, _ := strings.Cut(rest, "/")
 		app, ok := f.apps[name]
 		switch {
+		case action == "resource" && r.Method == "GET":
+			if f.manifest == "" {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"manifest": f.manifest})
 		case action == "resource-tree" && r.Method == "GET":
 			json.NewEncoder(w).Encode(map[string]any{"nodes": f.nodes})
 		case action == "resource/actions" && r.Method == "POST":

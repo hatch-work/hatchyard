@@ -4,6 +4,17 @@
 # The chart creates its CRDs and the cluster-wide role it needs to watch
 # Rollouts. It builds the image as <repository>:<tag>, so the tag carries the
 # digest: the controller image is pinned by it.
+# The chart's defaults are already hardened; they are set here explicitly so
+# a chart upgrade cannot loosen them (bundles/bluegreen_test.go checks them).
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile: { type: RuntimeDefault }
+containerSecurityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+  seccompProfile: { type: RuntimeDefault }
 installCRDs: true
 keepCRDs: true
 controller:

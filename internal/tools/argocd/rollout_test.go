@@ -1,6 +1,7 @@
 package argocd
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -14,8 +15,9 @@ var rolloutNode = map[string]any{"group": "argoproj.io", "version": "v1alpha1", 
 func TestDeployAndWaitReportsBlueGreenForARollout(t *testing.T) {
 	f, srv := newFake(t, 1)
 	f.nodes = []map[string]any{rolloutNode}
+	f.manifest = `{"spec":{"strategy":{"blueGreen":{"scaleDownDelaySeconds":900}}}}`
 	out, err := deploy(t, srv, deployJSON, 5*time.Second)
-	if err != nil || out["blue_green"] != true || !strings.Contains(out["message"].(string), "previous version kept for 10 minutes for instant switch-back") {
+	if err != nil || out["blue_green"] != true || !strings.Contains(out["message"].(string), "previous version kept for 15 minutes for instant switch-back") {
 		t.Fatalf("out=%v err=%v", out, err)
 	}
 	_, srv2 := newFake(t, 1)
@@ -67,5 +69,22 @@ func TestRolloutOpsValidateAndExplain(t *testing.T) {
 	var ue *gateway.UpstreamError
 	if !errors.As(err, &ue) || ue.Status != 401 || strings.Contains(ue.Body, "tok-secret") {
 		t.Fatalf("401 = %v", err)
+	}
+}
+
+func TestKeepForReadsTheRolloutsDelay(t *testing.T) {
+	f, srv := newFake(t, 1)
+	c := &client{exec: &Executor{}, base: srv.URL}
+	ref := rolloutRef{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "site", Namespace: "n"}
+	for manifest, want := range map[string]string{
+		`{"spec":{"strategy":{"blueGreen":{"scaleDownDelaySeconds":600}}}}`: "10 minutes",
+		`{"spec":{"strategy":{"blueGreen":{"scaleDownDelaySeconds":45}}}}`:  "45 seconds",
+		`{"spec":{"strategy":{"blueGreen":{}}}}`:                            "30 seconds",
+		``:                                                                  "a while (the Rollout's scale-down delay)",
+	} {
+		f.manifest = manifest
+		if got := c.keepFor(context.Background(), "site", ref); got != want {
+			t.Errorf("%s: got %q, want %q", manifest, got, want)
+		}
 	}
 }

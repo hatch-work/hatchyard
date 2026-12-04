@@ -37,15 +37,20 @@ traffic switches when they are ready, and the old pods stay 10 minutes.
   kept for 10 minutes for instant switch-back".
 - `app_promote` and `app_abort` run ArgoCD's built-in Rollout resource actions
   (`promote-full`, `abort`) through its API, so the gateway needs no cluster
-  access; the `hatchyard` account is allowed exactly those actions.
+  access; the `hatchyard` account is allowed exactly those two actions.
 - Switching back is `app_history` then `app_rollback` (one rollback tool, no
   second one): ArgoCD has no Rollout "undo" action, so the rollback redeploys
   the earlier history entry (its kustomize image override included) and the
   Rollout reuses the old, still-running version. Within the 10 minutes it is
   instant; after that it is a normal rollout of the old version. `app_rollback`
   turns automatic sync off and says so (`app_autosync` turns it back on).
-- Applications made by these tools ignore differences in Service selectors,
-  because the Rollout controller edits them while switching.
+- Applications made by `app_create` and `deploy_and_wait` ignore differences in
+  `spec.selector` of every Service in the application (with
+  `RespectIgnoreDifferences`), because the Rollout controller edits the live
+  selectors while switching and ArgoCD would otherwise show OutOfSync and
+  self-heal would fight it. The cost: a selector change in Git is not applied
+  by a sync to an existing Service. Applications created some other way do not
+  get this; add it to them if they use a Rollout.
 - Upgrading an existing install: `hatchyard add rollouts`, then
   `hatchyard upgrade argocd`; applications that still use a `Deployment` keep
   working but are not blue/green, and `app_promote`/`app_abort` say so.

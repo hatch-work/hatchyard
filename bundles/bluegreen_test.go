@@ -1,11 +1,14 @@
 package bundles_test
 
 import (
+	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/internal/bundles"
@@ -43,6 +46,25 @@ func TestArgocdIsBlueGreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var v struct {
+		PodSecurityContext       map[string]any `yaml:"podSecurityContext"`
+		ContainerSecurityContext map[string]any `yaml:"containerSecurityContext"`
+	}
+	if err := yaml.Unmarshal(vals, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.PodSecurityContext["runAsNonRoot"] != true || v.ContainerSecurityContext["runAsNonRoot"] != true ||
+		v.ContainerSecurityContext["allowPrivilegeEscalation"] != false || v.ContainerSecurityContext["readOnlyRootFilesystem"] != true {
+		t.Errorf("the controller's security contexts are not set: %v %v", v.PodSecurityContext, v.ContainerSecurityContext)
+	}
+	if caps, _ := v.ContainerSecurityContext["capabilities"].(map[string]any); fmt.Sprint(caps["drop"]) != "[ALL]" {
+		t.Errorf("capabilities = %v, want drop ALL", caps)
+	}
+	for _, sc := range []map[string]any{v.PodSecurityContext, v.ContainerSecurityContext} {
+		if p, _ := sc["seccompProfile"].(map[string]any); p["type"] != "RuntimeDefault" {
+			t.Errorf("seccompProfile = %v, want RuntimeDefault", sc["seccompProfile"])
+		}
+	}
 	if !regexp.MustCompile(`tag: "v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}"`).Match(vals) {
 		t.Error("the controller image must be pinned by digest")
 	}
@@ -50,7 +72,7 @@ func TestArgocdIsBlueGreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rbac), "action/argoproj.io/Rollout/*") {
+	if !strings.Contains(string(rbac), "action/argoproj.io/Rollout/promote-full") || !strings.Contains(string(rbac), "action/argoproj.io/Rollout/abort") || strings.Contains(string(rbac), "Rollout/*") {
 		t.Error("the hatchyard account must be allowed the Rollout actions")
 	}
 }
