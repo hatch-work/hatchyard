@@ -1,0 +1,8 @@
+name: openai.api_key
+title: OpenAI API key
+help: https://platform.openai.com/api-keys
+fields:
+  - name: key
+    title: API key
+    secret: true
+    pattern: '^sk-[A-Za-z0-9_-]{20,}$'

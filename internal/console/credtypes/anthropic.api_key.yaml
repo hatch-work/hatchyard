@@ -1,0 +1,8 @@
+name: anthropic.api_key
+title: Anthropic API key
+help: https://console.anthropic.com/settings/keys
+fields:
+  - name: key
+    title: API key
+    secret: true
+    pattern: '^sk-ant-[A-Za-z0-9_-]{20,}$'

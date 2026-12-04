@@ -1,0 +1,8 @@
+name: github.token
+title: GitHub token
+help: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+fields:
+  - name: token
+    title: Token
+    secret: true
+    pattern: '^(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})$'

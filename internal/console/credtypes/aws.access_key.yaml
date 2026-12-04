@@ -1,0 +1,14 @@
+name: aws.access_key
+title: AWS access key
+help: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html
+fields:
+  - name: id
+    title: Access key ID
+    pattern: '^(AKIA|ASIA)[A-Z0-9]{16}$'
+  - name: secret
+    title: Secret access key
+    secret: true
+    pattern: '^[A-Za-z0-9/+=]{40}$'
+  - name: region
+    title: Region
+    pattern: '^[a-z]{2}(-[a-z]+)+-[0-9]+$'

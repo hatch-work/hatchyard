@@ -1,0 +1,10 @@
+name: generic.api_key
+title: Other API key
+help: https://en.wikipedia.org/wiki/API_key
+fields:
+  - name: name
+    title: What it is for
+    pattern: '^[A-Za-z0-9 ._-]{1,100}$'
+  - name: value
+    title: Key
+    secret: true

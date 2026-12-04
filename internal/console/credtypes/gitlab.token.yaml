@@ -1,0 +1,8 @@
+name: gitlab.token
+title: GitLab token
+help: https://docs.gitlab.com/user/profile/personal_access_tokens/
+fields:
+  - name: token
+    title: Token
+    secret: true
+    pattern: '^gl[a-z]+-[A-Za-z0-9_.-]{20,}$'

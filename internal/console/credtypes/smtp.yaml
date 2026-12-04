@@ -1,0 +1,16 @@
+name: smtp
+title: Mail server (SMTP)
+help: https://en.wikipedia.org/wiki/Simple_Mail_Transfer_Protocol
+fields:
+  - name: host
+    title: Server name
+    pattern: '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$'
+  - name: port
+    title: Port
+    pattern: '^[0-9]{1,5}$'
+  - name: user
+    title: User name
+    pattern: '^\S{1,320}$'
+  - name: password
+    title: Password
+    secret: true
