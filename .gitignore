@@ -20,3 +20,7 @@ docs/superpowers/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local agent and browser-tool working folders
+.claude/
+.playwright-mcp/
