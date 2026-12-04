@@ -1,0 +1,43 @@
+# Example 2 of section 2.4 of the engine spec: built from a pinned commit.
+recipe: 1
+name: linkding
+version: "1.36.0"
+revision: 2
+title: linkding
+summary: A minimal bookmark manager.
+homepage: https://github.com/sissbruecker/linkding
+license: MIT
+maintainers: [some-author]
+source:
+  build:
+    git: https://github.com/sissbruecker/linkding.git
+    ref: 2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812   # a commit, never a branch
+    dockerfile: docker/default.Dockerfile
+    context: .
+run:
+  user: 33
+  ports:
+    - { name: http, port: 9090, public: true }
+  volumes:
+    - { name: data, path: /etc/linkding/data, size: "${size.storage}" }
+  env:
+    LD_SUPERUSER_NAME: ${config.admin_user}
+    LD_REQUEST_TIMEOUT: ${config.request_timeout}
+config:
+  admin_user:      { type: string, default: admin, describe: "First admin account name." }
+  request_timeout: { type: int, default: 60, min: 10, max: 600, describe: "Seconds before a request is cut off." }
+secrets:
+  - { name: admin_password, length: 32, env: LD_SUPERUSER_PASSWORD }
+sizes:
+  small:  { cpu: 250m, memory: 256Mi, storage: 1Gi,  config: { request_timeout: 30 } }
+  medium: { cpu: 500m, memory: 512Mi, storage: 5Gi }
+  large:  { cpu: "1",  memory: 1Gi,   storage: 20Gi, config: { request_timeout: 120 } }
+health:
+  http: { port: http, path: /health }
+  start: 180s
+hosts:
+  - { port: http, prefix: links }
+upgrade:
+  strategy: recreate
+  auto: none
+tools: none

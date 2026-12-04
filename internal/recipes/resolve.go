@@ -1,0 +1,483 @@
+package recipes
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math/big"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/config"
+)
+
+// Inputs is everything an install adds to a recipe.
+type Inputs struct {
+	// App is the app's name, a DNS label of at most 40 characters; its
+	// objects are named after it.
+	App       string
+	Namespace string
+	Domain    string
+	Size      string // small, medium or large
+	// Config holds the user's values; sizes and defaults fill the rest.
+	Config map[string]string
+	// Secrets holds the generated secrets, by name. The engine makes them
+	// once with NewSecrets and keeps them.
+	Secrets map[string]string
+	// Creds holds the bound credentials: need as -> field -> value.
+	Creds map[string]map[string]string
+	// Deps holds the exports of the required apps: requires as -> export.
+	Deps map[string]map[string]Export
+	// Image is the image the engine built, for recipes with source.build.
+	Image string
+	// Prefixes overrides host prefixes by port name, for a second install
+	// of the same recipe on one domain.
+	Prefixes map[string]string
+}
+
+// Export is one resolved export. Secret is true when it was made from a
+// secret, so consumers keep it in their Secret.
+type Export struct {
+	Value  string
+	Secret bool
+}
+
+// EnvVar is one environment variable. Secret values go to the app's
+// Secret, the others to its ConfigMap.
+type EnvVar struct {
+	Name   string
+	Value  string
+	Secret bool
+}
+
+// CredFile is a credential field mounted read-only at Path. Key is its key
+// in the app's Secret.
+type CredFile struct {
+	Path  string
+	Key   string
+	Value string
+}
+
+// ResolvedHost is a public hostname for one port.
+type ResolvedHost struct {
+	Host   string
+	Port   string
+	Number int
+}
+
+// ResolvedVolume is a volume with a concrete size.
+type ResolvedVolume struct {
+	Name string
+	Path string
+	Size string
+}
+
+// Resolved is a recipe with a size, config, secrets, credentials and
+// dependency exports applied: every value concrete. The generator reads
+// only this.
+type Resolved struct {
+	Recipe    *Recipe
+	App       string
+	Namespace string
+	Domain    string
+	Size      string
+
+	Image        string
+	Command      []string
+	Args         []string
+	User         int64
+	Env          []EnvVar // sorted by name
+	Files        []CredFile
+	Ports        []Port
+	Hosts        []ResolvedHost
+	Volumes      []ResolvedVolume
+	Tmp          []string // always starts with /tmp
+	ReadOnlyRoot bool
+	Replicas     int
+	CPU          string
+	Memory       string
+
+	Health          Health
+	StartSeconds    int
+	IntervalSeconds int
+
+	Strategy string            // bluegreen or recreate
+	Config   map[string]string // effective config values
+	Secrets  map[string]string // generated secrets, kept in the Secret
+	Exports  map[string]Export
+}
+
+// Defaults for health timing.
+const (
+	DefaultStart    = 60 * time.Second
+	DefaultInterval = 10 * time.Second
+)
+
+var dnsLabelRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
+
+// Resolve applies in to r. r must come from Load or Parse.
+func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
+	if !dnsLabelRe.MatchString(in.App) {
+		return nil, fmt.Errorf("app name %q must be lower-case letters, digits and dashes, start with a letter and be at most 40 characters", in.App)
+	}
+	if !labelOK(in.Namespace) || in.Namespace[0] < 'a' {
+		return nil, fmt.Errorf("namespace %q is not a DNS label", in.Namespace)
+	}
+	if in.Namespace == "hatchyard" || in.Namespace == "default" || strings.HasPrefix(in.Namespace, "kube-") {
+		return nil, fmt.Errorf("%s is a namespace Hatchyard or Kubernetes uses for itself", in.Namespace)
+	}
+	if err := config.ValidateDomain(in.Domain); err != nil {
+		return nil, err
+	}
+	size, ok := r.Sizes[in.Size]
+	if !ok {
+		return nil, fmt.Errorf("%s has no size %q; it has %s", r.Name, in.Size, strings.Join(r.sizeList(), ", "))
+	}
+	out := &Resolved{
+		Recipe: r, App: in.App, Namespace: in.Namespace, Domain: in.Domain, Size: in.Size,
+		Command: nil, Args: nil, ReadOnlyRoot: r.Run.ReadOnlyRoot,
+		CPU: size.CPU, Memory: size.Memory, Health: r.Health, Strategy: r.Strategy(),
+		Ports: append([]Port(nil), r.Run.Ports...),
+	}
+	if r.Run.User != nil {
+		out.User = *r.Run.User
+	}
+	out.Replicas = max(r.Run.Replicas, 1)
+
+	// Image.
+	switch {
+	case r.Source.Image != "":
+		out.Image = r.Source.Image
+	case in.Image != "":
+		if !imageRe.MatchString(in.Image) {
+			return nil, fmt.Errorf("the built image %q is not pinned by digest", in.Image)
+		}
+		out.Image = in.Image
+	default:
+		return nil, fmt.Errorf("%s is built from git; build it first and pass the image by digest", r.Name)
+	}
+
+	// Config: user, then size, then default.
+	for k := range in.Config {
+		if _, ok := r.Config[k]; !ok {
+			return nil, fmt.Errorf("%s has no config %q", r.Name, k)
+		}
+	}
+	out.Config = map[string]string{}
+	for _, name := range r.ConfigOrder {
+		c := r.Config[name]
+		v, ok := in.Config[name]
+		if !ok {
+			v, ok = size.Config[name]
+		}
+		if !ok && c.Default != nil {
+			v, ok = *c.Default, true
+		}
+		if !ok {
+			return nil, fmt.Errorf("config %s needs a value", name)
+		}
+		if err := checkValue(c, v); err != nil {
+			return nil, fmt.Errorf("config %s: %v", name, err)
+		}
+		out.Config[name] = v
+	}
+
+	// Generated secrets.
+	out.Secrets = map[string]string{}
+	for _, s := range r.Secrets {
+		v := in.Secrets[s.Name]
+		if v == "" {
+			return nil, fmt.Errorf("secret %s has no value; make it once with NewSecrets and keep it", s.Name)
+		}
+		out.Secrets[s.Name] = v
+	}
+
+	// Hosts.
+	hostPrefix := map[string]string{}
+	for _, h := range r.Hosts {
+		hostPrefix[h.Port] = h.Prefix
+	}
+	first := true
+	for _, p := range r.Run.Ports {
+		if !p.Public {
+			continue
+		}
+		prefix := in.Prefixes[p.Name]
+		if prefix == "" {
+			prefix = hostPrefix[p.Name]
+		}
+		if prefix == "" {
+			prefix = in.App
+			if !first {
+				prefix = in.App + "-" + p.Name
+			}
+		}
+		if !labelOK(prefix) {
+			return nil, fmt.Errorf("host prefix %q is not a DNS label", prefix)
+		}
+		first = false
+		out.Hosts = append(out.Hosts, ResolvedHost{Host: prefix + "." + in.Domain, Port: p.Name, Number: p.Port})
+	}
+
+	// Credentials present?
+	for _, n := range r.Needs {
+		vals, ok := in.Creds[n.As]
+		if !ok {
+			if n.Optional {
+				continue
+			}
+			return nil, fmt.Errorf("%s needs a %s credential (%s); bind one before installing", r.Name, n.Type, n.As)
+		}
+		for _, f := range needFields(n) {
+			if _, ok := vals[f]; !ok {
+				return nil, fmt.Errorf("the %s credential bound as %s has no %s", n.Type, n.As, f)
+			}
+		}
+	}
+	for _, q := range r.Requires {
+		if _, ok := in.Deps[q.As]; !ok {
+			return nil, fmt.Errorf("%s requires %s (%s); install it first and pass its exports", r.Name, q.Recipe, q.As)
+		}
+	}
+
+	lookup := func(ref Ref) (string, bool, error) {
+		switch ref.Kind {
+		case "config":
+			v, ok := out.Config[ref.Path[0]]
+			if !ok {
+				return "", false, fmt.Errorf("%s is not declared", ref)
+			}
+			return v, false, nil
+		case "secret":
+			v, ok := out.Secrets[ref.Path[0]]
+			if !ok {
+				return "", false, fmt.Errorf("%s is not declared", ref)
+			}
+			return v, true, nil
+		case "cred":
+			n, ok := r.need(ref.Path[0])
+			if !ok {
+				return "", false, fmt.Errorf("%s is not declared", ref)
+			}
+			vals, ok := in.Creds[ref.Path[0]]
+			if !ok && n.Optional {
+				return "", true, nil
+			}
+			v, ok := vals[ref.Path[1]]
+			if !ok {
+				return "", false, fmt.Errorf("%s: the bound credential has no %s", ref, ref.Path[1])
+			}
+			return v, true, nil
+		case "dep":
+			e, ok := in.Deps[ref.Path[0]][ref.Path[1]]
+			if !ok {
+				return "", false, fmt.Errorf("%s: the dependency exports no %s", ref, ref.Path[1])
+			}
+			return e.Value, e.Secret, nil
+		case "size":
+			switch ref.Path[0] {
+			case "cpu":
+				return size.CPU, false, nil
+			case "memory":
+				return size.Memory, false, nil
+			default:
+				if size.Storage == "" {
+					return "", false, fmt.Errorf("size %s has no storage", in.Size)
+				}
+				return size.Storage, false, nil
+			}
+		case "app":
+			switch ref.Path[0] {
+			case "name":
+				return in.App, false, nil
+			case "namespace":
+				return in.Namespace, false, nil
+			case "host", "url":
+				if len(out.Hosts) == 0 {
+					return "", false, fmt.Errorf("%s: the app has no public port", ref)
+				}
+				if ref.Path[0] == "url" {
+					return "https://" + out.Hosts[0].Host, false, nil
+				}
+				return out.Hosts[0].Host, false, nil
+			}
+		}
+		return "", false, fmt.Errorf("%s is not a reference a recipe can use", ref)
+	}
+	plain := func(what, s string) (string, error) {
+		v, secret, err := expand(s, lookup)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", what, err)
+		}
+		if secret {
+			return "", fmt.Errorf("%s would show a secret in the pod spec", what)
+		}
+		return v, nil
+	}
+
+	for i, c := range r.Run.Command {
+		v, err := plain(fmt.Sprintf("run.command[%d]", i), c)
+		if err != nil {
+			return nil, err
+		}
+		out.Command = append(out.Command, v)
+	}
+	for i, a := range r.Run.Args {
+		v, err := plain(fmt.Sprintf("run.args[%d]", i), a)
+		if err != nil {
+			return nil, err
+		}
+		out.Args = append(out.Args, v)
+	}
+
+	// Environment.
+	add := func(name, value string, secret bool) {
+		out.Env = append(out.Env, EnvVar{Name: name, Value: value, Secret: secret})
+	}
+	for _, k := range sortedKeys(r.Run.Env) {
+		v, secret, err := expand(r.Run.Env[k], lookup)
+		if err != nil {
+			return nil, fmt.Errorf("run.env.%s: %w", k, err)
+		}
+		add(k, v, secret)
+	}
+	for _, name := range r.ConfigOrder {
+		if e := r.Config[name].Env; e != "" {
+			add(e, out.Config[name], false)
+		}
+	}
+	for _, s := range r.Secrets {
+		if s.Env != "" {
+			add(s.Env, out.Secrets[s.Name], true)
+		}
+	}
+	for _, n := range r.Needs {
+		vals, ok := in.Creds[n.As]
+		if !ok {
+			continue // optional and not bound
+		}
+		for _, k := range sortedKeys(n.Env) {
+			add(k, vals[n.Env[k]], true)
+		}
+		for i, fp := range sortedKeys(n.Files) {
+			out.Files = append(out.Files, CredFile{Path: fp, Key: fmt.Sprintf("file.%s.%d", n.As, i), Value: vals[n.Files[fp]]})
+		}
+	}
+	for _, q := range r.Requires {
+		for _, k := range sortedKeys(q.Env) {
+			v, secret, err := expand(q.Env[k], lookup)
+			if err != nil {
+				return nil, fmt.Errorf("requires.%s.env.%s: %w", q.As, k, err)
+			}
+			add(k, v, secret)
+		}
+	}
+	sort.SliceStable(out.Env, func(i, j int) bool { return out.Env[i].Name < out.Env[j].Name })
+	for i := 1; i < len(out.Env); i++ {
+		if out.Env[i].Name == out.Env[i-1].Name {
+			return nil, fmt.Errorf("environment variable %s is set more than once", out.Env[i].Name)
+		}
+	}
+	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
+
+	// Volumes and tmp.
+	for _, v := range r.Run.Volumes {
+		sz := v.Size
+		if sz == "${size.storage}" {
+			if size.Storage == "" {
+				return nil, fmt.Errorf("volume %s uses ${size.storage}, but size %s has none", v.Name, in.Size)
+			}
+			sz = size.Storage
+		}
+		out.Volumes = append(out.Volumes, ResolvedVolume{Name: v.Name, Path: v.Path, Size: sz})
+	}
+	out.Tmp = []string{"/tmp"}
+	for _, t := range r.Run.Tmp {
+		if t != "/tmp" {
+			out.Tmp = append(out.Tmp, t)
+		}
+	}
+
+	// Health timing.
+	start, interval := DefaultStart, DefaultInterval
+	if r.Health.Start != "" {
+		start, _ = time.ParseDuration(r.Health.Start)
+	}
+	if r.Health.Interval != "" {
+		interval, _ = time.ParseDuration(r.Health.Interval)
+	}
+	out.StartSeconds = int(start / time.Second)
+	out.IntervalSeconds = max(int(interval/time.Second), 1)
+
+	// Exports.
+	out.Exports = map[string]Export{}
+	for _, k := range sortedKeys(r.Exports) {
+		v, secret, err := expand(r.Exports[k], lookup)
+		if err != nil {
+			return nil, fmt.Errorf("exports.%s: %w", k, err)
+		}
+		out.Exports[k] = Export{Value: v, Secret: secret}
+	}
+	return out, nil
+}
+
+func needFields(n Need) []string {
+	var out []string
+	for _, k := range sortedKeys(n.Env) {
+		out = append(out, n.Env[k])
+	}
+	for _, k := range sortedKeys(n.Files) {
+		out = append(out, n.Files[k])
+	}
+	return out
+}
+
+func labelOK(s string) bool {
+	if s == "" || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Recipe) sizeList() []string {
+	var out []string
+	for _, s := range SizeNames {
+		if _, ok := r.Sizes[s]; ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+const secretAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+// NewSecrets returns have plus a random value for every declared secret
+// have lacks. Values are letters and digits, so they are safe in URLs.
+func NewSecrets(r *Recipe, have map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for k, v := range have {
+		out[k] = v
+	}
+	for _, s := range r.Secrets {
+		if out[s.Name] != "" {
+			continue
+		}
+		var b strings.Builder
+		for range s.Length {
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(secretAlphabet))))
+			if err != nil {
+				return nil, errors.New("could not make a random secret: " + err.Error())
+			}
+			b.WriteByte(secretAlphabet[n.Int64()])
+		}
+		out[s.Name] = b.String()
+	}
+	return out, nil
+}

@@ -1,0 +1,56 @@
+# Example 3 of section 2.5 of the engine spec. The image is made up and the
+# digest is a placeholder: testdata only.
+recipe: 1
+name: chat-ui
+version: "0.9.4"
+revision: 1
+title: Chat UI
+summary: A team chat front end for OpenAI-compatible models.
+homepage: https://github.com/example/chat-ui
+license: Apache-2.0
+maintainers: [some-author]
+source:
+  image: ghcr.io/example/chat-ui:0.9.4@sha256:2222222222222222222222222222222222222222222222222222222222222222
+run:
+  user: 1000
+  readOnlyRoot: true
+  tmp: [/tmp, /app/.cache]
+  ports:
+    - { name: http, port: 8080, public: true }
+  env:
+    DATABASE_URL: ${dep.db.url}
+    PUBLIC_ORIGIN: ${app.url}
+    MAX_UPLOAD_MB: ${config.max_upload_mb}
+  replicas: 2
+config:
+  max_upload_mb: { type: int, default: 10, min: 1, max: 200 }
+  default_model: { type: enum, values: [gpt-4.1-mini, gpt-4.1], default: gpt-4.1-mini, env: DEFAULT_MODEL }
+sizes:
+  small:  { cpu: 250m, memory: 384Mi }
+  medium: { cpu: "1",  memory: 1Gi,  config: { max_upload_mb: 50 } }
+  large:  { cpu: "2",  memory: 2Gi,  config: { max_upload_mb: 200 } }
+secrets:
+  - { name: session_key, length: 48, env: SESSION_SECRET }
+needs:
+  - type: openai.api_key
+    as: openai
+    env: { OPENAI_API_KEY: key }
+  - type: smtp
+    as: mail
+    optional: true
+    env: { SMTP_HOST: host, SMTP_PORT: port, SMTP_USER: username, SMTP_PASSWORD: password, SMTP_FROM: from }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+health:
+  http: { port: http, path: /api/health }
+  start: 60s
+hosts:
+  - { port: http, prefix: chat }
+upgrade:
+  strategy: bluegreen
+  auto: minor
+tools:
+  openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.session_key } }

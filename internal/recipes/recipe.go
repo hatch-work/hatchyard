@@ -1,0 +1,327 @@
+// Package recipes reads community recipes and resolves them for the engine.
+//
+// A recipe (recipe.yaml) says how to run one open-source project: the image,
+// pinned by digest; its environment, ports and volumes; the settings a user
+// may tune; size presets; generated secrets; the credentials it needs, by
+// type only; and the recipes it depends on. It has no templates, no
+// Kubernetes YAML and no Helm: values may only reference other values with
+// ${...} from a closed list (refs.go), and the engine builds every object in
+// Go (internal/engine/generate).
+//
+// Load parses and validates one recipe, CheckCatalog checks requires across
+// recipes, and Resolve applies a size, the user's config, generated secrets,
+// credentials and dependency exports to give the concrete values the
+// generator needs.
+//
+// The format is section 2 of docs/specs/2026-12-04-hatchyard-engine.md; the
+// guide for authors is docs/writing-a-recipe.md.
+package recipes
+
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Format is the recipe format version this package reads.
+const Format = 1
+
+// Recipe is a decoded recipe.yaml.
+type Recipe struct {
+	Format      int      `yaml:"recipe"`
+	Name        string   `yaml:"name"`
+	Version     string   `yaml:"version"`
+	Revision    int      `yaml:"revision"`
+	Title       string   `yaml:"title"`
+	Summary     string   `yaml:"summary"`
+	Category    string   `yaml:"category"`
+	Homepage    string   `yaml:"homepage"`
+	License     string   `yaml:"license"`
+	Maintainers []string `yaml:"maintainers"`
+
+	Source Source                `yaml:"source"`
+	Run    Run                   `yaml:"run"`
+	Config map[string]ConfigItem `yaml:"config"`
+	// ConfigOrder is the config names in the order the recipe lists them,
+	// for install forms.
+	ConfigOrder []string          `yaml:"-"`
+	Sizes       map[string]Size   `yaml:"sizes"`
+	Secrets     []SecretSpec      `yaml:"secrets"`
+	Needs       []Need            `yaml:"needs"`
+	Requires    []Require         `yaml:"requires"`
+	Exports     map[string]string `yaml:"exports"`
+	Health      Health            `yaml:"health"`
+	Hosts       []Host            `yaml:"hosts"`
+	Upgrade     Upgrade           `yaml:"upgrade"`
+	Tools       Tools             `yaml:"tools"`
+
+	// file and root are where the recipe was read from, for violations
+	// found after Parse (CheckCatalog).
+	file string
+	root *yaml.Node
+}
+
+// File is the path the recipe was read from.
+func (r *Recipe) File() string { return r.file }
+
+// line is the line of loc in the recipe file, or 1.
+func (r *Recipe) line(loc ...string) int {
+	if r.root == nil {
+		return 1
+	}
+	return lineAt(r.root, loc)
+}
+
+// Source is exactly one of an image pinned by digest or a git build.
+type Source struct {
+	Image string `yaml:"image"`
+	Build *Build `yaml:"build"`
+}
+
+// Build is an image the engine builds from a pinned commit (section 4.3).
+type Build struct {
+	Git        string `yaml:"git"`
+	Ref        string `yaml:"ref"`
+	Dockerfile string `yaml:"dockerfile"`
+	Context    string `yaml:"context"`
+	Buildpack  string `yaml:"buildpack"`
+}
+
+// Run is how the container runs.
+type Run struct {
+	Command []string `yaml:"command"`
+	Args    []string `yaml:"args"`
+	// User is the uid. 0 is allowed (pod security baseline allows it) but
+	// shown as "runs as root" and never verified.
+	User    *int64            `yaml:"user"`
+	Env     map[string]string `yaml:"env"`
+	Ports   []Port            `yaml:"ports"`
+	Volumes []Volume          `yaml:"volumes"`
+	// Tmp lists writable empty directories that last as long as the pod.
+	// The generator always adds /tmp.
+	Tmp          []string `yaml:"tmp"`
+	ReadOnlyRoot bool     `yaml:"readOnlyRoot"`
+	// Replicas is fixed per recipe; 0 means 1, and a volume forces 1.
+	Replicas int `yaml:"replicas"`
+}
+
+// RunsAsRoot reports whether the recipe runs its program as uid 0.
+func (r *Recipe) RunsAsRoot() bool { return r.Run.User != nil && *r.Run.User == 0 }
+
+// Port is a port the program listens on. Public ports get a hostname.
+type Port struct {
+	Name   string `yaml:"name"`
+	Port   int    `yaml:"port"`
+	Public bool   `yaml:"public"`
+}
+
+// Volume is a persistent volume. Size is a quantity or ${size.storage}.
+type Volume struct {
+	Name string `yaml:"name"`
+	Path string `yaml:"path"`
+	Size string `yaml:"size"`
+}
+
+// ConfigItem is a typed setting shown as a form field at install.
+type ConfigItem struct {
+	Type     string   `yaml:"type"` // string, int, bool or enum
+	Default  *string  `yaml:"default"`
+	Min      *int64   `yaml:"min"`
+	Max      *int64   `yaml:"max"`
+	Values   []string `yaml:"values"`
+	Env      string   `yaml:"env"`
+	Describe string   `yaml:"describe"`
+}
+
+// Size is a tuning preset.
+type Size struct {
+	CPU     string            `yaml:"cpu"`
+	Memory  string            `yaml:"memory"`
+	Storage string            `yaml:"storage"`
+	Config  map[string]string `yaml:"config"`
+}
+
+// SecretSpec is a random value the engine makes once and keeps.
+type SecretSpec struct {
+	Name   string `yaml:"name"`
+	Length int    `yaml:"length"`
+	Env    string `yaml:"env"`
+}
+
+// Need asks for a credential by type, never by value. As is the name used
+// in ${cred.<as>.<field>}; Env maps variables to fields and Files maps
+// read-only file paths to fields.
+type Need struct {
+	Type     string            `yaml:"type"`
+	As       string            `yaml:"as"`
+	Optional bool              `yaml:"optional"`
+	Env      map[string]string `yaml:"env"`
+	Files    map[string]string `yaml:"files"`
+}
+
+// Require is another recipe installed with this app (Ruling E2: its own
+// instance). As is the name used in ${dep.<as>.<export>}.
+type Require struct {
+	Recipe  string            `yaml:"recipe"`
+	As      string            `yaml:"as"`
+	Version string            `yaml:"version"`
+	Size    string            `yaml:"size"`
+	Env     map[string]string `yaml:"env"`
+}
+
+// Health is one of HTTP, TCP or Exec, with how long the first start may
+// take and how often to check.
+type Health struct {
+	HTTP     *HTTPCheck `yaml:"http"`
+	TCP      *TCPCheck  `yaml:"tcp"`
+	Exec     []string   `yaml:"exec"`
+	Start    string     `yaml:"start"`
+	Interval string     `yaml:"interval"`
+}
+
+// HTTPCheck is a GET of Path on the named port that must answer 200-399.
+type HTTPCheck struct {
+	Port string `yaml:"port"`
+	Path string `yaml:"path"`
+}
+
+// TCPCheck is a TCP connection to the named port.
+type TCPCheck struct {
+	Port string `yaml:"port"`
+}
+
+// Host gives a public port its hostname: <prefix>.<stack domain>.
+type Host struct {
+	Port   string `yaml:"port"`
+	Prefix string `yaml:"prefix"`
+}
+
+// Upgrade is how new versions roll out.
+type Upgrade struct {
+	Strategy     string `yaml:"strategy"` // bluegreen or recreate; see Strategy
+	Auto         string `yaml:"auto"`     // none, patch or minor
+	Backup       bool   `yaml:"backup"`
+	SharedVolume string `yaml:"sharedVolume"` // "safe" lets bluegreen share a volume
+}
+
+// Strategy is the upgrade strategy with Ruling E3's default: bluegreen for
+// apps without volumes, recreate for apps with one.
+func (r *Recipe) Strategy() string {
+	if r.Upgrade.Strategy != "" {
+		return r.Upgrade.Strategy
+	}
+	if len(r.Run.Volumes) > 0 {
+		return "recreate"
+	}
+	return "bluegreen"
+}
+
+// Tools is "none" or an OpenAPI document imported as MCP tools.
+type Tools struct {
+	None    bool
+	OpenAPI *OpenAPI
+}
+
+// UnmarshalYAML reads "none" or {openapi: ...}.
+func (t *Tools) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		t.None = n.Value == "none"
+		return nil
+	}
+	var m struct {
+		OpenAPI *OpenAPI `yaml:"openapi"`
+	}
+	if err := n.Decode(&m); err != nil {
+		return err
+	}
+	t.OpenAPI = m.OpenAPI
+	return nil
+}
+
+// OpenAPI is where the app serves its OpenAPI document and how the gateway
+// authenticates. Auth.From names a generated secret: "secret.<name>".
+type OpenAPI struct {
+	Path    string       `yaml:"path"`
+	Port    string       `yaml:"port"`
+	Auth    *OpenAPIAuth `yaml:"auth"`
+	Include []string     `yaml:"include"`
+}
+
+// OpenAPIAuth is the header the gateway sends.
+type OpenAPIAuth struct {
+	Header string `yaml:"header"`
+	Prefix string `yaml:"prefix"`
+	From   string `yaml:"from"`
+}
+
+// SizeNames are the size presets, smallest first.
+var SizeNames = []string{"small", "medium", "large"}
+
+func (r *Recipe) port(name string) (Port, bool) {
+	for _, p := range r.Run.Ports {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return Port{}, false
+}
+
+func (r *Recipe) hasPublicPort() bool {
+	for _, p := range r.Run.Ports {
+		if p.Public {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Recipe) need(as string) (Need, bool) {
+	for _, n := range r.Needs {
+		if n.As == as {
+			return n, true
+		}
+	}
+	return Need{}, false
+}
+
+func (r *Recipe) require(as string) (Require, bool) {
+	for _, q := range r.Requires {
+		if q.As == as {
+			return q, true
+		}
+	}
+	return Require{}, false
+}
+
+func (r *Recipe) secret(name string) (SecretSpec, bool) {
+	for _, s := range r.Secrets {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return SecretSpec{}, false
+}
+
+// Violation is one broken rule in a recipe. Rule is a stable id.
+type Violation struct {
+	File string
+	Line int
+	Rule string
+	Msg  string
+}
+
+func (v Violation) Error() string {
+	return fmt.Sprintf("%s:%d: %s: %s", v.File, v.Line, v.Rule, v.Msg)
+}
+
+// Violations is every rule a recipe breaks, sorted by line.
+type Violations []Violation
+
+func (vs Violations) Error() string {
+	lines := make([]string, len(vs))
+	for i, v := range vs {
+		lines[i] = v.Error()
+	}
+	return strings.Join(lines, "\n")
+}

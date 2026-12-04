@@ -1,0 +1,49 @@
+recipe: 1
+name: open-webui
+version: "0.13.5"
+revision: 1
+title: Open WebUI
+summary: A chat interface for OpenAI-compatible models, with history kept in Postgres.
+category: ai
+homepage: https://github.com/open-webui/open-webui
+license: BSD-3-Clause
+maintainers: [hatch-work]
+source:
+  image: ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22
+run:
+  user: 0            # the upstream image writes into /app at start; shown on the marketplace card
+  ports:
+    - { name: http, port: 8080, public: true }
+  volumes:
+    - { name: data, path: /app/backend/data, size: "${size.storage}" }
+  env:
+    WEBUI_URL: ${app.url}
+    ENABLE_OLLAMA_API: "false"
+    ENABLE_SIGNUP: ${config.enable_signup}
+config:
+  openai_base_url: { type: string, default: "https://api.openai.com/v1", env: OPENAI_API_BASE_URL, describe: "An OpenAI-compatible API." }
+  enable_signup:   { type: bool, default: false, describe: "Let people create their own accounts. The first account is the admin." }
+  default_models:  { type: string, default: "gpt-4.1-mini", env: DEFAULT_MODELS, describe: "The model new chats start with." }
+secrets:
+  - { name: session_key, length: 48, env: WEBUI_SECRET_KEY }
+needs:
+  - type: openai.api_key
+    as: openai
+    env: { OPENAI_API_KEY: key }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env: { DATABASE_URL: "${dep.db.url}" }
+sizes:
+  small:  { cpu: 500m, memory: 1Gi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
+health:
+  http: { port: http, path: /health }
+  start: 300s        # the first start downloads embedding models
+upgrade:
+  strategy: recreate
+  auto: patch
+tools: none

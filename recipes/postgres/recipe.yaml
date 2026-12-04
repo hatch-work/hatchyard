@@ -1,0 +1,47 @@
+recipe: 1
+name: postgres
+version: "17.12"
+revision: 1
+title: PostgreSQL
+summary: The PostgreSQL database, for apps that require one. Not reachable from the internet.
+category: database
+homepage: https://www.postgresql.org
+license: PostgreSQL
+maintainers: [hatch-work]
+source:
+  image: docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+run:
+  user: 999          # the image's postgres user
+  readOnlyRoot: true
+  tmp: [/var/run/postgresql]
+  ports:
+    - { name: postgres, port: 5432 }
+  volumes:
+    - { name: data, path: /var/lib/postgresql/data, size: "${size.storage}" }
+  env:
+    POSTGRES_USER: ${config.user}
+    POSTGRES_DB: ${config.database}
+    PGDATA: /var/lib/postgresql/data/pgdata   # a subfolder: the volume root may hold lost+found
+config:
+  user:     { type: string, default: app, describe: "The database user apps connect as." }
+  database: { type: string, default: app, describe: "The database created on first start." }
+secrets:
+  - { name: password, length: 32, env: POSTGRES_PASSWORD }
+sizes:
+  small:  { cpu: 250m, memory: 256Mi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 1Gi,   storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi,   storage: 50Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "5432"
+  user: ${config.user}
+  password: ${secret.password}
+  database: ${config.database}
+  url: postgres://${config.user}:${secret.password}@${app.name}.${app.namespace}.svc:5432/${config.database}?sslmode=disable
+health:
+  tcp: { port: postgres }
+  start: 60s
+upgrade:
+  strategy: recreate
+  auto: none         # a major version needs a dump and restore
+tools: none

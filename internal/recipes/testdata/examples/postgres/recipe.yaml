@@ -1,0 +1,35 @@
+# The postgres recipe of section 2.5 of the engine spec, filled out. The
+# digest is a placeholder: testdata only.
+recipe: 1
+name: postgres
+version: "17.12"
+revision: 1
+title: PostgreSQL
+summary: The PostgreSQL database.
+homepage: https://www.postgresql.org
+license: PostgreSQL
+source:
+  image: docker.io/library/postgres:17.12@sha256:3333333333333333333333333333333333333333333333333333333333333333
+run:
+  user: 999
+  readOnlyRoot: true
+  tmp: [/var/run/postgresql]
+  ports:
+    - { name: db, port: 5432 }
+  volumes:
+    - { name: data, path: /var/lib/postgresql/data, size: "${size.storage}" }
+  env: { POSTGRES_USER: app, POSTGRES_DB: app, PGDATA: /var/lib/postgresql/data/pgdata }
+secrets:
+  - { name: password, length: 32, env: POSTGRES_PASSWORD }
+sizes:
+  small: { cpu: 250m, memory: 256Mi, storage: 2Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "5432"
+  user: app
+  password: ${secret.password}
+  database: app
+  url: postgres://app:${secret.password}@${app.name}.${app.namespace}.svc:5432/app?sslmode=disable
+health:
+  tcp: { port: db }
+tools: none

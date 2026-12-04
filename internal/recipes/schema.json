@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hatchyard.dev/schema/recipe.yaml.json",
+  "title": "recipe.yaml",
+  "description": "A Hatchyard community recipe, format 1. See docs/writing-a-recipe.md and section 2 of docs/specs/2026-12-04-hatchyard-engine.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["recipe", "name", "version", "revision", "title", "summary", "homepage", "license", "source", "run", "sizes"],
+  "properties": {
+    "recipe": { "type": "integer" },
+    "name": { "type": "string" },
+    "version": { "type": ["string", "number"] },
+    "revision": { "type": "integer", "minimum": 1 },
+    "title": { "$ref": "#/$defs/text" },
+    "summary": { "$ref": "#/$defs/text" },
+    "category": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "homepage": { "type": "string", "pattern": "^https://" },
+    "license": { "$ref": "#/$defs/text" },
+    "maintainers": { "$ref": "#/$defs/strings" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": { "type": "string", "minLength": 1 },
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["git", "ref"],
+          "properties": {
+            "git": { "type": "string", "pattern": "^https://" },
+            "ref": { "type": "string" },
+            "dockerfile": { "type": "string" },
+            "context": { "type": "string" },
+            "buildpack": { "enum": ["auto"] }
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user"],
+      "properties": {
+        "command": { "$ref": "#/$defs/strings" },
+        "args": { "$ref": "#/$defs/strings" },
+        "user": { "type": "integer", "minimum": 0 },
+        "env": { "$ref": "#/$defs/env" },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "port"],
+            "properties": {
+              "name": { "type": "string" },
+              "port": { "type": "integer" },
+              "public": { "type": "boolean" }
+            }
+          }
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "path", "size"],
+            "properties": {
+              "name": { "type": "string" },
+              "path": { "type": "string" },
+              "size": { "type": "string" }
+            }
+          }
+        },
+        "tmp": { "$ref": "#/$defs/strings" },
+        "readOnlyRoot": { "type": "boolean" },
+        "replicas": { "type": "integer" }
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "type": { "enum": ["string", "int", "bool", "enum"] },
+          "default": { "$ref": "#/$defs/scalar" },
+          "min": { "type": "integer" },
+          "max": { "type": "integer" },
+          "values": { "$ref": "#/$defs/strings" },
+          "env": { "type": "string" },
+          "describe": { "type": "string" }
+        }
+      }
+    },
+    "sizes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["small"],
+      "properties": {
+        "small": { "$ref": "#/$defs/size" },
+        "medium": { "$ref": "#/$defs/size" },
+        "large": { "$ref": "#/$defs/size" }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "length"],
+        "properties": {
+          "name": { "type": "string" },
+          "length": { "type": "integer", "minimum": 16, "maximum": 128 },
+          "env": { "type": "string" }
+        }
+      }
+    },
+    "needs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "as"],
+        "properties": {
+          "type": { "type": "string" },
+          "as": { "type": "string" },
+          "optional": { "type": "boolean" },
+          "env": { "type": "object", "additionalProperties": { "type": "string" } },
+          "files": { "type": "object", "additionalProperties": { "type": "string" } }
+        }
+      }
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["recipe", "as"],
+        "properties": {
+          "recipe": { "type": "string" },
+          "as": { "type": "string" },
+          "version": { "type": ["string", "number"] },
+          "size": { "enum": ["inherit", "small", "medium", "large"] },
+          "env": { "$ref": "#/$defs/env" }
+        }
+      }
+    },
+    "exports": { "$ref": "#/$defs/env" },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["port", "path"],
+          "properties": {
+            "port": { "type": "string" },
+            "path": { "type": "string", "pattern": "^/" }
+          }
+        },
+        "tcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["port"],
+          "properties": { "port": { "type": "string" } }
+        },
+        "exec": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "start": { "type": "string" },
+        "interval": { "type": "string" }
+      }
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port"],
+        "properties": {
+          "port": { "type": "string" },
+          "prefix": { "type": "string" }
+        }
+      }
+    },
+    "upgrade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": { "enum": ["bluegreen", "recreate"] },
+        "auto": { "enum": ["none", "patch", "minor"] },
+        "backup": { "type": "boolean" },
+        "sharedVolume": { "enum": ["safe"] }
+      }
+    },
+    "tools": {
+      "oneOf": [
+        { "const": "none" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["openapi"],
+          "properties": {
+            "openapi": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "port"],
+              "properties": {
+                "path": { "type": "string", "pattern": "^/" },
+                "port": { "type": "string" },
+                "auth": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["header", "from"],
+                  "properties": {
+                    "header": { "type": "string", "minLength": 1 },
+                    "prefix": { "type": "string" },
+                    "from": { "type": "string" }
+                  }
+                },
+                "include": { "$ref": "#/$defs/strings" }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "scalar": { "type": ["string", "number", "boolean"] },
+    "env": { "type": "object", "additionalProperties": { "$ref": "#/$defs/scalar" } },
+    "size": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": { "type": ["string", "number"] },
+        "memory": { "type": "string" },
+        "storage": { "type": "string" },
+        "config": { "$ref": "#/$defs/env" }
+      }
+    }
+  }
+}
