@@ -298,7 +298,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
 	defer cancel()
-	c := s.gatewayClient(in.URL, string(key))
+	c := s.installGateway(in, string(key))
 	bundles, errB := c.ListBundles(ctx)
 	reqs, errR := c.ListInstalls(ctx, overviewRequests)
 	if errB != nil || errR != nil {

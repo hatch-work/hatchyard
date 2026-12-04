@@ -41,7 +41,7 @@ func (s *Server) newGatewayHTTPClient(base *http.Client) (*http.Client, error) {
 			return nil, errors.New("the console's gateway HTTP client must use an *http.Transport, so the addresses it dials can be checked")
 		}
 	}
-	dialer := &net.Dialer{Timeout: gatewayTimeout, Control: func(_, address string, _ syscall.RawConn) error {
+	dialer := &net.Dialer{Timeout: gatewayTimeout, Resolver: s.resolver, Control: func(_, address string, _ syscall.RawConn) error {
 		return s.dialCheck(address)
 	}}
 	t.Proxy = nil // dial the gateway itself, so the address check applies to it
@@ -171,9 +171,44 @@ func addrClass(ip netip.Addr) addrKind {
 	return addrPublic
 }
 
-// gatewayClient is a client for one install's gateway and operator key.
+// gatewayClient is a client for one gateway address and operator key.
 func (s *Server) gatewayClient(url, key string) *client.Client {
 	return client.New(url, key, client.WithHTTPClient(s.gatewayHTTP))
+}
+
+// installGateway is the client for a stored install: pinned to its IP when it
+// is an ordered server.
+func (s *Server) installGateway(in *Install, key string) *client.Client {
+	if ip, err := netip.ParseAddr(in.PinIP); err == nil {
+		return s.pinnedGatewayClient(in.URL, key, ip)
+	}
+	return s.gatewayClient(in.URL, key)
+}
+
+// pinnedGatewayClient talks to the gateway at url but always connects to ip,
+// whatever DNS says for url's host. TLS still checks the certificate for
+// url's host name (SNI and Host stay that name), and the dial guard still
+// checks ip. An ordered server's address comes from DigitalOcean, so a wrong
+// or forged DNS answer for its sslip.io name cannot send the key elsewhere.
+func (s *Server) pinnedGatewayClient(url, key string, ip netip.Addr) *client.Client {
+	return client.New(url, key, client.WithHTTPClient(s.pinnedHTTP(ip)))
+}
+
+func (s *Server) pinnedHTTP(ip netip.Addr) *http.Client {
+	c := *s.gatewayHTTP
+	t := c.Transport.(*http.Transport).Clone()
+	dialer := &net.Dialer{Timeout: gatewayTimeout, Control: func(_, address string, _ syscall.RawConn) error {
+		return s.dialCheck(address)
+	}}
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	}
+	c.Transport = t
+	return &c
 }
 
 // checkProblem is why a gateway check failed: the status to answer and a
@@ -197,7 +232,11 @@ var (
 // install id, then the bundle list, all three with the key. It returns the
 // gateway's install id.
 func (s *Server) checkGateway(ctx context.Context, url, key string) (string, *checkProblem) {
-	c := s.gatewayClient(url, key)
+	return checkGatewayWith(ctx, s.gatewayClient(url, key))
+}
+
+// checkGatewayWith runs the gateway check with a ready client.
+func checkGatewayWith(ctx context.Context, c *client.Client) (string, *checkProblem) {
 	if err := c.Health(ctx); err != nil {
 		return "", problemUnreachable
 	}

@@ -20,14 +20,17 @@ type Install struct {
 	InstallID string
 	SealedKey []byte
 	CreatedAt time.Time
+	// PinIP, for an ordered server, is the droplet IP DigitalOcean reported:
+	// the console always connects there, whatever DNS says for the URL.
+	PinIP string
 }
 
-const installColumns = `id, account_id, name, url, install_id, sealed_key, created_at`
+const installColumns = `id, account_id, name, url, install_id, sealed_key, created_at, pin_ip`
 
 func scanInstall(row rowScanner) (Install, error) {
 	var in Install
 	var created string
-	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created); err != nil {
+	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Install{}, ErrNotFound
 		}
@@ -40,8 +43,8 @@ func scanInstall(row rowScanner) (Install, error) {
 // CreateInstall stores a checked install. ErrInstallTaken when the account
 // already has that gateway install.
 func (s *Store) CreateInstall(in Install) error {
-	_, err := s.db.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO installs (`+installColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrInstallTaken
 	}

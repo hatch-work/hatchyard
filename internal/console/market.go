@@ -52,7 +52,7 @@ func (s *Server) installClient(in *Install) (*client.Client, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return s.gatewayClient(in.URL, string(key)), true
+	return s.installGateway(in, string(key)), true
 }
 
 const keyUnreadable = "The stored operator key for this install could not be opened, so the console cannot reach its gateway. Remove the install and add it again with its operator key."
