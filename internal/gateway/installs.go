@@ -128,6 +128,9 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 		}
 		summary = fmt.Sprintf(`{"id":%q,"kind":"template","app":%q,"template":%q,"action":%q,"state":%q%s}`, r.ID, r.App, tmpl, r.Action, r.State, extra)
 	}
+	if r.Kind == "backup" {
+		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
+	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
 
@@ -144,8 +147,21 @@ func (g *Gateway) withInstallID(r InstallRequest) InstallRequest {
 
 // QueueInstall validates and stores a request as pending.
 func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallInput) (InstallRequest, error) {
+	if in.Kind == "backup" {
+		if err := checkBackupRequest(in); err != nil {
+			return InstallRequest{}, err
+		}
+		in.Bundle = BackupBundle
+	}
 	switch in.Action {
+	case "now", "restore":
+		if in.Kind != "backup" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "now and restore are only for backups")
+		}
 	case "add", "upgrade", "remove":
+		if in.Kind == "backup" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "a backup request's action is now or restore")
+		}
 	case "publish":
 		// Publishing an app whose setup was done by hand: recipe requests only.
 		if in.Kind != "recipe" {
@@ -174,8 +190,10 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 		if err := g.queueTemplate(in, &recipeReq); err != nil {
 			return InstallRequest{}, err
 		}
+	case "backup":
+		recipeReq.Kind = "backup"
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe or template")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe, template or backup")
 	}
 	if in.Kind != "template" && in.Template != nil {
 		return InstallRequest{}, refuse(http.StatusBadRequest, "only a template request carries template work")
@@ -204,10 +222,15 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 	if recipeReq.Kind == "recipe" || recipeReq.Kind == "template" {
 		r.Kind, r.App, r.Recipe, r.Template = recipeReq.Kind, recipeReq.App, recipeReq.Recipe, recipeReq.Template
 	}
+	if recipeReq.Kind == "backup" {
+		r.Kind = "backup"
+	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
 		if errors.Is(err, store.ErrOpenRequest) {
 			what := in.Bundle
-			if r.Kind != "bundle" {
+			if r.Kind == "backup" {
+				what = "backups"
+			} else if r.Kind != "bundle" {
 				what = "app " + r.App
 			}
 			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", what)

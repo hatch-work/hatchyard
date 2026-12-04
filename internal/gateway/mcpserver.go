@@ -51,6 +51,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.Handle("POST /api/registry/build-tokens", g.authenticate(http.HandlerFunc(g.apiBuildToken)))
 	// The agent's routes: the agent grant only, never an operator key.
 	g.registerAgentRoutes(mux)
+	g.registerBackupAgentRoutes(mux)
 	// The in-cluster registry's token realm: basic auth as its pull user,
 	// pull-only tokens. No gateway key: containerd cannot send one.
 	mux.Handle("GET "+registryauth.TokenPath, g.registryTokenHandler())

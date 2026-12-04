@@ -182,4 +182,13 @@ ALTER TABLE install_requests ADD COLUMN payload_json TEXT NOT NULL DEFAULT '';
 -- A key may expire: after expires_at it is refused as revoked. NULL never.
 ALTER TABLE keys ADD COLUMN expires_at TEXT;
 `,
+	`
+-- The stack's backup status as the agent last reported it: one row, JSON
+-- that names no credential and no key (model.BackupStatus).
+CREATE TABLE backup_status (
+  one         INTEGER PRIMARY KEY CHECK (one = 1),
+  status_json TEXT NOT NULL,
+  reported_at TEXT NOT NULL
+);
+`,
 }
