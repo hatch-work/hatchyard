@@ -92,7 +92,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	// The agent key: made only from the hash the installer on the box sets,
 	// never through the API.
 	// A problem with it never stops the gateway: it is logged, and the
-	// gateway serves without an agent key until hatchyard up makes a new one.
+	// gateway serves without an agent key until hatchyard upgrade makes a new one.
 	bootstrapAgent(ctx, g, io, os.Getenv("HATCHYARD_AGENT_KEY_SHA256"))
 	// Executors for the upstream kinds bundles may use: http is built in;
 	// openapi runs the tools generated from a tool's OpenAPI document.
@@ -198,7 +198,7 @@ func bootstrapAgent(ctx context.Context, g *gateway.Gateway, io IO, hash string)
 	case hash == "":
 		err = g.RevokeAgentKeys(ctx)
 	case !bootstrapHashPattern.MatchString(hash):
-		err = errors.New("HATCHYARD_AGENT_KEY_SHA256 is not a SHA-256 as 64 lower-case hex characters, so the gateway runs without an agent key; run hatchyard up --rotate-agent-key on the box")
+		err = errors.New("HATCHYARD_AGENT_KEY_SHA256 is not a SHA-256 as 64 lower-case hex characters, so the gateway runs without an agent key; run hatchyard upgrade --rotate-agent-key on the box")
 	default:
 		err = g.BootstrapAgentKey(ctx, hash)
 	}

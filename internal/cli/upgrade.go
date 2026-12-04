@@ -13,6 +13,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 func init() {
@@ -25,16 +26,20 @@ func runUpgrade(args []string, io IO) int {
 	f.bind(fs)
 	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
 	rotate := fs.Bool("rotate", false, "issue the tool's tokens again and re-apply every installed tool that uses them")
+	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *rotateAgent && len(pos) != 0 {
+		return fail2(io, "--rotate-agent-key is for the gateway: run hatchyard upgrade --rotate-agent-key without a tool name")
 	}
 	switch len(pos) {
 	case 0:
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image)
+		return upgradeGateway(io, f, *image, *rotateAgent)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -227,7 +232,7 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
@@ -284,6 +289,9 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 		return fail(io, fmt.Errorf("%s The gateway was updated but does not answer yet. Wait a few minutes, then check with: hatchyard status", sentence(err)))
 	}
 	fmt.Fprintf(io.Stdout, "The gateway at %s is running %s.\n", url, image)
+	if err := ensureAgentKeyOnUpgrade(ctx, env, kube, url, rotateAgent, log); err != nil {
+		return fail(io, err)
+	}
 
 	newer := 0
 	for _, n := range env.installed() {
@@ -298,4 +306,51 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 		fmt.Fprintln(io.Stdout, "All installed tools are up to date.")
 	}
 	return 0
+}
+
+// ensureAgentKeyOnUpgrade gives an install made before the agent key existed
+// its key, and makes a new one when asked or when the gateway says the saved
+// key is not live. The key is saved 0600 and never printed.
+func ensureAgentKeyOnUpgrade(ctx context.Context, env *installEnv, kube *cluster.Kube, url string, rotate bool, log func(string)) error {
+	path := filepath.Join(env.dir, agentKeyFile)
+	const retry = "Then run again: hatchyard upgrade"
+	mint := func(rotate bool) error {
+		key, err := upDeps.ensureAgentKey(ctx, kube, fileExists(path), rotate)
+		if key != "" {
+			if werr := writeFile0600(path, []byte(key+"\n")); werr != nil {
+				return fmt.Errorf("%s The agent key was not saved; run again to make a new one: hatchyard upgrade --rotate-agent-key", sentence(werr))
+			}
+			log("Made the installer agent's key and saved it in " + path + ".")
+		}
+		if err != nil {
+			return fmt.Errorf("%s %s", sentence(err), retry)
+		}
+		if key == "" {
+			return nil
+		}
+		if err := installDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
+			return fmt.Errorf("%s The gateway is restarting with the new agent key; check with: hatchyard status", sentence(err))
+		}
+		return nil
+	}
+	if rotate || !fileExists(path) {
+		return mint(rotate)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", path)
+	}
+	opKey, err := operatorKey(env.dir)
+	if err != nil {
+		return nil
+	}
+	active, err := upDeps.agentKeyActive(ctx, url, opKey, gateway.HashKey(strings.TrimSpace(string(raw))))
+	switch {
+	case err != nil:
+		log("Could not ask the gateway about the agent key (" + sentence(err) + "); run hatchyard upgrade --rotate-agent-key if the agent cannot read app credentials.")
+	case !active:
+		log("The gateway does not know the agent key saved here; making a new one…")
+		return mint(true)
+	}
+	return nil
 }

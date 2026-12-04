@@ -106,7 +106,7 @@ func TestAgentRecipeNeedsTheAgentKey(t *testing.T) {
 	h.q.wantFinals = 1
 	h.run(t)
 	finals := h.q.finalUpdates()
-	if len(finals) != 1 || finals[0].State != "failed" || !strings.Contains(finals[0].Message, "no agent key") || !strings.Contains(finals[0].Message, "hatchyard up") {
+	if len(finals) != 1 || finals[0].State != "failed" || !strings.Contains(finals[0].Message, "no agent key") || !strings.Contains(finals[0].Message, "hatchyard upgrade") {
 		t.Fatalf("finals %+v", finals)
 	}
 	if len(f.got) != 0 {

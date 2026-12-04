@@ -139,7 +139,7 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 	}
 	ak := agentKey(a.dir)
 	if ak == "" {
-		return fmt.Errorf("this box has no agent key (%s), which the agent needs to read an app's credentials. Run hatchyard up again on the box to make one, then queue the request again", filepath.Join(a.dir, agentKeyFile))
+		return fmt.Errorf("this box has no agent key (%s), which the agent needs to read an app's credentials. Run hatchyard upgrade on the box to make one (or hatchyard upgrade --rotate-agent-key for a new one), then queue the request again", filepath.Join(a.dir, agentKeyFile))
 	}
 	a.mu.Lock()
 	a.agentKey = ak

@@ -119,17 +119,19 @@ func (g *fakeGW) Calls(ctx context.Context, f gateway.CallFilter) ([]gateway.Cal
 
 // fakeInstall replaces installDeps with fakes.
 type fakeInstall struct {
-	ops         *fakeOps
-	gw          *fakeGW
-	connected   bool
-	ensureCalls int
-	gatewayOpts cluster.GatewayOpts
-	ensureKey   string
-	created     bool
-	ensureErr   error
-	waitedFor   string
-	terminal    bool
-	stdin       string
+	agentRotations []bool
+	agentInactive  bool
+	ops            *fakeOps
+	gw             *fakeGW
+	connected      bool
+	ensureCalls    int
+	gatewayOpts    cluster.GatewayOpts
+	ensureKey      string
+	created        bool
+	ensureErr      error
+	waitedFor      string
+	terminal       bool
+	stdin          string
 	// order records the cluster steps of upgrade in the order they ran.
 	order       []string
 	traefikMail []string
@@ -169,6 +171,21 @@ func installFakes(t *testing.T) *fakeInstall {
 	installDeps.waitHealthy = func(ctx context.Context, url string, timeout time.Duration) error {
 		f.waitedFor = url
 		return nil
+	}
+	savedUp := upDeps
+	t.Cleanup(func() { upDeps = savedUp })
+	upDeps.ensureAgentKey = func(ctx context.Context, k *cluster.Kube, haveKey, rotate bool) (string, error) {
+		f.agentRotations = append(f.agentRotations, rotate)
+		if rotate {
+			return "hy_agentkeyrotated", nil
+		}
+		if haveKey {
+			return "", nil
+		}
+		return "hy_agentkeyfortests", nil
+	}
+	upDeps.agentKeyActive = func(ctx context.Context, url, opKey, hash string) (bool, error) {
+		return !f.agentInactive, nil
 	}
 	installDeps.isTerminal = func() bool { return f.terminal }
 	installDeps.stdin = func() io.Reader { return strings.NewReader(f.stdin) }
