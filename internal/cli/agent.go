@@ -168,6 +168,9 @@ type agent struct {
 	agentKey string
 	// lastSweep is when kept app data was last swept.
 	lastSweep time.Time
+	// nextBackupLook is when the agent next looks whether a backup round
+	// is due.
+	nextBackupLook time.Time
 	// mu guards writing to out and errOut, and every capture.
 	mu     sync.Mutex
 	out    io.Writer
@@ -253,6 +256,7 @@ func (a *agent) loop(ctx context.Context) {
 	b := backoff{}
 	for ctx.Err() == nil {
 		a.maybeSweep(ctx)
+		a.maybeBackup(ctx)
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break
@@ -278,6 +282,8 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.logf("request %s: %s app %s (%s)", req.ID, req.Action, req.App, req.Recipe)
 	case "template":
 		a.logf("request %s: %s template install %s", req.ID, req.Action, req.App)
+	case "backup":
+		a.logf("request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
 	default:
 		a.logf("request %s: %s %s", req.ID, req.Action, req.Bundle)
 	}
@@ -322,12 +328,17 @@ func (a *agent) check(req gateway.InstallRequest) string {
 		return a.checkRecipe(req)
 	case "template":
 		return a.checkTemplate(req)
+	case "backup":
+		if req.Template != nil {
+			return "A backup request carries no template plan, so nothing was run."
+		}
+		return a.checkBackup(req)
 	case "", "bundle":
 		if req.Template != nil {
 			return "A bundle request carries no template plan, so nothing was run."
 		}
 	default:
-		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe or template), so nothing was run.", req.Kind)
+		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template or backup), so nothing was run.", req.Kind)
 	}
 	switch req.Action {
 	case "add", "upgrade", "remove":
@@ -414,6 +425,10 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	case req.Kind == "recipe" || req.Kind == "template":
 		rctx, cancel := start()
 		err = a.runRecipe(rctx, runIO, req)
+		cancel()
+	case req.Kind == "backup":
+		rctx, cancel := start()
+		err = a.runBackupRequest(rctx, runIO, req)
 		cancel()
 	case req.Action == "add":
 		err = addBundle(start, runIO, a.dir, req.Bundle, req.Set)

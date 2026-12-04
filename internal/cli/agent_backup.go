@@ -1,0 +1,162 @@
+package cli
+
+// The agent's side of backups: the hourly round, {kind: backup} requests
+// from the console, and the backup the engine takes before an app's
+// upgrade or remove.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/backup"
+	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+)
+
+// agentBackupLook is how often the agent looks whether a backup round is due.
+const agentBackupLook = time.Minute
+
+// maybeBackup runs the hourly round when it is due: every item backed up,
+// a daily prune and a weekly test restore. It never waits for the
+// installer lock; a busy box is tried again a minute later.
+func (a *agent) maybeBackup(ctx context.Context) {
+	now := time.Now()
+	if now.Before(a.nextBackupLook) {
+		return
+	}
+	a.nextBackupLook = now.Add(agentBackupLook)
+	st, err := backup.LoadStatus(a.dir)
+	if err != nil {
+		a.logf("%s", sentence(err))
+		return
+	}
+	if !st.NextRun.IsZero() && now.Before(st.NextRun) {
+		return
+	}
+	unlock, err := fileLock(a.dir)(bundles.InstallLock)
+	if err != nil {
+		return // an install is running; look again in a minute
+	}
+	defer unlock()
+	log := func(s string) { a.logf("%s", a.scrub(s)) }
+	env, err := newBackupEnv(a.dir, log)
+	if err != nil {
+		a.logf("backups: %s", a.scrub(sentence(err)))
+		a.nextBackupLook = now.Add(time.Hour) // say it once an hour, not every minute
+		return
+	}
+	if err := env.runner.Load(ctx); err != nil {
+		if errors.Is(err, backup.ErrNotConfigured) {
+			// Look again in an hour, not every minute.
+			st.Configured = false
+			st.NextRun = env.sched.Next(env.now())
+			env.save(ctx, st, log)
+			return
+		}
+		a.logf("backups: %s", a.scrub(sentence(err)))
+		return
+	}
+	items, err := env.plan(ctx)
+	if err != nil {
+		a.logf("backups: %s", a.scrub(sentence(err)))
+		return
+	}
+	failed := env.runner.Scheduled(ctx, items, &st, env.sched, env.now)
+	env.save(ctx, st, log)
+	if failed > 0 {
+		a.logf("backups: %d of %d items failed this round; see hatchyard backup status", failed, len(items))
+	}
+}
+
+// checkBackup refuses a backup request this agent must not run. Only the
+// action and the item and snapshot ids are taken from it.
+func (a *agent) checkBackup(req gateway.InstallRequest) string {
+	switch req.Action {
+	case "now", "restore":
+	default:
+		return fmt.Sprintf("The action %q is not one a backup request has (now or restore), so nothing was run.", req.Action)
+	}
+	if req.Bundle != gateway.BackupBundle || req.App != "" || req.Purge {
+		return "A backup request names an item and nothing else; nothing was run."
+	}
+	for k := range req.Set {
+		if k != "item" && k != "snapshot" {
+			return "A backup request takes only an item and a snapshot; nothing was run."
+		}
+	}
+	item, snap := req.Set["item"], req.Set["snapshot"]
+	if item != "" && !backup.ValidItemID(item) {
+		return "The request names no valid backup item, so nothing was run."
+	}
+	if snap != "" && !backup.ValidSnapshotID(snap) {
+		return "The request names no valid snapshot, so nothing was run."
+	}
+	if req.Action == "restore" && item == "" {
+		return "A restore names the item to restore; nothing was run."
+	}
+	return ""
+}
+
+// runBackupRequest runs a checked backup request under the installer lock.
+func (a *agent) runBackupRequest(ctx context.Context, io IO, req gateway.InstallRequest) error {
+	unlock, err := fileLock(a.dir)(bundles.InstallLock)
+	if err != nil {
+		var busy *lockBusyError
+		if errors.As(err, &busy) {
+			return &busyError{msg: err.Error()}
+		}
+		return err
+	}
+	defer unlock()
+	log := func(s string) { fmt.Fprintln(io.Stdout, s) }
+	env, err := newBackupEnv(a.dir, log)
+	if err != nil {
+		return err
+	}
+	if req.Action == "restore" {
+		return env.restore(ctx, req.Set["item"], req.Set["snapshot"], log)
+	}
+	return env.backupNow(ctx, req.Set["item"], log)
+}
+
+// engineSnapshots is the engine's Snapshotter: it backs up every item of
+// the app (the app and its dependencies) before a change. The caller
+// already holds the installer lock.
+type engineSnapshots struct {
+	dir string
+	log func(string)
+}
+
+func (s engineSnapshots) Snapshot(ctx context.Context, app gateway.App, reason string) (bool, error) {
+	env, err := newBackupEnv(s.dir, s.log)
+	if err != nil {
+		return false, err
+	}
+	if err := env.runner.Load(ctx); errors.Is(err, backup.ErrNotConfigured) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	all, err := recipes.LoadAll(recipeCatalogFS, recipes.BuiltinTypes)
+	if err != nil {
+		return false, err
+	}
+	items, err := backup.AppItems(app, all)
+	if err != nil {
+		return false, err
+	}
+	st, _ := backup.LoadStatus(s.dir)
+	var errs []error
+	for _, it := range items {
+		snap, err := env.runner.Backup(ctx, it, reason)
+		backup.Record(&st, it.ID, snap, err, env.now())
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	env.save(ctx, st, s.log)
+	return true, errors.Join(errs...)
+}

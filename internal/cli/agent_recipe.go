@@ -192,6 +192,10 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 	if err != nil {
 		return err
 	}
+	if eng, ok := runner.(engineRunner); ok {
+		// Back the app up before an upgrade or remove.
+		eng.Snapshots = engineSnapshots{dir: a.dir, log: func(s string) { fmt.Fprintln(io.Stdout, s) }}
+	}
 	var res engine.Result
 	if req.Kind == "template" {
 		res, err = runner.RunTemplate(ctx, req)
