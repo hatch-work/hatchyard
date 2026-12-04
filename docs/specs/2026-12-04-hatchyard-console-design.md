@@ -120,25 +120,33 @@ Owner decision, 2026-12-04: a company can order its own server from the console.
    - reports each step to `POST /api/register/progress` with `{token, step, failed}`, step names only.
    All output goes to `/var/log/hatchyard-order.log`, readable only by root, because `hatchyard up` prints the operator key.
 3. `POST /api/register` needs no session; the registration token is its only credential. It is not a form, so it skips the CSRF check, but it needs `Content-Type: application/json`, is rate-limited per address, and:
-   - finds the order by the token's hash (and compares in constant time); a used, unknown or expired token is refused alike, an expired one also fails the order
+   - finds the order by the token's SHA-256 (looking up the hash of a 256-bit random token is safe, so there is no separate compare); a used, unknown or voided token is refused alike, an expired one also fails the order
    - asks DigitalOcean for the order's droplet, checks it carries the order's tag, and requires `gateway_url` to be exactly `https://yard.<that droplet's public ip>.sslip.io`. Anyone else who reads the token (it sits in the droplet's user data) still cannot register a different gateway.
-   - checks the gateway as the add-install flow does (`/healthz`, `/api/install`, `/api/bundles`) with the key
-   - in one transaction: burns the token, stores the install (sealed key) under the order's account, marks the order ready.
+   - checks the gateway as the add-install flow does (`/healthz`, `/api/install`, `/api/bundles`) with the key, connecting to the droplet's IP as DigitalOcean reported it, never to what DNS says for the sslip.io name. TLS and Host still use the name, and the dial guard still checks the IP.
+   - in one transaction: burns the token, stores the install (sealed key, and that IP as its pin) under the order's account, marks the order ready. Every later call to that install's gateway is pinned to the IP too.
    A failed gateway check keeps the token, so the box retries (every 30 seconds, 10 times).
-4. `GET /servers/{id}` shows `creating → booting → installing → ready`, or `failed` with a plain reason, refreshing by meta refresh. An order not ready 2 hours after it was made turns failed.
-5. Delete: the order's owner types the order's name to confirm. The console deletes droplets **by the order's tag only** (`DELETE /v2/droplets?tag_name=hatchyard-order-<id>`), so it can never delete a droplet that is not this order's. The console's install row goes too; the order row stays, marked deleted, for billing.
+4. `GET /servers/{id}` shows `creating → booting → installing → ready`, or `failed` with a plain reason, refreshing by meta refresh. An order not ready 2 hours after it was made turns failed (the sweeper does it, and the pages do it on sight).
+5. Delete: the order's owner (or an admin, from `/admin/servers`) types the order's name to confirm. The console deletes droplets **by the order's tag, never otherwise** (`DELETE /v2/droplets?tag_name=hatchyard-order-<id>`), so it can never delete a droplet that is not this order's. The console's install row goes too; the order row stays, marked deleted, for billing. A delete while DigitalOcean is still creating the droplet marks the order `deleting`; the droplet id is recorded as soon as the create call returns, and that request (or else the sweeper) deletes the droplet by tag.
+6. The **sweeper** runs in the console at start and every 5 minutes, from the database alone, so a restart loses nothing. It fails orders past their 2 hours; deletes, by tag, the droplet of an order failed longer than `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS` (default 24); finishes `deleting` orders; and lists every droplet with a `hatchyard-order-` tag in our account. A droplet whose order is missing or deleted is recorded as an orphan and deleted after the same retention. `/admin/servers` lists every order (account email, state, created, droplet id) and the orphans.
+7. Order rows outlive their account: the foreign key is `ON DELETE RESTRICT`, so an account with orders is turned off, never deleted, and its billing rows stay.
 
-**Limits.** At most 3 servers per account that are not deleted, and 5 order attempts per account per hour, because each one costs money.
+**Limits.** Each one costs money, so these are checked in the same SQL statement that inserts the order (parallel orders cannot get past them), and the hourly counts come from the orders table itself (a restart resets nothing):
+- per account: 3 servers that are not deleted, 5 orders an hour
+- in total: `HATCHYARD_CONSOLE_DO_MAX_SERVERS` (default 10) servers that are not deleted, `HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR` (default 10) orders an hour
+A refused order is audited and logged.
 
 **Isolation.** Order rows are only read and written with `account_id = ?` in the query; the `/servers/{id}` routes go through one loader like installs, and the cross-account sweep covers them. The registration token and operator key never appear in a page; the response scanner learns both.
 
 **Ruling C7:** sslip.io names and the droplet's own IP, not our DNS.
 - Why: no DNS provider setup is needed, and binding the gateway address to the IP that DigitalOcean reports stops a leaked token from registering another gateway.
+- sslip.io is a third party we trust only for names: the console never relies on its answers, because it dials the pinned IP. Anyone controlling sslip.io could still get a certificate for the name, but could not make the console send a key anywhere but the droplet.
 - Cost if wrong: when customers want their own domain, a rename flow (`hatchyard up` again with a new domain) and an install URL update.
 
-**Ruling C8:** a failed or expired order leaves its droplet running until someone deletes it.
-- Why: what went wrong can be read on the box; nothing is destroyed without a person asking.
-- Cost if wrong: droplets that cost money until the owner (or the customer) deletes them. The order list shows them.
+**Ruling C8:** a failed or expired order keeps its droplet for the retention time (24 hours by default), then the sweeper deletes it.
+- Why: what went wrong can be read on the box, and the cost stops on its own.
+- Cost if wrong: a day of droplet cost per failure; the retention is a setting.
+
+**Known and accepted:** the registration token is readable through the metadata service by any process on the droplet until it is used, pods included once k3s is up. Such a process can report the order failed, which voids the token: a denial of service against that one order, nothing more.
 
 **Open for the owner:** the DigitalOcean token (a scoped token with droplet create, read and delete, and tag create), an SSH key for us to reach ordered boxes if needed (none is added now; DigitalOcean emails a root password to the account owner), and billing.
 

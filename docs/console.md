@@ -68,6 +68,9 @@ All settings are environment variables.
 | `HATCHYARD_CONSOLE_DO_REGION` | The DigitalOcean region ordered servers go to. Default `nyc3`. |
 | `HATCHYARD_CONSOLE_DO_SIZE` | Their droplet size. Default `s-2vcpu-8gb`. |
 | `HATCHYARD_CONSOLE_DO_IMAGE` | Their image. Default `ubuntu-24-04-x64`. |
+| `HATCHYARD_CONSOLE_DO_MAX_SERVERS` | At most this many ordered servers that are not deleted, all accounts together. Default 10. |
+| `HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR` | At most this many orders in any hour, all accounts together. Default 10. |
+| `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS` | How long a failed or orphaned server is kept, so its log can be read, before the console deletes it. Default 24. |
 
 ## The volume: back it up, keep it private
 
@@ -173,17 +176,31 @@ only by root.
 The token needs to create, read and delete droplets and create tags. Keep the
 token file as private as the master key. The console accepts a server's
 registration just for the gateway at the IP address DigitalOcean reports for
-that order's droplet.
+that order's droplet, and always connects to that IP, whatever DNS says for
+its sslip.io name.
 
 Deleting a server (the person types its name to confirm) deletes the droplet
 by its order tag, `hatchyard-order-<order id>`, so the console never deletes a
 droplet it did not make for that order. The install goes from the console too.
-A server that failed is left running until someone deletes it, so its log
-can be read.
+
+Every 5 minutes the console sweeps ordered servers:
+
+- an order not ready 2 hours after it was made is marked failed
+- a failed server is kept for `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS`
+  (default 24), so its log can be read, then deleted
+- a droplet in the account with an order tag but no live order behind it (an
+  orphan) is deleted after the same time
+
+Admins see every order, and the orphans, at **Admin → All ordered servers**
+(`/admin/servers`), and can delete any ordered server there.
 
 Each account can have at most 3 servers that are not deleted, and order at
-most 5 times an hour. Orders stay in the database after their server is
-deleted, with region, size and dates, for billing.
+most 5 times an hour. All accounts together are held to
+`HATCHYARD_CONSOLE_DO_MAX_SERVERS` and `HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR`.
+These counts come from the database, so a restart does not reset them. Orders
+stay in the database after their server is deleted, with region, size and
+dates, for billing, and an account with orders can be turned off but not
+deleted.
 
 ## Limits
 
