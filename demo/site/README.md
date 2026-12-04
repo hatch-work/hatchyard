@@ -32,5 +32,10 @@ New findings appear over time, so rescan before a recording. To move to a newer
 build, pull `cgr.dev/chainguard/nginx:latest`, scan it, and put its new digest
 in the `Dockerfile`.
 
-The deployment mounts three empty folders because the root filesystem is
+The pods mount three empty folders because the root filesystem is
 read-only: `/var/lib/nginx/tmp`, `/var/log/nginx` and `/run`.
+
+`deploy/rollout.yaml` is an Argo Rollouts `Rollout` set to blue/green (install
+the `rollouts` bundle first): each new image starts beside the live one, goes
+live when its readiness probe passes, and the old one stays for 10 minutes for
+a quick switch back.

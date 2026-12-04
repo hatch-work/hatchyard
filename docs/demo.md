@@ -36,12 +36,13 @@ export HATCHYARD_GATEWAY=https://yard.example.com
 
 ```sh
 hatchyard add gitea
+hatchyard add rollouts
 hatchyard add argocd
 hatchyard add jenkins
 hatchyard status
 ```
 
-`status` should show all three healthy.
+`status` should show all four healthy.
 
 ## 3. Make a client key
 
@@ -90,6 +91,11 @@ see the [sample's README](../demo/site/README.md)). Then:
 6. "Is the application healthy?" `argocd.app_get` until it shows Healthy; the
    pull error is gone.
 7. Open `https://site.example.com` in a browser. The page answers over HTTPS.
+
+Every deploy of the sample is blue/green: the new version starts beside the
+old one, traffic switches once it is ready, and the old version stays for 10
+minutes. "Roll back to the previous version" (`argocd.app_history`, then
+`argocd.app_rollback`) returns to it at once; `argocd.app_abort` stops a rollout in progress.
 
 ## 6. Check the log
 

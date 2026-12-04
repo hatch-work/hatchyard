@@ -140,6 +140,21 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 			}
 			return c.autosync(ctx, a.Name, *a.Enabled)
 		}
+	case "app_promote", "app_abort":
+		var a rolloutArgs
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if !namePattern.MatchString(a.Name) || len(a.Name) > 63 {
+			return nil, fmt.Errorf("name must be the application name: lower-case letters, digits and dashes")
+		}
+		if a.Rollout != "" && (!namePattern.MatchString(a.Rollout) || len(a.Rollout) > 63) {
+			return nil, fmt.Errorf("rollout must be a Rollout name: lower-case letters, digits and dashes")
+		}
+		if up.Op == "app_promote" {
+			return c.rolloutAction(ctx, a, "promote-full", "traffic switched to the new version now; the previous version is kept for a quick switch back")
+		}
+		return c.rolloutAction(ctx, a, "abort", "rollout aborted; traffic stays on the version that was live")
 	}
 	return nil, fmt.Errorf("the argocd executor has no operation %q", up.Op)
 }
@@ -248,10 +263,11 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		app := map[string]any{
 			"metadata": map[string]any{"name": a.Name},
 			"spec": map[string]any{
-				"project":     "default",
-				"source":      map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision},
-				"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": a.Namespace},
-				"syncPolicy":  map[string]any{"automated": map[string]any{"prune": false, "selfHeal": true}, "syncOptions": []string{"CreateNamespace=true"}},
+				"project":           "default",
+				"source":            map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision},
+				"destination":       map[string]any{"server": "https://kubernetes.default.svc", "namespace": a.Namespace},
+				"syncPolicy":        map[string]any{"automated": map[string]any{"prune": false, "selfHeal": true}, "syncOptions": []string{"CreateNamespace=true", "RespectIgnoreDifferences=true"}},
+				"ignoreDifferences": []map[string]any{{"group": "", "kind": "Service", "jsonPointers": []string{"/spec/selector"}}},
 			},
 		}
 		if _, _, err := c.do(ctx, "POST", "/api/v1/applications", app); err != nil {
@@ -278,6 +294,12 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		json.Unmarshal(data, &last)
 		if last.Status.Health.Status == "Healthy" && last.Status.Sync.Status == "Synced" {
 			out := map[string]any{"state": "healthy", "name": a.Name, "created": created, "health": "Healthy", "sync": "Synced", "revision": last.Status.Sync.Revision, "namespace": a.Namespace}
+			// A Rollout is only Healthy once the new version is promoted, so
+			// reaching here means traffic is on it.
+			if ros, err := c.rollouts(ctx, a.Name); err == nil && len(ros) > 0 {
+				out["blue_green"] = true
+				out["message"] = "new version live; previous version kept for 10 minutes for instant switch-back (argocd.app_history, then argocd.app_rollback)"
+			}
 			if c.exec.URLs != nil {
 				if urls, err := c.exec.URLs(ctx, a.Namespace); err == nil && len(urls) > 0 {
 					out["urls"] = urls

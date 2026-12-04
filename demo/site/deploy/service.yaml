@@ -1,3 +1,5 @@
+# The live service: the ingress uses it, and the Rollout points its selector
+# at the live version's pods.
 apiVersion: v1
 kind: Service
 metadata:

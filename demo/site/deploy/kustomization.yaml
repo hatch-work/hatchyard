@@ -1,9 +1,11 @@
 # ArgoCD deploys this folder. The Jenkins build sets the image it just built
-# on the application by name (<registry>/yard/<repo>), so deployment.yaml must
+# on the application by name (<registry>/yard/<repo>), so rollout.yaml must
 # use that name; replace example.com with your domain before pushing (see ../README.md).
+# The app is a Rollout (blue/green), which needs the rollouts bundle.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - deployment.yaml
+  - rollout.yaml
   - service.yaml
+  - service-preview.yaml
   - ingress.yaml

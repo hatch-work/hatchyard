@@ -1,0 +1,22 @@
+# Helm values for the argo/argo-rollouts chart 2.43.12. The controller runs
+# in the bundle's namespace (pod security "baseline"); the chart's defaults
+# already run it non-root with a read-only root filesystem and no capabilities.
+# The chart creates its CRDs and the cluster-wide role it needs to watch
+# Rollouts. It builds the image as <repository>:<tag>, so the tag carries the
+# digest: the controller image is pinned by it.
+installCRDs: true
+keepCRDs: true
+controller:
+  replicas: 1
+  image:
+    registry: quay.io
+    repository: argoproj/argo-rollouts
+    tag: "v1.10.2@sha256:2a395642ea411ae7b09274a560c3934b16134dfe36f5ffaaa6054c8a21a2eecf"
+  resources:
+    requests: { cpu: "50m", memory: "64Mi" }
+    limits: { cpu: "500m", memory: "256Mi" }
+dashboard:
+  enabled: false
+notifications:
+  secret:
+    create: false

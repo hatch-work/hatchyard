@@ -31,5 +31,6 @@ The manifest format is defined in [docs/specs/2026-12-02-hatchyard-design.md](..
 | `gitea` | Git hosting |
 | `jenkins` | Builds, with the scan pipeline (gitleaks, semgrep, Trivy) and the per-install policy |
 | `argocd` | Deployments to the cluster from Git |
+| `rollouts` | Argo Rollouts, so every deploy is blue/green |
 
 None of them exist yet; this folder fills in as the design is implemented.

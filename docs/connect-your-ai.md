@@ -87,7 +87,10 @@ to see the bundles on this gateway and the tools its own key can call.
 - **Deploys (ArgoCD):** list and read applications, create and sync them, and
   `deploy_and_wait`, which waits (50 seconds by default, at most 600; call it
   again if it says `in progress`) until the app is healthy and returns its
-  public URLs. `app_history` lists past deployments; `app_rollback` redeploys one and
+  public URLs. Deploys are blue/green: the new version starts beside the old
+  one and takes traffic only once it is ready, and the old one stays 10 minutes.
+  `app_promote` switches now, `app_abort` stops a rollout in progress.
+  `app_history` lists past deployments; `app_rollback` redeploys one and
   turns auto-sync off, because ArgoCD refuses a rollback while it is on;
   `app_autosync` turns it back on.
 - **Cluster:** list namespaces and workloads, read a pod's log, restart a

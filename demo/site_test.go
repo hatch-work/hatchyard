@@ -29,7 +29,7 @@ func read(t *testing.T, rel string) string {
 }
 
 func TestRequiredFilesExist(t *testing.T) {
-	for _, f := range []string{"Dockerfile", "index.html", "deploy/kustomization.yaml", "deploy/deployment.yaml", "deploy/service.yaml", "deploy/ingress.yaml", "README.md"} {
+	for _, f := range []string{"Dockerfile", "index.html", "deploy/kustomization.yaml", "deploy/rollout.yaml", "deploy/service.yaml", "deploy/service-preview.yaml", "deploy/ingress.yaml", "README.md"} {
 		read(t, f)
 	}
 }
@@ -83,9 +83,9 @@ func dig(v any, path ...string) any {
 	return v
 }
 
-func TestDeploymentRunsNonRoot(t *testing.T) {
-	d := parse(t, "deploy/deployment.yaml")
-	if d["kind"] != "Deployment" {
+func TestRolloutRunsNonRoot(t *testing.T) {
+	d := parse(t, "deploy/rollout.yaml")
+	if d["kind"] != "Rollout" || d["apiVersion"] != "argoproj.io/v1alpha1" {
 		t.Fatalf("kind = %v", d["kind"])
 	}
 	spec := dig(d, "spec", "template", "spec")
@@ -122,6 +122,38 @@ func TestDeploymentRunsNonRoot(t *testing.T) {
 	}
 }
 
+// The app deploys blue/green: the Rollout names the live and preview services,
+// both exist, and the old version is kept for a switch back.
+func TestRolloutIsBlueGreen(t *testing.T) {
+	d := parse(t, "deploy/rollout.yaml")
+	bg := dig(d, "spec", "strategy", "blueGreen")
+	if bg == nil {
+		t.Fatal("rollout must use strategy.blueGreen")
+	}
+	if dig(bg, "activeService") != "site" || dig(bg, "previewService") != "site-preview" {
+		t.Errorf("services = %v / %v", dig(bg, "activeService"), dig(bg, "previewService"))
+	}
+	if dig(bg, "autoPromotionEnabled") != true {
+		t.Error("autoPromotionEnabled must be true: the readiness probe is the check")
+	}
+	if dig(bg, "scaleDownDelaySeconds") != float64(600) {
+		t.Errorf("scaleDownDelaySeconds = %v, want 600", dig(bg, "scaleDownDelaySeconds"))
+	}
+	cs, _ := dig(d, "spec", "template", "spec", "containers").([]any)
+	if len(cs) != 1 || dig(cs[0], "readinessProbe", "httpGet") == nil {
+		t.Error("the container needs a readiness probe: it is the health check")
+	}
+	for file, name := range map[string]string{"deploy/service.yaml": "site", "deploy/service-preview.yaml": "site-preview"} {
+		s := parse(t, file)
+		if s["kind"] != "Service" || dig(s, "metadata", "name") != name {
+			t.Errorf("%s must be Service %s", file, name)
+		}
+	}
+	if dig(d, "spec", "selector", "matchLabels", "app") != "site" {
+		t.Error("selector must match the services' app: site")
+	}
+}
+
 func TestKustomizationListsTheManifests(t *testing.T) {
 	k := parse(t, "deploy/kustomization.yaml")
 	res, _ := k["resources"].([]any)
@@ -129,7 +161,7 @@ func TestKustomizationListsTheManifests(t *testing.T) {
 	for _, r := range res {
 		got[r.(string)] = true
 	}
-	for _, f := range []string{"deployment.yaml", "service.yaml", "ingress.yaml"} {
+	for _, f := range []string{"rollout.yaml", "service.yaml", "service-preview.yaml", "ingress.yaml"} {
 		if !got[f] {
 			t.Errorf("kustomization must list %s", f)
 		}

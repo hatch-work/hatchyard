@@ -19,6 +19,7 @@ configs:
       p, role:hatchyard, repositories, get, *, allow
       p, role:hatchyard, projects, get, *, allow
       p, role:hatchyard, clusters, get, *, allow
+      p, role:hatchyard, applications, action/argoproj.io/Rollout/*, */*, allow
       p, role:ci, applications, get, */*, allow
       p, role:ci, applications, update, */*, allow
       p, role:ci, applications, sync, */*, allow

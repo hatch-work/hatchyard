@@ -1,0 +1,10 @@
+# Points at the new version while it is being checked, before traffic switches.
+apiVersion: v1
+kind: Service
+metadata:
+  name: site-preview
+spec:
+  selector: { app: site }
+  ports:
+    - port: 80
+      targetPort: 8080

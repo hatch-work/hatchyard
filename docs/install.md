@@ -207,13 +207,15 @@ Then add the others. Some tools need others first:
 | Tool | Needs |
 |---|---|
 | `gitea` | nothing |
-| `argocd` | `gitea` |
+| `rollouts` | nothing |
+| `argocd` | `gitea` and `rollouts` |
 | `jenkins` | `gitea` and `argocd` |
 
 So the order is:
 
 ```sh
 hatchyard add gitea
+hatchyard add rollouts
 hatchyard add argocd
 hatchyard add jenkins
 ```

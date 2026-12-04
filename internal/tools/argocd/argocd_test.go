@@ -24,6 +24,12 @@ type fakeArgo struct {
 	healthyAt int // after this many gets the app reports Healthy/Synced
 	auth      []string
 	fail      int // status to answer with for every request, 0 = ok
+
+	nodes     []map[string]any // the resource tree
+	history   []map[string]any
+	actions   []string
+	rollbacks []map[string]any
+	patches   []map[string]any
 }
 
 func (f *fakeArgo) handler() http.Handler {
@@ -56,6 +62,23 @@ func (f *fakeArgo) handler() http.Handler {
 		name, action, _ := strings.Cut(rest, "/")
 		app, ok := f.apps[name]
 		switch {
+		case action == "resource-tree" && r.Method == "GET":
+			json.NewEncoder(w).Encode(map[string]any{"nodes": f.nodes})
+		case action == "resource/actions" && r.Method == "POST":
+			var act string
+			json.NewDecoder(r.Body).Decode(&act)
+			f.actions = append(f.actions, act+"@"+r.URL.Query().Get("namespace")+"/"+r.URL.Query().Get("resourceName")+"/"+r.URL.Query().Get("kind")+"/"+r.URL.Query().Get("group")+"/"+r.URL.Query().Get("version"))
+			w.Write([]byte(`{}`))
+		case action == "rollback" && r.Method == "POST":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			f.rollbacks = append(f.rollbacks, body)
+			w.Write([]byte(`{}`))
+		case action == "" && r.Method == "PATCH":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			f.patches = append(f.patches, body)
+			w.Write([]byte(`{}`))
 		case action == "sync" && r.Method == "POST":
 			if !ok {
 				w.WriteHeader(404)
@@ -74,7 +97,11 @@ func (f *fakeArgo) handler() http.Handler {
 			if f.polls >= f.healthyAt {
 				health, sync = "Healthy", "Synced"
 			}
-			out := map[string]any{"metadata": app["metadata"], "spec": app["spec"], "status": map[string]any{"health": map[string]any{"status": health}, "sync": map[string]any{"status": sync, "revision": "abc123"}}}
+			status := map[string]any{"health": map[string]any{"status": health}, "sync": map[string]any{"status": sync, "revision": "abc123"}}
+			if f.history != nil {
+				status["history"] = f.history
+			}
+			out := map[string]any{"metadata": app["metadata"], "spec": app["spec"], "status": status}
 			json.NewEncoder(w).Encode(out)
 		default:
 			w.WriteHeader(405)

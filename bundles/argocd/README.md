@@ -15,7 +15,40 @@ through the gateway.
 | `argocd.app_create` | deploy | create an application for a repository folder and a namespace |
 | `argocd.app_sync` | deploy | apply the repository's state now |
 | `argocd.deploy_and_wait` | deploy | create if missing, sync, and wait until healthy (one call) |
+| `argocd.app_promote` | deploy | switch traffic to the new version now (Rollout action `promote-full`) |
+| `argocd.app_abort` | deploy | stop a rollout in progress; traffic stays on the live version |
 | `argocd.app_delete` | admin | remove an application |
+
+## Blue/green deploys
+
+Every deploy is blue/green. The bundle requires `rollouts` (Argo Rollouts,
+its own bundle: a bundle installs one chart, so this is smaller than extending
+the manifest to several; its controller's cluster-wide role comes from the Helm
+chart, as for ArgoCD itself). An application's `deploy/` folder uses a
+`Rollout` with `strategy.blueGreen` instead of a `Deployment`: `activeService`
+is the app's service, `previewService` is `<app>-preview`,
+`autoPromotionEnabled: true` and `scaleDownDelaySeconds: 600`. The new pods
+start beside the old ones, the pod's readiness probe is the health check,
+traffic switches when they are ready, and the old pods stay 10 minutes.
+`demo/site/deploy` is the pattern.
+
+- `deploy_and_wait` waits until ArgoCD reports the application Healthy, which
+  for a Rollout means promoted, and says "new version live; previous version
+  kept for 10 minutes for instant switch-back".
+- `app_promote` and `app_abort` run ArgoCD's built-in Rollout resource actions
+  (`promote-full`, `abort`) through its API, so the gateway needs no cluster
+  access; the `hatchyard` account is allowed exactly those actions.
+- Switching back is `app_history` then `app_rollback` (one rollback tool, no
+  second one): ArgoCD has no Rollout "undo" action, so the rollback redeploys
+  the earlier history entry (its kustomize image override included) and the
+  Rollout reuses the old, still-running version. Within the 10 minutes it is
+  instant; after that it is a normal rollout of the old version. `app_rollback`
+  turns automatic sync off and says so (`app_autosync` turns it back on).
+- Applications made by these tools ignore differences in Service selectors,
+  because the Rollout controller edits them while switching.
+- Upgrading an existing install: `hatchyard add rollouts`, then
+  `hatchyard upgrade argocd`; applications that still use a `Deployment` keep
+  working but are not blue/green, and `app_promote`/`app_abort` say so.
 
 Applications may not target the system namespaces or the bundles' own
 namespaces. Pruning (deleting what the repository no longer lists) is off; an

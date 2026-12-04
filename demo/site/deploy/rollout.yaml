@@ -1,11 +1,28 @@
-apiVersion: apps/v1
-kind: Deployment
+# A blue/green Rollout (Argo Rollouts, the rollouts bundle) in place of a
+# Deployment. Each new image starts a second set of pods beside the live ones;
+# when their readiness probe passes, traffic switches to them (the service
+# "site"), and the old pods stay for scaleDownDelaySeconds so a switch back is
+# instant. The service "site-preview" always points at the new version.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: site
 spec:
   replicas: 1
+  # The new pods must stay ready this long before they count as available.
+  minReadySeconds: 10
+  revisionHistoryLimit: 3
   selector:
     matchLabels: { app: site }
+  strategy:
+    blueGreen:
+      activeService: site
+      previewService: site-preview
+      # Switch as soon as the new pods are available; the readiness probe is
+      # the health check. Set to false to wait for argocd.app_promote.
+      autoPromotionEnabled: true
+      # Keep the previous version running for 10 minutes after the switch.
+      scaleDownDelaySeconds: 600
   template:
     metadata:
       labels: { app: site }

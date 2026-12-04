@@ -41,7 +41,7 @@
     kind: http
     method: POST
     url: "https://{{ .Host }}/api/v1/applications"
-    body: '{"metadata":{"name":"{name}"},"spec":{"project":"default","source":{"repoURL":"{repo_url}","path":"{path}","targetRevision":"{revision}"},"destination":{"server":"https://kubernetes.default.svc","namespace":"{namespace}"},"syncPolicy":{"automated":{"prune":false,"selfHeal":true},"syncOptions":["CreateNamespace=true"]}}}'
+    body: '{"metadata":{"name":"{name}"},"spec":{"project":"default","source":{"repoURL":"{repo_url}","path":"{path}","targetRevision":"{revision}"},"destination":{"server":"https://kubernetes.default.svc","namespace":"{namespace}"},"syncPolicy":{"automated":{"prune":false,"selfHeal":true},"syncOptions":["CreateNamespace=true","RespectIgnoreDifferences=true"]},"ignoreDifferences":[{"group":"","kind":"Service","jsonPointers":["/spec/selector"]}]}}'
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: app_sync
@@ -107,7 +107,7 @@
     auth: { secret: api-token }
 
 - name: app_rollback
-  description: Redeploy an earlier deployment by its id from app_history; this switches auto-sync off for the application, which the result says.
+  description: "Redeploy an earlier deployment by its id from app_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back; within 10 minutes of a switch the old version is still running and takes traffic again at once."
   input_schema:
     type: object
     properties:
@@ -131,5 +131,33 @@
   upstream:
     kind: argocd
     op: app_autosync
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
+
+- name: app_promote
+  description: "Promote now: for an application that uses a blue/green Rollout, switch traffic to the new version without waiting for its automatic promotion (ArgoCD's promote-full action on the Rollout)."
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+      rollout: { type: string, description: "The Rollout's name, only needed when the application has more than one" }
+    required: [name]
+  upstream:
+    kind: argocd
+    op: app_promote
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
+
+- name: app_abort
+  description: "Abort a rollout that is in progress: traffic stays on the version that was live and the new version is scaled down. It does nothing once the new version is live; use app_history and app_rollback to go back after that."
+  input_schema:
+    type: object
+    properties:
+      name: { type: string, description: "The application name" }
+      rollout: { type: string, description: "The Rollout's name, only needed when the application has more than one" }
+    required: [name]
+  upstream:
+    kind: argocd
+    op: app_abort
     url: "https://{{ .Host }}"
     auth: { secret: api-token }

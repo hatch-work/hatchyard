@@ -1,0 +1,20 @@
+name: rollouts
+version: 1.10.2
+revision: 1
+summary: "Blue/green releases for your applications: Argo Rollouts starts the new version beside the old one, waits until it is ready, then switches traffic and keeps the old version ready for a quick switch back."
+requires: []
+
+install:
+  helm:
+    repo: https://argoproj.github.io/argo-helm
+    # Chart 2.43.12 ships Argo Rollouts v1.10.2 (chart digest in the repo
+    # index: 168cc101a210affb29bfe6c1e84db5675d77432592974caa346ad999a3429c5e).
+    chart: argo-rollouts
+    version: 2.43.12
+    values: values.yaml
+  manifests: []
+
+secrets: []
+
+# A controller with no web address: Helm waits for it to be ready.
+internal: true
