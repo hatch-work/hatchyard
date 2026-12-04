@@ -43,6 +43,7 @@ var pageSections = map[string]string{
 	"app_domains":       "apps",
 	"app_new":           "marketplace",
 	"apps_cleanup":      "apps",
+	"backups":           "backups",
 	"map":               "map",
 	"request":           "marketplace",
 	"keys":              "connect",

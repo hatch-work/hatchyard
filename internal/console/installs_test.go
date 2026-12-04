@@ -77,6 +77,9 @@ type fakeGateway struct {
 	setupURL string
 	// setupLive is the stack's live setup session (GET /api/setup-session).
 	setupLive *gateway.SetupSession
+	// backups is GET /api/backups; backupKey the key waiting to be taken.
+	backups   gateway.BackupStatus
+	backupKey *gateway.BackupKey
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -138,6 +141,18 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		writeJSON(w, map[string]string{"id": g.installID})
 	}))
 	mux.HandleFunc("GET /api/bundles", readable(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.bundles) }))
+	mux.HandleFunc("GET /api/backups", authed(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.backups) }))
+	mux.HandleFunc("POST /api/backups/key/take", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.backupKey == nil {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "no key is waiting"})
+			return
+		}
+		writeJSON(w, g.backupKey)
+		g.backupKey = nil
+	}))
 	mux.HandleFunc("GET /api/installs", authed(func(w http.ResponseWriter, r *http.Request) {
 		if l := r.URL.Query().Get("limit"); l != "20" && l != "100" {
 			t.Errorf("the console asked for limit %q, want 20 or 100", l)

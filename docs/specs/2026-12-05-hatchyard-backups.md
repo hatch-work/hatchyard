@@ -51,7 +51,7 @@ Commands are argument lists run with Kubernetes exec, never through a shell on o
 
 The target is a small credentials file given to `hatchyard backup setup --target <file>` on the box (mode 0600 required):
 ```yaml
-endpoint: fra1.digitaloceanspaces.com   # host only, https is required
+endpoint: fra1.digitaloceanspaces.com   # any S3-compatible host; https always
 bucket: hatchyard-backups
 path: stacks/<stack id>                 # optional prefix
 region: fra1

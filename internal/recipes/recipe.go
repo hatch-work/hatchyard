@@ -270,8 +270,9 @@ type Host struct {
 type Upgrade struct {
 	Strategy string `yaml:"strategy"` // bluegreen or recreate; see Strategy
 	Auto     string `yaml:"auto"`     // none, patch or minor
-	// Backup true makes a snapshot before an upgrade mandatory: with no
-	// backup target, or a failed snapshot, the upgrade is refused.
+	// Backup true makes a good snapshot before an upgrade mandatory once
+	// backups are set up: a failed snapshot refuses the upgrade. A stack
+	// with no backup target upgrades anyway and says so.
 	Backup       bool   `yaml:"backup"`
 	SharedVolume string `yaml:"sharedVolume"` // "safe" lets bluegreen share a volume
 }

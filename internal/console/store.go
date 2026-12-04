@@ -333,6 +333,17 @@ CREATE TABLE overview_revokes (
   tried_at   TEXT NOT NULL DEFAULT ''
 );
 `,
+	`
+-- Each stack's backup repository key, sealed under the master key with
+-- "backup-key/<stack id>" as additional data. Taken once from the stack's
+-- gateway; never shown on a page. The fingerprint names it in words.
+CREATE TABLE backup_keys (
+  install_row TEXT PRIMARY KEY REFERENCES installs(id) ON DELETE CASCADE,
+  sealed      BLOB NOT NULL,
+  fingerprint TEXT NOT NULL,
+  kept_at     TEXT NOT NULL
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

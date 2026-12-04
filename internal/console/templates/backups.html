@@ -1,0 +1,35 @@
+{{define "content"}}{{template "stacktabs" .}}
+{{with .Backups}}{{if not .Read}}{{else if not .Configured}}<section class="card card-narrow">
+  <div class="empty">
+    <p><strong>Backups are not set up on this stack yet.</strong> Until they are, a broken disk or a mistaken delete can lose its data for good.</p>
+    <p class="hint">Someone with access to the server runs <code>hatchyard backup setup --target &lt;file&gt;</code> there once, with a storage bucket and its access key. After that the stack backs itself up every hour.</p>
+  </div>
+</section>{{else}}<p class="lead">The stack backs itself up every hour to {{.Target}}, keeps the backups for months, and once a week checks that one can really be put back.{{if .NextRun}} The next backup runs at {{.NextRun}}.{{end}}</p>
+<section class="card">
+  <div class="card-head"><h2>What is backed up</h2>{{if .CanBackup}}<form method="post" action="/installs/{{$.Install.ID}}/backups/now">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" class="btn-secondary">Back up everything now</button>
+  </form>{{end}}</div>
+  {{if .Items}}<div class="table-wrap"><table>
+    <tr><th>What</th><th>Last good backup</th><th>Last test restore</th>{{if .CanRestore}}<th>Restore</th>{{end}}</tr>
+    {{range .Items}}<tr>
+      <td><strong>{{.Title}}</strong><span class="sub">{{.How}}</span></td>
+      <td>{{if .Problem}}<span class="pill pill-bad">The last try failed</span><span class="sub">{{.Problem}}</span>{{if .LastGood}}<span class="sub">Last good one: {{.LastGood}}</span>{{end}}{{else if not .LastGood}}<span class="pill pill-plain">None yet</span>{{else if .Late}}<span class="pill pill-warn">{{.LastGood}}</span><span class="sub">Late: backups should run every hour.</span>{{else}}<span class="pill pill-ok">{{.LastGood}}</span>{{end}}</td>
+      <td>{{if .VerifyProblem}}<span class="pill pill-bad">Could not be put back</span><span class="sub">{{.VerifyProblem}}</span>{{else if .LastVerified}}<span class="pill pill-ok">{{.LastVerified}}</span>{{else}}<span class="pill pill-plain">Not yet</span>{{end}}</td>
+      {{if $.Backups.CanRestore}}<td class="actions">{{if and .Restorable .Snapshot}}<form method="post" action="/installs/{{$.Install.ID}}/backups/restore" class="form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="item" value="{{.ID}}">
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Overwrite what it holds now with the last good backup</label>
+        <button type="submit" class="btn-danger">Restore</button>
+      </form>{{else if .Restorable}}<span class="hint">No backup to restore yet.</span>{{else}}<span class="hint">Restored from the server: <code>hatchyard backup restore {{.ID}}</code></span>{{end}}</td>{{end}}
+    </tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>Nothing on this stack keeps data yet.</p></div>{{end}}
+  {{if .CanRestore}}<p class="hint">Before a restore, the stack backs up what the app holds now, so a restore can be undone. The app is stopped while its files are put back.</p>{{end}}
+</section>
+<section class="card card-narrow">
+  <h2>The backup key</h2>
+  <p>Backups are locked with a key made for this stack. Without it nobody, not your team and not Hatchyard, can read them. It was shown once to whoever set backups up; keep it in your password manager.</p>
+  <p class="hint">Key fingerprint: <code>{{.Fingerprint}}</code>. {{if .KeyKept}}This console keeps a sealed copy too.{{else if .KeyOther}}This console keeps a sealed copy of a different key, from an earlier setup.{{else}}This console has no copy of it yet; a team admin opening this page takes one.{{end}}</p>
+  {{if .CheckError}}<p><span class="pill pill-bad">The weekly check of the backups found a problem</span></p><p class="hint">{{.CheckError}}</p>{{else if .LastCheck}}<p class="hint">The backups were last checked for damage at {{.LastCheck}}.</p>{{end}}
+</section>{{end}}{{end}}{{end}}
