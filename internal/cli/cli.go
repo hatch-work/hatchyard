@@ -67,6 +67,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "hatchyard "+Version)
+		if GatewayImage != "" {
+			fmt.Fprintln(stdout, "Gateway image: "+GatewayImage)
+		}
 		return 0
 	}
 	for _, c := range commands {

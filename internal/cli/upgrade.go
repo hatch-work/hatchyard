@@ -228,7 +228,8 @@ func upgradeGateway(io IO, f installFlags, image string) int {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}
-	log("Updating the Hatchyard gateway to " + image + "…")
+	log("Gateway image: " + image)
+	log("Updating the Hatchyard gateway…")
 	// The key is never shown here: the gateway already has an operator key.
 	_, created, err := installDeps.ensureGateway(ctx, kube, opts)
 	if created {

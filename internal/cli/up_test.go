@@ -205,6 +205,17 @@ func TestUpAlreadyInstalled(t *testing.T) {
 	assertNoKeyOnStderr(t, errOut)
 }
 
+func TestUpLogsGatewayImage(t *testing.T) {
+	installFakeUp(t)
+	code, _, errOut := run(t, upArgs(t.TempDir())...)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	if !strings.Contains(errOut, "Gateway image: ghcr.io/hatch-work/hatchyard:v9.9.9\n") {
+		t.Fatalf("stderr does not name the gateway image: %q", errOut)
+	}
+}
+
 func TestUpPrintsKeyOnce(t *testing.T) {
 	f := installFakeUp(t)
 	dir := t.TempDir()

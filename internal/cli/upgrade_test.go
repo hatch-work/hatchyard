@@ -72,6 +72,9 @@ func TestUpgradeGateway(t *testing.T) {
 		o.IngressClass != "nginx" || string(o.Policy) != string(policy) {
 		t.Fatalf("gateway opts %+v (%d calls)", o, f.ensureCalls)
 	}
+	if !strings.Contains(errOut, "Gateway image: ghcr.io/hatch-work/hatchyard:v9.9.9\n") {
+		t.Fatalf("stderr does not name the gateway image: %q", errOut)
+	}
 	if f.waitedFor != "https://yard.example.com" {
 		t.Fatalf("waited for %q", f.waitedFor)
 	}

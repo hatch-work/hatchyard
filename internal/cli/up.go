@@ -172,6 +172,7 @@ func runUp(args []string, io IO) int {
 	}
 
 	// 6. The gateway.
+	log("Gateway image: " + opts.Image)
 	log("Installing the Hatchyard gateway…")
 	key, created, gwErr := upDeps.ensureGateway(ctx, kube, opts)
 	url := gatewayURL(*domain)

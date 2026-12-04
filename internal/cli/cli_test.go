@@ -43,6 +43,17 @@ func TestVersionPrintsVersion(t *testing.T) {
 	}
 }
 
+func TestVersionPrintsPinnedGatewayImage(t *testing.T) {
+	old := GatewayImage
+	t.Cleanup(func() { GatewayImage = old })
+	GatewayImage = "ghcr.io/hatch-work/hatchyard@sha256:" + strings.Repeat("a", 64)
+	code, out, _ := run(t, "version")
+	want := "hatchyard " + Version + "\nGateway image: " + GatewayImage + "\n"
+	if code != 0 || out != want {
+		t.Fatalf("exit %d stdout = %q, want %q", code, out, want)
+	}
+}
+
 func TestRegisteredCommandRunsWithItsArgs(t *testing.T) {
 	var got []string
 	Register(Command{Name: "echo-test", Summary: "test only", Run: func(args []string, io IO) int {
