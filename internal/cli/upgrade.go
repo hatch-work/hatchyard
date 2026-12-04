@@ -68,9 +68,35 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 	if err != nil {
 		return err
 	}
-	if m.Revision <= rec.Revision {
-		fmt.Fprintf(io.Stdout, "%s is already up to date\n", name)
-		return nil
+	// Whether it is up to date is decided under the installer lock, so it
+	// cannot change between the decision and the apply.
+	unlock, err := env.hold()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// The saved install may have changed while the lock was taken.
+	if fresh, err := config.LoadInstall(env.dir); err == nil {
+		env.cfg = fresh
+		if r, ok := fresh.Bundles[name]; ok {
+			rec = r
+		}
+	}
+	newer := m.Revision > rec.Revision
+	if !newer {
+		ctx, stop := start()
+		defer stop()
+		ops, err := env.installer(io, false)
+		if err != nil {
+			return err
+		}
+		// A render that fails, or no saved hash, counts as changed.
+		now, herr := ops.RenderHash(ctx, name, env.target(rec.Set))
+		if herr == nil && rec.Rendered != "" && now == rec.Rendered {
+			fmt.Fprintf(io.Stdout, "%s is already up to date\n", name)
+			return nil
+		}
+		fmt.Fprintf(io.Stdout, "%s: its settings changed; applying them.\n", name)
 	}
 	ops, err := env.installer(io, true)
 	if err != nil {
@@ -81,7 +107,11 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 	if err := env.addAndRecord(ctx, ops, m, env.target(rec.Set)); err != nil {
 		return err
 	}
-	fmt.Fprintf(io.Stdout, "%s upgraded to %s (revision %d)\n", name, m.Version, m.Revision)
+	if newer {
+		fmt.Fprintf(io.Stdout, "%s upgraded to %s (revision %d)\n", name, m.Version, m.Revision)
+	} else {
+		fmt.Fprintf(io.Stdout, "%s is running with its new settings\n", name)
+	}
 	return nil
 }
 

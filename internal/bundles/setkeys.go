@@ -44,6 +44,52 @@ func (c *Catalog) SetKeys(name string) ([]string, error) {
 // setRefs adds to keys every literal key tmpl reads with .Set. A template
 // that does not parse declares nothing (the catalog checks refuse it).
 func setRefs(tmpl string, keys map[string]bool) {
+	walkCommands(tmpl, func(c *parse.CommandNode) {
+		if len(c.Args) >= 2 {
+			if f, ok := c.Args[0].(*parse.FieldNode); ok && len(f.Ident) == 1 && f.Ident[0] == "Set" {
+				if s, ok := c.Args[1].(*parse.StringNode); ok {
+					keys[s.Text] = true
+				}
+			}
+		}
+	})
+}
+
+// UsesPolicy reports whether any file the installer renders for the bundle,
+// or any templated manifest field, reads {{ .Policy ... }}.
+func (c *Catalog) UsesPolicy(name string) (bool, error) {
+	m, _, err := c.Get(name)
+	if err != nil {
+		return false, err
+	}
+	uses := false
+	check := func(tmpl string) {
+		walkCommands(tmpl, func(cmd *parse.CommandNode) {
+			if len(cmd.Args) >= 1 {
+				if f, ok := cmd.Args[0].(*parse.FieldNode); ok && len(f.Ident) == 1 && f.Ident[0] == "Policy" {
+					uses = true
+				}
+			}
+		})
+	}
+	for _, f := range manifestTemplates(m) {
+		check(f.text)
+	}
+	for _, p := range m.RenderedFiles() {
+		data, ok, err := c.readBundleFile(path.Join(name, p))
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			check(string(data))
+		}
+	}
+	return uses, nil
+}
+
+// walkCommands calls fn for every command in every action of tmpl. A
+// template that does not parse has none.
+func walkCommands(tmpl string, fn func(c *parse.CommandNode)) {
 	t, err := template.New("t").Funcs(template.FuncMap{"quote": quote}).Parse(tmpl)
 	if err != nil {
 		return
@@ -54,13 +100,7 @@ func setRefs(tmpl string, keys map[string]bool) {
 			return
 		}
 		for _, c := range p.Cmds {
-			if len(c.Args) >= 2 {
-				if f, ok := c.Args[0].(*parse.FieldNode); ok && len(f.Ident) == 1 && f.Ident[0] == "Set" {
-					if s, ok := c.Args[1].(*parse.StringNode); ok {
-						keys[s.Text] = true
-					}
-				}
-			}
+			fn(c)
 			for _, a := range c.Args {
 				walk(a)
 			}

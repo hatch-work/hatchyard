@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -185,6 +187,34 @@ func PastSetup(err error) bool {
 	}
 	var se *stepError
 	return errors.As(err, &se) && se.pastSetup
+}
+
+// RenderHash is the SHA-256 (hex) of what the bundle's templates render to
+// for t: every file the manifest renders, in order, then the Ingress made
+// from its hosts. The installer stores it after an apply; when it differs
+// the next time, the settings (the policy, --set values, secrets read by
+// the templates) have changed since. It reads the gateway only.
+func (in *Installer) RenderHash(ctx context.Context, name string, t Target) (string, error) {
+	m, files, err := in.catalog().Get(name)
+	if err != nil {
+		return "", err
+	}
+	d := in.data(ctx, m, t, nil)
+	h := sha256.New()
+	for _, p := range m.RenderedFiles() {
+		b, err := renderBundleFile(m, files, p, d)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "%s %d\n", p, len(b))
+		h.Write(b)
+	}
+	routes, err := hostIngresses(m, d.Domain, d.IngressClass)
+	if err != nil {
+		return "", err
+	}
+	h.Write(routes)
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Restart makes the pods of an installed bundle again, so they read their

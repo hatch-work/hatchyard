@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,6 +34,8 @@ type fakeOps struct {
 	addErrs map[string]error
 	// restartErrs, when set for a name, is what Restart returns for it.
 	restartErrs map[string]error
+	// rendered, when set for a name, is the RenderHash it returns.
+	rendered map[string]string
 	// healthChecks is each Health as "<name> after <the last call>".
 	healthChecks []string
 }
@@ -55,6 +58,17 @@ func (f *fakeOps) Remove(ctx context.Context, name string, purge bool, installed
 	f.purge, f.installed = purge, append([]string(nil), installed...)
 	return f.removeErr
 }
+
+// RenderHash is "render-" plus the --set values, so a changed --set changes
+// it; rendered, when set for a name, is what it returns instead.
+func (f *fakeOps) RenderHash(ctx context.Context, name string, t bundles.Target) (string, error) {
+	if h, ok := f.rendered[name]; ok {
+		return h, nil
+	}
+	return fakeRender(t), nil
+}
+
+func fakeRender(t bundles.Target) string { return fmt.Sprintf("render-%v", t.Set) }
 
 func (f *fakeOps) Restart(ctx context.Context, name string) error {
 	f.calls = append(f.calls, "restart "+name)

@@ -32,5 +32,6 @@ Jenkins build page, and the gateway, where an AI with the `scans:read` grant
 reads them with `scans.latest` and fixes them. A blocked commit's status reads
 "Not deployed: 1 critical vulnerability. Fix them and push again".
 
-Changing the policy takes effect on the next build; the installer restarts the
-Jenkins bundle with the new value (`hatchyard upgrade jenkins` re-applies it).
+Changing the policy takes effect on the next build, once you apply it: run
+`hatchyard policy apply`. It checks the file, re-applies the tools that use the
+policy (Jenkins) and restarts them with the new value.

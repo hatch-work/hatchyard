@@ -16,7 +16,7 @@ import (
 func TestUpgradeNoop(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: fakeRender(bundles.Target{})}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "gitea is already up to date") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)

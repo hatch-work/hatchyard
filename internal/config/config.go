@@ -48,6 +48,10 @@ type Installed struct {
 	// Set is the bundle's --set values, merged over on every add, so
 	// upgrade installs it with the same settings.
 	Set map[string]string `yaml:"set,omitempty"`
+	// Rendered is the SHA-256 (hex) of the bundle's rendered templates at
+	// the last apply. upgrade and policy apply re-apply when it differs.
+	// Empty in configs written before it was saved.
+	Rendered string `yaml:"rendered,omitempty"`
 }
 
 type Policy struct {

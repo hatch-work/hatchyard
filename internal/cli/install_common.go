@@ -200,6 +200,8 @@ type bundleOps interface {
 	Remove(ctx context.Context, name string, purge bool, installed []string) error
 	Health(ctx context.Context, name string, t bundles.Target) error
 	Restart(ctx context.Context, name string) error
+	// RenderHash is the hash of what the bundle's templates render to.
+	RenderHash(ctx context.Context, name string, t bundles.Target) (string, error)
 }
 
 // gatewayAPI is what the verbs need from *client.Client.
@@ -295,6 +297,9 @@ type installEnv struct {
 	policy  *config.Policy
 	// busyPath is set when the lock was found taken.
 	busyPath string
+	// held is set while this command holds the installer lock itself; the
+	// installer then takes it as already held.
+	held bool
 }
 
 // installFlags are the flags the four verbs share. The ingress class is
@@ -386,6 +391,9 @@ func (e *installEnv) installer(io IO, withCluster bool) (bundleOps, error) {
 func (e *installEnv) lock() func(name string) (func(), error) {
 	lock := fileLock(e.dir)
 	return func(name string) (func(), error) {
+		if e.held {
+			return func() {}, nil
+		}
 		unlock, err := lock(name)
 		var busy *lockBusyError
 		if errors.As(err, &busy) {
@@ -393,6 +401,19 @@ func (e *installEnv) lock() func(name string) (func(), error) {
 		}
 		return unlock, err
 	}
+}
+
+// hold takes the installer lock for the rest of the command, so a decision
+// made from the saved install (is it up to date?) cannot go stale before the
+// apply. The installer's own lock calls then pass. The error is already
+// explained.
+func (e *installEnv) hold() (func(), error) {
+	unlock, err := e.lock()(bundles.InstallLock)
+	if err != nil {
+		return nil, e.explain(err)
+	}
+	e.held = true
+	return func() { e.held = false; unlock() }, nil
 }
 
 // explain adds what to do about a stuck lock to an installer error. An
@@ -502,7 +523,10 @@ func (e *installEnv) addAndRecord(ctx context.Context, ops bundleOps, m *bundles
 	if err != nil && !errors.As(err, &notAnswering) {
 		return e.explain(err)
 	}
-	e.cfg.Bundles[m.Name] = config.Installed{Version: m.Version, Revision: m.Revision, Set: t.Set}
+	// A render that fails here leaves the hash empty, so the next upgrade
+	// applies again and stores it.
+	rendered, _ := ops.RenderHash(ctx, m.Name, t)
+	e.cfg.Bundles[m.Name] = config.Installed{Version: m.Version, Revision: m.Revision, Set: t.Set, Rendered: rendered}
 	if serr := config.SaveInstall(e.dir, e.cfg); serr != nil {
 		return fmt.Errorf("%s was installed, but %s Run the same command again to record it.", m.Name, sentence(serr))
 	}
