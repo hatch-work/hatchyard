@@ -416,6 +416,17 @@ func (e *installEnv) hold() (func(), error) {
 	return func() { e.held = false; unlock() }, nil
 }
 
+// reload reads the saved install again, for use after hold: what another
+// command recorded while this one waited must not be written over.
+func (e *installEnv) reload() error {
+	fresh, err := config.LoadInstall(e.dir)
+	if err != nil {
+		return fmt.Errorf("%s Nothing was changed.", sentence(err))
+	}
+	e.cfg = fresh
+	return nil
+}
+
 // explain adds what to do about a stuck lock to an installer error. An
 // error from a busy lock matches errInstallerBusy, so the agent can tell it
 // apart.

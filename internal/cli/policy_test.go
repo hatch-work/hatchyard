@@ -125,3 +125,32 @@ func TestUpgradeDecidesUnderTheLock(t *testing.T) {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
 }
+
+func TestPolicyApplyKeepsWhatAnotherCommandRecorded(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"jenkins": {Version: "x", Revision: 1}})
+	// A second command records gitea after this one read the install (the
+	// gateway client is made at the end of openInstall) and before it takes
+	// the lock.
+	saved := installDeps.newGateway
+	installDeps.newGateway = func(url, key string) gatewayAPI {
+		in, err := config.LoadInstall(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Bundles["gitea"] = config.Installed{Version: "1.22.6", Revision: 2}
+		if err := config.SaveInstall(dir, in); err != nil {
+			t.Fatal(err)
+		}
+		return saved(url, key)
+	}
+	code, out, errOut := run(t, "policy", "apply", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	_ = f
+	if _, ok := loadBundles(t, dir)["gitea"]; !ok {
+		t.Fatalf("the record another command saved was dropped: %v", loadBundles(t, dir))
+	}
+}

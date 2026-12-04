@@ -40,6 +40,10 @@ func applyPolicy(start ctxFunc, io IO, dir string) error {
 		return err
 	}
 	defer unlock()
+	// Another command may have saved the install while the lock was taken.
+	if err := env.reload(); err != nil {
+		return err
+	}
 	var users []string
 	for _, n := range env.installed() {
 		uses, err := env.catalog.UsesPolicy(n)

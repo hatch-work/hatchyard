@@ -763,3 +763,21 @@ func TestUpInstallIDFailureIsNotFatal(t *testing.T) {
 		t.Fatalf("install id %q", in.Gateway.InstallID)
 	}
 }
+
+func TestAgentUpgradeAtSameRevisionReappliesAChangedPolicy(t *testing.T) {
+	h := newAgentHarness(t, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: "before-the-policy-changed"}})
+	h.q.pending = []gateway.InstallRequest{agentRequest("r1", "upgrade", "gitea")}
+	h.q.wantFinals = 1
+	if code, _, errOut := h.run(t); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	if strings.Join(h.f.ops.calls, ",") != "add gitea" {
+		t.Fatalf("calls %v", h.f.ops.calls)
+	}
+	if f := h.q.finalUpdates(); len(f) != 1 || f[0].State != "done" {
+		t.Fatalf("finals %+v", f)
+	}
+	if got := loadBundles(t, h.dir)["gitea"].Rendered; got != fakeRender(bundles.Target{}) {
+		t.Fatalf("recorded hash %q", got)
+	}
+}

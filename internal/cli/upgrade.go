@@ -76,11 +76,12 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 	}
 	defer unlock()
 	// The saved install may have changed while the lock was taken.
-	if fresh, err := config.LoadInstall(env.dir); err == nil {
-		env.cfg = fresh
-		if r, ok := fresh.Bundles[name]; ok {
-			rec = r
-		}
+	if err := env.reload(); err != nil {
+		return err
+	}
+	rec, ok = env.cfg.Bundles[name]
+	if !ok {
+		return fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name)
 	}
 	newer := m.Revision > rec.Revision
 	if !newer {
@@ -90,9 +91,12 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 		if err != nil {
 			return err
 		}
-		// A render that fails, or no saved hash, counts as changed.
 		now, herr := ops.RenderHash(ctx, name, env.target(rec.Set))
-		if herr == nil && rec.Rendered != "" && now == rec.Rendered {
+		if herr != nil {
+			return fmt.Errorf("could not check whether %s is up to date: %s Nothing was changed. Check that the gateway answers (hatchyard status), then run again: hatchyard upgrade %s", name, sentence(herr), name)
+		}
+		// No saved hash counts as changed, once.
+		if rec.Rendered != "" && now == rec.Rendered {
 			fmt.Fprintf(io.Stdout, "%s is already up to date\n", name)
 			return nil
 		}

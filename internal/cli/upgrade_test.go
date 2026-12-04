@@ -381,3 +381,32 @@ func TestUpgradeRotateNeedsToolName(t *testing.T) {
 		t.Fatalf("exit %d stderr %q", code, errOut)
 	}
 }
+
+func TestUpgradeSaysPlainlyWhenTheCheckFails(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 2, Rendered: "x"}})
+	f.ops.renderErr = errors.New("could not read gitea/admin-password from the gateway")
+	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
+	if code != 1 || strings.Contains(out, "settings changed") || len(f.ops.calls) != 0 ||
+		!strings.Contains(errOut, "could not check whether gitea is up to date: could not read gitea/admin-password from the gateway.") ||
+		!strings.Contains(errOut, "run again: hatchyard upgrade gitea") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+}
+
+func TestUpgradeRotateRecordsTheProvidersHash(t *testing.T) {
+	installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, installedAll())
+	code, _, errOut := run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	b := loadBundles(t, dir)
+	for _, n := range []string{"gitea", "argocd", "jenkins"} {
+		if b[n].Rendered == "" {
+			t.Errorf("%s has no recorded hash after --rotate: %+v", n, b[n])
+		}
+	}
+}

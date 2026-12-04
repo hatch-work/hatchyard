@@ -1621,3 +1621,26 @@ func TestRestart(t *testing.T) {
 		t.Error("restarted a bundle that is not in the catalog")
 	}
 }
+
+func TestRenderHashFollowsThePolicyAndSettings(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.mustAdd("git")
+	ctx := context.Background()
+	h1, err := e.in.RenderHash(ctx, "git", target)
+	if err != nil || len(h1) != 64 {
+		t.Fatalf("hash %q, %v", h1, err)
+	}
+	if h2, _ := e.in.RenderHash(ctx, "git", target); h2 != h1 {
+		t.Fatalf("same inputs gave %q then %q", h1, h2)
+	}
+	e.in.Policy.Scans.BlockOn = "none"
+	hPolicy, _ := e.in.RenderHash(ctx, "git", target)
+	if hPolicy == h1 {
+		t.Fatal("a changed policy value did not change the hash")
+	}
+	other := target
+	other.Set = map[string]string{"title": "Other"}
+	if hSet, _ := e.in.RenderHash(ctx, "git", other); hSet == hPolicy {
+		t.Fatal("a changed --set value did not change the hash")
+	}
+}

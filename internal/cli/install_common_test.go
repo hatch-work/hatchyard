@@ -35,7 +35,8 @@ type fakeOps struct {
 	// restartErrs, when set for a name, is what Restart returns for it.
 	restartErrs map[string]error
 	// rendered, when set for a name, is the RenderHash it returns.
-	rendered map[string]string
+	rendered  map[string]string
+	renderErr error
 	// healthChecks is each Health as "<name> after <the last call>".
 	healthChecks []string
 }
@@ -62,6 +63,9 @@ func (f *fakeOps) Remove(ctx context.Context, name string, purge bool, installed
 // RenderHash is "render-" plus the --set values, so a changed --set changes
 // it; rendered, when set for a name, is what it returns instead.
 func (f *fakeOps) RenderHash(ctx context.Context, name string, t bundles.Target) (string, error) {
+	if f.renderErr != nil {
+		return "", f.renderErr
+	}
 	if h, ok := f.rendered[name]; ok {
 		return h, nil
 	}
