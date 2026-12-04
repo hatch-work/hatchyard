@@ -161,7 +161,7 @@ func (h *setupHarness) entryPage(t *testing.T, entry string) string {
 	}
 	resp := h.get(t, u.Host, u.Path, "", crossSiteNavigation)
 	b := body(t, resp)
-	if resp.StatusCode != 200 || resp.Header.Get("Clear-Site-Data") != `"cache", "cookies", "storage"` || len(resp.Cookies()) != 0 {
+	if resp.StatusCode != 200 || resp.Header.Get("Clear-Site-Data") != `"cache", "storage"` || len(resp.Cookies()) != 0 {
 		t.Fatalf("entry: %d %v %s", resp.StatusCode, resp.Header, b)
 	}
 	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {

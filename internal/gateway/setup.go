@@ -27,7 +27,7 @@ package gateway
 // service workers, and one could act on the other's session. So a stack
 // has at most ONE live setup session, for any app: making one ends the one
 // before (the console says which app's setup is open), entering clears the
-// site's cookies, storage and cache, and no service worker can be
+// origin's storage and cache, and no service worker can be
 // registered on the host. A host per session (hatchyard-setup-<id>.<domain>)
 // would separate them fully, but needs a certificate per host, or a
 // wildcard certificate the stack does not have yet: later work.
@@ -41,7 +41,8 @@ package gateway
 //   - The entry link carries a 256-bit token, kept here only as a hash and
 //     only in memory (a restart ends every session). It works once (HEAD
 //     does not use it up): entering answers a small page that clears the
-//     site's data (Clear-Site-Data: "cache", "cookies", "storage") and moves
+//     origin's data (Clear-Site-Data: "cache", "storage"; not "cookies",
+//     which would reach every site on the domain) and moves
 //     on, from the setup host itself, to a one-time handoff path that sets
 //     the session cookie (another secret; __Host-, HttpOnly, Secure,
 //     SameSite=Strict) and redirects to "/". The extra hop is what lets a
@@ -112,6 +113,10 @@ const (
 	// setupHandoff is the one-time path the entry page moves on to:
 	// /_hatchyard/continue/<code>.
 	setupHandoff = "/_hatchyard/continue/"
+	// setupClearSiteData is what entering clears: the setup origin's cache
+	// and storage (service workers included), never cookies (see
+	// setupEnterSession).
+	setupClearSiteData = `"cache", "storage"`
 	// setupHandoffTTL is how long the handoff code lasts.
 	setupHandoffTTL = 2 * time.Minute
 	// setupTokenPrefix starts every setup secret.
@@ -618,9 +623,14 @@ func (g *Gateway) setupEnterSession(w http.ResponseWriter, r *http.Request, rest
 		return
 	}
 	setupHeaders(w)
-	// Whatever an earlier session left: its cookies, storage, service
-	// workers and cache. The cookie comes in the next answer.
-	w.Header().Set("Clear-Site-Data", `"cache", "cookies", "storage"`)
+	// Whatever an earlier session left on this origin: its storage,
+	// service workers and cache. Storage is per origin, so only the setup
+	// host is cleared. Not "cookies": browsers clear those for the whole
+	// registrable domain, which would sign the person out of every app on
+	// the stack's domain. The handoff overwrites the old session cookie,
+	// and the app's own cookies never reach another app's setup as a
+	// session (one session per stack; __Host-/hatchyard names are dropped).
+	w.Header().Set("Clear-Site-Data", setupClearSiteData)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	next := html.EscapeString(setupHandoff + code)
