@@ -29,11 +29,6 @@ func TestHomepageSignedOut(t *testing.T) {
 		`id="create-account"`,
 		"invite",
 		`href="https://github.com/hatch-work/hatchyard"`,
-		// See it work: the demo video, served by the console itself, in a
-		// box its own shape so the page does not jump when it loads.
-		`id="demo"`,
-		`<video src="/static/hatchyard-demo.webm" poster="/static/hatchyard-demo.jpg"`,
-		`width="1280" height="720" muted autoplay loop playsinline`,
 		// The hero's story is in the page as text, not only in the motion.
 		`id="diagram-caption"`,
 		"deploy_and_wait",
@@ -107,5 +102,26 @@ func TestHomepageRespectsReducedMotion(t *testing.T) {
 	}
 	if !strings.Contains(css, "@keyframes site-") {
 		t.Fatal("app.css has no hero keyframes")
+	}
+}
+
+// See it work shows the demo video, served by the console itself in a box
+// its own shape, only when the video is built into the binary.
+func TestLandingDemoOnlyWithVideo(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	body := e.browser("192.0.2.71").do("GET", "/", nil).Body.String()
+	has := strings.Contains(body, `id="demo"`)
+	if has != hasDemoVideo() {
+		t.Fatalf("demo section shown=%v, video built in=%v", has, hasDemoVideo())
+	}
+	if has {
+		for _, want := range []string{
+			`<video src="/static/hatchyard-demo.webm" poster="/static/hatchyard-demo.jpg"`,
+			`width="1280" height="720" muted autoplay loop playsinline`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("demo section lacks %s", want)
+			}
+		}
 	}
 }

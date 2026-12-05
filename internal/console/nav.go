@@ -150,7 +150,7 @@ func stylesheetURL() string {
 	return "/static/app.css"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL}
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "hasDemo": hasDemoVideo}
 
 // hubInfo is a page that asks which stack to open a section on.
 type hubInfo struct {
@@ -191,4 +191,11 @@ func (s *Server) hubPage(rt hubRoute) http.HandlerFunc {
 		}
 		s.render(w, http.StatusOK, "hub", p)
 	}
+}
+
+// hasDemoVideo reports whether the homepage demo video is built into this
+// binary; the "See it work" section shows only when it is.
+func hasDemoVideo() bool {
+	_, err := fontFS.ReadFile("static/hatchyard-demo.webm")
+	return err == nil
 }
