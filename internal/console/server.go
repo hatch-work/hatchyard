@@ -505,7 +505,31 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 // wrap puts every response behind the security headers, panic recovery, the
 // session lookup and the CSRF check, in that order.
 func (s *Server) wrap(h http.Handler) http.Handler {
-	return s.headers(s.recovery(s.sessionAndCSRF(h)))
+	return s.headers(s.canonicalHost(s.recovery(s.sessionAndCSRF(h))))
+}
+
+// canonicalHost sends a request that reached the console under any other
+// name (an older address, say) to the same path on the public address. The
+// console only accepts sign-ins from its public address, so without this a
+// visitor on an old address sees pages but can never sign in. Two kinds of
+// request are served under any name: /healthz, which the host's health check
+// calls by an internal name, and /api/, which ordered servers call at the
+// address they were given when they were made.
+func (s *Server) canonicalHost(next http.Handler) http.Handler {
+	host := strings.TrimPrefix(s.origin, "https://")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Host, host) || r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The target is always the public origin, so no request can send a
+		// visitor to another site; only the path and query are carried over.
+		code := http.StatusMovedPermanently
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			code = http.StatusPermanentRedirect
+		}
+		http.Redirect(w, r, s.origin+r.URL.RequestURI(), code)
+	})
 }
 
 // headers sets the security headers on every response before anything runs.

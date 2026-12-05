@@ -16,7 +16,7 @@ func TestDemoMediaServed(t *testing.T) {
 		"/static/hatchyard-demo.jpg":  "image/jpeg",
 	} {
 		rec := httptest.NewRecorder()
-		e.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		e.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testPublicURL+path, nil))
 		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != ctype {
 			t.Fatalf("%s: %d %q", path, rec.Code, rec.Header().Get("Content-Type"))
 		}
@@ -28,7 +28,7 @@ func TestDemoMediaServed(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/static/hatchyard-demo.webm", nil)
+	req := httptest.NewRequest(http.MethodGet, testPublicURL+"/static/hatchyard-demo.webm", nil)
 	req.Header.Set("Range", "bytes=0-99")
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
