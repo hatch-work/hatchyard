@@ -199,8 +199,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"POST /api/register":          http.StatusUnsupportedMediaType,
 		"POST /api/register/progress": http.StatusUnsupportedMediaType,
 		// Marketplace icons, the same for everyone.
-		"GET /marketplace/assets/{recipe}/{file}":       http.StatusOK,
-		"GET /marketplace/assets/tools/{bundle}/{file}": http.StatusOK,
+		"GET /marketplace/assets/{recipe}/{file}":             http.StatusOK,
+		"GET /marketplace/assets/tools/{bundle}/{file}":       http.StatusOK,
+		"GET /marketplace/assets/templates/{template}/{file}": http.StatusOK,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -215,6 +216,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true,
 		"POST /api/register": true, "POST /api/register/progress": true,
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
+		"GET /marketplace/assets/templates/{template}/{file}": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 		"GET /ask": true, "POST /ask": true, "POST /ask/setup": true, "GET /ask/metrics": true, "POST /ask/goals": true,
 		"GET /ask/apps": true, "POST /ask/apps": true, "POST /ask/settings": true,

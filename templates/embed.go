@@ -6,7 +6,7 @@ package templates
 
 import "embed"
 
-// FS holds templates/<name>/template.yaml, README.md and starter/.
+// FS holds templates/<name>/template.yaml, icon.svg, README.md and starter/.
 //
-//go:embed */template.yaml */README.md all:*/starter
+//go:embed */template.yaml */icon.svg */README.md all:*/starter
 var FS embed.FS

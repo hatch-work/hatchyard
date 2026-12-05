@@ -4,6 +4,7 @@ title: Website
 summary: A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
 category: website
 listing:
+  icon: icon.svg
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
   source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/website/starter
 

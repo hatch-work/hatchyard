@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
+	templatesfs "github.com/hatch-work/hatchyard/templates"
 )
 
 // assetCSP is the policy on an icon or screenshot response. Pages draw
@@ -51,6 +54,18 @@ func (s *Server) loadAssetHashes() error {
 			s.assetHashes["tools/"+n+"/"+f] = shortHash(data)
 		}
 	}
+	for name, t := range s.tmpls {
+		if t.Listing == nil {
+			continue
+		}
+		for _, f := range t.Listing.Files() {
+			data, err := fs.ReadFile(templatesfs.FS, path.Join(name, f))
+			if err != nil {
+				return err
+			}
+			s.assetHashes["templates/"+name+"/"+f] = shortHash(data)
+		}
+	}
 	return nil
 }
 
@@ -90,6 +105,23 @@ func (s *Server) recipeAsset(w http.ResponseWriter, r *http.Request) {
 func (s *Server) toolAsset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
 	data, err := s.catalog.ListingFile(r.PathValue("bundle"), name)
+	if err != nil {
+		s.assetNotFound(w)
+		return
+	}
+	serveAsset(w, r, name, data)
+}
+
+// templateAsset serves a shipped template's icon from the binary. Like a
+// recipe's, only the files its listing declares are served.
+func (s *Server) templateAsset(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.tmpls[r.PathValue("template")]
+	name := r.PathValue("file")
+	if !ok || t.Listing == nil || !t.Listing.Declares(name) || listing.ContentType(name) == "" {
+		s.assetNotFound(w)
+		return
+	}
+	data, err := fs.ReadFile(templatesfs.FS, path.Join(t.Name, name))
 	if err != nil {
 		s.assetNotFound(w)
 		return

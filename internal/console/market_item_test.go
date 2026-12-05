@@ -197,3 +197,32 @@ func TestMarketplaceAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateCardIcon(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
+	const prefix = `<img class="app-icon" src="/marketplace/assets/templates/website/icon.svg?v=`
+	i := strings.Index(body, prefix)
+	if i < 0 {
+		t.Fatalf("the website card has no icon")
+	}
+	src := body[i+len(`<img class="app-icon" src="`):]
+	src = src[:strings.Index(src, `"`)]
+	rec := a.do("GET", src, nil)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Errorf("icon: status %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	for _, p := range []string{"/marketplace/assets/templates/website/template.yaml", "/marketplace/assets/templates/nothing/icon.svg"} {
+		if rec := a.do("GET", p, nil); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: status %d, want 404", p, rec.Code)
+		}
+	}
+}
+
+func TestTemplateCardParts(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
+	if want := "Sets up Starter repository, Your website, Gitea, Jenkins, ArgoCD, Argo Rollouts"; !strings.Contains(body, want) {
+		t.Errorf("the website card lacks %q", want)
+	}
+}

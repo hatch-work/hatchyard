@@ -433,6 +433,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// same for everyone, so they need no session and may be cached.
 	handle("GET /marketplace/assets/{recipe}/{file}", s.recipeAsset)
 	handle("GET /marketplace/assets/tools/{bundle}/{file}", s.toolAsset)
+	handle("GET /marketplace/assets/templates/{template}/{file}", s.templateAsset)
 	handle("GET /setup", s.setupPage)
 	handle("POST /setup", s.setupSubmit)
 	handle("GET /signin", s.signInPage)

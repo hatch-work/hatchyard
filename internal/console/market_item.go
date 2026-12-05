@@ -238,6 +238,9 @@ func (s *Server) cardOf(it marketItem, installID string) cardRow {
 			}
 		}
 	}
+	if ti, ok := it.(templateItem); ok {
+		c.Parts = append(c.Parts, ti.Platform()...)
+	}
 	return c
 }
 

@@ -48,7 +48,7 @@ const (
 // Gitea's other side.
 var platformOrder = []string{"registry", "jenkins", "gitea", "argocd"}
 
-var platformTitles = map[string]string{"registry": "Registry", "jenkins": "Jenkins", "gitea": "Gitea", "argocd": "ArgoCD"}
+var platformTitles = map[string]string{"registry": "Registry", "jenkins": "Jenkins", "gitea": "Gitea", "argocd": "ArgoCD", "rollouts": "Argo Rollouts"}
 
 // platformRoles says what each platform tool does, in words.
 var platformRoles = map[string]string{

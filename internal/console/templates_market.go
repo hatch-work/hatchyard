@@ -25,7 +25,7 @@ func (i templateItem) License() string           { return "" }
 func (i templateItem) Homepage() string          { return "" }
 func (i templateItem) Verified() bool            { return i.t.Verified() }
 func (i templateItem) Listing() *listing.Listing { return i.t.Listing }
-func (i templateItem) AssetPrefix() string       { return "" }
+func (i templateItem) AssetPrefix() string       { return "templates/" + i.t.Name + "/" }
 func (i templateItem) Title() string {
 	if i.t.Title != "" {
 		return i.t.Title
@@ -34,6 +34,24 @@ func (i templateItem) Title() string {
 }
 func (i templateItem) InstallPath(installID string) string {
 	return "/installs/" + installID + "/market/templates/" + url.PathEscape(i.t.Name) + "/install"
+}
+
+// builtTitle is what a template's built component is called in plain
+// words: the thing the person ends up with.
+func builtTitle(t *templates.Template) string {
+	if t.Category == "website" {
+		return "Your website"
+	}
+	return "Your app"
+}
+
+// Platform is the platform tools the template runs on, as people read them.
+func (i templateItem) Platform() []string {
+	var out []string
+	for _, n := range i.t.NeedsPlatform {
+		out = append(out, platformTitle(n))
+	}
+	return out
 }
 
 // toolWords says what each tool group gives the AI, in plain words.
@@ -64,7 +82,7 @@ func (i templateItem) Components() []component {
 			if c.Expose != nil {
 				note += " It gets a public address."
 			}
-			out = append(out, component{Name: c.Name, Title: c.Name, Role: kindApp, Note: note})
+			out = append(out, component{Name: c.Name, Title: builtTitle(i.t), Role: kindApp, Note: note})
 		default:
 			rec := i.all[c.Recipe]
 			title := c.Recipe
