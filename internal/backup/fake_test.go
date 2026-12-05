@@ -1,16 +1,15 @@
 package backup
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -20,128 +19,59 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 )
 
-// fakeS3 is an in-process S3 on 127.0.0.1 that keeps objects in memory and
-// checks every request's Signature Version 4 against the one key it knows.
-type fakeS3 struct {
-	t       *testing.T
-	srv     *httptest.Server
-	access  string
-	secret  string
-	region  string
-	mu      sync.Mutex
-	objects map[string][]byte
-	bucket  string
+// exitErr is a command that exited non-zero, as client-go reports it.
+type exitErr struct {
+	code int
+	msg  string
 }
 
-func newFakeS3(t *testing.T) *fakeS3 {
-	f := &fakeS3{t: t, access: "AKFAKEACCESS1234", secret: "fake-secret-key-0123456789", region: "fra1", objects: map[string][]byte{}, bucket: "backups"}
-	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
-	if !strings.HasPrefix(f.srv.Listener.Addr().String(), "127.0.0.1:") {
-		t.Fatalf("the fake S3 must listen on 127.0.0.1, not %s", f.srv.Listener.Addr())
-	}
-	t.Cleanup(f.srv.Close)
-	return f
+func (e *exitErr) Error() string {
+	return fmt.Sprintf("command terminated with exit code %d: %s", e.code, e.msg)
 }
-
-// target is a target pointing at the fake with its key.
-func (f *fakeS3) target() Target {
-	return Target{Endpoint: strings.TrimPrefix(f.srv.URL, "http://"), Bucket: f.bucket, Path: "stacks/s1", Region: f.region,
-		AccessKeyID: f.access, SecretAccessKey: f.secret, insecure: true}
-}
-
-func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
-	if !f.signedOK(r, body) {
-		w.WriteHeader(http.StatusForbidden)
-		io.WriteString(w, "<Error><Code>SignatureDoesNotMatch</Code></Error>")
-		return
-	}
-	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if bucket != f.bucket {
-		w.WriteHeader(http.StatusNotFound)
-		io.WriteString(w, "<Error><Code>NoSuchBucket</Code></Error>")
-		return
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	switch r.Method {
-	case http.MethodPut:
-		f.objects[key] = body
-	case http.MethodGet:
-		b, ok := f.objects[key]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Write(b)
-	case http.MethodDelete:
-		delete(f.objects, key)
-		w.WriteHeader(http.StatusNoContent)
-	default:
-		w.WriteHeader(http.StatusMethodNotAllowed)
-	}
-}
-
-// signedOK recomputes the request's signature from its own signed headers
-// with the fake's secret and compares, and checks the payload hash.
-func (f *fakeS3) signedOK(r *http.Request, body []byte) bool {
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential="+f.access+"/") {
-		return false
-	}
-	sum := sha256.Sum256(body)
-	if r.Header.Get("X-Amz-Content-Sha256") != hex.EncodeToString(sum[:]) {
-		return false
-	}
-	date, err := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))
-	if err != nil || time.Since(date) > 15*time.Minute {
-		return false
-	}
-	_, signedPart, _ := strings.Cut(auth, "SignedHeaders=")
-	signed, _, _ := strings.Cut(signedPart, ",")
-	// Rebuild the request with only the signed headers and sign it again.
-	re, _ := http.NewRequest(r.Method, "http://"+r.Host+r.URL.RequestURI(), nil)
-	for _, h := range strings.Split(signed, ";") {
-		if h != "host" && h != "x-amz-date" && h != "x-amz-content-sha256" {
-			re.Header.Set(h, r.Header.Get(h))
-		}
-	}
-	signV4(re, Target{AccessKeyID: f.access, SecretAccessKey: f.secret, Region: f.region}, hex.EncodeToString(sum[:]), date)
-	return re.Header.Get("Authorization") == auth
-}
+func (e *exitErr) ExitStatus() int { return e.code }
 
 // fakeSnap is a snapshot the fake restic keeps.
 type fakeSnap struct {
-	id, item, reason string
-	data             []byte
-	lie              int64
-	at               time.Time
+	id, host, item, reason, file string
+	data                         []byte
+	lie                          int64
+	at                           time.Time
 }
 
-// fakeCluster runs "restic" in memory: backup reads stdin and keeps it as
-// a snapshot, snapshots lists them as restic does, dump writes one back.
+// fakeCluster runs "restic" in memory in the backup namespace's session
+// pods, tar in the I/O pods over a fake file system, and the apps' dump
+// and restore commands.
 type fakeCluster struct {
-	mu         sync.Mutex
-	secrets    map[string]map[string][]byte // ns/name
-	policies   []*networkingv1.NetworkPolicy
-	pods       []*corev1.Pod
-	execs      [][]string
-	execStdin  []byte
-	dump       []byte // what the app's dump command writes
-	execErr    error
+	mu        sync.Mutex
+	secrets   map[string]map[string][]byte // ns/name
+	policies  []*networkingv1.NetworkPolicy
+	livePols  map[string]bool // ns/name
+	fences    []string
+	reach     []string // what WhoCanReach answers
+	pods      []*corev1.Pod
+	live      map[string]*corev1.Pod // ns/name
+	execs     [][]string
+	execStdin []byte
+	dump      []byte // what the app's dump command writes
+	execErr   error
+	// repoKey is the key the repository was made with ("" none yet).
+	repoKey    string
 	snaps      []fakeSnap
 	forgotten  []string
+	forgetErr  error
 	scaled     []string
+	scaleErr   error
 	n          int
 	failRestic map[string]error // by restic verb
 	sizeLie    int64            // added to a backup's reported size
+	// files is the volumes' contents: "<claim>/<path>" -> data.
+	files map[string]string
 }
 
 func newFakeCluster() *fakeCluster {
-	return &fakeCluster{secrets: map[string]map[string][]byte{}, dump: []byte("PGDMP fake dump"), failRestic: map[string]error{}}
+	return &fakeCluster{secrets: map[string]map[string][]byte{}, dump: []byte("PGDMP fake dump"), failRestic: map[string]error{},
+		live: map[string]*corev1.Pod{}, livePols: map[string]bool{}, files: map[string]string{}}
 }
-
-func (c *fakeCluster) EnsureNamespace(ctx context.Context, ns string) error { return nil }
 
 func (c *fakeCluster) SecretData(ctx context.Context, ns, name string) (map[string][]byte, error) {
 	c.mu.Lock()
@@ -167,16 +97,67 @@ func (c *fakeCluster) ApplyNetworkPolicy(ctx context.Context, np *networkingv1.N
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.policies = append(c.policies, np)
+	c.livePols[np.Namespace+"/"+np.Name] = true
 	return nil
+}
+
+func (c *fakeCluster) DeleteNetworkPolicy(ctx context.Context, ns, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.livePols, ns+"/"+name)
+	return nil
+}
+
+func (c *fakeCluster) FenceNamespace(ctx context.Context, ns string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fences = append(c.fences, ns)
+	return nil
+}
+
+func (c *fakeCluster) WhoCanReach(ctx context.Context, ns string, trusted []string) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reach, nil
 }
 
 func (c *fakeCluster) PodFor(ctx context.Context, ns, selector string) (string, error) {
 	return "pod-of-" + strings.ReplaceAll(selector, "=", "-"), nil
 }
 
+func (c *fakeCluster) StartPod(ctx context.Context, pod *corev1.Pod) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pods = append(c.pods, pod)
+	c.live[pod.Namespace+"/"+pod.Name] = pod
+	return pod.Name, nil
+}
+
+func (c *fakeCluster) DeletePod(ctx context.Context, ns, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.live, ns+"/"+name)
+	return nil
+}
+
 func (c *fakeCluster) Exec(ctx context.Context, ns, pod, container string, cmd []string, stdin io.Reader, stdout io.Writer) error {
 	c.mu.Lock()
 	c.execs = append(c.execs, cmd)
+	p := c.live[ns+"/"+pod]
+	c.mu.Unlock()
+	switch container {
+	case "restic":
+		if p == nil {
+			return errors.New("no such pod")
+		}
+		return c.restic(p, cmd[1:], stdin, stdout)
+	case "io":
+		if p == nil {
+			return errors.New("no such pod")
+		}
+		return c.tar(p, cmd, stdin, stdout)
+	}
+	c.mu.Lock()
 	err := c.execErr
 	dump := c.dump
 	c.mu.Unlock()
@@ -195,6 +176,15 @@ func (c *fakeCluster) Exec(ctx context.Context, ns, pod, container string, cmd [
 	return werr
 }
 
+func flagValue(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
 func tagValue(args []string, prefix string) string {
 	for i, a := range args {
 		if a == "--tag" && i+1 < len(args) && strings.HasPrefix(args[i+1], prefix) {
@@ -204,37 +194,66 @@ func tagValue(args []string, prefix string) string {
 	return ""
 }
 
-func (c *fakeCluster) RunPod(ctx context.Context, pod *corev1.Pod, stdin io.Reader, stdout io.Writer) error {
-	c.mu.Lock()
-	c.pods = append(c.pods, pod)
-	args := pod.Spec.Containers[0].Args
-	fail := c.failRestic[args[0]]
-	c.mu.Unlock()
+// podKey is the repository key the session pod's Secret holds.
+func (c *fakeCluster) podKey(p *corev1.Pod) string {
+	for _, e := range p.Spec.Containers[0].Env {
+		if e.Name == envPassword && e.ValueFrom != nil {
+			return string(c.secrets[p.Namespace+"/"+e.ValueFrom.SecretKeyRef.Name][envPassword])
+		}
+	}
+	return ""
+}
+
+func (c *fakeCluster) restic(p *corev1.Pod, args []string, stdin io.Reader, stdout io.Writer) error {
 	var in []byte
 	if stdin != nil {
 		in, _ = io.ReadAll(stdin)
 	}
-	if fail != nil {
-		return fail
+	// The output is written after the lock is let go: its reader may
+	// take the lock too.
+	var out bytes.Buffer
+	err := c.resticLocked(p, args, in, &out)
+	if _, werr := stdout.Write(out.Bytes()); err == nil {
+		err = werr
 	}
+	return err
+}
+
+func (c *fakeCluster) resticLocked(p *corev1.Pod, args []string, in []byte, stdout io.Writer) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if fail := c.failRestic[args[0]]; fail != nil {
+		return fail
+	}
+	key := c.podKey(p)
+	if args[0] == "init" {
+		if c.repoKey != "" {
+			return &exitErr{1, "repository master key and config already initialized"}
+		}
+		c.repoKey = key
+		return nil
+	}
+	if c.repoKey == "" {
+		return &exitErr{resticNoRepo, "repository does not exist"}
+	}
+	if key != c.repoKey {
+		return &exitErr{resticWrongKey, "wrong password or no key found"}
+	}
 	switch args[0] {
+	case "cat":
 	case "backup":
 		c.n++
 		id := fmt.Sprintf("%064x", c.n)
-		data := in
-		if stdin == nil {
-			data = []byte(strings.Join(args, " ")) // a files backup: the paths stand in for the data
-		}
-		c.snaps = append(c.snaps, fakeSnap{id: id, item: tagValue(args, "item="), reason: tagValue(args, "reason="), data: data, lie: c.sizeLie, at: time.Date(2026, 12, 5, 10, c.n, 0, 0, time.UTC)})
-		fmt.Fprintf(stdout, "{\"message_type\":\"status\",\"percent_done\":1}\n{\"message_type\":\"summary\",\"snapshot_id\":%q,\"total_bytes_processed\":%d}\n", id, int64(len(data))+c.sizeLie)
+		c.snaps = append(c.snaps, fakeSnap{id: id, host: flagValue(args, "--host"), item: tagValue(args, "item="), reason: tagValue(args, "reason="),
+			file: flagValue(args, "--stdin-filename"), data: in, lie: c.sizeLie, at: time.Date(2026, 12, 5, 10, c.n, 0, 0, time.UTC)})
+		fmt.Fprintf(stdout, "{\"message_type\":\"status\",\"percent_done\":1}\n{\"message_type\":\"summary\",\"snapshot_id\":%q,\"total_bytes_processed\":%d}\n", id, int64(len(in))+c.sizeLie)
 	case "snapshots":
-		item := tagValue(args, "item=")
-		var list []map[string]any
+		item, host := tagValue(args, "item="), flagValue(args, "--host")
+		list := []map[string]any{}
 		for _, s := range c.snaps {
-			if s.item == item {
-				list = append(list, map[string]any{"id": s.id, "time": s.at, "tags": []string{"item=" + s.item, "reason=" + s.reason},
+			if s.host == host && (item == "" || s.item == item) {
+				list = append(list, map[string]any{"id": s.id, "time": s.at, "paths": []string{"/" + s.file},
+					"tags":    []string{"item=" + s.item, "reason=" + s.reason},
 					"summary": map[string]any{"total_bytes_processed": int64(len(s.data)) + s.lie}})
 			}
 		}
@@ -242,25 +261,158 @@ func (c *fakeCluster) RunPod(ctx context.Context, pod *corev1.Pod, stdin io.Read
 		stdout.Write(b)
 	case "dump":
 		for _, s := range c.snaps {
-			if s.id == args[len(args)-2] || (args[1] == "--archive" && s.id == args[3]) {
+			if s.id == args[1] && "/"+s.file == args[2] {
 				stdout.Write(s.data)
 				return nil
 			}
 		}
-		return errors.New("no such snapshot")
+		return &exitErr{1, "no such snapshot or file"}
 	case "forget":
-		if len(args) == 3 && args[1] == "--prune" {
-			c.forgotten = append(c.forgotten, args[2])
+		if len(args) >= 3 && args[1] == "--prune" {
+			if c.forgetErr != nil {
+				return c.forgetErr
+			}
+			for _, id := range args[2:] {
+				c.forgotten = append(c.forgotten, id)
+				for i, s := range c.snaps {
+					if s.id == id {
+						c.snaps = append(c.snaps[:i], c.snaps[i+1:]...)
+						break
+					}
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// dirClaims maps an I/O pod's /data/<dir> mounts to their claims.
+func dirClaims(p *corev1.Pod) (map[string]string, map[string]bool) {
+	claims := map[string]string{}
+	for _, v := range p.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil {
+			claims[v.Name] = v.PersistentVolumeClaim.ClaimName
+		}
+	}
+	out, ro := map[string]string{}, map[string]bool{}
+	for _, m := range p.Spec.Containers[0].VolumeMounts {
+		if cl, ok := claims[m.Name]; ok {
+			dir := strings.TrimPrefix(m.MountPath, dataDir+"/")
+			out[dir] = cl
+			ro[dir] = m.ReadOnly
+		}
+	}
+	return out, ro
+}
+
+// excluded is busybox tar's --exclude: a relative pattern matches at any
+// component boundary, and a match covers what is under it.
+func excluded(name string, patterns []string) bool {
+	parts := strings.Split(name, "/")
+	for _, pat := range patterns {
+		np := len(strings.Split(pat, "/"))
+		for start := range parts {
+			for end := start + 1; end <= len(parts); end++ {
+				if end-start != np {
+					continue
+				}
+				if ok, _ := path.Match(pat, strings.Join(parts[start:end], "/")); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *fakeCluster) tar(p *corev1.Pod, cmd []string, stdin io.Reader, stdout io.Writer) error {
+	if cmd[0] != "tar" || cmd[4] != "-C" || cmd[5] != dataDir {
+		return &exitErr{1, "not a tar command the fake knows"}
+	}
+	dirs, ro := dirClaims(p)
+	var excludes, members []string
+	for i := 6; i < len(cmd); i++ {
+		switch cmd[i] {
+		case "--exclude":
+			excludes = append(excludes, cmd[i+1])
+			i++
+		case "-o":
+		default:
+			members = append(members, cmd[i])
+		}
+	}
+	under := func(name string) bool {
+		for _, m := range members {
+			if name == m || strings.HasPrefix(name, m+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	toFile := func(name string) (string, bool) {
+		dir, rest, _ := strings.Cut(name, "/")
+		cl, ok := dirs[dir]
+		return cl + "/" + rest, ok
+	}
+	switch cmd[1] {
+	case "-c":
+		c.mu.Lock()
+		var names []string
+		for dir, cl := range dirs {
+			for f := range c.files {
+				if rest, ok := strings.CutPrefix(f, cl+"/"); ok {
+					names = append(names, dir+"/"+rest)
+				}
+			}
+		}
+		sort.Strings(names)
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, n := range names {
+			if !under(n) || excluded(n, excludes) {
+				continue
+			}
+			f, _ := toFile(n)
+			data := c.files[f]
+			tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: int64(len(data))})
+			tw.Write([]byte(data))
+		}
+		tw.Close()
+		c.mu.Unlock()
+		_, err := stdout.Write(buf.Bytes())
+		return err
+	case "-x":
+		tr := tar.NewReader(stdin)
+		for {
+			h, err := tr.Next()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return &exitErr{1, "short read"}
+			}
+			b, _ := io.ReadAll(tr)
+			if !under(h.Name) {
+				continue
+			}
+			dir, _, _ := strings.Cut(h.Name, "/")
+			f, ok := toFile(h.Name)
+			if !ok || ro[dir] {
+				return &exitErr{1, "cannot create " + h.Name + ": read-only file system"}
+			}
+			c.mu.Lock()
+			c.files[f] = string(b)
+			c.mu.Unlock()
+		}
+	}
+	return &exitErr{1, "unknown tar mode"}
 }
 
 func (c *fakeCluster) ScaleDown(ctx context.Context, ns, selector string) (map[string]int32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.scaled = append(c.scaled, "down "+ns+" "+selector)
-	return map[string]int32{"app": 1}, nil
+	return map[string]int32{"Deployment/app": 1}, c.scaleErr
 }
 
 func (c *fakeCluster) ScaleTo(ctx context.Context, ns string, replicas map[string]int32) error {
@@ -270,17 +422,33 @@ func (c *fakeCluster) ScaleTo(ctx context.Context, ns string, replicas map[strin
 	return nil
 }
 
-// lastPod is the newest pod run with restic verb.
-func (c *fakeCluster) lastPod(t *testing.T, verb string) *corev1.Pod {
+// lastExec is the newest command run whose first argument is first (the
+// restic binary's verb when first is a restic verb).
+func (c *fakeCluster) lastExec(t *testing.T, first string) []string {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.execs) - 1; i >= 0; i-- {
+		e := c.execs[i]
+		if e[0] == first || (e[0] == resticBin && len(e) > 1 && e[1] == first) {
+			return e
+		}
+	}
+	t.Fatalf("no %s command was run", first)
+	return nil
+}
+
+// lastPod is the newest pod started in ns.
+func (c *fakeCluster) lastPod(t *testing.T, ns string) *corev1.Pod {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i := len(c.pods) - 1; i >= 0; i-- {
-		if c.pods[i].Spec.Containers[0].Args[0] == verb {
+		if c.pods[i].Namespace == ns {
 			return c.pods[i]
 		}
 	}
-	t.Fatalf("no %s pod was run", verb)
+	t.Fatalf("no pod was started in %s", ns)
 	return nil
 }
 

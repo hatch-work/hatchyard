@@ -20,6 +20,7 @@ func runRemove(args []string, io IO) int {
 	f.bind(fs)
 	purge := fs.Bool("purge", false, "also delete the tool's data and secrets")
 	yes := fs.Bool("yes", false, "with --purge, do not ask for confirmation")
+	noBackup := fs.Bool("no-backup", false, "with --purge, delete without taking a backup first, even when backups cannot be checked")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -27,13 +28,13 @@ func runRemove(args []string, io IO) int {
 	if len(pos) != 1 {
 		return fail2(io, "remove needs the name of one tool, for example: hatchyard remove gitea")
 	}
-	return exitCode(io, removeBundle(installContext, io, f.dir, pos[0], *purge, *yes))
+	return exitCode(io, removeBundle(installContext, io, f.dir, pos[0], *purge, *yes, *noBackup))
 }
 
 // removeBundle uninstalls one bundle, keeping its data unless purge, and
 // drops its record. With purge and not yes it asks the person to type the
 // name. hatchyard remove and the agent (always yes) both run it.
-func removeBundle(start ctxFunc, io IO, dir, name string, purge, yes bool) error {
+func removeBundle(start ctxFunc, io IO, dir, name string, purge, yes, noBackup bool) error {
 	env, err := openInstall(dir)
 	if err != nil {
 		return err
@@ -78,17 +79,20 @@ func removeBundle(start ctxFunc, io IO, dir, name string, purge, yes bool) error
 	if _, ok := env.cfg.Bundles[name]; !ok && !purge {
 		return fmt.Errorf("%s is not installed. See what is installed with: hatchyard status", name)
 	}
-	if purge {
+	for _, o := range env.installed() {
+		if m, _, err := env.catalog.Get(o); err == nil && o != name && slices.Contains(m.Requires, name) {
+			return fmt.Errorf("%s uses %s. Remove %s first.", o, name, o)
+		}
+	}
+	// A purge backs the tool up first, once it is sure to go ahead.
+	if purge && noBackup {
+		fmt.Fprintf(io.Stdout, "No backup of %s is taken first (--no-backup): once it is deleted, its data is gone for good unless an older backup holds it.\n", name)
+	} else if purge {
 		ctx, stop := start()
 		err := snapshotTool(ctx, dir, name, "pre-remove", true, func(s string) { fmt.Fprintln(io.Stdout, s) })
 		stop()
 		if err != nil {
 			return err
-		}
-	}
-	for _, o := range env.installed() {
-		if m, _, err := env.catalog.Get(o); err == nil && o != name && slices.Contains(m.Requires, name) {
-			return fmt.Errorf("%s uses %s. Remove %s first.", o, name, o)
 		}
 	}
 

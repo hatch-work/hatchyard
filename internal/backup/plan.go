@@ -59,9 +59,12 @@ type Item struct {
 }
 
 // Claim is one volume of a files item, and the paths in it to copy
-// (relative to its root; none means all of it).
+// (relative to its root; none means all of it). Dir is the volume's name
+// in the snapshot: the recipe's volume name or the tool's claim, so a
+// snapshot fits the same app on another box whatever the app is called.
 type Claim struct {
 	Name  string
+	Dir   string
 	Paths []string
 }
 
@@ -163,7 +166,7 @@ func recipeItem(r *recipes.Recipe, ns, name, id, title string) Item {
 		claim := name + "-v-" + v.Name // generate.volumeName
 		c := byVol[claim]
 		if c == nil {
-			c = &Claim{Name: claim}
+			c = &Claim{Name: claim, Dir: v.Name}
 			byVol[claim] = c
 		}
 		if rest == "" {
@@ -210,7 +213,7 @@ func ToolItem(m *bundles.Manifest) (Item, bool) {
 		it.Kind = KindFiles
 		it.User = b.Files.User
 		it.Exclude = b.Files.Exclude
-		it.Claims = []Claim{{Name: b.Files.Claim}}
+		it.Claims = []Claim{{Name: b.Files.Claim, Dir: b.Files.Claim}}
 	default:
 		return Item{}, false
 	}

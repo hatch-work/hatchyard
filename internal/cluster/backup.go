@@ -1,8 +1,9 @@
 package cluster
 
 // What backups need from the cluster (internal/backup.Cluster): Secrets,
-// a NetworkPolicy, exec into an app's pod, one-shot restic pods with their
-// stdin and stdout streamed, and scaling an app down and up for a restore.
+// network policies, the fenced backup namespace and who can reach it,
+// pods that wait for commands, exec with streamed stdin and stdout, and
+// scaling an app down and up for a restore.
 
 import (
 	"context"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -128,117 +130,220 @@ func (k *Kube) Exec(ctx context.Context, ns, pod, container string, cmd []string
 	err = ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: errOut})
 	if err != nil {
 		if msg := errOut.String(); msg != "" {
-			return fmt.Errorf("%v: %s", err, msg)
+			// %w keeps the exit status (ExitStatus) for the caller.
+			return fmt.Errorf("%w: %s", err, msg)
 		}
 		return err
 	}
 	return nil
 }
 
-// RunPod creates pod, streams stdin into it (when not nil) and its output
-// into stdout, waits for it to end and deletes it. A non-zero exit is an
-// error carrying the end of its error output.
-func (k *Kube) RunPod(ctx context.Context, pod *corev1.Pod, stdin io.Reader, stdout io.Writer) error {
+// StartPod creates pod and waits until it runs; it returns its name. A
+// pod that cannot start is deleted.
+func (k *Kube) StartPod(ctx context.Context, pod *corev1.Pod) (string, error) {
 	pods := k.typed.CoreV1().Pods(pod.Namespace)
 	created, err := pods.Create(ctx, pod, metav1.CreateOptions{FieldManager: fieldManager})
 	if err != nil {
-		return fmt.Errorf("could not start a backup pod in namespace %s: %w", pod.Namespace, err)
+		return "", fmt.Errorf("could not start a backup pod in namespace %s: %w", pod.Namespace, err)
 	}
 	name := created.Name
-	defer func() {
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		zero := int64(0)
-		_ = pods.Delete(dctx, name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
-	}()
+	fail := func(err error) (string, error) {
+		_ = k.DeletePod(ctx, pod.Namespace, name)
+		return "", err
+	}
 	started := time.Now()
-	running := func() (*corev1.Pod, error) {
-		for {
-			p, err := pods.Get(ctx, name, metav1.GetOptions{})
-			if err != nil {
-				return nil, err
-			}
-			switch p.Status.Phase {
-			case corev1.PodRunning, corev1.PodSucceeded, corev1.PodFailed:
-				return p, nil
-			}
-			for _, cs := range p.Status.ContainerStatuses {
-				if w := cs.State.Waiting; w != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff" || w.Reason == "CreateContainerConfigError") {
-					return nil, fmt.Errorf("the backup pod could not start: %s: %s", w.Reason, scrubLog(w.Message))
-				}
-			}
-			if time.Since(started) > backupPodStart {
-				return nil, errors.New("the backup pod did not start within 5 minutes")
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(k.poll):
-			}
-		}
-	}
-	if _, err := running(); err != nil {
-		return err
-	}
-	errOut := &tailBuffer{n: 2000}
-	if stdin != nil {
-		if k.cfg == nil {
-			return errors.New("this connection to the cluster cannot attach to pods")
-		}
-		req := k.typed.CoreV1().RESTClient().Post().Namespace(pod.Namespace).Resource("pods").Name(name).SubResource("attach").
-			VersionedParams(&corev1.PodAttachOptions{Container: pod.Spec.Containers[0].Name, Stdin: true, Stdout: true, Stderr: true}, scheme.ParameterCodec)
-		ex, err := remotecommand.NewSPDYExecutor(k.cfg, "POST", req.URL())
-		if err != nil {
-			return err
-		}
-		if err := ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: errOut}); err != nil {
-			return fmt.Errorf("the stream to the backup pod broke: %v %s", err, errOut.String())
-		}
-	}
-	// Wait for the end.
-	var done *corev1.Pod
 	for {
 		p, err := pods.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return err
+			return fail(err)
 		}
-		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
-			done = p
-			break
+		switch p.Status.Phase {
+		case corev1.PodRunning:
+			return name, nil
+		case corev1.PodSucceeded, corev1.PodFailed:
+			return fail(errors.New("the backup pod stopped as soon as it started"))
+		}
+		for _, cs := range p.Status.ContainerStatuses {
+			if w := cs.State.Waiting; w != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff" || w.Reason == "CreateContainerConfigError") {
+				return fail(fmt.Errorf("the backup pod could not start: %s: %s", w.Reason, scrubLog(w.Message)))
+			}
+		}
+		if time.Since(started) > backupPodStart {
+			return fail(errors.New("the backup pod did not start within 5 minutes"))
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fail(ctx.Err())
 		case <-time.After(k.poll):
 		}
 	}
-	if stdin == nil {
-		// Its output is its log; the two streams are not told apart there,
-		// so restic's JSON is read line by line by the caller.
-		rc, err := pods.GetLogs(name, &corev1.PodLogOptions{Container: pod.Spec.Containers[0].Name}).Stream(ctx)
-		if err != nil {
-			return fmt.Errorf("could not read the backup pod's output: %w", err)
-		}
-		var tee io.Writer = stdout
-		if done.Status.Phase == corev1.PodFailed {
-			tee = io.MultiWriter(stdout, errOut)
-		}
-		_, err = io.Copy(tee, rc)
-		rc.Close()
-		if err != nil {
-			return fmt.Errorf("could not read the backup pod's output: %w", err)
-		}
+}
+
+// DeletePod deletes pod ns/name at once; one that is not there is fine.
+func (k *Kube) DeletePod(ctx context.Context, ns, name string) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	zero := int64(0)
+	err := k.typed.CoreV1().Pods(ns).Delete(dctx, name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	if done.Status.Phase == corev1.PodFailed {
-		code := int32(-1)
-		for _, cs := range done.Status.ContainerStatuses {
-			if t := cs.State.Terminated; t != nil {
-				code = t.ExitCode
+	return err
+}
+
+// DeleteNetworkPolicy deletes ns/name; one that is not there is fine.
+func (k *Kube) DeleteNetworkPolicy(ctx context.Context, ns, name string) error {
+	err := k.typed.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// backupRoleLabel marks the backup pods (backup.RoleLabel); a pod in the
+// backup namespace without it is not ours.
+const (
+	backupRoleLabel = "hatchyard.dev/role"
+	backupRoleValue = "backup"
+	backupFence     = "hatchyard-backup-fence"
+)
+
+// FenceNamespace makes ns the backup namespace, or puts its fence back:
+// it enforces Pod Security restricted, holds no Role or RoleBinding (any
+// found is deleted, since nothing but the agent may act there), runs no
+// pod but backup pods (others are deleted), and the fence policy denies
+// every pod all traffic. The agent itself reaches it with the box's admin
+// kubeconfig, outside RBAC bindings in the namespace.
+func (k *Kube) FenceNamespace(ctx context.Context, ns string) error {
+	labels := map[string]string{
+		podSecurityEnforce:          "restricted",
+		podSecurityPrefix + "warn":  "restricted",
+		podSecurityPrefix + "audit": "restricted",
+		ManagedByLabel:              "hatchyard",
+	}
+	nss := k.typed.CoreV1().Namespaces()
+	got, err := nss.Get(ctx, ns, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		_, err = nss.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: labels}}, metav1.CreateOptions{FieldManager: fieldManager})
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		changed := false
+		if got.Labels == nil {
+			got.Labels = map[string]string{}
+		}
+		for k, v := range labels {
+			if got.Labels[k] != v {
+				got.Labels[k], changed = v, true
 			}
 		}
-		return fmt.Errorf("restic stopped with exit code %d: %s", code, errOut.String())
+		if changed {
+			if _, err := nss.Update(ctx, got, metav1.UpdateOptions{FieldManager: fieldManager}); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	rbac := k.typed.RbacV1()
+	bindings, err := rbac.RoleBindings(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, b := range bindings.Items {
+		if err := rbac.RoleBindings(ns).Delete(ctx, b.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	roles, err := rbac.Roles(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, r := range roles.Items {
+		if err := rbac.Roles(ns).Delete(ctx, r.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, p := range pods.Items {
+		if p.Labels[backupRoleLabel] != backupRoleValue {
+			if err := k.DeletePod(ctx, ns, p.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return k.ApplyNetworkPolicy(ctx, &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: backupFence, Namespace: ns, Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+		},
+	})
+}
+
+// reachChecks are what a service account must not be able to do in the
+// backup namespace: read its Secrets, or run anything there that could
+// mount them.
+var reachChecks = []authorizationv1.ResourceAttributes{
+	{Verb: "get", Resource: "secrets"},
+	{Verb: "list", Resource: "secrets"},
+	{Verb: "watch", Resource: "secrets"},
+	{Verb: "create", Resource: "pods"},
+	{Verb: "create", Resource: "pods", Subresource: "exec"},
+	{Verb: "create", Resource: "pods", Subresource: "attach"},
+	{Verb: "create", Group: "apps", Resource: "deployments"},
+	{Verb: "create", Group: "apps", Resource: "statefulsets"},
+	{Verb: "create", Group: "apps", Resource: "daemonsets"},
+	{Verb: "create", Group: "apps", Resource: "replicasets"},
+	{Verb: "create", Group: "batch", Resource: "jobs"},
+	{Verb: "create", Group: "batch", Resource: "cronjobs"},
+	{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "rolebindings"},
+}
+
+// WhoCanReach asks the API server, for every service account outside the
+// trusted namespaces, whether it may read Secrets or start or exec into
+// pods in ns, and lists those that may ("ns/name: what").
+func (k *Kube) WhoCanReach(ctx context.Context, ns string, trusted []string) ([]string, error) {
+	sas, err := k.typed.CoreV1().ServiceAccounts("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	skip := map[string]bool{}
+	for _, t := range trusted {
+		skip[t] = true
+	}
+	var out []string
+	for _, sa := range sas.Items {
+		if skip[sa.Namespace] {
+			continue
+		}
+		user := "system:serviceaccount:" + sa.Namespace + ":" + sa.Name
+		groups := []string{"system:serviceaccounts", "system:serviceaccounts:" + sa.Namespace, "system:authenticated"}
+		for _, chk := range reachChecks {
+			attrs := chk
+			attrs.Namespace = ns
+			res, err := k.typed.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
+				Spec: authorizationv1.SubjectAccessReviewSpec{User: user, Groups: groups, ResourceAttributes: &attrs},
+			}, metav1.CreateOptions{})
+			if err != nil {
+				return nil, fmt.Errorf("could not ask the cluster what %s/%s may do: %w", sa.Namespace, sa.Name, err)
+			}
+			if res.Status.Allowed {
+				what := chk.Verb + " " + chk.Resource
+				if chk.Subresource != "" {
+					what += "/" + chk.Subresource
+				}
+				out = append(out, sa.Namespace+"/"+sa.Name+" ("+what+")")
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // ScaleDown scales the Deployments and StatefulSets matching selector in

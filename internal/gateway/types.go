@@ -57,4 +57,5 @@ type (
 	BackupStatus      = model.BackupStatus
 	BackupItem        = model.BackupItem
 	BackupKey         = model.BackupKey
+	BackupSnapshot    = model.BackupSnapshot
 )

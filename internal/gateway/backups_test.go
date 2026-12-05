@@ -85,6 +85,9 @@ func TestBackupDBCopy(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == 200 && resp.ContentLength != int64(len(b)) {
+			t.Errorf("Content-Length %d, body %d bytes", resp.ContentLength, len(b))
+		}
 		return resp.StatusCode, b
 	}
 	if code, _ := get(h.operator); code != http.StatusForbidden {
@@ -98,7 +101,7 @@ func TestBackupDBCopy(t *testing.T) {
 
 func TestBackupRequestsInTheQueue(t *testing.T) {
 	h := newAppsHarness(t)
-	ok := map[string]any{"kind": "backup", "action": "restore", "set": map[string]string{"item": "app:0123456789abcdef0123456789abcdef", "snapshot": "deadbeef"}, "requested_by": "admin@example.com"}
+	ok := map[string]any{"kind": "backup", "action": "restore", "set": map[string]string{"item": "app:0123456789abcdef0123456789abcdef", "snapshot": strings.Repeat("d", 64)}, "requested_by": "admin@example.com"}
 	code, m, raw := h.do(t, h.operator, "POST", "/api/installs", ok)
 	if code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("queue restore: %d %s", code, raw)
@@ -115,6 +118,8 @@ func TestBackupRequestsInTheQueue(t *testing.T) {
 		"bad item":        {"kind": "backup", "action": "restore", "set": map[string]string{"item": "x;rm -rf"}},
 		"bad snapshot":    {"kind": "backup", "action": "restore", "set": map[string]string{"item": "gitea", "snapshot": "--delete"}},
 		"restore no item": {"kind": "backup", "action": "restore"},
+		"restore newest":  {"kind": "backup", "action": "restore", "set": map[string]string{"item": "gitea"}},
+		"short snapshot":  {"kind": "backup", "action": "restore", "set": map[string]string{"item": "gitea", "snapshot": "deadbeef"}},
 		"extra setting":   {"kind": "backup", "action": "now", "set": map[string]string{"path": "/"}},
 		"add as backup":   {"kind": "backup", "action": "add"},
 		"restore bundle":  {"kind": "bundle", "action": "restore", "bundle": "gitea"},

@@ -146,7 +146,23 @@ const (
 	keyEndpoint = "endpoint"
 	keyBucket   = "bucket"
 	keyPath     = "path"
+	// keyStack is the stack id the snapshots are kept under.
+	keyStack = "stack_id"
 )
+
+// stackIDRe is a stack id: the install id the stack's backups were set up
+// with, kept when the stack moves.
+var stackIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// ValidStackID reports whether s is shaped like a stack id.
+func ValidStackID(s string) bool { return stackIDRe.MatchString(s) }
+
+// secretWithStack is the backup Secret's data with the stack id.
+func (t Target) secretWithStack(repoKey, stackID string) map[string][]byte {
+	d := t.SecretData(repoKey)
+	d[keyStack] = []byte(stackID)
+	return d
+}
 
 // secretKeys are the keys a restic pod takes from the Secret.
 var secretKeys = []string{envRepository, envPassword, envAccessKey, envSecretKey, envRegion}

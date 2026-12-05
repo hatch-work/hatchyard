@@ -435,7 +435,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	case req.Action == "upgrade":
 		err = upgradeOne(start, runIO, a.dir, req.Bundle)
 	case req.Action == "remove":
-		err = removeBundle(start, runIO, a.dir, req.Bundle, req.Purge, true)
+		err = removeBundle(start, runIO, a.dir, req.Bundle, req.Purge, true, false)
 	}
 	close(quit)
 	wg.Wait()

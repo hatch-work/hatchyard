@@ -1,18 +1,12 @@
 package backup
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,7 +72,7 @@ func TestTargetParseAndRedaction(t *testing.T) {
 			t.Errorf("printing the target shows a key: %s", s)
 		}
 	}
-	back, key, err := TargetFromSecret(tg.SecretData(strings.Repeat("k", 43)))
+	back, key, err := TargetFromSecret(tg.secretWithStack(strings.Repeat("k", 43), "stack-1"))
 	if err != nil || back != tg || key != strings.Repeat("k", 43) {
 		t.Errorf("round trip: %v %v", back, err)
 	}
@@ -203,235 +197,5 @@ func TestPlan(t *testing.T) {
 		if ValidItemID(id) {
 			t.Errorf("%s accepted", id)
 		}
-	}
-}
-
-func newTestRunner(t *testing.T, c *fakeCluster) *Runner {
-	t.Helper()
-	r := &Runner{Cluster: c, Host: "install-1", Gateway: fakeGatewayDB{data: []byte("SQLite format 3\x00 fake")},
-		Lookup: func(ctx context.Context, host string) ([]net.IP, error) {
-			return []net.IP{net.ParseIP("203.0.113.7")}, nil
-		},
-		TempDir: t.TempDir()}
-	tg := Target{Endpoint: "fra1.digitaloceanspaces.com", Bucket: "bkt", Region: "fra1", AccessKeyID: "AKEXAMPLE123", SecretAccessKey: "secretsecret"}
-	if _, err := r.Setup(context.Background(), tg, strings.Repeat("a", 43)); err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-func pgItem(t *testing.T) Item {
-	items, err := AppItems(model.App{ID: appID, Name: "db", Recipe: "postgres", Namespace: "app-db"}, shipped(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return items[0]
-}
-
-func checkPodHardened(t *testing.T, c *fakeCluster, verb string, wantUser int64) {
-	t.Helper()
-	p := c.lastPod(t, verb)
-	ct := p.Spec.Containers[0]
-	if ct.Image != ResticImage || !strings.Contains(ct.Image, "@sha256:") {
-		t.Errorf("image %s", ct.Image)
-	}
-	sc := ct.SecurityContext
-	if !*sc.ReadOnlyRootFilesystem || *sc.AllowPrivilegeEscalation || len(sc.Capabilities.Drop) != 1 || *p.Spec.AutomountServiceAccountToken {
-		t.Errorf("pod not hardened: %+v", sc)
-	}
-	if *sc.RunAsUser != wantUser || (wantUser != 0 && !*sc.RunAsNonRoot) {
-		t.Errorf("user %d, want %d", *sc.RunAsUser, wantUser)
-	}
-	if p.Labels[RoleLabel] != RoleValue {
-		t.Error("backup pods carry the role label the network policy selects")
-	}
-	for _, e := range ct.Env {
-		if e.Value != "" && (strings.Contains(e.Value, "secretsecret") || strings.Contains(e.Value, strings.Repeat("a", 43))) {
-			t.Errorf("a secret is in the pod spec as a plain value: %s", e.Name)
-		}
-	}
-}
-
-func TestBackupHook(t *testing.T) {
-	c := newFakeCluster()
-	r := newTestRunner(t, c)
-	it := pgItem(t)
-	snap, err := r.Backup(context.Background(), it, "scheduled")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Bytes != int64(len(c.dump)) || c.snaps[len(c.snaps)-1].item != it.ID || string(c.snaps[len(c.snaps)-1].data) != string(c.dump) {
-		t.Errorf("snapshot %+v, kept %+v", snap, c.snaps)
-	}
-	if !slices.Equal(c.execs[0], it.Command) {
-		t.Errorf("exec %v", c.execs[0])
-	}
-	p := c.lastPod(t, "backup")
-	args := strings.Join(p.Spec.Containers[0].Args, " ")
-	for _, want := range []string{"--stdin --stdin-filename postgres.dump", "--tag item=app:" + appID, "--tag reason=scheduled", "--host install-1"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("args %q lack %q", args, want)
-		}
-	}
-	if p.Namespace != Namespace || !p.Spec.Containers[0].Stdin {
-		t.Errorf("pod in %s, stdin %v", p.Namespace, p.Spec.Containers[0].Stdin)
-	}
-	checkPodHardened(t, c, "backup", resticUser)
-	np := c.policies[len(c.policies)-1]
-	if np.Namespace != Namespace || np.Spec.Egress[1].To[0].IPBlock.CIDR != "203.0.113.7/32" || np.Spec.Egress[1].Ports[0].Port.IntVal != 443 {
-		t.Errorf("network policy %+v", np.Spec)
-	}
-
-	// A dump that fails half way: the error is the dump's, and the
-	// half snapshot is forgotten.
-	c.execErr = errors.New("pg_dump: connection lost")
-	_, err = r.Backup(context.Background(), it, "scheduled")
-	if err == nil || !strings.Contains(err.Error(), "dump of db failed") {
-		t.Fatalf("failed dump: %v", err)
-	}
-	if len(c.forgotten) != 1 || c.forgotten[0] != c.snaps[len(c.snaps)-1].id {
-		t.Errorf("the half snapshot was not forgotten: %v", c.forgotten)
-	}
-}
-
-func TestBackupFilesAndGateway(t *testing.T) {
-	c := newFakeCluster()
-	r := newTestRunner(t, c)
-	it := Item{ID: "jenkins", Title: "Jenkins", Namespace: "jenkins", Kind: KindFiles, User: 1000, Claims: []Claim{{Name: "jenkins"}}, Exclude: []string{"workspace"}}
-	if _, err := r.Backup(context.Background(), it, "manual"); err != nil {
-		t.Fatal(err)
-	}
-	p := c.lastPod(t, "backup")
-	args := strings.Join(p.Spec.Containers[0].Args, " ")
-	if p.Namespace != "jenkins" || !strings.Contains(args, "--exclude /data/jenkins/workspace") || !strings.HasSuffix(args, "-- /data/jenkins") {
-		t.Errorf("files pod in %s with %q", p.Namespace, args)
-	}
-	if !p.Spec.Volumes[2].PersistentVolumeClaim.ReadOnly || !p.Spec.Containers[0].VolumeMounts[2].ReadOnly {
-		t.Error("a backup reads volumes read-only")
-	}
-	if p.Spec.Containers[0].Env[2].ValueFrom.SecretKeyRef.Name != RunSecretName {
-		t.Error("a files pod reads the run's copy of the settings")
-	}
-	if _, left := c.secrets["jenkins/"+RunSecretName]; left {
-		t.Error("the run's copy of the settings was left in the namespace")
-	}
-	checkPodHardened(t, c, "backup", 1000)
-
-	gw := GatewayItem()
-	if _, err := r.Backup(context.Background(), gw, "scheduled"); err == nil || !strings.Contains(err.Error(), "master key") {
-		t.Fatalf("no master key: %v", err)
-	}
-	c.secrets["hatchyard/hatchyard-master-key"] = map[string][]byte{"key": []byte("0123456789abcdef0123456789abcdef")}
-	if _, err := r.Backup(context.Background(), gw, "scheduled"); err != nil {
-		t.Fatal(err)
-	}
-	tr := tar.NewReader(bytes.NewReader(c.snaps[len(c.snaps)-1].data))
-	var names []string
-	for {
-		h, err := tr.Next()
-		if err != nil {
-			break
-		}
-		b, _ := io.ReadAll(tr)
-		names = append(names, h.Name+"="+string(b))
-	}
-	if len(names) != 2 || !strings.HasPrefix(names[0], "gateway.db=SQLite") || names[1] != "master.key=0123456789abcdef0123456789abcdef" {
-		t.Errorf("gateway tar %v", names)
-	}
-}
-
-func TestRestore(t *testing.T) {
-	c := newFakeCluster()
-	r := newTestRunner(t, c)
-	it := pgItem(t)
-	first, err := r.Backup(context.Background(), it, "scheduled")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.dump = []byte("PGDMP newer")
-	undo, err := r.Restore(context.Background(), it, first.ID[:12])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(c.execStdin) != "PGDMP fake dump" {
-		t.Errorf("the restore command got %q", c.execStdin)
-	}
-	if !slices.Equal(c.execs[len(c.execs)-1], it.Restore) {
-		t.Errorf("restore exec %v", c.execs[len(c.execs)-1])
-	}
-	if c.snaps[len(c.snaps)-1].reason != "pre-restore" || undo.ID != c.snaps[len(c.snaps)-1].id {
-		t.Error("no pre-restore snapshot was taken first")
-	}
-	if _, err := r.Restore(context.Background(), it, "zz;rm"); err == nil {
-		t.Error("a malformed snapshot id was accepted")
-	}
-
-	files := Item{ID: "app:" + appID, Title: "status", Namespace: "app-status", Kind: KindFiles, Selector: "hatchyard.dev/app=status", Claims: []Claim{{Name: "status-v-data"}}}
-	if _, err := r.Backup(context.Background(), files, "scheduled"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Restore(context.Background(), files, ""); err != nil {
-		t.Fatal(err)
-	}
-	if len(c.scaled) != 2 || !strings.HasPrefix(c.scaled[0], "down app-status") || !strings.HasPrefix(c.scaled[1], "up app-status") {
-		t.Errorf("scaling %v", c.scaled)
-	}
-	p := c.lastPod(t, "restore")
-	args := strings.Join(p.Spec.Containers[0].Args, " ")
-	if !strings.Contains(args, ":/data/status-v-data --target /restore/status-v-data --delete") || p.Spec.Volumes[2].PersistentVolumeClaim.ReadOnly {
-		t.Errorf("restore pod %q", args)
-	}
-
-	gitea := Item{ID: "gitea", Title: "Gitea", Kind: KindHook, Command: []string{"gitea", "dump"}, Name: "gitea-dump.tar"}
-	if _, err := r.Restore(context.Background(), gitea, ""); err == nil || !strings.Contains(err.Error(), "--to-file") {
-		t.Errorf("gitea restore: %v", err)
-	}
-	var saved bytes.Buffer
-	if _, err := r.SaveTo(context.Background(), it, first.ID, &saved); err != nil || saved.String() != "PGDMP fake dump" {
-		t.Errorf("save to file: %q %v", saved.String(), err)
-	}
-}
-
-func TestScheduledAndVerify(t *testing.T) {
-	c := newFakeCluster()
-	r := newTestRunner(t, c)
-	c.secrets["hatchyard/hatchyard-master-key"] = map[string][]byte{"key": []byte("k")}
-	items := []Item{pgItem(t), GatewayItem()}
-	var st model.BackupStatus
-	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	sched := Schedule{Minute: 7, PruneEvery: 24 * time.Hour, VerifyEvery: 7 * 24 * time.Hour}
-	if failed := r.Scheduled(context.Background(), items, &st, sched, func() time.Time { return now }); failed != 0 {
-		t.Fatalf("failed %d: %+v", failed, st)
-	}
-	if !st.Configured || st.Target != "bucket bkt at fra1.digitaloceanspaces.com" || len(st.Items) != 2 || st.Items[0].LastGood.IsZero() ||
-		st.Items[0].LastVerified.IsZero() || st.LastPrune.IsZero() || !st.NextRun.Equal(now.Add(7*time.Minute)) {
-		t.Errorf("status %+v", st)
-	}
-	if strings.Contains(fmt.Sprintf("%+v", st), "secretsecret") || strings.Contains(fmt.Sprintf("%+v", st), strings.Repeat("a", 43)) {
-		t.Error("the status holds a secret")
-	}
-
-	// A test restore that gives back fewer bytes than went in fails.
-	c.sizeLie = 5
-	r.Backup(context.Background(), items[0], "scheduled")
-	if _, err := r.Verify(context.Background(), items[0]); err == nil || !strings.Contains(err.Error(), "went in") {
-		t.Errorf("verify: %v", err)
-	}
-
-	// The status file round-trips, privately.
-	dir := t.TempDir()
-	if err := SaveStatus(dir, st); err != nil {
-		t.Fatal(err)
-	}
-	back, err := LoadStatus(dir)
-	if err != nil || len(back.Items) != 2 || back.Items[0].ID != st.Items[0].ID {
-		t.Errorf("status file: %+v %v", back, err)
-	}
-}
-
-func TestNotConfigured(t *testing.T) {
-	r := &Runner{Cluster: newFakeCluster(), Host: "h"}
-	if _, err := r.Backup(context.Background(), GatewayItem(), "manual"); !errors.Is(err, ErrNotConfigured) {
-		t.Errorf("got %v", err)
 	}
 }

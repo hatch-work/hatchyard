@@ -14,13 +14,33 @@ type BackupStatus struct {
 	Target string `json:"target,omitempty"`
 	// KeyFingerprint names the repository key without giving it away, so
 	// an admin can tell which saved key opens these backups.
-	KeyFingerprint string       `json:"key_fingerprint,omitempty"`
-	NextRun        time.Time    `json:"next_run,omitzero"`
-	LastPrune      time.Time    `json:"last_prune,omitzero"`
-	LastCheck      time.Time    `json:"last_check,omitzero"`
-	CheckError     string       `json:"check_error,omitempty"`
-	Items          []BackupItem `json:"items"`
-	ReportedAt     time.Time    `json:"reported_at,omitzero"`
+	KeyFingerprint string    `json:"key_fingerprint,omitempty"`
+	NextRun        time.Time `json:"next_run,omitzero"`
+	LastPrune      time.Time `json:"last_prune,omitzero"`
+	LastCheck      time.Time `json:"last_check,omitzero"`
+	CheckError     string    `json:"check_error,omitempty"`
+	// StackID names this stack's snapshots in the repository. It stays
+	// the same when the stack moves to a new box, so the new box can find
+	// them (hatchyard backup restore --from-stack).
+	StackID string `json:"stack_id,omitempty"`
+	// Incomplete are snapshots a failed backup left that could not be
+	// deleted yet; they are never offered for a restore and are deleted
+	// at the next run.
+	Incomplete []string     `json:"incomplete,omitempty"`
+	Items      []BackupItem `json:"items"`
+	ReportedAt time.Time    `json:"reported_at,omitzero"`
+}
+
+// BackupSnapshot is one saved copy of an item, as an admin picks it for a
+// restore.
+type BackupSnapshot struct {
+	ID    string    `json:"id"`
+	Time  time.Time `json:"time"`
+	Bytes int64     `json:"bytes"`
+	// Reason is scheduled, manual, pre-upgrade, pre-remove or
+	// pre-restore: a pre-restore copy is what an item held just before a
+	// restore, kept so the restore can be undone.
+	Reason string `json:"reason"`
 }
 
 // BackupItem is one thing backed up on its own: an app, a platform tool or
@@ -47,11 +67,16 @@ type BackupItem struct {
 	// yet (Gitea's dump, the gateway): its snapshot can still be saved to
 	// a file on the box.
 	Restorable bool `json:"restorable"`
+	// Snapshots are the item's newest snapshots, newest first, to pick
+	// one for a restore; pre-restore copies are among them, marked by
+	// their reason.
+	Snapshots []BackupSnapshot `json:"snapshots,omitempty"`
 }
 
 // BackupKey is the stack's repository key on its one-time way from the box
-// to the console's vault.
+// to the console's vault, with the stack id its snapshots are kept under.
 type BackupKey struct {
 	Key         string `json:"key"`
 	Fingerprint string `json:"fingerprint"`
+	StackID     string `json:"stack_id,omitempty"`
 }

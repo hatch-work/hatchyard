@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,6 +59,15 @@ func (c *Client) BackupDB(ctx context.Context, w io.Writer) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("the gateway could not copy its database (status %d)", resp.StatusCode)
 	}
-	_, err = io.Copy(w, resp.Body)
-	return err
+	if resp.ContentLength < 0 {
+		return errors.New("the gateway did not say how long its database copy is, so a cut copy could not be told from a whole one")
+	}
+	n, err := io.Copy(w, resp.Body)
+	if err != nil {
+		return fmt.Errorf("the gateway's database copy broke off: %w", err)
+	}
+	if n != resp.ContentLength {
+		return fmt.Errorf("the gateway's database copy is %d bytes, not the %d it said", n, resp.ContentLength)
+	}
+	return nil
 }

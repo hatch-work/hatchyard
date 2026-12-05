@@ -47,8 +47,9 @@ func (s *Store) BackupStatus() (model.BackupStatus, error) {
 // Snapshot writes a consistent copy of the whole database to w while the
 // gateway keeps running: VACUUM INTO a private file in dir, which SQLite
 // reads inside one read transaction, then that file is streamed and
-// deleted.
-func (s *Store) Snapshot(ctx context.Context, dir string, w io.Writer) error {
+// deleted. size, when not nil, is told the copy's length before it is
+// written, so a receiver can tell a whole copy from a cut one.
+func (s *Store) Snapshot(ctx context.Context, dir string, w io.Writer, size func(int64)) error {
 	tmp, err := os.MkdirTemp(dir, "hatchyard-db-copy-")
 	if err != nil {
 		return fmt.Errorf("could not make room for the database copy: %w", err)
@@ -63,6 +64,16 @@ func (s *Store) Snapshot(ctx context.Context, dir string, w io.Writer) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(w, f)
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if size != nil {
+		size(fi.Size())
+	}
+	n, err := io.Copy(w, f)
+	if err == nil && n != fi.Size() {
+		err = errors.New("the database copy changed size while it was sent")
+	}
 	return err
 }

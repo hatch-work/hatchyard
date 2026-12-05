@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -20,17 +21,26 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
+type cliSnap struct {
+	id, host, item, reason, file string
+	data                         []byte
+}
+
+type cliExit int
+
+func (e cliExit) Error() string   { return fmt.Sprintf("command terminated with exit code %d", int(e)) }
+func (e cliExit) ExitStatus() int { return int(e) }
+
 // backupFakeCluster runs "restic" in memory for the CLI tests.
 type backupFakeCluster struct {
 	mu      sync.Mutex
 	secrets map[string]map[string][]byte
-	n       int
-	args    [][]string
+	snaps   []cliSnap
 	stdin   []byte
 	inited  bool
+	reach   []string
 }
 
-func (c *backupFakeCluster) EnsureNamespace(context.Context, string) error { return nil }
 func (c *backupFakeCluster) SecretData(_ context.Context, ns, name string) (map[string][]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -51,50 +61,103 @@ func (c *backupFakeCluster) DeleteSecret(_ context.Context, ns, name string) err
 func (c *backupFakeCluster) ApplyNetworkPolicy(context.Context, *networkingv1.NetworkPolicy) error {
 	return nil
 }
+func (c *backupFakeCluster) DeleteNetworkPolicy(context.Context, string, string) error { return nil }
+func (c *backupFakeCluster) FenceNamespace(context.Context, string) error              { return nil }
+func (c *backupFakeCluster) WhoCanReach(context.Context, string, []string) ([]string, error) {
+	return c.reach, nil
+}
 func (c *backupFakeCluster) PodFor(context.Context, string, string) (string, error) {
 	return "pod", nil
 }
-func (c *backupFakeCluster) Exec(_ context.Context, _, _, _ string, _ []string, stdin io.Reader, stdout io.Writer) error {
-	if stdin != nil {
-		b, _ := io.ReadAll(stdin)
-		c.mu.Lock()
-		c.stdin = b
-		c.mu.Unlock()
-		return nil
-	}
-	_, err := stdout.Write([]byte("DUMP"))
-	return err
+func (c *backupFakeCluster) StartPod(_ context.Context, p *corev1.Pod) (string, error) {
+	return p.Name, nil
 }
-func (c *backupFakeCluster) RunPod(_ context.Context, p *corev1.Pod, stdin io.Reader, stdout io.Writer) error {
-	if stdin != nil {
-		io.Copy(io.Discard, stdin)
+func (c *backupFakeCluster) DeletePod(context.Context, string, string) error { return nil }
+
+func argAfter(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
 	}
-	args := p.Spec.Containers[0].Args
+	return ""
+}
+
+func tagOf(args []string, prefix string) string {
+	for i, a := range args {
+		if a == "--tag" && i+1 < len(args) && strings.HasPrefix(args[i+1], prefix) {
+			return strings.TrimPrefix(args[i+1], prefix)
+		}
+	}
+	return ""
+}
+
+func (c *backupFakeCluster) Exec(_ context.Context, ns, _, container string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+	var in []byte
+	if stdin != nil {
+		in, _ = io.ReadAll(stdin)
+	}
+	if container != "restic" {
+		if stdin != nil {
+			c.mu.Lock()
+			c.stdin = in
+			c.mu.Unlock()
+			return nil
+		}
+		_, err := stdout.Write([]byte("DUMP"))
+		return err
+	}
+	args := cmd[1:]
+	var out bytes.Buffer
 	c.mu.Lock()
-	c.args = append(c.args, args)
-	c.n++
-	n := c.n
-	c.mu.Unlock()
 	switch args[0] {
 	case "cat":
 		if !c.inited {
-			return fmt.Errorf("restic stopped with exit code 10: repository does not exist")
+			c.mu.Unlock()
+			return cliExit(10)
 		}
 	case "init":
 		c.inited = true
 	case "backup":
-		fmt.Fprintf(stdout, `{"message_type":"summary","snapshot_id":"%064x","total_bytes_processed":4}`+"\n", n)
+		id := fmt.Sprintf("%064x", len(c.snaps)+1)
+		c.snaps = append(c.snaps, cliSnap{id: id, host: argAfter(args, "--host"), item: tagOf(args, "item="), reason: tagOf(args, "reason="), file: argAfter(args, "--stdin-filename"), data: in})
+		fmt.Fprintf(&out, `{"message_type":"summary","snapshot_id":%q,"total_bytes_processed":%d}`+"\n", id, len(in))
 	case "snapshots":
-		fmt.Fprintf(stdout, `[{"id":"%064x","time":"2026-12-05T10:00:00Z","tags":["reason=scheduled"],"summary":{"total_bytes_processed":4}}]`, 1)
+		list := []map[string]any{}
+		for i, s := range c.snaps {
+			if s.host == argAfter(args, "--host") && (tagOf(args, "item=") == "" || tagOf(args, "item=") == s.item) {
+				list = append(list, map[string]any{"id": s.id, "time": time.Date(2026, 12, 5, 10, i, 0, 0, time.UTC), "paths": []string{"/" + s.file},
+					"tags": []string{"item=" + s.item, "reason=" + s.reason}, "summary": map[string]any{"total_bytes_processed": len(s.data)}})
+			}
+		}
+		b, _ := json.Marshal(list)
+		out.Write(b)
 	case "dump":
-		stdout.Write([]byte("DUMP"))
+		for _, s := range c.snaps {
+			if s.id == args[1] {
+				out.Write(s.data)
+			}
+		}
 	}
-	return nil
+	c.mu.Unlock()
+	_, err := stdout.Write(out.Bytes())
+	return err
 }
 func (c *backupFakeCluster) ScaleDown(context.Context, string, string) (map[string]int32, error) {
 	return map[string]int32{"Deployment/x": 1}, nil
 }
 func (c *backupFakeCluster) ScaleTo(context.Context, string, map[string]int32) error { return nil }
+
+func (c *backupFakeCluster) snapOf(item string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.snaps) - 1; i >= 0; i-- {
+		if c.snaps[i].item == item && c.snaps[i].reason != "pre-restore" {
+			return c.snaps[i].id
+		}
+	}
+	return ""
+}
 
 type backupFakeGateway struct {
 	mu      sync.Mutex
@@ -199,25 +262,63 @@ func TestBackupSetupNowStatus(t *testing.T) {
 	}
 
 	// Restore needs --yes, and takes a snapshot first.
-	if code, _, errOut := run(t, "backup", "restore", "app:0123456789abcdef0123456789abcdef", "--config-dir", dir); code == 0 || !strings.Contains(errOut, "--yes") {
+	if code, _, errOut := run(t, "backup", "restore", "app:0123456789abcdef0123456789abcdef", "--snapshot", "deadbeef", "--config-dir", dir); code == 0 || !strings.Contains(errOut, "--yes") {
 		t.Fatalf("restore without --yes: %d %s", code, errOut)
 	}
-	code, out, errOut = run(t, "backup", "restore", "app:0123456789abcdef0123456789abcdef", "--yes", "--config-dir", dir)
+	// It never picks a snapshot by itself.
+	if code, _, errOut := run(t, "backup", "restore", "app:0123456789abcdef0123456789abcdef", "--yes", "--config-dir", dir); code == 0 || !strings.Contains(errOut, "--snapshot") {
+		t.Fatalf("restore without a snapshot: %d %s", code, errOut)
+	}
+	pg := c.snapOf("app:0123456789abcdef0123456789abcdef")
+	code, out, errOut = run(t, "backup", "restore", "app:0123456789abcdef0123456789abcdef", "--snapshot", pg[:12], "--yes", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "To undo it") || string(c.stdin) != "DUMP" {
 		t.Fatalf("restore: %d %s %s stdin %q", code, out, errOut, c.stdin)
 	}
+	code, out, _ = run(t, "backup", "list", "app:0123456789abcdef0123456789abcdef", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "pre-restore copy") || !strings.Contains(out, pg[:8]) {
+		t.Fatalf("list:\n%s", out)
+	}
 	file := filepath.Join(dir, "gitea.tar")
-	code, out, errOut = run(t, "backup", "restore", "gitea", "--to-file", file, "--config-dir", dir)
+	gs := c.snapOf("gitea")
+	code, out, errOut = run(t, "backup", "restore", "gitea", "--snapshot", gs, "--to-file", file, "--config-dir", dir)
 	if b, _ := os.ReadFile(file); code != 0 || string(b) != "DUMP" {
 		t.Fatalf("to-file: %d %s %s", code, out, errOut)
 	}
-	if code, _, _ := run(t, "backup", "restore", "gitea", "--to-file", file, "--config-dir", dir); code == 0 {
+	if code, _, _ := run(t, "backup", "restore", "gitea", "--snapshot", gs, "--to-file", file, "--config-dir", dir); code == 0 {
 		t.Error("--to-file overwrote a file")
+	}
+
+	// Setting up again without the key would start over with a new key:
+	// it is refused unless asked for.
+	if code, _, errOut := run(t, "backup", "setup", "--config-dir", dir, "--target", writeTarget(t, dir)); code == 0 || !strings.Contains(errOut, "--replace") {
+		t.Fatalf("setup again: %d %s", code, errOut)
+	}
+	keyFile := filepath.Join(dir, "key")
+	os.WriteFile(keyFile, []byte(g.keys[0].Key+"\n"), 0o600)
+	code, out, errOut = run(t, "backup", "setup", "--config-dir", dir, "--target", writeTarget(t, dir), "--key-file", keyFile)
+	if code != 0 || !strings.Contains(out, "Opened the backups already in") || strings.Contains(out, "shown only this once") {
+		t.Fatalf("setup with the key: %d %s %s", code, out, errOut)
+	}
+	if g.keys[1].StackID != "install-1" {
+		t.Errorf("the console gets no stack id: %+v", g.keys[1])
+	}
+}
+
+func TestPurgeRefusedWhenBackupsCannotBeChecked(t *testing.T) {
+	dir := t.TempDir()
+	var logs []string
+	log := func(s string) { logs = append(logs, s) }
+	err := realSnapshotTool(context.Background(), dir, "jenkins", "pre-remove", true, log)
+	if err == nil || !strings.Contains(err.Error(), "nothing was deleted") || !strings.Contains(err.Error(), "--no-backup") {
+		t.Fatalf("purge: %v", err)
+	}
+	if err := realSnapshotTool(context.Background(), dir, "jenkins", "pre-upgrade", false, log); err != nil {
+		t.Fatalf("an upgrade is not stopped: %v", err)
 	}
 }
 
 func TestAgentBackupRoundAndRequests(t *testing.T) {
-	dir, _, g := withFakeBackups(t)
+	dir, c, g := withFakeBackups(t)
 	a := &agent{dir: dir, out: io.Discard, errOut: io.Discard}
 
 	// Not set up: the agent says so to the gateway and looks again in an hour.
@@ -250,7 +351,11 @@ func TestAgentBackupRoundAndRequests(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	ok := gateway.InstallRequest{Kind: "backup", Action: "restore", Bundle: gateway.BackupBundle, Set: map[string]string{"item": "app:0123456789abcdef0123456789abcdef"}}
+	if a.check(gateway.InstallRequest{Kind: "backup", Action: "restore", Bundle: gateway.BackupBundle, Set: map[string]string{"item": "app:0123456789abcdef0123456789abcdef"}}) == "" {
+		t.Error("a restore without a snapshot was accepted")
+	}
+	ok := gateway.InstallRequest{Kind: "backup", Action: "restore", Bundle: gateway.BackupBundle,
+		Set: map[string]string{"item": "app:0123456789abcdef0123456789abcdef", "snapshot": c.snapOf("app:0123456789abcdef0123456789abcdef")}}
 	if r := a.check(ok); r != "" {
 		t.Fatalf("a good restore was refused: %s", r)
 	}

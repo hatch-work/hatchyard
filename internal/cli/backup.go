@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -214,6 +215,7 @@ func backupSetup(args []string, io IO) int {
 	f.bind(fs)
 	targetFile := fs.String("target", "", "the target file: endpoint, bucket, path, region, access_key_id, secret_access_key (mode 0600)")
 	keyFile := fs.String("key-file", "", "a file holding an existing repository key, to open backups made before (a new box, a move)")
+	replace := fs.Bool("replace", false, "replace backups already set up on this box with a new target and a new key")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -239,32 +241,38 @@ func backupSetup(args []string, io IO) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	fmt.Fprintf(io.Stdout, "Checking that %s takes a file…\n", t)
-	if err := probeTarget(ctx, t); err != nil {
-		return fail(io, err)
-	}
 	env, unlock, err := openBackup(f.dir, io, false)
 	if err != nil {
 		return fail(io, err)
 	}
 	defer unlock()
-	created, err := env.runner.Setup(ctx, t, key)
+	// Settings already on the box keep their stack id; replacing them
+	// with a new key is said out loud.
+	if err := env.runner.Load(ctx); err == nil && !brought && !*replace {
+		return fail(io, fmt.Errorf("backups are already set up on this stack, to %s. To open them again give their key with --key-file; to start new backups with a new key instead, add --replace (the old backups stay where they are, readable with the old key)", env.runner.Target()))
+	} else if err != nil && !errors.Is(err, backup.ErrNotConfigured) {
+		return fail(io, err)
+	}
+	fmt.Fprintf(io.Stdout, "Checking that %s takes a file…\n", t)
+	if err := probeTarget(ctx, t); err != nil {
+		return fail(io, err)
+	}
+	created, err := env.runner.Setup(ctx, t, key, "")
 	if err != nil {
 		return fail(io, err)
 	}
-	fp := backup.Fingerprint(key)
+	fp, stack := backup.Fingerprint(key), env.runner.StackID()
 	switch {
 	case brought && created:
 		fmt.Fprintf(io.Stdout, "Backups are set up in %s with the key you brought (fingerprint %s).\n", t, fp)
 	case brought:
 		fmt.Fprintf(io.Stdout, "Opened the backups already in %s with the key you brought (fingerprint %s).\n", t, fp)
-	case !created:
-		fmt.Fprintf(io.Stdout, "Opened the backups already in %s.\n", t)
 	default:
 		fmt.Fprintf(io.Stdout, "Backups are set up in %s.\n\nThis is the stack's backup key. Store it in your password manager now; it is shown only this once:\n\n    %s\n\n"+
 			"Without it nobody, not you and not Hatchyard, can read these backups. Its fingerprint is %s.\n", t, key, fp)
 	}
-	if err := env.gw.PutBackupKey(ctx, gateway.BackupKey{Key: key, Fingerprint: fp}); err != nil {
+	fmt.Fprintf(io.Stdout, "This stack's backups are kept under the stack id %s. A new box set up with the same target and key finds them with: hatchyard backup list --from-stack %s\n", stack, stack)
+	if err := env.gw.PutBackupKey(ctx, gateway.BackupKey{Key: key, Fingerprint: fp, StackID: stack}); err != nil {
 		fmt.Fprintf(io.Stderr, "hatchyard: the key could not be left for the console to keep (%s); keep your own copy safe.\n", sentence(err))
 	} else {
 		fmt.Fprintln(io.Stdout, "A sealed copy goes to the console the next time an admin opens its Backups page. The box keeps one too, so backups run on their own.")
@@ -273,7 +281,7 @@ func backupSetup(args []string, io IO) int {
 	if items, err := env.plan(ctx); err == nil {
 		backup.Sync(&st, items)
 	}
-	st.Configured, st.Target, st.KeyFingerprint = true, t.String(), fp
+	st.Configured, st.Target, st.KeyFingerprint, st.StackID = true, t.String(), fp, stack
 	st.NextRun = env.sched.Next(env.now())
 	env.save(ctx, st, func(s string) { fmt.Fprintln(io.Stderr, "hatchyard: "+s) })
 	fmt.Fprintf(io.Stdout, "The first backup runs at %s, then every hour. To take one now: hatchyard backup now\n", st.NextRun.UTC().Format("15:04 MST"))
@@ -283,11 +291,11 @@ func backupSetup(args []string, io IO) int {
 // probeTarget checks the target; tests replace it.
 var probeTarget = func(ctx context.Context, t backup.Target) error { return backup.Probe(ctx, t, nil) }
 
-// backupItems runs fn for the selected items and records each result.
 func backupNow(args []string, io IO) int {
 	fs := newFlagSet("backup now", io)
 	var f installFlags
 	f.bind(fs)
+	accept := fs.Bool("accept-small", false, "count a backup as good even when it is under a tenth of the last good one (the data really shrank)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -302,14 +310,14 @@ func backupNow(args []string, io IO) int {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), backupTimeout)
 	defer cancel()
-	if err := env.backupNow(ctx, strings.Join(pos, ""), func(s string) { fmt.Fprintln(io.Stdout, s) }); err != nil {
+	if err := env.backupNow(ctx, strings.Join(pos, ""), *accept, func(s string) { fmt.Fprintln(io.Stdout, s) }); err != nil {
 		return fail(io, err)
 	}
 	return 0
 }
 
 // backupNow backs the item (all of them when id is "") up and records it.
-func (e *backupEnv) backupNow(ctx context.Context, id string, log func(string)) error {
+func (e *backupEnv) backupNow(ctx context.Context, id string, accept bool, log func(string)) error {
 	if err := e.runner.Load(ctx); err != nil {
 		return notSetUp(err)
 	}
@@ -327,14 +335,14 @@ func (e *backupEnv) backupNow(ctx context.Context, id string, log func(string)) 
 	for _, it := range items {
 		log("Backing up " + it.Title + "…")
 		snap, err := e.runner.Backup(ctx, it, "manual")
-		backup.Record(&st, it.ID, snap, err, e.now())
-		if err != nil {
+		if err := backup.Record(&st, it.ID, snap, err, e.now(), accept); err != nil {
 			failed++
 			log("The backup of " + it.Title + " failed: " + sentence(err))
 			continue
 		}
 		log(fmt.Sprintf("Backed up %s as snapshot %s.", it.Title, shortID(snap.ID)))
 	}
+	e.runner.RefreshSnapshots(ctx, &st)
 	e.save(ctx, st, log)
 	if failed > 0 {
 		return fmt.Errorf("%d of %d backups failed", failed, len(items))
@@ -360,9 +368,13 @@ func backupList(args []string, io IO) int {
 	fs := newFlagSet("backup list", io)
 	var f installFlags
 	f.bind(fs)
+	from := fs.String("from-stack", "", "list the snapshots another stack left in the same backups (a stack that moved to this box)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *from != "" && !backup.ValidStackID(*from) {
+		return fail2(io, fmt.Sprintf("%q is not a stack id", *from))
 	}
 	env, unlock, err := openBackup(f.dir, io, true)
 	if err != nil {
@@ -374,30 +386,49 @@ func backupList(args []string, io IO) int {
 	if err := env.runner.Load(ctx); err != nil {
 		return fail(io, notSetUp(err))
 	}
-	all, err := env.plan(ctx)
+	want := map[string]bool{}
+	if *from == "" {
+		all, err := env.plan(ctx)
+		if err != nil {
+			return fail(io, err)
+		}
+		items, err := selectItems(all, strings.Join(pos, ""))
+		if err != nil {
+			return fail(io, err)
+		}
+		for _, it := range items {
+			want[it.ID] = true
+		}
+	} else if len(pos) == 1 {
+		want[pos[0]] = true
+	}
+	snaps, err := env.runner.StackSnapshots(ctx, *from)
 	if err != nil {
 		return fail(io, err)
 	}
-	items, err := selectItems(all, strings.Join(pos, ""))
-	if err != nil {
-		return fail(io, err)
-	}
+	st, _ := backup.LoadStatus(env.dir)
 	w := tabwriter.NewWriter(io.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ITEM\tSNAPSHOT\tTAKEN\tWHY\tSIZE")
-	for _, it := range items {
-		snaps, err := env.runner.Snapshots(ctx, it)
-		if err != nil {
-			fmt.Fprintf(w, "%s\t-\t-\t%s\t-\n", it.ID, sentence(err))
+	n := 0
+	for _, s := range snaps {
+		if len(want) > 0 && !want[s.Item] {
 			continue
 		}
-		if len(snaps) == 0 {
-			fmt.Fprintf(w, "%s\t-\tnone yet\t-\t-\n", it.ID)
+		why := s.Reason
+		if slices.Contains(st.Incomplete, s.ID) {
+			why = "incomplete: never restore it"
+		} else if why == "pre-restore" {
+			why = "pre-restore copy (what it held before a restore)"
 		}
-		for _, s := range snaps {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", it.ID, shortID(s.ID), s.Time.UTC().Format("2006-01-02 15:04 MST"), s.Reason, humanBytes(s.Bytes))
-		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Item, shortID(s.ID), s.Time.UTC().Format("2006-01-02 15:04 MST"), why, humanBytes(s.Bytes))
+		n++
 	}
 	w.Flush()
+	if n == 0 {
+		fmt.Fprintln(io.Stdout, "No snapshots yet.")
+	} else {
+		fmt.Fprintln(io.Stdout, "To put one back: hatchyard backup restore <item> --snapshot <snapshot> --yes")
+	}
 	return 0
 }
 
@@ -417,21 +448,30 @@ func backupRestore(args []string, io IO) int {
 	fs := newFlagSet("backup restore", io)
 	var f installFlags
 	f.bind(fs)
-	snap := fs.String("snapshot", "", "the snapshot to restore (default: the newest); see hatchyard backup list <item>")
+	snap := fs.String("snapshot", "", "the snapshot to restore; see hatchyard backup list <item>")
 	yes := fs.Bool("yes", false, "restore over what the item holds now (a snapshot of it is taken first)")
 	toFile := fs.String("to-file", "", "write the snapshot to this new file on the box instead of restoring it")
+	fromStack := fs.String("from-stack", "", "take the snapshot from another stack's backups in the same repository (a stack that moved to this box)")
+	fromItem := fs.String("from-item", "", "with --from-stack: the item's id on that stack, when it differs here (an app's id)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
 	}
 	if len(pos) != 1 {
-		return fail2(io, "backup restore needs one item, for example: hatchyard backup restore app:<id> --yes")
+		return fail2(io, "backup restore needs one item, for example: hatchyard backup restore app:<id> --snapshot <id> --yes")
+	}
+	if *snap == "" {
+		return fail2(io, "a restore names the snapshot to put back with --snapshot; list them with: hatchyard backup list "+pos[0])
+	}
+	if !backup.ValidSnapshotID(*snap) {
+		return fail2(io, fmt.Sprintf("%q is not a snapshot id", *snap))
 	}
 	if *toFile == "" && !*yes {
 		return fail2(io, "a restore overwrites what "+pos[0]+" holds now (a snapshot of it is taken first). Add --yes to go ahead, or --to-file <path> to save the snapshot instead")
 	}
-	if *snap != "" && !backup.ValidSnapshotID(*snap) {
-		return fail2(io, fmt.Sprintf("%q is not a snapshot id", *snap))
+	src := backup.Source{Stack: *fromStack, Item: *fromItem}
+	if (src.Stack != "" && !backup.ValidStackID(src.Stack)) || (src.Item != "" && !backup.ValidItemID(src.Item)) || (src.Item != "" && src.Stack == "") {
+		return fail2(io, "--from-stack takes a stack id, and --from-item an item id on that stack")
 	}
 	env, unlock, err := openBackup(f.dir, io, *toFile != "")
 	if err != nil {
@@ -440,49 +480,61 @@ func backupRestore(args []string, io IO) int {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), backupTimeout)
 	defer cancel()
+	log := func(s string) { fmt.Fprintln(io.Stdout, s) }
 	if *toFile != "" {
-		if err := env.saveToFile(ctx, pos[0], *snap, *toFile, func(s string) { fmt.Fprintln(io.Stdout, s) }); err != nil {
-			return fail(io, err)
-		}
-		return 0
+		err = env.saveToFile(ctx, pos[0], *snap, src, *toFile, log)
+	} else {
+		err = env.restore(ctx, pos[0], *snap, src, log)
 	}
-	if err := env.restore(ctx, pos[0], *snap, func(s string) { fmt.Fprintln(io.Stdout, s) }); err != nil {
+	if err != nil {
 		return fail(io, err)
 	}
 	return 0
 }
 
-// restore puts one item back and records the pre-restore snapshot.
-func (e *backupEnv) restore(ctx context.Context, id, snap string, log func(string)) error {
+// restore puts one item back from a snapshot it names, and records the
+// pre-restore snapshot.
+func (e *backupEnv) restore(ctx context.Context, id, snap string, src backup.Source, log func(string)) error {
 	if err := e.runner.Load(ctx); err != nil {
 		return notSetUp(err)
-	}
-	all, err := e.plan(ctx)
-	if err != nil {
-		return err
-	}
-	items, err := selectItems(all, id)
-	if err != nil {
-		return err
 	}
 	if id == "" {
 		return errors.New("a restore names one item")
 	}
-	it := items[0]
-	e.runner.Log = log
-	undo, err := e.runner.Restore(ctx, it, snap)
+	if snap == "" {
+		return backup.ErrNoSnapshot
+	}
+	all, err := e.plan(ctx)
 	if err != nil {
 		return err
 	}
+	items, err := selectItems(all, id)
+	if err != nil {
+		return err
+	}
+	it := items[0]
 	st, _ := backup.LoadStatus(e.dir)
+	if src.Stack == "" {
+		for _, bad := range st.Incomplete {
+			if strings.HasPrefix(bad, snap) {
+				return fmt.Errorf("snapshot %s is incomplete (its backup failed half way), so it is never restored", shortID(bad))
+			}
+		}
+	}
+	e.runner.Log = log
+	undo, err := e.runner.Restore(ctx, it, snap, src)
+	if err != nil {
+		return err
+	}
 	backup.Sync(&st, all)
-	backup.Record(&st, it.ID, undo, nil, e.now())
+	backup.Record(&st, it.ID, undo, nil, e.now(), true)
+	e.runner.RefreshSnapshots(ctx, &st)
 	e.save(ctx, st, log)
-	log(fmt.Sprintf("Restored %s. To undo it, restore snapshot %s.", it.Title, shortID(undo.ID)))
+	log(fmt.Sprintf("Restored %s. To undo it, restore its pre-restore copy, snapshot %s.", it.Title, shortID(undo.ID)))
 	return nil
 }
 
-func (e *backupEnv) saveToFile(ctx context.Context, id, snap, path string, log func(string)) error {
+func (e *backupEnv) saveToFile(ctx context.Context, id, snap string, src backup.Source, path string, log func(string)) error {
 	if err := e.runner.Load(ctx); err != nil {
 		return notSetUp(err)
 	}
@@ -491,14 +543,14 @@ func (e *backupEnv) saveToFile(ctx context.Context, id, snap, path string, log f
 		return err
 	}
 	items, err := selectItems(all, id)
-	if err != nil || id == "" {
-		return errors.Join(err, errors.New("--to-file names one item"))
+	if err != nil {
+		return err
 	}
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("could not make %s (it must not exist yet): %w", path, err)
 	}
-	s, err := e.runner.SaveTo(ctx, items[0], snap, out)
+	s, err := e.runner.SaveTo(ctx, items[0], snap, src, out)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -540,8 +592,14 @@ func backupVerify(args []string, io IO) int {
 	backup.Sync(&st, all)
 	failed := 0
 	for _, it := range items {
+		last := ""
+		for _, s := range st.Items {
+			if s.ID == it.ID {
+				last = s.LastSnapshot
+			}
+		}
 		fmt.Fprintf(io.Stdout, "Test-restoring %s…\n", it.Title)
-		snap, err := env.runner.Verify(ctx, it)
+		snap, err := env.runner.Verify(ctx, it, last)
 		backup.RecordVerify(&st, it.ID, err, env.now())
 		switch {
 		case errors.Is(err, backup.ErrTooBig):
@@ -579,7 +637,7 @@ func backupStatus(args []string, io IO) int {
 		fmt.Fprintln(io.Stdout, "Backups are not set up on this stack. Run: hatchyard backup setup --target <file>")
 		return 0
 	}
-	fmt.Fprintf(io.Stdout, "Backups go to %s (key fingerprint %s). Next run: %s.\n", st.Target, st.KeyFingerprint, whenOr(st.NextRun, "soon"))
+	fmt.Fprintf(io.Stdout, "Backups go to %s (key fingerprint %s, stack id %s). Next run: %s.\n", st.Target, st.KeyFingerprint, st.StackID, whenOr(st.NextRun, "soon"))
 	w := tabwriter.NewWriter(io.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ITEM\tWHAT\tHOW\tLAST GOOD\tLAST TEST RESTORE\tPROBLEM")
 	for _, it := range st.Items {

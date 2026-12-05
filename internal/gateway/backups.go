@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
@@ -31,16 +32,21 @@ const (
 	// time per stack.
 	BackupBundle = "backups"
 
-	maxBackupItems = 200
+	maxBackupItems     = 200
+	maxBackupSnapshots = 60
 )
 
 var (
 	// backupItemRe mirrors backup.ValidItemID (that package imports this
 	// one's client, so it cannot be imported here).
-	backupItemRe   = regexp.MustCompile(`^(app:[0-9a-f]{32}(/[a-z][a-z0-9-]{0,30}){0,3}|[a-z][a-z0-9-]{0,40})$`)
-	backupSnapRe   = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
-	backupRepoKey  = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
-	backupFingerRe = regexp.MustCompile(`^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$`)
+	backupItemRe = regexp.MustCompile(`^(app:[0-9a-f]{32}(/[a-z][a-z0-9-]{0,30}){0,3}|[a-z][a-z0-9-]{0,40})$`)
+	backupSnapRe = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+	// backupFullSnapRe is a whole snapshot id, as a restore names it.
+	backupFullSnapRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	backupStackRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	backupReasonRe   = regexp.MustCompile(`^[a-z][a-z-]{0,30}$`)
+	backupRepoKey    = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
+	backupFingerRe   = regexp.MustCompile(`^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$`)
 )
 
 func (g *Gateway) registerBackupAgentRoutes(mux *http.ServeMux) {
@@ -62,6 +68,17 @@ func (g *Gateway) ReportBackups(ctx context.Context, st BackupStatus) error {
 	if st.KeyFingerprint != "" && !backupFingerRe.MatchString(st.KeyFingerprint) {
 		return refuse(http.StatusBadRequest, "key_fingerprint is not a fingerprint")
 	}
+	if st.StackID != "" && !backupStackRe.MatchString(st.StackID) {
+		return refuse(http.StatusBadRequest, "stack_id is not a stack id")
+	}
+	if len(st.Incomplete) > maxBackupSnapshots {
+		return refuse(http.StatusBadRequest, "at most %d incomplete snapshots", maxBackupSnapshots)
+	}
+	for _, id := range st.Incomplete {
+		if !backupFullSnapRe.MatchString(id) {
+			return refuse(http.StatusBadRequest, "an incomplete snapshot has no valid id")
+		}
+	}
 	st.Target = scrubText(st.Target, 200)
 	st.CheckError = scrubText(st.CheckError, maxProgress)
 	for i := range st.Items {
@@ -71,6 +88,14 @@ func (g *Gateway) ReportBackups(ctx context.Context, st BackupStatus) error {
 		}
 		if it.LastSnapshot != "" && !backupSnapRe.MatchString(it.LastSnapshot) {
 			return refuse(http.StatusBadRequest, "last_snapshot is not a snapshot id")
+		}
+		if len(it.Snapshots) > maxBackupSnapshots {
+			return refuse(http.StatusBadRequest, "an item lists at most %d snapshots", maxBackupSnapshots)
+		}
+		for _, s := range it.Snapshots {
+			if !backupFullSnapRe.MatchString(s.ID) || !backupReasonRe.MatchString(s.Reason) {
+				return refuse(http.StatusBadRequest, "a listed snapshot has no valid id or reason")
+			}
 		}
 		it.Title = scrubText(it.Title, 100)
 		it.How = scrubText(it.How, 60)
@@ -123,7 +148,7 @@ func (g *Gateway) apiPutBackupKey(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if !backupRepoKey.MatchString(in.Key) || !backupFingerRe.MatchString(in.Fingerprint) {
+	if !backupRepoKey.MatchString(in.Key) || !backupFingerRe.MatchString(in.Fingerprint) || (in.StackID != "" && !backupStackRe.MatchString(in.StackID)) {
 		writeError(w, http.StatusBadRequest, "that is not a repository key and its fingerprint")
 		return
 	}
@@ -177,7 +202,9 @@ func (g *Gateway) apiTakeBackupKey(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) apiBackupDB(w http.ResponseWriter, r *http.Request) {
 	key, _ := keyFrom(r.Context())
 	w.Header().Set("Content-Type", "application/octet-stream")
-	if err := g.store.Snapshot(r.Context(), os.TempDir(), w); err != nil {
+	// Content-Length lets the agent tell a whole copy from one cut short.
+	setLen := func(n int64) { w.Header().Set("Content-Length", strconv.FormatInt(n, 10)) }
+	if err := g.store.Snapshot(r.Context(), os.TempDir(), w, setLen); err != nil {
 		g.audit(r.Context(), key.Name, "backups.db", "{}", StatusHandlerError, err.Error())
 		// Headers may be gone already; a broken body tells the agent.
 		http.Error(w, "the database could not be copied", http.StatusInternalServerError)
@@ -210,8 +237,8 @@ func checkBackupRequest(in InstallInput) error {
 	if snap != "" && !backupSnapRe.MatchString(snap) {
 		return refuse(http.StatusBadRequest, "%q is not a snapshot id", snap)
 	}
-	if in.Action == "restore" && item == "" {
-		return refuse(http.StatusBadRequest, "a restore names the item to restore")
+	if in.Action == "restore" && (item == "" || !backupFullSnapRe.MatchString(snap)) {
+		return refuse(http.StatusBadRequest, "a restore names the item and the full id of the snapshot to restore; it never picks one by itself")
 	}
 	if in.Action == "now" && snap != "" {
 		return refuse(http.StatusBadRequest, "a backup takes no snapshot id")

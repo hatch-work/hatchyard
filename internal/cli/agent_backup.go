@@ -94,8 +94,8 @@ func (a *agent) checkBackup(req gateway.InstallRequest) string {
 	if snap != "" && !backup.ValidSnapshotID(snap) {
 		return "The request names no valid snapshot, so nothing was run."
 	}
-	if req.Action == "restore" && item == "" {
-		return "A restore names the item to restore; nothing was run."
+	if req.Action == "restore" && (item == "" || len(snap) != 64) {
+		return "A restore names the item and the full id of the snapshot to put back; nothing was run."
 	}
 	return ""
 }
@@ -117,9 +117,9 @@ func (a *agent) runBackupRequest(ctx context.Context, io IO, req gateway.Install
 		return err
 	}
 	if req.Action == "restore" {
-		return env.restore(ctx, req.Set["item"], req.Set["snapshot"], log)
+		return env.restore(ctx, req.Set["item"], req.Set["snapshot"], backup.Source{}, log)
 	}
-	return env.backupNow(ctx, req.Set["item"], log)
+	return env.backupNow(ctx, req.Set["item"], false, log)
 }
 
 // engineSnapshots is the engine's Snapshotter: it backs up every item of
@@ -152,8 +152,9 @@ func (s engineSnapshots) Snapshot(ctx context.Context, app gateway.App, reason s
 	var errs []error
 	for _, it := range items {
 		snap, err := env.runner.Backup(ctx, it, reason)
-		backup.Record(&st, it.ID, snap, err, env.now())
-		if err != nil {
+		// Any real copy will do before a change; only a failed or
+		// empty one counts as no copy.
+		if err := backup.Record(&st, it.ID, snap, err, env.now(), true); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -163,11 +164,15 @@ func (s engineSnapshots) Snapshot(ctx context.Context, app gateway.App, reason s
 
 // snapshotTool backs a platform tool up before an upgrade or a purge
 // (section 6 of the backups spec). A failed backup stops a purge
-// (required) and is only reported otherwise. A box where backups cannot
-// run, or are not set up, goes on as before. Tests replace it.
+// (required) and is only reported otherwise; so does a box where backups
+// cannot even be checked, since they may be set up. A stack known to have
+// no backups goes on as before. Tests replace it.
 var snapshotTool = func(ctx context.Context, dir, name, reason string, required bool, log func(string)) error {
 	env, err := newBackupEnv(dir, log)
 	if err != nil {
+		if required {
+			return fmt.Errorf("nothing was deleted: Hatchyard could not check this stack's backups (%s), so no copy of %s could be taken first. Fix that and run again, or add --no-backup to delete %s and its data with no copy kept anywhere", sentence(err), name, name)
+		}
 		log("Backups cannot run on this box (" + sentence(err) + "), so no copy of " + name + " was taken first.")
 		return nil
 	}
@@ -192,7 +197,7 @@ var snapshotTool = func(ctx context.Context, dir, name, reason string, required 
 	log("Taking a backup of " + it.Title + " first…")
 	snap, err := env.runner.Backup(ctx, it, reason)
 	st, _ := backup.LoadStatus(dir)
-	backup.Record(&st, it.ID, snap, err, env.now())
+	err = backup.Record(&st, it.ID, snap, err, env.now(), true)
 	env.save(ctx, st, log)
 	if err != nil {
 		return toolSnapshotFailed(name, err, required, log)
