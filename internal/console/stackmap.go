@@ -214,7 +214,7 @@ func addressName(host string) string {
 	if !hostShownRe.MatchString(host) {
 		return ""
 	}
-	if !ipLike.MatchString(host) {
+	if !ipBasedHost(host) {
 		return host
 	}
 	first, _, _ := strings.Cut(host, ".")

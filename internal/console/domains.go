@@ -8,7 +8,7 @@ package console
 // on port 80) for every host an Ingress names, so a domain works as soon
 // as its DNS points at the server and the app's next deploy names it. The
 // one place the console shows the server's IP is the DNS record a team
-// admin or developer has to create, on the app's domains page and the
+// admin has to create, on the app's domains page and the
 // stack's settings.
 //
 // The console resolves names and probes certificates itself. Both only
@@ -29,7 +29,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -47,15 +46,41 @@ const (
 	probeTimeout = 5 * time.Second
 )
 
-// ipNameSuffixes are DNS services whose names are made from an IP address.
+// ipNameSuffixes are DNS services whose names are made from an IP address
+// (sslip.io also writes it in hex: app.c0000207.sslip.io).
 var ipNameSuffixes = []string{".sslip.io", ".nip.io", ".xip.io", ".traefik.me"}
 
-// embeddedIPv4 finds four numbers joined by dots or dashes inside a name.
-var embeddedIPv4 = regexp.MustCompile(`(^|[.-])\d{1,3}([.-]\d{1,3}){3}([.-]|$)`)
+// ipBasedHost says whether a host name, or the host of a URL, is made from
+// a server's IP address: an IP itself, a name under one of ipNameSuffixes
+// (dotted, dashed or hex), or a name with an IPv4 address written into it.
+// It is the one test of that for every page that shows an address.
+func ipBasedHost(hostOrURL string) bool {
+	host := hostOrURL
+	if strings.Contains(host, "://") {
+		u, err := url.Parse(host)
+		if err != nil {
+			return true
+		}
+		host = u.Hostname()
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if host == "" {
+		return true
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	for _, s := range ipNameSuffixes {
+		if strings.HasSuffix(host, s) || host == s[1:] {
+			return true
+		}
+	}
+	return ipLike.MatchString(host)
+}
 
 // stackDomainOf is the stack's domain from its gateway address (the
 // gateway is yard.<domain>), and whether that address is made from the
-// server's IP: an IP itself, or a name such as yard.203.0.113.7.sslip.io.
+// server's IP (see ipBasedHost), such as yard.203.0.113.7.sslip.io.
 func stackDomainOf(gwURL string) (domain string, ipBased bool) {
 	u, err := url.Parse(gwURL)
 	if err != nil {
@@ -65,13 +90,7 @@ func stackDomainOf(gwURL string) (domain string, ipBased bool) {
 	if _, err := netip.ParseAddr(host); err == nil || host == "" {
 		return "", true
 	}
-	domain = strings.TrimPrefix(host, "yard.")
-	for _, s := range ipNameSuffixes {
-		if strings.HasSuffix(host, s) {
-			return domain, true
-		}
-	}
-	return domain, embeddedIPv4.MatchString(host)
+	return strings.TrimPrefix(host, "yard."), ipBasedHost(host)
 }
 
 // platformDomain is the domain the stack names apps under, for
@@ -342,6 +361,11 @@ func (s *Server) forViewer(r *http.Request, rec *dnsRecord) *dnsRecord {
 type domainsInfo struct {
 	Hosts    []domainRow // served now or waiting for a deploy
 	Removing []domainRow // removed from the app, still served until a deploy
+	// IPHidden says the app answers at names made from the server's IP,
+	// which no page lists; OpenPath, when set, is the console's route that
+	// opens the app there.
+	IPHidden bool
+	OpenPath string
 	Record   *dnsRecord
 	Host     string // the add form's value
 	CanEdit  bool
@@ -484,6 +508,10 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 		if len(h) > 253 || !hostShownRe.MatchString(h) {
 			continue
 		}
+		if ipBasedHost(h) {
+			info.IPHidden = true
+			continue
+		}
 		d := domainRow{Host: h, URL: "https://" + h, Own: slices.Contains(a.ExtraHosts, h), Live: true}
 		if !d.Own {
 			// Served, not on the record, and last taken off by the console:
@@ -500,10 +528,13 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 		info.Hosts = append(info.Hosts, d)
 	}
 	for _, h := range a.ExtraHosts {
-		if len(h) > 253 || !hostShownRe.MatchString(h) || slices.Contains(a.Hosts, h) {
+		if len(h) > 253 || !hostShownRe.MatchString(h) || slices.Contains(a.Hosts, h) || ipBasedHost(h) {
 			continue
 		}
 		info.Hosts = append(info.Hosts, domainRow{Host: h, URL: "https://" + h, Own: true})
+	}
+	if info.IPHidden && appOpenable(a) {
+		info.OpenPath = appOpenPath(in.ID, a.ID)
 	}
 	// Certificates: cached answers first, then a few probes at once.
 	now := s.now()

@@ -3,8 +3,9 @@
 <div>
   <section class="card">
     <div class="card-head"><div><h2>Domains</h2><p class="card-sub">Every name {{$.App.Name}} answers at. Certificates are issued automatically by Let's Encrypt for each name that points at this workspace.</p></div></div>
-    {{if .Hosts}}<div class="table-wrap"><table>
+    {{if or .Hosts .OpenPath}}<div class="table-wrap"><table>
       <tr><th>Domain</th><th>Certificate</th><th></th></tr>
+      {{if .OpenPath}}<tr><td>Its workspace address</td><td><span class="pill pill-neutral">Automatic</span></td><td class="actions"><a href="{{.OpenPath}}" rel="noreferrer">Open</a></td></tr>{{end}}
       {{range .Hosts}}<tr><td>{{if .Live}}<a href="{{.URL}}" rel="noreferrer">{{.Host}}</a>{{else}}{{.Host}}{{end}}{{if .Own}} <span class="pill pill-neutral pill-plain">your domain</span>{{end}}</td>
         <td>{{if not .Live}}<span class="pill pill-info">Waiting for the next deploy</span>{{else if eq .Cert "issued"}}<span class="pill pill-ok">Certificate issued</span>{{else if eq .Cert "waiting"}}<span class="pill pill-warn">Waiting for the certificate</span>{{else}}<span class="pill pill-neutral">Not checked yet</span>{{end}}</td>
         <td class="actions">{{if and $.Domains.CanEdit .Own}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains">
@@ -13,7 +14,7 @@
           <button type="submit" name="action" value="remove" class="btn-danger-ghost">Remove</button>
         </form>{{end}}</td></tr>
       {{end}}
-    </table></div>{{else}}<p class="hint">None yet. The app gets its names once it is running.</p>{{end}}
+    </table></div>{{if and .IPHidden (not .Hosts)}}<p class="hint">It has no name of its own yet.</p>{{end}}{{else if .IPHidden}}<p class="hint">It has no name of its own yet.</p>{{else}}<p class="hint">None yet. The app gets its names once it is running.</p>{{end}}
     <p class="hint">A certificate usually arrives within a few minutes of the name pointing at this workspace. If it keeps waiting, check that the name's DNS points only at this workspace and that port 80 is open to the internet: Let's Encrypt checks the name over port 80. Certificates are checked again at most every 10 minutes.</p>
   </section>
   {{if .Removing}}<section class="card">

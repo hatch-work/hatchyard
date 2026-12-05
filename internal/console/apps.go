@@ -281,7 +281,7 @@ func (s *Server) recipeRows() []recipeRow {
 func appURLs(a gateway.App) []string {
 	var out []string
 	for _, h := range appHosts(a) {
-		if !ipLike.MatchString(h) {
+		if !ipBasedHost(h) {
 			out = append(out, "https://"+h)
 		}
 	}
@@ -296,7 +296,7 @@ func appHosts(a gateway.App) []string {
 		if len(h) > 253 || !hostShownRe.MatchString(h) {
 			continue
 		}
-		if ipLike.MatchString(h) {
+		if ipBasedHost(h) {
 			ipNamed = append(ipNamed, h)
 		} else {
 			named = append(named, h)

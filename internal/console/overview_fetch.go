@@ -383,7 +383,7 @@ func shownURL(urls []string) string {
 			continue
 		}
 		host := strings.ToLower(u.Hostname())
-		if len(host) > 253 || !hostShownRe.MatchString(host) || ipLike.MatchString(host) {
+		if len(host) > 253 || !hostShownRe.MatchString(host) || ipBasedHost(host) {
 			continue
 		}
 		return "https://" + host

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // serverIP is the fake stack's public address in these tests.
@@ -555,5 +557,43 @@ func TestOnlyTeamAdminsSeeTheAddress(t *testing.T) {
 	admin.tok = f.admin.csrf(admin.base)
 	if code, body := admin.post("add", "status.acme.org"); code != http.StatusOK || !strings.Contains(body, serverIP) || strings.Contains(body, "Ask a team admin") {
 		t.Errorf("a team admin's add: %d, lacks the address:\n%s", code, body)
+	}
+}
+
+// One test says whether a host or URL is made from a server's IP, for every
+// page that shows an address: dotted, dashed and hex sslip.io names, the
+// other IP-name services, and IPs themselves.
+func TestIPBasedHost(t *testing.T) {
+	for in, want := range map[string]bool{
+		"chat.203.0.113.7.sslip.io":        true,
+		"chat-203-0-113-7.sslip.io":        true,
+		"app.c0000207.sslip.io":            true,
+		"app.c0000207.sslip.io.":           true,
+		"sslip.io":                         true,
+		"app.example.nip.io":               true,
+		"app.192.0.2.7.nip.io":             true,
+		"app.traefik.me":                   true,
+		"203.0.113.7":                      true,
+		"https://yard.c0000207.sslip.io":   true,
+		"https://[2001:db8::1]:8443/x":     true,
+		"192-0-2-7.example.com":            true,
+		"":                                 true,
+		"status.example.org":               false,
+		"https://yard.example.com:8443/mc": false,
+		"app2.example.test":                false,
+	} {
+		if got := ipBasedHost(in); got != want {
+			t.Errorf("ipBasedHost(%q) = %v, want %v", in, got, want)
+		}
+	}
+	if _, ipBased := stackDomainOf("https://yard.c0000207.sslip.io"); !ipBased {
+		t.Error("stackDomainOf misses a hex sslip.io address")
+	}
+	a := gateway.App{Hosts: []string{"app.c0000207.sslip.io", "app.example.com"}}
+	if got := appURLs(a); len(got) != 1 || got[0] != "https://app.example.com" {
+		t.Errorf("appURLs = %v, want only the real domain", got)
+	}
+	if got := appHosts(a); len(got) != 2 || got[0] != "app.example.com" {
+		t.Errorf("appHosts = %v, want the real domain first", got)
 	}
 }

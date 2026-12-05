@@ -101,15 +101,27 @@ func newScanner() *scanner {
 	}
 }
 
-// ipShownPath are the pages that may show a server's IP: an app's
-// domains, the stack's settings (and saving its base domain), whose DNS
+// ipShownPath are the pages that may show a server's IP: the stack's
+// settings (and saving its base domain), whose DNS
 // records cannot be made without it, and Connect your AI (an sslip.io MCP
 // address holds the IP, and the page says so). No listing is among them.
-var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys)$`)
+var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(edit|domain|keys)$`)
+
+// domainsPath is an app's domains page. It names no address made from the
+// IP, except, for a team admin only, the A record's value in the records a
+// new domain needs: adminRecord is that card, and it says it is for team
+// admins.
+var (
+	domainsPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/apps/[0-9a-f]{32}/domains$`)
+	adminRecord = regexp.MustCompile(`(?s)<section class="card">\s*<h2>Point [^<]* at this workspace</h2>.*?to team admins only, because the record cannot be made without it\..*?</section>`)
+)
 
 // openRoute is the redirect route to a platform tool or an app; its 302
 // (empty body) carries the address in Location, and nothing else on it may.
 var openRoute = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(open/[a-z0-9-]+|apps/[0-9a-f]{32}/open)$`)
+
+// embeddedIPv4 finds four numbers joined by dots or dashes inside a name.
+var embeddedIPv4 = regexp.MustCompile(`(^|[.-])\d{1,3}([.-]\d{1,3}){3}([.-]|$)`)
 
 // addressIP is the IPv4 address inside a stack's address whose host is made
 // from it (yard.203.0.113.7.sslip.io, or with dashes), or "".
@@ -443,6 +455,9 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	}
 	if !ipShownPath.MatchString(path) && !(openRoute.MatchString(path) && status == http.StatusFound && len(body) == 0) && !strings.HasPrefix(path, "/api/") {
 		shown := techDetails.ReplaceAllString(text, "")
+		if domainsPath.MatchString(path) {
+			shown = adminRecord.ReplaceAllString(shown, "")
+		}
 		for ip := range sc.serverIPs {
 			// A loopback address names the machine itself, never a server:
 			// tests pin installs to it, and the installer mentions it.
@@ -547,7 +562,11 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},
 		{"server IP on the overview", "GET", stack, "<dd>yard.203.0.113.99.sslip.io</dd>", 1},
 		{"server IP in technical details", "GET", stack, `<details class="tech"><code>203.0.113.99</code></details>`, 0},
-		{"server IP in a DNS record", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", "<code>203.0.113.99</code>", 0},
+		{"server IP in a team admin's DNS record", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<section class="card">
+    <h2>Point app.example.com at this workspace</h2>
+    <p>The A record's value is this workspace's address: it is shown here, to team admins only, because the record cannot be made without it.</p><code>203.0.113.99</code></section>`, 0},
+		{"server IP in a DNS record for anyone else", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<section class="card"><h2>Point app.example.com at this workspace</h2><code>203.0.113.99</code></section>`, 1},
+		{"server IP in an app's domains list", "GET", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<a href="https://chat.203.0.113.99.sslip.io">`, 1},
 		{"server IP in the MCP address", "GET", stack + "/keys", "https://yard.203.0.113.99.sslip.io/mcp", 0},
 		{"server IP on an order", "GET", "/servers/0123456789abcdef0123456789abcdef", "203.0.113.99", 1},
 		{"server IP with dashes", "GET", stack + "/apps", `<a href="https://chat.203-0-113-99.sslip.io">`, 1},
@@ -610,17 +629,19 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 	withDomain := stack + "/apps/" + strings.Repeat("1", 32)
 	open := stack + "/apps/" + ipOnly + "/open"
 	pages := map[string][]string{
-		"/":                       {"2 running, 0 starting, 1 waiting for setup", "alpha-wiki on Domain box is waiting for its setup."},
-		"/apps":                   nil,
-		"/marketplace":            nil,
-		stack:                     nil,
-		stack + "/apps":           {`href="https://alpha-status.example.org"`, `<a href="` + open + `" rel="noreferrer">Open</a>`},
-		withDomain:                {`href="https://alpha-status.example.org"`},
-		stack + "/apps/" + ipOnly: {`<a href="` + open + `" rel="noreferrer">Open</a>`, `href="` + open + `" rel="noreferrer">Sign in to`},
-		stack + "/map":            nil,
-		stack + "/market":         nil,
-		stack + "/calls":          nil,
-		stack + "/scans":          nil,
+		"/":                                    {"2 running, 0 starting, 1 waiting for setup", "alpha-wiki on Domain box is waiting for its setup."},
+		"/apps":                                nil,
+		"/marketplace":                         nil,
+		stack:                                  nil,
+		stack + "/apps":                        {`href="https://alpha-status.example.org"`, `<a href="` + open + `" rel="noreferrer">Open</a>`},
+		withDomain:                             {`href="https://alpha-status.example.org"`},
+		stack + "/apps/" + ipOnly:              {`<a href="` + open + `" rel="noreferrer">Open</a>`, `href="` + open + `" rel="noreferrer">Sign in to`},
+		stack + "/map":                         nil,
+		stack + "/apps/" + ipOnly + "/domains": {`<a href="` + open + `" rel="noreferrer">Open</a>`, "It has no name of its own yet."},
+		withDomain + "/domains":                {"alpha-status.example.org"},
+		stack + "/market":                      nil,
+		stack + "/calls":                       nil,
+		stack + "/scans":                       nil,
 	}
 	for p, wants := range pages {
 		rec := b.do("GET", p, nil)
@@ -673,6 +694,33 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 	// An app still private until its setup is done has nothing to open.
 	if rec := b.do("GET", stack+"/apps/"+strings.Repeat("2", 32)+"/open", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("open before setup: %d", rec.Code)
+	}
+
+	// A developer and a contributor, each with a workspace on the same
+	// address: an app's domains page names no address made from the IP.
+	for i, m := range []struct{ role, days string }{{"developer", ""}, {"contributor", "30"}} {
+		mb, mID := joinTeam(t, b, m.role+"@example.test", m.role, m.days, fmt.Sprintf("192.0.2.%d", 170+i))
+		mid := strings.Repeat(fmt.Sprint(4+i), 32)
+		domainInstallAt(t, e, mID, mid, "yard."+ip+".sslip.io", g, gwKeyA)
+		mopen := "/installs/" + mid + "/apps/" + ipOnly + "/open"
+		for p, wants := range map[string][]string{
+			"/installs/" + mid + "/apps/" + ipOnly + "/domains":                  {`<a href="` + mopen + `" rel="noreferrer">Open</a>`, "It has no name of its own yet."},
+			"/installs/" + mid + "/apps/" + strings.Repeat("1", 32) + "/domains": {"alpha-status.example.org"},
+		} {
+			rec := mb.do("GET", p, nil)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK {
+				t.Errorf("a %s's %s: status %d", m.role, p, rec.Code)
+			}
+			if strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io") {
+				t.Errorf("a %s's %s shows the server's IP", m.role, p)
+			}
+			for _, w := range wants {
+				if !strings.Contains(body, w) {
+					t.Errorf("a %s's %s lacks %q", m.role, p, w)
+				}
+			}
+		}
 	}
 
 	theScanner.mu.Lock()
