@@ -257,8 +257,9 @@ func appMapState(a mapAppIn) (string, string) {
 var scopeOrder = []string{"read", "write", "deploy", "admin"}
 
 // toolGroups is every AI tool of a bundle, grouped by scope in scopeOrder.
-// Tools in no scope come last, as "Tools" when the bundle has no scopes at
-// all, else as "Other".
+// Only names in the bundle's Tools count: a scope naming a tool the bundle
+// does not have leaves it out. Tools in no scope come last, as "Tools" when
+// the bundle has no scopes at all, else as "Other".
 func toolGroups(b gateway.Bundle) []mapToolGroup {
 	rank := func(s string) int {
 		for i, o := range scopeOrder {
@@ -268,10 +269,17 @@ func toolGroups(b gateway.Bundle) []mapToolGroup {
 		}
 		return len(scopeOrder)
 	}
+	has := map[string]bool{}
+	for _, t := range b.Tools {
+		has[t.Name] = true
+	}
 	scopes := make([]string, 0, len(b.Scopes))
 	for s, names := range b.Scopes {
-		if len(names) > 0 {
-			scopes = append(scopes, s)
+		for _, n := range names {
+			if has[n] {
+				scopes = append(scopes, s)
+				break
+			}
 		}
 	}
 	sort.Slice(scopes, func(i, j int) bool {
@@ -285,6 +293,9 @@ func toolGroups(b gateway.Bundle) []mapToolGroup {
 	for _, s := range scopes {
 		g := mapToolGroup{Label: scopeLabel(s)}
 		for _, n := range b.Scopes[s] {
+			if !has[n] || inScope[n] {
+				continue
+			}
 			inScope[n] = true
 			g.Names = append(g.Names, shorten(n))
 		}
@@ -316,24 +327,9 @@ func scopeLabel(s string) string {
 	return strings.ToUpper(string(r)) + s[size:]
 }
 
-// toolCount is how many different AI tools a bundle gives: its tools and the
-// names in its scopes.
-func toolCount(b gateway.Bundle) int {
-	c := len(b.Tools)
-	seen := map[string]bool{}
-	for _, t := range b.Tools {
-		seen[t.Name] = true
-	}
-	for _, names := range b.Scopes {
-		for _, n := range names {
-			if !seen[n] {
-				seen[n] = true
-				c++
-			}
-		}
-	}
-	return c
-}
+// toolCount is how many AI tools a bundle gives: its Tools only, never a
+// name a scope lists that the bundle does not have.
+func toolCount(b gateway.Bundle) int { return len(b.Tools) }
 
 // setTools gives a node its tool groups and the words that open them.
 func (n *mapNode) setTools(groups []mapToolGroup) {

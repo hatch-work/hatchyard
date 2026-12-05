@@ -260,7 +260,7 @@ func TestStackMapUnreachableGateway(t *testing.T) {
 func TestStackMapToolsByScope(t *testing.T) {
 	in := mapFixture()
 	in.Bundles[0] = gateway.Bundle{Name: "gitea", Tools: []gateway.Tool{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}},
-		Scopes: map[string][]string{"write": {"c"}, "read": {"a", "b"}, "issues": {"d"}}}
+		Scopes: map[string][]string{"write": {"c", "ghost"}, "read": {"a", "b"}, "issues": {"d"}, "admin": {"ghost"}}}
 	in.Bundles[4] = gateway.Bundle{Name: "apps", Tools: []gateway.Tool{{Name: "apps.list"}, {Name: "apps.install"}}, Scopes: map[string][]string{"read": {"apps.list"}, "deploy": {"apps.install"}}}
 	m := buildStackMap(in)
 	nodes := map[string]*mapNode{}
@@ -269,6 +269,9 @@ func TestStackMapToolsByScope(t *testing.T) {
 	}
 	if got, want := nodes["Gitea"].TitleText, "Gitea · running\nRead: a, b\nWrite: c\nIssues: d"; got != want {
 		t.Errorf("gitea tooltip %q, want %q", got, want)
+	}
+	if n := nodes["Gitea"]; n.Tools != 4 || n.ToolsSummary != "Show the 4 tools" {
+		t.Errorf("a tool only a scope names was counted: %d %q", n.Tools, n.ToolsSummary)
 	}
 	if got := nodes["Gitea"].ToolGroups; len(got) != 3 || got[0].Label != "Read" || strings.Join(got[0].Names, ",") != "a,b" {
 		t.Errorf("gitea groups %+v", got)
@@ -313,6 +316,13 @@ func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
 	g.bundles = toolBundles()
+	for i, b := range g.bundles {
+		for _, names := range b.Scopes {
+			for _, n := range names {
+				g.bundles[i].Tools = append(g.bundles[i].Tools, gateway.Tool{Name: n})
+			}
+		}
+	}
 	g.apps = []gateway.App{
 		{ID: strings.Repeat("1", 32), Name: "status", Recipe: "uptime-kuma", State: "running", Hosts: []string{"status.example.com", "status.203.0.113.7.sslip.io"}},
 		{ID: strings.Repeat("2", 32), Name: "oldwiki", Recipe: "uptime-kuma", State: "removed", Hosts: []string{"oldwiki.example.com"}},
@@ -338,7 +348,7 @@ func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "no domain of its own"} {
+	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "made from its server"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the map shows %q", bad)
 		}
@@ -361,15 +371,14 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 		t.Fatalf("map: %d", rec.Code)
 	}
 	for _, want := range []string{
-		"This stack has no domain of its own yet, so addresses are not shown.",
-		`href="/installs/` + id + `/edit">Add a domain</a> to see them.`,
+		"This stack&#39;s address is made from its server&#39;s IP, so full addresses are not shown here. They appear once the stack has a domain of its own.",
 		`href="/installs/` + id + `/open/gitea" rel="noreferrer">Open Gitea</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7", `href="https://`} {
+	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7", `href="https://`, `/edit">`} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the map shows %q", bad)
 		}
