@@ -868,15 +868,10 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-hero { padding: 6rem 0 5rem; }
 .site-hero-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4rem; align-items: center; }
 .site-hero-text { display: grid; gap: 1.5rem; justify-items: start; }
-.site-eyebrow {
-  margin: 0; color: var(--muted-foreground);
-  font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase;
-}
 .site-hero h1 { font-size: 3rem; line-height: 1.08; letter-spacing: -0.035em; max-width: 14ch; }
 .site-lead { margin: 0; max-width: 36rem; color: var(--muted-foreground); font-size: 1.125rem; line-height: 1.6; }
 .site-ctas { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 .site-btn-lg { height: 2.75rem; padding: 0 1.25rem; font-size: 0.9375rem; }
-.site-note { margin: 0; color: var(--muted-foreground); font-size: var(--text-compact); }
 
 /* The diagram: a stack drawn in plain HTML, the AI gateway beside it. */
 .site-diagram {
@@ -919,12 +914,192 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   font-size: 0.75rem; font-weight: 500;
 }
 .site-gate-box {
-  display: grid; align-content: center; gap: 0.375rem;
+  display: grid; align-content: start; gap: 0.375rem;
   padding: 1rem;
   border-radius: var(--radius-lg);
   background: var(--primary); color: var(--primary-foreground);
 }
 .site-gate-box .site-flow-sub { color: color-mix(in oklab, var(--primary-foreground) 70%, transparent); }
+.site-log {
+  list-style: none; margin: 0.5rem 0 0; padding: 0.625rem 0 0; display: grid; gap: 0.25rem;
+  border-top: 1px solid color-mix(in oklab, var(--primary-foreground) 15%, transparent);
+  font-family: var(--font-mono); font-size: 0.6875rem; line-height: 1.45; overflow-wrap: anywhere;
+  color: color-mix(in oklab, var(--primary-foreground) 75%, transparent);
+}
+.site-log span { color: color-mix(in oklab, var(--primary-foreground) 50%, transparent); }
+
+/* The hero's animation: one change, told on a 9 s loop. Repository, build
+   and scan, blue/green deploy, live, with the gateway logging each call.
+   The resting styles are the end of the story; the keyframes start it from
+   the beginning, so with reduced motion the finished state is what shows. */
+.site-chip {
+  position: absolute; top: 0.5rem; right: 0.625rem;
+  padding: 0 0.4375rem; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--muted); color: var(--foreground);
+  font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.6;
+  opacity: 0;
+}
+.site-state {
+  position: absolute; top: 0.6875rem; right: 0.75rem;
+  display: grid; font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.site-state > span { grid-area: 1 / 1; justify-self: end; white-space: nowrap; }
+.site-state-scan { opacity: 0; }
+.site-state-ok b { color: var(--ok); font-weight: 600; }
+.site-scanbar {
+  position: absolute; left: 0.875rem; right: 0.875rem; bottom: 0.3125rem; height: 1px;
+  background: color-mix(in oklab, var(--foreground) 40%, transparent);
+  transform-origin: left center; opacity: 0;
+}
+.site-dot {
+  position: absolute; left: calc(1.25rem - 2.5px); top: calc(-1.5rem - 1px);
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--foreground); opacity: 0;
+}
+.site-bg { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 0.375rem; margin-top: 0.375rem; padding-bottom: 0.4375rem; }
+.site-bg-box {
+  padding: 0.1875rem 0.5rem; border: 1px solid; border-radius: var(--radius-sm);
+  font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.site-bg-blue {
+  border-color: color-mix(in oklab, var(--info) 40%, var(--border));
+  background: color-mix(in oklab, var(--info) 6%, var(--background));
+  opacity: 0.5;
+}
+.site-bg-green {
+  border-color: color-mix(in oklab, var(--ok) 45%, var(--border));
+  background: color-mix(in oklab, var(--ok) 6%, var(--background));
+}
+.site-bg-traffic {
+  position: absolute; left: 0; bottom: 0; width: calc(50% - 0.1875rem); height: 2px; border-radius: 1px;
+  background: color-mix(in oklab, var(--foreground) 55%, transparent);
+  transform: translateX(calc(100% + 0.375rem));
+}
+
+.site-diagram { --site-loop: 9s; }
+.site-step-repo, .site-step-build, .site-step-deploy { animation: var(--site-loop) linear infinite both; }
+.site-step-repo { animation-name: site-step-repo; }
+.site-step-build { animation-name: site-step-build; }
+.site-step-deploy { animation-name: site-step-deploy; }
+.site-chip { animation: site-chip var(--site-loop) linear infinite both; }
+.site-dot { animation: site-travel var(--site-loop) linear infinite both; }
+.site-dot-1 { animation-delay: calc(var(--site-loop) * 0.16); }
+.site-dot-2 { animation-delay: calc(var(--site-loop) * 0.44); }
+.site-dot-3 { animation-delay: calc(var(--site-loop) * 0.74); }
+.site-state-scan { animation: site-scan var(--site-loop) linear infinite both; }
+.site-state-ok { animation: site-pass var(--site-loop) linear infinite both; }
+.site-scanbar { animation: site-scanbar var(--site-loop) linear infinite both; }
+.site-bg-blue { animation: site-blue var(--site-loop) linear infinite both; }
+.site-bg-green { animation: site-green var(--site-loop) linear infinite both; }
+.site-bg-traffic { animation: site-traffic var(--site-loop) linear infinite both; }
+.site-flow-live { animation: site-live var(--site-loop) linear infinite both; }
+.site-flow-live .site-flow-name::before { animation: site-live-dot var(--site-loop) linear infinite both; }
+.site-log-1 { animation: site-log-1 var(--site-loop) linear infinite both; }
+.site-log-2 { animation: site-log-2 var(--site-loop) linear infinite both; }
+.site-log-3 { animation: site-log-3 var(--site-loop) linear infinite both; }
+
+/* 0-16% the commit; 16-24% down; 24-42% build and scan; 44-52% down;
+   52-74% blue/green; 74-82% down; 82-90% live; 96-100% back to the start. */
+@keyframes site-step-repo {
+  0%, 17%, 100% { border-color: var(--border); }
+  2%, 14% { border-color: color-mix(in oklab, var(--foreground) 35%, var(--border)); }
+}
+@keyframes site-step-build {
+  0%, 23%, 45%, 100% { border-color: var(--border); }
+  25%, 42% { border-color: color-mix(in oklab, var(--foreground) 35%, var(--border)); }
+}
+@keyframes site-step-deploy {
+  0%, 51%, 77%, 100% { border-color: var(--border); }
+  53%, 74% { border-color: color-mix(in oklab, var(--foreground) 35%, var(--border)); }
+}
+@keyframes site-chip {
+  0% { opacity: 0; transform: translateY(-2px); }
+  3%, 13% { opacity: 1; transform: translateY(0); }
+  17%, 100% { opacity: 0; transform: translateY(6px); }
+}
+@keyframes site-travel {
+  0% { opacity: 0; transform: translateY(0); }
+  1% { opacity: 1; transform: translateY(0); }
+  7% { opacity: 1; transform: translateY(calc(1.5rem - 6px)); }
+  8%, 100% { opacity: 0; transform: translateY(calc(1.5rem - 6px)); }
+}
+@keyframes site-scan {
+  0%, 24% { opacity: 0; }
+  26%, 39% { opacity: 1; }
+  41%, 100% { opacity: 0; }
+}
+@keyframes site-pass {
+  0%, 40% { opacity: 0; }
+  42%, 96% { opacity: 1; }
+  99%, 100% { opacity: 0; }
+}
+@keyframes site-scanbar {
+  0%, 25% { opacity: 0; transform: scaleX(0); }
+  26% { opacity: 1; transform: scaleX(0); }
+  40% { opacity: 1; transform: scaleX(1); }
+  42%, 100% { opacity: 0; transform: scaleX(1); }
+}
+@keyframes site-blue {
+  0%, 70% { opacity: 1; }
+  74%, 96% { opacity: 0.5; }
+  99%, 100% { opacity: 1; }
+}
+@keyframes site-green {
+  0%, 52% { opacity: 0; border-style: dashed; border-color: color-mix(in oklab, var(--foreground) 25%, var(--border)); background: var(--background); }
+  55% { opacity: 1; border-style: dashed; border-color: color-mix(in oklab, var(--foreground) 25%, var(--border)); background: var(--background); }
+  61.9% { border-style: dashed; }
+  62% { border-style: solid; border-color: color-mix(in oklab, var(--foreground) 25%, var(--border)); background: var(--background); }
+  64%, 96% { opacity: 1; border-style: solid; border-color: color-mix(in oklab, var(--ok) 45%, var(--border)); background: color-mix(in oklab, var(--ok) 6%, var(--background)); }
+  99%, 100% { opacity: 0; }
+}
+@keyframes site-traffic {
+  0%, 65% { opacity: 1; transform: translateX(0); }
+  70%, 96% { opacity: 1; transform: translateX(calc(100% + 0.375rem)); }
+  98% { opacity: 0; transform: translateX(calc(100% + 0.375rem)); }
+  98.5% { opacity: 0; transform: translateX(0); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+@keyframes site-live {
+  0%, 82%, 92%, 100% { background: var(--background); }
+  85% { background: color-mix(in oklab, var(--foreground) 5%, var(--background)); }
+}
+@keyframes site-live-dot {
+  0%, 82%, 90%, 100% { transform: scale(1); }
+  85% { transform: scale(1.4); }
+}
+@keyframes site-log-1 {
+  0%, 2% { opacity: 0; color: var(--primary-foreground); }
+  4%, 12% { opacity: 1; color: var(--primary-foreground); }
+  18%, 96% { opacity: 1; color: color-mix(in oklab, var(--primary-foreground) 75%, transparent); }
+  99%, 100% { opacity: 0; }
+}
+@keyframes site-log-2 {
+  0%, 40% { opacity: 0; color: var(--primary-foreground); }
+  42%, 50% { opacity: 1; color: var(--primary-foreground); }
+  56%, 96% { opacity: 1; color: color-mix(in oklab, var(--primary-foreground) 75%, transparent); }
+  99%, 100% { opacity: 0; }
+}
+@keyframes site-log-3 {
+  0%, 70% { opacity: 0; color: var(--primary-foreground); }
+  72%, 80% { opacity: 1; color: var(--primary-foreground); }
+  86%, 96% { opacity: 1; color: color-mix(in oklab, var(--primary-foreground) 75%, transparent); }
+  99%, 100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-diagram *, .site-diagram *::before { animation: none !important; }
+}
+
+/* See it work: a box the video's shape, so nothing moves when it loads. */
+.site-demo { display: grid; gap: 1.5rem; }
+.site-demo h2 { margin: 0; font-size: 1.875rem; line-height: 1.2; letter-spacing: -0.03em; }
+.site-video { margin: 0; display: grid; gap: 0.75rem; }
+.site-video video {
+  display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
+  border: 1px solid var(--border); border-radius: var(--radius-xl);
+  background: var(--muted); box-shadow: var(--shadow-xs);
+}
+.site-video figcaption { color: var(--muted-foreground); font-size: 0.875rem; }
 
 /* Sections: a rule above each, every other one on the muted ground. */
 .site-section { border-top: 1px solid var(--border); padding: 5rem 0; }
@@ -978,7 +1153,7 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   .site-ctas, .site-ctas .btn { width: 100%; }
   .site-diagram-body { grid-template-columns: minmax(0, 1fr); padding: 1rem; }
   .site-section { padding: 3rem 0; }
-  .site-intro h2 { font-size: 1.5rem; }
+  .site-intro h2, .site-demo h2 { font-size: 1.5rem; }
   .site-roles > div { grid-template-columns: minmax(0, 1fr); }
   .site-formats { grid-template-columns: minmax(0, 1fr); }
   .site-formats li { border-left: 0; margin-left: 0; border-top: 1px solid var(--border); margin-top: -1px; }

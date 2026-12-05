@@ -17,104 +17,136 @@
 <section class="site-hero" aria-labelledby="h-hero">
   <div class="site-wrap site-hero-grid">
     <div class="site-hero-text">
-      <p class="site-eyebrow">Open source · runs on your own server</p>
       <h1 id="h-hero">Your whole stack, on a server you own.</h1>
-      <p class="site-lead">Pick a template and Hatchyard sets up everything a project needs to go live: the code, the build, the deploy, the address and the keys. It runs on your own server, and your AI assistant can work with all of it through one door.</p>
+      <p class="site-lead">Pick a template and Hatchyard sets up the code, build, deploy and domain on your server, with one door for your AI.</p>
       <div class="site-ctas">
         <a class="btn btn-arrow site-btn-lg" href="#create-account">Create account</a>
         <a class="btn btn-secondary site-btn-lg" href="/signin">Sign in</a>
       </div>
-      <p class="site-note">Accounts are by invite. <a href="#create-account">How to get one</a>.</p>
     </div>
 
     <figure class="site-diagram" aria-labelledby="diagram-caption">
       <div class="auth-window-bar" aria-hidden="true"><i></i><i></i><i></i><span>Your server</span></div>
       <div class="site-diagram-body">
         <ol class="site-flow">
-          <li><span class="site-flow-name">Repository</span><span class="site-flow-sub">Your code, in Gitea</span></li>
-          <li><span class="site-flow-name">Build and scan</span><span class="site-flow-sub">Jenkins, on every push</span></li>
-          <li><span class="site-flow-name">Blue/green deploy</span><span class="site-flow-sub">Argo CD and Argo Rollouts</span></li>
-          <li class="site-flow-live"><span class="site-flow-name">Live</span><span class="site-flow-sub">https://www.your-domain</span></li>
+          <li class="site-step-repo">
+            <span class="site-flow-name">Repository</span><span class="site-flow-sub">Your code, in Gitea</span>
+            <span class="site-chip">commit 3f9c2a1</span>
+          </li>
+          <li class="site-step-build">
+            <span class="site-dot site-dot-1" aria-hidden="true"></span>
+            <span class="site-flow-name">Build and scan</span><span class="site-flow-sub">Jenkins, on every push</span>
+            <span class="site-state"><span class="site-state-scan">scanning</span><span class="site-state-ok"><b aria-hidden="true">✓</b> passed</span></span>
+            <span class="site-scanbar" aria-hidden="true"></span>
+          </li>
+          <li class="site-step-deploy">
+            <span class="site-dot site-dot-2" aria-hidden="true"></span>
+            <span class="site-flow-name">Blue/green deploy</span><span class="site-flow-sub">Argo CD and Argo Rollouts</span>
+            <span class="site-bg">
+              <span class="site-bg-box site-bg-blue">blue · v1</span>
+              <span class="site-bg-box site-bg-green">green · v2</span>
+              <span class="site-bg-traffic" aria-hidden="true"></span>
+            </span>
+          </li>
+          <li class="site-flow-live">
+            <span class="site-dot site-dot-3" aria-hidden="true"></span>
+            <span class="site-flow-name">Live</span><span class="site-flow-sub">https://www.your-domain</span>
+          </li>
         </ol>
         <div class="site-gate">
           <p class="site-gate-ai">Your AI assistant</p>
           <div class="site-gate-box">
             <span class="site-flow-name">AI gateway</span>
-            <span class="site-flow-sub">One MCP address. Its own key, only the rights you grant. Every call logged.</span>
+            <span class="site-flow-sub">One MCP address. Every call logged.</span>
+            <ol class="site-log" aria-label="Gateway calls">
+              <li class="site-log-1">repo_change_files <span>→ ok</span></li>
+              <li class="site-log-2">build_wait <span>→ ok</span></li>
+              <li class="site-log-3">deploy_and_wait <span>→ ok</span></li>
+            </ol>
           </div>
         </div>
       </div>
-      <figcaption id="diagram-caption" class="sr-only">A stack on your server: code in a repository is built and scanned, deployed blue/green, then live at your domain. Beside it, the AI gateway gives your AI assistant one way in to every step.</figcaption>
+      <figcaption id="diagram-caption" class="sr-only">One change, start to finish: a commit leaves the repository, is built and scanned, and passes. The new version, green, starts beside the current one, blue; once green is healthy, traffic moves to it. The site stays live at your domain the whole time. Your AI assistant drove each step through the AI gateway.</figcaption>
     </figure>
   </div>
 </section>
 
-<section class="site-section site-muted" id="templates" aria-labelledby="h-templates">
+<section class="site-section site-muted" id="demo" aria-labelledby="h-demo">
+  <div class="site-wrap site-demo">
+    <h2 id="h-demo">See it work.</h2>
+    <figure class="site-video">
+      <video src="/static/hatchyard-demo.webm" poster="/static/hatchyard-demo.jpg" width="1280" height="720" muted autoplay loop playsinline controls preload="metadata"></video>
+      <figcaption>An AI assistant edits a site, then builds, scans and deploys it.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="site-section" id="templates" aria-labelledby="h-templates">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-templates">Pick a template. Get a working project.</h2>
-      <p>A template is a whole project, set up for you. You don't need to know what any of the tools are called. Today there are two: <strong>Website</strong> and <strong>Web app with a database</strong>.</p>
+      <p>Two today: <strong>Website</strong> and <strong>Web app with a database</strong>.</p>
     </div>
     <div>
-      <p class="site-label">What the Website template gives you</p>
+      <p class="site-label">In the Website template</p>
       <ol class="site-rows">
-        <li><span class="site-row-n">01</span><div><strong>Starter code</strong><p>A simple site in its own Git repository, ready to edit.</p></div></li>
-        <li><span class="site-row-n">02</span><div><strong>A build that scans every change</strong><p>Each change you push is built and checked for known security problems.</p></div></li>
-        <li><span class="site-row-n">03</span><div><strong>A safe deploy</strong><p>Blue/green: the new version starts next to the old one, and visitors move over only once it is healthy.</p></div></li>
-        <li><span class="site-row-n">04</span><div><strong>Your domain, with HTTPS</strong><p>Point your domain at the server. The certificate is issued and renewed for you.</p></div></li>
-        <li><span class="site-row-n">05</span><div><strong>Team credentials</strong><p>API keys and passwords are kept in one encrypted place for your team. Apps get only the ones you give them.</p></div></li>
+        <li><span class="site-row-n">01</span><div><strong>Starter code</strong><p>Its own Git repository, ready to edit.</p></div></li>
+        <li><span class="site-row-n">02</span><div><strong>Scanned builds</strong><p>Every push built and checked for known flaws.</p></div></li>
+        <li><span class="site-row-n">03</span><div><strong>Blue/green deploys</strong><p>Visitors move once the new version is healthy.</p></div></li>
+        <li><span class="site-row-n">04</span><div><strong>Your domain, HTTPS</strong><p>Certificate issued and renewed for you.</p></div></li>
+        <li><span class="site-row-n">05</span><div><strong>Team credentials</strong><p>Kept encrypted. Apps get only what you give.</p></div></li>
       </ol>
     </div>
   </div>
 </section>
 
-<section class="site-section" id="server" aria-labelledby="h-server">
+<section class="site-section site-muted" id="server" aria-labelledby="h-server">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-server">Your own server.</h2>
-      <p>Order a DigitalOcean server from the console. It is billed to you and sets itself up in about 15 minutes.</p>
+      <p>Order a DigitalOcean server, billed to you, ready in about 15 minutes.</p>
     </div>
     <dl class="site-facts">
-      <div><dt>Your data stays on it</dt><dd>Your code, your apps and their data live on your server. It is yours alone, not shared with other customers.</dd></div>
-      <div><dt>Real tools, not a black box</dt><dd>Git hosting, builds and deploys use well-known open-source tools, set up for you.</dd></div>
-      <div><dt>Already have a server?</dt><dd>Install Hatchyard on it yourself and connect it to the console.</dd></div>
+      <div><dt>Yours alone</dt><dd>Your code, apps and data. Never shared.</dd></div>
+      <div><dt>Open-source tools</dt><dd>Well-known tools, set up for you.</dd></div>
+      <div><dt>Have a server?</dt><dd>Install Hatchyard yourself and connect it.</dd></div>
     </dl>
   </div>
 </section>
 
-<section class="site-section site-muted" id="ai" aria-labelledby="h-ai">
+<section class="site-section" id="ai" aria-labelledby="h-ai">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-ai">One door for your AI.</h2>
-      <p>Your server has one MCP gateway. Connect your AI assistant to it once, and it can work with every tool on the stack: make a repository, push code, run a build, deploy.</p>
+      <p>One MCP gateway reaches every tool on the stack.</p>
     </div>
     <dl class="site-facts">
-      <div><dt>Least privilege</dt><dd>Each assistant gets its own key, with only the permissions you choose.</dd></div>
-      <div><dt>Revoke any time</dt><dd>Turn a key off from the console and it stops working.</dd></div>
-      <div><dt>Every call written down</dt><dd>The activity log shows what each key did, and when.</dd></div>
+      <div><dt>A key each</dt><dd>Only the permissions you choose.</dd></div>
+      <div><dt>Revoke any time</dt><dd>Turn a key off and it stops.</dd></div>
+      <div><dt>Every call logged</dt><dd>See what each key did, and when.</dd></div>
     </dl>
   </div>
 </section>
 
-<section class="site-section" id="safety" aria-labelledby="h-safety">
+<section class="site-section site-muted" id="safety" aria-labelledby="h-safety">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-safety">Your data, backed up.</h2>
-      <p>Backups are encrypted on your server before they leave it. Without your key, nobody can read them, us included.</p>
+      <p>Encrypted before it leaves your server. Only your key reads it.</p>
     </div>
     <dl class="site-facts">
-      <div><dt>Every hour</dt><dd>Each app and tool is backed up hourly.</dd></div>
-      <div><dt>Before every upgrade</dt><dd>A fresh backup is taken just before anything is upgraded or removed.</dd></div>
-      <div><dt>Yours to restore</dt><dd>Pick a backup in the console to restore it. Backups use restic, a standard open-source tool, so you can restore with your key even without Hatchyard.</dd></div>
+      <div><dt>Every hour</dt><dd>Each app and tool.</dd></div>
+      <div><dt>Before upgrades</dt><dd>A fresh backup before any upgrade or removal.</dd></div>
+      <div><dt>Restore anywhere</dt><dd>From the console, or restic without Hatchyard.</dd></div>
     </dl>
   </div>
 </section>
 
-<section class="site-section site-muted" id="ask" aria-labelledby="h-ask">
+<section class="site-section" id="ask" aria-labelledby="h-ask">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-ask">Ask about your stacks.</h2>
-      <p>Ask a question in plain words, like “which builds failed this week, and why?” The answer can come back as a file you can keep.</p>
+      <p>“Which builds failed this week, and why?”</p>
     </div>
     <div>
       <ul class="site-formats">
@@ -122,30 +154,30 @@
         <li><strong>A slide deck</strong><span>.pptx</span></li>
         <li><strong>A report page</strong><span>kept for 7 days</span></li>
       </ul>
-      <p class="site-small">Ask runs on your team's own Claude API key. Its use is billed to your team's Anthropic account, and your data goes only there.</p>
+      <p class="site-small">Runs on your team's own Claude API key.</p>
     </div>
   </div>
 </section>
 
-<section class="site-section" id="teams" aria-labelledby="h-teams">
+<section class="site-section site-muted" id="teams" aria-labelledby="h-teams">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-teams">Built for teams.</h2>
-      <p>Invite people into your team and give each one a role.</p>
+      <p>Invite people. Give each a role.</p>
     </div>
     <dl class="site-roles">
-      <div><dt>Admin</dt><dd>Runs the team: invites people, sets roles and manages the team's credentials.</dd></div>
-      <div><dt>Developer</dt><dd>Installs templates and apps, and gives them the team's credentials. Nobody can read a saved value, admins included.</dd></div>
-      <div><dt>Contributor</dt><dd>For short-term help. Access always ends, at most 90 days after it is given.</dd></div>
+      <div><dt>Admin</dt><dd>Invites people, sets roles, manages credentials.</dd></div>
+      <div><dt>Developer</dt><dd>Installs apps and grants them credentials.</dd></div>
+      <div><dt>Contributor</dt><dd>Short-term help. Access ends within 90 days.</dd></div>
     </dl>
   </div>
 </section>
 
-<section class="site-section site-muted" id="source" aria-labelledby="h-source">
+<section class="site-section" id="source" aria-labelledby="h-source">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-source">Open source.</h2>
-      <p>All of Hatchyard's code is public. Read it, run it on your own machines, or help build it.</p>
+      <p>All the code is public.</p>
     </div>
     <div class="site-source">
       <a class="btn btn-secondary site-btn-lg" href="https://github.com/hatch-work/hatchyard" rel="noreferrer">github.com/hatch-work/hatchyard</a>
@@ -153,11 +185,11 @@
   </div>
 </section>
 
-<section class="site-section site-end" id="create-account" aria-labelledby="h-create">
+<section class="site-section site-muted site-end" id="create-account" aria-labelledby="h-create">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-create">Create an account.</h2>
-      <p>Accounts are by invite. Ask an admin of this console, or of your team, for an invite link. Open it, choose a password, and your account is ready. A link works once and expires after 7 days.</p>
+      <p>Accounts are by invite. Ask an admin for a link; it works once, for 7 days.</p>
     </div>
     <div class="site-end-actions">
       <p class="site-small">Already have an account?</p>

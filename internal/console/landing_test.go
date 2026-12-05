@@ -29,6 +29,14 @@ func TestHomepageSignedOut(t *testing.T) {
 		`id="create-account"`,
 		"invite",
 		`href="https://github.com/hatch-work/hatchyard"`,
+		// See it work: the demo video, served by the console itself, in a
+		// box its own shape so the page does not jump when it loads.
+		`id="demo"`,
+		`<video src="/static/hatchyard-demo.webm" poster="/static/hatchyard-demo.jpg"`,
+		`width="1280" height="720" muted autoplay loop playsinline`,
+		// The hero's story is in the page as text, not only in the motion.
+		`id="diagram-caption"`,
+		"deploy_and_wait",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the homepage lacks %q", want)
@@ -78,5 +86,26 @@ func TestOnlyHomepageHasDescription(t *testing.T) {
 	anon := e.browser("192.0.2.72")
 	if body := anon.do("GET", "/signin", nil).Body.String(); strings.Contains(body, `name="description"`) || strings.Contains(body, "og:title") {
 		t.Fatal("the sign-in page has the homepage's description")
+	}
+}
+
+// The hero animation stops for anyone who asks for less motion: the
+// stylesheet turns every animation in the diagram off.
+func TestHomepageRespectsReducedMotion(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	rec := e.browser("192.0.2.73").do("GET", "/static/app.css", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/app.css: %d", rec.Code)
+	}
+	css := rec.Body.String()
+	i := strings.Index(css, "@media (prefers-reduced-motion: reduce)")
+	if i < 0 {
+		t.Fatal("app.css has no prefers-reduced-motion: reduce query")
+	}
+	if !strings.Contains(css[i:], ".site-diagram *, .site-diagram *::before { animation: none !important; }") {
+		t.Fatal("the reduced-motion query does not stop the hero animation")
+	}
+	if !strings.Contains(css, "@keyframes site-") {
+		t.Fatal("app.css has no hero keyframes")
 	}
 }
