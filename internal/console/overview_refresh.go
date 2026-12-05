@@ -86,6 +86,7 @@ func (s *Server) waitFlight(viewer context.Context, teamID int64, ins []Install)
 				close(done)
 			}()
 			s.readTeam(ins)
+			s.bell.forget(teamID)
 			return nil, nil
 		})
 		select {

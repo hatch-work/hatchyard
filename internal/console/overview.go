@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -330,23 +331,92 @@ func snapNeedsAttention(sn *stackSnap) bool {
 
 // teamNeedsAttention lights the bell on pages other than the overview:
 // anything the team's overview would list under Needs attention, read
-// from the stored reads only, so no page asks a gateway for it.
+// from the stored reads only, so no page asks a gateway for it. The answer
+// is kept per team and role for bellFor, and forgotten when the team's
+// overview is read again, so most pages read no snapshot at all.
 func (s *Server) teamNeedsAttention(a *Account) bool {
 	if a == nil || a.TeamRole == "" {
 		return false
 	}
-	ins, err := s.store.TeamInstalls(a.TeamID, s.now())
+	now := s.now()
+	if on, ok := s.bell.get(a.TeamID, a.TeamRole, now); ok {
+		return on
+	}
+	ins, err := s.store.TeamInstalls(a.TeamID, now)
 	if err != nil {
 		return false
 	}
-	ins = s.dedupeStacks(ins, a.ID)
+	// Two members' installs of the same stack hold the same read, so the
+	// answer is the same without merging them (which would open every
+	// install's key).
+	on := false
 	for _, in := range ins {
 		if c, err := s.store.OverviewCache(in.ID); err == nil && snapNeedsAttention(decodeSnap(c.Body)) {
-			return true
+			on = true
+			break
 		}
 	}
-	m := &Membership{TeamID: a.TeamID, Role: a.TeamRole}
-	return len(s.teamAttention(m, a.ID, ins, "")) > 0
+	if !on {
+		m := &Membership{TeamID: a.TeamID, Role: a.TeamRole}
+		on = len(s.teamAttention(m, a.ID, ins, "")) > 0
+	}
+	s.bell.put(a.TeamID, a.TeamRole, on, now)
+	return on
+}
+
+// bellFor is how long the bell's answer for a team is kept.
+const bellFor = 60 * time.Second
+
+// bellCache keeps the bell's answer per team and role (a team admin's also
+// counts access about to end). It is safe for concurrent use.
+type bellCache struct {
+	mu sync.Mutex
+	m  map[bellKey]bellEntry
+}
+
+type bellKey struct {
+	team int64
+	role Role
+}
+
+type bellEntry struct {
+	on bool
+	at time.Time
+}
+
+func (c *bellCache) get(team int64, role Role, now time.Time) (on, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[bellKey{team, role}]
+	if !ok || now.Sub(e.at) >= bellFor || now.Before(e.at) {
+		return false, false
+	}
+	return e.on, true
+}
+
+func (c *bellCache) put(team int64, role Role, on bool, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[bellKey]bellEntry{}
+	}
+	for k, e := range c.m { // keep it small: drop stale answers
+		if now.Sub(e.at) >= bellFor {
+			delete(c.m, k)
+		}
+	}
+	c.m[bellKey{team, role}] = bellEntry{on: on, at: now}
+}
+
+// forget drops the team's answers, for every role; team 0 drops them all.
+func (c *bellCache) forget(team int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.m {
+		if team == 0 || k.team == team {
+			delete(c.m, k)
+		}
+	}
 }
 
 func choices(set map[string]bool, chosen string) []filterChoice {

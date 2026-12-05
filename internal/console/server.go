@@ -197,6 +197,8 @@ type Server struct {
 	overviewSem     chan struct{}
 	// certs caches certificate probe answers per host.
 	certs certCache
+	// bell caches whether each team's bell is lit (teamNeedsAttention).
+	bell bellCache
 	// ask is Ask's Claude client and its workers (ask_run.go).
 	ask *askRuntime
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -470,5 +471,66 @@ func TestBellOnEveryPage(t *testing.T) {
 	// A workspace's own page (which reads its apps itself) lights it too.
 	if body := a.do("GET", "/installs/"+id+"/apps", nil).Body.String(); !strings.Contains(body, dot) {
 		t.Error("the workspace's apps page does not light the bell")
+	}
+}
+
+// The bell's answer is kept for a minute per team, so two pages in a row
+// read the stored snapshots once; reading the team's overview again
+// forgets it.
+func TestBellIsCachedUntilTheOverviewRefreshes(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", e.clock.Now())
+	e.addAccount("lead@example.test", "the lead's long password", false)
+	a := e.browser("192.0.2.85")
+	a.mustSignIn("lead@example.test", "the lead's long password")
+	a.mustAddInstall("Alpha", g.URL(), gwKeyA)
+	const dot = `class="bell-dot"`
+	a.do("GET", "/", nil) // reads the stack: a blocked build, a degraded deploy
+	if body := a.do("GET", "/credentials", nil).Body.String(); !strings.Contains(body, dot) {
+		t.Fatal("the bell does not light")
+	}
+	// The stored read turns calm. A page within the minute does not read
+	// it again: the bell stays as it was.
+	if _, err := e.store.db.Exec(`UPDATE overview_cache SET body = '{}'`); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(10 * time.Second)
+	if body := a.do("GET", "/account", nil).Body.String(); !strings.Contains(body, dot) {
+		t.Error("the second page read the snapshots again")
+	}
+	// The overview refreshes the team (its stack is still fresh, so no
+	// gateway is asked): the next page reads the calm read.
+	e.clock.Advance(overviewRefreshGap)
+	a.do("GET", "/", nil)
+	if body := a.do("GET", "/account", nil).Body.String(); strings.Contains(body, dot) {
+		t.Error("the bell kept its answer after the team's overview refreshed")
+	}
+}
+
+// The bell's cache is safe for pages drawn at once.
+func TestBellCacheConcurrent(t *testing.T) {
+	var c bellCache
+	now := time.Unix(1e9, 0)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range 200 {
+				c.put(int64(i%3), RoleDeveloper, j%2 == 0, now)
+				c.get(int64(i%3), RoleDeveloper, now)
+				if j%50 == 0 {
+					c.forget(int64(i % 3))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	c.put(1, RoleAdmin, true, now)
+	if on, ok := c.get(1, RoleAdmin, now.Add(bellFor-time.Second)); !ok || !on {
+		t.Error("the bell's answer was not kept within its minute")
+	}
+	if _, ok := c.get(1, RoleAdmin, now.Add(bellFor)); ok {
+		t.Error("the bell's answer was kept past its minute")
 	}
 }

@@ -224,4 +224,5 @@ func (s *Server) dropOverview(in *Install) {
 	if err := s.store.DeleteOverview(in.ID); err != nil {
 		s.log.ErrorContext(context.Background(), "an install's overview could not be forgotten", "err", err)
 	}
+	s.bell.forget(0) // which teams saw the install is not known here
 }
