@@ -8,7 +8,7 @@
       <td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td>
       <td>{{.RecipeTitle}}</td>
       <td><span class="pill pill-{{appTone .State}}">{{.State}}</span>{{if .NeedsCred}} <span class="pill pill-bad">needs a credential</span>{{end}}{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td>
-      <td>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}<span class="muted">none yet</span>{{end}}</td>
+      <td>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}{{if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a>{{else}}<span class="muted">none yet</span>{{end}}{{end}}</td>
       <td>{{.Updated}}</td>
     </tr>
     {{end}}

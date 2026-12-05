@@ -129,10 +129,14 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 			t.Errorf("the overview does not show %q", want)
 		}
 	}
-	for _, never := range []string{"203.0.113.7", alpha.URL(), "a0000000000000000000000000000001", "console-overview-0badc0de", "/api/keys", strings.Repeat("1", 32)} {
+	for _, never := range []string{"203.0.113.7", alpha.URL(), "a0000000000000000000000000000001", "console-overview-0badc0de", "/api/keys"} {
 		if strings.Contains(body, never) {
 			t.Errorf("the overview shows %q", never)
 		}
+	}
+	// An app's id shows only in the link to its own page.
+	if appID := strings.Repeat("1", 32); strings.Count(body, appID) != strings.Count(body, "/apps/"+appID+`"`) {
+		t.Errorf("the overview shows an app's id outside the link to its page")
 	}
 	// Each stack got one read-only key: observer and the three read scopes,
 	// and every read went with it, never with the operator key.

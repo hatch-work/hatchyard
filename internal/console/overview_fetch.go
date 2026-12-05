@@ -95,12 +95,16 @@ type snapDeploy struct {
 }
 
 type snapApp struct {
-	Name    string    `json:"name"`
-	Recipe  string    `json:"recipe"`
-	Version string    `json:"version,omitempty"`
-	State   string    `json:"state"`
-	URL     string    `json:"url,omitempty"`
-	At      time.Time `json:"at,omitzero"`
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name"`
+	Recipe  string `json:"recipe"`
+	Version string `json:"version,omitempty"`
+	State   string `json:"state"`
+	URL     string `json:"url,omitempty"`
+	// Open: public, but only at an address made from the server's IP, so
+	// the overview links to it through the console.
+	Open bool      `json:"open,omitempty"`
+	At   time.Time `json:"at,omitzero"`
 }
 
 type snapCall struct {
@@ -206,8 +210,12 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 			continue
 		}
 		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt}
+		if isInstallID(a.ID) {
+			app.ID = a.ID
+		}
 		if a.State != "needs-setup" {
 			app.URL = shownURL(appURLs(a))
+			app.Open = app.URL == "" && len(appHosts(a)) > 0
 		}
 		snap.Apps = append(snap.Apps, app)
 	}

@@ -59,7 +59,7 @@
   <div class="card-head"><div><h2 id="h-apps">Apps</h2><p class="card-sub">Apps installed from the marketplace, on every stack.</p></div></div>
   {{if .Apps}}<div class="table-wrap"><table>
     <tr><th>App</th><th>Stack</th><th>State</th><th>Address</th></tr>
-    {{range .Apps}}<tr><td>{{if .Link}}<a href="{{.Link}}">{{.Name}}</a>{{else}}<strong>{{.Name}}</strong>{{end}}<span class="sub">{{.Recipe}}{{if .Version}} {{.Version}}{{end}}</span></td><td>{{.Stack}}</td><td><span class="pill pill-{{.Tone}}">{{.State}}</span></td><td>{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer">{{.URL}}</a>{{else}}<span class="muted">None shown</span>{{end}}</td></tr>
+    {{range .Apps}}<tr><td>{{if .Link}}<a href="{{.Link}}">{{.Name}}</a>{{else}}<strong>{{.Name}}</strong>{{end}}<span class="sub">{{.Recipe}}{{if .Version}} {{.Version}}{{end}}</span></td><td>{{.Stack}}</td><td><span class="pill pill-{{.Tone}}">{{.State}}</span></td><td>{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer">{{.URL}}</a>{{else if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a>{{else}}<span class="muted">None shown</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{template "pager" .AppsP}}{{else}}<p class="hint">No apps yet. <a href="/marketplace">Browse the marketplace</a>.</p>{{end}}
 </section>

@@ -81,6 +81,10 @@ func (s *Server) appLogin(w http.ResponseWriter, r *http.Request, in *Install) {
 	values := map[string]string{"username": l.Username, "password": l.Password}
 	if shown.URL != "" {
 		values["url"] = shown.URL
+	} else if len(appHosts(a)) > 0 {
+		// Its only address holds the server's IP: the page links through
+		// the console, and the vault keeps no address.
+		shown.URL = appOpenPath(in.ID, a.ID)
 	}
 	if _, err := s.vault.Create(r.Context(), member(r), vault.NewCredential{
 		Type: LoginCredentialType, Label: shorten(a.Name + " admin login"), Personal: true, Values: values,

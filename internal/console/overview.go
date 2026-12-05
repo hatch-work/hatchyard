@@ -86,8 +86,10 @@ type ovDeploy struct {
 	Name, Stack, Revision, Health, HealthTone, Sync, BlueGreen, BlueGreenTone, URL string
 }
 
+// ovApp is an app on the overview. URL is shown only when it is a real
+// domain name; otherwise Open is the console's link to the app.
 type ovApp struct {
-	Name, Recipe, Version, Stack, State, Tone, URL, Link string
+	Name, Recipe, Version, Stack, State, Tone, URL, Link, Open string
 }
 
 type ovActivity struct {
@@ -277,13 +279,19 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				oa := ovApp{Name: a.Name, Recipe: a.Recipe, Version: a.Version, Stack: sr.In.Name, State: appWords(a.State), Tone: appTone(a.State), URL: a.URL}
 				if sr.Own {
 					oa.Link = "/installs/" + sr.In.ID + "/apps"
+					if a.ID != "" {
+						oa.Link += "/" + a.ID
+						if a.Open {
+							oa.Open = appOpenPath(sr.In.ID, a.ID)
+						}
+					}
 				}
 				apps = append(apps, oa)
 				switch a.State {
 				case "needs-setup":
 					v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " is waiting for its setup.", Link: oa.Link, LinkText: "Finish setup"})
 				case "failed":
-					v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: a.Name + " did not install on " + sr.In.Name + ".", Link: oa.Link, LinkText: "Open apps"})
+					v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: a.Name + " did not install on " + sr.In.Name + ".", Link: oa.Link, LinkText: "Open the app"})
 				}
 			}
 			for _, c := range sn.Calls {

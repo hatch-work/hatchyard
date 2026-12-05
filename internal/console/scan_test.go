@@ -17,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // The response scanner. TestMain puts it around every console handler made
@@ -39,7 +42,9 @@ import (
 //     that made the invite
 //   - client keys from the fake gateway: allowed in exactly one response, the
 //     one that created the key (the overview's read-only keys, in none)
-//   - server IPs: every pin_ip in the installs table. A server's IP shows
+//   - server IPs: every pin_ip in the installs table, and the IP inside
+//     every stack address made from one (yard.<ip>.sslip.io), written with
+//     dots or dashes. A server's IP shows
 //     only in the DNS record an admin or developer must create (an app's
 //     domains and the stack's settings), in an sslip.io MCP address on
 //     Connect your AI, and under a site admin's Technical details
@@ -97,13 +102,34 @@ func newScanner() *scanner {
 }
 
 // ipShownPath are the pages that may show a server's IP: an app's
-// domains, the stack's settings (and saving its base domain), and Connect
-// your AI (an sslip.io MCP address holds the IP, and the page says so).
+// domains, the stack's settings (and saving its base domain), whose DNS
+// records cannot be made without it, and Connect your AI (an sslip.io MCP
+// address holds the IP, and the page says so). No listing is among them.
 var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys)$`)
 
-// openRoute is the redirect route to a platform tool; its 302 (empty body)
-// carries the tool's address in Location, and nothing else on it may.
-var openRoute = regexp.MustCompile(`^/installs/[0-9a-f]{32}/open/[a-z0-9-]+$`)
+// openRoute is the redirect route to a platform tool or an app; its 302
+// (empty body) carries the address in Location, and nothing else on it may.
+var openRoute = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(open/[a-z0-9-]+|apps/[0-9a-f]{32}/open)$`)
+
+// addressIP is the IPv4 address inside a stack's address whose host is made
+// from it (yard.203.0.113.7.sslip.io, or with dashes), or "".
+func addressIP(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := u.Hostname()
+	if _, ipBased := stackDomainOf(raw); !ipBased {
+		return ""
+	}
+	m := embeddedIPv4.FindString(host)
+	m = strings.Trim(m, ".-")
+	ip := net.ParseIP(strings.ReplaceAll(m, "-", "."))
+	if ip == nil || ip.To4() == nil {
+		return ""
+	}
+	return ip.String()
+}
 
 // techDetails is a site admin's Technical details disclosure.
 var techDetails = regexp.MustCompile(`(?s)<details class="tech">.*?</details>`)
@@ -262,6 +288,19 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
+	// The IP inside a stack's own address (yard.<ip>.sslip.io), even when
+	// the connection is pinned elsewhere.
+	if rows, err := db.Query(`SELECT url FROM installs`); err == nil {
+		for rows.Next() {
+			var u string
+			if rows.Scan(&u) == nil {
+				if ip := addressIP(u); ip != "" {
+					ips = append(ips, ip)
+				}
+			}
+		}
+		rows.Close()
+	}
 	sc.mu.Lock()
 	for _, ip := range ips {
 		sc.serverIPs[ip] = true
@@ -410,7 +449,8 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			if a := net.ParseIP(ip); a != nil && a.IsLoopback() {
 				continue
 			}
-			if strings.Contains(shown, ip) {
+			// sslip.io names may write the address with dashes.
+			if strings.Contains(shown, ip) || strings.Contains(shown, strings.ReplaceAll(ip, ".", "-")) {
 				add("a server's IP")
 			}
 		}
@@ -510,6 +550,9 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"server IP in a DNS record", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", "<code>203.0.113.99</code>", 0},
 		{"server IP in the MCP address", "GET", stack + "/keys", "https://yard.203.0.113.99.sslip.io/mcp", 0},
 		{"server IP on an order", "GET", "/servers/0123456789abcdef0123456789abcdef", "203.0.113.99", 1},
+		{"server IP with dashes", "GET", stack + "/apps", `<a href="https://chat.203-0-113-99.sslip.io">`, 1},
+		{"server IP in an app listing", "GET", stack + "/apps", `<a href="https://chat.203.0.113.99.sslip.io">`, 1},
+		{"server IP on an app's page", "GET", stack + "/apps/0123456789abcdef0123456789abcdef", "https://chat.203.0.113.99.sslip.io", 1},
 	}
 	for _, tc := range cases {
 		before := len(sc.problems)
@@ -534,5 +577,91 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	}
 	if responseHook == nil {
 		t.Fatal("the scanner is not installed on the console's handler")
+	}
+}
+
+// A stack with no domain of its own: its address and its apps' addresses
+// are sslip.io names made from the server's IP. The scanner learns that IP
+// from the install's address, and no listing may show it. An app with a
+// real domain shows that domain; an app reached only through the IP name
+// is linked to its own page and opened through the console's route.
+func TestListingsOnIPStackShowNoIP(t *testing.T) {
+	const ip = "203.0.113.7"
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	ipOnly := strings.Repeat("3", 32)
+	g.apps = append(g.apps, gateway.App{ID: ipOnly, Name: "alpha-chat", Recipe: "uptime-kuma", RecipeVersion: "1.23", State: "running",
+		Hosts: []string{"chat." + ip + ".sslip.io"}, UpdatedAt: e.clock.Now()})
+	// The fake's MCP endpoint guards against DNS rebinding: it answers a
+	// request for the stack's name as if it came for 127.0.0.1.
+	tools := g.mcp
+	g.mcp = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "127.0.0.1"
+		tools.ServeHTTP(w, r)
+	})
+	acct := e.addAccount("ipstack@example.test", "a long test password", false)
+	id := strings.Repeat("9", 32)
+	domainInstallAt(t, e, acct, id, "yard."+ip+".sslip.io", g, gwKeyA)
+	b := e.browser("192.0.2.154")
+	b.mustSignIn("ipstack@example.test", "a long test password")
+	e.clock.Advance(time.Second)
+
+	stack := "/installs/" + id
+	withDomain := stack + "/apps/" + strings.Repeat("1", 32)
+	open := stack + "/apps/" + ipOnly + "/open"
+	pages := map[string][]string{
+		"/": {
+			`href="https://alpha-web.example.org"`,
+			`href="https://alpha-status.example.org"`,
+			`<a href="` + stack + `/apps/` + ipOnly + `">alpha-chat</a>`,
+			`<a href="` + open + `" rel="noreferrer">Open</a>`,
+		},
+		"/apps":                   nil,
+		"/marketplace":            nil,
+		stack:                     nil,
+		stack + "/apps":           {`href="https://alpha-status.example.org"`, `<a href="` + open + `" rel="noreferrer">Open</a>`},
+		withDomain:                {`href="https://alpha-status.example.org"`},
+		stack + "/apps/" + ipOnly: {`<a href="` + open + `" rel="noreferrer">Open</a>`, `href="` + open + `" rel="noreferrer">Sign in to`},
+		stack + "/map":            nil,
+		stack + "/market":         nil,
+		stack + "/calls":          nil,
+		stack + "/scans":          nil,
+	}
+	for p, wants := range pages {
+		rec := b.do("GET", p, nil)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", p, rec.Code)
+		}
+		if strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io") {
+			t.Errorf("%s shows the server's IP", p)
+		}
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s lacks %q", p, w)
+			}
+		}
+	}
+
+	// The Open route reaches the app, with its address only in the header.
+	rec := b.do("GET", open, nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://chat."+ip+".sslip.io" || rec.Body.Len() != 0 {
+		t.Errorf("open: %d %q, %d bytes of body", rec.Code, rec.Header().Get("Location"), rec.Body.Len())
+	}
+	// It prefers a real domain.
+	rec = b.do("GET", withDomain+"/open", nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://alpha-status.example.org" {
+		t.Errorf("open with a domain: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// An app still private until its setup is done has nothing to open.
+	if rec := b.do("GET", stack+"/apps/"+strings.Repeat("2", 32)+"/open", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("open before setup: %d", rec.Code)
+	}
+
+	theScanner.mu.Lock()
+	learned := theScanner.serverIPs[ip]
+	theScanner.mu.Unlock()
+	if !learned {
+		t.Error("the scanner did not learn the IP in the stack's address")
 	}
 }

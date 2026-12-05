@@ -105,15 +105,19 @@ type appRow struct {
 	RecipeTitle string
 	State       string
 	Message     string
-	URLs        []string
-	Size        string
-	SizeNote    string
-	Created     string
-	Updated     string
-	Settings    []settingRow
-	Creds       []appCredRow
-	DataKept    bool
-	CanForget   bool
+	// URLs are the app's addresses on real domain names. Open is the
+	// console's own link to it when it has a public address but none of
+	// them is a real domain name: that address holds the server's IP.
+	URLs      []string
+	Open      string
+	Size      string
+	SizeNote  string
+	Created   string
+	Updated   string
+	Settings  []settingRow
+	Creds     []appCredRow
+	DataKept  bool
+	CanForget bool
 	// Ours is true when the signed-in member's team installed the app.
 	Ours bool
 	// OtherConnection is true when the team installed it through another
@@ -272,15 +276,56 @@ func (s *Server) recipeRows() []recipeRow {
 	return out
 }
 
-// appURLs are the app's addresses, only for host names that look right.
+// appURLs are the app's addresses a page may show: host names that look
+// right and are real domain names, not names made from the server's IP.
 func appURLs(a gateway.App) []string {
 	var out []string
-	for _, h := range a.Hosts {
-		if len(h) <= 253 && hostShownRe.MatchString(h) {
+	for _, h := range appHosts(a) {
+		if !ipLike.MatchString(h) {
 			out = append(out, "https://"+h)
 		}
 	}
 	return out
+}
+
+// appHosts are the app's public host names that look right, real domain
+// names first. Only the open route sends anyone to one made from the IP.
+func appHosts(a gateway.App) []string {
+	var named, ipNamed []string
+	for _, h := range a.Hosts {
+		if len(h) > 253 || !hostShownRe.MatchString(h) {
+			continue
+		}
+		if ipLike.MatchString(h) {
+			ipNamed = append(ipNamed, h)
+		} else {
+			named = append(named, h)
+		}
+	}
+	return append(named, ipNamed...)
+}
+
+// appOpenPath is the console's address that sends a member to an app.
+func appOpenPath(installID, appID string) string {
+	return "/installs/" + installID + "/apps/" + appID + "/open"
+}
+
+// appOpen sends the member to the app's first public address, a real
+// domain name when it has one: 302 with a Location header and no body, so
+// an address made from the server's IP is in no page. It is 404 for an app
+// with no public address, and for one still private until its setup is done.
+func (s *Server) appOpen(w http.ResponseWriter, r *http.Request, in *Install) {
+	_, a, ok := s.loadApp(w, r, in)
+	if !ok {
+		return
+	}
+	hosts := appHosts(a)
+	if len(hosts) == 0 || a.State == "needs-setup" {
+		s.message(w, http.StatusNotFound, "Nothing to open", "This app has no public address yet.")
+		return
+	}
+	w.Header().Set("Location", "https://"+hosts[0])
+	w.WriteHeader(http.StatusFound)
 }
 
 // appRowOf draws an app. With r (a signed-in request) and in, it also says
@@ -306,6 +351,9 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	if !isInstallID(a.ID) {
 		row.ID = ""
 		return row
+	}
+	if len(row.URLs) == 0 && a.State != "needs-setup" && len(appHosts(a)) > 0 && in != nil {
+		row.Open = appOpenPath(in.ID, a.ID)
 	}
 	rec, known := s.recipes[a.Recipe]
 	if known {
