@@ -33,7 +33,7 @@
     </form>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <p class="help">Only once you made the admin yourself: publishing gives the app its public address. The stack asks the app first and refuses while its setup page is still open.</p>
+      <p class="help">Only once you made the admin yourself: publishing gives the app its public address. The workspace asks the app first and refuses while its setup page is still open.</p>
       <button type="submit" name="action" value="publish">I finished the setup: publish</button>
     </form>{{else}}<p class="hint">The person who installed this app, or a team admin, publishes it once its setup is done.</p>{{end}}{{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -55,7 +55,7 @@
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="btn-secondary">Show the admin login</button>
     </form>{{else if eq .Login "ready"}}<p class="hint">Hatchyard set up {{.RecipeTitle}} with an admin account. Only the person who installed it can see its login, once.</p>{{else}}<p class="hint">The admin login was shown once, to the person who installed the app, and saved in their vault.</p>{{end}}
-    {{if .HasTools}}<p class="hint">Hatchyard also keeps an API token for this app, sealed on the stack, so your AI can work with it through the gateway.</p>{{end}}
+    {{if .HasTools}}<p class="hint">Hatchyard also keeps an API token for this app, sealed in the workspace, so your AI can work with it through the gateway.</p>{{end}}
   </section>{{end}}
   <section class="card">
     <h2>Recent requests</h2>
@@ -79,10 +79,10 @@
       {{range $.ConfigFields}}<div class="field">
         <label for="{{.Input}}">{{.Name}}</label>
         <input id="{{.Input}}" type="password" name="{{.Input}}" autocomplete="new-password">
-        <p class="help">Leave it empty to keep the value the app has. A new one goes straight to the stack and is never shown.</p>
+        <p class="help">Leave it empty to keep the value the app has. A new one goes straight to the workspace and is never shown.</p>
       </div>
       {{end}}
-      <p class="help">The console sends the values to the stack again and redeploys the app, so a replaced or newly approved credential takes effect.</p>
+      <p class="help">The console sends the values to the workspace again and redeploys the app, so a replaced or newly approved credential takes effect.</p>
       <button type="submit" class="btn-secondary">Update credentials</button>
     </form>{{end}}
   </section>

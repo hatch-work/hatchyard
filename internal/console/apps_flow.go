@@ -278,7 +278,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 			return
 		}
 		if msg := s.domainLimit(in, h, true); msg != "" {
-			again(http.StatusTooManyRequests, "The app would also answer at "+h+", but: "+msg+" Or clear the stack's base domain for now.")
+			again(http.StatusTooManyRequests, "The app would also answer at "+h+", but: "+msg+" Or clear the workspace's base domain for now.")
 			return
 		}
 	}

@@ -21,7 +21,7 @@ its manifest and listing alone. The same page is the public listing
 </header>
 
 {{if and (eq .Kind "template") .Preview}}<section class="mkt-band" id="sets-up" aria-labelledby="preview-h">
-  <div class="mkt-sec-head"><h2 id="preview-h">What it sets up</h2><p class="hint">{{if eq $m.Mode "stack"}}The workspace {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.{{else}}The stack {{.Title}} gives you: the gateway your AI connects to, the platform tools it runs on and the parts it adds.{{end}}</p></div>
+  <div class="mkt-sec-head"><h2 id="preview-h">What it sets up</h2><p class="hint">{{if eq $m.Mode "stack"}}The workspace {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.{{else}}The workspace {{.Title}} gives you: the gateway your AI connects to, the platform tools it runs on and the parts it adds.{{end}}</p></div>
   {{template "mapsvg" .Preview}}
 </section>
 {{end}}
@@ -46,7 +46,7 @@ its manifest and listing alone. The same page is the public listing
     <div class="card-head"><div><h2 id="access-h">What it can access</h2><p class="card-sub">Worked out from the {{if eq .Kind "template"}}template{{else if eq .Kind "tool"}}manifest{{else}}recipe{{end}}, not taken from the publisher's word.</p></div></div>
     <ul class="facts-list">
     {{with $m.Bundle}}
-      <li><span class="facts-k">Network</span><span class="facts-v">{{if .Hosts}}Internet-facing over HTTPS at {{range $j, $h := .Hosts}}{{if $j}}, {{end}}<code>{{$h}}.&lt;your domain&gt;</code>{{end}}, behind its own sign-in.{{else}}No public address: only reachable inside the stack.{{end}}</span></li>
+      <li><span class="facts-k">Network</span><span class="facts-v">{{if .Hosts}}Internet-facing over HTTPS at {{range $j, $h := .Hosts}}{{if $j}}, {{end}}<code>{{$h}}.&lt;your domain&gt;</code>{{end}}, behind its own sign-in.{{else}}No public address: only reachable inside the workspace.{{end}}</span></li>
       <li><span class="facts-k">Your credentials</span><span class="facts-v">None. It asks for no keys or passwords of yours.</span></li>
       <li><span class="facts-k">Secrets it makes</span><span class="facts-v">{{if or .Generated .SetupOutputs}}{{range $i, $g := .Generated}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}{{if and .Generated .SetupOutputs}}; {{end}}{{if .SetupOutputs}}keys from its setup job: {{range $i, $g := .SetupOutputs}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}{{end}}. Kept in the gateway's secret store, never shown to your AI.{{else}}None.{{end}}</span></li>
       {{if .Shares}}<li><span class="facts-k">Shares</span><span class="facts-v">{{range $i, $g := .Shares}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}, with the platform tools that need it. Each belongs to its own limited account.</span></li>{{end}}
@@ -69,7 +69,7 @@ its manifest and listing alone. The same page is the public listing
 
   <section class="card mkt-card-sec" id="security" aria-labelledby="security-h">
     <div class="card-head"><div><h2 id="security-h">Security</h2><p class="card-sub">What runs, and how it is fenced in.</p></div></div>
-    {{if .Verified}}<p class="callout callout-ok">Verified: reviewed by {{.Publisher}} and shipped inside this Hatchyard release.{{if ne .Kind "tool"}} It runs the project's own image, pinned by digest, as its own non-root user.{{end}}</p>{{else if eq .Kind "tool"}}<p class="callout">Not verified yet. It ships inside this Hatchyard release and passed the catalog's checks: a pinned chart, declared hosts, and tools that only reach their own secrets.</p>{{else}}<p class="callout">Not verified. {{if .AnyRoot}}Part of it runs as root, and only listings whose every part runs as its own user can be verified.{{else}}It has not been through the verified review yet.{{end}} Hatchyard's validator still checked it, and it gets the same hardening as everything else on your stack.</p>{{end}}
+    {{if .Verified}}<p class="callout callout-ok">Verified: reviewed by {{.Publisher}} and shipped inside this Hatchyard release.{{if ne .Kind "tool"}} It runs the project's own image, pinned by digest, as its own non-root user.{{end}}</p>{{else if eq .Kind "tool"}}<p class="callout">Not verified yet. It ships inside this Hatchyard release and passed the catalog's checks: a pinned chart, declared hosts, and tools that only reach their own secrets.</p>{{else}}<p class="callout">Not verified. {{if .AnyRoot}}Part of it runs as root, and only listings whose every part runs as its own user can be verified.{{else}}It has not been through the verified review yet.{{end}} Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.</p>{{end}}
     <ul class="facts-list">
       {{with $m.Bundle}}{{if .Chart}}<li><span class="facts-k">Installs</span><span class="facts-v">The <code>{{.Chart}}</code> Helm chart, version <code>{{.ChartVersion}}</code>, pinned. <span class="muted">From {{.ChartRepo}}</span></span></li>{{end}}
       <li><span class="facts-k">Its own space</span><span class="facts-v">Kept apart from your other apps, and removed with it.{{if .Hosts}} Only the hosts above are published.{{end}}</span></li>{{end}}
@@ -118,7 +118,7 @@ its manifest and listing alone. The same page is the public listing
       <details class="mkt-example"><summary>Example call</summary><pre><code>{{.Example}}</code></pre></details>
     </article>{{end}}
   </details>{{end}}
-  {{else if $tv.FromApp}}<p class="hint">{{$tv.FromApp}}</p>{{else if .Tools}}<ul class="mkt-plain">{{range .Tools}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="hint">None. {{.Title}} gives your AI no tools of its own; on a stack, your AI can still see and manage it through the gateway's apps tools.</p>{{end}}
+  {{else if $tv.FromApp}}<p class="hint">{{$tv.FromApp}}</p>{{else if .Tools}}<ul class="mkt-plain">{{range .Tools}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="hint">None. {{.Title}} gives your AI no tools of its own; in a workspace, your AI can still see and manage it through the gateway's apps tools.</p>{{end}}
 </section>
 
 <aside class="mkt-side" aria-label="Import and facts">

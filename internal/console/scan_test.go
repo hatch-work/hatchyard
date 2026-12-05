@@ -682,3 +682,66 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 		t.Error("the scanner did not learn the IP in the stack's address")
 	}
 }
+
+// Connect your AI shows a workspace's MCP address, with its note, only to a
+// team admin whose access has not ended: on a workspace with no domain of
+// its own the address is an sslip.io name that holds the server's IP. A
+// developer and a contributor, each on the IP-stack fixture, see neither
+// the address nor the IP, on the page or after making a key, and are asked
+// to have a team admin connect their AI.
+func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
+	const ip = "203.0.113.8"
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "beta", e.clock.Now())
+	e.addAccount("lead@example.test", "a long test password", false)
+	admin := e.browser("192.0.2.160")
+	admin.mustSignIn("lead@example.test", "a long test password")
+	dev, devID := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.161")
+	con, conID := joinTeam(t, admin, "con@example.test", "contributor", "30", "192.0.2.162")
+	adminAcct, err := e.store.AccountByEmail("lead@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{"admin": strings.Repeat("6", 32), "dev": strings.Repeat("7", 32), "con": strings.Repeat("8", 32)}
+	domainInstallAt(t, e, adminAcct.ID, ids["admin"], "yard."+ip+".sslip.io", g, gwKeyA)
+	domainInstallAt(t, e, devID, ids["dev"], "yard."+ip+".sslip.io", g, gwKeyA)
+	domainInstallAt(t, e, conID, ids["con"], "yard."+ip+".sslip.io", g, gwKeyA)
+
+	const ask = "Ask a team admin to connect your AI."
+	showsIP := func(body string) bool {
+		return strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io")
+	}
+	for _, m := range []struct {
+		who string
+		b   *browser
+		id  string
+	}{{"developer", dev, ids["dev"]}, {"contributor", con, ids["con"]}} {
+		who, b, keys := m.who, m.b, "/installs/"+m.id+"/keys"
+		rec := b.do("GET", keys, nil)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) || strings.Contains(body, "Add your own domain") {
+			t.Errorf("a %s's Connect your AI: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
+		}
+		var grant string
+		for _, bd := range g.bundles {
+			for scope := range bd.Scopes {
+				if keyNamePattern.MatchString(bd.Name) && keyNamePattern.MatchString(scope) && scope != gateway.OperatorGrant {
+					grant = bd.Name + ":" + scope
+				}
+			}
+		}
+		if grant == "" {
+			grant = gateway.ScansReportGrant
+		}
+		rec = b.do("POST", keys, url.Values{"csrf": {b.csrf(keys)}, "name": {"laptop-" + who}, "grant": {grant}})
+		body = rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, "Your new key") || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) {
+			t.Errorf("a %s's new key: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
+		}
+	}
+
+	body := admin.do("GET", "/installs/"+ids["admin"]+"/keys", nil).Body.String()
+	if !strings.Contains(body, "yard."+ip+".sslip.io") || !strings.Contains(body, "Add your own domain") || strings.Contains(body, ask) {
+		t.Errorf("a team admin's Connect your AI lacks the address or its note:\n%s", body)
+	}
+}

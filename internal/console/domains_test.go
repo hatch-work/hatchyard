@@ -481,7 +481,7 @@ func TestStackPagesHideTheIP(t *testing.T) {
 		t.Error("the stack list does not say the stack has no domain")
 	}
 	keys := ub.do("GET", "/installs/"+userIn+"/keys", nil).Body.String()
-	if !strings.Contains(keys, "https://yard."+ip+".sslip.io/mcp") || !strings.Contains(keys, "Add your own domain") || !strings.Contains(keys, "read the server") {
+	if !strings.Contains(keys, "https://yard."+ip+".sslip.io/mcp") || !strings.Contains(keys, "Add your own domain") || !strings.Contains(keys, "use a temporary one") {
 		t.Errorf("Connect your AI on an sslip stack:\n%s", keys)
 	}
 

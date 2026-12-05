@@ -101,6 +101,17 @@ func grantChoices(bundles []gateway.Bundle) []string {
 
 func mcpURL(gatewayURL string) string { return strings.TrimRight(gatewayURL, "/") + "/mcp" }
 
+// mcpURLFor is the workspace's MCP address as the signed-in member may see
+// it: a team admin whose access has not ended gets it, anyone else gets ""
+// and is asked to have a team admin connect the AI. For a workspace with no
+// domain of its own, the address is a name made from the server's IP.
+func (s *Server) mcpURLFor(r *http.Request, in *Install) string {
+	if !s.canCleanUp(r) {
+		return ""
+	}
+	return mcpURL(in.URL)
+}
+
 // keysPage lists keys and offers the create form.
 func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	s.renderKeys(w, r, in, http.StatusOK, "", "", "", nil)
@@ -109,7 +120,7 @@ func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, in *Install) {
 func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice, name string, checked map[string]bool) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: mcpURL(in.URL)}
+	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: s.mcpURLFor(r, in)}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable
@@ -212,7 +223,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	s.audit(st.account.ID, "key_created", "install "+in.ID+" key "+name)
 	row := rowOf(*in)
 	p := page{Title: "Your new key", Account: st.account, CSRF: st.session.CSRF, Install: &row,
-		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: mcpURL(in.URL)}}
+		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: s.mcpURLFor(r, in)}}
 	s.render(w, http.StatusOK, "key_created", p)
 }
 

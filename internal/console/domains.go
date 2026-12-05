@@ -98,7 +98,7 @@ func baseDomainHosts(in *Install, rec *recipes.Recipe, name string) (hosts []str
 	}
 	host := name + "." + in.BaseDomain
 	if err := recipes.CheckExtraHost(host, platformDomain(in)); err != nil {
-		return nil, "The app would also answer at " + host + ", which cannot be used: " + sentence(err.Error()) + " Choose another name, or clear the stack's base domain."
+		return nil, "The app would also answer at " + host + ", which cannot be used: " + sentence(err.Error()) + " Choose another name, or clear the workspace's base domain."
 	}
 	return []string{host}, ""
 }
@@ -124,7 +124,7 @@ func (s *Server) domainLimit(in *Install, host string, add bool) string {
 		return fmt.Sprintf("This workspace has added %d domains in the last 24 hours, the most it may add in a day. Each new domain asks Let's Encrypt for a certificate, and Let's Encrypt limits how many one address may ask for. Try again tomorrow. Nothing was changed.", adds)
 	}
 	if ofHost >= maxHostChangesPerDay {
-		return fmt.Sprintf("%s was added or removed %d times on this stack in the last 24 hours, the most allowed in a day, so Let's Encrypt is not asked for it again. Try again tomorrow. Nothing was changed.", host, ofHost)
+		return fmt.Sprintf("%s was added or removed %d times in this workspace in the last 24 hours, the most allowed in a day, so Let's Encrypt is not asked for it again. Try again tomorrow. Nothing was changed.", host, ofHost)
 	}
 	return ""
 }
@@ -448,7 +448,7 @@ func (s *Server) checkDNS(ctx context.Context, in *Install, rec *dnsRecord) bool
 	case !resolved:
 		problems = append(problems, rec.Host+" does not resolve yet: create its "+rec.Type+" record.")
 	case !ok:
-		problems = append(problems, rec.Name+" points somewhere else. Change its records so they hold only the value below (remove any other A or AAAA record for it).")
+		problems = append(problems, rec.Name+" points somewhere else. Change its records so they point only at this workspace's address (remove any other A or AAAA record for it).")
 	}
 	if !rec.TXTOK {
 		problems = append(problems, "The TXT record "+rec.TXTName+" with your team's token is not there yet; it proves the name is yours.")
@@ -728,7 +728,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 			return
 		}
 		if u, err := url.Parse(s.publicURL); err == nil && strings.HasSuffix("."+strings.ToLower(u.Hostname()), "."+base) {
-			s.renderInstallEdit(w, r, http.StatusBadRequest, in, "This console runs under "+base+", so it cannot be a stack's base domain. Nothing was changed.", in.Name)
+			s.renderInstallEdit(w, r, http.StatusBadRequest, in, "This console runs under "+base+", so it cannot be a workspace's base domain. Nothing was changed.", in.Name)
 			return
 		}
 	}
@@ -750,7 +750,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 	}
 	in.BaseDomain, in.BaseVerified = base, false
 	s.audit(st.account.ID, "install_base_domain", "install "+in.ID)
-	notice := "The base domain is cleared. New apps get only the stack's own names."
+	notice := "The base domain is cleared. New apps get only the workspace's own names."
 	if base != "" {
 		notice = "The base domain is saved. Create the two records below and choose Check DNS; until both are there, new apps get no name under " + base + "."
 	}
