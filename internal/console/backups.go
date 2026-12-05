@@ -237,14 +237,14 @@ func (s *Server) backupRestore(w http.ResponseWriter, r *http.Request, in *Insta
 	// The snapshot must be one the stack lists for this item now.
 	c, ok := s.installClient(in)
 	if !ok {
-		s.message(w, http.StatusBadGateway, "The stack cannot be reached", keyUnreadable)
+		s.message(w, http.StatusBadGateway, "The workspace cannot be reached", keyUnreadable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	status, err := c.BackupStatus(ctx)
 	if err != nil {
-		s.message(w, http.StatusBadGateway, "The stack cannot be reached", gatewayReadProblem(err)+" Nothing was queued.")
+		s.message(w, http.StatusBadGateway, "The workspace cannot be reached", gatewayReadProblem(err)+" Nothing was queued.")
 		return
 	}
 	listed := false
@@ -258,7 +258,7 @@ func (s *Server) backupRestore(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	if !listed {
 		refused(http.StatusBadRequest, "That backup is not on the list",
-			"The stack does not list that backup for this app any more (it may have been dropped as too old). Go back to the Backups page and pick one again. Nothing was changed.", "snapshot not listed")
+			"The workspace does not list that backup for this app any more (it may have been dropped as too old). Go back to the Backups page and pick one again. Nothing was changed.", "snapshot not listed")
 		return
 	}
 	s.queueBackup(w, r, in, gateway.InstallInput{Kind: "backup", Action: "restore", Set: map[string]string{"item": item, "snapshot": snap}, RequestedBy: st.account.Email},
@@ -290,7 +290,7 @@ func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install
 	st := stateOf(r)
 	c, ok := s.installClient(in)
 	if !ok {
-		s.message(w, http.StatusBadGateway, "The stack cannot be reached", keyUnreadable)
+		s.message(w, http.StatusBadGateway, "The workspace cannot be reached", keyUnreadable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)

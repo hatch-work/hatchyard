@@ -72,7 +72,7 @@ func openPath(installID, bundle string) string {
 func (s *Server) openTool(w http.ResponseWriter, r *http.Request, in *Install) {
 	urls := s.platformURLs(*in)[r.PathValue("bundle")]
 	if len(urls) == 0 {
-		s.message(w, http.StatusNotFound, "Nothing to open", "This stack has no public address for that tool.")
+		s.message(w, http.StatusNotFound, "Nothing to open", "This workspace has no public address for that tool.")
 		return
 	}
 	w.Header().Set("Location", urls[0])

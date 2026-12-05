@@ -13,7 +13,7 @@
     <div class="form">{{range .Tmpl.Inputs}}<div class="field">
       <label for="{{.Input}}">{{.Label}}</label>
       {{if .Secret}}<input id="{{.Input}}" type="password" name="{{.Input}}" autocomplete="new-password"{{if .Required}} required{{end}}>{{else}}<input id="{{.Input}}" type="text" name="{{.Input}}" value="{{.Value}}"{{if .Required}} required{{end}}>{{end}}
-      {{if .Describe}}<p class="help">{{.Describe}}{{if .Secret}} It is sent to the stack and never shown again.{{end}}</p>{{else if .Secret}}<p class="help">It is sent to the stack and never shown again.</p>{{end}}
+      {{if .Describe}}<p class="help">{{.Describe}}{{if .Secret}} It is sent to your workspace and never shown again.{{end}}</p>{{else if .Secret}}<p class="help">It is sent to your workspace and never shown again.</p>{{end}}
     </div>
     {{end}}</div>
   </fieldset>{{end}}

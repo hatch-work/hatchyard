@@ -16,9 +16,9 @@
       </div>
       <p class="map-role">{{.Role}}</p>
       <dl class="meta map-meta">
-        <dt>Connects to</dt><dd>{{range .Links}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">Nothing else on this stack.</span>{{end}}</dd>
+        <dt>Connects to</dt><dd>{{range .Links}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">Nothing else in this workspace.</span>{{end}}</dd>
         <dt>Credentials</dt><dd>{{range .Creds}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">{{.CredsNote}}</span>{{end}}</dd>
-        <dt>Public address</dt><dd>{{range .Open}}<span class="map-line"><a href="{{.Href}}" rel="noreferrer">{{.Text}}</a></span>{{end}}{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{end}}{{if not (or .Open .Addresses)}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the stack.{{end}}</span>{{end}}</dd>
+        <dt>Public address</dt><dd>{{range .Open}}<span class="map-line"><a href="{{.Href}}" rel="noreferrer">{{.Text}}</a></span>{{end}}{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{end}}{{if not (or .Open .Addresses)}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the workspace.{{end}}</span>{{end}}</dd>
         <dt>AI tools</dt><dd>{{.ToolsText}}{{if .ToolGroups}}
           <details class="map-tools"><summary>{{.ToolsSummary}}</summary>{{range .ToolGroups}}
             <span class="map-line">{{.Label}}: {{range $i, $t := .Names}}{{if $i}}, {{end}}<code>{{$t}}</code>{{end}}</span>{{end}}
@@ -28,4 +28,4 @@
     </li>{{end}}
   </ol>
 </section>{{end}}
-{{if not .AppsRead}}<p class="hint">The apps are not known right now: the console cannot read this stack's apps.</p>{{end}}{{end}}
+{{if not .AppsRead}}<p class="hint">The apps are not known right now: the console cannot read this workspace's apps.</p>{{end}}{{end}}

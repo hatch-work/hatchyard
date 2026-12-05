@@ -124,7 +124,7 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 		}
 	}
 	if len(missing) > 0 {
-		return p, "This template runs on " + strings.Join(missing, ", ") + ", which this stack does not have yet. Install them from the Platform section of the marketplace first.", nil
+		return p, "This template runs on " + strings.Join(missing, ", ") + ", which this workspace does not have yet. Install them from the Platform section of the marketplace first.", nil
 	}
 	for _, st := range p.Steps {
 		if st.Blocked != "" {
@@ -377,7 +377,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		return
 	}
 	if _, err := templates.PlanWork(plan); err != nil {
-		again(http.StatusInternalServerError, "The plan could not be made ready for the stack: "+sentence(err.Error())+" Nothing was installed.")
+		again(http.StatusInternalServerError, "The plan could not be made ready for the workspace: "+sentence(err.Error())+" Nothing was installed.")
 		return
 	}
 	planJSON, err := json.Marshal(plan)
@@ -394,7 +394,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		return
 	}
 	if !isInstallID(a.ID) || a.Template != t.Name {
-		again(http.StatusBadGateway, "The gateway recorded the install but answered in a way this console does not understand. Look at the stack's apps.")
+		again(http.StatusBadGateway, "The gateway recorded the install but answered in a way this console does not understand. Look at the workspace's apps.")
 		return
 	}
 	ref := appRef(in.InstallID, a.ID)
@@ -409,7 +409,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()}); err != nil {
 		if errors.Is(err, errAppTaken) {
 			s.audit(m.AccountID, "app_create_id_reused", "stack "+in.InstallID+" app "+a.ID)
-			again(http.StatusConflict, "The stack answered with an app id this console already has for another app, so nothing more was done. Check the stack's apps.")
+			again(http.StatusConflict, "The workspace answered with an app id this console already has for another app, so nothing more was done. Check the workspace's apps.")
 			return
 		}
 		panic(err)
@@ -454,7 +454,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		Template: t.Name, Name: name, AppID: a.ID, PlanJSON: string(planJSON), State: "running", CreatedAt: now, UpdatedAt: now}
 	if err := s.store.InsertTemplateInstall(ti, installSteps(plan)); err != nil {
 		if errors.Is(err, errTemplateTaken) {
-			fail(http.StatusConflict, "Your team already has an install called "+name+" on this stack.")
+			fail(http.StatusConflict, "Your team already has an install called "+name+" in this workspace.")
 			return
 		}
 		panic(err)
@@ -489,9 +489,9 @@ func installSteps(p *templates.Plan) []templateStep {
 			}
 		}
 	}
-	title := "Prepare the install's own space on the server, its settings and its address"
+	title := "Prepare the install's own space in the workspace, its settings and its address"
 	if len(parts) > 0 {
-		title = "Prepare the install's own space on the server with its " + strings.Join(parts, ", ") + ", its settings and its address"
+		title = "Prepare the install's own space in the workspace with its " + strings.Join(parts, ", ") + ", its settings and its address"
 	}
 	out := []templateStep{{Idx: 0, Kind: runCluster, Title: title, State: "waiting"}}
 	add := func(kind, title string) {
@@ -510,9 +510,9 @@ func installSteps(p *templates.Plan) []templateStep {
 // removeSteps are the runner's steps for taking an install away. The
 // repository stays: it is the team's code.
 func removeSteps(purge bool) []templateStep {
-	what := "Remove the install's space on the server; its data is kept for a week"
+	what := "Remove the install's space in the workspace; its data is kept for a week"
 	if purge {
-		what = "Remove the install's space on the server and delete its data"
+		what = "Remove the install's space in the workspace and delete its data"
 	}
 	return []templateStep{
 		{Idx: 0, Kind: runUndeploy, Title: "Stop ArgoCD deploying the install", State: "waiting"},
@@ -527,7 +527,7 @@ func removeSteps(purge bool) []templateStep {
 func (s *Server) loadTemplateInstall(w http.ResponseWriter, r *http.Request, in *Install) (templateInstall, bool) {
 	ti, err := s.store.TemplateInstall(member(r).TeamID, in.InstallID, r.PathValue("tinst"))
 	if errors.Is(err, ErrNotFound) {
-		s.message(w, http.StatusNotFound, "Install not found", "There is no template install at this address on this stack.")
+		s.message(w, http.StatusNotFound, "Install not found", "There is no template install at this address in this workspace.")
 		return ti, false
 	}
 	if err != nil {

@@ -146,7 +146,7 @@ type overviewProblem struct{ msg string }
 func (p *overviewProblem) Error() string { return p.msg }
 
 var (
-	problemOldGateway = &overviewProblem{"its gateway is older than this console and has no read-only key for the overview yet. Update hatchyard on that server."}
+	problemOldGateway = &overviewProblem{"its gateway is older than this console and has no read-only key for the overview yet. Ask a site admin to update Hatchyard for it."}
 	problemNoKey      = &overviewProblem{"its stored operator key could not be opened."}
 	problemNoAnswer   = &overviewProblem{"it did not answer in time."}
 	problemRefused    = &overviewProblem{"its gateway no longer accepts the console's key."}

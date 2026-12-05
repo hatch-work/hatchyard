@@ -1,11 +1,13 @@
 package console
 
 import (
+	"html"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // between returns the part of body from the first open up to the first
@@ -316,6 +318,81 @@ func TestNoTeamAccountHasNoWorkspaceMenu(t *testing.T) {
 			if strings.Contains(body, bad) {
 				t.Errorf("%s shows %q to an account in no team", p, bad)
 			}
+		}
+	}
+}
+
+// customerWordsBanned are infrastructure words no customer page uses: the
+// customer word for a stack is workspace, and its address is never an IP.
+var customerWordsBanned = regexp.MustCompile(`(?i)\b(servers?|stacks?|droplets?|clusters?|namespaces?)\b|\b(?-i:IPs?)\b`)
+
+// customerWordsExempt are the only phrases on those pages that may use one
+// of the banned words, each with its reason.
+var customerWordsExempt = []string{
+	// Recipe catalog data: the platform recipes' own descriptions.
+	"Deploys your applications to the cluster from Git",
+	"container images built in the cluster",
+	"A private container registry inside the cluster",
+	// The public marketplace's note about self-hosting Hatchyard, which is
+	// about the reader's own machine, not a workspace.
+	"Templates, apps and tools for your own server",
+	"Use with your own server",
+	"Everything here also runs on a server you install Hatchyard on yourself.",
+}
+
+// tagAttrText are the attributes whose values a person reads or hears.
+var tagAttrText = regexp.MustCompile(`\s(?:aria-label|title|placeholder|alt)="([^"]*)"`)
+
+// visibleText is what a person reads on a page: its text and the
+// attributes above, without the markup, comments or a site admin's
+// Technical details.
+func visibleText(body string) string {
+	body = regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAllString(body, " ")
+	body = techDetails.ReplaceAllString(body, " ")
+	body = regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAllStringFunc(body, func(tag string) string {
+		var out []string
+		for _, m := range tagAttrText.FindAllStringSubmatch(tag, -1) {
+			out = append(out, m[1])
+		}
+		return " " + strings.Join(out, " ") + " "
+	})
+	return html.UnescapeString(body)
+}
+
+// The main customer pages, as a developer sees them, say workspace and
+// Hatchyard, never server, stack, droplet, cluster, namespace or IP.
+func TestCustomerPagesUseCustomerWords(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	e.addAccount("lead@example.test", "a long test password", false)
+	admin := e.browser("192.0.2.180")
+	admin.mustSignIn("lead@example.test", "a long test password")
+	dev, devID := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.181")
+	id := strings.Repeat("7", 32)
+	domainInstallAt(t, e, devID, id, "yard.example.com", g, gwKeyA)
+	e.clock.Advance(time.Second)
+
+	stack := "/installs/" + id
+	app := stack + "/apps/" + strings.Repeat("1", 32)
+	pages := []string{
+		"/", "/apps", "/map", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
+		"/search?q=alpha", "/marketplace",
+		stack, stack + "/apps", app, app + "/domains", stack + "/map", stack + "/market", stack + "/keys",
+		stack + "/calls", stack + "/scans", stack + "/apps/new?recipe=uptime-kuma",
+	}
+	for _, p := range pages {
+		rec := dev.do("GET", p, nil)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", p, rec.Code)
+			continue
+		}
+		text := visibleText(rec.Body.String())
+		for _, ok := range customerWordsExempt {
+			text = strings.ReplaceAll(text, ok, "")
+		}
+		for _, m := range customerWordsBanned.FindAllStringIndex(text, -1) {
+			from, to := max(0, m[0]-60), min(len(text), m[1]+60)
+			t.Errorf("%s says %q: …%s…", p, text[m[0]:m[1]], strings.Join(strings.Fields(text[from:to]), " "))
 		}
 	}
 }

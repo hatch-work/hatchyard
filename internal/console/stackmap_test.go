@@ -197,7 +197,7 @@ func TestStackMapPage(t *testing.T) {
 		t.Fatalf("map: %d %s", rec.Code, body)
 	}
 	for _, want := range []string{
-		`<svg class="map"`, `role="img"`, `aria-label="Map of stack Boss box`,
+		`<svg class="map"`, `role="img"`, `aria-label="Map of workspace Boss box`,
 		`href="/installs/` + f.adminIn + `/map" aria-current="page">`,
 		"Your AI connects here", "Gitea", "Jenkins", "ArgoCD", "Registry", "PostgreSQL", "chat",
 		"Team OpenAI (OpenAI API key)", "chat (on your workspace&#39;s address)", "5 tools", "webhook", "repository", "images",

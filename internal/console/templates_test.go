@@ -364,7 +364,7 @@ func TestTemplateRemoveKeepsTheData(t *testing.T) {
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
 	page := a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "removed") || !strings.Contains(page, "Kept: its data on the server for 7 days") {
+	if !strings.Contains(page, "removed") || !strings.Contains(page, "Kept: its data in the workspace for 7 days") {
 		t.Fatalf("page: %s", page)
 	}
 }

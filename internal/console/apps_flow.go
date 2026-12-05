@@ -274,7 +274,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		if ok, err := s.store.DomainVerified(m.TeamID, h); err != nil {
 			panic(err)
 		} else if !ok {
-			again(http.StatusConflict, "Your team has not proved it owns "+in.BaseDomain+". Check its records in the stack's settings, or clear the base domain. Nothing was installed.")
+			again(http.StatusConflict, "Your team has not proved it owns "+in.BaseDomain+". Check its records in the workspace settings, or clear the base domain. Nothing was installed.")
 			return
 		}
 		if msg := s.domainLimit(in, h, true); msg != "" {
@@ -305,7 +305,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		}
 	}
 	if !isInstallID(a.ID) {
-		again(http.StatusBadGateway, "The gateway recorded the app but answered in a way this console does not understand. Look at the stack's apps.")
+		again(http.StatusBadGateway, "The gateway recorded the app but answered in a way this console does not understand. Look at the workspace's apps.")
 		return
 	}
 	ref := appRef(in.InstallID, a.ID)
@@ -337,7 +337,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		// The id is one the team already has a record of: this console
 		// touches neither that record nor the app behind it.
 		s.audit(m.AccountID, "app_create_id_reused", "stack "+in.InstallID+" app "+a.ID)
-		again(http.StatusConflict, "The stack answered with an app id this console already has for another app, so nothing more was done. Check the stack's apps.")
+		again(http.StatusConflict, "The workspace answered with an app id this console already has for another app, so nothing more was done. Check the workspace's apps.")
 		return
 	}
 	if err != nil {
@@ -390,7 +390,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 			// The app and its values are on the stack; only the request is
 			// missing. Keep them and say so.
 			_, msg := appGatewayProblem(err)
-			s.renderApp(w, r, in, c, a, http.StatusBadGateway, "The app is recorded and its credentials are on the stack, but the install was not queued. "+msg+" Use Install again below.", "")
+			s.renderApp(w, r, in, c, a, http.StatusBadGateway, "The app is recorded and its credentials are in the workspace, but the install was not queued. "+msg+" Use Install again below.", "")
 			return
 		}
 		s.audit(st.account.ID, "app_request_queued", "stack "+in.InstallID+" app "+a.ID+" add")
@@ -420,7 +420,7 @@ func (s *Server) undoCreate(r *http.Request, in *Install, c *client.Client, a ga
 	if err := c.DeleteApp(ctx, a.ID); err != nil && client.StatusCode(err) != http.StatusNotFound {
 		// The team keeps its record, so it can delete the app from its page.
 		s.audit(m.AccountID, "app_create_undo_failed", "stack "+in.InstallID+" app "+a.ID)
-		return "The app record " + a.Name + " could not be taken back from the stack, so the name stays taken; any values sent were deleted with it or will be when you delete the record. Open it under the stack's apps and use Delete the record."
+		return "The app record " + a.Name + " could not be taken back from the workspace, so the name stays taken; any values sent were deleted with it or will be when you delete the record. Open it under the workspace's apps and use Delete the record."
 	}
 	_ = s.store.DeleteStackApp(m.TeamID, in.InstallID, a.ID)
 	s.audit(m.AccountID, "app_create_undone", "stack "+in.InstallID+" app "+a.ID)
@@ -513,9 +513,9 @@ func (s *Server) pushCurrent(ctx context.Context, r *http.Request, in *Install, 
 // pushedSoFar says which values the stack took before an error.
 func pushedSoFar(done []string) string {
 	if len(done) == 0 {
-		return "The stack got no new values. "
+		return "The workspace got no new values. "
 	}
-	return "The stack already took fresh values for " + strings.Join(done, ", ") + ", the same credentials as before. "
+	return "The workspace already took fresh values for " + strings.Join(done, ", ") + ", the same credentials as before. "
 }
 
 func (s *Server) queueApp(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, action string, purge bool, again func(int, string)) {
@@ -638,9 +638,9 @@ func (s *Server) appCredentials(w http.ResponseWriter, r *http.Request, in *Inst
 	if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
 		rollback()
 		status, msg := appGatewayProblem(err)
-		extra := "The stack got none of the new values."
+		extra := "The workspace got none of the new values."
 		if len(done) > 0 {
-			extra = "The stack already took the new values for " + strings.Join(done, ", ") + "; the app uses them the next time it is deployed or restarts. The console still lists the old credentials. Try again to finish."
+			extra = "The workspace already took the new values for " + strings.Join(done, ", ") + "; the app uses them the next time it is deployed or restarts. The console still lists the old credentials. Try again to finish."
 		}
 		again(status, msg+" Nothing was saved in the console. "+extra)
 		return
@@ -671,7 +671,7 @@ func (s *Server) appCredentials(w http.ResponseWriter, r *http.Request, in *Inst
 		return
 	}
 	s.queueApp(w, r, in, c, a, installAction(a), false, func(status int, msg string) {
-		s.renderApp(w, r, in, c, a, status, "The new credentials are saved and on the stack, but the redeploy was not queued. "+msg+" Use Upgrade to try again.", "")
+		s.renderApp(w, r, in, c, a, status, "The new credentials are saved and in the workspace, but the redeploy was not queued. "+msg+" Use Upgrade to try again.", "")
 	})
 }
 
@@ -741,7 +741,7 @@ func (s *Server) ownerRows(r *http.Request, bs []vault.Binding) []waitRow {
 		if err != nil {
 			continue
 		}
-		row := waitRow{CredID: c.ID, Label: c.Label, Asker: "a former member", App: "an app", Stack: "a stack", Ref: b.AppRef, When: day(b.CreatedAt)}
+		row := waitRow{CredID: c.ID, Label: c.Label, Asker: "a former member", App: "an app", Stack: "a workspace", Ref: b.AppRef, When: day(b.CreatedAt)}
 		who := b.RequestedBy
 		if acct, err := s.store.AccountByID(who); err == nil {
 			row.Asker = acct.Email
@@ -771,7 +771,7 @@ func stackLabel(gwURL string) string {
 	if d, ipBased := stackDomainOf(gwURL); !ipBased {
 		return d
 	}
-	return "a stack without a domain"
+	return "a workspace without a domain"
 }
 
 func (s *Server) credentialApprove(w http.ResponseWriter, r *http.Request, c *vault.Credential) {
@@ -843,7 +843,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	}
 	// Only the connection the app was made through hears about it: the
 	// stack id, address and operator key must all match the team's record.
-	unreached := notice + " The console could not reach the stack, so its copy of the values stays there until someone on the team updates the app's credentials."
+	unreached := notice + " The console could not reach the workspace, so its copy of the values stays there until someone on the team updates the app's credentials."
 	sa, err := s.store.StackApp(m.TeamID, stackID, appID)
 	if err != nil {
 		s.renderCredentials(w, r, http.StatusOK, unreached)
@@ -884,14 +884,14 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		}
 	}
 	if failed {
-		s.renderCredentials(w, r, http.StatusOK, notice+" The stack did not delete every value; someone on the team should update the app's credentials.")
+		s.renderCredentials(w, r, http.StatusOK, notice+" The workspace did not delete every value; someone on the team should update the app's credentials.")
 		return
 	}
-	notice += " The stack deleted its copy for " + a.Name + "."
+	notice += " The workspace deleted its copy for " + a.Name + "."
 	// Only an app that is on the box is redeployed; a removed or never
 	// installed app stays as it is.
 	if !a.Placed || a.State == "removed" || a.State == "removing" {
-		s.renderCredentials(w, r, http.StatusOK, notice+" "+a.Name+" is not installed on the server now, so nothing was redeployed.")
+		s.renderCredentials(w, r, http.StatusOK, notice+" "+a.Name+" is not installed now, so nothing was redeployed.")
 		return
 	}
 	if _, err := cl.QueueInstall(ctx, appInput("upgrade", appID, false, stateOf(r).account.Email)); err != nil {

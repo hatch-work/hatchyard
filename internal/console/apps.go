@@ -463,7 +463,7 @@ func (s *Server) missingOnStack(ctx context.Context, teamID int64, stackID strin
 // --- loading an app ---
 
 func (s *Server) appNotFound(w http.ResponseWriter) {
-	s.message(w, http.StatusNotFound, "App not found", "This stack has no app at this address. Go to the stack's apps to see what it runs.")
+	s.message(w, http.StatusNotFound, "App not found", "This workspace has no app at this address. Go to the workspace's apps to see what it runs.")
 }
 
 // loadApp reads the app named by {app} from the install's gateway. The
@@ -477,7 +477,7 @@ func (s *Server) loadApp(w http.ResponseWriter, r *http.Request, in *Install) (*
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		s.message(w, http.StatusInternalServerError, "The console cannot reach this stack", keyUnreadable)
+		s.message(w, http.StatusInternalServerError, "The console cannot reach this workspace", keyUnreadable)
 		return nil, gateway.App{}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
@@ -565,8 +565,8 @@ func (s *Server) teamConnection(teamID int64, sa stackApp) (*Install, bool) {
 }
 
 func (s *Server) otherConnection(w http.ResponseWriter) {
-	s.message(w, http.StatusForbidden, "This app belongs to a different connection to that server",
-		"This app was installed through a different address or operator key for that server, so the console does not act on it or send its values through this install. Use the install it was made with. Nothing was changed or sent.")
+	s.message(w, http.StatusForbidden, "This app belongs to a different connection to that workspace",
+		"This app was installed through a different address or operator key for that workspace, so the console does not act on it or send its values through this install. Use the install it was made with. Nothing was changed or sent.")
 }
 
 // --- the apps list ---
@@ -618,7 +618,7 @@ func (s *Server) goneApps(r *http.Request, in *Install) ([]stackApp, string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
 	defer cancel()
 	if id, err := c.InstallID(ctx); err != nil || id != in.InstallID {
-		return nil, "The gateway did not answer as this stack, so nothing can be cleaned up. Try again later."
+		return nil, "The workspace did not answer as itself, so nothing can be cleaned up. Try again later."
 	}
 	mine, err := s.store.StackApps(stateOf(r).member.TeamID, in.InstallID)
 	if err != nil {

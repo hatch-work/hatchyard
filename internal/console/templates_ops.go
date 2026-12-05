@@ -80,7 +80,7 @@ func (o liveOps) CallTool(ctx context.Context, key, name string, args map[string
 	mc := mcp.NewClient(&mcp.Implementation{Name: "hatchyard-console", Version: "0"}, nil)
 	sess, err := mc.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: o.url + "/mcp", HTTPClient: &h}, nil)
 	if err != nil {
-		return nil, errors.New("the console could not reach the stack's tools")
+		return nil, errors.New("the console could not reach the workspace's tools")
 	}
 	defer sess.Close()
 	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})

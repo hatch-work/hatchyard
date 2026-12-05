@@ -219,7 +219,7 @@ func cleanName(raw string) (string, bool) {
 	return name, true
 }
 
-const nameRule = "Give the install a name of up to 100 characters, such as Home server."
+const nameRule = "Give the install a name of up to 100 characters, such as Home lab."
 
 // gatewayURL checks the gateway address and returns it in the form it is
 // stored: https only, with no user, query or fragment and no trailing slash.

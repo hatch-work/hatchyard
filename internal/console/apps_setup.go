@@ -61,7 +61,7 @@ func (s *Server) appSetup(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	if !setupURLFits(in.URL, sess.URL) {
 		s.audit(st.account.ID, "app_setup_refused", "stack "+in.InstallID+" app "+a.ID+": the gateway's setup link is not on its own domain")
-		again(http.StatusBadGateway, "The stack answered with a setup link that is not on its own address, so the console did not open it.")
+		again(http.StatusBadGateway, "The workspace answered with a setup link that is not on its own address, so the console did not open it.")
 		return
 	}
 	detail := "stack " + in.InstallID + " app " + a.ID + " until " + sess.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")

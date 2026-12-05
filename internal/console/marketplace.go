@@ -181,7 +181,7 @@ func (s *Server) itemTools(it marketItem) toolsView {
 	case recipeItem:
 		for _, c := range v.Components() {
 			if c.Recipe != nil && c.Recipe.Tools.OpenAPI != nil {
-				return toolsView{FromApp: c.Title + " offers its own API (" + c.Recipe.Tools.OpenAPI.Path + ") as tools. They are read from the running app when it is installed, so they are listed on the stack, not here."}
+				return toolsView{FromApp: c.Title + " offers its own API (" + c.Recipe.Tools.OpenAPI.Path + ") as tools. They are read from the running app when it is installed, so they are listed in the workspace, not here."}
 			}
 		}
 	}
@@ -529,7 +529,7 @@ func (s *Server) mktItemOf(it marketItem, v *itemView) {
 		mv.SetupMode = "Automatic"
 		mv.Setup = append(mv.Setup, setupFact{"Starter code", "Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed."})
 		if len(x.t.NeedsPlatform) > 0 {
-			mv.Setup = append(mv.Setup, setupFact{"Platform tools", strings.Join(x.Platform(), ", ") + " are installed first if the stack does not have them yet."})
+			mv.Setup = append(mv.Setup, setupFact{"Platform tools", strings.Join(x.Platform(), ", ") + " are installed first if the workspace does not have them yet."})
 		}
 		for _, n := range x.t.InputOrder {
 			in := x.t.Inputs[n]
@@ -625,7 +625,7 @@ func setupModeOf(rec *recipes.Recipe) string {
 func recipeSetupFact(title string, rec *recipes.Recipe) setupFact {
 	switch setupModeOf(rec) {
 	case "Automatic":
-		text := "Automatic first-run setup: Hatchyard runs it inside the stack before the app gets a public address."
+		text := "Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address."
 		if rec.Bootstrap.HasLogin() {
 			text += " It makes the admin login, which the console shows you once."
 		}
@@ -674,7 +674,7 @@ func (s *Server) publicTemplatePreview(ti templateItem) *stackMap {
 	m := templatePreview(ti.t, s.recipes, nil, false, s.catalogToolCounts())
 	for _, n := range m.Nodes {
 		if n.Kind == "gateway" {
-			n.State, n.Tone = "comes with every stack", "ok"
+			n.State, n.Tone = "comes with every workspace", "ok"
 			n.TitleText = n.tooltip()
 		}
 	}
@@ -710,7 +710,7 @@ func (s *Server) importItem(w http.ResponseWriter, r *http.Request, it marketIte
 			return
 		}
 		sub := strings.TrimPrefix(it.InstallPath("x"), "/installs/x")
-		hub := hubInfo{Section: "marketplace", Sub: sub, Lead: "Pick the stack to import " + it.Title() + " onto."}
+		hub := hubInfo{Section: "marketplace", Sub: sub, Lead: "Pick the workspace to import " + it.Title() + " onto."}
 		p := page{Title: "Import " + it.Title(), Account: st.account, CSRF: st.session.CSRF, Hub: &hub}
 		for _, in := range ins {
 			p.Installs = append(p.Installs, rowOf(in))

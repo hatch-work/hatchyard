@@ -235,7 +235,7 @@ section down, and a link to the page one level up. */}}
         {{end}}{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
         {{end}}{{range .Asks}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
         {{end}}</select>
-      <p class="help">{{if .Asks}}Someone else's own credential is used only once they approve it. {{end}}The value goes straight to the stack and is never shown. <a href="{{.AddLink}}">Add a new one</a>.</p>{{end}}
+      <p class="help">{{if .Asks}}Someone else's own credential is used only once they approve it. {{end}}The value goes straight to the workspace and is never shown. <a href="{{.AddLink}}">Add a new one</a>.</p>{{end}}
     </div>
     {{end}}{{end}}
 

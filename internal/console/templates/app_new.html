@@ -23,7 +23,7 @@
       {{if eq .Type "enum"}}<select id="{{.Input}}" name="{{.Input}}">
         {{$v := .Value}}{{range .Values}}<option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>
         {{end}}</select>{{else if .Secret}}<input id="{{.Input}}" type="password" name="{{.Input}}" autocomplete="new-password" required>{{else if eq .Type "int"}}<input id="{{.Input}}" type="number" name="{{.Input}}" value="{{.Value}}"{{if .Min}} min="{{.Min}}"{{end}}{{if .Max}} max="{{.Max}}"{{end}}>{{else}}<input id="{{.Input}}" type="text" name="{{.Input}}" value="{{.Value}}">{{end}}
-      {{if .Describe}}<p class="help">{{.Describe}}{{if .Secret}} It is sent to the stack and never shown again.{{end}}</p>{{else if .Secret}}<p class="help">It is sent to the stack and never shown again.</p>{{end}}
+      {{if .Describe}}<p class="help">{{.Describe}}{{if .Secret}} It is sent to your workspace and never shown again.{{end}}</p>{{else if .Secret}}<p class="help">It is sent to your workspace and never shown again.</p>{{end}}
     </div>
     {{end}}{{end}}</div>
   </fieldset>{{end}}

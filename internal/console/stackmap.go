@@ -54,7 +54,7 @@ var platformTitles = map[string]string{"registry": "Registry", "jenkins": "Jenki
 
 // platformRoles says what each platform tool does, in words.
 var platformRoles = map[string]string{
-	"registry": "Keeps the container images Jenkins builds. Reached only inside the stack.",
+	"registry": "Keeps the container images Jenkins builds. Reached only inside the workspace.",
 	"jenkins":  "Builds and scans the code in Gitea on every push, then hands the image to the registry.",
 	"gitea":    "Hosts your Git repositories, pull requests and issues.",
 	"argocd":   "Deploys from the repositories in Gitea and keeps what runs equal to what Git says.",
@@ -439,7 +439,7 @@ func buildStackMap(in mapInput) *stackMap {
 		}
 		node := &mapNode{Key: "platform:" + n, Kind: "platform", Name: title, Drawn: true, Role: platformRoles[n]}
 		if node.Role == "" {
-			node.Role = "A platform tool installed on this stack."
+			node.Role = "A platform tool installed in this workspace."
 		}
 		q, asked := latest[n]
 		switch {
@@ -473,7 +473,7 @@ func buildStackMap(in mapInput) *stackMap {
 		node.ToolsText = plural(node.Tools, "AI tool", "AI tools")
 		node.ToolsUnknown = !in.BundlesRead
 		node.setTools(toolGroups(b))
-		node.CredsNote = "Set up by the stack itself: none to bind."
+		node.CredsNote = "Set up by the workspace itself: none to bind."
 		node.Scan = "Not scanned: platform tools come from pinned releases."
 		if n == "jenkins" {
 			node.Scan = "No scans yet."
@@ -625,7 +625,7 @@ func buildStackMap(in mapInput) *stackMap {
 		}
 	}
 	m.layout(gw, platNodes, appNodes, depNodes, byKey)
-	m.Label = fmt.Sprintf("Map of stack %s: the gateway your AI connects to, %s and %s, with the lines between them. The list below says the same in words.",
+	m.Label = fmt.Sprintf("Map of workspace %s: the gateway your AI connects to, %s and %s, with the lines between them. The list below says the same in words.",
 		mapCut(in.Stack, 60), plural(len(platNodes), "platform tool", "platform tools"), plural(len(appNodes), "app", "apps"))
 	return m
 }
@@ -959,7 +959,7 @@ func (s *Server) mapApp(r *http.Request, in *Install, a gateway.App) mapAppIn {
 	}
 	sa, err := s.store.StackApp(m.TeamID, in.InstallID, a.ID)
 	if err != nil || !s.sameConnection(in, sa) {
-		out.CredsNote = "Not shown: another team or another connection to this server installed it."
+		out.CredsNote = "Not shown: another team or another connection to this workspace installed it."
 		return out
 	}
 	if known && a.State != "removed" && a.State != "removing" {

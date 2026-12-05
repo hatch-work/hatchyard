@@ -142,7 +142,7 @@ func (s *Server) turnTemplate(ctx context.Context, ti templateInstall) {
 		return
 	}
 	if !ok {
-		s.stopTemplate(ctx, ti, nil, "No one in your team has this stack in their console any more, so the install stopped. Add the stack again, then try again.")
+		s.stopTemplate(ctx, ti, nil, "No one in your team has this workspace in their console any more, so the install stopped. Add the workspace again, then try again.")
 		return
 	}
 	if !ti.StartedAt.IsZero() && s.now().Sub(ti.StartedAt) > templateRunDeadline {
@@ -351,7 +351,7 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 	}
 	key, err := s.installKey(ctx, ti, ops)
 	if err != nil {
-		return stepResult{state: "running", ref: sp.Ref, detail: "The console could not get a key for the install's steps from the stack yet; trying again."}
+		return stepResult{state: "running", ref: sp.Ref, detail: "The console could not get a key for the install's steps from the workspace yet; trying again."}
 	}
 	switch sp.Kind {
 	case runRepo:
@@ -380,27 +380,27 @@ func (s *Server) stepCluster(ctx context.Context, ti *templateInstall, ops templ
 	if sp.Ref == "" {
 		w, err := templates.PlanWork(p)
 		if err != nil {
-			return stepResult{state: "failed", detail: "The plan could not be made ready for the stack: " + sentence(err.Error())}
+			return stepResult{state: "failed", detail: "The plan could not be made ready for the workspace: " + sentence(err.Error())}
 		}
 		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "template", Action: "add", App: ti.AppID, Template: w, RequestedBy: "console:template"})
 		if client.StatusCode(err) == 409 && strings.Contains(err.Error(), "domain") {
-			return toolProblem("The stack did not take the request", err)
+			return toolProblem("The workspace did not take the request", err)
 		}
 		if client.StatusCode(err) == 409 {
 			return stepResult{state: "running", detail: "Waiting for another change to this install to finish."}
 		}
 		if err != nil {
-			return toolProblem("The stack did not take the request", err)
+			return toolProblem("The workspace did not take the request", err)
 		}
-		return stepResult{state: "running", detail: "Waiting for the installer on the server to pick it up.", ref: q.ID}
+		return stepResult{state: "running", detail: "Waiting for the workspace's installer to pick it up.", ref: q.ID}
 	}
-	return s.waitRequest(ctx, ops, sp, "The server could not prepare the install")
+	return s.waitRequest(ctx, ops, sp, "The workspace could not prepare the install")
 }
 
 func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateStep, failWhat string) stepResult {
 	reqs, err := ops.ListInstalls(ctx, 100)
 	if err != nil {
-		return stepResult{state: "running", detail: "The stack could not be reached; trying again.", ref: sp.Ref}
+		return stepResult{state: "running", detail: "The workspace could not be reached; trying again.", ref: sp.Ref}
 	}
 	id := strings.TrimPrefix(sp.Ref, "purge:")
 	for _, q := range reqs {
@@ -418,15 +418,15 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 			msg = strings.TrimPrefix(strings.TrimSpace(msg), "hatchyard: ")
 			return stepResult{state: "failed", detail: failWhat + ": " + shorten(sentence(msg)), ref: sp.Ref}
 		case "running":
-			d := "The installer on the server is working on it."
+			d := "The workspace's installer is working on it."
 			if q.Progress != "" {
 				d = shorten(q.Progress)
 			}
 			return stepResult{state: "running", detail: d, ref: sp.Ref}
 		}
-		return stepResult{state: "running", detail: "Waiting for the installer on the server to pick it up.", ref: sp.Ref}
+		return stepResult{state: "running", detail: "Waiting for the workspace's installer to pick it up.", ref: sp.Ref}
 	}
-	return stepResult{state: "running", detail: "Waiting for the stack's queue.", ref: sp.Ref}
+	return stepResult{state: "running", detail: "Waiting for the workspace's queue.", ref: sp.Ref}
 }
 
 // stepUndeploy deletes the install's ArgoCD applications with cascade
@@ -474,21 +474,21 @@ func (s *Server) stepUncluster(ctx context.Context, ti *templateInstall, ops tem
 	if sp.Ref == "" || sp.Ref == "purge" {
 		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "template", Action: "remove", App: ti.AppID, Purge: purge, RequestedBy: "console:template"})
 		if client.StatusCode(err) == 404 {
-			return stepResult{state: "done", detail: "The install was not on the stack any more."}
+			return stepResult{state: "done", detail: "The install was not in the workspace any more."}
 		}
 		if client.StatusCode(err) == 409 {
 			return stepResult{state: "running", detail: "Waiting for another change to this install to finish.", ref: sp.Ref}
 		}
 		if err != nil {
-			return toolProblem("The stack did not take the request", err)
+			return toolProblem("The workspace did not take the request", err)
 		}
 		ref := q.ID
 		if purge {
 			ref = "purge:" + q.ID
 		}
-		return stepResult{state: "running", detail: "Waiting for the installer on the server to pick it up.", ref: ref}
+		return stepResult{state: "running", detail: "Waiting for the workspace's installer to pick it up.", ref: ref}
 	}
-	return s.waitRequest(ctx, ops, sp, "The server could not remove the install")
+	return s.waitRequest(ctx, ops, sp, "The workspace could not remove the install")
 }
 
 // stepForget drops the install's credentials and the team's record of it.
@@ -504,7 +504,7 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 	kept := false
 	if err := ops.DeleteApp(ctx, ti.AppID); err != nil && client.StatusCode(err) != 404 {
 		if purged || client.StatusCode(err) != 409 {
-			return toolProblem("The stack did not forget the install", err)
+			return toolProblem("The workspace did not forget the install", err)
 		}
 		kept = true // the stack keeps the record of the kept data
 	}
@@ -519,7 +519,7 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 		_ = s.store.DeleteStackApp(ti.TeamID, ti.StackID, ti.AppID)
 	}
 	if kept {
-		return stepResult{state: "done", detail: "Removed. Kept: its data on the server for 7 days (the app's page on this stack can delete it sooner), and its repository in Gitea, which is your code."}
+		return stepResult{state: "done", detail: "Removed. Kept: its data in the workspace for 7 days (the app's page in this workspace can delete it sooner), and its repository in Gitea, which is your code."}
 	}
 	if purged {
 		return stepResult{state: "done", detail: "Removed with its data. Kept: its repository in Gitea, which is your code."}

@@ -42,7 +42,7 @@ type templateStep struct {
 	UpdatedAt time.Time
 }
 
-var errTemplateTaken = errors.New("a template install of that name exists on the stack")
+var errTemplateTaken = errors.New("a template install of that name exists in the workspace")
 
 // errTemplateMoved is a compare-and-set that lost: the install's state is
 // no longer the one the caller read.

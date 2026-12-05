@@ -64,7 +64,7 @@ var toolWords = map[string]string{
 	"gitea":   "Read and change the project's code in Gitea: commit, branch, fork.",
 	"jenkins": "Start a build and read its result and log.",
 	"argocd":  "Deploy, see what runs, and switch back to an earlier version.",
-	"apps":    "Install and manage the stack's apps.",
+	"apps":    "Install and manage the workspace's apps.",
 }
 
 func (i templateItem) Tools() []string {
@@ -83,7 +83,7 @@ func (i templateItem) Components() []component {
 	for _, c := range i.t.Components {
 		switch {
 		case c.Built():
-			note := "Built from your repository by Jenkins and deployed by ArgoCD, only into this install's namespace."
+			note := "Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space."
 			if c.Expose != nil {
 				note += " It gets a public address."
 			}

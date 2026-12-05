@@ -218,7 +218,7 @@ func TestTemplatePageToolsAndKey(t *testing.T) {
 	e := newEnv(t, "")
 	body := e.browser("192.0.2.84").do("GET", "/marketplace/templates/website", nil).Body.String()
 	for _, want := range []string{`data-tool="gitea.repo_change_files"`, `data-tool="jenkins.build_wait"`, `data-tool="argocd.deploy_and_wait"`,
-		`data-tool="apps.install"`, "What it sets up", `class="map"`, "comes with every stack", "Building blocks", "Automatic",
+		`data-tool="apps.install"`, "What it sets up", `class="map"`, "comes with every workspace", "Building blocks", "Automatic",
 		`id="tools-argocd-deploy"`, "template key: yes", "template key: no", "<code>argocd:deploy</code>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the website page lacks %q", want)
