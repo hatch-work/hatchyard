@@ -14,11 +14,15 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/console"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 func init() {
 	Register(Command{Name: "console", Summary: "Run the hosted web console", Run: runConsole})
 }
+
+// newConsole builds the console server. Tests replace it.
+var newConsole = console.New
 
 func runConsole(args []string, io IO) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -122,6 +126,8 @@ func envCount(name string, def, max int) (int, error) {
 // runConsoleContext is console with a caller-controlled lifetime (tests).
 // Configuration comes from the environment, so a container host can set it.
 func runConsoleContext(ctx context.Context, args []string, io IO) int {
+	logger, shutdown := obs.Setup(obs.OptionsFromEnv("console", Version, io.Stderr))
+	defer shutdown()
 	fs := newFlagSet("console", io)
 	fs.Usage = func() {
 		fmt.Fprint(io.Stderr, `Usage: hatchyard console
@@ -194,13 +200,14 @@ Runs the hosted web console. It is configured by environment variables:
 		return fail(io, fmt.Errorf("the console database could not be opened: %v", err))
 	}
 	defer st.Close()
-	srv, err := console.New(console.Config{
+	srv, err := newConsole(console.Config{
 		Store:      st,
 		Sealer:     sealer,
 		PublicURL:  publicURL,
 		AdminEmail: os.Getenv("HATCHYARD_CONSOLE_ADMIN_EMAIL"),
 		ProxyHops:  hops,
 		Log:        io.Stderr,
+		Logger:     logger,
 
 		AllowPrivateGateways: allowPrivate,
 		Provision:            provision,

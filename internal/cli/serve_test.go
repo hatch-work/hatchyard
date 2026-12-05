@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 func TestServeRefusesABadMasterKeyBeforeTouchingTheDatabase(t *testing.T) {
@@ -300,5 +303,23 @@ func TestServeDevFakeBundle(t *testing.T) {
 	<-done
 	if !strings.Contains(string(body[:n]), `"fake.echo"`) {
 		t.Fatalf("bundles = %s", body[:n])
+	}
+}
+
+// The gateway logs through slog.Default, which serve sets up with obs.
+func TestServeLogsThroughObs(t *testing.T) {
+	keepSlogDefault(t)
+	t.Setenv("HATCHYARD_LOG_FORMAT", "json")
+	t.Setenv("HATCHYARD_MASTER_KEY_FILE", "")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "--db", filepath.Join(t.TempDir(), "g.db")}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	slog.Default().Error("gateway probe")
+	if r := obs.Recent(); len(r) == 0 || r[0].Message != "gateway probe" || r[0].Component != "gateway" {
+		t.Fatalf("recent errors %+v", r)
+	}
+	if !strings.Contains(stderr.String(), `"component":"gateway"`) {
+		t.Fatalf("stderr %q", stderr.String())
 	}
 }

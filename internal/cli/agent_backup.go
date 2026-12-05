@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/backup"
@@ -30,7 +31,7 @@ func (a *agent) maybeBackup(ctx context.Context) {
 	a.nextBackupLook = now.Add(agentBackupLook)
 	st, err := backup.LoadStatus(a.dir)
 	if err != nil {
-		a.logf("%s", sentence(err))
+		a.logf(ctx, slog.LevelError, "%s", sentence(err))
 		return
 	}
 	if !st.NextRun.IsZero() && now.Before(st.NextRun) {
@@ -41,10 +42,10 @@ func (a *agent) maybeBackup(ctx context.Context) {
 		return // an install is running; look again in a minute
 	}
 	defer unlock()
-	log := func(s string) { a.logf("%s", a.scrub(s)) }
+	log := func(s string) { a.logf(ctx, slog.LevelInfo, "%s", a.scrub(s)) }
 	env, err := newBackupEnv(a.dir, log)
 	if err != nil {
-		a.logf("backups: %s", a.scrub(sentence(err)))
+		a.logf(ctx, slog.LevelError, "backups: %s", a.scrub(sentence(err)))
 		a.nextBackupLook = now.Add(time.Hour) // say it once an hour, not every minute
 		return
 	}
@@ -56,18 +57,18 @@ func (a *agent) maybeBackup(ctx context.Context) {
 			env.save(ctx, st, log)
 			return
 		}
-		a.logf("backups: %s", a.scrub(sentence(err)))
+		a.logf(ctx, slog.LevelError, "backups: %s", a.scrub(sentence(err)))
 		return
 	}
 	items, err := env.plan(ctx)
 	if err != nil {
-		a.logf("backups: %s", a.scrub(sentence(err)))
+		a.logf(ctx, slog.LevelError, "backups: %s", a.scrub(sentence(err)))
 		return
 	}
 	failed := env.runner.Scheduled(ctx, items, &st, env.sched, env.now)
 	env.save(ctx, st, log)
 	if failed > 0 {
-		a.logf("backups: %d of %d items failed this round; see hatchyard backup status", failed, len(items))
+		a.logf(ctx, slog.LevelError, "backups: %d of %d items failed this round; see hatchyard backup status", failed, len(items))
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -228,14 +229,14 @@ func (a *agent) maybeSweep(ctx context.Context) {
 	a.lastSweep = time.Now()
 	cfg, err := config.LoadInstall(a.dir)
 	if err != nil {
-		a.logf("could not read the install to delete kept app data: %s", sentence(err))
+		a.logf(ctx, slog.LevelError, "could not read the install to delete kept app data: %s", sentence(err))
 		return
 	}
 	gone, err := sweepRetained(ctx, cfg)
 	for _, ns := range gone {
-		a.logf("deleted the kept data of removed app namespace %s", ns)
+		a.logf(ctx, slog.LevelInfo, "deleted the kept data of removed app namespace %s", ns)
 	}
 	if err != nil {
-		a.logf("could not delete kept app data: %s", a.scrub(sentence(err)))
+		a.logf(ctx, slog.LevelError, "could not delete kept app data: %s", a.scrub(sentence(err)))
 	}
 }

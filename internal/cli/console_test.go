@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/console"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // syncBuffer is a bytes.Buffer safe to read while the console writes to it.
@@ -201,5 +205,34 @@ func TestConsoleProvisionSettings(t *testing.T) {
 	stderr.Reset()
 	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_DO_SIZE") || strings.Contains(stderr.String(), tok) {
 		t.Fatalf("bad size: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+// The console gets the logger from obs.Setup, and still Log for its
+// setup notice.
+func TestConsoleLogsThroughObs(t *testing.T) {
+	keepSlogDefault(t)
+	consoleEnv(t)
+	t.Setenv("HATCHYARD_LOG_FORMAT", "json")
+	saved := newConsole
+	t.Cleanup(func() { newConsole = saved })
+	var got console.Config
+	newConsole = func(cfg console.Config) (*console.Server, error) {
+		got = cfg
+		return nil, errors.New("stop here")
+	}
+	stderr := &syncBuffer{}
+	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: stderr}); code != 1 {
+		t.Fatalf("exit %d; stderr %q", code, stderr.String())
+	}
+	if got.Logger == nil || got.Log != io.Writer(stderr) {
+		t.Fatalf("console config Logger %v Log %v", got.Logger, got.Log)
+	}
+	got.Logger.Error("console probe")
+	if r := obs.Recent(); len(r) == 0 || r[0].Message != "console probe" || r[0].Component != "console" {
+		t.Fatalf("recent errors %+v", r)
+	}
+	if !strings.Contains(stderr.String(), `"component":"console"`) {
+		t.Fatalf("stderr %q", stderr.String())
 	}
 }

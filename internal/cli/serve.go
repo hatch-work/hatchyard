@@ -17,6 +17,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/tools/argocd"
 	"github.com/hatch-work/hatchyard/internal/tools/fake"
 	"github.com/hatch-work/hatchyard/internal/tools/jenkins"
@@ -36,6 +37,9 @@ func runServe(args []string, io IO) int {
 
 // runServeContext is serve with a caller-controlled lifetime (tests).
 func runServeContext(ctx context.Context, args []string, io IO) int {
+	// The gateway logs through slog.Default, which Setup sets.
+	_, shutdown := obs.Setup(obs.OptionsFromEnv("gateway", Version, io.Stderr))
+	defer shutdown()
 	fs := newFlagSet("serve", io)
 	listen := fs.String("listen", envOr("HATCHYARD_LISTEN", ":8080"), "address to listen on (or HATCHYARD_LISTEN)")
 	dbPath := fs.String("db", envOr("HATCHYARD_DB", "/var/lib/hatchyard/gateway.db"), "SQLite file (or HATCHYARD_DB)")

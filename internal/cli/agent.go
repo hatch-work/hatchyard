@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,6 +30,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 func init() {
@@ -143,9 +145,16 @@ func runAgent(args []string, io IO) int {
 	if fs.NArg() > 0 {
 		return fail2(io, fmt.Sprintf("agent does not take %q. Run the agent with: hatchyard agent, or set it up as a service with: sudo hatchyard agent install", fs.Arg(0)))
 	}
+	// The agent's log lines and the installs' output share stderr (the
+	// journal under systemd); mu keeps their lines whole.
+	mu := new(sync.Mutex)
+	opts := obs.OptionsFromEnv("agent", Version, io.Stderr)
+	opts.Out = lockedWriter{mu: mu, w: io.Stderr}
+	logger, shutdown := obs.Setup(opts)
+	defer shutdown()
 	ctx, stop := agentDeps.signalContext()
 	defer stop()
-	a, err := newAgent(ctx, io, f.dir)
+	a, err := newAgent(ctx, io, f.dir, mu, logger)
 	if err != nil {
 		return fail(io, err)
 	}
@@ -172,14 +181,28 @@ type agent struct {
 	// is due.
 	nextBackupLook time.Time
 	// mu guards writing to out and errOut, and every capture.
-	mu     sync.Mutex
+	mu     *sync.Mutex
 	out    io.Writer
 	errOut io.Writer
+	// log writes the agent's own lines, through obs.
+	log *slog.Logger
+}
+
+// lockedWriter writes to w holding mu.
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // newAgent loads the install and, when the config has no install id yet,
 // asks the gateway for it and saves it. It returns nil when ctx ends first.
-func newAgent(ctx context.Context, io IO, dir string) (*agent, error) {
+func newAgent(ctx context.Context, io IO, dir string, mu *sync.Mutex, log *slog.Logger) (*agent, error) {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
@@ -192,7 +215,7 @@ func newAgent(ctx context.Context, io IO, dir string) (*agent, error) {
 		return nil, err
 	}
 	a := &agent{dir: dir, url: cfg.Gateway.URL, key: key, agentKey: agentKey(dir), installID: cfg.Gateway.InstallID,
-		q: agentDeps.newQueue(cfg.Gateway.URL, key), out: io.Stdout, errOut: io.Stderr}
+		q: agentDeps.newQueue(cfg.Gateway.URL, key), mu: mu, out: io.Stdout, errOut: io.Stderr, log: log}
 	if a.installID != "" {
 		return a, nil
 	}
@@ -210,13 +233,13 @@ func newAgent(ctx context.Context, io IO, dir string) (*agent, error) {
 			err = errors.New("the gateway sent an empty install id")
 		}
 		d := b.next()
-		a.logf("could not reach the gateway at %s to read its install id: %s Trying again in %s.", a.url, sentence(err), d)
+		a.logf(ctx, slog.LevelWarn, "could not reach the gateway at %s to read its install id: %s Trying again in %s.", a.url, sentence(err), d)
 		agentDeps.sleep(ctx, d)
 	}
 	if err := saveAgentInstallID(dir, a.installID); err != nil {
-		a.logf("%s The install id is kept in memory for now.", sentence(err))
+		a.logf(ctx, slog.LevelWarn, "%s The install id is kept in memory for now.", sentence(err))
 	} else {
-		a.logf("saved the gateway's install id in %s", filepath.Join(dir, "hatchyard.yaml"))
+		a.logf(ctx, slog.LevelInfo, "saved the gateway's install id in %s", filepath.Join(dir, "hatchyard.yaml"))
 	}
 	return a, nil
 }
@@ -231,11 +254,25 @@ func saveAgentInstallID(dir, id string) error {
 }
 
 // logf writes one line of the agent's own to stderr (the journal under
-// systemd). It is never handed the operator key.
-func (a *agent) logf(format string, args ...any) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	fmt.Fprintf(a.errOut, "hatchyard agent: "+format+"\n", args...)
+// systemd), through obs: a request's lines carry its request_id and
+// trace_id from ctx. It is never handed the operator key.
+func (a *agent) logf(ctx context.Context, level slog.Level, format string, args ...any) {
+	log := a.log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Log(ctx, level, fmt.Sprintf(format, args...))
+}
+
+// requestContext is ctx carrying req's ID and trace ID: the agent's lines
+// about req carry both, and its reports to the gateway send the trace ID
+// as traceparent. A request from an older gateway has no trace ID; one
+// that is not 32 lower-case hex digits is left out, never passed on.
+func requestContext(ctx context.Context, req gateway.InstallRequest) context.Context {
+	if _, ok := obs.ParseTraceparent(obs.Traceparent(req.TraceID)); ok {
+		ctx = obs.WithTrace(ctx, req.TraceID)
+	}
+	return obs.WithAttrs(ctx, slog.String("request_id", req.ID))
 }
 
 // scrub takes the operator key and secret-looking tokens out of text the
@@ -252,7 +289,7 @@ func (a *agent) scrub(s string) string {
 
 // loop takes requests until ctx ends.
 func (a *agent) loop(ctx context.Context) {
-	a.logf("waiting for install requests from %s", a.url)
+	a.logf(ctx, slog.LevelInfo, "waiting for install requests from %s", a.url)
 	b := backoff{}
 	for ctx.Err() == nil {
 		a.maybeSweep(ctx)
@@ -263,29 +300,30 @@ func (a *agent) loop(ctx context.Context) {
 		}
 		if err != nil {
 			d := b.next()
-			a.logf("could not reach the gateway at %s: %s Trying again in %s.", a.url, sentence(err), d)
+			a.logf(ctx, slog.LevelWarn, "could not reach the gateway at %s: %s Trying again in %s.", a.url, sentence(err), d)
 			agentDeps.sleep(ctx, d)
 			continue
 		}
 		b.reset()
 		if ok {
-			a.handle(ctx, req)
+			a.handle(requestContext(ctx, req), req)
 		}
 	}
-	a.logf("stopping")
+	a.logf(ctx, slog.LevelInfo, "stopping")
 }
 
-// handle checks, runs and reports one request.
+// handle checks, runs and reports one request. ctx carries the request's
+// IDs (requestContext).
 func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 	switch req.Kind {
 	case "recipe":
-		a.logf("request %s: %s app %s (%s)", req.ID, req.Action, req.App, req.Recipe)
+		a.logf(ctx, slog.LevelInfo, "request %s: %s app %s (%s)", req.ID, req.Action, req.App, req.Recipe)
 	case "template":
-		a.logf("request %s: %s template install %s", req.ID, req.Action, req.App)
+		a.logf(ctx, slog.LevelInfo, "request %s: %s template install %s", req.ID, req.Action, req.App)
 	case "backup":
-		a.logf("request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
+		a.logf(ctx, slog.LevelInfo, "request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
 	default:
-		a.logf("request %s: %s %s", req.ID, req.Action, req.Bundle)
+		a.logf(ctx, slog.LevelInfo, "request %s: %s %s", req.ID, req.Action, req.Bundle)
 	}
 	if req.InstallID != a.installID {
 		a.finish(ctx, req.ID, "failed", "This request is for another Hatchyard install: its install id does not match this box's, so nothing was run.", true)
@@ -293,7 +331,7 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 	}
 	done, err := loadAgentDone(a.dir)
 	if err != nil {
-		a.logf("%s", sentence(err))
+		a.logf(ctx, slog.LevelError, "%s", sentence(err))
 	}
 	for _, e := range done {
 		if e.ID == req.ID {
@@ -311,7 +349,7 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 	}
 	state, msg, stopped := a.execute(ctx, req)
 	if stopped {
-		a.logf("stopping: request %s is left running; the gateway hands it out again when its lease ends", req.ID)
+		a.logf(ctx, slog.LevelInfo, "stopping: request %s is left running; the gateway hands it out again when its lease ends", req.ID)
 		return
 	}
 	a.finish(ctx, req.ID, state, msg, true)
@@ -394,7 +432,7 @@ func (a *agent) check(req gateway.InstallRequest) string {
 // output line every agentHeartbeat. stopped is true when ctx ended during
 // the run: the request is then left for its lease.
 func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state, msg string, stopped bool) {
-	c := newCapture(&a.mu, a.scrub)
+	c := newCapture(a.mu, a.scrub)
 	runIO := IO{Stdout: c.writer(a.out), Stderr: c.writer(a.errOut)}
 	start := func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
 
@@ -414,7 +452,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 				_, err := a.q.ReportInstall(rctx, req.ID, u)
 				cancel()
 				if err != nil && ctx.Err() == nil {
-					a.logf("could not send a heartbeat for request %s: %s", req.ID, sentence(err))
+					a.logf(ctx, slog.LevelWarn, "could not send a heartbeat for request %s: %s", req.ID, sentence(err))
 				}
 			}
 		}
@@ -448,7 +486,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	if err != nil {
 		if errors.Is(err, errInstallerBusy) {
 			c.flush()
-			a.logf("%s", sentence(err))
+			a.logf(ctx, slog.LevelWarn, "%s", sentence(err))
 			return "failed", agentBusyMessage + " The lock file is " + filepath.Join(a.dir, lockFile) + ". If nothing else is running on the box, delete that file and try again.", false
 		}
 		fmt.Fprintln(runIO.Stderr, "hatchyard: "+err.Error())
@@ -465,7 +503,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) {
 	if record {
 		if err := recordAgentDone(a.dir, agentDoneEntry{ID: id, State: state}); err != nil {
-			a.logf("%s", sentence(err))
+			a.logf(ctx, slog.LevelError, "%s", sentence(err))
 		}
 	}
 	u := gateway.InstallUpdate{State: state, Message: capTail(msg, agentMaxMessage)}
@@ -477,20 +515,24 @@ func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) 
 		cancel()
 		switch {
 		case err == nil:
-			a.logf("request %s: %s", id, state)
+			level := slog.LevelInfo
+			if state == "failed" {
+				level = slog.LevelError
+			}
+			a.logf(ctx, level, "request %s: %s", id, state)
 			return
 		case errors.Is(err, client.ErrConflict):
-			a.logf("request %s was already handled elsewhere (the gateway says: %s); it is recorded here as finished", id, strings.TrimSuffix(sentence(err), "."))
+			a.logf(ctx, slog.LevelWarn, "request %s was already handled elsewhere (the gateway says: %s); it is recorded here as finished", id, strings.TrimSuffix(sentence(err), "."))
 			return
 		case errors.Is(err, client.ErrNotFound):
-			a.logf("the gateway no longer knows request %s, so its result (%s) was not reported", id, state)
+			a.logf(ctx, slog.LevelWarn, "the gateway no longer knows request %s, so its result (%s) was not reported", id, state)
 			return
 		case try >= agentReportTries || ctx.Err() != nil:
-			a.logf("could not report request %s as %s: %s If the gateway hands it out again, it is acknowledged without running again.", id, state, sentence(err))
+			a.logf(ctx, slog.LevelError, "could not report request %s as %s: %s If the gateway hands it out again, it is acknowledged without running again.", id, state, sentence(err))
 			return
 		}
 		d := b.next()
-		a.logf("could not report request %s as %s: %s Trying again in %s.", id, state, sentence(err), d)
+		a.logf(ctx, slog.LevelWarn, "could not report request %s as %s: %s Trying again in %s.", id, state, sentence(err), d)
 		agentDeps.sleep(ctx, d)
 	}
 }

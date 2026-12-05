@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const testInstallID = "inst-0123"
@@ -49,6 +51,8 @@ type fakeQueue struct {
 type queueUpdate struct {
 	id string
 	gateway.InstallUpdate
+	// traceparent is the header the report came with.
+	traceparent string
 }
 
 func newFakeQueue(t *testing.T) *fakeQueue {
@@ -104,7 +108,7 @@ func (q *fakeQueue) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/installs/")
 		q.mu.Lock()
-		q.updates = append(q.updates, queueUpdate{id, u})
+		q.updates = append(q.updates, queueUpdate{id, u, r.Header.Get("traceparent")})
 		hb := q.heartbeat
 		final := u.State == "done" || u.State == "failed"
 		conflict := final && q.conflictFinal
@@ -785,5 +789,210 @@ func TestAgentUpgradeAtSameRevisionReappliesAChangedPolicy(t *testing.T) {
 	}
 	if got := loadBundles(t, h.dir)["gitea"].Rendered; got != fakeRender(bundles.Target{}) {
 		t.Fatalf("recorded hash %q", got)
+	}
+}
+
+func (q *fakeQueue) allUpdates() []queueUpdate {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]queueUpdate(nil), q.updates...)
+}
+
+// keepSlogDefault puts back the slog default logger obs.Setup replaces.
+func keepSlogDefault(t *testing.T) {
+	t.Helper()
+	saved := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(saved) })
+}
+
+// jsonLogLines are the JSON log lines in out; the install's own output
+// lines are plain text and skipped.
+func jsonLogLines(t *testing.T, out string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, l := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(l, "{") {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", l, err)
+		}
+		lines = append(lines, m)
+	}
+	return lines
+}
+
+// requestLines are the log lines about request id.
+func requestLines(lines []map[string]any, id string) []map[string]any {
+	var out []map[string]any
+	for _, m := range lines {
+		msg, _ := m["msg"].(string)
+		if strings.Contains(msg, "request "+id) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+const agentTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+
+func TestAgentLogLinesCarryRequestAndTraceID(t *testing.T) {
+	keepSlogDefault(t)
+	t.Setenv("HATCHYARD_LOG_FORMAT", "json")
+	h := newAgentHarness(t, nil)
+	ops := &blockingOps{fakeOps: h.f.ops, started: make(chan struct{}), release: make(chan struct{})}
+	installDeps.newInstaller = func(in *bundles.Installer) bundleOps {
+		h.f.ops.in = in
+		return ops
+	}
+	hb := make(chan gateway.InstallUpdate, 4)
+	h.q.heartbeat = hb
+	r := agentRequest("r1", "add", "gitea")
+	r.TraceID = agentTrace
+	h.q.pending = []gateway.InstallRequest{r}
+	h.q.wantFinals = 1
+	done := make(chan struct{})
+	var code int
+	var errOut string
+	go func() {
+		code, _, errOut = run(t, "agent", "--config-dir", h.dir)
+		close(done)
+	}()
+	select {
+	case <-ops.started:
+	case <-h.ctx.Done():
+		t.Fatal("the add never started")
+	}
+	h.ticks <- time.Now()
+	select {
+	case <-hb:
+	case <-h.ctx.Done():
+		t.Fatal("no heartbeat")
+	}
+	close(ops.release)
+	<-done
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+
+	lines := jsonLogLines(t, errOut)
+	if len(lines) == 0 {
+		t.Fatalf("no JSON log lines in %q", errOut)
+	}
+	for _, m := range lines {
+		if m["component"] != "agent" || m["version"] != Version {
+			t.Fatalf("line without component and version: %v", m)
+		}
+	}
+	reqLines := requestLines(lines, "r1")
+	if len(reqLines) < 2 {
+		t.Fatalf("want the start and the result of r1 logged, got %v", reqLines)
+	}
+	for _, m := range reqLines {
+		if m["request_id"] != "r1" || m["trace_id"] != agentTrace {
+			t.Fatalf("request line without its IDs: %v", m)
+		}
+	}
+	for _, m := range lines {
+		if msg := m["msg"].(string); strings.HasPrefix(msg, "waiting for install requests") {
+			if _, ok := m["request_id"]; ok {
+				t.Fatalf("a line outside any request has a request_id: %v", m)
+			}
+		}
+	}
+
+	var running, final int
+	for _, u := range h.q.allUpdates() {
+		trace, ok := obs.ParseTraceparent(u.traceparent)
+		if !ok || trace != agentTrace {
+			t.Fatalf("report %+v sent traceparent %q, want one for %s", u.InstallUpdate, u.traceparent, agentTrace)
+		}
+		if u.State == "running" {
+			running++
+		} else {
+			final++
+		}
+	}
+	if running == 0 || final != 1 {
+		t.Fatalf("%d heartbeats and %d final reports", running, final)
+	}
+}
+
+func TestAgentLogsARequestWithoutTraceID(t *testing.T) {
+	keepSlogDefault(t)
+	t.Setenv("HATCHYARD_LOG_FORMAT", "json")
+	h := newAgentHarness(t, nil)
+	h.q.pending = []gateway.InstallRequest{agentRequest("r1", "add", "gitea")}
+	h.q.wantFinals = 1
+	code, _, errOut := h.run(t)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	lines := jsonLogLines(t, errOut)
+	reqLines := requestLines(lines, "r1")
+	if len(reqLines) < 2 {
+		t.Fatalf("want the start and the result of r1 logged, got %v", reqLines)
+	}
+	for _, m := range reqLines {
+		if m["request_id"] != "r1" {
+			t.Fatalf("request line without its ID: %v", m)
+		}
+		if _, ok := m["trace_id"]; ok {
+			t.Fatalf("a request without a trace ID logged one: %v", m)
+		}
+	}
+	for _, m := range lines {
+		if m["level"] == "ERROR" && m["request_id"] == "r1" {
+			t.Fatalf("error line for a request that went well: %v", m)
+		}
+	}
+	if f := h.q.finalUpdates(); len(f) != 1 || f[0].State != "done" || f[0].traceparent != "" {
+		t.Fatalf("finals %+v", f)
+	}
+}
+
+func TestAgentLogsAFailedRequestAsOneError(t *testing.T) {
+	keepSlogDefault(t)
+	t.Setenv("HATCHYARD_LOG_FORMAT", "json")
+	h := newAgentHarness(t, nil)
+	h.f.ops.addErr = errors.New("step 3 (install gitea with Helm) failed")
+	r := agentRequest("r1", "add", "gitea")
+	r.TraceID = agentTrace
+	h.q.pending = []gateway.InstallRequest{r}
+	h.q.wantFinals = 1
+	code, _, errOut := h.run(t)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	// Lines outside the request (the test's backup stub says backups do
+	// not run) are not counted.
+	var errs []map[string]any
+	for _, m := range jsonLogLines(t, errOut) {
+		if m["level"] == "ERROR" && m["request_id"] != nil {
+			errs = append(errs, m)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("%d error lines, want 1: %v", len(errs), errs)
+	}
+	if errs[0]["request_id"] != "r1" || errs[0]["trace_id"] != agentTrace || !strings.Contains(errs[0]["msg"].(string), "failed") {
+		t.Fatalf("error line %v", errs[0])
+	}
+	recent := obs.Recent() // newest first
+	if len(recent) == 0 || recent[0].TraceID != agentTrace || recent[0].Component != "agent" {
+		t.Fatalf("the failure is not among the recent errors: %+v", recent)
+	}
+}
+
+func TestAgentRequestContextDropsABadTraceID(t *testing.T) {
+	for _, id := range []string{"", "NOT-A-TRACE", strings.ToUpper(agentTrace), strings.Repeat("0", 32), agentTrace + "\r\nX: y"} {
+		ctx := requestContext(context.Background(), gateway.InstallRequest{ID: "r1", TraceID: id})
+		if got := obs.TraceID(ctx); got != "" {
+			t.Fatalf("trace ID %q was kept as %q", id, got)
+		}
+	}
+	if got := obs.TraceID(requestContext(context.Background(), gateway.InstallRequest{ID: "r1", TraceID: agentTrace})); got != agentTrace {
+		t.Fatalf("good trace ID kept as %q", got)
 	}
 }
