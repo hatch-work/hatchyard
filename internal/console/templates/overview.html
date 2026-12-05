@@ -40,7 +40,7 @@
 <section class="card" aria-labelledby="h-activity">
   <div class="card-head"><div><h2 id="h-activity">Recent activity</h2><p class="card-sub">People and your AI, newest first.</p></div><a class="see-all" href="/activity">See all activity</a></div>
   {{if .Recent}}<ul class="feed">
-    {{range .Recent}}<li><span class="avatar" aria-hidden="true">{{.Initials}}</span><span class="feed-main">{{if .AI}}<code>{{.What}}</code>{{else}}{{.What}}{{end}}{{if .Detail}} <span class="sub">{{.Detail}}</span>{{end}}<small>{{if .AI}}<span class="pill pill-info">AI</span> {{end}}{{.Who}}{{if .Stack}} · {{.Stack}}{{end}} · {{.When}}</small></span><span class="pill pill-{{.Tone}}">{{.Result}}</span></li>
+    {{range .Recent}}<li>{{template "avatar" .Avatar}}<span class="feed-main">{{if .AI}}<code>{{.What}}</code>{{else}}{{.What}}{{end}}{{if .Detail}} <span class="sub">{{.Detail}}</span>{{end}}<small>{{if .AI}}<span class="pill pill-info">AI</span> {{end}}{{.Who}}{{if .Stack}} · {{.Stack}}{{end}} · {{.When}}</small></span><span class="pill pill-{{.Tone}}">{{.Result}}</span></li>
     {{end}}
   </ul>{{else}}<p class="chart-empty">Nothing yet. What people and your AI do shows here.</p>{{end}}
 </section>

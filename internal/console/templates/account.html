@@ -1,5 +1,24 @@
 {{define "content"}}<p class="lead">You are signed in as <strong>{{.Account.Email}}</strong>.</p>
 <section class="card card-narrow">
+  <div class="avatar-head"><span class="avatar-current">{{template "avatar" .Avatar}}</span><div><h2>Your avatar</h2><p class="card-sub">Your teammates see it next to your name, in the team list and in recent activity.</p></div></div>
+  <form method="post" action="/account/avatar" class="form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <fieldset>
+      <legend>Style</legend>
+      <div class="avatar-options">
+      {{range .AvatarStyles}}<label class="avatar-option"><input type="radio" name="style" value="{{.Value}}"{{if .Checked}} checked{{end}} required>{{template "avatar" .Preview}}<span>{{.Label}}</span></label>
+      {{end}}</div>
+    </fieldset>
+    <fieldset>
+      <legend>Colour</legend>
+      <div class="avatar-options">
+      {{range .AvatarColours}}<label class="avatar-option"><input type="radio" name="colour" value="{{.Value}}"{{if .Checked}} checked{{end}} required>{{template "avatar" .Preview}}<span>{{.Label}}</span></label>
+      {{end}}</div>
+    </fieldset>
+    <button type="submit">Save avatar</button>
+  </form>
+</section>
+<section class="card card-narrow">
   <h2>Change password</h2>
   <form method="post" action="/account/password" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

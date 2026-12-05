@@ -349,6 +349,13 @@ CREATE TABLE backup_keys (
 `,
 	// Ask (ask_store.go).
 	askSchema,
+	`
+-- Each person's avatar (avatar.go): a style and a colour from fixed lists,
+-- checked by the console. Adding a column with a constant default leaves
+-- the rows in place, and every existing account gets the default.
+ALTER TABLE accounts ADD COLUMN avatar_style TEXT NOT NULL DEFAULT 'initials';
+ALTER TABLE accounts ADD COLUMN avatar_colour TEXT NOT NULL DEFAULT 'neutral';
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -428,6 +435,9 @@ type Account struct {
 	Disabled     bool
 	CreatedAt    time.Time
 	LastSignInAt time.Time // zero until the first sign-in
+	// AvatarStyle and AvatarColour are the person's avatar (avatar.go).
+	AvatarStyle  string
+	AvatarColour string
 	// TeamRole is the role in the account's team for this request; empty
 	// when it is in no team or its access has ended. Not stored here.
 	TeamRole Role
@@ -504,7 +514,7 @@ func boolInt(b bool) int {
 	return 0
 }
 
-const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at`
+const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at, avatar_style, avatar_colour`
 
 type rowScanner interface{ Scan(...any) error }
 
@@ -513,7 +523,7 @@ func scanAccount(row rowScanner) (Account, error) {
 	var admin, disabled int
 	var created string
 	var last sql.NullString
-	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last); err != nil {
+	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last, &a.AvatarStyle, &a.AvatarColour); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Account{}, ErrNotFound
 		}
@@ -524,6 +534,19 @@ func scanAccount(row rowScanner) (Account, error) {
 		a.LastSignInAt = parseTS(last.String)
 	}
 	return a, nil
+}
+
+// SetAvatar stores the account's avatar. The caller checks both values
+// against the fixed lists in avatar.go.
+func (s *Store) SetAvatar(accountID int64, style, colour string) error {
+	res, err := s.db.Exec(`UPDATE accounts SET avatar_style = ?, avatar_colour = ? WHERE id = ?`, style, colour, accountID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // AccountByEmail finds an account for sign-in.

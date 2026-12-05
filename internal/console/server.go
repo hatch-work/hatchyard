@@ -524,6 +524,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /invite/{token}", s.inviteSubmit)
 	handle("GET /account", s.requireSession(s.accountPage))
 	handle("POST /account/password", s.requireSession(s.changePassword))
+	handle("POST /account/avatar", s.requireSession(s.setAvatar))
 	handle("GET /admin", s.requireAdmin(s.adminPage))
 	handle("POST /admin/invites", s.requireAdmin(s.createInvite))
 	handle("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
@@ -870,18 +871,22 @@ type page struct {
 	FormAction    string
 	Back          string
 	// Team and credentials.
-	TeamAdmin   bool
-	MaxDays     int
-	Members     []memberRow
-	Creds       []credRow
-	Cred        *credRow
-	CredTypes   []*credTypeRow
-	CredType    *credTypeRow
-	Label       string
-	Scope       string
-	OrphanCreds int
-	Waits       []waitRow
-	InUse       []waitRow
+	TeamAdmin bool
+	MaxDays   int
+	Members   []memberRow
+	// The account page's avatar form.
+	Avatar        Avatar
+	AvatarStyles  []avatarChoice
+	AvatarColours []avatarChoice
+	Creds         []credRow
+	Cred          *credRow
+	CredTypes     []*credTypeRow
+	CredType      *credTypeRow
+	Label         string
+	Scope         string
+	OrphanCreds   int
+	Waits         []waitRow
+	InUse         []waitRow
 	// Apps from recipes.
 	Recipes      []recipeRow
 	Recipe       *recipeRow

@@ -153,7 +153,9 @@ func (s *Server) accountPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, status int, errMsg, notice string) {
 	st := stateOf(r)
-	s.render(w, status, "account", page{Title: "Your account", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice})
+	p := page{Title: "Your account", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice, Avatar: accountAvatar(st.account)}
+	p.AvatarStyles, p.AvatarColours = avatarChoices(st.account)
+	s.render(w, status, "account", p)
 }
 
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {

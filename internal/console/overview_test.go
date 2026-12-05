@@ -139,7 +139,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 			t.Errorf("the overview still has %q", gone)
 		}
 	}
-	if n := strings.Count(body, `<li><span class="avatar"`); n != overviewRecent {
+	if n := strings.Count(body, `<li><svg class="av av-`); n != overviewRecent {
 		t.Errorf("recent activity has %d rows, want %d", n, overviewRecent)
 	}
 	for _, never := range []string{"203.0.113.7", alpha.URL(), "a0000000000000000000000000000001", "console-overview-0badc0de", "/api/keys"} {

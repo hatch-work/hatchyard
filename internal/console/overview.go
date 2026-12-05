@@ -65,10 +65,10 @@ type attentionRow struct {
 
 type ovActivity struct {
 	When, Stack, Who, What, Result, Tone, Detail string
-	// Initials stand in for a picture: the person's, or "AI".
-	Initials string
-	AI       bool
-	at       time.Time
+	// Avatar is the person's, or one with "AI" for an AI key's call.
+	Avatar Avatar
+	AI     bool
+	at     time.Time
 }
 
 type ovStack struct {
@@ -255,7 +255,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				}
 			}
 			for _, c := range sn.Calls {
-				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, Initials: "AI", AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
+				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, Avatar: aiAvatar, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
 				if v.ReadOnly {
 					// A contributor sees the tool, not whose key or what it touched.
 					act.Who = "a teammate's AI key"
@@ -448,13 +448,14 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 	if err != nil {
 		panic(err)
 	}
-	emails, joined := map[int64]string{}, map[int64]time.Time{}
+	emails, joined, avatars := map[int64]string{}, map[int64]time.Time{}, map[int64]Avatar{}
 	var ids []int64
 	for _, m := range members {
 		if readOnly && m.AccountID != st.account.ID {
 			continue
 		}
 		emails[m.AccountID], joined[m.AccountID] = m.Email, m.CreatedAt
+		avatars[m.AccountID] = avatarOf(m.Email, m.AvatarStyle, m.AvatarColour)
 		ids = append(ids, m.AccountID)
 	}
 	actions := make([]string, 0, len(peopleActions))
@@ -491,7 +492,7 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 		if readOnly {
 			who = "You"
 		}
-		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: who, Initials: initials(emails[a.AccountID]), What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
+		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: who, Avatar: avatars[a.AccountID], What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
 	}
 	return out
 }

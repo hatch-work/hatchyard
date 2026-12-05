@@ -25,10 +25,10 @@ type navInfo struct {
 	// and developers).
 	Member  bool
 	TeamNav bool
-	// Role is the person's role in words, for the profile menu; Initials
-	// stand in for a picture.
-	Role     string
-	Initials string
+	// Role is the person's role in words, for the profile menu; Avatar is
+	// the one they chose.
+	Role   string
+	Avatar Avatar
 	// Switch is the workspace switcher: the account's own workspaces, the
 	// only ones it can open.
 	Switch []switchLink
@@ -142,7 +142,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	}
 	n.Member = p.Account.TeamRole != ""
 	n.TeamNav = p.Account.TeamRole == RoleAdmin || p.Account.TeamRole == RoleDeveloper
-	n.Initials = initials(p.Account.Email)
+	n.Avatar = accountAvatar(p.Account)
 	n.Role = "No team access"
 	if n.Member {
 		n.Team = p.Account.TeamName

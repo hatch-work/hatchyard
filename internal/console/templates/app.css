@@ -277,13 +277,37 @@ strong { font-weight: 600; }
 .profile { position: relative; }
 .profile > summary { display: block; list-style: none; cursor: pointer; border-radius: 50%; }
 .profile > summary::-webkit-details-marker { display: none; }
-.avatar {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 2rem; height: 2rem; border-radius: 50%;
-  background: var(--muted); border: 1px solid var(--border);
-  color: var(--foreground); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em;
+/* ---------- avatars (avatar.go): inline SVG, colour from these classes ----------
+   Each colour sets a background and the colour drawn on it, for each theme.
+   TestAvatarPaletteContrast checks these against avatar.go and computes
+   their contrast. */
+.av { display: block; flex: none; width: 2rem; height: 2rem; border-radius: 50%; overflow: hidden; }
+.av-bg { fill: var(--av-bg); }
+.av-text { fill: var(--av-fg); font-family: var(--font-sans); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
+.av-fill { fill: var(--av-fg); opacity: 0.45; }
+.av-line { fill: none; stroke: var(--av-fg); opacity: 0.45; }
+.av-edge { fill: none; stroke: transparent; stroke-width: 1; }
+.av-neutral .av-edge { stroke: var(--border); }
+.av-neutral { --av-bg: #f5f5f5; --av-fg: #171717; }
+.av-graphite { --av-bg: #3f3f46; --av-fg: #ffffff; }
+.av-slate { --av-bg: #475569; --av-fg: #ffffff; }
+.av-navy { --av-bg: #334e68; --av-fg: #ffffff; }
+.av-teal { --av-bg: #2f5d62; --av-fg: #ffffff; }
+.av-olive { --av-bg: #55603f; --av-fg: #ffffff; }
+.av-plum { --av-bg: #5d4a6e; --av-fg: #ffffff; }
+.av-clay { --av-bg: #7a4b3a; --av-fg: #ffffff; }
+@media (prefers-color-scheme: dark) {
+  .av-neutral { --av-bg: #333333; --av-fg: #fafafa; }
+  .av-graphite { --av-bg: #d4d4d8; --av-fg: #18181b; }
+  .av-slate { --av-bg: #cbd5e1; --av-fg: #18181b; }
+  .av-navy { --av-bg: #bccbdc; --av-fg: #18181b; }
+  .av-teal { --av-bg: #b5d3d4; --av-fg: #18181b; }
+  .av-olive { --av-bg: #c9d0b4; --av-fg: #18181b; }
+  .av-plum { --av-bg: #d5c8de; --av-fg: #18181b; }
+  .av-clay { --av-bg: #e2c6ba; --av-fg: #18181b; }
 }
-.profile > summary:hover .avatar { border-color: color-mix(in oklab, var(--foreground) 25%, var(--border)); }
+.profile > summary:hover .av, .profile[open] > summary .av { box-shadow: 0 0 0 2px var(--background), 0 0 0 3px color-mix(in oklab, var(--foreground) 25%, var(--border)); }
+.menu-who .av { width: 2.25rem; height: 2.25rem; }
 .menu {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
   width: 16rem; padding: 0.25rem;
@@ -292,7 +316,8 @@ strong { font-weight: 600; }
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
 }
-.menu-who { display: grid; gap: 0.125rem; padding: 0.5rem 0.5rem 0.625rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
+.menu-who { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.5rem 0.625rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
+.menu-who-text { display: grid; gap: 0.125rem; min-width: 0; }
 .menu-email { font-size: var(--text-compact); font-weight: 500; overflow-wrap: anywhere; }
 .menu-role { color: var(--muted-foreground); font-size: 0.75rem; }
 .menu-label {
@@ -506,6 +531,22 @@ legend { font-weight: 500; font-size: 0.875rem; padding: 0 0.375rem; }
 }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); flex: none; }
 .checks { display: grid; gap: 0 1rem; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.person { display: inline-flex; align-items: center; gap: 0.625rem; }
+.person .av { width: 1.75rem; height: 1.75rem; }
+.avatar-head { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+.avatar-current .av { width: 3.5rem; height: 3.5rem; }
+.avatar-options { display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); }
+.avatar-option {
+  display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.5rem 0.625rem; border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-size: 0.875rem; cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
+}
+.avatar-option:hover { background: var(--accent); }
+.avatar-option:has(input:checked) { border-color: var(--foreground); }
+.avatar-option:has(input:focus-visible) { outline: 2px solid var(--foreground); outline-offset: 2px; }
+.avatar-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); flex: none; }
+.avatar-option .av { width: 1.75rem; height: 1.75rem; }
 .compact-form { display: grid; gap: 0.75rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
 
 /* ---------- tables ---------- */
@@ -915,7 +956,7 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .feed { list-style: none; margin: 0; padding: 0; }
 .feed li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; padding: 0.625rem 0; font-size: 0.875rem; }
 .feed li + li { border-top: 1px solid var(--border); }
-.feed .avatar { width: 1.75rem; height: 1.75rem; font-size: 0.6875rem; }
+.feed .av { width: 1.75rem; height: 1.75rem; }
 .feed-main { min-width: 0; overflow-wrap: anywhere; }
 .feed-main small { display: block; color: var(--muted-foreground); font-size: 0.75rem; margin-top: 0.125rem; }
 .feed-main small .pill { padding: 0 0.375rem; font-size: 0.6875rem; }
