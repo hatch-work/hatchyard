@@ -108,7 +108,7 @@ Hatch and other clients need only the gateway: a person pastes a gateway URL and
 
 Owner decision, 2026-12-04: a company can order its own server from the console. We create a DigitalOcean droplet in **our** DigitalOcean account, and the install shows up in their console about 15 minutes later with nothing else for them to do. Billing comes later; every order is recorded (account, region, size, image, created, deleted) so it can be billed.
 
-**Settings.** `HATCHYARD_CONSOLE_DO_TOKEN_FILE` names a file holding the DigitalOcean API token. The token is never in env, logs, errors or pages. `HATCHYARD_CONSOLE_DO_REGION` (default `nyc3`), `HATCHYARD_CONSOLE_DO_SIZE` (default `s-2vcpu-8gb`) and `HATCHYARD_CONSOLE_DO_IMAGE` (default `ubuntu-24-04-x64`) choose the droplet. Without a token file, the order pages say that ordering is not set up yet.
+**Settings.** `HATCHYARD_CONSOLE_DO_TOKEN_FILE` names a file holding the DigitalOcean API token. The token is never in env, logs, errors or pages. `HATCHYARD_CONSOLE_DO_REGION` (default `nyc3`), `HATCHYARD_CONSOLE_DO_SIZE` (default `s-4vcpu-8gb`) and `HATCHYARD_CONSOLE_DO_IMAGE` (default `ubuntu-24-04-x64`) choose the droplet. Without a token file, the order pages say that ordering is not set up yet.
 
 **Order flow.**
 1. `GET /servers/new`: the person picks a name. `POST /servers` stores an `orders` row under their account with a one-time **registration token** (32 random bytes, kept as its SHA-256 alone, expiring 2 hours after the order), then asks DigitalOcean for a droplet (`POST /v2/droplets`) tagged `hatchyard-order-<order id>`, with a generated first-boot script as `user_data`.

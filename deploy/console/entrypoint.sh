@@ -13,6 +13,17 @@ if [ "$(id -u)" = "0" ]; then
   mkdir -p "$data" "$keydir"
   chown hatchyard:hatchyard "$data" "$keydir"
   chmod 0700 "$data" "$keydir"
+  # A container host can only pass settings as variables: a DigitalOcean
+  # token given as HATCHYARD_CONSOLE_DO_TOKEN is written to a private file
+  # on the data volume (mode 0600, the console user's) and the variable is
+  # dropped before the console starts, so it never sits in its environment.
+  if [ -n "${HATCHYARD_CONSOLE_DO_TOKEN:-}" ] && [ -z "${HATCHYARD_CONSOLE_DO_TOKEN_FILE:-}" ]; then
+    umask 077
+    printf '%s' "$HATCHYARD_CONSOLE_DO_TOKEN" > "$data/do-token"
+    chown hatchyard:hatchyard "$data/do-token"
+    export HATCHYARD_CONSOLE_DO_TOKEN_FILE="$data/do-token"
+  fi
+  unset HATCHYARD_CONSOLE_DO_TOKEN
   exec su-exec hatchyard "$0" "$@"
 fi
 exec /usr/local/bin/hatchyard "$@"

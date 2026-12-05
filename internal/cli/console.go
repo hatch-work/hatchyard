@@ -97,7 +97,7 @@ func consoleProvision() (*console.ProvisionConfig, error) {
 	return &console.ProvisionConfig{
 		DO:               console.NewDigitalOcean(tok),
 		Region:           envOr("HATCHYARD_CONSOLE_DO_REGION", "nyc3"),
-		Size:             envOr("HATCHYARD_CONSOLE_DO_SIZE", "s-2vcpu-8gb"),
+		Size:             envOr("HATCHYARD_CONSOLE_DO_SIZE", "s-4vcpu-8gb"),
 		Image:            envOr("HATCHYARD_CONSOLE_DO_IMAGE", "ubuntu-24-04-x64"),
 		Version:          Version,
 		MaxServers:       maxServers,
@@ -141,7 +141,7 @@ Runs the hosted web console. It is configured by environment variables:
                                        192.168/16 and so on), for a console on a LAN; off by default
   HATCHYARD_CONSOLE_DO_TOKEN_FILE      a file holding a DigitalOcean API token; turns on ordering servers
   HATCHYARD_CONSOLE_DO_REGION          the region ordered servers go to (default nyc3)
-  HATCHYARD_CONSOLE_DO_SIZE            their size (default s-2vcpu-8gb)
+  HATCHYARD_CONSOLE_DO_SIZE            their size (default s-4vcpu-8gb: the tools and a build need 4 CPUs)
   HATCHYARD_CONSOLE_DO_IMAGE           their image (default ubuntu-24-04-x64)
   HATCHYARD_CONSOLE_DO_MAX_SERVERS     at most this many ordered servers, all accounts together (default 10)
   HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR

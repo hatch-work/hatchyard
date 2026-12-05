@@ -66,7 +66,7 @@ All settings are environment variables.
 
 | `HATCHYARD_CONSOLE_DO_TOKEN_FILE` | A file holding a DigitalOcean API token. Setting it turns on [ordering servers](#order-a-server). Never put the token itself in an environment variable. Without it, the order pages say ordering is not set up. |
 | `HATCHYARD_CONSOLE_DO_REGION` | The DigitalOcean region ordered servers go to. Default `nyc3`. |
-| `HATCHYARD_CONSOLE_DO_SIZE` | Their droplet size. Default `s-2vcpu-8gb`. |
+| `HATCHYARD_CONSOLE_DO_SIZE` | Their droplet size. Default `s-4vcpu-8gb` (shared CPU; the tools and a build need 4 CPUs). On a container host, `HATCHYARD_CONSOLE_DO_TOKEN` may carry the token instead of a file: the start script writes it to a private file on the data volume and drops the variable. |
 | `HATCHYARD_CONSOLE_DO_IMAGE` | Their image. Default `ubuntu-24-04-x64`. |
 | `HATCHYARD_CONSOLE_DO_MAX_SERVERS` | At most this many ordered servers that are not deleted, all accounts together. Default 10. |
 | `HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR` | At most this many orders in any hour, all accounts together. Default 10. |

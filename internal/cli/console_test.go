@@ -169,7 +169,7 @@ func TestConsoleProvisionSettings(t *testing.T) {
 	}
 	t.Setenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE", path)
 	p, err := consoleProvision()
-	if err != nil || p == nil || p.DO == nil || p.Region != "nyc3" || p.Size != "s-2vcpu-8gb" || p.Image != "ubuntu-24-04-x64" {
+	if err != nil || p == nil || p.DO == nil || p.Region != "nyc3" || p.Size != "s-4vcpu-8gb" || p.Image != "ubuntu-24-04-x64" {
 		t.Fatalf("defaults: %+v %v", p, err)
 	}
 	if p.MaxServers != 10 || p.MaxOrdersPerHour != 10 || p.FailedRetention != 24*time.Hour {
