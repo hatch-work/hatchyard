@@ -28,9 +28,12 @@ var (
 	// hexRun is a long run of hex digits: a hash, a key or a token.
 	hexRun = regexp.MustCompile(`[0-9A-Fa-f]{32,}`)
 	// b64Candidate is a long run of base64 or base64url characters. It counts
-	// as a secret only when it mixes upper case, lower case and digits, so
-	// ordinary paths and words are left alone.
+	// as a secret only when it mixes upper and lower case, so ordinary
+	// lower-case paths and words are left alone.
 	b64Candidate = regexp.MustCompile(`[A-Za-z0-9+/_-]{32,}={0,2}`)
+	// urlUserinfo is the user:password part of a URL such as
+	// postgres://u:p@db.example.com/d.
+	urlUserinfo = regexp.MustCompile(`://[^/\s:@]+:[^/\s@]*@`)
 )
 
 func isSecretKey(k string) bool {
@@ -74,10 +77,13 @@ func redactAttrs(in []slog.Attr) []slog.Attr {
 	return out
 }
 
-// scrubSecrets replaces long hex and base64 runs in s with hiddenText. It
-// catches a credential that reached a message or an error's text, where
-// key-based redaction cannot see it.
+// scrubSecrets replaces credentials in URLs and long hex and base64 runs in s
+// with hiddenText. It catches a credential that reached a message or an
+// error's text, where key-based redaction cannot see it.
 func scrubSecrets(s string) string {
+	if strings.Contains(s, "://") {
+		s = urlUserinfo.ReplaceAllString(s, "://"+hiddenText+"@")
+	}
 	if len(s) < 32 {
 		return s
 	}
@@ -91,7 +97,7 @@ func scrubSecrets(s string) string {
 }
 
 func looksRandom(s string) bool {
-	var upper, lower, digit bool
+	var upper, lower bool
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
@@ -99,11 +105,9 @@ func looksRandom(s string) bool {
 			upper = true
 		case c >= 'a' && c <= 'z':
 			lower = true
-		case c >= '0' && c <= '9':
-			digit = true
 		}
 	}
-	return upper && lower && digit
+	return upper && lower
 }
 
 var (

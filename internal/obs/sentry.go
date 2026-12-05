@@ -39,12 +39,16 @@ func newSink(o Options) (*sink, error) {
 	if o.DSN == "" {
 		return nil, nil
 	}
+	serverName := o.Component
+	if serverName == "" {
+		serverName = "hatchyard" // sentry-go would use the machine's hostname
+	}
 	client, err := sentry.NewClient(sentry.ClientOptions{
 		Dsn:            o.DSN,
 		Release:        o.Version,
 		Environment:    o.Env,
-		ServerName:     o.Component, // never a hostname or IP
-		SendDefaultPII: false,       // explicit: no personal data
+		ServerName:     serverName, // never a hostname or IP
+		SendDefaultPII: false,      // explicit: no personal data
 		BeforeSend:     beforeSend,
 		Transport:      o.Transport,
 	})
@@ -162,7 +166,7 @@ func beforeSend(e *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		if i := strings.IndexAny(url, "?#"); i >= 0 {
 			url = url[:i]
 		}
-		e.Request = &sentry.Request{URL: scrubPII(url), Method: r.Method}
+		e.Request = &sentry.Request{URL: scrubText(url), Method: r.Method}
 	}
 	e.User = sentry.User{ID: e.User.ID}
 
@@ -190,8 +194,13 @@ func scrubText(s string) string { return scrubPII(scrubSecrets(s)) }
 
 // scrubMap scrubs string values in place. Other values, except numbers and
 // booleans, are turned into scrubbed strings, since they may hold anything.
+// The ID keys (trace_id, ...) keep their values, so Sentry's trace context
+// stays linkable.
 func scrubMap(m map[string]any) {
 	for k, v := range m {
+		if idKeys[k] {
+			continue
+		}
 		switch v := v.(type) {
 		case nil, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		case string:

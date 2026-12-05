@@ -96,3 +96,31 @@ func TestScrubPII(t *testing.T) {
 		t.Fatalf("scrubPII removed a time of day: %q", got)
 	}
 }
+
+func TestScrubBase64URLTokenWithoutDigits(t *testing.T) {
+	// 43 chars, base64.RawURLEncoding of 32 bytes, with no digit.
+	tok := "qQxbRtVwZpLmNcKeHyFdGsJaUoIvBnMxErTyWuPlKjh"
+	if len(tok) != 43 {
+		t.Fatalf("test token is %d chars, want 43", len(tok))
+	}
+	got := redactAttr(slog.Any("err", errors.New("auth: token "+tok+" rejected"))).Value.String()
+	if strings.Contains(got, tok) || !strings.Contains(got, hiddenText) {
+		t.Fatalf("err text = %q, want the token hidden", got)
+	}
+}
+
+func TestScrubURLCredentials(t *testing.T) {
+	got := scrubSecrets("connect postgres://u:p@db.example.com/d: refused")
+	want := "connect postgres://" + hiddenText + "@db.example.com/d: refused"
+	if got != want {
+		t.Fatalf("scrubSecrets = %q, want %q", got, want)
+	}
+	// Local log lines get it too.
+	if v := redactAttr(slog.String("dest", "https://admin:pw@git.example.com/x")).Value.String(); strings.Contains(v, "pw") {
+		t.Fatalf("dest = %q, want the password hidden", v)
+	}
+	// A URL with no password is left alone.
+	if s := "https://git.example.com/acme/shop.git"; scrubSecrets(s) != s {
+		t.Fatalf("plain URL changed: %q", scrubSecrets(s))
+	}
+}

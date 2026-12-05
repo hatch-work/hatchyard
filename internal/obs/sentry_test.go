@@ -229,3 +229,35 @@ func TestShutdownIsQuickWhenIdle(t *testing.T) {
 	shutdown() // a second call is harmless
 	logger.Error("after shutdown")
 }
+
+func TestSentryServerNameDefault(t *testing.T) {
+	tr := newFakeTransport()
+	logger, shutdown := Setup(Options{Version: "v1", DSN: testDSN, Out: &bytes.Buffer{}, Transport: tr})
+	t.Cleanup(shutdown)
+	logger.Error("boom")
+	e := tr.waitEvents(t, 1)[0]
+	if e.ServerName != "hatchyard" {
+		t.Fatalf("server_name = %q, want hatchyard when the component is empty", e.ServerName)
+	}
+}
+
+func TestBeforeSendScrubsURLAndKeepsTraceContext(t *testing.T) {
+	trace := "4bf92f3577b34da6a3ce929d0e0e4736"
+	e := &sentry.Event{
+		Request: &sentry.Request{URL: "https://u:pw@console.example.com/x?y=1"},
+		Contexts: map[string]sentry.Context{
+			"trace": {"trace_id": trace, "span_id": "00f067aa0ba902b7"},
+			"attrs": {"blob": trace},
+		},
+	}
+	got := beforeSend(e, nil)
+	if got.Request.URL != "https://"+hiddenText+"@console.example.com/x" {
+		t.Fatalf("url = %q", got.Request.URL)
+	}
+	if got.Contexts["trace"]["trace_id"] != trace {
+		t.Fatalf("trace context trace_id = %v, want kept", got.Contexts["trace"]["trace_id"])
+	}
+	if got.Contexts["attrs"]["blob"] != hiddenText {
+		t.Fatalf("a hex run under another key = %v, want hidden", got.Contexts["attrs"]["blob"])
+	}
+}
