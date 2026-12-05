@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -404,6 +405,11 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	if !ipShownPath.MatchString(path) && !(openRoute.MatchString(path) && status == http.StatusFound && len(body) == 0) && !strings.HasPrefix(path, "/api/") {
 		shown := techDetails.ReplaceAllString(text, "")
 		for ip := range sc.serverIPs {
+			// A loopback address names the machine itself, never a server:
+			// tests pin installs to it, and the installer mentions it.
+			if a := net.ParseIP(ip); a != nil && a.IsLoopback() {
+				continue
+			}
 			if strings.Contains(shown, ip) {
 				add("a server's IP")
 			}

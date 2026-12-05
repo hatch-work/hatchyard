@@ -215,6 +215,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/apps/{name}/import":      http.StatusSeeOther,
 		"GET /marketplace/tools/{name}/import":     http.StatusSeeOther,
 		"GET /robots.txt":                          http.StatusOK,
+		"GET /install.sh":                          http.StatusOK,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -232,8 +233,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/assets/templates/{template}/{file}": true,
 		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
 		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
-		"GET /robots.txt": true,
-		"GET /team":       true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
+		"GET /robots.txt": true, "GET /install.sh": true,
+		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 		"GET /ask": true, "POST /ask": true, "POST /ask/setup": true, "GET /ask/metrics": true, "POST /ask/goals": true,
 		"GET /ask/apps": true, "POST /ask/apps": true, "POST /ask/settings": true,
 	}

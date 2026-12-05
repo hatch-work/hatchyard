@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/deploy"
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
 	"github.com/hatch-work/hatchyard/internal/recipes"
@@ -443,6 +444,12 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		handle("GET /marketplace/"+k.slug+"/{name}/import", s.marketplaceImport(k.kind))
 	}
 	handle("GET /robots.txt", s.robots)
+	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
+	// It is the same reviewed copy ordered servers get, built into the binary.
+	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, deploy.InstallScript)
+	})
 	handle("GET /setup", s.setupPage)
 	handle("POST /setup", s.setupSubmit)
 	handle("GET /signin", s.signInPage)
