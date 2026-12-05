@@ -79,14 +79,15 @@ func newHealthState() *healthState {
 
 // CheckSentryIssuesURL reports whether u can be HATCHYARD_SENTRY_ISSUES_URL:
 // empty, or an https address with no query, such as
-// https://sentry.example.com/organizations/example/issues/.
+// https://sentry.example.com/organizations/example/issues/. The error never
+// quotes u: a mistyped value may hold a token.
 func CheckSentryIssuesURL(u string) error {
 	if u == "" {
 		return nil
 	}
 	p, err := url.Parse(u)
 	if err != nil || p.Scheme != "https" || p.Host == "" || p.User != nil || p.RawQuery != "" || p.Fragment != "" {
-		return fmt.Errorf("HATCHYARD_SENTRY_ISSUES_URL must be the https address of your Sentry project's issues, such as https://sentry.example.com/organizations/example/issues/, with nothing after a ? (got %q)", u)
+		return fmt.Errorf("HATCHYARD_SENTRY_ISSUES_URL must be the https address of your Sentry project's issues, such as https://sentry.example.com/organizations/example/issues/, with nothing after a ?")
 	}
 	return nil
 }

@@ -231,9 +231,14 @@ func TestHealthRecentErrorsAndSentryLinks(t *testing.T) {
 }
 
 func TestSentryIssuesURLMustBeHTTPS(t *testing.T) {
-	for _, bad := range []string{"http://sentry.example.com/issues/", "sentry.example.com", "https://sentry.example.com/issues/?project=1", "https://user:pw@sentry.example.com/"} {
-		if err := CheckSentryIssuesURL(bad); err == nil {
+	for _, bad := range []string{"http://issues.example.test/issues/", "issues.example.test", "https://issues.example.test/issues/?project=1", "https://user:pw@issues.example.test/"} {
+		err := CheckSentryIssuesURL(bad)
+		if err == nil {
 			t.Errorf("%q was accepted", bad)
+			continue
+		}
+		if strings.Contains(err.Error(), bad) || strings.Contains(err.Error(), "pw@") {
+			t.Errorf("the error quotes the rejected value: %v", err)
 		}
 	}
 	for _, good := range []string{"", "https://sentry.example.com/organizations/example/issues/"} {
