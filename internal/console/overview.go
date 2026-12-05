@@ -98,7 +98,11 @@ type ovActivity struct {
 
 type ovStack struct {
 	Name, Domain, Link, State, Tone, Read string
+	// Tools are links to the platform tools the stack's data shows it has.
+	Tools []ovToolLink
 }
+
+type ovToolLink struct{ Title, URL string }
 
 // home is the start page. With no stack and no server yet it is the
 // getting-started page; otherwise it is the team's overview.
@@ -215,6 +219,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		if v.Stack != "" && sr.In.Name != v.Stack {
 			continue
 		}
+		stk.Tools = s.stackToolLinks(sr)
 		v.Stacks = append(v.Stacks, stk)
 		if sr.Problem != "" {
 			if sr.Snap != nil {

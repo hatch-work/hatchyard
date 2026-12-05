@@ -53,7 +53,8 @@
   {{if .Requires}}<p class="requires">Requires {{.Requires}}</p>{{end}}
   {{if or .SourceURL .DocsURL}}<p class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}</p>{{end}}
   <div class="app-actions">
-  {{if .Installed}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
+  {{if .URL}}<a class="btn btn-secondary btn-arrow" href="{{.URL}}" rel="noreferrer">Open {{.Title}}</a>
+  {{end}}{{if .Installed}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="bundle" value="{{.Name}}">
     <button type="submit" name="action" value="upgrade" class="btn-block btn-secondary">Upgrade</button>

@@ -51,7 +51,7 @@
       <dl class="meta map-meta">
         <dt>Connects to</dt><dd>{{range .Links}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">Nothing else on this stack.</span>{{end}}</dd>
         <dt>Credentials</dt><dd>{{range .Creds}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">{{.CredsNote}}</span>{{end}}</dd>
-        <dt>Public address</dt><dd>{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{else}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the stack.{{end}}</span>{{end}}</dd>
+        <dt>Public address</dt><dd>{{if .URLs}}{{range .URLs}}<span class="map-line"><a href="{{.}}" rel="noreferrer">{{.}}</a></span>{{end}}{{else}}{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{else}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the stack.{{end}}</span>{{end}}{{end}}</dd>
         <dt>AI tools</dt><dd>{{.ToolsText}}{{if .ToolNames}} <span class="map-tools">{{range .ToolNames}}<code>{{.}}</code> {{end}}…</span>{{end}}</dd>
         {{if ne .Kind "gateway"}}<dt>Last scan</dt><dd>{{.Scan}}</dd>{{end}}
       </dl>

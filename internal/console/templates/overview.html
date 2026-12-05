@@ -77,7 +77,8 @@
     {{range .Stacks}}<li>{{if .Link}}<a class="stack-item" href="{{.Link}}">{{else}}<div class="stack-item">{{end}}
       <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{template "stackdomain" .}} · {{.Read}}</span></span>
       <span class="pill pill-{{.Tone}}">{{.State}}</span>
-    {{if .Link}}</a>{{else}}</div>{{end}}</li>
+    {{if .Link}}</a>{{else}}</div>{{end}}
+    {{if .Tools}}<p class="hint">Open {{range $i, $t := .Tools}}{{if $i}} · {{end}}<a href="{{$t.URL}}" rel="noreferrer">{{$t.Title}}</a>{{end}}</p>{{end}}</li>
     {{end}}
   </ul>
 </section>{{end}}{{end}}

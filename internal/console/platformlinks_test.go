@@ -1,0 +1,118 @@
+package console
+
+import (
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPlatformURLs(t *testing.T) {
+	e := newInstallEnv(t)
+	got := e.srv.platformURLs(Install{URL: "https://yard.example.com"})
+	// The catalog's own manifests say which tools have a public host.
+	for _, n := range e.srv.catalog.Names() {
+		mf, _, err := e.srv.catalog.Get(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		if !mf.Internal() {
+			for _, h := range mf.Hosts {
+				want = append(want, "https://"+h.Name+".example.com")
+			}
+		}
+		if !reflect.DeepEqual(got[n], want) {
+			t.Errorf("%s: got %v, want %v", n, got[n], want)
+		}
+	}
+	if !reflect.DeepEqual(got["gitea"], []string{"https://gitea.example.com"}) ||
+		!reflect.DeepEqual(got["jenkins"], []string{"https://jenkins.example.com"}) {
+		t.Errorf("gitea and jenkins: %v", got)
+	}
+	if _, ok := got["registry"]; ok {
+		t.Errorf("the registry has no public address: %v", got["registry"])
+	}
+
+	// An ordered server's name carries its IP; the links use it all the same.
+	ip := e.srv.platformURLs(Install{URL: "https://yard.203.0.113.7.sslip.io"})
+	if !reflect.DeepEqual(ip["gitea"], []string{"https://gitea.203.0.113.7.sslip.io"}) {
+		t.Errorf("sslip: %v", ip["gitea"])
+	}
+
+	for _, bad := range []string{"", "not a url", "http://127.0.0.1:9", "https://%zz"} {
+		if m := e.srv.platformURLs(Install{URL: bad}); len(m) != 0 {
+			t.Errorf("%q gave %v", bad, m)
+		}
+	}
+}
+
+// domainInstall stores an install whose address is yard.example.com but whose
+// connection is pinned to the fake gateway on 127.0.0.1.
+func domainInstall(t *testing.T, e *testEnv, acct int64, id string, g *fakeGateway, key string) {
+	t.Helper()
+	sealed, err := e.srv.sealer.Seal(id, []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := g.URL()[strings.LastIndex(g.URL(), ":"):]
+	if err := e.store.CreateInstall(Install{ID: id, AccountID: acct, Name: "Domain box", URL: "http://yard.example.com" + port,
+		InstallID: gwInstallID, SealedKey: sealed, CreatedAt: e.clock.Now(), PinIP: "127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMapLinksPlatform(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	g.bundles = toolBundles()
+	acct := e.addAccount("map@example.test", "a long test password", false)
+	id := strings.Repeat("c", 32)
+	domainInstall(t, e, acct, id, g, gwKeyA)
+	b := e.browser("192.0.2.150")
+	b.mustSignIn("map@example.test", "a long test password")
+	body := b.do("GET", "/installs/"+id+"/map", nil).Body.String()
+	for _, want := range []string{`href="https://gitea.example.com"`, `href="https://jenkins.example.com"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the map lacks %q", want)
+		}
+	}
+}
+
+func TestMarketOpenTool(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID) // gitea installed, not jenkins
+	acct := e.addAccount("mk@example.test", "a long test password", false)
+	id := strings.Repeat("d", 32)
+	domainInstall(t, e, acct, id, g, gwKeyA)
+	b := e.browser("192.0.2.151")
+	b.mustSignIn("mk@example.test", "a long test password")
+	rec := b.do("GET", "/installs/"+id+"/market", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `href="https://gitea.example.com" rel="noreferrer">Open Gitea</a>`) {
+		t.Error("an installed Gitea has no Open link")
+	}
+	if strings.Contains(body, "Open Jenkins") || strings.Contains(body, "https://jenkins.example.com") {
+		t.Error("Jenkins is not installed but has an Open link")
+	}
+}
+
+func TestOverviewStackListsToolLinks(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	acct := e.addAccount("ov@example.test", "a long test password", false)
+	domainInstall(t, e, acct, strings.Repeat("e", 32), g, gwKeyA)
+	b := e.browser("192.0.2.152")
+	b.mustSignIn("ov@example.test", "a long test password")
+	e.clock.Advance(time.Second)
+	body := b.do("GET", "/", nil).Body.String()
+	for _, want := range []string{`<a href="https://gitea.example.com" rel="noreferrer">Gitea</a>`, `<a href="https://jenkins.example.com" rel="noreferrer">Jenkins</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Stacks card lacks %q", want)
+		}
+	}
+}

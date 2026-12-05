@@ -84,6 +84,8 @@ type mapNode struct {
 	Creds     []string
 	CredsNote string
 	Addresses []string
+	// URLs are its addresses as links, when the stack has a domain.
+	URLs      []string
 	ToolsText string
 	ToolNames []string
 	Scan      string
@@ -141,6 +143,8 @@ type mapInput struct {
 type platformInfo struct {
 	Public bool
 	Hosts  []string
+	// URLs are its public addresses as links (see platformURLs).
+	URLs []string
 }
 
 // mapAppIn is one app with what the console knows about it.
@@ -329,6 +333,7 @@ func buildStackMap(in mapInput) *stackMap {
 		}
 		info := in.Platform[n]
 		node.Public = info.Public
+		node.URLs = info.URLs
 		for _, h := range info.Hosts {
 			node.Addresses = append(node.Addresses, h+" (on your stack's address)")
 		}
@@ -707,6 +712,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	row := rowOf(*in)
 	p := page{Title: "Stack map", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	mi := mapInput{Stack: in.Name, Platform: map[string]platformInfo{}}
+	urls := s.platformURLs(*in)
 	for _, n := range s.catalog.Names() {
 		mf, _, err := s.catalog.Get(n)
 		if err != nil {
@@ -716,6 +722,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		for _, h := range mf.Hosts {
 			info.Hosts = append(info.Hosts, h.Name)
 		}
+		info.URLs = urls[n]
 		mi.Platform[n] = info
 	}
 	c, ok := s.installClient(in)

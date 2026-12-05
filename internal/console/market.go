@@ -31,6 +31,8 @@ type toolRow struct {
 	Installed bool
 	Revision  int
 	SetKeys   []string
+	// Title and URL are for the Open link of an installed tool.
+	Title, URL string
 	listingInfo
 }
 
@@ -108,6 +110,7 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 			have[b.Name] = b.Revision
 		}
 	}
+	urls := s.platformURLs(*in)
 	for _, n := range s.catalog.Names() {
 		m, _, err := s.catalog.Get(n)
 		if err != nil {
@@ -118,8 +121,12 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 			panic(err)
 		}
 		rev, installed := have[n]
-		p.Tools = append(p.Tools, toolRow{Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
-			Installed: installed, Revision: rev, SetKeys: keys,
+		var link string
+		if installed && len(urls[n]) > 0 {
+			link = urls[n][0]
+		}
+		p.Tools = append(p.Tools, toolRow{URL: link, Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
+			Installed: installed, Revision: rev, SetKeys: keys, Title: platformTitle(n),
 			listingInfo: s.listingInfoOf(m.Listing, "tools/"+n+"/", s.catalog.Verified(n))})
 	}
 	s.render(w, status, "market", p)

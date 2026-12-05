@@ -57,6 +57,9 @@ type stackSnap struct {
 	Deploys []snapDeploy `json:"deploys"`
 	Apps    []snapApp    `json:"apps"`
 	Calls   []snapCall   `json:"calls"`
+	// Bundles are the names of the platform tools installed on the stack,
+	// for the links on the Stacks card. Empty when they could not be read.
+	Bundles []string `json:"bundles,omitempty"`
 	// Missing names the parts that could not be read this time, in words.
 	Missing []string `json:"missing,omitempty"`
 }
@@ -179,6 +182,11 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		return nil, err
 	}
 	snap := &stackSnap{}
+	if bs, err := rc.ListBundles(ctx); err == nil {
+		for _, b := range bs {
+			snap.Bundles = append(snap.Bundles, shorten(b.Name))
+		}
+	}
 	scans, err := rc.LatestScans(ctx)
 	if err != nil {
 		return nil, err
