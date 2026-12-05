@@ -1,10 +1,46 @@
 package bundles
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
+
+// ArgoCD answers 415 to a change (POST, PUT, PATCH, DELETE) that does not
+// say it is JSON, even with no body: such an argocd http tool must send the
+// header itself.
+func TestArgoCDChangesSayTheyAreJSON(t *testing.T) {
+	data, err := os.ReadFile("../../bundles/argocd/tools.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := ParseTools("tools.yaml", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, tl := range tools {
+		var up struct {
+			Kind, Method, Body string
+			Headers            map[string]string
+		}
+		if err := json.Unmarshal(tl.Upstream, &up); err != nil {
+			t.Fatal(err)
+		}
+		if up.Kind != "http" || up.Method == "GET" || up.Method == "HEAD" || up.Body != "none" {
+			continue
+		}
+		checked++
+		if up.Headers["Content-Type"] != "application/json" {
+			t.Errorf("%s: %s with no body must send Content-Type: application/json", tl.Name, up.Method)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no argocd tool was checked; app_delete is one")
+	}
+}
 
 const goodTools = `
 - name: jobs_list

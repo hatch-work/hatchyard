@@ -75,6 +75,9 @@
     # (its pods included) is gone, so a caller can wait for that.
     query: { cascade: "{cascade}", propagationPolicy: foreground }
     body: none
+    # ArgoCD refuses a change without a JSON content type (415), even with
+    # no body.
+    headers: { Content-Type: application/json }
     auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
 
 - name: deploy_and_wait
