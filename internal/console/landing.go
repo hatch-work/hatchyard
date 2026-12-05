@@ -1,6 +1,7 @@
 package console
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -19,7 +20,52 @@ type homeView struct {
 	// AINodes are the platform tools wired to the gateway, in order. The
 	// first tool of each is the call the animation sends to it.
 	AINodes []homeNode
+	// Wave is the hero's background: small product symbols in a grid, a
+	// slow ripple of opacity passing out from its centre.
+	Wave []waveCell
 }
+
+// waveCell is one symbol in the hero background.
+type waveCell struct {
+	Icon string // a symbol id in landing.html, without its site-g- prefix
+	Ring int    // which ring of the ripple it is on; app.css has a delay for each
+	Wide bool   // outside the narrow grid phones show
+}
+
+// The background grid: waveCols by waveRows symbols, of which phones show
+// the first waveNarrowCols columns. waveRings is how many delay classes
+// app.css has (site-wave-r0 to site-wave-r15).
+const (
+	waveCols       = 18
+	waveRows       = 9
+	waveNarrowCols = 6
+	waveRings      = 16
+)
+
+// waveIcons are the symbols the grid draws, all from the product: a branch,
+// code, a passed check, a container, a deploy arrow, a key, a commit, a
+// repository.
+var waveIcons = []string{"branch", "braces", "check", "box", "arrow", "key", "commit", "repo"}
+
+// heroWave lays out the background grid. Each cell's ring is its distance
+// from the centre, so the ripple spreads out in circles; the symbols follow
+// a fixed scatter so the page is the same on every load.
+var heroWave = func() []waveCell {
+	cells := make([]waveCell, 0, waveCols*waveRows)
+	cx, cy := float64(waveCols-1)/2, float64(waveRows-1)/2
+	maxD := math.Hypot(cx, cy)
+	for r := range waveRows {
+		for c := range waveCols {
+			d := math.Hypot(float64(c)-cx, float64(r)-cy) / maxD
+			cells = append(cells, waveCell{
+				Icon: waveIcons[(r*5+c*3+r*c)%len(waveIcons)],
+				Ring: min(int(d*waveRings), waveRings-1),
+				Wide: c >= waveNarrowCols,
+			})
+		}
+	}
+	return cells
+}()
 
 // homeNode is one tool on the gateway picture.
 type homeNode struct {
@@ -90,5 +136,5 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, http.StatusOK, "landing", page{Title: landingTitle, Landing: true, Description: landingDescription,
-		Home: &homeView{AINodes: s.homeAINodes()}})
+		Home: &homeView{AINodes: s.homeAINodes(), Wave: heroWave}})
 }

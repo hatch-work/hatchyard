@@ -866,7 +866,51 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-head-btn { height: 2.25rem; padding: 0 0.875rem; }
 .site-head-cta { margin-left: 0.25rem; }
 
-.site-hero { padding: 6rem 0 5rem; }
+.site-hero { position: relative; isolation: isolate; overflow: hidden; padding: 6rem 0 5rem; }
+
+/* Behind the hero: a grid of small product symbols (a branch, code, a
+   check, a container, an arrow, a key, a commit, a repository) with a slow
+   ripple of opacity and scale spreading out from the centre. Each ring of
+   the grid has its own delay class, set by landing.go. Greys only, at 6 to
+   14% of the text colour, so the words in front read as before. */
+.site-wave {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  display: grid; grid-template-columns: repeat(18, minmax(0, 1fr)); grid-template-rows: repeat(9, minmax(0, 1fr));
+  padding: 1rem; color: var(--foreground);
+  mask-image: linear-gradient(to bottom, #000 75%, transparent);
+}
+.site-wave-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+.site-wave-g {
+  place-self: center; width: 14px; height: 14px;
+  fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round;
+  opacity: 0.07; animation: site-wave 9s ease-in-out infinite both;
+}
+@keyframes site-wave {
+  0%, 30%, 100% { opacity: 0.06; transform: scale(0.85); }
+  12% { opacity: 0.14; transform: scale(1.12); }
+}
+/* A ring further out peaks 0.35 s after the one inside it. */
+.site-wave-r0 { animation-delay: -9s; }
+.site-wave-r1 { animation-delay: -8.65s; }
+.site-wave-r2 { animation-delay: -8.3s; }
+.site-wave-r3 { animation-delay: -7.95s; }
+.site-wave-r4 { animation-delay: -7.6s; }
+.site-wave-r5 { animation-delay: -7.25s; }
+.site-wave-r6 { animation-delay: -6.9s; }
+.site-wave-r7 { animation-delay: -6.55s; }
+.site-wave-r8 { animation-delay: -6.2s; }
+.site-wave-r9 { animation-delay: -5.85s; }
+.site-wave-r10 { animation-delay: -5.5s; }
+.site-wave-r11 { animation-delay: -5.15s; }
+.site-wave-r12 { animation-delay: -4.8s; }
+.site-wave-r13 { animation-delay: -4.45s; }
+.site-wave-r14 { animation-delay: -4.1s; }
+.site-wave-r15 { animation-delay: -3.75s; }
+/* Phones get a smaller grid and a gentler wave: opacity only. */
+@keyframes site-wave-soft {
+  0%, 30%, 100% { opacity: 0.06; }
+  12% { opacity: 0.12; }
+}
 .site-hero-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4rem; align-items: center; }
 .site-hero-text { display: grid; gap: 1.5rem; justify-items: start; }
 .site-hero h1 { font-size: 3rem; line-height: 1.08; letter-spacing: -0.035em; max-width: 14ch; }
@@ -1090,6 +1134,7 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 @media (prefers-reduced-motion: reduce) {
   .site-diagram *, .site-diagram *::before { animation: none !important; }
   .site-anim *, .site-anim *::before, .site-anim *::after { animation: none !important; }
+  .site-wave * { animation: none !important; }
 }
 
 
@@ -1238,7 +1283,7 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   32%, 100% { opacity: 0; }
 }
 
-/* Your data, backed up: a snapshot each hour, one more before an upgrade. */
+/* Your data, backed up: backups along a line, one more before an upgrade. */
 .site-lock {
   position: relative; display: inline-block; width: 0.5rem; height: 0.4375rem; margin: 0.25rem 0.3125rem 0 0;
   border-radius: 1px; background: currentColor; vertical-align: -0.0625rem;
@@ -1247,7 +1292,7 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   content: ""; position: absolute; left: 0.0625rem; right: 0.0625rem; bottom: 100%; height: 0.25rem;
   border: 1.5px solid currentColor; border-bottom: 0; border-radius: 0.25rem 0.25rem 0 0;
 }
-.site-time { position: relative; height: 4rem; margin: 0 0.5rem; }
+.site-time { position: relative; height: 3rem; margin: 0 0.5rem; }
 .site-time-line, .site-time-fill { position: absolute; left: 0; right: 0; top: 1.75rem; height: 1px; background: color-mix(in oklab, var(--foreground) 15%, transparent); }
 .site-time-fill { background: color-mix(in oklab, var(--foreground) 55%, transparent); transform-origin: left center; animation: site-time-fill var(--site-anim-loop) linear infinite both; }
 .site-snap {
@@ -1257,7 +1302,6 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-snap-pre { background: var(--card); border: 1.5px solid var(--foreground); }
 .site-upgrade { position: absolute; left: 68.2%; top: 0.25rem; height: 2.5rem; border-left: 1px dashed color-mix(in oklab, var(--foreground) 45%, transparent); }
 .site-upgrade em { position: absolute; right: 0.375rem; top: -0.125rem; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; white-space: nowrap; }
-.site-hour { position: absolute; top: 2.5rem; transform: translateX(-50%); color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
 .site-at-1 { left: 4.5%; }
 .site-at-2 { left: 27.3%; }
 .site-at-3 { left: 50%; }
@@ -1314,17 +1358,31 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-chart i:nth-child(3) { height: 30%; }
 .site-chart i:nth-child(4) { height: 55%; }
 
-/* Teams: three roles; the contributor's time runs out and the row greys. */
+/* Teams: Maya, the admin, presses Invite and Sam's row arrives and joins;
+   Priya the contributor's time runs out and her row greys. */
+.site-invite-btn {
+  padding: 0.125rem 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: var(--background);
+  color: var(--foreground) !important; font-family: var(--font-sans) !important; font-weight: 500 !important;
+  animation: site-press var(--site-anim-loop) linear infinite both;
+}
+@keyframes site-press { 0%, 8% { transform: none; } 10% { transform: scale(0.92); } 12%, 100% { transform: none; } }
 .site-people { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.375rem; }
 .site-people li {
-  position: relative; display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: center; gap: 0.625rem;
+  position: relative; display: grid; grid-template-columns: 1.75rem minmax(0, 1fr) auto; align-items: center; gap: 0.625rem;
   padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--background);
 }
-.site-people li:last-child { padding-bottom: 0.75rem; }
-.site-face { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--muted); font-size: 0.6875rem; font-weight: 600; }
-.site-person { font-size: 0.75rem; font-weight: 600; }
+.site-people li.site-timed { padding-bottom: 0.75rem; }
+.site-face {
+  display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%;
+  background: var(--muted); border: 1px solid var(--border); box-sizing: border-box;
+  font-size: 0.625rem; font-weight: 600; letter-spacing: 0.02em;
+}
+.site-face-admin { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+.site-person { display: grid; line-height: 1.3; min-width: 0; }
+.site-person b { font-size: 0.75rem; font-weight: 600; }
+.site-person small { color: var(--muted-foreground); font-size: 0.6875rem; }
 .site-people em { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
-.site-countdown { position: absolute; left: 2.875rem; right: 0.75rem; bottom: 0.375rem; height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 10%, transparent); }
+.site-countdown { position: absolute; left: 3.125rem; right: 0.75rem; bottom: 0.375rem; height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 10%, transparent); }
 .site-countdown i {
   display: block; height: 100%; border-radius: inherit; background: color-mix(in oklab, var(--foreground) 55%, transparent);
   transform-origin: left center; transform: scaleX(0); animation: site-countdown var(--site-anim-loop) linear infinite both;
@@ -1335,36 +1393,6 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   98% { opacity: 0; transform: scaleX(0); }
   99% { opacity: 0; transform: scaleX(1); }
   100% { opacity: 1; transform: scaleX(1); }
-}
-
-/* Open source: a short line of commits on main, drawn once a loop. */
-.site-anim-git { max-width: 20rem; padding: 0.75rem 1rem; }
-.site-git { position: relative; height: 2rem; margin-left: 0.375rem; }
-.site-git-line {
-  position: absolute; left: 0; right: 3rem; top: calc(50% - 0.75px); height: 1.5px;
-  background: color-mix(in oklab, var(--foreground) 45%, transparent);
-  transform-origin: left center; animation: site-git-line var(--site-anim-loop) linear infinite both;
-}
-.site-git-dot {
-  position: absolute; top: calc(50% - 5px); width: 10px; height: 10px; margin-left: -5px; box-sizing: border-box;
-  border-radius: 50%; background: var(--card); border: 1.5px solid var(--foreground);
-}
-.site-git-1 { left: 0; }
-.site-git-2 { left: calc(25% - 0.75rem); }
-.site-git-3 { left: calc(50% - 1.5rem); }
-.site-git-4 { left: calc(75% - 2.25rem); }
-.site-git-5 { left: calc(100% - 3rem); background: var(--foreground); }
-.site-git-tag {
-  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
-  padding: 0 0.4375rem; border: 1px solid var(--border); border-radius: 999px; background: var(--muted);
-  font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.6;
-}
-@keyframes site-git-line {
-  0%, 6% { opacity: 1; transform: scaleX(0); }
-  54%, 96% { opacity: 1; transform: scaleX(1); }
-  98% { opacity: 0; transform: scaleX(1); }
-  99% { opacity: 0; transform: scaleX(0); }
-  100% { opacity: 1; transform: scaleX(0); }
 }
 
 /* Create an account: an invite link is used once, then no longer works. */
@@ -1480,6 +1508,7 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-facts > div, .site-roles > div { padding: 1rem 0; border-bottom: 1px solid var(--border); }
 .site-facts dt, .site-roles dt { font-weight: 600; font-size: 0.9375rem; }
 .site-facts dd, .site-roles dd { margin: 0.25rem 0 0; color: var(--muted-foreground); }
+.site-selfhost a { display: inline-block; margin-top: 0.25rem; color: var(--foreground); font-family: var(--font-mono); font-size: 0.8125rem; }
 .site-roles > div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 0.25rem 1rem; }
 .site-roles dd { margin: 0; }
 .site-formats { list-style: none; margin: 0 0 1.25rem; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--radius-xl); overflow: hidden; background: var(--card); }
@@ -1487,7 +1516,6 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-formats strong { font-weight: 600; }
 .site-formats span { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.75rem; }
 .site-small { margin: 0; color: var(--muted-foreground); font-size: 0.875rem; max-width: 34rem; }
-.site-source { display: flex; align-items: center; }
 .site-end-actions { display: grid; gap: 0.75rem; justify-items: start; }
 .site-foot { border-top: 1px solid var(--border); }
 .site-foot-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem; padding-top: 2rem; padding-bottom: 2rem; color: var(--muted-foreground); font-size: 0.75rem; }
@@ -1534,5 +1562,7 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   .site-roles > div { grid-template-columns: minmax(0, 1fr); }
   .site-formats { grid-template-columns: minmax(0, 1fr); }
   .site-formats li { border-left: 0; margin-left: 0; border-top: 1px solid var(--border); margin-top: -1px; }
-  .site-source .btn { width: 100%; white-space: normal; height: auto; min-height: 2.75rem; }
+  .site-wave { grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 0.5rem; }
+  .site-wave-wide { display: none; }
+  .site-wave-g { animation-name: site-wave-soft; animation-duration: 12s; }
 }

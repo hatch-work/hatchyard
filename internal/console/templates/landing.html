@@ -15,6 +15,19 @@
 
 <main id="main">
 <section class="site-hero" aria-labelledby="h-hero">
+  <div class="site-wave" aria-hidden="true">
+    <svg class="site-wave-defs" focusable="false"><defs>
+      <symbol id="site-g-branch" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4"/></symbol>
+      <symbol id="site-g-braces" viewBox="0 0 16 16"><path d="M6 2.5C4 2.5 4.5 7 3 8c1.5 1 1 5.5 3 5.5M10 2.5c2 0 1.5 4.5 3 5.5-1.5 1-1 5.5-3 5.5"/></symbol>
+      <symbol id="site-g-check" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></symbol>
+      <symbol id="site-g-box" viewBox="0 0 16 16"><path d="M8 2l5.5 3v6L8 14l-5.5-3V5zM2.5 5L8 8l5.5-3M8 8v6"/></symbol>
+      <symbol id="site-g-arrow" viewBox="0 0 16 16"><path d="M2.5 8h11M9.5 4l4 4-4 4"/></symbol>
+      <symbol id="site-g-key" viewBox="0 0 16 16"><circle cx="5" cy="8" r="2.5"/><path d="M7.5 8h6M11.5 8v2.5M13.5 8v2"/></symbol>
+      <symbol id="site-g-commit" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/></symbol>
+      <symbol id="site-g-repo" viewBox="0 0 16 16"><path d="M4 2.5h8.5v11H4a1.5 1.5 0 0 1 0-3h8.5M4 2.5a1.5 1.5 0 0 0-1.5 1.5v8"/></symbol>
+    </defs></svg>
+    {{range .Home.Wave}}<svg class="site-wave-g site-wave-r{{.Ring}}{{if .Wide}} site-wave-wide{{end}}" focusable="false"><use href="#site-g-{{.Icon}}"/></svg>{{end}}
+  </div>
   <div class="site-wrap site-hero-grid">
     <div class="site-hero-text">
       <h1 id="h-hero">Your whole stack, on a server you own.</h1>
@@ -141,6 +154,7 @@
       <div><dt>Yours alone</dt><dd>Your code, apps and data. Never shared.</dd></div>
       <div><dt>Open-source tools</dt><dd>Well-known tools, set up for you.</dd></div>
       <div><dt>Have a server?</dt><dd>Install Hatchyard yourself and connect it.</dd></div>
+      <div class="site-selfhost"><dt>Free to self-host</dt><dd>Install Hatchyard on your own machine. All the code is public. <a href="https://github.com/hatch-work/hatchyard" rel="noreferrer">github.com/hatch-work/hatchyard</a></dd></div>
     </dl>
   </div>
 </section>
@@ -209,18 +223,13 @@
             <span class="site-upgrade site-in-62"><em>backup, then upgrade</em></span>
             <span class="site-snap site-in-66 site-at-4"></span>
             <span class="site-snap site-in-86 site-at-5"></span>
-            <span class="site-hour site-at-1">09:00</span>
-            <span class="site-hour site-at-2">10:00</span>
-            <span class="site-hour site-at-3">11:00</span>
-            <span class="site-hour site-at-4">12:00</span>
-            <span class="site-hour site-at-5">13:00</span>
           </div>
         </div>
-        <figcaption id="cap-backup" class="sr-only">A timeline of backups: a new encrypted snapshot every hour, and an extra one taken just before an upgrade.</figcaption>
+        <figcaption id="cap-backup" class="sr-only">A timeline of backups: encrypted backups of the stack appear one after another, and an extra one is taken just before an upgrade.</figcaption>
       </figure>
     </div>
     <dl class="site-facts">
-      <div><dt>Every hour</dt><dd>Each app and tool.</dd></div>
+      <div><dt>The whole stack</dt><dd>Each app and tool, encrypted.</dd></div>
       <div><dt>Before upgrades</dt><dd>A fresh backup before any upgrade or removal.</dd></div>
       <div><dt>Restore anywhere</dt><dd>From the console, or restic without Hatchyard.</dd></div>
     </dl>
@@ -259,16 +268,17 @@
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-teams">Built for teams.</h2>
-      <p>Invite people. Give each a role.</p>
+      <p>Invite the people you work with and give each a role.</p>
       <figure class="site-anim site-anim-team" aria-labelledby="cap-team">
         <div aria-hidden="true">
+          <p class="site-anim-head"><span>Your team</span><span class="site-invite-btn">+ Invite</span></p>
           <ul class="site-people">
-            <li><span class="site-face">A</span><span class="site-person">Admin</span><em>active</em></li>
-            <li><span class="site-face">D</span><span class="site-person">Developer</span><em>active</em></li>
-            <li class="site-dim-72"><span class="site-face">C</span><span class="site-person">Contributor</span><span class="site-swap"><em class="site-out-70">up to 90 days</em><em class="site-in-74">access ended</em></span><span class="site-countdown"><i></i></span></li>
+            <li><span class="site-face site-face-admin">MC</span><span class="site-person"><b>Maya Chen</b><small>Admin</small></span><em>active</em></li>
+            <li class="site-dim-72 site-timed"><span class="site-face">PN</span><span class="site-person"><b>Priya N.</b><small>Contributor</small></span><span class="site-swap"><em class="site-out-70">access ends in 30 days</em><em class="site-in-74">access ended</em></span><span class="site-countdown"><i></i></span></li>
+            <li class="site-in-14"><span class="site-face">SO</span><span class="site-person"><b>Sam Ortiz</b><small>Developer</small></span><span class="site-swap"><em class="site-out-38">invite sent</em><em class="site-in-38"><b class="site-tick">✓</b> joined</em></span></li>
           </ul>
         </div>
-        <figcaption id="cap-team" class="sr-only">Three people on a team: an admin, a developer and a contributor. The contributor's time runs down, and when it runs out their access ends.</figcaption>
+        <figcaption id="cap-team" class="sr-only">A team: Maya Chen is the admin. Priya N. is a contributor whose access ends in 30 days. Maya invites Sam Ortiz as a developer, and he joins. Priya's time runs down, and when it runs out her access ends.</figcaption>
       </figure>
     </div>
     <dl class="site-roles">
@@ -279,31 +289,7 @@
   </div>
 </section>
 
-<section class="site-section" id="source" aria-labelledby="h-source">
-  <div class="site-wrap site-split">
-    <div class="site-intro">
-      <h2 id="h-source">Open source.</h2>
-      <p>All the code is public.</p>
-      <figure class="site-anim site-anim-git" aria-labelledby="cap-git">
-        <div class="site-git" aria-hidden="true">
-          <span class="site-git-line"></span>
-          <span class="site-git-dot site-in-06 site-git-1"></span>
-          <span class="site-git-dot site-in-18 site-git-2"></span>
-          <span class="site-git-dot site-in-30 site-git-3"></span>
-          <span class="site-git-dot site-in-42 site-git-4"></span>
-          <span class="site-git-dot site-in-54 site-git-5"></span>
-          <span class="site-git-tag">main</span>
-        </div>
-        <figcaption id="cap-git" class="sr-only">A line of commits on the main branch, adding up one by one.</figcaption>
-      </figure>
-    </div>
-    <div class="site-source">
-      <a class="btn btn-secondary site-btn-lg" href="https://github.com/hatch-work/hatchyard" rel="noreferrer">github.com/hatch-work/hatchyard</a>
-    </div>
-  </div>
-</section>
-
-<section class="site-section site-muted site-end" id="create-account" aria-labelledby="h-create">
+<section class="site-section site-end" id="create-account" aria-labelledby="h-create">
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-create">Create an account.</h2>

@@ -160,7 +160,6 @@ func TestHomepageSectionAnimations(t *testing.T) {
 		{"safety", "site-anim-backup"},
 		{"ask", "site-anim-ask"},
 		{"teams", "site-anim-team"},
-		{"source", "site-anim-git"},
 		{"create-account", "site-anim-invite"},
 	} {
 		s := sectionOf(t, body, sec.id)
@@ -185,6 +184,96 @@ func TestHomepageSectionAnimations(t *testing.T) {
 		if !strings.Contains(css, "@keyframes "+m+" ") {
 			t.Errorf("app.css has no keyframes for %s", m)
 		}
+	}
+}
+
+// The owner's second round: the Open source section is gone and its
+// message lives with hosting, backups say nothing about how often, and the
+// team picture shows people.
+func TestHomepageRoundTwo(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	body := e.browser("192.0.2.76").do("GET", "/", nil).Body.String()
+	if strings.Contains(body, `id="source"`) || strings.Contains(body, `href="#source"`) || strings.Contains(body, "site-anim-git") {
+		t.Error("the Open source section is still on the homepage")
+	}
+	server := sectionOf(t, body, "server")
+	for _, want := range []string{"Free to self-host", "Install Hatchyard on your own machine. All the code is public.", `href="https://github.com/hatch-work/hatchyard"`} {
+		if !strings.Contains(server, want) {
+			t.Errorf("the server section lacks %q", want)
+		}
+	}
+	// The footer keeps its link to the code.
+	if foot := body[strings.Index(body, "<footer"):]; !strings.Contains(foot, `href="https://github.com/hatch-work/hatchyard"`) {
+		t.Error("the footer lost its source link")
+	}
+	safety := strings.ToLower(sectionOf(t, body, "safety"))
+	if strings.Contains(safety, "hour") || regexp.MustCompile(`\d\d:\d\d`).MatchString(safety) {
+		t.Error("the backups section says how often backups run")
+	}
+	if !strings.Contains(safety, "backup, then upgrade") {
+		t.Error("the backups picture lost its upgrade marker")
+	}
+	teams := sectionOf(t, body, "teams")
+	for _, want := range []string{"Maya Chen", "Admin", "Sam Ortiz", "Developer", "Priya N.", "Contributor", "access ends in 30 days", "site-countdown", "90 days"} {
+		if !strings.Contains(teams, want) {
+			t.Errorf("the teams section lacks %q", want)
+		}
+	}
+}
+
+// The hero's background wave: a layer of small symbols, hidden from screen
+// readers and the pointer, a reasonable number of them, moving only
+// opacity and transform, and still for anyone who asks for less motion.
+func TestHomepageBackgroundWave(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	b := e.browser("192.0.2.77")
+	body := b.do("GET", "/", nil).Body.String()
+	start := strings.Index(body, `<section class="site-hero"`)
+	if start < 0 {
+		t.Fatal("the homepage has no hero")
+	}
+	hero := body[start : start+strings.Index(body[start:], "</section>")]
+	if !strings.Contains(hero, `<div class="site-wave" aria-hidden="true">`) {
+		t.Fatal("the hero has no background layer hidden from screen readers")
+	}
+	n := strings.Count(hero, `class="site-wave-g `)
+	if n < 60 || n > 250 {
+		t.Errorf("the background has %d symbols, want 60 to 250", n)
+	}
+	for _, m := range regexp.MustCompile(`<use href="#(site-g-[a-z]+)"/>`).FindAllStringSubmatch(hero, -1) {
+		if !strings.Contains(hero, `<symbol id="`+m[1]+`"`) {
+			t.Errorf("the background uses %s, which is not defined", m[1])
+		}
+	}
+
+	css := b.do("GET", "/static/app.css", nil).Body.String()
+	for _, m := range regexp.MustCompile(`site-wave-r\d+`).FindAllString(hero, -1) {
+		if !strings.Contains(css, "."+m+" { animation-delay:") {
+			t.Errorf("app.css has no delay for %s", m)
+		}
+	}
+	i := strings.Index(css, ".site-wave {")
+	if i < 0 {
+		t.Fatal("app.css has no .site-wave rule")
+	}
+	if rule := css[i : i+strings.Index(css[i:], "}")]; !strings.Contains(rule, "pointer-events: none") {
+		t.Error("the background layer takes the pointer")
+	}
+	for _, name := range []string{"site-wave", "site-wave-soft"} {
+		i := strings.Index(css, "@keyframes "+name+" {")
+		if i < 0 {
+			t.Fatalf("app.css has no keyframes %s", name)
+		}
+		block := css[i : i+strings.Index(css[i:], "\n}")]
+		for _, prop := range regexp.MustCompile(`([a-z-]+):`).FindAllStringSubmatch(block, -1) {
+			if prop[1] != "opacity" && prop[1] != "transform" {
+				t.Errorf("keyframes %s animate %s; only opacity and transform should move", name, prop[1])
+			}
+		}
+	}
+	i = strings.Index(css, "@media (prefers-reduced-motion: reduce)")
+	if i < 0 || !strings.Contains(css[i:i+strings.Index(css[i:], "\n}")], ".site-wave * { animation: none !important; }") {
+		t.Error("the reduced-motion query does not stop the background wave")
 	}
 }
 
