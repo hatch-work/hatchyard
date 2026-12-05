@@ -28,6 +28,12 @@ func fakeToolsMCP(tools map[string]func(args map[string]any) any) http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})
 }
 
+// httpAnswer is how the gateway answers for a tool of upstream kind http,
+// such as the ArgoCD and Jenkins reads: the API's answer with its status.
+func httpAnswer(body any) any {
+	return map[string]any{"status": 200, "body": body}
+}
+
 // toolBundles are Gitea, Jenkins and ArgoCD with their read scopes.
 func toolBundles() []gateway.Bundle {
 	return []gateway.Bundle{
@@ -70,24 +76,24 @@ func stackFixture(t *testing.T, key, installID, prefix string, now time.Time) *f
 			return []map[string]any{{"sha": strings.Repeat("d", 40), "commit": map[string]any{"message": "Fix the login", "author": map[string]any{"name": "Dana Person", "date": now.Add(-3 * time.Hour)}}, "author": map[string]any{"login": "dana"}}}
 		},
 		"jenkins.builds_list": func(map[string]any) any {
-			return map[string]any{"builds": []map[string]any{
+			return httpAnswer(map[string]any{"builds": []map[string]any{
 				{"number": 7, "result": nil, "timestamp": now.Add(-time.Minute).UnixMilli(), "displayName": "#7 yard/" + prefix + "-api " + strings.Repeat("e", 8)},
 				{"number": 6, "result": "FAILURE", "timestamp": now.Add(-90 * time.Minute).UnixMilli(), "displayName": "#6 yard/" + prefix + "-api " + strings.Repeat("b", 8)},
-			}}
+			}})
 		},
 		"argocd.app_list": func(map[string]any) any {
-			return map[string]any{"items": []map[string]any{
+			return httpAnswer(map[string]any{"items": []map[string]any{
 				{"metadata": map[string]any{"name": "yard-" + prefix + "-web"}, "status": map[string]any{"sync": map[string]any{"status": "Synced"}, "health": map[string]any{"status": "Healthy"}}},
 				{"metadata": map[string]any{"name": "yard-" + prefix + "-api"}, "status": map[string]any{"sync": map[string]any{"status": "OutOfSync"}, "health": map[string]any{"status": "Degraded"}}},
-			}}
+			}})
 		},
 		"argocd.app_get": func(args map[string]any) any {
-			return map[string]any{"status": map[string]any{
+			return httpAnswer(map[string]any{"status": map[string]any{
 				"sync":      map[string]any{"status": "Synced", "revision": strings.Repeat("f", 40)},
 				"health":    map[string]any{"status": map[bool]string{true: "Healthy", false: "Degraded"}[args["name"] == "yard-"+prefix+"-web"]},
 				"summary":   map[string]any{"externalURLs": []string{"https://" + prefix + "-web.203.0.113.7.sslip.io", "https://" + prefix + "-web.example.org"}},
 				"resources": []map[string]any{{"kind": "Rollout", "health": map[string]any{"status": "Suspended"}}},
-			}}
+			}})
 		},
 	})
 	return g

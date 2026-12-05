@@ -106,16 +106,9 @@ func (o liveOps) CallTool(ctx context.Context, key, name string, args map[string
 // the body is what is read.
 func toolAnswer(text string) map[string]any {
 	out := map[string]any{}
-	t := strings.TrimSpace(text)
+	t := httpBody(text)
 	if t == "" {
 		return out
-	}
-	var keys map[string]json.RawMessage
-	if json.Unmarshal([]byte(t), &keys) == nil && len(keys) == 2 && keys["body"] != nil {
-		var status int
-		if json.Unmarshal(keys["status"], &status) == nil && status >= 200 && status < 300 {
-			t = strings.TrimSpace(string(keys["body"]))
-		}
 	}
 	if strings.HasPrefix(t, "[") {
 		var list []any

@@ -415,7 +415,22 @@ func callTool(ctx context.Context, sess *mcp.ClientSession, name string, args ma
 	if !ok {
 		return fmt.Errorf("the tool %s answered without text", name)
 	}
-	return json.Unmarshal([]byte(text.Text), out)
+	return json.Unmarshal([]byte(httpBody(text.Text)), out)
+}
+
+// httpBody is the API's answer inside a tool's answer. A tool of upstream
+// kind http (the ArgoCD and Jenkins reads) answers {"status": <code>,
+// "body": <the answer>}; any other answer is returned as it is.
+func httpBody(text string) string {
+	t := strings.TrimSpace(text)
+	var keys map[string]json.RawMessage
+	if json.Unmarshal([]byte(t), &keys) == nil && len(keys) == 2 && keys["body"] != nil {
+		var status int
+		if json.Unmarshal(keys["status"], &status) == nil && status >= 200 && status < 300 {
+			return strings.TrimSpace(string(keys["body"]))
+		}
+	}
+	return t
 }
 
 // readRepos lists the repositories of the yard organisation, newest first,
