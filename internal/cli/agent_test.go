@@ -884,6 +884,9 @@ func TestAgentLogLinesCarryRequestAndTraceID(t *testing.T) {
 		if m["component"] != "agent" || m["version"] != Version {
 			t.Fatalf("line without component and version: %v", m)
 		}
+		if m["install_id"] != testInstallID {
+			t.Fatalf("line without the install id: %v", m)
+		}
 	}
 	reqLines := requestLines(lines, "r1")
 	if len(reqLines) < 2 {

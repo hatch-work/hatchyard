@@ -217,6 +217,7 @@ func newAgent(ctx context.Context, io IO, dir string, mu *sync.Mutex, log *slog.
 	a := &agent{dir: dir, url: cfg.Gateway.URL, key: key, agentKey: agentKey(dir), installID: cfg.Gateway.InstallID,
 		q: agentDeps.newQueue(cfg.Gateway.URL, key), mu: mu, out: io.Stdout, errOut: io.Stderr, log: log}
 	if a.installID != "" {
+		a.logInstallID()
 		return a, nil
 	}
 	b := backoff{}
@@ -227,6 +228,7 @@ func newAgent(ctx context.Context, io IO, dir string, mu *sync.Mutex, log *slog.
 		}
 		if err == nil && id != "" {
 			a.installID = id
+			a.logInstallID()
 			break
 		}
 		if err == nil {
@@ -256,6 +258,15 @@ func saveAgentInstallID(dir, id string) error {
 // logf writes one line of the agent's own to stderr (the journal under
 // systemd), through obs: a request's lines carry its request_id and
 // trace_id from ctx. It is never handed the operator key.
+// logInstallID makes every later line of the agent, and every Sentry event
+// from it, carry the gateway's install id.
+func (a *agent) logInstallID() {
+	if a.log == nil {
+		a.log = slog.Default()
+	}
+	a.log = a.log.With(slog.String("install_id", a.installID))
+}
+
 func (a *agent) logf(ctx context.Context, level slog.Level, format string, args ...any) {
 	log := a.log
 	if log == nil {
