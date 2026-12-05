@@ -1,6 +1,6 @@
 # Hatchyard stack templates: design
 
-**Status:** draft, 2026-12-04, for the owner's review. The format, the validator, the install plan, the compose importer and two templates are built (`internal/templates`, `templates/`, `hatchyard template check|plan|import`). Running a plan on a stack is not wired yet (section 7). Choices are rulings with what they cost if wrong.
+**Status:** design draft, 2026-12-04. The format, the validator, the install plan, the compose importer and two templates are built (`internal/templates`, `templates/`, `hatchyard template check|plan|import`). Running a plan on a stack is not wired yet (section 7). Choices are rulings with what they cost if wrong.
 
 ## 1. What a template is
 A recipe runs one program. A **template** is a whole working project: the code, the build, the deploy, the database, the address, the credentials and the AI's tools, set up together. Nobody installing it needs to know what Jenkins or ArgoCD is.
@@ -52,7 +52,7 @@ components:
     version: ">=16 <18"
     size: small
     config: { database: app }    # the recipe's own settings
-    setup: recipe                # run the recipe's bootstrap: block (recipe-bootstrap branch); or none
+    setup: recipe                # run the recipe's bootstrap: block; or none
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
     size: small
@@ -170,4 +170,4 @@ Not yet:
 - Recipe components with a first-run setup (`bootstrap:`) or a credential of their own are refused by the engine with a reason; the shipped templates use neither.
 - A missing platform bundle is not installed by the template; the form says which to install first.
 - The console's Domains page and AI tool do not take a template install's built components yet.
-- `listing:` is a copy of the recipe listing type; it becomes an alias of `internal/listing.Listing` when the marketplace-trust branch lands. `setup: recipe` reads the recipe `bootstrap:` block when the recipe-bootstrap branch lands.
+- `listing:` is a copy of the recipe listing type; it becomes an alias of `internal/listing.Listing` once the marketplace trust work is merged. `setup: recipe` reads the recipe `bootstrap:` block once recipe bootstrap is merged.

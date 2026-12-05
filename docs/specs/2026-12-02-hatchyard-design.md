@@ -1,13 +1,13 @@
 # Hatchyard: design
 
-**Status:** draft for the owner's review, 2026-12-02. Nothing in this document runs yet.
+**Status:** design draft, 2026-12-02, written before the code.
 
 ## 1. What it is
 
 Hatchyard is the infrastructure layer an AI operates. A person installs it on a Linux box they own, or we run it for them. It gives them:
 
 - **A marketplace of bundles.** Each bundle installs one tool on Kubernetes and wires it in: Gitea for code, Jenkins for builds and scans, ArgoCD for deploys. More bundles later.
-- **A gateway.** One MCP endpoint in front of every installed tool. Any MCP client (Claude, Claude Code, others) connects once and can create repositories, push code, run builds and deploy, with the permissions the owner granted and a log of every call.
+- **A gateway.** One MCP endpoint in front of every installed tool. Any MCP client (Claude, Claude Code, others) connects once and can create repositories, push code, run builds and deploy, with the permissions the operator granted and a log of every call.
 - **An installer.** One command on a bare Linux box. It installs Kubernetes (k3s) unless pointed at a cluster that already exists, then the gateway, then the bundles the person picks.
 
 Hatch (hatchwork.dev) is one client of Hatchyard. Today Hatch carries its own wiring to Gitea and Jenkins and its own scan scripts, and each hosting environment it runs in is different. Hatchyard takes that over: Hatch keeps being the app where people chat and approve, and talks to the gateway like any other client. Hatch does not change in this project; its migration is a later Hatch plan (section 11).
@@ -21,7 +21,7 @@ Hatch (hatchwork.dev) is one client of Hatchyard. Today Hatch carries its own wi
 | Decision | Choice | Why |
 |---|---|---|
 | Name | Hatchyard | Checked 2026-12-02: no software product or trademark hit, GitHub clean, hatchyard.dev unregistered at the time. Patchbay, Busbar and Switchyard were all taken by products in the same space. |
-| Language | Go, one binary | Same as review-rooms, so the audit and deploy code moves over as is. Static binary for the installer and the gateway. Kubernetes tooling and the official MCP SDK are Go. |
+| Language | Go, one binary | Same as Hatch's backend, so the audit and deploy code moves over as is. Static binary for the installer and the gateway. Kubernetes tooling and the official MCP SDK are Go. |
 | License | AGPL-3.0 | Same as Hatch. Anyone self-hosts; a company hosting it must share its changes. |
 | Kubernetes | k3s installed by us, or an existing cluster via kubeconfig | Covers the one-box self-hoster and the team that already has a cluster. |
 | v1 bundles | Gitea, Jenkins (with scans), ArgoCD | The three the marketplace starts with. Kubernetes is the substrate, not a bundle. |
@@ -248,8 +248,8 @@ Later, in order of pull: Hatch's migration onto the gateway (a Hatch plan), the 
 
 - **Jenkins or a lighter runner.** Jenkins is what exists and what the scan pipeline runs on today. It is heavy for a one-box install. v1 keeps it because moving the scans is the point; a lighter runner can be a later bundle behind the same `POST /api/scans` contract.
 - **Gateway outside the cluster.** `serve` runs in the cluster in v1. A hosted multi-tenant gateway in front of many customer clusters is a different shape and is deferred with hosting.
-- **Domain and trademark.** hatchyard.dev looked unregistered on 2026-12-02 and no trademark hit appeared in a web search. The owner registers the domain and runs a proper trademark search before the public announcement.
+- **Domain and trademark.** hatchyard.dev looked unregistered on 2026-12-02 and no trademark hit appeared in a web search. The domain needs registering, and a proper trademark search is due before the public announcement.
 
 ## 11. What Hatch does with it, later
 
-Hatch gains one connection: a Hatchyard URL and a client key, set per Hatch install (self-hosted) or per customer environment (hosted by us). Hatch's calls to Gitea, Jenkins and its deploy backend go through the gateway's tools. What leaves Hatch: `deploy/jenkins` (moves here in plan 3), the Gitea and Jenkins wiring in review-rooms, the per-environment scan scripts. What stays in Hatch: the chat, approvals, templates, customers, previews. That migration is written as a Hatch spec when Hatchyard plan 3 is done and tested.
+Hatch gains one connection: a Hatchyard URL and a client key, set per Hatch install (self-hosted) or per customer environment (hosted by us). Hatch's calls to Gitea, Jenkins and its deploy backend go through the gateway's tools. What leaves Hatch: `deploy/jenkins` (moves here in plan 3), the Gitea and Jenkins wiring in Hatch's backend, the per-environment scan scripts. What stays in Hatch: the chat, approvals, templates, customers, previews. That migration is written as a Hatch spec when Hatchyard plan 3 is done and tested.

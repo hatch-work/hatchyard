@@ -1,6 +1,6 @@
 # Hatchyard console: design
 
-**Status:** draft, 2026-12-04. The owner asked for it on the night of 2026-12-03 and is asleep, so every choice below is marked as a ruling with what it costs if it's wrong. The owner reviews them in the morning. Nothing here runs yet.
+**Status:** design draft, 2026-12-04, written before the code. Every choice below is marked as a ruling with what it costs if it's wrong.
 
 ## 1. What it is
 
@@ -9,7 +9,7 @@ The console is a web app where a person signs in and manages **their own** Hatch
 - make and revoke AI keys
 - read the call log and the latest scan results
 
-We host one console for everyone who uses our hosted offering. It runs at our hosting provider, from a generic container image. Each person sees only their own account and installs, never anyone else's.
+The operator hosts one console for everyone who uses their hosted offering. It runs on any container host, from a generic container image. Each person sees only their own account and installs, never anyone else's.
 
 It is a client of each install's gateway, the same way Hatch is. It never holds cluster credentials and never reaches into a cluster. Changes to a cluster happen on the box, by an **installer agent** that only makes outbound calls.
 
@@ -30,7 +30,7 @@ It is a client of each install's gateway, the same way Hatch is. It never holds 
 Requests are stored and served, never executed. The gateway still has no cluster power.
 
 - `POST /api/installs`, operator key: queue a request. The body is `{action: add|upgrade|remove, bundle, set: {k: v}, purge: bool, requested_by: string}`. The gateway assigns `id`, a random nonce, and `state: pending`. It refuses a second pending request for the same bundle with 409 and a plain message.
-- `GET /api/installs/next?wait=60s`, operator key: the agent's long-poll. It returns the oldest pending request and moves it to `running` under a lease. While working, the agent sends `PATCH /api/installs/{id}` with `{state: running, progress}` every minute, and each heartbeat extends the lease by 5 minutes. A running request goes back to `pending` only after 5 minutes without a heartbeat. Installs can take a long time (Jenkins alone took over ten minutes on the test droplet, and a first k3s install on a slow box can pass thirty), so the lease expires on silence, not on duration.
+- `GET /api/installs/next?wait=60s`, operator key: the agent's long-poll. It returns the oldest pending request and moves it to `running` under a lease. While working, the agent sends `PATCH /api/installs/{id}` with `{state: running, progress}` every minute, and each heartbeat extends the lease by 5 minutes. A running request goes back to `pending` only after 5 minutes without a heartbeat. Installs can take a long time (Jenkins alone can take over ten minutes on a small server, and a first k3s install on a slow box can pass thirty), so the lease expires on silence, not on duration.
 - `PATCH /api/installs/{id}`, operator key: `{state: done|failed, message}`. The message is scrubbed and limited to 4 KB.
 - `GET /api/installs`, operator key: the last 100 requests, newest first.
 - Every change writes an audit row: who queued it (`requested_by` and the key name), and what the agent reported.
@@ -52,7 +52,7 @@ Requests are stored and served, never executed. The gateway still has no cluster
 - Every request carries the gateway's install id. The agent refuses a request whose install id doesn't match its own config, so an operator key copied between installs can't queue work across them.
 
 **Ruling C2:** a pull-only agent, not install RBAC on the gateway pod.
-- Why: the internet-facing pod must never be cluster-admin. Agreed with the peer session on 2026-12-03.
+- Why: the internet-facing pod must never be cluster-admin.
 - Cost if wrong: one more process to run on the box.
 
 **Ruling C3:** `hatchyard up` prints the one line to run the agent and does not install it on its own.
@@ -89,7 +89,7 @@ Requests are stored and served, never executed. The gateway still has no cluster
 - **Hosting.** `deploy/console/Dockerfile` (distroless or alpine, non-root, pinned by digest) and the env vars documented in `docs/console.md`. Nothing in the repo names the provider. Deploying to it is an operator action done with the provider's own tooling.
 
 **Ruling C4:** email and password with invites, not OAuth or magic links.
-- Why: it needs no mail relay and no OAuth app registration, both of which only the owner can set up.
+- Why: it needs no mail relay and no OAuth app registration, both of which the operator would have to set up by hand.
 - Cost if wrong: adding a login method later. The session layer doesn't change.
 
 **Ruling C5:** SQLite on a volume, not Postgres.
@@ -106,7 +106,7 @@ Hatch and other clients need only the gateway: a person pastes a gateway URL and
 
 ### 2.5 Ordering a server (the provisioner)
 
-Owner decision, 2026-12-04: a company can order its own server from the console. We create a DigitalOcean droplet in **our** DigitalOcean account, and the install shows up in their console about 15 minutes later with nothing else for them to do. Billing comes later; every order is recorded (account, region, size, image, created, deleted) so it can be billed.
+Decision, 2026-12-04: a company can order its own server from the console. The console creates a DigitalOcean droplet in **the operator's** DigitalOcean account, and the install shows up in their console about 15 minutes later with nothing else for them to do. Billing comes later; every order is recorded (account, region, size, image, created, deleted) so it can be billed.
 
 **Settings.** `HATCHYARD_CONSOLE_DO_TOKEN_FILE` names a file holding the DigitalOcean API token. The token is never in env, logs, errors or pages. `HATCHYARD_CONSOLE_DO_REGION` (default `nyc3`), `HATCHYARD_CONSOLE_DO_SIZE` (default `s-4vcpu-8gb`) and `HATCHYARD_CONSOLE_DO_IMAGE` (default `ubuntu-24-04-x64`) choose the droplet. Without a token file, the order pages say that ordering is not set up yet.
 
@@ -126,8 +126,8 @@ Owner decision, 2026-12-04: a company can order its own server from the console.
    - in one transaction: burns the token, stores the install (sealed key, and that IP as its pin) under the order's account, marks the order ready. Every later call to that install's gateway is pinned to the IP too.
    A failed gateway check keeps the token, so the box retries (every 30 seconds, 10 times).
 4. `GET /servers/{id}` shows `creating → booting → installing → ready`, or `failed` with a plain reason, refreshing by meta refresh. An order not ready 2 hours after it was made turns failed (the sweeper does it, and the pages do it on sight).
-5. Delete: the order's owner (or an admin, from `/admin/servers`) types the order's name to confirm. The console deletes droplets **by the order's tag, never otherwise** (`DELETE /v2/droplets?tag_name=hatchyard-order-<id>`), so it can never delete a droplet that is not this order's. The console's install row goes too; the order row stays, marked deleted, for billing. A delete while DigitalOcean is still creating the droplet marks the order `deleting`; the droplet id is recorded as soon as the create call returns, and that request (or else the sweeper) deletes the droplet by tag.
-6. The **sweeper** runs in the console at start and every 5 minutes, from the database alone, so a restart loses nothing. It fails orders past their 2 hours; deletes, by tag, the droplet of an order failed longer than `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS` (default 24); finishes `deleting` orders; and lists every droplet with a `hatchyard-order-` tag in our account. A droplet whose order is missing or deleted is recorded as an orphan and deleted after the same retention. `/admin/servers` lists every order (account email, state, created, droplet id) and the orphans.
+5. Delete: the account that placed the order (or an admin, from `/admin/servers`) types the order's name to confirm. The console deletes droplets **by the order's tag, never otherwise** (`DELETE /v2/droplets?tag_name=hatchyard-order-<id>`), so it can never delete a droplet that is not this order's. The console's install row goes too; the order row stays, marked deleted, for billing. A delete while DigitalOcean is still creating the droplet marks the order `deleting`; the droplet id is recorded as soon as the create call returns, and that request (or else the sweeper) deletes the droplet by tag.
+6. The **sweeper** runs in the console at start and every 5 minutes, from the database alone, so a restart loses nothing. It fails orders past their 2 hours; deletes, by tag, the droplet of an order failed longer than `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS` (default 24); finishes `deleting` orders; and lists every droplet with a `hatchyard-order-` tag in the operator's account. A droplet whose order is missing or deleted is recorded as an orphan and deleted after the same retention. `/admin/servers` lists every order (account email, state, created, droplet id) and the orphans.
 7. Order rows outlive their account: the foreign key is `ON DELETE RESTRICT`, so an account with orders is turned off, never deleted, and its billing rows stay.
 
 **Limits.** Each one costs money, so these are checked in the same SQL statement that inserts the order (parallel orders cannot get past them), and the hourly counts come from the orders table itself (a restart resets nothing):
@@ -137,7 +137,7 @@ A refused order is audited and logged.
 
 **Isolation.** Order rows are only read and written with `account_id = ?` in the query; the `/servers/{id}` routes go through one loader like installs, and the cross-account sweep covers them. The registration token and operator key never appear in a page; the response scanner learns both.
 
-**Ruling C7:** sslip.io names and the droplet's own IP, not our DNS.
+**Ruling C7:** sslip.io names and the droplet's own IP, not the operator's DNS.
 - Why: no DNS provider setup is needed, and binding the gateway address to the IP that DigitalOcean reports stops a leaked token from registering another gateway.
 - sslip.io is a third party we trust only for names: the console never relies on its answers, because it dials the pinned IP. Anyone controlling sslip.io could still get a certificate for the name, but could not make the console send a key anywhere but the droplet.
 - Cost if wrong: when customers want their own domain, a rename flow (`hatchyard up` again with a new domain) and an install URL update.
@@ -148,7 +148,7 @@ A refused order is audited and logged.
 
 **Known and accepted:** the registration token is readable through the metadata service by any process on the droplet until it is used, pods included once k3s is up. Such a process can report the order failed, which voids the token: a denial of service against that one order, nothing more.
 
-**Open for the owner:** the DigitalOcean token (a scoped token with droplet create, read and delete, and tag create), an SSH key for us to reach ordered boxes if needed (none is added now; DigitalOcean emails a root password to the account owner), and billing.
+**Open questions:** the DigitalOcean token the operator provides (a scoped token with droplet create, read and delete, and tag create), whether to add an SSH key so the operator can reach ordered boxes if needed (none is added now; DigitalOcean emails a root password to the holder of the DigitalOcean account), and billing.
 
 ## 3. Security
 
@@ -160,7 +160,7 @@ A refused order is audited and logged.
   - SameSite=Strict cookies
   - rate limits
   - audit rows for every action, in the console's own table: who, what and when, never key material
-- An attacker with the console's database file and the master key gets every stored operator key. The docs say this plainly, so the owner can decide on backups and access.
+- An attacker with the console's database file and the master key gets every stored operator key. The docs say this plainly, so the operator can decide on backups and access.
 - The agent widens nothing. It does what the CLI on the box could already do for that person, and it only connects outward to the person's own gateway.
 - The gateway queue rejects bundle names that aren't in the gateway binary's embedded catalog, so a stolen operator key can't queue arbitrary names. That key could already do far more than queue installs.
 
@@ -194,8 +194,8 @@ A refused order is audited and logged.
 7. keys, calls and scans pages
 8. Dockerfile, docs and the cross-account test sweep
 
-## 6. Open, for the owner
+## 6. Open questions
 
-- The domain for the hosted console. Until hatchyard.dev exists, it runs on the provider's generated URL.
+- The domain for the hosted console. Until hatchyard.dev exists, it runs on the container host's generated URL.
 - Customers can bring their own box or order one (§2.5). Either way, the console only ever sees a gateway URL and a key.
 - Pricing and billing: not in scope.

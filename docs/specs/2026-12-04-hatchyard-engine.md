@@ -1,6 +1,6 @@
 # Hatchyard engine: design
 
-**Status:** draft, 2026-12-04, for the owner's review. Nothing here runs yet. Choices are marked as rulings with what they cost if wrong.
+**Status:** design draft, 2026-12-04, written before the code. Choices are marked as rulings with what they cost if wrong.
 
 ## 0. Why
 There is an open-source project for almost everything now, but running one still means a Dockerfile, a compose file or a Helm chart that each project writes its own way, tuning that each project needs differently, and API keys the person has to paste into each one by hand. Setting up a new project takes an afternoon, not five minutes.
@@ -17,7 +17,7 @@ We write a few recipes ourselves. The community writes the rest, the way n8n has
 |---|---|---|
 | **Recipe** | One YAML file that says how to run one open-source project well: image or source, run settings, tuning per size, credentials it needs, dependencies, health, hostnames, upgrade policy, optional MCP tools. | Its author, reviewed in the recipe registry. |
 | **Credential** | A typed secret: `github.token`, `openai.api_key`, `smtp`. Its **type** says which fields it has and how to check them. | A team member (personal) or the team. |
-| **Stack** | Where apps run. Today: the team's own k3s server (bring your own, or one we order on DigitalOcean). Later: a namespace on a shared plan. | The team. |
+| **Stack** | Where apps run. Today: the team's own k3s server (bring your own, or one the console orders on DigitalOcean). Later: a namespace on a shared plan. | The team. |
 | **App** | A recipe installed on a stack, with a size, config values and credential bindings. One app = one namespace. | The team. |
 | **Marketplace** | The registry of recipes, published as a signed index that every console reads. | Us (review, signing), the community (recipes). |
 
@@ -453,10 +453,10 @@ Recipes are untrusted input, from people we don't know, run on our customers' se
 | Concept | Exists | Gap |
 |---|---|---|
 | Recipe | Bundle manifest, loader and validator with line-numbered violations (`internal/bundles/manifest.go`, `load.go`, `catalog.go`, `schema.json`); safe rendering (`render.go`). | A recipe format, loader and validator; the `${...}` resolver; the generator that builds objects in Go. |
-| Manifest generation | `Kube.Apply`/`Delete` with namespace checks (`internal/cluster/kube.go`); Ingress with ACME (`bundles/ingress.go`); a blue/green Rollout and preview Service (branch `track-d-bluegreen`, `rollouts` bundle); baseline pod checks in `bundles/podsecurity_test.go`. | Deployment/Rollout, Service, PVC, Secret, ConfigMap, NetworkPolicy, quota from a recipe. |
+| Manifest generation | `Kube.Apply`/`Delete` with namespace checks (`internal/cluster/kube.go`); Ingress with ACME (`bundles/ingress.go`); a blue/green Rollout and preview Service (the `rollouts` bundle, in progress at the time); baseline pod checks in `bundles/podsecurity_test.go`. | Deployment/Rollout, Service, PVC, Secret, ConfigMap, NetworkPolicy, quota from a recipe. |
 | Credential | Sealed secret store per bundle (`internal/gateway/secrets.go`, `internal/seal`); operator keys sealed in the console (`internal/console/keys.go`). | Types registry, team/personal credentials, bindings, push to gateway, rotation, offboarding, audit rows. |
-| Team and roles | Console accounts with admin flag, invites (`internal/console/accounts*.go`); tenant design (branch `track-c-tenancy`). | Teams, membership, Admin/Developer/Contributor, expiry. |
-| Stack | k3s, Traefik ACME, Helm (`internal/cluster`); order a server on DigitalOcean (branch `track-b-provisioner`). | k3s `--secrets-encryption`; registry bundle; shared stacks later (`track-c-tenancy`). |
+| Team and roles | Console accounts with admin flag, invites (`internal/console/accounts*.go`); a tenant design (in progress at the time). | Teams, membership, Admin/Developer/Contributor, expiry. |
+| Stack | k3s, Traefik ACME, Helm (`internal/cluster`); order a server on DigitalOcean (in progress at the time). | k3s `--secrets-encryption`; registry bundle; shared stacks later (the tenant design). |
 | App | Install queue and agent with idempotency, heartbeats and scrubbing (`internal/gateway/installs.go`, `internal/cli/agent.go`). | `kind: app` requests, app records, `/api/apps` status, per-app credentials endpoint, retention sweep. |
 | Builds | kaniko pod shape and trivy/gitleaks in Jenkins (`bundles/jenkins/image/build`, `audit`). | A build Job run by the agent, without Jenkins. |
 | MCP tools | OpenAPI import and grants per bundle (`install.go` `openAPITools`, gateway registry). | The same for apps: `app:<name>:<scope>`. |
@@ -494,9 +494,9 @@ Each task names its files, its interface and its tests. Tasks in a wave run in p
 
 **T13. Recipes repo bootstrap.** The `hatch-work/recipes` layout, CI (validator, trivy, k3s smoke test, signing on merge), types `github.token`, `openai.api_key`, `smtp`, and five recipes: postgres, redis, uptime-kuma, linkding, one AI app. Tests: the CI itself on a good and a bad PR.
 
-**T14. Hardening and live test.** k3s `--secrets-encryption` in `hatchyard up`; extend `internal/livetest` to install uptime-kuma and the AI app on a real droplet, check TLS, check that a pod can't reach the gateway, the API server or the metadata address, rotate the API key and see a bluegreen switch with no failed requests.
+**T14. Hardening and live test.** k3s `--secrets-encryption` in `hatchyard up`; extend `internal/livetest` to install uptime-kuma and the AI app on a real server, check TLS, check that a pod can't reach the gateway, the API server or the metadata address, rotate the API key and see a bluegreen switch with no failed requests.
 
-## 9. Open, for the owner
+## 9. Open questions
 - The registry repo's name and whether we accept recipes for projects with non-OSI licences.
 - Whether egress should be deny-by-default for verified recipes (safer, more author work).
 - Backups: which target (S3-compatible, the provider's volume snapshots) and when.
