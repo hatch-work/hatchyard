@@ -472,7 +472,7 @@ func (s *Server) askSeen(r *http.Request, a askArtifact, kind string) {
 		kind = "shared_" + kind
 	}
 	if err := s.store.AskEvent(a.TeamID, a.ConvID, a.ID, st.account.ID, kind, s.now()); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: an Ask event could not be saved: %v\n", err)
+		s.log.ErrorContext(r.Context(), "an Ask event could not be saved", "err", err)
 	}
 }
 

@@ -787,7 +787,7 @@ func (s *Server) askSetup(w http.ResponseWriter, r *http.Request) {
 			panic(err)
 		}
 		if err := s.ask.ai.RetireEnvironment(r.Context(), vals["key"], retire); err != nil {
-			fmt.Fprintf(s.log, "hatchyard console: Ask's old environment %s could not be archived: %v\n", retire, err)
+			s.log.ErrorContext(r.Context(), "Ask's old environment could not be archived", "environment", retire, "err", err)
 		}
 	}
 	row := askAgentRow{askAgent: ag, ConfigVersion: askConfigVersion, CredID: cred.ID, CredVersion: cred.Version}

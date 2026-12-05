@@ -25,11 +25,14 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	if s.provision == nil {
 		return
 	}
-	logf := func(format string, a ...any) { fmt.Fprintf(s.log, "hatchyard console: sweep: "+format+"\n", a...) }
+	// Every line says it came from the sweep. Failures, an order failing
+	// among them, are Error; what the sweep did is Info.
+	failed := func(msg string, args ...any) { s.log.ErrorContext(ctx, "sweep: "+msg, args...) }
+	did := func(msg string, args ...any) { s.log.InfoContext(ctx, "sweep: "+msg, args...) }
 	retention := s.provision.FailedRetention
 	all, err := s.store.AllOrders()
 	if err != nil {
-		logf("the orders could not be read: %v", err)
+		failed("the orders could not be read", "err", err)
 		return
 	}
 	for _, ao := range all {
@@ -38,26 +41,26 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		switch {
 		case o.waiting() && now.After(o.TokenExpiresAt):
 			s.expireOrder(&o)
-			logf("order %s did not finish within 2 hours and is now failed", o.ID)
+			failed("order did not finish within 2 hours and is now failed", "order_id", o.ID)
 		case o.State == orderFailed && !o.FailedAt.IsZero() && now.Sub(o.FailedAt) >= retention:
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
 			err := s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID))
 			cancel()
 			if err != nil {
-				logf("order %s: %v", o.ID, err)
+				failed("order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 				continue
 			}
 			reason := fmt.Sprintf("%s It was deleted automatically %d hours after it failed.", o.Reason, int(retention.Hours()))
 			if err := s.store.DeleteOrder(o.AccountID, o.ID, strings.TrimSpace(reason), now); err != nil && !errors.Is(err, ErrNotFound) {
-				logf("order %s could not be marked deleted: %v", o.ID, err)
+				failed("order could not be marked deleted", "order_id", o.ID, "err", err)
 				continue
 			}
 			s.audit(o.AccountID, "order_auto_deleted", "order "+o.ID)
-			logf("deleted the droplet of order %s, failed since %s", o.ID, day(o.FailedAt))
+			did("deleted the droplet of order, failed since "+day(o.FailedAt), "order_id", o.ID)
 		case o.State == orderDeleting && now.Sub(o.UpdatedAt) > 2*doTimeout:
 			// The create call that was running is over by now.
 			if s.finishDeleting(ctx, &o) {
-				logf("finished deleting order %s", o.ID)
+				did("finished deleting order", "order_id", o.ID)
 			}
 		}
 	}
@@ -66,7 +69,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	droplets, err := s.provision.DO.OrderDroplets(lctx)
 	cancel()
 	if err != nil {
-		logf("the droplets could not be listed: %v", err)
+		failed("the droplets could not be listed", "err", err)
 		return
 	}
 	keep := map[int64]bool{}
@@ -74,16 +77,16 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		tag, _ := d.orderTag()
 		o, err := s.store.AnyOrder(strings.TrimPrefix(tag, orderTagPrefix))
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			logf("droplet %d: %v", d.ID, err)
+			failed("droplet: its order could not be read", "droplet", d.ID, "err", err)
 			keep[d.ID] = true
 			continue
 		}
 		if err == nil && o.State == orderDeleting {
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
 			if err := s.provision.DO.DeleteDropletsByTag(dctx, tag); err != nil {
-				logf("order %s: %v", o.ID, err)
+				failed("order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 			} else {
-				logf("deleted droplet %d of order %s, which was deleted while it was being made", d.ID, o.ID)
+				did(fmt.Sprintf("deleted droplet %d of order, which was deleted while it was being made", d.ID), "order_id", o.ID)
 			}
 			cancel()
 			continue
@@ -94,13 +97,13 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		now := s.now()
 		rec, err := s.store.NoteOrphan(d.ID, tag, now)
 		if err != nil {
-			logf("droplet %d: %v", d.ID, err)
+			failed("droplet: it could not be noted as an orphan", "droplet", d.ID, "err", err)
 			continue
 		}
 		keep[d.ID] = true
 		if now.Sub(rec.FirstSeen) < retention {
 			if rec.FirstSeen.Equal(now) {
-				logf("droplet %d carries %s but no live order; it is deleted after %d hours unless it is claimed", d.ID, tag, int(retention.Hours()))
+				did(fmt.Sprintf("droplet %d carries %s but no live order; it is deleted after %d hours unless it is claimed", d.ID, tag, int(retention.Hours())))
 			}
 			continue
 		}
@@ -108,15 +111,15 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		err = s.provision.DO.DeleteDropletsByTag(dctx, tag)
 		cancel()
 		if err != nil {
-			logf("droplet %d: %v", d.ID, err)
+			failed("droplet: DigitalOcean did not delete it", "droplet", d.ID, "err", err)
 			continue
 		}
 		delete(keep, d.ID)
 		s.audit(0, "orphan_droplet_deleted", fmt.Sprintf("droplet %d", d.ID))
-		logf("deleted droplet %d, an orphan since %s", d.ID, day(rec.FirstSeen))
+		did(fmt.Sprintf("deleted droplet %d, an orphan since %s", d.ID, day(rec.FirstSeen)))
 	}
 	if err := s.store.ForgetOrphans(keep); err != nil {
-		logf("the orphan list could not be updated: %v", err)
+		failed("the orphan list could not be updated", "err", err)
 	}
 }
 

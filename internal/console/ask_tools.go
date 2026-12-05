@@ -101,7 +101,7 @@ const askContributorNote = "This person is a contributor on the team. Their role
 
 func (s *Server) setAskStatus(c askCaller, status string) {
 	if err := s.store.SetAskTurnStatus(c.TurnID, status); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: an Ask status could not be saved: %v\n", err)
+		s.log.ErrorContext(context.Background(), "an Ask status could not be saved", "err", err)
 	}
 }
 

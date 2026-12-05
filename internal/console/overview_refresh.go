@@ -3,7 +3,6 @@ package console
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -135,13 +134,13 @@ func (s *Server) readOne(in *Install) {
 	now := s.now()
 	if problem != nil {
 		if err := s.store.PutOverviewProblem(in.ID, problem.msg, now); err != nil {
-			fmt.Fprintf(s.log, "hatchyard console: the overview could not note a stack it could not read: %v\n", err)
+			s.log.ErrorContext(context.Background(), "the overview could not note a stack it could not read", "err", err)
 		}
 		return
 	}
 	body, _ := json.Marshal(snap)
 	if err := s.store.PutOverviewRead(in.ID, string(body), now); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: the overview could not keep what it read: %v\n", err)
+		s.log.ErrorContext(context.Background(), "the overview could not keep what it read", "err", err)
 	}
 }
 

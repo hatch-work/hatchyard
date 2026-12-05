@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -153,7 +152,7 @@ func (s *Server) revokeOverviewKeys(in *Install, names []string) {
 		}
 		r := overviewRevoke{KeyName: name, URL: in.URL, PinIP: in.PinIP, SealedOp: sealed, Expires: s.now().Add(overviewKeyLife)}
 		if err := s.store.QueueOverviewRevoke(r); err != nil {
-			fmt.Fprintf(s.log, "hatchyard console: an overview key could not be queued for revoking: %v\n", err)
+			s.log.ErrorContext(context.Background(), "an overview key could not be queued for revoking", "err", err)
 			continue
 		}
 		s.tryOverviewRevoke(r)
@@ -202,7 +201,7 @@ func (s *Server) tryOverviewRevoke(r overviewRevoke) {
 func (s *Server) RetryOverviewRevokes(ctx context.Context) {
 	list, err := s.store.OverviewRevokes(100)
 	if err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: overview keys to revoke could not be read: %v\n", err)
+		s.log.ErrorContext(ctx, "overview keys to revoke could not be read", "err", err)
 		return
 	}
 	for _, r := range list {
@@ -223,6 +222,6 @@ func (s *Server) dropOverview(in *Install) {
 		s.revokeOverviewKeys(in, []string{k.Name})
 	}
 	if err := s.store.DeleteOverview(in.ID); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: an install's overview could not be forgotten: %v\n", err)
+		s.log.ErrorContext(context.Background(), "an install's overview could not be forgotten", "err", err)
 	}
 }

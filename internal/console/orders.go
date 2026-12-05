@@ -254,7 +254,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	var limit *errOrderLimit
 	if err := s.store.CreateOrder(o, s.orderLimits()); errors.As(err, &limit) {
 		s.audit(st.account.ID, "order_limited", limit.which)
-		fmt.Fprintf(s.log, "hatchyard console: an order was refused: the limit on %s is reached\n", limit.which)
+		s.log.WarnContext(r.Context(), "an order was refused: the limit on "+limit.which+" is reached")
 		switch limit.which {
 		case limitAccountLive:
 			again(http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders))
@@ -274,7 +274,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		Name: "hatchyard-" + id[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(id)},
 	})
 	if err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: order %s: %v\n", id, err)
+		s.log.ErrorContext(r.Context(), "order: DigitalOcean did not create the server", "order_id", id, "err", err)
 		reason := "DigitalOcean did not create the server. Delete this order to make sure nothing was left running, then order again. If it keeps failing, tell the console's admin."
 		if err := s.store.FailOrder(st.account.ID, id, reason, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
 			panic(err)
@@ -371,7 +371,7 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
 	defer cancel()
 	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: order %s: %v\n", o.ID, err)
+		s.log.ErrorContext(r.Context(), "order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 		s.renderOrderDelete(w, r, http.StatusBadGateway, o, "DigitalOcean did not delete the server just now, so nothing was changed. Try again in a moment.", base, done)
 		return
 	}
@@ -391,11 +391,11 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	ctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
 	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: order %s: %v\n", o.ID, err)
+		s.log.ErrorContext(ctx, "order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 		return false
 	}
 	if err := s.store.DeleteOrder(o.AccountID, o.ID, "", s.now()); err != nil && !errors.Is(err, ErrNotFound) {
-		fmt.Fprintf(s.log, "hatchyard console: order %s could not be marked deleted: %v\n", o.ID, err)
+		s.log.ErrorContext(ctx, "order could not be marked deleted", "order_id", o.ID, "err", err)
 		return false
 	}
 	s.audit(o.AccountID, "order_deleted", "order "+o.ID)
@@ -497,7 +497,7 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	d, err := s.provision.DO.Droplet(ctx, o.DropletID)
 	if err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: order %s: %v\n", o.ID, err)
+		s.log.ErrorContext(r.Context(), "order: DigitalOcean could not look up the server", "order_id", o.ID, "err", err)
 		apiError(w, http.StatusBadGateway, "the console could not look up this server at DigitalOcean; try again")
 		return
 	}

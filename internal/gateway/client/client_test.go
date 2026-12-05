@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 func harness(t *testing.T) (*client.Client, *gateway.Gateway) {
@@ -161,5 +163,34 @@ func TestClientInstallQueueRoundTrip(t *testing.T) {
 	list, err := c.ListInstalls(ctx, 10)
 	if err != nil || len(list) != 1 || list[0].ID != req.ID || list[0].State != "done" {
 		t.Fatalf("list: %+v %v", list, err)
+	}
+}
+
+// A call made with a trace ID in its context carries it to the gateway as a
+// W3C traceparent; a call without one sends no traceparent.
+func TestClientSendsTraceparent(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("traceparent"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "op-key")
+
+	const id = "4bf92f3577b34da6a3ce929d0e0e4736"
+	if err := c.RevokeKey(obs.WithTrace(context.Background(), id), "k"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RevokeKey(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("requests = %d", len(got))
+	}
+	if trace, ok := obs.ParseTraceparent(got[0]); !ok || trace != id {
+		t.Fatalf("traceparent = %q, want one for %s", got[0], id)
+	}
+	if got[1] != "" {
+		t.Fatalf("a call without a trace ID sent traceparent %q", got[1])
 	}
 }

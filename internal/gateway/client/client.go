@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // ErrNotFound is a secret, key, bundle or install request the gateway does
@@ -102,6 +103,7 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
+	setTrace(req)
 	resp, err := h.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("the gateway could not be reached: %w", err)
@@ -133,12 +135,21 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 	return resp.StatusCode, nil
 }
 
+// setTrace sends the trace ID of req's context, when it has one, as a W3C
+// traceparent, so the gateway's log lines for this call carry the same ID.
+func setTrace(req *http.Request) {
+	if id := obs.TraceID(req.Context()); id != "" {
+		req.Header.Set("traceparent", obs.Traceparent(id))
+	}
+}
+
 // Health checks the open /healthz route.
 func (c *Client) Health(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", c.url+"/healthz", nil)
 	if err != nil {
 		return err
 	}
+	setTrace(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("the gateway could not be reached: %w", err)

@@ -49,6 +49,7 @@ func (c *Client) BackupDB(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
+	setTrace(req)
 	h := *c.http
 	h.Timeout = 0
 	resp, err := h.Do(req)

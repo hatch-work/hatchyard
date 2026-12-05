@@ -77,7 +77,7 @@ func (s *Server) AdvanceTemplates(ctx context.Context) {
 	defer runnerMu.Unlock()
 	list, err := s.store.ActiveTemplateInstalls()
 	if err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: template installs could not be read: %v\n", err)
+		s.log.ErrorContext(ctx, "template installs could not be read", "err", err)
 		return
 	}
 	byStack := map[string][]templateInstall{}

@@ -91,7 +91,7 @@ func (s *Server) startAsk(turnID string) {
 	s.goAsk(turnID, func() {
 		defer func() {
 			if v := recover(); v != nil {
-				fmt.Fprintln(s.log, "hatchyard console: an Ask answer failed unexpectedly")
+				s.log.ErrorContext(context.Background(), "an Ask answer failed unexpectedly")
 				s.endAsk(turnID, "failed", "", "Something went wrong on our side while making this answer. Ask again.", nil)
 			}
 		}()
@@ -104,13 +104,13 @@ func (s *Server) startAsk(turnID string) {
 // every tick.
 func (s *Server) AdvanceAsk(ctx context.Context) {
 	if n, err := s.store.ExpireAskArtifacts(s.now()); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: expired Ask files could not be deleted: %v\n", err)
+		s.log.ErrorContext(ctx, "expired Ask files could not be deleted", "err", err)
 	} else if n > 0 {
-		fmt.Fprintf(s.log, "hatchyard console: deleted %d Ask files past their 7 days.\n", n)
+		s.log.InfoContext(ctx, fmt.Sprintf("deleted %d Ask files past their 7 days.", n))
 	}
 	turns, err := s.store.RunningAskTurns()
 	if err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: running Ask answers could not be read: %v\n", err)
+		s.log.ErrorContext(ctx, "running Ask answers could not be read", "err", err)
 		return
 	}
 	for _, t := range turns {
@@ -132,7 +132,7 @@ func (s *Server) endAsk(turnID, state, answer, reason string, usage *askTurnUsag
 		cost, tokens, active = usage.cost, usage.tokens, usage.active
 	}
 	if err := s.store.EndAskTurn(turnID, state, cutRunes(answer, askAnswerMax), reason, cost, tokens, active, s.now()); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: an Ask answer could not be saved: %v\n", err)
+		s.log.ErrorContext(context.Background(), "an Ask answer could not be saved", "err", err)
 	}
 }
 
@@ -263,7 +263,7 @@ func (s *Server) runAsk(turnID string) {
 	}
 	if out.closed != "" {
 		if err := s.store.CloseAskConv(conv.ID, out.closed); err != nil {
-			fmt.Fprintf(s.log, "hatchyard console: an Ask conversation could not be closed: %v\n", err)
+			s.log.ErrorContext(context.Background(), "an Ask conversation could not be closed", "err", err)
 		}
 	}
 	usage := s.askUsage(ctx, key, conv)
@@ -288,11 +288,11 @@ func (s *Server) unstickAsk(key string, conv askConv, out askOutcome) {
 	ai := s.ask.ai
 	for _, id := range out.pending {
 		if err := ai.SendToolResult(ctx, key, conv.SessionID, id, "This answer was stopped: "+out.reason, true); err != nil {
-			fmt.Fprintf(s.log, "hatchyard console: a stopped Ask tool call could not be answered: %s\n", askAPIProblem(err))
+			s.log.ErrorContext(ctx, "a stopped Ask tool call could not be answered", "err", askAPIProblem(err))
 		}
 	}
 	if err := ai.SendInterrupt(ctx, key, conv.SessionID); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: a stopped Ask answer could not be interrupted: %s\n", askAPIProblem(err))
+		s.log.ErrorContext(ctx, "a stopped Ask answer could not be interrupted", "err", askAPIProblem(err))
 	}
 }
 
@@ -522,7 +522,7 @@ func (s *Server) askRunOne(ctx context.Context, conv askConv, turn askTurn, e ma
 		res = s.runAskTool(ctx, c, e.Name, e.Input)
 	}
 	if err := s.store.CountAskTool(turn.ID, res.IsError); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: an Ask tool call could not be counted: %v\n", err)
+		s.log.ErrorContext(ctx, "an Ask tool call could not be counted", "err", err)
 	}
 	s.setAskStatus(askCaller{TurnID: turn.ID}, "Thinking")
 	return res, ""
@@ -547,7 +547,7 @@ func (s *Server) startAskCheck(teamID int64, ag askAgentRow, key string) {
 		defer func() {
 			recover()
 			if err := s.store.SetAskCheck(teamID, ag.AgentID, state, detail); err != nil {
-				fmt.Fprintf(s.log, "hatchyard console: the Ask setup check could not be saved: %v\n", err)
+				s.log.ErrorContext(context.Background(), "the Ask setup check could not be saved", "err", err)
 			}
 		}()
 		state, detail = s.runAskCheck(ag.askAgent, key)
@@ -676,7 +676,7 @@ func (s *Server) collectAskFiles(ctx context.Context, key string, conv askConv, 
 		refuse := func(note string) {
 			notes = append(notes, note)
 			if err := s.store.AskEvent(conv.TeamID, conv.ID, f.ID, conv.AccountID, "file_refused", s.now()); err != nil {
-				fmt.Fprintf(s.log, "hatchyard console: an Ask event could not be saved: %v\n", err)
+				s.log.ErrorContext(ctx, "an Ask event could not be saved", "err", err)
 			}
 		}
 		kind := askKindOf(name)

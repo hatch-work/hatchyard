@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -25,6 +26,7 @@ import (
 	"github.com/hatch-work/hatchyard/deploy"
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
@@ -88,9 +90,14 @@ type Config struct {
 	ProxyHops int
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
-	// Log receives operational lines (and the setup token, once). Never
-	// passwords, session ids or keys.
+	// Log receives the one-time setup token notice, as plain lines. Never
+	// passwords, session ids or keys. Without Logger, the console's log
+	// records are written to it too, as text.
 	Log io.Writer
+	// Logger receives the console's log records: the logger from obs.Setup,
+	// which hides secrets, keeps recent errors and reports them. nil means
+	// a plain text logger on Log, or no log at all when Log is nil too.
+	Logger *slog.Logger
 	// GatewayHTTP is the HTTP client for talking to gateways; nil means a
 	// plain one. Either way the console replaces its dialing with one that
 	// checks every address (see AllowPrivateGateways), uses no proxy, never
@@ -115,10 +122,12 @@ type Server struct {
 	adminEmail string
 	proxyHops  int
 	now        func() time.Time
-	log        io.Writer
-	limits     *limits
-	pages      map[string]*template.Template
-	css        []byte
+	log        *slog.Logger
+	// notice is where the setup token is printed, once: Config.Log.
+	notice io.Writer
+	limits *limits
+	pages  map[string]*template.Template
+	css    []byte
 
 	params   argonParams
 	dummyMu  sync.Mutex
@@ -213,7 +222,8 @@ func New(cfg Config) (*Server, error) {
 		adminEmail: normalizeEmail(cfg.AdminEmail),
 		proxyHops:  cfg.ProxyHops,
 		now:        cfg.Now,
-		log:        cfg.Log,
+		log:        consoleLogger(cfg),
+		notice:     cfg.Log,
 		limits:     newLimits(),
 		pages:      map[string]*template.Template{},
 		params:     passwordParams,
@@ -271,19 +281,19 @@ func New(cfg Config) (*Server, error) {
 	if s.vault, err = vault.New(vault.Config{DB: s.store.db, Sealer: s.sealer.raw(), Types: types, Auth: auth, Dir: auth, Now: s.now}); err != nil {
 		return nil, err
 	}
-	if s.log == nil {
-		s.log = io.Discard
+	if s.notice == nil {
+		s.notice = io.Discard
 	}
 	if s.provision != nil {
 		release := "the latest hatchyard release, because this console is not a release build"
 		if v := pinnedVersion(s.provision.Version); v != "" {
 			release = "hatchyard " + v
 		}
-		fmt.Fprintf(s.log, "hatchyard console: ordering servers is on (%s in %s, at most %d servers and %d orders an hour); ordered servers install %s.\n",
-			s.provision.Size, s.provision.Region, s.provision.MaxServers, s.provision.MaxOrdersPerHour, release)
+		s.log.InfoContext(context.Background(), fmt.Sprintf("ordering servers is on (%s in %s, at most %d servers and %d orders an hour); ordered servers install %s.",
+			s.provision.Size, s.provision.Region, s.provision.MaxServers, s.provision.MaxOrdersPerHour, release))
 	}
 	if s.allowPrivateGateways {
-		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
+		s.log.WarnContext(context.Background(), "gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
 	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
@@ -304,6 +314,19 @@ func New(cfg Config) (*Server, error) {
 	sum := sha256.Sum256(s.css)
 	cssURL.Store("/static/app.css?v=" + hex.EncodeToString(sum[:6]))
 	return s, nil
+}
+
+// consoleLogger is cfg.Logger, or a text logger on cfg.Log, or a logger that
+// writes nothing.
+func consoleLogger(cfg Config) *slog.Logger {
+	switch {
+	case cfg.Logger != nil:
+		return cfg.Logger
+	case cfg.Log != nil:
+		return slog.New(slog.NewTextHandler(cfg.Log, nil)).With("component", "console")
+	default:
+		return slog.New(slog.DiscardHandler)
+	}
 }
 
 // doSlug is a DigitalOcean region, size or image slug.
@@ -353,7 +376,7 @@ func (s *Server) PrepareSetup() error {
 		return s.store.DeleteSetupToken()
 	}
 	if s.adminEmail == "" {
-		fmt.Fprintln(s.log, "hatchyard console: there is no admin account yet. Set HATCHYARD_CONSOLE_ADMIN_EMAIL and restart the console to get a one-time setup token.")
+		s.log.WarnContext(context.Background(), "there is no admin account yet. Set HATCHYARD_CONSOLE_ADMIN_EMAIL and restart the console to get a one-time setup token.")
 		return nil
 	}
 	tok, err := randomToken()
@@ -363,8 +386,10 @@ func (s *Server) PrepareSetup() error {
 	if err := s.store.PutSetupToken(hashToken(tok), s.now()); err != nil {
 		return err
 	}
-	fmt.Fprintf(s.log, "Console setup token (shown once): %s\n", tok)
-	fmt.Fprintf(s.log, "Open %s/setup, paste the token and choose a password for %s. A restart before then makes a new token.\n", s.publicURL, s.adminEmail)
+	// The token goes to the notice writer as it is: a log record would hide
+	// it, and the operator needs to read it.
+	fmt.Fprintf(s.notice, "Console setup token (shown once): %s\n", tok)
+	fmt.Fprintf(s.notice, "Open %s/setup, paste the token and choose a password for %s. A restart before then makes a new token.\n", s.publicURL, s.adminEmail)
 	return nil
 }
 
@@ -509,10 +534,56 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	})
 }
 
-// wrap puts every response behind the security headers, panic recovery, the
-// session lookup and the CSRF check, in that order.
+// wrap puts every response behind the trace ID, the security headers, the
+// public-address redirect, panic recovery, the session lookup and the CSRF
+// check, in that order.
 func (s *Server) wrap(h http.Handler) http.Handler {
-	return s.headers(s.canonicalHost(s.recovery(s.sessionAndCSRF(h))))
+	return s.trace(s.headers(s.canonicalHost(s.recovery(s.sessionAndCSRF(h)))))
+}
+
+// trace gives every request a trace ID: the one in a well-formed incoming
+// traceparent header, or a new one. It is in the request's context, so log
+// lines and calls to gateways carry it, and in the X-Trace-Id response
+// header, so a person reporting a problem can quote it.
+func (s *Server) trace(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := obs.ParseTraceparent(r.Header.Get("traceparent"))
+		if !ok {
+			id = obs.NewTraceID()
+		}
+		w.Header().Set("X-Trace-Id", id)
+		ctx := obs.WithTrace(r.Context(), id)
+		next.ServeHTTP(&logWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
+	})
+}
+
+// logWriter carries the request's log context with its ResponseWriter, so
+// helpers that get only the writer, such as message, log with the trace ID
+// and the account.
+type logWriter struct {
+	http.ResponseWriter
+	ctx context.Context
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (lw *logWriter) Unwrap() http.ResponseWriter { return lw.ResponseWriter }
+
+// logCtx is the log context of the request w answers, or a bare context for
+// a writer that did not come through trace.
+func logCtx(w http.ResponseWriter) context.Context {
+	if lw, ok := w.(*logWriter); ok {
+		return lw.ctx
+	}
+	return context.Background()
+}
+
+// withLogAttrs adds attrs to the log context of both r and w.
+func withLogAttrs(w http.ResponseWriter, r *http.Request, attrs ...slog.Attr) *http.Request {
+	ctx := obs.WithAttrs(r.Context(), attrs...)
+	if lw, ok := w.(*logWriter); ok {
+		lw.ctx = obs.WithAttrs(lw.ctx, attrs...)
+	}
+	return r.WithContext(ctx)
 }
 
 // canonicalHost sends a request that reached the console under any other
@@ -555,8 +626,8 @@ func (s *Server) headers(next http.Handler) http.Handler {
 	})
 }
 
-// recovery turns a panic into a plain 500 page and one log line that names
-// only the path.
+// recovery turns a panic into a plain 500 page and one Error line that names
+// only the path. The panic's value is never logged: it may hold anything.
 func (s *Server) recovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -564,8 +635,8 @@ func (s *Server) recovery(next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				fmt.Fprintf(s.log, "hatchyard console: a request to %s failed unexpectedly\n", loggablePath(r.URL.Path))
-				s.message(w, http.StatusInternalServerError, "Something went wrong", "Something went wrong on our side. Try again in a moment.")
+				s.log.ErrorContext(logCtx(w), "a request failed unexpectedly", "path", loggablePath(r.URL.Path))
+				s.render(w, http.StatusInternalServerError, "message", page{Title: "Something went wrong", Message: "Something went wrong on our side. Try again in a moment."})
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -597,19 +668,42 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 		}
 		st := s.loadSession(w, r)
 		r = withState(r, st)
+		if st.account != nil {
+			r = withLogAttrs(w, r, slog.Int64("account_id", st.account.ID))
+		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			next.ServeHTTP(w, r)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-		if !s.sameOrigin(r) || r.ParseForm() != nil || !s.csrfOK(r, st) {
+		if reason, args := s.formRefusal(r, st); reason != "" {
+			// Say why: a console whose public address is out of date
+			// refuses every form, and only this line shows it.
+			args = append([]any{"reason", reason, "path", loggablePath(r.URL.Path)}, args...)
+			s.log.WarnContext(r.Context(), "a form was refused", args...)
 			s.message(w, http.StatusForbidden, "Please try again",
 				"This page was out of date or came from another site, so nothing was changed. Go back, reload the page and try again.")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// formRefusal says why a state-changing request is refused, with what to log
+// beside the reason, or returns "" when it may go ahead. The origins named
+// are public addresses.
+func (s *Server) formRefusal(r *http.Request, st *reqState) (reason string, args []any) {
+	if !s.sameOrigin(r) {
+		return "origin", []any{"origin", r.Header.Get("Origin"), "expected_origin", s.origin, "sec_fetch_site", r.Header.Get("Sec-Fetch-Site")}
+	}
+	if r.ParseForm() != nil {
+		return "form", nil
+	}
+	if !s.csrfOK(r, st) {
+		return "csrf", nil
+	}
+	return "", nil
 }
 
 // sameOrigin refuses a request whose Origin (when the browser sends one) is
@@ -802,7 +896,7 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 	p.Nav = s.navFor(name, &p)
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base", p); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: the %s page could not be drawn: %v\n", name, err)
+		s.log.ErrorContext(logCtx(w), fmt.Sprintf("the %s page could not be drawn", name), "err", err)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
 		io.WriteString(w, "Something went wrong on our side. Try again in a moment.\n")
@@ -813,14 +907,18 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 	w.Write(buf.Bytes())
 }
 
-// message answers with a plain page: a title and what to do next.
+// message answers with a plain page: a title and what to do next. A server
+// side failure (5xx) is logged at Error with what the page says.
 func (s *Server) message(w http.ResponseWriter, status int, title, msg string) {
+	if status >= 500 {
+		s.log.ErrorContext(logCtx(w), "a request failed: "+title, "status", status, "detail", msg)
+	}
 	s.render(w, status, "message", page{Title: title, Message: msg})
 }
 
 func (s *Server) audit(accountID int64, action, detail string) {
 	if err := s.store.Audit(accountID, action, detail, s.now()); err != nil {
-		fmt.Fprintf(s.log, "hatchyard console: the audit log could not be written: %v\n", err)
+		s.log.ErrorContext(context.Background(), "the audit log could not be written", "err", err)
 	}
 }
 
@@ -1061,6 +1159,6 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	s.audit(id, "setup_admin", "")
-	fmt.Fprintf(s.log, "hatchyard console: the first admin account (%s) was created; the setup token no longer works.\n", s.adminEmail)
+	s.log.InfoContext(r.Context(), "the first admin account was created; the setup token no longer works.")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
