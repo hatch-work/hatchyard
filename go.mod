@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/anthropics/anthropic-sdk-go/v2 v2.18.0
 	github.com/getkin/kin-openapi v0.153.0
+	github.com/getsentry/sentry-go v0.50.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/crypto v0.58.0
