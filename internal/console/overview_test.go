@@ -517,7 +517,7 @@ func TestBellCacheConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := range 200 {
-				c.put(int64(i%3), RoleDeveloper, j%2 == 0, now)
+				c.put(int64(i%3), RoleDeveloper, j%2 == 0, now, c.generation(int64(i%3)))
 				c.get(int64(i%3), RoleDeveloper, now)
 				if j%50 == 0 {
 					c.forget(int64(i % 3))
@@ -526,11 +526,37 @@ func TestBellCacheConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	c.put(1, RoleAdmin, true, now)
+	c.put(1, RoleAdmin, true, now, c.generation(1))
 	if on, ok := c.get(1, RoleAdmin, now.Add(bellFor-time.Second)); !ok || !on {
 		t.Error("the bell's answer was not kept within its minute")
 	}
 	if _, ok := c.get(1, RoleAdmin, now.Add(bellFor)); ok {
 		t.Error("the bell's answer was kept past its minute")
+	}
+}
+
+// An answer worked out from reads that a refresh overtook is not kept: put
+// stores only when the team's generation is still the one taken before
+// the reads.
+func TestBellCacheDropsAnswersFromBeforeAForget(t *testing.T) {
+	var c bellCache
+	now := time.Unix(1e9, 0)
+	gen := c.generation(1)
+	c.forget(1) // a refresh ends while the page reads the old snapshots
+	c.put(1, RoleAdmin, true, now, gen)
+	if _, ok := c.get(1, RoleAdmin, now); ok {
+		t.Error("an answer from before the team's refresh was kept")
+	}
+	gen = c.generation(1)
+	c.forget(0) // an install's overview is dropped
+	c.put(1, RoleAdmin, true, now, gen)
+	if _, ok := c.get(1, RoleAdmin, now); ok {
+		t.Error("an answer from before an overview was dropped was kept")
+	}
+	gen = c.generation(1)
+	c.forget(2) // another team's refresh does not matter
+	c.put(1, RoleAdmin, true, now, gen)
+	if on, ok := c.get(1, RoleAdmin, now); !ok || !on {
+		t.Error("an answer with the current generation was not kept")
 	}
 }

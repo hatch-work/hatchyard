@@ -120,9 +120,6 @@ var (
 // (empty body) carries the address in Location, and nothing else on it may.
 var openRoute = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(open/[a-z0-9-]+|apps/[0-9a-f]{32}/open)$`)
 
-// embeddedIPv4 finds four numbers joined by dots or dashes inside a name.
-var embeddedIPv4 = regexp.MustCompile(`(^|[.-])\d{1,3}([.-]\d{1,3}){3}([.-]|$)`)
-
 // addressIP is the IPv4 address inside a stack's address whose host is made
 // from it (yard.203.0.113.7.sslip.io, or with dashes), or "".
 func addressIP(raw string) string {

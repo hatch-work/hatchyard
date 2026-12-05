@@ -342,6 +342,9 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 	if on, ok := s.bell.get(a.TeamID, a.TeamRole, now); ok {
 		return on
 	}
+	// Taken before the reads: an answer from reads older than a refresh
+	// that ends meanwhile is not kept.
+	gen := s.bell.generation(a.TeamID)
 	ins, err := s.store.TeamInstalls(a.TeamID, now)
 	if err != nil {
 		return false
@@ -360,7 +363,7 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 		m := &Membership{TeamID: a.TeamID, Role: a.TeamRole}
 		on = len(s.teamAttention(m, a.ID, ins, "")) > 0
 	}
-	s.bell.put(a.TeamID, a.TeamRole, on, now)
+	s.bell.put(a.TeamID, a.TeamRole, on, now, gen)
 	return on
 }
 
@@ -368,10 +371,14 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 const bellFor = 60 * time.Second
 
 // bellCache keeps the bell's answer per team and role (a team admin's also
-// counts access about to end). It is safe for concurrent use.
+// counts access about to end). It is safe for concurrent use. Each forget
+// moves the team's generation on, and put keeps an answer only when the
+// generation is still the one taken before its reads.
 type bellCache struct {
-	mu sync.Mutex
-	m  map[bellKey]bellEntry
+	mu  sync.Mutex
+	m   map[bellKey]bellEntry
+	gen map[int64]uint64 // per team, moved on by forget(team)
+	all uint64           // moved on by forget(0)
 }
 
 type bellKey struct {
@@ -394,9 +401,21 @@ func (c *bellCache) get(team int64, role Role, now time.Time) (on, ok bool) {
 	return e.on, true
 }
 
-func (c *bellCache) put(team int64, role Role, on bool, now time.Time) {
+// generation is the team's generation now, for put.
+func (c *bellCache) generation(team int64) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.all + c.gen[team]
+}
+
+// put keeps an answer worked out from reads made at generation gen, unless
+// the team's answers were forgotten since.
+func (c *bellCache) put(team int64, role Role, on bool, now time.Time, gen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.all+c.gen[team] != gen {
+		return
+	}
 	if c.m == nil {
 		c.m = map[bellKey]bellEntry{}
 	}
@@ -412,6 +431,14 @@ func (c *bellCache) put(team int64, role Role, on bool, now time.Time) {
 func (c *bellCache) forget(team int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if team == 0 {
+		c.all++
+	} else {
+		if c.gen == nil {
+			c.gen = map[int64]uint64{}
+		}
+		c.gen[team]++
+	}
 	for k := range c.m {
 		if team == 0 || k.team == team {
 			delete(c.m, k)

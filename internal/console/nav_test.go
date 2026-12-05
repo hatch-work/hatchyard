@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // between returns the part of body from the first open up to the first
@@ -338,6 +340,8 @@ var customerWordsExempt = []string{
 	"Templates, apps and tools for your own server",
 	"Use with your own server",
 	"Everything here also runs on a server you install Hatchyard on yourself.",
+	// The backup command's flag, which a person types as it is.
+	"--from-stack",
 }
 
 // tagAttrText are the attributes whose values a person reads or hears.
@@ -364,6 +368,8 @@ func visibleText(body string) string {
 func TestCustomerPagesUseCustomerWords(t *testing.T) {
 	e := newInstallEnv(t)
 	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	// Backups set up, so the page shows the backup command and its flag.
+	g.backups = gateway.BackupStatus{Configured: true, Target: "bucket b at storage.example.com", KeyFingerprint: "ab12-cd34-ef56", StackID: "ws-one"}
 	e.addAccount("lead@example.test", "a long test password", false)
 	admin := e.browser("192.0.2.180")
 	admin.mustSignIn("lead@example.test", "a long test password")
@@ -378,7 +384,7 @@ func TestCustomerPagesUseCustomerWords(t *testing.T) {
 		"/", "/apps", "/map", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
 		"/search?q=alpha", "/marketplace",
 		stack, stack + "/apps", app, app + "/domains", stack + "/map", stack + "/market", stack + "/keys",
-		stack + "/calls", stack + "/scans", stack + "/apps/new?recipe=uptime-kuma",
+		stack + "/calls", stack + "/scans", stack + "/backups", stack + "/apps/new?recipe=uptime-kuma",
 	}
 	for _, p := range pages {
 		rec := dev.do("GET", p, nil)

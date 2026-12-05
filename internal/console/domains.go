@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -50,9 +51,15 @@ const (
 // (sslip.io also writes it in hex: app.c0000207.sslip.io).
 var ipNameSuffixes = []string{".sslip.io", ".nip.io", ".xip.io", ".traefik.me"}
 
+// embeddedIPv4 finds four whole labels or dash-joined parts of one to three
+// digits inside a name (203-0-113-7.example.com), but not numbers that are
+// part of a longer word (build-2024-12-05-1, v1.2.3.4).
+var embeddedIPv4 = regexp.MustCompile(`(^|[.-])\d{1,3}([.-]\d{1,3}){3}([.-]|$)`)
+
 // ipBasedHost says whether a host name, or the host of a URL, is made from
 // a server's IP address: an IP itself, a name under one of ipNameSuffixes
-// (dotted, dashed or hex), or a name with an IPv4 address written into it.
+// (dotted, dashed or hex), or a name with an IPv4 address written into it
+// as whole labels (see embeddedIPv4).
 // It is the one test of that for every page that shows an address.
 func ipBasedHost(hostOrURL string) bool {
 	host := hostOrURL
@@ -75,7 +82,7 @@ func ipBasedHost(hostOrURL string) bool {
 			return true
 		}
 	}
-	return ipLike.MatchString(host)
+	return embeddedIPv4.MatchString(host)
 }
 
 // stackDomainOf is the stack's domain from its gateway address (the

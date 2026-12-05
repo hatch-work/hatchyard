@@ -577,6 +577,9 @@ func TestIPBasedHost(t *testing.T) {
 		"https://yard.c0000207.sslip.io":   true,
 		"https://[2001:db8::1]:8443/x":     true,
 		"192-0-2-7.example.com":            true,
+		"203-0-113-7.example.com":          true,
+		"build-2024-12-05-1.example.com":   false,
+		"v1.2.3.4.example.com":             false,
 		"":                                 true,
 		"status.example.org":               false,
 		"https://yard.example.com:8443/mc": false,
@@ -595,5 +598,9 @@ func TestIPBasedHost(t *testing.T) {
 	}
 	if got := appHosts(a); len(got) != 2 || got[0] != "app.example.com" {
 		t.Errorf("appHosts = %v, want the real domain first", got)
+	}
+	// A team's own domain with numbers in it stays a real domain.
+	if got := appURLs(gateway.App{Hosts: []string{"build-2024-12-05-1.example.com", "v1.2.3.4.example.com"}}); len(got) != 2 {
+		t.Errorf("appURLs = %v, want both real domains", got)
 	}
 }
