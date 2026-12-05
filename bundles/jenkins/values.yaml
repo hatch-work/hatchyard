@@ -7,8 +7,7 @@ controller:
   image:
     registry: ghcr.io
     repository: hatch-work/hatchyard-jenkins
-    # digest: pending the first jenkins-image workflow run (docs/releasing.md)
-    tag: "2.580.3"
+    tag: "2.580.3-1@sha256:264d13fbc382d4b8dac9bd5a752d56817e7bb7928f2540202e1f630aa066dc70"
     # The tag is a fixed release; a pull on every start only adds a way to fail.
     pullPolicy: IfNotPresent
   installPlugins: false
