@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,9 @@ type fakeOps struct {
 	renderErr error
 	// healthChecks is each Health as "<name> after <the last call>".
 	healthChecks []string
+	// mu guards what Health touches: status asks every bundle's health at
+	// once.
+	mu sync.Mutex
 }
 
 func (f *fakeOps) Add(ctx context.Context, name string, t bundles.Target, installed []string) error {
@@ -80,6 +84,8 @@ func (f *fakeOps) Restart(ctx context.Context, name string) error {
 }
 
 func (f *fakeOps) Health(ctx context.Context, name string, t bundles.Target) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	last := ""
 	if len(f.calls) > 0 {
 		last = f.calls[len(f.calls)-1]
