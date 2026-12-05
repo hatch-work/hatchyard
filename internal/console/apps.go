@@ -305,6 +305,17 @@ func appHosts(a gateway.App) []string {
 	return append(named, ipNamed...)
 }
 
+// appOpenable says whether a page offers Open for the app and whether the
+// open route sends anyone to it: it has a public host name that looks
+// right, and it is not waiting for setup, gone, going or failed.
+func appOpenable(a gateway.App) bool {
+	switch a.State {
+	case "needs-setup", "removed", "removing", "failed":
+		return false
+	}
+	return len(appHosts(a)) > 0
+}
+
 // appOpenPath is the console's address that sends a member to an app.
 func appOpenPath(installID, appID string) string {
 	return "/installs/" + installID + "/apps/" + appID + "/open"
@@ -313,18 +324,17 @@ func appOpenPath(installID, appID string) string {
 // appOpen sends the member to the app's first public address, a real
 // domain name when it has one: 302 with a Location header and no body, so
 // an address made from the server's IP is in no page. It is 404 for an app
-// with no public address, and for one still private until its setup is done.
+// the page offers no Open for (see appOpenable).
 func (s *Server) appOpen(w http.ResponseWriter, r *http.Request, in *Install) {
 	_, a, ok := s.loadApp(w, r, in)
 	if !ok {
 		return
 	}
-	hosts := appHosts(a)
-	if len(hosts) == 0 || a.State == "needs-setup" {
+	if !appOpenable(a) {
 		s.message(w, http.StatusNotFound, "Nothing to open", "This app has no public address yet.")
 		return
 	}
-	w.Header().Set("Location", "https://"+hosts[0])
+	w.Header().Set("Location", "https://"+appHosts(a)[0])
 	w.WriteHeader(http.StatusFound)
 }
 
@@ -352,7 +362,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		row.ID = ""
 		return row
 	}
-	if len(row.URLs) == 0 && a.State != "needs-setup" && len(appHosts(a)) > 0 && in != nil {
+	if len(row.URLs) == 0 && appOpenable(a) && in != nil {
 		row.Open = appOpenPath(in.ID, a.ID)
 	}
 	rec, known := s.recipes[a.Recipe]

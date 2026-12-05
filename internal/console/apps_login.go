@@ -81,7 +81,7 @@ func (s *Server) appLogin(w http.ResponseWriter, r *http.Request, in *Install) {
 	values := map[string]string{"username": l.Username, "password": l.Password}
 	if shown.URL != "" {
 		values["url"] = shown.URL
-	} else if len(appHosts(a)) > 0 {
+	} else if appOpenable(a) {
 		// Its only address holds the server's IP: the page links through
 		// the console, and the vault keeps no address.
 		shown.URL = appOpenPath(in.ID, a.ID)

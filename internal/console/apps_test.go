@@ -582,3 +582,41 @@ func e2eTemplates() map[string]bool {
 	}
 	return out
 }
+
+// The open route sends a member only to an app a page would offer Open
+// for: anything else is a plain 404.
+func TestAppOpenRefusesWhatCannotBeOpened(t *testing.T) {
+	f := newAppTeam(t)
+	noHosts, removed := strings.Repeat("4", 32), strings.Repeat("5", 32)
+	f.g.mu.Lock()
+	f.g.apps = append(f.g.apps,
+		gateway.App{ID: noHosts, Name: "quiet", Recipe: "uptime-kuma", State: "running"},
+		gateway.App{ID: removed, Name: "gone", Recipe: "uptime-kuma", State: "removed", Hosts: []string{"gone.example.org"}})
+	f.g.mu.Unlock()
+	stack := "/installs/" + f.adminIn + "/apps/"
+	for name, id := range map[string]string{"no hosts": noHosts, "unknown app": strings.Repeat("6", 32), "removed": removed} {
+		if rec := f.admin.do("GET", stack+id+"/open", nil); rec.Code != http.StatusNotFound || rec.Header().Get("Location") != "" {
+			t.Errorf("%s: %d %q", name, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+func TestAppOpenable(t *testing.T) {
+	hosts := []string{"web.example.org"}
+	for _, tc := range []struct {
+		a    gateway.App
+		want bool
+	}{
+		{gateway.App{State: "running", Hosts: hosts}, true},
+		{gateway.App{State: "running"}, false},
+		{gateway.App{State: "running", Hosts: []string{"not a host"}}, false},
+		{gateway.App{State: "needs-setup", Hosts: hosts}, false},
+		{gateway.App{State: "removed", Hosts: hosts}, false},
+		{gateway.App{State: "removing", Hosts: hosts}, false},
+		{gateway.App{State: "failed", Hosts: hosts}, false},
+	} {
+		if got := appOpenable(tc.a); got != tc.want {
+			t.Errorf("%s %v: %v, want %v", tc.a.State, tc.a.Hosts, got, tc.want)
+		}
+	}
+}

@@ -215,7 +215,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		}
 		if a.State != "needs-setup" {
 			app.URL = shownURL(appURLs(a))
-			app.Open = app.URL == "" && len(appHosts(a)) > 0
+			app.Open = app.URL == "" && appOpenable(a)
 		}
 		snap.Apps = append(snap.Apps, app)
 	}
