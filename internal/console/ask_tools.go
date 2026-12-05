@@ -219,9 +219,18 @@ func (s *Server) askSession(ctx context.Context, in *Install) (*mcp.ClientSessio
 	if err != nil {
 		return nil, nil, err
 	}
+	apps, err := s.store.AskBundles(in.ID)
+	if err != nil {
+		return nil, nil, err
+	}
 	reads := askReads{}
 	for _, b := range bundles {
 		if askNeverRead[b.Name] || !slices.Contains(k.Grants, b.Name+":read") {
+			continue
+		}
+		// An app's tools only once a team admin turned them on for Ask on
+		// this stack: their arguments go to whatever the app calls.
+		if !slices.Contains(overviewTools, b.Name) && !apps[b.Name] {
 			continue
 		}
 		for _, t := range b.Scopes["read"] {
@@ -293,6 +302,9 @@ func (s *Server) askCallTool(ctx context.Context, c askCaller, name, tool string
 	if !askToolName.MatchString(tool) {
 		return toolErr("Give a tool's name as list_read_tools gives it.")
 	}
+	if why := askArgsTooBig(args); why != "" {
+		return toolErr(why)
+	}
 	sess, k, err := s.askSession(ctx, in)
 	if err != nil {
 		return toolErr(in.Name + " could not be reached: " + overviewProblemOf(err).msg)
@@ -335,6 +347,46 @@ func (s *Server) askCallTool(ctx context.Context, c askCaller, name, tool string
 		return askToolResult{Text: askFit(out).Text, IsError: true}
 	}
 	return askFit(out)
+}
+
+// Bounds on what the agent sends to a tool: a read needs names, ids and
+// filters, not text. Long values would let injected text carry data out
+// in a third party's query string.
+const (
+	askArgStringMax = 200
+	askArgsMax      = 2048
+)
+
+// askArgsTooBig says, in words, why a tool's arguments are refused, or "".
+func askArgsTooBig(args map[string]any) string {
+	raw, err := json.Marshal(args)
+	if err != nil || len(raw) > askArgsMax {
+		return fmt.Sprintf("The arguments are too long (at most %d bytes). A read needs names, ids and filters only.", askArgsMax)
+	}
+	var walk func(v any) bool
+	walk = func(v any) bool {
+		switch t := v.(type) {
+		case string:
+			return utf8.RuneCountInString(t) <= askArgStringMax
+		case map[string]any:
+			for _, x := range t {
+				if !walk(x) {
+					return false
+				}
+			}
+		case []any:
+			for _, x := range t {
+				if !walk(x) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !walk(args) {
+		return fmt.Sprintf("An argument is too long (at most %d characters). A read needs names, ids and filters only.", askArgStringMax)
+	}
+	return ""
 }
 
 var askToolName = regexp.MustCompile(`^[a-z][a-z0-9-]*\.[A-Za-z0-9_.-]{1,120}$`)
@@ -433,14 +485,20 @@ func trimLongest(v any) bool {
 
 var (
 	// askSecretKeyWords mark a JSON key whose value is secret.
-	askSecretKeyWords = map[string]bool{"token": true, "secret": true, "password": true, "passwd": true, "authorization": true, "cookie": true,
-		"apikey": true, "credential": true, "credentials": true, "privatekey": true}
+	askSecretKeyWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwords": true,
+		"passwd": true, "authorization": true, "cookie": true, "cookies": true, "apikey": true, "apikeys": true, "credential": true,
+		"credentials": true, "privatekey": true, "privatekeys": true}
 	askSecretShapes = regexp.MustCompile(`(?:hy_|ghp_|gho_|ghs_|github_pat_|glpat-|sk-ant-|sk-|sk_live_|sk_test_|rk_live_|xox[abprs]-|AKIA|ASIA)[A-Za-z0-9_\-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}`)
 	askPrivateKey   = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
 	askAssignments  = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)[A-Z0-9_]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)`)
-	askURLUser      = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`)
-	askIPv4         = regexp.MustCompile(`\b\d{1,3}(?:[.-]\d{1,3}){3}\b`)
-	askIPv6Cand     = regexp.MustCompile(`[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*`)
+	askBearer       = regexp.MustCompile(`(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	// askHighEntropy are long runs that mix upper and lower case letters
+	// and digits, such as an AWS secret key or a random token. Commit
+	// hashes and UUIDs (lowercase hex) are kept.
+	askHighEntropy = regexp.MustCompile(`[A-Za-z0-9+/_=-]{32,}`)
+	askURLUser     = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`)
+	askIPv4        = regexp.MustCompile(`\b\d{1,3}(?:[.-]\d{1,3}){3}\b`)
+	askIPv6Cand    = regexp.MustCompile(`[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*`)
 )
 
 // askSecretKey reports whether a JSON key names a secret.
@@ -509,6 +567,24 @@ func redactText(s string, maxRunes int) string {
 	s = askPrivateKey.ReplaceAllString(s, "[private key hidden]")
 	s = askSecretShapes.ReplaceAllString(s, "[hidden]")
 	s = askAssignments.ReplaceAllString(s, "$1$2[hidden]")
+	s = askBearer.ReplaceAllString(s, "$1 [hidden]")
+	s = askHighEntropy.ReplaceAllStringFunc(s, func(m string) string {
+		var up, low, dig bool
+		for _, r := range m {
+			switch {
+			case r >= 'A' && r <= 'Z':
+				up = true
+			case r >= 'a' && r <= 'z':
+				low = true
+			case r >= '0' && r <= '9':
+				dig = true
+			}
+		}
+		if up && low && dig {
+			return "[hidden]"
+		}
+		return m
+	})
 	s = askURLUser.ReplaceAllString(s, "$1[hidden]@")
 	s = askIPv4.ReplaceAllStringFunc(s, func(m string) string {
 		if _, err := netip.ParseAddr(strings.ReplaceAll(m, "-", ".")); err == nil {

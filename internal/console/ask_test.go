@@ -17,8 +17,8 @@ import (
 
 const askTestKey = "sk-ant-api03-" + "TESTKEYabcdefghijklmnopqrstuvwxyz0123456789"
 
-// askPage is a tiny valid analytics page.
-const askPage = "<!doctype html><html><head><title>Builds</title></head><body><h1>Builds</h1><script>document.title='x'</script></body></html>"
+// askPage is a tiny valid report page: no script, an inline chart.
+const askPage = `<!doctype html><html><head><title>Builds</title><style>h1{color:#222}</style></head><body><h1 id="top">Builds</h1><svg width="20" height="10"><rect width="5" height="10" style="fill:#333"/></svg><img src="data:image/png;base64,AAAA" alt="x"><a href="#top">Top</a></body></html>`
 
 // askWorld is a team admin with one stack and the team's Claude key, Ask
 // pointed at a fake Managed Agents server.
@@ -65,6 +65,24 @@ func (w *askWorld) setup(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("set up Ask: %d %s", rec.Code, rec.Body.String())
 	}
+	w.e.srv.waitAsk()
+	if ag, err := w.e.store.AskAgent(1); err != nil || ag.CheckState != "ok" {
+		t.Fatalf("the setup check: %+v %v", ag, err)
+	}
+}
+
+// askSessions are the fake's answer sessions, not the setup checks.
+func askSessions(w *askWorld) []string {
+	w.ma.mu.Lock()
+	defer w.ma.mu.Unlock()
+	var out []string
+	for sid, evs := range w.ma.events {
+		raw, _ := json.Marshal(evs)
+		if !strings.Contains(string(raw), askCheckMarker) {
+			out = append(out, sid)
+		}
+	}
+	return out
 }
 
 var convLink = regexp.MustCompile(`^/ask/c/([0-9a-f]{32})$`)
@@ -157,15 +175,28 @@ func TestAskEndToEnd(t *testing.T) {
 		t.Fatal("no file link")
 	}
 	art := m[1]
-	site := w.admin.do("GET", "/ask/sites/"+art, nil)
+	// The report is shown in a console page that says it was made by AI,
+	// in a frame with no sandbox flags.
+	wrap := w.admin.do("GET", "/ask/sites/"+art, nil)
+	wb := wrap.Body.String()
+	if wrap.Code != 200 || !strings.Contains(wb, "Report made by AI from your data") || !strings.Contains(wb, `<iframe class="ask-report" sandbox src="/ask/sites/`+art+`/raw"`) {
+		t.Fatalf("site wrapper: %d %s", wrap.Code, wb)
+	}
+	// Opened directly, the page's own address goes back to the wrapper.
+	if direct := w.admin.do("GET", "/ask/sites/"+art+"/raw", nil); direct.Code != http.StatusSeeOther || direct.Header().Get("Location") != "/ask/sites/"+art {
+		t.Fatalf("raw page opened directly: %d %v", direct.Code, direct.Header())
+	}
+	w.admin.header = http.Header{"Sec-Fetch-Dest": {"iframe"}}
+	site := w.admin.do("GET", "/ask/sites/"+art+"/raw", nil)
+	w.admin.header = nil
 	if site.Code != 200 || site.Body.String() != askPage {
 		t.Fatalf("site: %d", site.Code)
 	}
-	if got := site.Header().Get("Content-Security-Policy"); got != siteCSP || !strings.Contains(got, "sandbox allow-scripts;") || strings.Contains(got, "allow-same-origin") {
+	if got := site.Header().Get("Content-Security-Policy"); got != reportCSP || !strings.HasPrefix(got, "sandbox; default-src 'none'; img-src data:;") || strings.Contains(got, "script") {
 		t.Fatalf("site CSP %q", got)
 	}
-	if site.Header().Get("Referrer-Policy") != "no-referrer" {
-		t.Error("the site sends referrers")
+	if site.Header().Get("Referrer-Policy") != "no-referrer" || site.Header().Get("X-Content-Type-Options") != "nosniff" || site.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("site headers %v", site.Header())
 	}
 	dl := w.admin.do("GET", "/ask/files/"+art, nil)
 	if dl.Code != 200 || !strings.HasPrefix(dl.Header().Get("Content-Disposition"), "attachment;") || dl.Header().Get("Content-Type") != "application/octet-stream" {
@@ -179,7 +210,13 @@ func TestAskEndToEnd(t *testing.T) {
 
 	// A follow-up in the same session.
 	w.ma.mu.Lock()
-	w.ma.scripts[firstSession(w)] = []askStep{{events: []map[string]any{agentSays("Still one."), idle("end_turn")}}}
+	w.ma.mu.Unlock()
+	sessions := askSessions(w)
+	if len(sessions) != 1 {
+		t.Fatalf("%d sessions for one conversation", len(sessions))
+	}
+	w.ma.mu.Lock()
+	w.ma.scripts[sessions[0]] = []askStep{{events: []map[string]any{agentSays("Still one."), idle("end_turn")}}}
 	w.ma.cost = "50"
 	w.ma.mu.Unlock()
 	rec := w.admin.do("POST", "/ask/c/"+conv+"/messages", url.Values{"csrf": {w.admin.csrf("/ask/c/" + conv)}, "question": {"And now?"}})
@@ -191,8 +228,8 @@ func TestAskEndToEnd(t *testing.T) {
 	if len(turns) != 2 || turns[1].Answer != "Still one." || turns[1].CostCents != 8 {
 		t.Fatalf("follow-up turn %+v", turns[1])
 	}
-	if w.ma.session != 1 {
-		t.Fatalf("%d sessions for one conversation", w.ma.session)
+	if n := len(askSessions(w)); n != 1 {
+		t.Fatalf("%d sessions for one conversation", n)
 	}
 
 	// Feedback, keep, and the admin's metrics.
@@ -233,13 +270,6 @@ func TestAskEndToEnd(t *testing.T) {
 	if rec := w.admin.do("GET", "/ask/sites/"+art, nil); rec.Code != http.StatusGone {
 		t.Fatalf("an expired file: %d", rec.Code)
 	}
-}
-
-func firstSession(w *askWorld) string {
-	for sid := range w.ma.events {
-		return sid
-	}
-	return ""
 }
 
 func TestAskNoKeyAndSetupWords(t *testing.T) {
@@ -330,7 +360,7 @@ func TestAskContributorAndRoleNow(t *testing.T) {
 	}
 	w.e.store.db.Exec(`UPDATE memberships SET expires_at = ? WHERE account_id = ?`, ts(w.e.clock.Now().Add(-time.Hour)), conID)
 	tid := "f0000000000000000000000000000009"
-	if _, err := w.e.store.AddAskTurn(askTurn{ID: tid, ConvID: conv, Kind: "ask", Question: "more", StartedAt: w.e.clock.Now()}); err != nil {
+	if _, err := w.e.store.AddAskTurn(askTurn{ID: tid, ConvID: conv, Kind: "ask", Question: "more", StartedAt: w.e.clock.Now()}, nil, askLimits{Now: w.e.clock.Now(), CapCents: 1 << 40}); err != nil {
 		t.Fatal(err)
 	}
 	w.e.srv.AdvanceAsk(context.Background())

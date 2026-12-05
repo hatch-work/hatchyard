@@ -1,0 +1,12 @@
+{{define "actions"}}<a class="btn btn-secondary" href="/ask">Back to Ask</a>{{end}}
+{{define "content"}}{{with .Ask}}<p class="lead">Ask always reads Git hosting, builds and deploys, as the overview does. An app's own tools, such as one connected from its OpenAPI document, stay off until you turn them on here for one stack. When on, any member's question can make Ask call that app's read operations, and the values Ask sends go to the hosts shown.</p>
+{{range .Unreached}}<p class="callout callout-warn" role="status">{{.}}</p>
+{{end}}<section class="card" aria-labelledby="h-apps">
+  <div class="card-head"><div><h2 id="h-apps">App tools</h2></div></div>
+  {{if .Apps}}<div class="table-wrap"><table>
+    <tr><th>App</th><th>Stack</th><th class="num">Read operations</th><th>Calls go to</th><th>Ask may read</th><th></th></tr>
+    {{range .Apps}}<tr><td><strong>{{.Bundle}}</strong></td><td>{{.Stack}}</td><td class="num">{{.Tools}}</td><td>{{range $i, $h := .Hosts}}{{if $i}}, {{end}}<code>{{$h}}</code>{{end}}</td><td><span class="pill pill-{{if .On}}ok{{else}}plain{{end}}">{{if .On}}On{{else}}Off{{end}}</span></td><td class="actions"><form class="inline" method="post" action="/ask/apps"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="install" value="{{.Install}}"><input type="hidden" name="bundle" value="{{.Bundle}}"><input type="hidden" name="on" value="{{if .On}}0{{else}}1{{end}}"><button type="submit" class="secondary">{{if .On}}Turn off{{else}}Turn on{{end}}</button></form></td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No app on your stacks has read tools of its own.</p>{{end}}
+</section>
+{{end}}{{end}}

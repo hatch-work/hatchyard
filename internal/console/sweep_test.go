@@ -211,6 +211,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 		"GET /ask": true, "POST /ask": true, "POST /ask/setup": true, "GET /ask/metrics": true, "POST /ask/goals": true,
+		"GET /ask/apps": true, "POST /ask/apps": true, "POST /ask/settings": true,
 	}
 
 	routes := registeredRoutes(e.srv)
@@ -236,7 +237,13 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		if method != "GET" || public[p] != 0 || p == "GET /installs" {
 			continue
 		}
-		if rec := a.do("GET", path, nil); rec.Code != http.StatusOK {
+		if strings.HasSuffix(path, "/raw") {
+			// A report page answers only inside its console frame.
+			a.header = http.Header{"Sec-Fetch-Dest": {"iframe"}}
+		}
+		rec := a.do("GET", path, nil)
+		a.header = nil
+		if rec.Code != http.StatusOK {
 			t.Fatalf("the first account gets %d on its own %s", rec.Code, path)
 		}
 	}

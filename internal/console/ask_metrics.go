@@ -70,6 +70,15 @@ func (s *Server) askMetricsPage(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	v.Metrics = m
+	capCents, err := s.store.AskCap(st.member.TeamID)
+	if err != nil {
+		panic(err)
+	}
+	spent, err := s.store.AskTeamSpend(st.member.TeamID, monthStart(s.now()))
+	if err != nil {
+		panic(err)
+	}
+	v.Spend, v.Cap, v.CapDollars = cents(spent), cents(capCents), capCents/100
 	p.Ask = v
 	s.render(w, http.StatusOK, "ask_metrics", p)
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,16 +17,22 @@ import (
 )
 
 // How an answer is made. A turn is a row in ask_turns; a worker drives it
-// to its end by reading the session's events (not a stream: the list is
-// complete every time, so a worker started after a restart carries on from
-// where the last one stopped, answering any tool call still waiting).
+// to its end by reading the session's events. The first read of a turn
+// lists the whole session (so a worker started after a restart carries on
+// where the last one stopped, answering any tool call still waiting);
+// later reads ask only for events processed since the newest one seen.
 //
 //   - Workers start when a question is posted and on every tick for turns
 //     still running without one (AdvanceAsk).
-//   - At most askWorkers run at once across all teams; one per turn.
+//   - At most askWorkers run at once across all teams; one per turn. A
+//     person has at most askPerAccount and a team askPerTeam answers being
+//     made at once (checked when the question is added).
 //   - Each tool call checks again that the asker is in the team, with the
 //     role they have now. A turn stops when their access ends.
-//   - A turn ends after askTurnTimeout whatever happens.
+//   - A turn ends after the turn timeout whatever happens. A turn that
+//     ends any way but done answers every tool call still waiting with an
+//     error and interrupts the agent, so the session takes the next
+//     question.
 const (
 	askWorkers     = 8
 	askTurnTimeout = 15 * time.Minute
@@ -36,40 +44,51 @@ const (
 	askDailyTurns = 50
 	// askAnswerMax caps a stored answer, in characters.
 	askAnswerMax = 20000
+	// askIdlePolls is how many reads in a row an idle session that waits
+	// for a tool result, with none left to send, gets before the turn ends.
+	askIdlePolls = 10
 )
 
 // askRuntime is the server's Ask state: the Claude client and the workers.
 type askRuntime struct {
-	ai   askAI
-	poll time.Duration
-	mu   sync.Mutex
-	busy map[string]bool // turn ids with a worker
-	sem  chan struct{}
-	wg   sync.WaitGroup
+	ai          askAI
+	poll        time.Duration
+	turnTimeout time.Duration
+	mu          sync.Mutex
+	busy        map[string]bool // turn ids with a worker
+	sem         chan struct{}
+	wg          sync.WaitGroup
 }
 
 func newAskRuntime(ai askAI) *askRuntime {
-	return &askRuntime{ai: ai, poll: time.Second, busy: map[string]bool{}, sem: make(chan struct{}, askWorkers)}
+	return &askRuntime{ai: ai, poll: time.Second, turnTimeout: askTurnTimeout, busy: map[string]bool{}, sem: make(chan struct{}, askWorkers)}
 }
 
-// startAsk starts a worker for a running turn unless one runs.
-func (s *Server) startAsk(turnID string) {
+// goAsk runs f as one of Ask's background jobs, once per name.
+func (s *Server) goAsk(name string, f func()) {
 	rt := s.ask
 	rt.mu.Lock()
-	if rt.busy[turnID] {
+	if rt.busy[name] {
 		rt.mu.Unlock()
 		return
 	}
-	rt.busy[turnID] = true
+	rt.busy[name] = true
 	rt.wg.Add(1)
 	rt.mu.Unlock()
 	go func() {
 		defer func() {
 			rt.mu.Lock()
-			delete(rt.busy, turnID)
+			delete(rt.busy, name)
 			rt.mu.Unlock()
 			rt.wg.Done()
 		}()
+		f()
+	}()
+}
+
+// startAsk starts a worker for a running turn unless one runs.
+func (s *Server) startAsk(turnID string) {
+	s.goAsk(turnID, func() {
 		defer func() {
 			if v := recover(); v != nil {
 				fmt.Fprintln(s.log, "hatchyard console: an Ask answer failed unexpectedly")
@@ -77,7 +96,7 @@ func (s *Server) startAsk(turnID string) {
 			}
 		}()
 		s.runAsk(turnID)
-	}()
+	})
 }
 
 // AdvanceAsk starts workers for running turns that have none (after a
@@ -102,7 +121,7 @@ func (s *Server) AdvanceAsk(ctx context.Context) {
 	}
 }
 
-// waitAsk waits for every worker to end. Only tests use it.
+// waitAsk waits for every worker and setup check to end. Only tests use it.
 func (s *Server) waitAsk() { s.ask.wg.Wait() }
 
 // endAsk records how a turn ended, with the session's usage when known.
@@ -122,8 +141,8 @@ type askTurnUsage struct {
 	active       float64
 }
 
-// askKeyFor opens the team's Claude key and checks Ask's setup matches it.
-// The error is in plain words for the page.
+// askKeyFor opens the team's Claude key and checks Ask's setup matches it
+// and passed its check. The error is in plain words for the page.
 func (s *Server) askKeyFor(ctx context.Context, teamID int64) (string, askAgentRow, error) {
 	vals, cred, err := s.vault.ServiceValues(ctx, teamID, askKeyType)
 	switch {
@@ -141,6 +160,9 @@ func (s *Server) askKeyFor(ctx context.Context, teamID int64) (string, askAgentR
 	if ag.CredID != cred.ID || ag.CredVersion != cred.Version || ag.ConfigVersion != askConfigVersion {
 		return "", askAgentRow{}, errors.New("The team's Claude key or Ask itself changed since Ask was set up. A team admin should set Ask up again on the Ask page.")
 	}
+	if ag.CheckState != "ok" {
+		return "", askAgentRow{}, errors.New("Ask's setup check has not passed, so Ask is off. A team admin can see why on the Ask page.")
+	}
 	return vals["key"], ag, nil
 }
 
@@ -157,6 +179,9 @@ func (s *Server) askMemberNow(conv askConv) (Membership, error) {
 	return m, nil
 }
 
+// askTimeoutWords is why a turn that ran out of time ended.
+const askTimeoutWords = "This answer took too long, so it was stopped. Ask again, perhaps for less at once."
+
 func (s *Server) runAsk(turnID string) {
 	turn, err := s.store.askTurn(turnID)
 	if err != nil || turn.State != "running" {
@@ -166,9 +191,9 @@ func (s *Server) runAsk(turnID string) {
 	if err != nil {
 		return
 	}
-	deadline := turn.StartedAt.Add(askTurnTimeout)
+	deadline := turn.StartedAt.Add(s.ask.turnTimeout)
 	if !s.now().Before(deadline) {
-		s.endAsk(turnID, "failed", "", "This answer took longer than 15 minutes, so it was stopped. Ask again, perhaps for less at once.", nil)
+		s.endAsk(turnID, "failed", "", askTimeoutWords, nil)
 		return
 	}
 	// The deadline is on the console's clock; the context's own timer
@@ -216,6 +241,8 @@ func (s *Server) runAsk(turnID string) {
 			return
 		}
 		if eid == "" {
+			// Not seen live yet: whether the send response echoes the event
+			// with its id (spec §9).
 			s.endAsk(turnID, "failed", "", "Claude took the question but did not say how to follow it. Ask again.", nil)
 			return
 		}
@@ -226,17 +253,47 @@ func (s *Server) runAsk(turnID string) {
 		}
 	}
 	s.setAskStatus(askCaller{TurnID: turnID}, "Thinking")
-	state, answer, reason := s.followAsk(ctx, key, conv, turn)
+	out := s.followAsk(ctx, key, conv, turn)
 	var notes []string
-	if state == "done" {
+	if out.state == "done" {
 		s.setAskStatus(askCaller{TurnID: turnID}, "Collecting the files")
 		notes = s.collectAskFiles(ctx, key, conv, turn)
+	} else {
+		s.unstickAsk(key, conv, out)
+	}
+	if out.closed != "" {
+		if err := s.store.CloseAskConv(conv.ID, out.closed); err != nil {
+			fmt.Fprintf(s.log, "hatchyard console: an Ask conversation could not be closed: %v\n", err)
+		}
 	}
 	usage := s.askUsage(ctx, key, conv)
+	answer := out.answer
 	if len(notes) > 0 {
 		answer = strings.TrimSpace(answer + "\n\n" + strings.Join(notes, "\n"))
 	}
-	s.endAsk(turnID, state, askRedactLong(answer), reason, usage)
+	s.endAsk(turnID, out.state, askRedactLong(answer), out.reason, usage)
+}
+
+// unstickAsk leaves a session that a turn gave up on ready for the next
+// question: every tool call still waiting gets an error result, then the
+// agent is interrupted. Without it the session stays waiting and refuses
+// the next message. It runs on its own short deadline, since the turn's may
+// be spent.
+func (s *Server) unstickAsk(key string, conv askConv, out askOutcome) {
+	if out.ended {
+		return // the session ended or already went idle for good
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ai := s.ask.ai
+	for _, id := range out.pending {
+		if err := ai.SendToolResult(ctx, key, conv.SessionID, id, "This answer was stopped: "+out.reason, true); err != nil {
+			fmt.Fprintf(s.log, "hatchyard console: a stopped Ask tool call could not be answered: %s\n", askAPIProblem(err))
+		}
+	}
+	if err := ai.SendInterrupt(ctx, key, conv.SessionID); err != nil {
+		fmt.Fprintf(s.log, "hatchyard console: a stopped Ask answer could not be interrupted: %s\n", askAPIProblem(err))
+	}
 }
 
 // askPrompt is the message sent for a turn: the question and the kind of
@@ -252,32 +309,80 @@ func (s *Server) askPrompt(conv askConv, t askTurn) string {
 var askWantWords = map[string]string{
 	"xlsx": "an Excel sheet (.xlsx)",
 	"pptx": "a slide deck (.pptx)",
-	"html": "a short-lived analytics website (one self-contained .html file)",
+	"html": "a short report page (one self-contained .html file, no scripts)",
+}
+
+// askOutcome is how followAsk saw a turn end.
+type askOutcome struct {
+	state, answer, reason string
+	// pending are tool calls still waiting for a result.
+	pending []string
+	// ended is true when the session went idle for good or ended, so
+	// there is nothing to unstick.
+	ended bool
+	// closed, when set, says why the conversation takes no more questions.
+	closed string
+}
+
+// askEvents keeps a turn's view of the session: every event read so far,
+// in order, and where to read from next.
+type askEvents struct {
+	list  []maEvent
+	seen  map[string]bool
+	since time.Time
+}
+
+// read adds the session's new events. The first read takes all of them.
+func (s *Server) readAskEvents(ctx context.Context, key, sessionID string, ev *askEvents) error {
+	got, err := s.ask.ai.Events(ctx, key, sessionID, ev.since)
+	if err != nil {
+		return err
+	}
+	if ev.seen == nil {
+		ev.seen = map[string]bool{}
+	}
+	for _, e := range got {
+		if e.ID == "" || ev.seen[e.ID] {
+			continue
+		}
+		ev.seen[e.ID] = true
+		ev.list = append(ev.list, e)
+		if t, err := time.Parse(time.RFC3339Nano, e.ProcessedAt); err == nil && t.After(ev.since) {
+			ev.since = t
+		}
+	}
+	return nil
 }
 
 // followAsk reads the session until the turn ends, running the tools the
-// agent calls. It returns the end state, the answer text and, for a turn
-// that did not end well, why.
-func (s *Server) followAsk(ctx context.Context, key string, conv askConv, turn askTurn) (state, answer, reason string) {
+// agent calls.
+func (s *Server) followAsk(ctx context.Context, key string, conv askConv, turn askTurn) askOutcome {
 	ai := s.ask.ai
 	answered := map[string]bool{}
-	failures := 0
+	var ev askEvents
+	failures, idleWaits := 0, 0
+	var lastPending []string
+	timeout := func(answer string) askOutcome {
+		return askOutcome{state: "failed", answer: answer, reason: askTimeoutWords, pending: lastPending}
+	}
 	for {
 		if ctx.Err() != nil {
-			return "failed", "", "This answer took longer than 15 minutes, so it was stopped. Ask again, perhaps for less at once."
+			return timeout("")
 		}
-		events, err := ai.Events(ctx, key, conv.SessionID)
-		if err != nil {
+		if err := s.readAskEvents(ctx, key, conv.SessionID, &ev); err != nil {
+			if ctx.Err() != nil {
+				return timeout("")
+			}
 			failures++
 			if failures >= 5 {
-				return "failed", "", askAPIProblem(err)
+				return askOutcome{state: "failed", reason: askAPIProblem(err), pending: lastPending}
 			}
 			s.askSleep(ctx)
 			continue
 		}
 		failures = 0
 		start := -1
-		for i, e := range events {
+		for i, e := range ev.list {
 			if e.ID == turn.UserEventID {
 				start = i
 				break
@@ -288,13 +393,13 @@ func (s *Server) followAsk(ctx context.Context, key string, conv askConv, turn a
 			continue
 		}
 		var texts []string
-		var pending []maEvent
+		var uses []maEvent
 		lastIdle, lastUser := -1, start
 		var idle maEvent
 		var lastErr string
 		terminated := false
-		for i := start + 1; i < len(events); i++ {
-			e := events[i]
+		for i := start + 1; i < len(ev.list); i++ {
+			e := ev.list[i]
 			switch e.Type {
 			case "agent.message":
 				for _, c := range e.Content {
@@ -303,7 +408,7 @@ func (s *Server) followAsk(ctx context.Context, key string, conv askConv, turn a
 					}
 				}
 			case "agent.custom_tool_use":
-				pending = append(pending, e)
+				uses = append(uses, e)
 			case "user.custom_tool_result":
 				answered[e.CustomToolUseID] = true
 				lastUser = i
@@ -317,47 +422,72 @@ func (s *Server) followAsk(ctx context.Context, key string, conv askConv, turn a
 				terminated = true
 			}
 		}
-		answer = strings.Join(texts, "\n\n")
+		answer := strings.Join(texts, "\n\n")
 		var todo []maEvent
-		for _, p := range pending {
+		lastPending = lastPending[:0]
+		for _, p := range uses {
 			if !answered[p.ID] {
 				todo = append(todo, p)
+				lastPending = append(lastPending, p.ID)
 			}
 		}
+		if terminated {
+			return askOutcome{state: "failed", answer: answer, reason: "Claude ended this conversation.", ended: true, closed: "Claude ended this conversation."}
+		}
 		if len(todo) > 0 {
+			idleWaits = 0
 			for _, p := range todo {
 				res, stop := s.askRunOne(ctx, conv, turn, p)
 				if stop != "" {
-					return "stopped", answer, stop
+					return askOutcome{state: "stopped", answer: answer, reason: stop, pending: lastPending}
 				}
 				if err := ai.SendToolResult(ctx, key, conv.SessionID, p.ID, res.Text, res.IsError); err != nil {
-					return "failed", answer, askAPIProblem(err)
+					if ctx.Err() != nil {
+						return timeout(answer)
+					}
+					return askOutcome{state: "failed", answer: answer, reason: askAPIProblem(err), pending: lastPending}
 				}
 				answered[p.ID] = true
+				lastPending = lastPending[1:]
 			}
 			continue // read again at once: the agent goes on
 		}
-		if terminated {
-			return "failed", answer, "Claude ended this conversation. Start a new one."
-		}
 		if lastIdle > lastUser {
-			switch idle.StopReason.Type {
+			// Every idle but requires_action ends the turn: the four
+			// documented reasons, and any other as "the AI stopped".
+			switch r := idle.StopReason.Type; r {
+			case "requires_action":
+				// Nothing left to answer, yet still waiting: give it a few
+				// reads, then end rather than spin.
+				idleWaits++
+				if idleWaits >= askIdlePolls {
+					return askOutcome{state: "failed", answer: answer, reason: "The AI stopped (it waited for something Ask could not give). Ask again to retry."}
+				}
 			case "end_turn":
-				return "done", answer, ""
+				return askOutcome{state: "done", answer: answer, ended: true}
+			case "budget_reached":
+				why := fmt.Sprintf("This conversation reached its spending cap of %s on the team's key.", cents(askBudgetCents))
+				return askOutcome{state: "failed", answer: answer, reason: why + " Start a new conversation to go on.", ended: true, closed: why}
+			case "retries_exhausted":
+				why := "The AI stopped after several failed tries (retries_exhausted)."
+				if lastErr != "" {
+					why += " It said: " + shorten(askRedactText(lastErr))
+				}
+				return askOutcome{state: "failed", answer: answer, reason: why + " Ask again to retry.", ended: true}
 			case "refusal":
+				// Not documented for Managed Agents; kept in case the API
+				// reports it (the metric is labelled so).
 				r := "Claude declined to answer this question."
 				if c := idle.StopDetails.Category; c != "" {
 					r += " (category: " + shorten(c) + ")"
 				}
-				return "refused", answer, r
-			case "budget_reached":
-				return "failed", answer, fmt.Sprintf("This conversation reached its spending cap of $%d.%02d on the team's key. Start a new conversation to go on.", askBudgetCents/100, askBudgetCents%100)
-			case "retries_exhausted":
-				r := "Claude gave up after several failed tries."
-				if lastErr != "" {
-					r += " It said: " + shorten(askRedactText(lastErr))
+				return askOutcome{state: "refused", answer: answer, reason: r, ended: true}
+			default:
+				name := shorten(r)
+				if name == "" {
+					name = "no reason given"
 				}
-				return "failed", answer, r
+				return askOutcome{state: "failed", answer: answer, reason: "The AI stopped (" + name + "). Ask again to retry.", ended: true}
 			}
 		}
 		s.askSleep(ctx)
@@ -396,6 +526,105 @@ func (s *Server) askRunOne(ctx context.Context, conv askConv, turn askTurn, e ma
 	}
 	s.setAskStatus(askCaller{TurnID: turn.ID}, "Thinking")
 	return res, ""
+}
+
+// --- the setup check ---
+
+// askCheckTimeout bounds the setup check session.
+const askCheckTimeout = 5 * time.Minute
+
+// askCheckLibs are the libraries Ask needs in the sandbox, by import name,
+// with the name a person knows them by.
+var askCheckLibs = map[string]string{"openpyxl": "openpyxl", "pptx": "python-pptx", "matplotlib": "matplotlib"}
+
+// startAskCheck runs the setup check for the team's new agent in the
+// background: one session that imports the libraries Ask needs, with the
+// network off. Ask stays off until it passes; it never opens the network
+// to make it pass.
+func (s *Server) startAskCheck(teamID int64, ag askAgentRow, key string) {
+	s.goAsk(fmt.Sprintf("check-%d", teamID), func() {
+		state, detail := "failed", "The setup check failed unexpectedly. Set Ask up again."
+		defer func() {
+			recover()
+			if err := s.store.SetAskCheck(teamID, ag.AgentID, state, detail); err != nil {
+				fmt.Fprintf(s.log, "hatchyard console: the Ask setup check could not be saved: %v\n", err)
+			}
+		}()
+		state, detail = s.runAskCheck(ag.askAgent, key)
+	})
+}
+
+func (s *Server) runAskCheck(ag askAgent, key string) (state, detail string) {
+	ctx, cancel := context.WithTimeout(context.Background(), askCheckTimeout)
+	defer cancel()
+	ai := s.ask.ai
+	fail := func(why string) (string, string) { return "failed", why }
+	sid, err := ai.NewSession(ctx, key, ag, "Hatchyard Ask: setup check")
+	if err != nil {
+		return fail("The setup check could not start: " + askAPIProblem(err))
+	}
+	eid, err := ai.SendMessage(ctx, key, sid, askCheckPrompt)
+	if err != nil || eid == "" {
+		return fail("The setup check could not start: " + askAPIProblem(err))
+	}
+	var ev askEvents
+	for done := false; !done; {
+		if ctx.Err() != nil {
+			ai.SendInterrupt(context.Background(), key, sid)
+			return fail("The setup check did not finish within 5 minutes. Set Ask up again to retry.")
+		}
+		if err := s.readAskEvents(ctx, key, sid, &ev); err != nil {
+			s.askSleep(ctx)
+			continue
+		}
+		for _, e := range ev.list {
+			switch {
+			case e.Type == "agent.custom_tool_use":
+				// The check needs no data; refuse any call.
+				ai.SendToolResult(ctx, key, sid, e.ID, "This is a setup check: no tools.", true)
+			case e.Type == "session.status_terminated":
+				return fail("Claude ended the setup check session. Set Ask up again to retry.")
+			case e.Type == "session.status_idle" && e.StopReason.Type != "requires_action":
+				done = true
+			}
+		}
+		if !done {
+			s.askSleep(ctx)
+		}
+	}
+	files, err := ai.OutputFiles(ctx, key, sid)
+	for try := 0; err == nil && len(files) == 0 && try < 3; try++ {
+		s.askSleep(ctx)
+		files, err = ai.OutputFiles(ctx, key, sid)
+	}
+	if err != nil {
+		return fail("The setup check's result could not be read: " + askAPIProblem(err))
+	}
+	for _, f := range files {
+		if f.Name != "ask_check.json" {
+			continue
+		}
+		body, err := ai.Download(ctx, key, f.ID, 4096)
+		if err != nil {
+			return fail("The setup check's result could not be read.")
+		}
+		var got map[string]bool
+		if json.Unmarshal(body, &got) != nil {
+			return fail("The setup check's result could not be read.")
+		}
+		var missing []string
+		for mod, name := range askCheckLibs {
+			if !got[mod] {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			return fail("Ask's sandbox has no network and lacks " + strings.Join(missing, ", ") + ", which Ask needs to make files. Ask stays off: it does not open the network to install them. A custom sandbox image is the way to add them.")
+		}
+		return "ok", ""
+	}
+	return fail("The setup check did not report its result. Set Ask up again to retry.")
 }
 
 // askUsage reads the session's totals, stores them on the conversation and
@@ -468,6 +697,11 @@ func (s *Server) collectAskFiles(ctx context.Context, key string, conv askConv, 
 		body, err := ai.Download(ctx, key, f.ID, askFileMax)
 		if err != nil {
 			notes = append(notes, "(Ask could not download "+name+".)")
+			continue
+		}
+		if used+int64(len(body)) > askTeamBytes {
+			// The declared size was wrong; the real one counts.
+			notes = append(notes, "(Ask did not keep "+name+": your team's Ask files already take 500 MB. Let some expire or stop keeping old ones.)")
 			continue
 		}
 		if err := checkAskFile(kind, body); err != nil {

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/vault"
@@ -45,6 +44,10 @@ func askRoutes(s *Server) []struct {
 		{"POST /ask/c/{conv}/feedback", s.requireSession(s.askFeedback)},
 		{"GET /ask/files/{art}", s.requireSession(s.askDownload)},
 		{"GET /ask/sites/{art}", s.requireSession(s.askSite)},
+		{"GET /ask/sites/{art}/raw", s.requireSession(s.askSiteRaw)},
+		{"POST /ask/settings", s.requireRole(s.askSettings, RoleAdmin)},
+		{"GET /ask/apps", s.requireRole(s.askAppsPage, RoleAdmin)},
+		{"POST /ask/apps", s.requireRole(s.askAppsSet, RoleAdmin)},
 		{"POST /ask/files/{art}/keep", s.requireSession(s.askKeep)},
 		{"POST /ask/files/{art}/refresh", s.requireSession(s.askRefresh)},
 		{"POST /ask/goals", s.requireSession(s.askGoalCreate)},
@@ -58,8 +61,19 @@ func askRoutes(s *Server) []struct {
 type askView struct {
 	CSRF string
 	// State is where Ask stands for the team: nokey, twokeys, setup,
-	// stale or ready.
-	State      string
+	// stale, checking, checkfailed or ready. CheckDetail says why the
+	// setup check failed.
+	State       string
+	CheckDetail string
+	// Paused, when set, says Ask is paused by the team's monthly cap.
+	Paused   string
+	Checking bool
+	// Apps and Unreached are the app tools page's; Spend and Cap the
+	// metrics page's.
+	Apps       []askAppView
+	Unreached  []string
+	Spend, Cap string
+	CapDollars int64
 	TeamAdmin  bool
 	ReadOnly   bool // a contributor: stack summaries only
 	AddKeyLink string
@@ -88,7 +102,7 @@ type askConvView struct {
 
 type askTurnRow struct {
 	ID, Question, State, Tone, Status, Answer, Reason, When, Kind string
-	Running, Ended                                                bool
+	Running, Ended, Retry                                         bool
 	Rating                                                        int
 	Artifacts                                                     []askArtRow
 }
@@ -104,27 +118,38 @@ type askGoalRow struct {
 }
 
 func (s *Server) askState(r *http.Request) string {
+	state, _ := s.askStateDetail(r)
+	return state
+}
+
+func (s *Server) askStateDetail(r *http.Request) (string, string) {
 	st := stateOf(r)
 	cred, err := s.vault.ServiceFacts(r.Context(), st.member.TeamID, askKeyType)
 	switch {
 	case errors.Is(err, vault.ErrNotFound):
-		return "nokey"
+		return "nokey", ""
 	case errors.Is(err, vault.ErrAmbiguous):
-		return "twokeys"
+		return "twokeys", ""
 	case err != nil:
 		panic(err)
 	}
 	ag, err := s.store.AskAgent(st.member.TeamID)
 	if errors.Is(err, ErrNotFound) {
-		return "setup"
+		return "setup", ""
 	}
 	if err != nil {
 		panic(err)
 	}
 	if ag.CredID != cred.ID || ag.CredVersion != cred.Version || ag.ConfigVersion != askConfigVersion {
-		return "stale"
+		return "stale", ""
 	}
-	return "ready"
+	switch ag.CheckState {
+	case "checking":
+		return "checking", ""
+	case "failed":
+		return "checkfailed", ag.CheckDetail
+	}
+	return "ready", ""
 }
 
 // askStateWords says why Ask cannot answer yet, for a refused post.
@@ -147,6 +172,35 @@ func askStateWords(state string, admin bool) string {
 			return "The team's Claude key or Ask itself changed. Set Ask up again on the Ask page."
 		}
 		return "The team's Claude key or Ask itself changed. Ask a team admin to set Ask up again on the Ask page."
+	case "checking":
+		return "Ask is checking its sandbox after setup. This takes a minute or two; the Ask page reloads until it is done."
+	case "checkfailed":
+		if admin {
+			return "Ask's setup check failed, so Ask is off. The Ask page says why."
+		}
+		return "Ask's setup check failed, so Ask is off. A team admin can see why on the Ask page."
+	}
+	return ""
+}
+
+// askLimitsFor is what a new turn of the account is checked against.
+func (s *Server) askLimitsFor(teamID, accountID int64) askLimits {
+	capCents, err := s.store.AskCap(teamID)
+	if err != nil {
+		panic(err)
+	}
+	return askLimits{TeamID: teamID, AccountID: accountID, Now: s.now(), CapCents: capCents}
+}
+
+// askAddProblem turns a refused new turn into words, or "" for another
+// error.
+func askAddProblem(err error) string {
+	var le askLimitError
+	switch {
+	case errors.As(err, &le):
+		return le.msg
+	case errors.Is(err, errAskBusy):
+		return "Ask is still answering the last question of this conversation, or is busy. Wait a moment, then ask again."
 	}
 	return ""
 }
@@ -162,21 +216,36 @@ func askWants(chosen string) []filterChoice {
 func (s *Server) askBase(r *http.Request) (page, *askView) {
 	st := stateOf(r)
 	v := &askView{TeamAdmin: st.member.Role == RoleAdmin, ReadOnly: st.member.Role == RoleContributor, AddKeyLink: "/credentials/new?type=" + askKeyType, Want: "any", CSRF: st.session.CSRF}
-	v.State = s.askState(r)
+	v.State, v.CheckDetail = s.askStateDetail(r)
 	v.Wants = askWants(v.Want)
+	l := s.askLimitsFor(st.member.TeamID, st.account.ID)
+	if spent, err := s.store.AskTeamSpend(st.member.TeamID, monthStart(l.Now)); err != nil {
+		panic(err)
+	} else if spent >= l.CapCents {
+		v.Paused = fmt.Sprintf("Ask is paused for your team: it spent %s of its %s monthly limit on the team's Claude key. It starts again on %s.",
+			cents(spent), cents(l.CapCents), monthStart(l.Now).AddDate(0, 1, 0).Format("2 January"))
+		if v.TeamAdmin {
+			v.Paused += " You can raise the limit on the page How Ask is going."
+		} else {
+			v.Paused += " A team admin can raise the limit."
+		}
+	}
+	if v.State == "checking" {
+		v.Checking = true
+	}
 	return page{Title: "Ask", Account: st.account, CSRF: st.session.CSRF}, v
 }
 
 func (s *Server) askPage(w http.ResponseWriter, r *http.Request) {
 	p, v := s.askBase(r)
 	s.fillAskHome(r, v)
-	p.Ask = v
+	p.Ask, p.Refresh = v, v.Checking
 	s.render(w, http.StatusOK, "ask", p)
 }
 
 func (s *Server) fillAskHome(r *http.Request, v *askView) {
 	st := stateOf(r)
-	convs, err := s.store.AskConvs(st.account.ID, 30)
+	convs, err := s.store.AskConvs(st.member.TeamID, st.account.ID, 30)
 	if err != nil {
 		panic(err)
 	}
@@ -295,19 +364,16 @@ func askQuestion(r *http.Request) (string, error) {
 }
 
 // askCanAsk says, in words, why the account cannot ask now, or "".
-func (s *Server) askCanAsk(r *http.Request) string {
+func (s *Server) askCanAsk(r *http.Request, convID string) string {
 	st := stateOf(r)
 	if state := s.askState(r); state != "ready" {
 		return askStateWords(state, st.member.Role == RoleAdmin)
 	}
-	n, err := s.store.askTurnsSince(st.account.ID, s.now().Add(-24*time.Hour))
+	msg, err := askLimitProblem(s.store.db, s.askLimitsFor(st.member.TeamID, st.account.ID), convID)
 	if err != nil {
 		panic(err)
 	}
-	if n >= askDailyTurns {
-		return fmt.Sprintf("You asked %d questions in the last 24 hours, which is Ask's limit per person. It lifts as those questions age.", askDailyTurns)
-	}
-	return ""
+	return msg
 }
 
 func (s *Server) askStart(w http.ResponseWriter, r *http.Request) {
@@ -329,11 +395,15 @@ func (s *Server) askStart(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, err.Error())
 		return
 	}
-	if why := s.askCanAsk(r); why != "" {
+	if why := s.askCanAsk(r, ""); why != "" {
 		again(http.StatusConflict, why)
 		return
 	}
 	conv, turn, err := s.newAskConv(st.member.TeamID, st.account.ID, cutRunes(oneLine(q), askTitleMax), want, "", "ask", q)
+	if msg := askAddProblem(err); msg != "" {
+		again(http.StatusConflict, msg)
+		return
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -353,17 +423,14 @@ func (s *Server) newAskConv(teamID, accountID int64, title, want, goalID, kind, 
 	}
 	now := s.now()
 	conv := askConv{ID: id, TeamID: teamID, AccountID: accountID, Title: title, Want: want, GoalID: goalID, CreatedAt: now, UpdatedAt: now}
-	if err := s.store.CreateAskConv(conv); err != nil {
-		return askConv{}, askTurn{}, err
-	}
-	turn, err := s.store.AddAskTurn(askTurn{ID: tid, ConvID: id, Kind: kind, Question: question, Status: "Waiting to start", StartedAt: now})
+	turn, err := s.store.AddAskTurn(askTurn{ID: tid, ConvID: id, Kind: kind, Question: question, Status: "Waiting to start", StartedAt: now}, &conv, s.askLimitsFor(teamID, accountID))
 	return conv, turn, err
 }
 
 // convFor loads the signed-in account's own conversation, or answers 404.
 func (s *Server) convFor(w http.ResponseWriter, r *http.Request) (askConv, bool) {
 	st := stateOf(r)
-	c, err := s.store.AskConvOf(st.account.ID, r.PathValue("conv"))
+	c, err := s.store.AskConvOf(st.member.TeamID, st.account.ID, r.PathValue("conv"))
 	if errors.Is(err, ErrNotFound) {
 		s.message(w, http.StatusNotFound, "Conversation not found", "There is no conversation of yours at this address. Conversations are private to the person who asked.")
 		return c, false
@@ -404,7 +471,8 @@ func (s *Server) renderConv(w http.ResponseWriter, r *http.Request, conv askConv
 	}
 	for _, t := range turns {
 		row := askTurnRow{ID: t.ID, Question: t.Question, Answer: t.Answer, Reason: t.Reason, Status: t.Status, When: day(t.StartedAt), Kind: t.Kind,
-			Running: t.State == "running", Ended: t.State != "running", Rating: ratings[t.ID]}
+			Running: t.State == "running", Ended: t.State != "running", Rating: ratings[t.ID],
+			Retry: t.State == "failed" || t.State == "stopped" || t.State == "refused"}
 		row.State, row.Tone = askStateLabel(t.State)
 		for _, a := range arts {
 			if a.TurnID == t.ID {
@@ -416,7 +484,7 @@ func (s *Server) renderConv(w http.ResponseWriter, r *http.Request, conv askConv
 		}
 		cv.Turns = append(cv.Turns, row)
 	}
-	cv.Why = s.askCanAsk(r)
+	cv.Why = s.askCanAsk(r, conv.ID)
 	if cv.Running {
 		cv.Why = "Ask is still answering. This page reloads every few seconds until it is done."
 	}
@@ -442,7 +510,7 @@ func (s *Server) askFollowUp(w http.ResponseWriter, r *http.Request) {
 // askMore adds a turn to a conversation and starts it.
 func (s *Server) askMore(w http.ResponseWriter, r *http.Request, conv askConv, kind, q string) {
 	st := stateOf(r)
-	if why := s.askCanAsk(r); why != "" {
+	if why := s.askCanAsk(r, conv.ID); why != "" {
 		s.renderConv(w, r, conv, http.StatusConflict, why, "")
 		return
 	}
@@ -450,9 +518,9 @@ func (s *Server) askMore(w http.ResponseWriter, r *http.Request, conv askConv, k
 	if err != nil {
 		panic(err)
 	}
-	turn, err := s.store.AddAskTurn(askTurn{ID: tid, ConvID: conv.ID, Kind: kind, Question: q, Status: "Waiting to start", StartedAt: s.now()})
-	if errors.Is(err, errAskBusy) {
-		s.renderConv(w, r, conv, http.StatusConflict, "Ask is still answering your last question. Wait for it to finish, then ask again.", q)
+	turn, err := s.store.AddAskTurn(askTurn{ID: tid, ConvID: conv.ID, Kind: kind, Question: q, Status: "Waiting to start", StartedAt: s.now()}, nil, s.askLimitsFor(conv.TeamID, st.account.ID))
+	if msg := askAddProblem(err); msg != "" {
+		s.renderConv(w, r, conv, http.StatusConflict, msg, q)
 		return
 	}
 	if err != nil {
@@ -527,7 +595,7 @@ func (s *Server) ownArtifact(w http.ResponseWriter, r *http.Request, id string) 
 	st := stateOf(r)
 	a, err := s.store.AskArtifactOfTeam(st.member.TeamID, id)
 	if err == nil && a.AccountID == st.account.ID {
-		if c, err := s.store.AskConvOf(st.account.ID, a.ConvID); err == nil {
+		if c, err := s.store.AskConvOf(st.member.TeamID, st.account.ID, a.ConvID); err == nil {
 			return a, c, true
 		}
 	}
@@ -645,11 +713,15 @@ func (s *Server) askGoalRefresh(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusForbidden, "Only its maker refreshes a report", "A refresh reads your stacks with the role of the person who saved the report and spends the team's Claude key in their name, so only they can start one.")
 		return
 	}
-	if why := s.askCanAsk(r); why != "" {
+	if why := s.askCanAsk(r, ""); why != "" {
 		s.message(w, http.StatusConflict, "Ask cannot refresh this now", why)
 		return
 	}
 	conv, turn, err := s.newAskConv(g.TeamID, st.account.ID, cutRunes("Refresh: "+g.Title, askTitleMax), g.Want, g.ID, "goal", askGoalPrompt(g))
+	if msg := askAddProblem(err); msg != "" {
+		s.message(w, http.StatusConflict, "Ask cannot refresh this now", msg)
+		return
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -693,8 +765,9 @@ func (s *Server) askSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	have := askAgent{}
 	if ag, err := s.store.AskAgent(st.member.TeamID); err == nil && ag.CredID == cred.ID {
-		// The same key: update the agent in place. A new key may belong
-		// to another organisation, so it gets its own agent.
+		// The same key: update the agent in place (Provision makes new
+		// ones when the key now belongs to another organisation). A new
+		// key may belong to another organisation, so it gets its own.
 		have = ag.askAgent
 	}
 	ag, err := s.ask.ai.Provision(r.Context(), vals["key"], have)
@@ -707,5 +780,7 @@ func (s *Server) askSetup(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	s.audit(st.account.ID, "ask_setup", fmt.Sprintf("team %d", st.member.TeamID))
+	// Ask stays off until the sandbox check passes.
+	s.startAskCheck(st.member.TeamID, row, vals["key"])
 	http.Redirect(w, r, "/ask", http.StatusSeeOther)
 }

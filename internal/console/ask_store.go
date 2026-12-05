@@ -3,6 +3,7 @@ package console
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -24,6 +25,10 @@ CREATE TABLE ask_agents (
   config_version INTEGER NOT NULL,
   cred_id        TEXT NOT NULL,
   cred_version   INTEGER NOT NULL,
+  -- The setup check: checking, ok or failed (check_detail says why). Ask
+  -- answers only once it is ok.
+  check_state    TEXT NOT NULL DEFAULT 'checking' CHECK (check_state IN ('checking', 'ok', 'failed')),
+  check_detail   TEXT NOT NULL DEFAULT '',
   created_by     INTEGER,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -43,6 +48,9 @@ CREATE TABLE ask_conversations (
   cache_tokens    INTEGER NOT NULL DEFAULT 0,
   cost_cents      INTEGER NOT NULL DEFAULT 0,
   active_seconds  REAL NOT NULL DEFAULT 0,
+  -- closed says why no more questions can go to this conversation (its
+  -- session reached its budget or was ended), or ''.
+  closed          TEXT NOT NULL DEFAULT '',
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -147,6 +155,25 @@ CREATE TABLE ask_readings (
   at              TEXT NOT NULL
 );
 CREATE INDEX ask_readings_goal ON ask_readings(goal_id, at);
+
+-- A team's Ask settings: the monthly spend cap on its Claude key, in
+-- US cents at list price.
+CREATE TABLE ask_settings (
+  team_id           INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  monthly_cap_cents INTEGER NOT NULL,
+  updated_by        INTEGER,
+  updated_at        TEXT NOT NULL
+);
+
+-- App tools (bundles other than Git hosting, builds and deploys) a team
+-- admin let Ask read on one stack. Off unless listed.
+CREATE TABLE ask_bundles (
+  install_id  TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
+  bundle      TEXT NOT NULL,
+  enabled_by  INTEGER,
+  enabled_at  TEXT NOT NULL,
+  PRIMARY KEY (install_id, bundle)
+);
 `
 
 // --- agents ---
@@ -156,14 +183,16 @@ type askAgentRow struct {
 	ConfigVersion int
 	CredID        string
 	CredVersion   int
+	CheckState    string
+	CheckDetail   string
 	UpdatedAt     time.Time
 }
 
 func (s *Store) AskAgent(teamID int64) (askAgentRow, error) {
 	var a askAgentRow
 	var upd string
-	err := s.db.QueryRow(`SELECT agent_id, agent_version, environment_id, config_version, cred_id, cred_version, updated_at FROM ask_agents WHERE team_id = ?`, teamID).
-		Scan(&a.AgentID, &a.AgentVersion, &a.EnvironmentID, &a.ConfigVersion, &a.CredID, &a.CredVersion, &upd)
+	err := s.db.QueryRow(`SELECT agent_id, agent_version, environment_id, config_version, cred_id, cred_version, check_state, check_detail, updated_at FROM ask_agents WHERE team_id = ?`, teamID).
+		Scan(&a.AgentID, &a.AgentVersion, &a.EnvironmentID, &a.ConfigVersion, &a.CredID, &a.CredVersion, &a.CheckState, &a.CheckDetail, &upd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -171,13 +200,83 @@ func (s *Store) AskAgent(teamID int64) (askAgentRow, error) {
 	return a, err
 }
 
+// PutAskAgent stores the team's agent, its setup check starting again.
 func (s *Store) PutAskAgent(teamID int64, a askAgentRow, by int64, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO ask_agents (team_id, agent_id, agent_version, environment_id, config_version, cred_id, cred_version, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.Exec(`INSERT INTO ask_agents (team_id, agent_id, agent_version, environment_id, config_version, cred_id, cred_version, check_state, check_detail, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'checking', '', ?, ?, ?)
 		ON CONFLICT (team_id) DO UPDATE SET agent_id = excluded.agent_id, agent_version = excluded.agent_version, environment_id = excluded.environment_id,
-		config_version = excluded.config_version, cred_id = excluded.cred_id, cred_version = excluded.cred_version, updated_at = excluded.updated_at`,
+		config_version = excluded.config_version, cred_id = excluded.cred_id, cred_version = excluded.cred_version, check_state = 'checking', check_detail = '', updated_at = excluded.updated_at`,
 		teamID, a.AgentID, a.AgentVersion, a.EnvironmentID, a.ConfigVersion, a.CredID, a.CredVersion, by, ts(at), ts(at))
 	return err
+}
+
+// SetAskCheck records the setup check's result, for the agent it ran on.
+func (s *Store) SetAskCheck(teamID int64, agentID, state, detail string) error {
+	_, err := s.db.Exec(`UPDATE ask_agents SET check_state = ?, check_detail = ? WHERE team_id = ? AND agent_id = ?`, state, detail, teamID, agentID)
+	return err
+}
+
+// --- settings and app tools ---
+
+// askDefaultCapCents is a team's monthly spend cap until an admin sets one.
+const askDefaultCapCents = 5000
+
+func (s *Store) AskCap(teamID int64) (int64, error) {
+	var c int64
+	err := s.db.QueryRow(`SELECT monthly_cap_cents FROM ask_settings WHERE team_id = ?`, teamID).Scan(&c)
+	if errors.Is(err, sql.ErrNoRows) {
+		return askDefaultCapCents, nil
+	}
+	return c, err
+}
+
+func (s *Store) SetAskCap(teamID, cents, by int64, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO ask_settings (team_id, monthly_cap_cents, updated_by, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (team_id) DO UPDATE SET monthly_cap_cents = excluded.monthly_cap_cents, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+		teamID, cents, by, ts(at))
+	return err
+}
+
+// AskTeamSpend is what the team's answers cost since since, in cents.
+func (s *Store) AskTeamSpend(teamID int64, since time.Time) (int64, error) {
+	return askSpend(s.db, teamID, since)
+}
+
+func askSpend(q querier, teamID int64, since time.Time) (int64, error) {
+	var n sql.NullInt64
+	err := q.QueryRow(`SELECT sum(t.cost_cents) FROM ask_turns t JOIN ask_conversations c ON c.id = t.conversation_id WHERE c.team_id = ? AND t.started_at >= ?`, teamID, ts(since)).Scan(&n)
+	return n.Int64, err
+}
+
+// AskBundles is the app tools Ask may read on one stack.
+func (s *Store) AskBundles(installID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT bundle FROM ask_bundles WHERE install_id = ?`, installID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		out[b] = true
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetAskBundle(installID, bundle string, on bool, by int64, at time.Time) error {
+	if !on {
+		_, err := s.db.Exec(`DELETE FROM ask_bundles WHERE install_id = ? AND bundle = ?`, installID, bundle)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO ask_bundles (install_id, bundle, enabled_by, enabled_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, installID, bundle, by, ts(at))
+	return err
+}
+
+type querier interface {
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 // --- conversations and turns ---
@@ -193,16 +292,17 @@ type askConv struct {
 	CostCents int64
 	Tokens    int64
 	Active    float64
+	Closed    string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
-const askConvCols = `id, team_id, account_id, title, want, session_id, goal_id, cost_cents, input_tokens + output_tokens, active_seconds, created_at, updated_at`
+const askConvCols = `id, team_id, account_id, title, want, session_id, goal_id, cost_cents, input_tokens + output_tokens, active_seconds, closed, created_at, updated_at`
 
 func scanConv(sc interface{ Scan(...any) error }) (askConv, error) {
 	var c askConv
 	var created, updated string
-	err := sc.Scan(&c.ID, &c.TeamID, &c.AccountID, &c.Title, &c.Want, &c.SessionID, &c.GoalID, &c.CostCents, &c.Tokens, &c.Active, &created, &updated)
+	err := sc.Scan(&c.ID, &c.TeamID, &c.AccountID, &c.Title, &c.Want, &c.SessionID, &c.GoalID, &c.CostCents, &c.Tokens, &c.Active, &c.Closed, &created, &updated)
 	c.CreatedAt, c.UpdatedAt = parseTS(created), parseTS(updated)
 	return c, err
 }
@@ -213,9 +313,10 @@ func (s *Store) CreateAskConv(c askConv) error {
 	return err
 }
 
-// AskConvOf loads a conversation of the account (only its own).
-func (s *Store) AskConvOf(accountID int64, id string) (askConv, error) {
-	c, err := scanConv(s.db.QueryRow(`SELECT `+askConvCols+` FROM ask_conversations WHERE id = ? AND account_id = ?`, id, accountID))
+// AskConvOf loads a conversation of the account (only its own) in the
+// team it is in now: someone who left a team no longer reads its answers.
+func (s *Store) AskConvOf(teamID, accountID int64, id string) (askConv, error) {
+	c, err := scanConv(s.db.QueryRow(`SELECT `+askConvCols+` FROM ask_conversations WHERE id = ? AND account_id = ? AND team_id = ?`, id, accountID, teamID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -231,8 +332,8 @@ func (s *Store) askConvByID(id string) (askConv, error) {
 	return c, err
 }
 
-func (s *Store) AskConvs(accountID int64, limit int) ([]askConv, error) {
-	rows, err := s.db.Query(`SELECT `+askConvCols+` FROM ask_conversations WHERE account_id = ? AND goal_id = '' ORDER BY updated_at DESC LIMIT ?`, accountID, limit)
+func (s *Store) AskConvs(teamID, accountID int64, limit int) ([]askConv, error) {
+	rows, err := s.db.Query(`SELECT `+askConvCols+` FROM ask_conversations WHERE account_id = ? AND team_id = ? AND goal_id = '' ORDER BY updated_at DESC LIMIT ?`, accountID, teamID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -246,6 +347,12 @@ func (s *Store) AskConvs(accountID int64, limit int) ([]askConv, error) {
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// CloseAskConv records why a conversation takes no more questions.
+func (s *Store) CloseAskConv(convID, why string) error {
+	_, err := s.db.Exec(`UPDATE ask_conversations SET closed = ? WHERE id = ? AND closed = ''`, why, convID)
+	return err
 }
 
 func (s *Store) SetAskSession(convID, sessionID string, at time.Time) error {
@@ -293,14 +400,121 @@ func scanTurn(sc interface{ Scan(...any) error }) (askTurn, error) {
 	return t, err
 }
 
+// askLimits are what a new turn is checked against, inside the same
+// transaction that adds it (so two posts at once cannot both slip under).
+type askLimits struct {
+	TeamID, AccountID int64
+	Now               time.Time
+	CapCents          int64
+}
+
+// Ask's limits on answers at once and per conversation.
+const (
+	askPerAccount = 2
+	askPerTeam    = 4
+	askConvTurns  = 30
+	askConvTokens = 200000
+)
+
+// askLimitError is a limit a new turn hit, in words for the page.
+type askLimitError struct{ msg string }
+
+func (e askLimitError) Error() string { return e.msg }
+
+// monthStart is the first instant of t's month, UTC.
+func monthStart(t time.Time) time.Time {
+	y, m, _ := t.UTC().Date()
+	return time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
+}
+
+// askLimitProblem says, in words, which limit a new turn would break, or
+// "". convID is "" for a new conversation.
+func askLimitProblem(q querier, l askLimits, convID string) (string, error) {
+	count := func(query string, args ...any) (int64, error) {
+		var n int64
+		err := q.QueryRow(query, args...).Scan(&n)
+		return n, err
+	}
+	n, err := count(`SELECT count(*) FROM ask_turns t JOIN ask_conversations c ON c.id = t.conversation_id WHERE c.account_id = ? AND t.state = 'running'`, l.AccountID)
+	if err != nil {
+		return "", err
+	}
+	if n >= askPerAccount {
+		return fmt.Sprintf("You already have %d answers being made, Ask's limit per person. Wait for one to finish.", askPerAccount), nil
+	}
+	if n, err = count(`SELECT count(*) FROM ask_turns t JOIN ask_conversations c ON c.id = t.conversation_id WHERE c.team_id = ? AND t.state = 'running'`, l.TeamID); err != nil {
+		return "", err
+	}
+	if n >= askPerTeam {
+		return fmt.Sprintf("Your team already has %d answers being made at once, Ask's limit per team. Try again in a minute.", askPerTeam), nil
+	}
+	if n, err = count(`SELECT count(*) FROM ask_turns t JOIN ask_conversations c ON c.id = t.conversation_id WHERE c.account_id = ? AND t.started_at >= ?`, l.AccountID, ts(l.Now.Add(-24*time.Hour))); err != nil {
+		return "", err
+	}
+	if n >= askDailyTurns {
+		return fmt.Sprintf("You asked %d questions in the last 24 hours, which is Ask's limit per person. It lifts as those questions age.", askDailyTurns), nil
+	}
+	start := monthStart(l.Now)
+	spent, err := askSpend(q, l.TeamID, start)
+	if err != nil {
+		return "", err
+	}
+	if spent >= l.CapCents {
+		return fmt.Sprintf("Ask is paused for your team: it spent %s of its %s monthly limit on the team's Claude key. A team admin can raise the limit on the page How Ask is going; otherwise Ask starts again on %s.",
+			cents(spent), cents(l.CapCents), start.AddDate(0, 1, 0).Format("2 January")), nil
+	}
+	if convID == "" {
+		return "", nil
+	}
+	var turns, tokens int64
+	var closed string
+	if err := q.QueryRow(`SELECT (SELECT count(*) FROM ask_turns WHERE conversation_id = c.id), c.input_tokens + c.output_tokens, c.closed FROM ask_conversations c WHERE c.id = ?`, convID).Scan(&turns, &tokens, &closed); err != nil {
+		return "", err
+	}
+	switch {
+	case closed != "":
+		return closed + " Start a new conversation to go on.", nil
+	case turns >= askConvTurns:
+		return fmt.Sprintf("This conversation has %d questions, Ask's limit for one conversation. Start a new one to go on.", askConvTurns), nil
+	case tokens >= askConvTokens:
+		return "This conversation is so long that Claude rereads a lot on every question. Start a new one to go on.", nil
+	}
+	return "", nil
+}
+
 // AddAskTurn adds a running turn as the next one of its conversation,
-// unless a turn of the conversation is still running.
-func (s *Store) AddAskTurn(t askTurn) (askTurn, error) {
+// making the conversation first when conv is given. It refuses with
+// errAskBusy while a turn of the conversation runs or the database is
+// busy, and with an askLimitError when a limit is reached.
+func (s *Store) AddAskTurn(t askTurn, conv *askConv, l askLimits) (askTurn, error) {
+	t, err := s.addAskTurn(t, conv, l)
+	if err != nil && (strings.Contains(err.Error(), "SQLITE_BUSY") || strings.Contains(err.Error(), "database is locked")) {
+		return t, errAskBusy
+	}
+	return t, err
+}
+
+func (s *Store) addAskTurn(t askTurn, conv *askConv, l askLimits) (askTurn, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return t, err
 	}
 	defer tx.Rollback()
+	convID := t.ConvID
+	if conv != nil {
+		convID = ""
+	}
+	if msg, err := askLimitProblem(tx, l, convID); err != nil {
+		return t, err
+	} else if msg != "" {
+		return t, askLimitError{msg}
+	}
+	if conv != nil {
+		if _, err := tx.Exec(`INSERT INTO ask_conversations (id, team_id, account_id, title, want, goal_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			conv.ID, conv.TeamID, conv.AccountID, conv.Title, conv.Want, conv.GoalID, ts(conv.CreatedAt), ts(conv.CreatedAt)); err != nil {
+			return t, err
+		}
+	}
 	var running, n int
 	if err := tx.QueryRow(`SELECT count(*) FROM ask_turns WHERE conversation_id = ? AND state = 'running'`, t.ConvID).Scan(&running); err != nil {
 		return t, err

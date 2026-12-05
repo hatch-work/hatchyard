@@ -275,7 +275,7 @@ func New(cfg Config) (*Server, error) {
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
-		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics"} {
+		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics", "ask_apps", "ask_site"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -685,8 +685,9 @@ type page struct {
 	Backups *backupsView
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
-	// Ask is the Ask tab's pages (ask.go).
-	Ask *askView
+	// Ask is the Ask tab's pages (ask.go); AskSite the page around a report.
+	Ask     *askView
+	AskSite *askSiteView
 	// Nav is the sidebar and page header; render fills it in.
 	Nav navInfo
 }

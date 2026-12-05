@@ -1,0 +1,5 @@
+{{define "actions"}}<a class="btn btn-secondary" href="/ask">Back to Ask</a>{{end}}
+{{define "content"}}{{with .AskSite}}<div class="ask-report-banner" role="note"><strong>Report made by AI from your data, {{.Made}}.</strong> It was made by Ask from your team's stacks and may be wrong. It cannot run code, load anything or send anything; it never asks you to sign in.</div>
+<iframe class="ask-report" sandbox src="/ask/sites/{{.ID}}/raw" title="Report {{.Name}}" referrerpolicy="no-referrer"></iframe>
+<div class="btn-row"><a class="btn btn-ghost" href="/ask/files/{{.ID}}">Download the page</a></div>
+{{end}}{{end}}

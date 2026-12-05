@@ -1,12 +1,20 @@
 {{define "actions"}}<a class="btn btn-secondary" href="/ask">Back to Ask</a>{{end}}
 {{define "content"}}{{with .Ask}}{{with .Metrics}}<p class="lead">How your team uses Ask since {{.Since}}: who asks, whether the files are used and kept, what people think of the answers, what failed and what it cost on your key. Questions are shown so you can see what people need; answers and files stay private to the team.</p>
+<section class="card" aria-labelledby="h-cap">
+  <div class="card-head"><div><h2 id="h-cap">Monthly limit</h2><p class="card-sub">This month Ask spent {{$.Ask.Spend}} of {{$.Ask.Cap}} on your team's Claude key (list price, as Claude reports it). At the limit Ask pauses for everyone in the team until the 1st.</p></div></div>
+  <form method="post" action="/ask/settings" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="field"><label for="cap">Monthly limit in US dollars</label><input id="cap" name="cap" type="number" min="0" max="100000" step="1" value="{{$.Ask.CapDollars}}"></div>
+    <div class="btn-row"><button type="submit">Save limit</button></div>
+  </form>
+</section>
 <div class="stats">
   <div class="stat"><span class="stat-label">People who asked</span><span class="stat-value">{{.Askers}}</span><span class="stat-note">{{.Convs}} conversations, {{.Turns}} questions</span></div>
   <div class="stat"><span class="stat-label">Files made</span><span class="stat-value">{{.Artifacts}}</span><span class="stat-note">{{.Kept}} kept, {{.Shared}} opened by someone else</span></div>
   <div class="stat"><span class="stat-label">Satisfaction</span><span class="stat-value">{{if .Satisfaction}}{{.Satisfaction}}{{else}}None yet{{end}}</span><span class="stat-note">{{.Up}} useful, {{.Down}} not</span></div>
   <div class="stat"><span class="stat-label">Time to first file</span><span class="stat-value">{{if .FirstFile}}{{.FirstFile}}{{else}}None yet{{end}}</span><span class="stat-note">Median, from the question</span></div>
   <div class="stat"><span class="stat-label">Corrections</span><span class="stat-value">{{if .Corrections}}{{.Corrections}}{{else}}None yet{{end}}</span><span class="stat-note">Follow-ups after the first file, on average</span></div>
-  <div class="stat"><span class="stat-label">Failed or declined</span><span class="stat-value">{{.Failed}} / {{.Refused}}</span><span class="stat-note">{{.ToolErrors}} of {{.ToolCalls}} data reads failed</span></div>
+  <div class="stat"><span class="stat-label">Failed / declined</span><span class="stat-value">{{.Failed}} / {{.Refused}}</span><span class="stat-note">Declined counts only if the API reports it. {{.ToolErrors}} of {{.ToolCalls}} data reads failed</span></div>
   <div class="stat"><span class="stat-label">Used</span><span class="stat-value">{{.Opened}} / {{.Downloaded}}</span><span class="stat-note">Pages opened / files downloaded; {{.Refreshes}} refreshes, {{.GoalsSaved}} reports saved</span></div>
   <div class="stat"><span class="stat-label">Cost on your key</span><span class="stat-value">{{.Cost}}</span><span class="stat-note">List price, as Claude reports it</span></div>
 </div>

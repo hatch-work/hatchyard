@@ -145,7 +145,14 @@
     </div>
     {{end}}{{end}}
 
-{{define "askstate"}}{{if eq .State "nokey"}}<section class="card card-narrow" aria-labelledby="h-nokey">
+{{define "askstate"}}{{if .Paused}}<p class="callout callout-warn" role="status">{{.Paused}}</p>
+{{end}}{{if eq .State "checking"}}<p class="callout callout-warn" role="status">Ask is checking its sandbox: that the libraries it needs to make files are there, with the network off. This takes a minute or two; this page reloads until it is done.</p>
+{{else if eq .State "checkfailed"}}<section class="card card-narrow" aria-labelledby="h-checkfailed">
+  <h2 id="h-checkfailed">Ask is off: its setup check failed</h2>
+  <p class="callout callout-bad">{{if .CheckDetail}}{{.CheckDetail}}{{else}}The check did not pass.{{end}}</p>
+  {{if .TeamAdmin}}<form method="post" action="/ask/setup" class="form"><input type="hidden" name="csrf" value="{{.CSRF}}"><div class="btn-row"><button type="submit">Set up Ask again</button></div></form>{{else}}<p>A team admin can set Ask up again from this page.</p>{{end}}
+</section>
+{{else if eq .State "nokey"}}<section class="card card-narrow" aria-labelledby="h-nokey">
   <h2 id="h-nokey">Ask needs your team's Claude API key</h2>
   <p>Ask runs on your team's own Claude API key, so its use is billed to your team's Anthropic account and your data goes only there. The key is stored encrypted in this console and is never shown again.</p>
   {{if .TeamAdmin}}<ol>
@@ -161,4 +168,4 @@
   {{if .TeamAdmin}}<form method="post" action="/ask/setup" class="form"><input type="hidden" name="csrf" value="{{.CSRF}}"><div class="btn-row"><button type="submit">Set up Ask</button></div></form>{{else}}<p class="callout">A team admin needs to do this. Ask one of them to open the Ask page.</p>{{end}}
 </section>{{end}}{{end}}
 
-{{define "askartlinks"}}{{if .Deleted}}<span class="muted">Deleted</span>{{else}}{{if .Site}}<a class="btn btn-ghost" href="/ask/sites/{{.ID}}" target="_blank" rel="noopener noreferrer">Open page</a>{{end}}<a class="btn btn-ghost" href="/ask/files/{{.ID}}">Download</a>{{end}}{{end}}
+{{define "askartlinks"}}{{if .Deleted}}<span class="muted">Deleted</span>{{else}}{{if .Site}}<a class="btn btn-ghost" href="/ask/sites/{{.ID}}">Open page</a>{{end}}<a class="btn btn-ghost" href="/ask/files/{{.ID}}">Download</a>{{end}}{{end}}

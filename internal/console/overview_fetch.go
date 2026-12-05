@@ -139,10 +139,10 @@ func overviewProblemOf(err error) *overviewProblem {
 
 // overviewGrants are the grants the overview key needs on a gateway with
 // these bundles: observer, and the read scope of each tool it reads. Ask
-// reads with the same key, so it also gets the read scope of every other
-// bundle whose read scope lists tools (an app connected from its OpenAPI
-// document puts only its GET operations there), except askNeverRead.
-func overviewGrants(bundles []gateway.Bundle) []string {
+// reads with the same key; an app's tools (any other bundle) get their read
+// scope only when a team admin turned them on for Ask on this stack
+// (askApps), never askNeverRead.
+func overviewGrants(bundles []gateway.Bundle, askApps map[string]bool) []string {
 	out := []string{gateway.ObserverGrant}
 	for _, name := range overviewTools {
 		for _, b := range bundles {
@@ -155,7 +155,7 @@ func overviewGrants(bundles []gateway.Bundle) []string {
 	}
 	var extra []string
 	for _, b := range bundles {
-		if slices.Contains(overviewTools, b.Name) || askNeverRead[b.Name] || len(b.Scopes["read"]) == 0 {
+		if !askApps[b.Name] || slices.Contains(overviewTools, b.Name) || askNeverRead[b.Name] || len(b.Scopes["read"]) == 0 {
 			continue
 		}
 		extra = append(extra, b.Name+":read")
@@ -278,7 +278,11 @@ func (s *Server) freshReader(ctx context.Context, in *Install) (string, overview
 		return "", overviewKey{}, nil, err
 	}
 	// A tool installed since the key was made needs a key that can read it.
-	for _, g := range overviewGrants(bundles) {
+	apps, err := s.store.AskBundles(in.ID)
+	if err != nil {
+		return "", overviewKey{}, nil, err
+	}
+	for _, g := range overviewGrants(bundles, apps) {
 		if !slices.Contains(k.Grants, g) {
 			if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
 				return "", overviewKey{}, nil, err

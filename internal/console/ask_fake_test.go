@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeMA is a fake of the Managed Agents and Files APIs, on 127.0.0.1 only.
@@ -41,6 +42,14 @@ type fakeMA struct {
 	nextID  int
 	cost    string
 	session int
+	// checkResult is what the setup check session reports; missing
+	// libraries are false.
+	checkResult map[string]bool
+	// interrupts counts user.interrupt events; agentGone makes agent
+	// updates answer 404 (the key moved to another organisation).
+	interrupts int
+	agentGone  bool
+	clock      int
 }
 
 // askStep is what the agent does after one user event: the events it adds
@@ -108,6 +117,11 @@ func (f *fakeMA) serve(w http.ResponseWriter, r *http.Request) {
 		f.agents++
 		reply(map[string]any{"id": f.id("agent"), "type": "agent", "version": 1})
 	case r.Method == "POST" && len(parts) == 2 && parts[0] == "agents":
+		if f.agentGone {
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"not_found_error","message":"no agent"}}`)
+			return
+		}
 		reply(map[string]any{"id": parts[1], "type": "agent", "version": 2})
 	case r.Method == "POST" && p == "sessions":
 		f.session++
@@ -121,7 +135,23 @@ func (f *fakeMA) serve(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "events":
 		sid := parts[1]
 		if r.Method == "GET" {
-			reply(map[string]any{"data": f.events[sid], "next_page": nil})
+			// created_at[gte] filters on processed_at, like the API.
+			list := f.events[sid]
+			if gte := r.URL.Query().Get("created_at[gte]"); gte != "" {
+				since, err := time.Parse(time.RFC3339Nano, gte)
+				if err != nil {
+					w.WriteHeader(400)
+					return
+				}
+				var out []map[string]any
+				for _, e := range list {
+					if t, err := time.Parse(time.RFC3339Nano, e["processed_at"].(string)); err == nil && !t.Before(since) {
+						out = append(out, e)
+					}
+				}
+				list = out
+			}
+			reply(map[string]any{"data": list, "next_page": nil})
 			return
 		}
 		var in struct {
@@ -131,33 +161,60 @@ func (f *fakeMA) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		var out []map[string]any
+		// Like the API: a message while a tool call waits for its result
+		// is refused.
 		for _, e := range in.Events {
-			e["id"] = f.id("sevt")
-			f.events[sid] = append(f.events[sid], e)
-			out = append(out, e)
-			if e["type"] == "user.custom_tool_result" {
-				f.results = append(f.results, e)
+			if e["type"] == "user.message" && f.pendingTool(sid) {
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"session is waiting for tool results"}}`)
+				return
 			}
 		}
+		var out []map[string]any
+		check := false
+		for _, e := range in.Events {
+			f.add(sid, e)
+			out = append(out, e)
+			switch e["type"] {
+			case "user.custom_tool_result":
+				f.results = append(f.results, e)
+			case "user.interrupt":
+				f.interrupts++
+			case "user.message":
+				raw, _ := json.Marshal(e)
+				check = strings.Contains(string(raw), askCheckMarker)
+			}
+		}
+		if check {
+			res := map[string]bool{"openpyxl": true, "pptx": true, "matplotlib": true}
+			for k, v := range f.checkResult {
+				res[k] = v
+			}
+			b, _ := json.Marshal(res)
+			f.add(sid, agentSays("done"))
+			f.add(sid, idle("end_turn"))
+			f.addFile(sid, "ask_check.json", b)
+			reply(map[string]any{"data": out})
+			return
+		}
+		if in.Events[0]["type"] == "user.interrupt" {
+			f.add(sid, idle("end_turn"))
+			reply(map[string]any{"data": out})
+			return
+		}
 		// The agent's next step.
-		if steps := f.scripts[sid]; len(steps) > 0 {
-			st := steps[0]
-			f.scripts[sid] = steps[1:]
+		if len(f.scripts[sid]) > 0 && !f.pendingTool(sid) {
+			st := f.scripts[sid][0]
+			f.scripts[sid] = f.scripts[sid][1:]
 			for _, e := range st.events {
 				c := map[string]any{}
 				for k, v := range e {
 					c[k] = v
 				}
-				if c["id"] == nil {
-					c["id"] = f.id("sevt")
-				}
-				f.events[sid] = append(f.events[sid], c)
+				f.add(sid, c)
 			}
 			for name, b := range st.files {
-				fid := f.id("file")
-				f.bodyOf[fid] = b
-				f.files[sid] = append(f.files[sid], map[string]any{"id": fid, "type": "file", "filename": name, "size_bytes": len(b), "mime_type": "application/octet-stream", "created_at": "2026-12-04T09:00:00Z"})
+				f.addFile(sid, name, b)
 			}
 		}
 		reply(map[string]any{"data": out})
@@ -175,6 +232,39 @@ func (f *fakeMA) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		fmt.Fprintf(w, `{"type":"error","error":{"type":"not_found_error","message":"no route %s"}}`, r.URL.Path)
 	}
+}
+
+// add appends an event with an id and a processed_at time.
+func (f *fakeMA) add(sid string, e map[string]any) {
+	if e["id"] == nil {
+		e["id"] = f.id("sevt")
+	}
+	f.clock++
+	e["processed_at"] = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC).Add(time.Duration(f.clock) * time.Millisecond).Format(time.RFC3339Nano)
+	f.events[sid] = append(f.events[sid], e)
+}
+
+func (f *fakeMA) addFile(sid, name string, b []byte) {
+	fid := f.id("file")
+	f.bodyOf[fid] = b
+	f.files[sid] = append(f.files[sid], map[string]any{"id": fid, "type": "file", "filename": name, "size_bytes": len(b), "mime_type": "application/octet-stream", "created_at": "2026-12-04T09:00:00Z"})
+}
+
+// pendingTool reports whether a tool call of the session waits for its
+// result.
+func (f *fakeMA) pendingTool(sid string) bool {
+	done := map[any]bool{}
+	for _, e := range f.events[sid] {
+		if e["type"] == "user.custom_tool_result" {
+			done[e["custom_tool_use_id"]] = true
+		}
+	}
+	for _, e := range f.events[sid] {
+		if e["type"] == "agent.custom_tool_use" && !done[e["id"]] {
+			return true
+		}
+	}
+	return false
 }
 
 // use points the server's Ask at the fake.
