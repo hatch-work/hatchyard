@@ -26,11 +26,15 @@ import (
 // namespace: system:serviceaccount:<bundle>:<bundle>.
 
 // CapAppPullSecrets lets a bundle's controller give an app namespace a pull
-// Secret for Gitea's registry: create the namespace, create or update the
-// Secret gitea-registry in it, and point the namespace's default
+// Secret for the stack's registry: create the namespace, create or update
+// the Secret hatchyard-registry in it (the name the build pipeline writes,
+// bundles/jenkins/image/build/build.sh), and point the namespace's default
 // ServiceAccount at that Secret. Nothing else, and never in a namespace of
 // Hatchyard, a bundle or Kubernetes.
 const CapAppPullSecrets = "app-pull-secrets"
+
+// appPullSecret is the only Secret CapAppPullSecrets may write.
+const appPullSecret = "hatchyard-registry"
 
 // Capabilities lists every capability, in the order the manifest schema
 // lists them.
@@ -147,10 +151,10 @@ func appPullSecretsObjects(bundle string, prot []string) []*unstructured.Unstruc
 	validations := []any{
 		map[string]any{
 			"expression": "!(" + coreResource("secrets") + ") || (" +
-				"object.metadata.name == 'gitea-registry'" +
+				"object.metadata.name == '" + appPullSecret + "'" +
 				" && has(object.type) && object.type == 'kubernetes.io/dockerconfigjson'" +
 				" && " + notProtected("request.namespace", prot) + ")",
-			"message": bundle + " may only create or change the Secret gitea-registry, of type kubernetes.io/dockerconfigjson, " +
+			"message": bundle + " may only create or change the Secret " + appPullSecret + ", of type kubernetes.io/dockerconfigjson, " +
 				"and only in an app's namespace, never in one that belongs to Hatchyard, a bundle or Kubernetes.",
 		},
 		map[string]any{

@@ -3,6 +3,8 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -258,7 +260,7 @@ func sa(namespace, name, rv string, withPull bool) *corev1.ServiceAccount {
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kube-controller-manager", Operation: metav1.ManagedFieldsOperationUpdate}}},
 	}
 	if withPull {
-		s.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "gitea-registry"}}
+		s.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "hatchyard-registry"}}
 		s.ManagedFields = append(s.ManagedFields, metav1.ManagedFieldsEntry{Manager: "hatchyard-build", Operation: metav1.ManagedFieldsOperationUpdate})
 	}
 	return s
@@ -276,9 +278,9 @@ func celSamples() []sample {
 		// Allowed: exactly what the pipeline sends.
 		{name: "namespace create for an app", op: admission.Create, resource: "namespaces", obj: ns("site", nil), allowed: true},
 		{name: "pull secret create", op: admission.Create, resource: "secrets", namespace: "site",
-			obj: pullSecret("site", "gitea-registry", dockercfg, ""), allowed: true},
+			obj: pullSecret("site", "hatchyard-registry", dockercfg, ""), allowed: true},
 		{name: "pull secret update", op: admission.Update, resource: "secrets", namespace: "site",
-			obj: pullSecret("site", "gitea-registry", dockercfg, "8"), old: pullSecret("site", "gitea-registry", dockercfg, "7"), allowed: true},
+			obj: pullSecret("site", "hatchyard-registry", dockercfg, "8"), old: pullSecret("site", "hatchyard-registry", dockercfg, "7"), allowed: true},
 		{name: "default SA patch adds imagePullSecrets", op: admission.Update, resource: "serviceaccounts", namespace: "site",
 			obj: sa("site", "default", "12", true), old: sa("site", "default", "11", false), allowed: true},
 		{name: "default SA patch again (no change)", op: admission.Update, resource: "serviceaccounts", namespace: "site",
@@ -287,16 +289,18 @@ func celSamples() []sample {
 		// Denied.
 		{name: "secret with a wrong name", op: admission.Create, resource: "secrets", namespace: "site",
 			obj: pullSecret("site", "other", dockercfg, "")},
+		{name: "secret with the old name gitea-registry", op: admission.Create, resource: "secrets", namespace: "site",
+			obj: pullSecret("site", "gitea-registry", dockercfg, "")},
 		{name: "secret of type Opaque", op: admission.Create, resource: "secrets", namespace: "site",
-			obj: pullSecret("site", "gitea-registry", corev1.SecretTypeOpaque, "")},
+			obj: pullSecret("site", "hatchyard-registry", corev1.SecretTypeOpaque, "")},
 		{name: "secret of type service-account-token", op: admission.Create, resource: "secrets", namespace: "site",
-			obj: pullSecret("site", "gitea-registry", corev1.SecretTypeServiceAccountToken, "")},
+			obj: pullSecret("site", "hatchyard-registry", corev1.SecretTypeServiceAccountToken, "")},
 		{name: "secret in kube-system", op: admission.Create, resource: "secrets", namespace: "kube-system",
-			obj: pullSecret("kube-system", "gitea-registry", dockercfg, "")},
+			obj: pullSecret("kube-system", "hatchyard-registry", dockercfg, "")},
 		{name: "secret in a bundle namespace", op: admission.Update, resource: "secrets", namespace: "gitea",
-			obj: pullSecret("gitea", "gitea-registry", dockercfg, "3"), old: pullSecret("gitea", "gitea-registry", dockercfg, "2")},
+			obj: pullSecret("gitea", "hatchyard-registry", dockercfg, "3"), old: pullSecret("gitea", "hatchyard-registry", dockercfg, "2")},
 		{name: "secret in hatchyard", op: admission.Create, resource: "secrets", namespace: "hatchyard",
-			obj: pullSecret("hatchyard", "gitea-registry", dockercfg, "")},
+			obj: pullSecret("hatchyard", "hatchyard-registry", dockercfg, "")},
 		{name: "SA that is not default", op: admission.Update, resource: "serviceaccounts", namespace: "site",
 			obj: sa("site", "builder", "12", true), old: sa("site", "builder", "11", false)},
 		{name: "default SA in a protected namespace", op: admission.Update, resource: "serviceaccounts", namespace: "argocd",
@@ -630,5 +634,18 @@ func TestApplyClusterAccessPrunesStale(t *testing.T) {
 	}
 	if !slices.Equal(h.deleted, []string{"clusterroles/hatchyard-jenkins-old-capability"}) {
 		t.Errorf("deleted %v, want the old capability's role only", h.deleted)
+	}
+}
+
+// The policy must allow exactly the Secret the build pipeline writes: the
+// two drifted apart once (gitea-registry against hatchyard-registry) and
+// every build stopped at its pull-secret step.
+func TestAppPullSecretIsWhatThePipelineWrites(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "bundles", "jenkins", "image", "build", "build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"metadata": {"name": "` + appPullSecret + `"`; !strings.Contains(string(b), want) {
+		t.Fatalf("build.sh does not write the Secret %s the policy allows", appPullSecret)
 	}
 }
