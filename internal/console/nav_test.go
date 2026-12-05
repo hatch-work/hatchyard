@@ -396,3 +396,26 @@ func TestCustomerPagesUseCustomerWords(t *testing.T) {
 		}
 	}
 }
+
+// Every page that says there is no workspace yet knows a team admin: it
+// never asks them to ask a team admin. A developer is asked to.
+func TestNoWorkspaceKnowsTheTeamAdmin(t *testing.T) {
+	e := newInstallEnv(t)
+	e.addAccount("lead@example.test", "a long test password", false)
+	admin := e.browser("192.0.2.190")
+	admin.mustSignIn("lead@example.test", "a long test password")
+	dev, _ := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.191")
+	const ask, connect = "Ask a team admin to set one up for you.", "If your team already runs one, connect it."
+	for _, p := range []string{"/", "/apps", "/connect", "/marketplace/apps/postgres/import"} {
+		body := admin.do("GET", p, nil).Body.String()
+		if strings.Contains(body, ask) || !strings.Contains(body, connect) {
+			t.Errorf("a team admin's %s asks them to ask a team admin", p)
+		}
+	}
+	for _, p := range []string{"/apps", "/marketplace/apps/postgres/import"} {
+		body := dev.do("GET", p, nil).Body.String()
+		if !strings.Contains(body, ask) || strings.Contains(body, connect) {
+			t.Errorf("a developer's %s does not ask them to ask a team admin", p)
+		}
+	}
+}
