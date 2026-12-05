@@ -86,6 +86,19 @@
     <div class="site-intro">
       <h2 id="h-templates">Pick a template. Get a working project.</h2>
       <p>Two today: <strong>Website</strong> and <strong>Web app with a database</strong>.</p>
+      <figure class="site-anim site-anim-tpl" aria-labelledby="cap-tpl">
+        <div aria-hidden="true">
+          <p class="site-anim-head"><span>Website template</span><span class="site-swap"><span class="site-out-50">setting up</span><span class="site-in-50"><b class="site-tick">✓</b> ready</span></span></p>
+          <ol class="site-blocks">
+            <li class="site-in-06"><span>Repository</span><em>Gitea</em><b class="site-tick site-in-14">✓</b></li>
+            <li class="site-in-14"><span>Build and scan</span><em>Jenkins</em><b class="site-tick site-in-22">✓</b></li>
+            <li class="site-in-22"><span>Blue/green deploy</span><em>Argo CD</em><b class="site-tick site-in-30">✓</b></li>
+            <li class="site-in-30"><span>Domain and HTTPS</span><em>certificate</em><b class="site-tick site-in-38">✓</b></li>
+            <li class="site-in-38"><span>Credentials</span><em>encrypted</em><b class="site-tick site-in-46">✓</b></li>
+          </ol>
+        </div>
+        <figcaption id="cap-tpl" class="sr-only">The Website template setting itself up: a repository, a build and scan, a blue/green deploy, your domain with HTTPS, and credentials are added one after another, each checked off, until the project is ready.</figcaption>
+      </figure>
     </div>
     <div>
       <p class="site-label">In the Website template</p>
@@ -105,6 +118,24 @@
     <div class="site-intro">
       <h2 id="h-server">Your own server.</h2>
       <p>Order a DigitalOcean server, billed to you, ready in about 15 minutes.</p>
+      <figure class="site-anim site-anim-server" aria-labelledby="cap-server">
+        <div aria-hidden="true">
+          <p class="site-anim-head"><span>Your server</span><span>about 15 min</span></p>
+          <ol class="site-steps">
+            <li class="site-lit-06"><b class="site-tick site-in-18">✓</b>Creating the server</li>
+            <li class="site-lit-22"><b class="site-tick site-in-34">✓</b>Starting</li>
+            <li class="site-lit-38"><b class="site-tick site-in-54">✓</b>Installing the tools</li>
+            <li class="site-lit-58"><b class="site-tick site-in-62">✓</b>Ready</li>
+          </ol>
+          <ul class="site-tiles">
+            <li class="site-in-42">Gitea</li>
+            <li class="site-in-46">Jenkins</li>
+            <li class="site-in-50">Argo CD</li>
+            <li class="site-in-54">AI gateway</li>
+          </ul>
+        </div>
+        <figcaption id="cap-server" class="sr-only">A server being ordered: it is created, starts, and has its tools installed, then it is ready, in about 15 minutes. Gitea, Jenkins, Argo CD and the AI gateway appear inside it.</figcaption>
+      </figure>
     </div>
     <dl class="site-facts">
       <div><dt>Yours alone</dt><dd>Your code, apps and data. Never shared.</dd></div>
@@ -125,6 +156,38 @@
       <div><dt>Revoke any time</dt><dd>Turn a key off and it stops.</dd></div>
       <div><dt>Every call logged</dt><dd>See what each key did, and when.</dd></div>
     </dl>
+    <figure class="site-anim site-ai" aria-labelledby="cap-ai">
+      <div class="site-ai-canvas" aria-hidden="true">
+        <div class="site-ai-left">
+          <div class="site-ai-top">
+            <p class="site-ai-you">Your AI assistant</p>
+            <span class="site-ai-down"><i class="site-ai-call"></i></span>
+          </div>
+          <div class="site-ai-gate">
+            <span class="site-ai-title">AI gateway</span>
+            <span class="site-ai-key">key: only the rights you grant</span>
+            <span class="site-ai-log">{{range $i, $n := .Home.AINodes}}<span class="site-ai-k site-ai-c{{$i}}">{{index $n.Tools 0}} <b>→ ok</b></span>{{end}}</span>
+          </div>
+        </div>
+        <svg class="site-ai-wires" viewBox="0 0 80 352" preserveAspectRatio="none" focusable="false">
+          <path class="site-ai-wire" d="M0 176 C44 176 36 44 80 44"/>
+          <path class="site-ai-wire" d="M0 176 C44 176 36 132 80 132"/>
+          <path class="site-ai-wire" d="M0 176 C44 176 36 220 80 220"/>
+          <path class="site-ai-wire" d="M0 176 C44 176 36 308 80 308"/>
+          <path class="site-ai-lit site-ai-c0" d="M0 176 C44 176 36 44 80 44"/>
+          <path class="site-ai-lit site-ai-c1" d="M0 176 C44 176 36 132 80 132"/>
+          <path class="site-ai-lit site-ai-c2" d="M0 176 C44 176 36 220 80 220"/>
+          <path class="site-ai-pulse site-ai-c0" pathLength="1" d="M0 176 C44 176 36 44 80 44"/>
+          <path class="site-ai-pulse site-ai-c1" pathLength="1" d="M0 176 C44 176 36 132 80 132"/>
+          <path class="site-ai-pulse site-ai-c2" pathLength="1" d="M0 176 C44 176 36 220 80 220"/>
+        </svg>
+        <ol class="site-ai-nodes">
+          {{range $i, $n := .Home.AINodes}}<li><div class="site-ai-node"><span class="site-ai-ring site-ai-c{{$i}}"></span><span class="site-ai-badge">{{slice $n.Title 0 1}}</span><span class="site-ai-title">{{$n.Title}}</span><span class="site-ai-ok site-ai-c{{$i}}">✓ ok</span><span class="site-ai-tools">{{range $n.Tools}}<code>{{.}}</code>{{end}}</span></div></li>
+          {{end}}<li><div class="site-ai-node"><span class="site-ai-badge">+</span><span class="site-ai-title">Your apps</span><span class="site-ai-tools">their own API, as tools</span></div></li>
+        </ol>
+      </div>
+      <figcaption id="cap-ai" class="sr-only">Your AI assistant calls the AI gateway with a key that has only the rights you grant. The gateway passes each call to one tool and logs it.{{range .Home.AINodes}} {{.Title}} offers tools such as {{range $j, $t := .Tools}}{{if $j}}, {{end}}{{$t}}{{end}}.{{end}} Your apps can offer their own API as tools too.{{range .Home.AINodes}} A call to {{index .Tools 0}} goes to {{.Title}} and comes back ok.{{end}}</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -133,6 +196,28 @@
     <div class="site-intro">
       <h2 id="h-safety">Your data, backed up.</h2>
       <p>Encrypted before it leaves your server. Only your key reads it.</p>
+      <figure class="site-anim site-anim-backup" aria-labelledby="cap-backup">
+        <div aria-hidden="true">
+          <p class="site-anim-head"><span>Backups</span><span class="site-lock-label"><i class="site-lock"></i>encrypted</span></p>
+          <div class="site-time">
+            <span class="site-time-line"></span>
+            <span class="site-time-fill"></span>
+            <span class="site-snap site-in-06 site-at-1"></span>
+            <span class="site-snap site-in-26 site-at-2"></span>
+            <span class="site-snap site-in-46 site-at-3"></span>
+            <span class="site-snap site-snap-pre site-in-58 site-at-pre"></span>
+            <span class="site-upgrade site-in-62"><em>backup, then upgrade</em></span>
+            <span class="site-snap site-in-66 site-at-4"></span>
+            <span class="site-snap site-in-86 site-at-5"></span>
+            <span class="site-hour site-at-1">09:00</span>
+            <span class="site-hour site-at-2">10:00</span>
+            <span class="site-hour site-at-3">11:00</span>
+            <span class="site-hour site-at-4">12:00</span>
+            <span class="site-hour site-at-5">13:00</span>
+          </div>
+        </div>
+        <figcaption id="cap-backup" class="sr-only">A timeline of backups: a new encrypted snapshot every hour, and an extra one taken just before an upgrade.</figcaption>
+      </figure>
     </div>
     <dl class="site-facts">
       <div><dt>Every hour</dt><dd>Each app and tool.</dd></div>
@@ -147,6 +232,17 @@
     <div class="site-intro">
       <h2 id="h-ask">Ask about your stacks.</h2>
       <p>“Which builds failed this week, and why?”</p>
+      <figure class="site-anim site-anim-ask" aria-labelledby="cap-ask">
+        <div aria-hidden="true">
+          <p class="site-q"><span class="site-q-text">Which builds failed this week?<i class="site-q-cover"></i></span></p>
+          <ul class="site-outs">
+            <li class="site-in-30"><span class="site-pic site-sheet"><i class="site-in-34"></i><i class="site-in-34"></i><i class="site-in-34"></i><i class="site-in-38"></i><i class="site-in-38"></i><i class="site-in-38"></i><i class="site-in-42"></i><i class="site-in-42"></i><i class="site-in-42"></i></span><em>.xlsx</em></li>
+            <li class="site-in-46"><span class="site-pic site-slide"><i class="site-gx-50"></i><i class="site-gx-54"></i><i class="site-gx-58"></i></span><em>.pptx</em></li>
+            <li class="site-in-62"><span class="site-pic site-report"><i class="site-report-title"></i><span class="site-chart"><i class="site-gy-66"></i><i class="site-gy-70"></i><i class="site-gy-74"></i><i class="site-gy-78"></i></span></span><em>report page</em></li>
+          </ul>
+        </div>
+        <figcaption id="cap-ask" class="sr-only">A question is typed: which builds failed this week? The answer comes back three ways, one after another: a spreadsheet filling in, a slide deck, and a report page with a small bar chart.</figcaption>
+      </figure>
     </div>
     <div>
       <ul class="site-formats">
@@ -164,6 +260,16 @@
     <div class="site-intro">
       <h2 id="h-teams">Built for teams.</h2>
       <p>Invite people. Give each a role.</p>
+      <figure class="site-anim site-anim-team" aria-labelledby="cap-team">
+        <div aria-hidden="true">
+          <ul class="site-people">
+            <li><span class="site-face">A</span><span class="site-person">Admin</span><em>active</em></li>
+            <li><span class="site-face">D</span><span class="site-person">Developer</span><em>active</em></li>
+            <li class="site-dim-72"><span class="site-face">C</span><span class="site-person">Contributor</span><span class="site-swap"><em class="site-out-70">up to 90 days</em><em class="site-in-74">access ended</em></span><span class="site-countdown"><i></i></span></li>
+          </ul>
+        </div>
+        <figcaption id="cap-team" class="sr-only">Three people on a team: an admin, a developer and a contributor. The contributor's time runs down, and when it runs out their access ends.</figcaption>
+      </figure>
     </div>
     <dl class="site-roles">
       <div><dt>Admin</dt><dd>Invites people, sets roles, manages credentials.</dd></div>
@@ -178,6 +284,18 @@
     <div class="site-intro">
       <h2 id="h-source">Open source.</h2>
       <p>All the code is public.</p>
+      <figure class="site-anim site-anim-git" aria-labelledby="cap-git">
+        <div class="site-git" aria-hidden="true">
+          <span class="site-git-line"></span>
+          <span class="site-git-dot site-in-06 site-git-1"></span>
+          <span class="site-git-dot site-in-18 site-git-2"></span>
+          <span class="site-git-dot site-in-30 site-git-3"></span>
+          <span class="site-git-dot site-in-42 site-git-4"></span>
+          <span class="site-git-dot site-in-54 site-git-5"></span>
+          <span class="site-git-tag">main</span>
+        </div>
+        <figcaption id="cap-git" class="sr-only">A line of commits on the main branch, adding up one by one.</figcaption>
+      </figure>
     </div>
     <div class="site-source">
       <a class="btn btn-secondary site-btn-lg" href="https://github.com/hatch-work/hatchyard" rel="noreferrer">github.com/hatch-work/hatchyard</a>
@@ -190,6 +308,13 @@
     <div class="site-intro">
       <h2 id="h-create">Create an account.</h2>
       <p>Accounts are by invite. Ask an admin for a link; it works once, for 7 days.</p>
+      <figure class="site-anim site-anim-invite" aria-labelledby="cap-invite">
+        <div aria-hidden="true">
+          <p class="site-link site-dim-66"><span class="site-link-name">Invite link</span><span class="site-swap"><em class="site-out-38">works for 7 days</em><em class="site-in-38"><b class="site-tick">✓</b> used</em></span></p>
+          <p class="site-link-note site-in-66">It can't be used again. An unused link stops working after 7 days.</p>
+        </div>
+        <figcaption id="cap-invite" class="sr-only">An invite link is used once to create an account. After that it can't be used again, and an unused link stops working after 7 days.</figcaption>
+      </figure>
     </div>
     <div class="site-end-actions">
       <p class="site-small">Already have an account?</p>

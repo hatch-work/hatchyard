@@ -737,6 +737,8 @@ type page struct {
 	// with Description as the meta and Open Graph description.
 	Landing     bool
 	Description string
+	// Home is what the homepage's pictures read from the product.
+	Home *homeView
 }
 
 // render executes a page into a buffer first, so a template error is a clean

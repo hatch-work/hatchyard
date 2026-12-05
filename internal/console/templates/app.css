@@ -1089,7 +1089,364 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 }
 @media (prefers-reduced-motion: reduce) {
   .site-diagram *, .site-diagram *::before { animation: none !important; }
+  .site-anim *, .site-anim *::before, .site-anim *::after { animation: none !important; }
 }
+
+
+/* Section pictures: one small story beside each section's text, in the
+   hero's language (the same cards, wires, ticks and linear timing) on a
+   10 s loop. As in the hero, the resting styles are the end of each story
+   and the keyframes play it from the start, so with reduced motion the
+   finished picture is what shows. Only opacity and transform move. */
+.site-anim {
+  --site-anim-loop: 10s;
+  margin: 0.75rem 0 0; max-width: 26rem;
+  padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius-xl);
+  background: var(--card); box-shadow: var(--shadow-xs);
+  font-size: var(--text-compact);
+}
+.site-anim > div { display: grid; gap: 0.75rem; }
+.site-anim em { font-style: normal; }
+.site-anim-head { margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; font-size: 0.75rem; font-weight: 600; }
+.site-anim-head > span + span { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; font-weight: 400; }
+.site-tick { color: var(--ok); font-weight: 600; }
+.site-swap { display: inline-grid; }
+.site-swap > * { grid-area: 1 / 1; justify-self: end; white-space: nowrap; }
+
+/* Templates: the Website template's parts arrive one by one and check off. */
+.site-blocks { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.375rem; }
+.site-blocks li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 1rem; align-items: center; gap: 0.5rem;
+  padding: 0.4375rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--background);
+}
+.site-blocks span { font-size: 0.75rem; font-weight: 600; }
+.site-blocks em { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
+.site-blocks .site-tick { justify-self: end; font-size: 0.75rem; }
+
+/* Your own server: the order's steps tick by, then the tools are inside. */
+.site-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4375rem; font-size: 0.75rem; }
+.site-steps li { display: grid; grid-template-columns: 1rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }
+.site-steps li::before {
+  content: ""; grid-area: 1 / 1; justify-self: center;
+  width: 0.5rem; height: 0.5rem; border: 1px solid color-mix(in oklab, var(--foreground) 35%, transparent); border-radius: 50%;
+}
+.site-steps .site-tick { grid-area: 1 / 1; width: 1rem; text-align: center; line-height: 1.2; background: var(--card); }
+.site-tiles {
+  list-style: none; margin: 0; padding: 0.75rem 0 0; border-top: 1px dashed var(--border);
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.375rem;
+}
+.site-tiles li {
+  padding: 0.375rem 0.25rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--background);
+  text-align: center; font-size: 0.6875rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* One door for your AI: the gateway as a node, wired to the tools. The
+   tool names come from the bundle manifests (landing.go). Three calls take
+   turns on a 10.5 s loop: each drops from the assistant into the gateway,
+   runs out along one wire and comes back ok. */
+.site-ai { --site-ai-loop: 10.5s; grid-column: 1 / -1; justify-self: center; width: 100%; max-width: 56rem; margin: 1rem 0 0; padding: 1.5rem; }
+.site-ai-canvas { display: grid; grid-template-columns: 15rem 5rem minmax(0, 1fr); height: 22rem; }
+.site-ai-left { display: grid; grid-template-rows: 1fr auto 1fr; }
+.site-ai-top { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+.site-ai-you {
+  margin: 0; padding: 0.25rem 0.625rem; border: 1px dashed color-mix(in oklab, var(--foreground) 30%, transparent); border-radius: 999px;
+  background: var(--background); font-size: 0.75rem; font-weight: 500;
+}
+.site-ai-down { position: relative; width: 1px; height: 1.75rem; background: color-mix(in oklab, var(--foreground) 22%, transparent); }
+.site-ai-call {
+  position: absolute; left: -2.5px; top: 0; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--foreground); opacity: 0;
+}
+.site-ai-gate {
+  position: relative; display: grid; gap: 0.5rem; padding: 1rem;
+  border-radius: var(--radius-lg); background: var(--primary); color: var(--primary-foreground);
+}
+.site-ai-gate::after, .site-ai-node::before {
+  content: ""; position: absolute; top: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%;
+  background: var(--card); border: 1.5px solid color-mix(in oklab, var(--foreground) 45%, transparent); box-sizing: border-box;
+}
+.site-ai-gate::after { right: -5px; border-color: var(--primary); }
+.site-ai-node::before { left: -5px; }
+.site-ai-title { font-size: var(--text-compact); font-weight: 600; letter-spacing: -0.01em; }
+.site-ai-key {
+  justify-self: start; padding: 0 0.4375rem; border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--primary-foreground) 25%, transparent);
+  color: color-mix(in oklab, var(--primary-foreground) 75%, transparent);
+  font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.6;
+}
+.site-ai-log {
+  display: grid; padding-top: 0.5rem; border-top: 1px solid color-mix(in oklab, var(--primary-foreground) 15%, transparent);
+  font-family: var(--font-mono); font-size: 0.6875rem; line-height: 1.45; overflow-wrap: anywhere;
+}
+.site-ai-log > span { grid-area: 1 / 1; opacity: 0; }
+.site-ai-log b { font-weight: 400; color: color-mix(in oklab, var(--primary-foreground) 55%, transparent); }
+.site-ai-wires { display: block; width: 100%; height: 100%; overflow: visible; }
+.site-ai-wires path { fill: none; stroke-width: 1.5; }
+.site-ai-wire { stroke: color-mix(in oklab, var(--foreground) 22%, transparent); }
+.site-ai-lit { stroke: color-mix(in oklab, var(--foreground) 65%, transparent); opacity: 0; }
+.site-ai-wires .site-ai-pulse { stroke: var(--foreground); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 0.16 2; stroke-dashoffset: -1; opacity: 0; }
+.site-ai-nodes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-rows: repeat(4, minmax(0, 1fr)); }
+.site-ai-nodes li { display: grid; align-content: center; padding: 0.375rem 0; }
+.site-ai-node {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.375rem 0.5rem;
+  padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--background);
+}
+.site-ai-badge {
+  display: grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: var(--radius-sm);
+  background: var(--muted); font-size: 0.6875rem; font-weight: 600;
+}
+.site-ai-ok { color: var(--ok); font-family: var(--font-mono); font-size: 0.625rem; opacity: 0; }
+.site-ai-tools { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.25rem; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.6; }
+.site-ai-tools code {
+  padding: 0 0.3125rem; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--muted); color: var(--foreground); font-family: inherit; font-size: inherit;
+}
+.site-ai-ring {
+  position: absolute; inset: -1px; border: 1px solid color-mix(in oklab, var(--foreground) 55%, transparent);
+  border-radius: inherit; opacity: 0; pointer-events: none;
+}
+/* With no motion the last call is what shows. */
+.site-ai-k.site-ai-c2, .site-ai-lit.site-ai-c2, .site-ai-ring.site-ai-c2, .site-ai-ok.site-ai-c2 { opacity: 1; }
+.site-ai-call { animation: site-ai-call calc(var(--site-ai-loop) / 3) linear infinite both; }
+.site-ai-k { animation: site-ai-k var(--site-ai-loop) linear infinite both; }
+.site-ai-pulse { animation: site-ai-pulse var(--site-ai-loop) linear infinite both; }
+.site-ai-lit, .site-ai-ring, .site-ai-ok { animation: site-ai-lit var(--site-ai-loop) linear infinite both; }
+.site-ai-c1 { animation-delay: calc(var(--site-ai-loop) / 3); }
+.site-ai-c2 { animation-delay: calc(var(--site-ai-loop) * 2 / 3); }
+/* One call's third of the loop: 0-5% the drop into the gateway, 6-15% out
+   along the wire, 16-30% the tool lit and ok, then the next call. */
+@keyframes site-ai-call {
+  0% { opacity: 0; transform: translateY(0); }
+  2% { opacity: 1; transform: translateY(0); }
+  14% { opacity: 1; transform: translateY(calc(1.75rem - 6px)); }
+  16%, 100% { opacity: 0; transform: translateY(calc(1.75rem - 6px)); }
+}
+@keyframes site-ai-k {
+  0%, 5% { opacity: 0; transform: translateY(3px); }
+  7%, 30% { opacity: 1; transform: none; }
+  32%, 100% { opacity: 0; transform: none; }
+}
+@keyframes site-ai-pulse {
+  0%, 6% { opacity: 0; stroke-dashoffset: 0.16; }
+  7% { opacity: 1; stroke-dashoffset: 0.16; }
+  15% { opacity: 1; stroke-dashoffset: -1; }
+  16%, 100% { opacity: 0; stroke-dashoffset: -1; }
+}
+@keyframes site-ai-lit {
+  0%, 13% { opacity: 0; }
+  16%, 29% { opacity: 1; }
+  32%, 100% { opacity: 0; }
+}
+
+/* Your data, backed up: a snapshot each hour, one more before an upgrade. */
+.site-lock {
+  position: relative; display: inline-block; width: 0.5rem; height: 0.4375rem; margin: 0.25rem 0.3125rem 0 0;
+  border-radius: 1px; background: currentColor; vertical-align: -0.0625rem;
+}
+.site-lock::before {
+  content: ""; position: absolute; left: 0.0625rem; right: 0.0625rem; bottom: 100%; height: 0.25rem;
+  border: 1.5px solid currentColor; border-bottom: 0; border-radius: 0.25rem 0.25rem 0 0;
+}
+.site-time { position: relative; height: 4rem; margin: 0 0.5rem; }
+.site-time-line, .site-time-fill { position: absolute; left: 0; right: 0; top: 1.75rem; height: 1px; background: color-mix(in oklab, var(--foreground) 15%, transparent); }
+.site-time-fill { background: color-mix(in oklab, var(--foreground) 55%, transparent); transform-origin: left center; animation: site-time-fill var(--site-anim-loop) linear infinite both; }
+.site-snap {
+  position: absolute; top: calc(1.75rem - 4px); width: 9px; height: 9px; margin-left: -4.5px;
+  border-radius: 2px; background: var(--foreground); box-sizing: border-box;
+}
+.site-snap-pre { background: var(--card); border: 1.5px solid var(--foreground); }
+.site-upgrade { position: absolute; left: 68.2%; top: 0.25rem; height: 2.5rem; border-left: 1px dashed color-mix(in oklab, var(--foreground) 45%, transparent); }
+.site-upgrade em { position: absolute; right: 0.375rem; top: -0.125rem; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; white-space: nowrap; }
+.site-hour { position: absolute; top: 2.5rem; transform: translateX(-50%); color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
+.site-at-1 { left: 4.5%; }
+.site-at-2 { left: 27.3%; }
+.site-at-3 { left: 50%; }
+.site-at-pre { left: 63.6%; }
+.site-at-4 { left: 72.7%; }
+.site-at-5 { left: 95.5%; }
+/* The line reaches each snapshot as it appears: 2% to 90% of the loop. */
+@keyframes site-time-fill {
+  0%, 2% { opacity: 1; transform: scaleX(0); }
+  90%, 96% { opacity: 1; transform: scaleX(1); }
+  98% { opacity: 0; transform: scaleX(1); }
+  99% { opacity: 0; transform: scaleX(0); }
+  100% { opacity: 1; transform: scaleX(0); }
+}
+
+/* Ask: the question types itself, then three answers arrive. A cover
+   slides off the text one letter at a time (the text is monospaced). */
+.site-q {
+  margin: 0; justify-self: start; max-width: 100%; padding: 0.375rem 0.75rem;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--muted);
+  font-family: var(--font-mono); font-size: 0.6875rem;
+}
+.site-q-text { position: relative; display: inline-block; overflow: hidden; white-space: nowrap; vertical-align: top; }
+.site-q-cover {
+  position: absolute; inset: 0; background: var(--muted); box-shadow: inset 1px 0 0 var(--foreground);
+  transform: translateX(100%); animation: site-type var(--site-anim-loop) linear infinite both;
+}
+@keyframes site-type {
+  0%, 4% { transform: translateX(0); animation-timing-function: steps(29, end); }
+  24%, 96% { transform: translateX(100%); animation-timing-function: step-end; }
+  100% { transform: translateX(0); }
+}
+.site-outs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.site-outs li { display: grid; gap: 0.375rem; justify-items: center; }
+.site-outs em { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
+.site-pic {
+  display: grid; width: 100%; height: 4.5rem; padding: 0.5rem; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--background);
+}
+.site-sheet { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 3px; }
+.site-sheet i { border-radius: 1px; background: color-mix(in oklab, var(--foreground) 14%, transparent); }
+.site-sheet i:nth-child(-n+3) { background: color-mix(in oklab, var(--foreground) 40%, transparent); }
+.site-slide { align-content: center; gap: 5px; }
+.site-slide i { height: 5px; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 25%, transparent); transform-origin: left center; }
+.site-slide i:nth-child(1) { width: 60%; background: color-mix(in oklab, var(--foreground) 65%, transparent); }
+.site-slide i:nth-child(2) { width: 85%; }
+.site-slide i:nth-child(3) { width: 45%; }
+.site-report { grid-template-rows: auto minmax(0, 1fr); gap: 5px; }
+.site-report-title { height: 4px; width: 55%; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 60%, transparent); }
+.site-chart { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid color-mix(in oklab, var(--foreground) 25%, transparent); }
+.site-chart i { flex: 1; background: color-mix(in oklab, var(--foreground) 30%, transparent); transform-origin: bottom center; }
+.site-chart i:nth-child(1) { height: 45%; }
+.site-chart i:nth-child(2) { height: 85%; background: color-mix(in oklab, var(--foreground) 70%, transparent); }
+.site-chart i:nth-child(3) { height: 30%; }
+.site-chart i:nth-child(4) { height: 55%; }
+
+/* Teams: three roles; the contributor's time runs out and the row greys. */
+.site-people { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.375rem; }
+.site-people li {
+  position: relative; display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: center; gap: 0.625rem;
+  padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--background);
+}
+.site-people li:last-child { padding-bottom: 0.75rem; }
+.site-face { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--muted); font-size: 0.6875rem; font-weight: 600; }
+.site-person { font-size: 0.75rem; font-weight: 600; }
+.site-people em { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
+.site-countdown { position: absolute; left: 2.875rem; right: 0.75rem; bottom: 0.375rem; height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 10%, transparent); }
+.site-countdown i {
+  display: block; height: 100%; border-radius: inherit; background: color-mix(in oklab, var(--foreground) 55%, transparent);
+  transform-origin: left center; transform: scaleX(0); animation: site-countdown var(--site-anim-loop) linear infinite both;
+}
+@keyframes site-countdown {
+  0%, 8% { opacity: 1; transform: scaleX(1); }
+  70%, 96% { opacity: 1; transform: scaleX(0); }
+  98% { opacity: 0; transform: scaleX(0); }
+  99% { opacity: 0; transform: scaleX(1); }
+  100% { opacity: 1; transform: scaleX(1); }
+}
+
+/* Open source: a short line of commits on main, drawn once a loop. */
+.site-anim-git { max-width: 20rem; padding: 0.75rem 1rem; }
+.site-git { position: relative; height: 2rem; margin-left: 0.375rem; }
+.site-git-line {
+  position: absolute; left: 0; right: 3rem; top: calc(50% - 0.75px); height: 1.5px;
+  background: color-mix(in oklab, var(--foreground) 45%, transparent);
+  transform-origin: left center; animation: site-git-line var(--site-anim-loop) linear infinite both;
+}
+.site-git-dot {
+  position: absolute; top: calc(50% - 5px); width: 10px; height: 10px; margin-left: -5px; box-sizing: border-box;
+  border-radius: 50%; background: var(--card); border: 1.5px solid var(--foreground);
+}
+.site-git-1 { left: 0; }
+.site-git-2 { left: calc(25% - 0.75rem); }
+.site-git-3 { left: calc(50% - 1.5rem); }
+.site-git-4 { left: calc(75% - 2.25rem); }
+.site-git-5 { left: calc(100% - 3rem); background: var(--foreground); }
+.site-git-tag {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  padding: 0 0.4375rem; border: 1px solid var(--border); border-radius: 999px; background: var(--muted);
+  font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.6;
+}
+@keyframes site-git-line {
+  0%, 6% { opacity: 1; transform: scaleX(0); }
+  54%, 96% { opacity: 1; transform: scaleX(1); }
+  98% { opacity: 0; transform: scaleX(1); }
+  99% { opacity: 0; transform: scaleX(0); }
+  100% { opacity: 1; transform: scaleX(0); }
+}
+
+/* Create an account: an invite link is used once, then no longer works. */
+.site-anim-invite { max-width: 22rem; }
+.site-link {
+  margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem;
+  padding: 0.5rem 0.875rem; border: 1px solid var(--border); border-radius: 999px; background: var(--background); font-size: 0.75rem;
+}
+.site-link-name { font-weight: 600; }
+.site-link em { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
+.site-link-note { margin: 0; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1.5; }
+
+/* The step classes: site-in-N shows a part at N% of the loop, site-lit-N
+   brings a dimmed part up, site-out-N and site-dim-N take one away or grey
+   it, site-gx-N and site-gy-N grow a bar. Each holds the finished picture
+   to about 94%, then resets for the next loop. */
+.site-dim-66 { opacity: 0.45; animation: site-dim-66 var(--site-anim-loop) linear infinite both; }
+@keyframes site-dim-66 { 0%, 66% { opacity: 1; } 69%, 94% { opacity: 0.45; } 98%, 100% { opacity: 1; } }
+.site-dim-72 { opacity: 0.45; animation: site-dim-72 var(--site-anim-loop) linear infinite both; }
+@keyframes site-dim-72 { 0%, 72% { opacity: 1; } 75%, 94% { opacity: 0.45; } 98%, 100% { opacity: 1; } }
+.site-gx-50 { animation: site-gx-50 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gx-50 { 0%, 50% { transform: scaleX(0); } 56%, 98% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+.site-gx-54 { animation: site-gx-54 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gx-54 { 0%, 54% { transform: scaleX(0); } 60%, 98% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+.site-gx-58 { animation: site-gx-58 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gx-58 { 0%, 58% { transform: scaleX(0); } 64%, 98% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+.site-gy-66 { animation: site-gy-66 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gy-66 { 0%, 66% { transform: scaleY(0); } 72%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
+.site-gy-70 { animation: site-gy-70 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gy-70 { 0%, 70% { transform: scaleY(0); } 76%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
+.site-gy-74 { animation: site-gy-74 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gy-74 { 0%, 74% { transform: scaleY(0); } 80%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
+.site-gy-78 { animation: site-gy-78 var(--site-anim-loop) linear infinite both; }
+@keyframes site-gy-78 { 0%, 78% { transform: scaleY(0); } 84%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
+.site-in-06 { animation: site-in-06 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-06 { 0%, 6% { opacity: 0; transform: translateY(4px); } 9%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-14 { animation: site-in-14 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-14 { 0%, 14% { opacity: 0; transform: translateY(4px); } 17%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-18 { animation: site-in-18 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-18 { 0%, 18% { opacity: 0; transform: translateY(4px); } 21%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-22 { animation: site-in-22 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-22 { 0%, 22% { opacity: 0; transform: translateY(4px); } 25%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-26 { animation: site-in-26 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-26 { 0%, 26% { opacity: 0; transform: translateY(4px); } 29%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-30 { animation: site-in-30 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-30 { 0%, 30% { opacity: 0; transform: translateY(4px); } 33%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-34 { animation: site-in-34 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-34 { 0%, 34% { opacity: 0; transform: translateY(4px); } 37%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-38 { animation: site-in-38 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-38 { 0%, 38% { opacity: 0; transform: translateY(4px); } 41%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-42 { animation: site-in-42 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-42 { 0%, 42% { opacity: 0; transform: translateY(4px); } 45%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-46 { animation: site-in-46 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-46 { 0%, 46% { opacity: 0; transform: translateY(4px); } 49%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-50 { animation: site-in-50 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-50 { 0%, 50% { opacity: 0; transform: translateY(4px); } 53%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-54 { animation: site-in-54 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-54 { 0%, 54% { opacity: 0; transform: translateY(4px); } 57%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-58 { animation: site-in-58 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-58 { 0%, 58% { opacity: 0; transform: translateY(4px); } 61%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-62 { animation: site-in-62 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-62 { 0%, 62% { opacity: 0; transform: translateY(4px); } 65%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-66 { animation: site-in-66 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-66 { 0%, 66% { opacity: 0; transform: translateY(4px); } 69%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-74 { animation: site-in-74 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-74 { 0%, 74% { opacity: 0; transform: translateY(4px); } 77%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-in-86 { animation: site-in-86 var(--site-anim-loop) linear infinite both; }
+@keyframes site-in-86 { 0%, 86% { opacity: 0; transform: translateY(4px); } 89%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
+.site-lit-06 { animation: site-lit-06 var(--site-anim-loop) linear infinite both; }
+@keyframes site-lit-06 { 0%, 6% { opacity: 0.35; } 9%, 94% { opacity: 1; } 98%, 100% { opacity: 0.35; } }
+.site-lit-22 { animation: site-lit-22 var(--site-anim-loop) linear infinite both; }
+@keyframes site-lit-22 { 0%, 22% { opacity: 0.35; } 25%, 94% { opacity: 1; } 98%, 100% { opacity: 0.35; } }
+.site-lit-38 { animation: site-lit-38 var(--site-anim-loop) linear infinite both; }
+@keyframes site-lit-38 { 0%, 38% { opacity: 0.35; } 41%, 94% { opacity: 1; } 98%, 100% { opacity: 0.35; } }
+.site-lit-58 { animation: site-lit-58 var(--site-anim-loop) linear infinite both; }
+@keyframes site-lit-58 { 0%, 58% { opacity: 0.35; } 61%, 94% { opacity: 1; } 98%, 100% { opacity: 0.35; } }
+.site-out-38 { opacity: 0; animation: site-out-38 var(--site-anim-loop) linear infinite both; }
+@keyframes site-out-38 { 0%, 38% { opacity: 1; } 41%, 97% { opacity: 0; } 100% { opacity: 1; } }
+.site-out-50 { opacity: 0; animation: site-out-50 var(--site-anim-loop) linear infinite both; }
+@keyframes site-out-50 { 0%, 50% { opacity: 1; } 53%, 97% { opacity: 0; } 100% { opacity: 1; } }
+.site-out-70 { opacity: 0; animation: site-out-70 var(--site-anim-loop) linear infinite both; }
+@keyframes site-out-70 { 0%, 70% { opacity: 1; } 73%, 97% { opacity: 0; } 100% { opacity: 1; } }
 
 /* See it work: a box the video's shape, so nothing moves when it loads. */
 .site-demo { display: grid; gap: 1.5rem; }
@@ -1144,7 +1501,26 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   .site-split { gap: 1.5rem; }
   .site-nav-link { display: none; }
 }
+/* Narrow screens: the gateway picture stands up, the tools in a column
+   under the gateway, joined by one short wire. */
+@media (max-width: 720px) {
+  .site-ai { padding: 1rem; }
+  .site-ai-canvas { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .site-ai-left { grid-template-rows: auto auto; }
+  .site-ai-wires { display: none; }
+  .site-ai-gate::after { right: auto; left: calc(50% - 5px); top: auto; bottom: -5px; }
+  .site-ai-nodes { position: relative; grid-template-rows: none; gap: 0.5rem; margin-top: 1.5rem; }
+  .site-ai-nodes::before {
+    content: ""; position: absolute; left: 50%; top: -1.5rem; height: 1.5rem;
+    border-left: 1px solid color-mix(in oklab, var(--foreground) 22%, transparent);
+  }
+  .site-ai-nodes li { padding: 0; }
+  .site-ai-node::before { left: calc(50% - 5px); top: -5px; }
+  .site-ai-nodes li + li .site-ai-node::before { display: none; }
+}
 @media (max-width: 560px) {
+  .site-anim { max-width: none; }
+  .site-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .site-wrap { padding: 0 1.25rem; }
   .site-head-row { height: 56px; }
   .site-head-btn { padding: 0 0.625rem; }
