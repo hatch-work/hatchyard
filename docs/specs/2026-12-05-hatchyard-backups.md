@@ -68,7 +68,14 @@ For our Spaces account, the console makes one key per stack scoped to that stack
 - Kopia was the other candidate: also encrypted and deduplicated, a faster engine and usable as a Go library. We chose restic because its format is older, more widely restored from, and simpler to explain to a customer who wants to check our work. Kopia as a library would put a large dependency in every Hatchyard binary.
 - Cost if wrong: switching tools means a new repository; old snapshots stay readable with restic until they expire.
 
-Restic pods run as a non-root user (65532) with a read-only root, no service account token, all capabilities dropped and the RuntimeDefault seccomp profile. A pod that reads an app's volume runs as the app's own uid (the recipe's `run.user`), so it can read what the app wrote and nothing it could not; for an app that runs as root, so does its backup pod (shown on the Backups page). A NetworkPolicy lets backup pods reach only cluster DNS and the target's addresses on port 443, resolved when each run starts.
+Every backup pod runs with a read-only root, no service account token, all capabilities dropped and the RuntimeDefault seccomp profile. There are two kinds, and **the restic key and the bucket's keys never leave the backup namespace**:
+- **Session pods**, in `hatchyard-backups` only. They hold the keys (from the backup Secret, as environment) and run as 65532. They do nothing on their own (`sleep`); the agent runs restic in them with Kubernetes exec, and restic's input and output go through the API server to the agent, never through logs.
+- **File pods**, in the item's own namespace (an app's or a tool's). They mount the item's claims (read-only for a backup, writable for a restore), hold no secret at all, have no network (a NetworkPolicy with no rules), and run as the app's own uid (the recipe's `run.user`), so they read what the app wrote and nothing it could not; for an app that runs as root, so do they (shown on the Backups page). They only run `tar`: `tar -c` for a backup, `tar -x` for a restore. The agent pipes one into the other: file pod's tar into the session pod's `restic backup --stdin`, or `restic dump` into the file pod's `tar -x`.
+
+**The backup namespace is fenced.** Before each round the agent makes it so: the namespace enforces Pod Security `restricted`; every Role and RoleBinding in it is deleted (Hatchyard needs none there: the agent works with its own cluster role); every pod that is not one of ours is deleted; and a NetworkPolicy denies all traffic to and from every pod in it. Then the agent asks the API server (SubjectAccessReview) whether any service account outside the trusted namespaces (`kube-system`, `kube-public`, `kube-node-lease`, `hatchyard`, `argocd`, `hatchyard-backups`) may read, list or watch Secrets there, or create pods, exec or attach into pods, create workloads (Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs) or RoleBindings there. If any may (Jenkins's service account through a ClusterRoleBinding, say), backups stop with a plain message naming it, because that account could read the keys. ArgoCD is trusted because it already runs every app's manifests with cluster-wide rights; a compromised ArgoCD is a compromised box either way.
+
+**Egress, exactly.** While a round runs, one extra NetworkPolicy in `hatchyard-backups` lets the session pods open TCP connections to the target's port (443, or the endpoint's own port) on the IP addresses the bucket's host name resolved to when this round started, and nothing else: no DNS (the session pods get the host name pinned to those addresses with `hostAliases`, so restic never looks it up), no other port, no other address. The policy is deleted when the round ends, and the fence's deny-all is all that is left. The host is resolved again at every round, so a provider that moves its addresses is followed. If the host resolves to a private, loopback, link-local, carrier-grade NAT or other non-public address, the round stops with a plain message ("the backup storage address … is not on the public internet") rather than opening a path into the box's own network.
+- What this does not stop: storage providers share their addresses between customers, so a session pod could in principle reach another bucket on the same addresses. NetworkPolicy works on addresses and ports, not on host names or buckets, so it cannot tell them apart. The keys a session pod holds only open our bucket, and only restic runs in it, so this matters only if restic itself were subverted. A small egress proxy that allows only the bucket's host name (and checks TLS's server name) is later work.
 
 **Ruling B4:** the agent on the box drives backups, not a CronJob.
 - Why: hook backups stream from `exec` in the app's pod into restic's stdin. That needs the Kubernetes API, which the agent already has and backup pods must not. One process also owns the schedule, the pre-upgrade snapshots and the status report, so they cannot race.
@@ -81,6 +88,11 @@ Restic pods run as a non-root user (65532) with a read-only root, no service acc
 - Cost if wrong: if the admin loses their copy and the console is gone too, the backups are unreadable. That is the price of nobody else being able to read them. The setup output and the Backups page say this in plain words.
 
 The gateway's master key is inside the gateway item's snapshot, so it is protected by the repository key. A restore onto a new box brings the master key with it, which is what lets the restored gateway open its stored tokens.
+- What that protects against, and what not: the repository key also sits on the box (in the backup Secret), so the master key in the backups is under a key stored on the same box. That protects against losing the disk or the droplet, not against someone who takes over the box: they can read the master key from its own Secret anyway. The mitigation is that the repository key is shown once and kept off the box by the admin and the console; a later setting lets the admin remove it from the box (backups then wait for the key to be given again), for teams who want that trade.
+
+**Setup checks before it saves.** `hatchyard backup setup` first tries the key against the bucket: with a temporary Secret it runs `restic cat config` in a session pod. No repository yet: it makes one (`restic init`). A repository the key opens: it is used. A repository the key does not open (`--key-file` with the wrong key, or a bucket that holds another stack's backups): setup stops with "the key does not open the backups already in this bucket. Nothing was changed.", the temporary Secret is deleted, and the real backup Secret is left as it was. Running setup again on a box that is already set up, without `--key-file`, would make a new key and lose the way into the old backups, so it is refused unless the admin passes `--replace`.
+
+**Stack id.** Setup makes a stable stack id (kept in the backup Secret, reported to the gateway, and kept with the sealed key in the console). Every snapshot is tagged with it (restic's `--host`), so snapshots stay findable when the stack moves to a new box with a new install id. On a new box, `hatchyard backup list --from-stack <id>` lists the old stack's snapshots and `hatchyard backup restore <item> --from-stack <id> [--from-item <old item>] --snapshot <id> --yes` restores from them. The Backups page shows the stack id beside the key fingerprint.
 
 ## 6. Schedule, retention and automatic snapshots
 **Ruling B6:** every item is backed up every hour. Kept: every hourly snapshot for 48 hours, one a day for 30 days, one a week for 12 weeks (`restic forget --keep-hourly 48 --keep-daily 30 --keep-weekly 12 --group-by host,tags`), pruned once a day. Each stack's minute past the hour comes from its install id, so a thousand stacks do not all write at :00.
@@ -91,8 +103,11 @@ Automatic snapshots, tagged `reason=pre-upgrade` or `reason=pre-remove`:
 - Before an app is upgraded, and before it is removed. A failed snapshot **stops a purge** (the data would be gone) and **stops an upgrade** of an app whose recipe sets `upgrade.backup: true` (Postgres does). A plain remove goes ahead, because its volumes stay 7 days.
 - Before a platform tool is upgraded or purged, the same rules.
 - With no backup target set, the agent logs "Backups are not set up on this stack, so no copy was taken first" and goes on, so a stack without backups behaves as it does today.
+- When the backup settings cannot even be read (the cluster does not answer, say), a purge of a platform tool from the CLI stops: "Could not check backups, so nothing was deleted." `hatchyard remove <tool> --purge --no-backup` deletes without a copy first, and says that once deleted the data is gone unless an older backup holds it.
 
-Snapshots named by `pre-*` reasons are kept by the same policy; restic counts them as hourly snapshots like any other.
+Snapshots named by `pre-*` reasons are kept by the same policy; restic counts them as hourly snapshots like any other. A purged app's `pre-remove` snapshot is kept by retention like the rest (up to 12 weeks), then dropped.
+
+**A backup counts as good only if it looks right.** A snapshot of 0 bytes is a failed backup. One under 10% of the size of the item's last good backup is recorded as failed ("much smaller than the last good one") and does not move "Last good backup", unless the admin runs `hatchyard backup now <item> --accept-small` to say the app really shrank. Pre-upgrade, pre-remove and pre-restore snapshots are kept whatever their size, since the action they protect has to go ahead. A backup that failed after restic saved a snapshot has that snapshot forgotten; if forgetting it fails too, its id is remembered, it is never listed for a restore, and the next round forgets it. The gateway's database copy is checked for length (the stream must carry exactly the bytes the gateway said) and for the SQLite header before it is saved.
 
 ## 7. Storage on the box
 **Ruling B7:** the StorageClass stays `local-path` with `reclaimPolicy: Delete` for now. We do not install a `Retain` class in phase 1.
@@ -103,18 +118,29 @@ Snapshots named by `pre-*` reasons are kept by the same policy; restic counts th
 ## 8. Restore
 Three sizes, one engine:
 1. **One file or one table.** `hatchyard backup list <item>` shows snapshots; `hatchyard backup restore <item> --snapshot <id> --to-file <path>` writes the dump (or a tar of the files) to the box for the admin to open. No app changes.
-2. **One app.** `hatchyard backup restore <item> [--snapshot <id>] --yes`, or **Restore** on the console's Backups page (admins only). A hook item: restic `dump` streams into the recipe's restore command in the running app. A files item: the app is scaled to zero, a restore pod (as the app's uid) restores the snapshot over its volumes with `--delete`, and the app is scaled back up. Before overwriting anything, a fresh `reason=pre-restore` snapshot is taken, so a restore can be undone.
+2. **One app.** `hatchyard backup restore <item> --snapshot <id> --yes`, or **Restore** on the console's Backups page (admins only). A hook item: restic `dump` streams into the recipe's restore command in the running app. A files item: the app is scaled to zero, a file pod (as the app's uid, no secrets, no network) unpacks the snapshot's tar over its volumes, and the app is scaled back up. Before overwriting anything, a fresh `reason=pre-restore` snapshot is taken, so a restore can be undone.
+
+**Always a snapshot someone picked.** A restore never means "the newest": the CLI needs `--snapshot` (a full id, or a unique prefix of at least 8 characters), and the console sends the full 64-character id of one the admin chose from a list. The console lists each item's snapshots with their time, size and why they were taken (hourly, by hand, before an upgrade, before a delete), marks the last good one, and lists the copies taken just before a restore separately, under "Copies taken just before a restore", so undoing a restore is a choice and not an accident. The console only queues a snapshot the stack lists for that item right now; the gateway refuses a restore without a full id; the agent checks again that the snapshot belongs to the item and holds the file it expects. Refused restores are audited too.
+
+**Nothing is deleted on a files restore.** The tar is unpacked over the volumes, only the paths the item backs up are written, and nothing else is touched: paths the backup leaves out (Jenkins's build history and logs, workspaces, caches) stay as they are, and files the app made since the snapshot stay too. That is the safe side; a restore that deletes is easy to get wrong in the one case it matters. An app that needs an exact copy can be removed with its data and restored into a fresh volume.
+
+**If the app cannot be stopped, nothing is restored.** A files restore scales the app's workloads to zero first. If that fails, the restore stops ("could not stop … for the restore, so nothing was restored and it is started again") and whatever was scaled down is scaled back up. Scaling back up runs in a deferred step that runs whatever happens: after a good restore, a failed one or a cancelled one.
 3. **The whole stack**, which is section 9.
 
 **Ruling B8:** restore is admin-only, audited on both sides, and goes through the gateway's install queue as `{kind: backup, action: restore}`.
 - Why: the queue already gives one request at a time, leases, progress, the agent's check-then-run and an audit row. The console audits who asked; the gateway audits which key queued it.
-- Cost if wrong: a restore waits behind a running install. That is the right order.
+- Cost if wrong: a restore waits behind a running install. That is the right order. The other way round holds too: the hourly round runs between queue requests, so a large backup delays the next queued install by as long as it takes.
+
+Notes on what phase 1 does not do:
+- Postgres dumps only the app's own database (`$POSTGRES_DB`), not other databases a person made by hand in the same server, nor roles.
+- Gitea's dump is Gitea's own and not a cut taken at one instant across the repositories and the database; a push during the dump can land in one and not the other. Gitea documents the same.
+- The console takes the key with the stack's operator key; any operator key of that stack can take it, once. Narrowing that to a key made for the console alone is phase 2.
 
 ## 9. Moving a stack (migration)
 `hatchyard stack export` and `hatchyard stack import` are backup and restore with a manifest.
 
 **Own server to own server** (or "my droplet died"):
-1. On the new box: `hatchyard up` as usual, then `hatchyard backup setup --target <file> --key <the repository key>` (an existing repository is opened, not made).
+1. On the new box: `hatchyard up` as usual, then `hatchyard backup setup --target <file> --key-file <file with the repository key>` (an existing repository is opened, not made), then `hatchyard backup list --from-stack <old stack id>`.
 2. `hatchyard stack import --from <old stack id>`: restores the gateway item first (database and master key; the gateway restarts on them), then the platform tools in order (registry, Gitea, Jenkins, ArgoCD), then every app record's namespace and volumes, then queues a deploy of every app. Each app's recipe digest is checked against the binary, as on any install.
 3. DNS cutover: the console shows the new box's address. With a domain on our DNS, the console moves the records; with the customer's own, the page lists the records to change. Old and new run side by side until the person says the new one is right.
 
@@ -142,7 +168,7 @@ Then the DNS cutover as above, and the shared org is archived (read-only) for 30
 - `hatchyard backup setup | now | list | restore | status`.
 - The console's **Backups** page for each stack: last good backup per item, the next run, the last test restore, and a Restore button for admins.
 
-**Ruling B10:** a backup nobody restored is not a backup. Once a week the agent restores each item's latest snapshot into a scratch pod with `restic restore --verify`, and runs `restic check --read-data-subset 5%` on the repository. The Backups page shows "Last test restore" per item; a failure there is shown like a failed backup.
+**Ruling B10:** a backup nobody restored is not a backup. Once a week the agent reads back each item's last good snapshot in full (`restic dump`, streamed through the agent, never to disk), checks that it is a whole tar (and for the gateway, that it holds a SQLite database and the master key), and runs `restic check --read-data-subset 5%` on the repository. The Backups page shows "Last test restore" per item; a failure there is shown like a failed backup.
 - Phase 2: hook items get a real restore into a scratch app (a throwaway Postgres in a `hatchyard-backup-check` namespace that loads the dump and answers a query), not only a byte check.
 - Cost if wrong: weekly is a week of silent breakage at worst; the schedule tightens if we see it happen.
 
@@ -151,9 +177,10 @@ Not built yet (phases 2 and 3): `stack export`/`import`, shared-plan export, the
 ## 11. Security summary
 - Data is encrypted on the box before it leaves, with a key the customer and the console hold. We cannot read customer backups in our own Spaces account.
 - Target credentials live in one Kubernetes Secret on the box. Never in the console database, never printed, never logged; the CLI reads the file and does not echo it.
-- Backup pods: pinned image, non-root unless the app is root, read-only root, no API token, egress only to DNS and the target.
-- No shell on our side with anything a person typed: commands are argument lists from reviewed recipes, item ids are checked against a pattern, snapshot ids against `^[0-9a-f]{8,64}$`.
-- Restore: admins only in the console, `--yes` on the CLI, audited in the console and the gateway, and preceded by a snapshot so it can be undone.
+- The restic key and the bucket's keys never leave `hatchyard-backups`: only session pods there hold them. File pods in app namespaces hold no secret and have no network. The namespace is fenced (Pod Security restricted, no Roles or RoleBindings, no foreign pods, deny-all traffic) and backups stop if any service account outside the trusted namespaces could read its Secrets or start pods there.
+- Backup pods: pinned image, non-root unless the app is root, read-only root, no API token. Egress only while a round runs, only TCP to the bucket's addresses resolved for that round, no DNS, and never to a private address.
+- No shell on our side with anything a person typed: commands are argument lists from reviewed recipes, item ids are checked against a pattern, snapshot ids against `^[0-9a-f]{8,64}$` (full 64 characters from the console and the gateway).
+- Restore: admins only in the console, `--yes` on the CLI, always of a snapshot someone picked, audited in the console (refusals too) and the gateway, and preceded by a snapshot so it can be undone.
 
 ## 12. Open questions for the owner
 - Spaces account: one bucket for all stacks with per-stack keys and prefixes, or one bucket per stack (simpler policies, bucket limits apply)?
