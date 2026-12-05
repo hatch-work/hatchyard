@@ -87,7 +87,7 @@
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-templates">Pick a template. Get a working project.</h2>
-      <p>Two today: <strong>Website</strong> and <strong>Web app with a database</strong>. <a href="/marketplace">See every template, app and tool in the marketplace</a>, with the AI tools each one adds.</p>
+      <p>Today: {{range $i, $t := .Home.Templates}}{{if $i}}, {{end}}<a href="{{$t.Href}}">{{$t.Title}}</a>{{end}}. <a href="/marketplace">See every template, app and tool in the marketplace</a>, with the AI tools each one adds.</p>
       <figure class="site-anim site-anim-tpl" aria-labelledby="cap-tpl">
         <div aria-hidden="true">
           <p class="site-anim-head"><span>Website template</span><span class="site-swap"><span class="site-out-50">setting up</span><span class="site-in-50"><b class="site-tick">✓</b> ready</span></span></p>

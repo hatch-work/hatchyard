@@ -3,12 +3,15 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
@@ -46,8 +49,11 @@ func TemplatesBundle(g *Gateway) Bundle {
 					if err := dec.Decode(&in); err != nil {
 						return nil, fmt.Errorf("the input must be {\"query\": text, \"tags\": [words]}: %v", err)
 					}
+					if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+						return nil, errors.New("the input must be one JSON object, with nothing after it")
+					}
 				}
-				if len(in.Query) > 1000 || len(in.Tags) > 20 {
+				if utf8.RuneCountInString(in.Query) > 1000 || len(in.Tags) > 20 {
 					return nil, fmt.Errorf("the query is at most 1000 characters and at most 20 tags")
 				}
 				found := findTemplates(g.templates, g.platformInstalled, in.Query, in.Tags)
@@ -96,8 +102,9 @@ var stopWords = map[string]bool{
 	"need": true, "needs": true, "want": true, "like": true, "just": true, "from": true, "as": true,
 }
 
-// negations drop the word after them from a template's text, so "no build
-// step" does not match a search for a build.
+// negations cancel the next word that means something, in a template's
+// text and in the query alike: "no build step" does not match a search for
+// a build, and "site without a build" does not search for one.
 var negations = map[string]bool{"no": true, "not": true, "without": true}
 
 // words splits text into lower-case words of letters and digits; a dash
@@ -106,14 +113,17 @@ func words(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
 
-// textWords is words without those a negation cancels.
-func textWords(s string) []string {
+// unnegated is words without the negations and the words they cancel. Stop
+// words between them are kept ("without a build" cancels build).
+func unnegated(ws []string) []string {
 	var out []string
 	skip := false
-	for _, w := range words(s) {
+	for _, w := range ws {
 		switch {
 		case negations[w]:
 			skip = true
+		case skip && stopWords[w]:
+			out = append(out, w)
 		case skip:
 			skip = false
 		default:
@@ -123,10 +133,13 @@ func textWords(s string) []string {
 	return out
 }
 
+// textWords is a template text's words, without those a negation cancels.
+func textWords(s string) []string { return unnegated(words(s)) }
+
 // queryWords is the query's words that mean something, once each.
 func queryWords(q string) []string {
 	var out []string
-	for _, w := range words(q) {
+	for _, w := range unnegated(words(q)) {
 		if !stopWords[w] && !slices.Contains(out, w) {
 			out = append(out, w)
 		}

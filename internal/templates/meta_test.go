@@ -42,6 +42,10 @@ func TestTagRules(t *testing.T) {
 			t.Errorf("%s: rule %s, want %s: %v", name, vs[0].Rule, templates.RuleMeta, vs)
 		}
 	}
+	// The limit is in characters, not bytes.
+	if _, vs := parse(t, base+"use_when: "+strings.Repeat("é", templates.MaxUseWhen)+"\n"); vs != nil {
+		t.Errorf("%d characters refused: %v", templates.MaxUseWhen, vs)
+	}
 	// A long-enough tag is fine.
 	if _, vs := parse(t, base+"tags: ["+strings.Repeat("a", 24)+", a-b, x9]\n"); vs != nil {
 		t.Errorf("good tags refused: %v", vs)

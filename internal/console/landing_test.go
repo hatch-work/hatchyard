@@ -337,3 +337,27 @@ func TestHomepageAIToolsAreReal(t *testing.T) {
 		}
 	}
 }
+
+// The homepage names the shipped templates from the templates themselves,
+// each linked to its public marketplace page, so the line cannot go stale.
+func TestHomepageListsTheShippedTemplates(t *testing.T) {
+	e := newEnv(t, "")
+	body := e.browser("192.0.2.91").do("GET", "/", nil).Body.String()
+	if strings.Contains(body, "Two today") {
+		t.Error("the homepage still has the hand-written template line")
+	}
+	want := "Today: "
+	for i, it := range e.srv.templates {
+		if i > 0 {
+			want += ", "
+		}
+		want += `<a href="` + publicHref(it) + `">` + it.Title() + `</a>`
+	}
+	want += "."
+	if len(e.srv.templates) < 2 || !strings.Contains(body, want) {
+		t.Errorf("the homepage lacks %q", want)
+	}
+	if !strings.Contains(body, `<a href="/marketplace/templates/website">Website with a build</a>`) {
+		t.Error("the website template is not linked by its title")
+	}
+}

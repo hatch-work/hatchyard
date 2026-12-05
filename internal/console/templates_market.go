@@ -26,6 +26,11 @@ func (i templateItem) Homepage() string          { return "" }
 func (i templateItem) Verified() bool            { return i.t.Verified() }
 func (i templateItem) Listing() *listing.Listing { return i.t.Listing }
 func (i templateItem) AssetPrefix() string       { return "templates/" + i.t.Name + "/" }
+
+// UseWhen and Tags make templateItem an itemGuide: when to pick the
+// template, and the tags the catalog filters by.
+func (i templateItem) UseWhen() string { return i.t.UseWhen }
+func (i templateItem) Tags() []string  { return i.t.Tags }
 func (i templateItem) Title() string {
 	if i.t.Title != "" {
 		return i.t.Title

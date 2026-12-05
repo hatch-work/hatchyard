@@ -23,6 +23,21 @@ type homeView struct {
 	// Wave is the hero's background: small product symbols in a grid, a
 	// slow ripple of opacity passing out from its centre.
 	Wave []waveCell
+	// Templates are the shipped stack templates, linked to their public
+	// marketplace pages, so the homepage names what really ships.
+	Templates []homeLink
+}
+
+// homeLink is a title linked to a page.
+type homeLink struct{ Title, Href string }
+
+// homeTemplates lists the marketplace's templates in its own order.
+func (s *Server) homeTemplates() []homeLink {
+	out := make([]homeLink, 0, len(s.templates))
+	for _, it := range s.templates {
+		out = append(out, homeLink{Title: it.Title(), Href: publicHref(it)})
+	}
+	return out
 }
 
 // waveCell is one symbol in the hero background.
@@ -136,5 +151,5 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, http.StatusOK, "landing", page{Title: landingTitle, Landing: true, Description: landingDescription,
-		Home: &homeView{AINodes: s.homeAINodes(), Wave: heroWave}})
+		Home: &homeView{AINodes: s.homeAINodes(), Wave: heroWave, Templates: s.homeTemplates()}})
 }

@@ -22,6 +22,8 @@ category: website
 use_when: Plain HTML, CSS and images with no build step. Changes go live a few seconds after each push.
 tags: [website, static, no-build, small-server]
 needs_platform: [gitea]
+# A template needs one component; a recipe adds no platform tools, so this
+# keeps needs_platform at [gitea]. Ranking reads only the text fields above.
 components:
   - name: db
     recipe: postgres
@@ -77,6 +79,36 @@ func TestFindTemplatesRanksByQueryAndFiltersByTags(t *testing.T) {
 		if c.first == "" && names(got) != c.only {
 			t.Errorf("query %q tags %v: got %q, want %q", c.query, c.tags, names(got), c.only)
 		}
+	}
+}
+
+func TestANegatedQueryWordDoesNotCount(t *testing.T) {
+	g := newTestGateway(t)
+	all := withSimpleSite(t, g)
+	none := func(string) bool { return false }
+	site := names(findTemplates(all, none, "site", nil))
+	if got := names(findTemplates(all, none, "site without a build", nil)); got != site {
+		t.Errorf("\"site without a build\" = %s, want the same as \"site\" (%s)", got, site)
+	}
+	if got := names(findTemplates(all, none, "site with no build", nil)); got != site {
+		t.Errorf("\"site with no build\" = %s, want %s", got, site)
+	}
+	if got := findTemplates(all, none, "plain site without a build step", nil); len(got) == 0 || got[0].Name != "simple-site" {
+		t.Errorf("got %s, want simple-site first", names(got))
+	}
+}
+
+func TestTemplatesFindRefusesTrailingDataAndCountsCharacters(t *testing.T) {
+	g := newTestGateway(t)
+	h := TemplatesBundle(g).Tools[0].Handler
+	if _, err := h(nil, json.RawMessage(`{"query":"site"} {"tags":["x"]}`)); err == nil {
+		t.Error("trailing data after the input was accepted")
+	}
+	if _, err := h(nil, json.RawMessage(`{"query":"`+strings.Repeat("é", 1000)+`"}`)); err != nil {
+		t.Errorf("1000 characters refused: %v", err)
+	}
+	if _, err := h(nil, json.RawMessage(`{"query":"`+strings.Repeat("é", 1001)+`"}`)); err == nil {
+		t.Error("1001 characters accepted")
 	}
 }
 

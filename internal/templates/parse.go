@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -336,7 +337,7 @@ func (p *parser) todo(n *yaml.Node, loc []string) {
 // checkMeta checks use_when and tags, what people and AIs choose a
 // template by.
 func (p *parser) checkMeta(t *Template) {
-	if len(t.UseWhen) > MaxUseWhen {
+	if utf8.RuneCountInString(t.UseWhen) > MaxUseWhen {
 		p.at(RuleMeta, fmt.Sprintf("use_when is at most %d characters: one plain sentence on when to pick this template", MaxUseWhen), "use_when")
 	}
 	if len(t.Tags) > MaxTags {

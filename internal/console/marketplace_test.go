@@ -276,6 +276,9 @@ func (guideItem) Tags() []string  { return []string{"static", "beginner"} }
 func TestUseWhenAndTagsShowWhenSet(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.86")
+	// Items that say nothing about when to use them draw no line and no
+	// tag filter.
+	e.srv.templates = []marketItem{testTemplate{e.srv}}
 	if b := anon.do("GET", "/marketplace", nil).Body.String(); strings.Contains(b, "Use this when") || strings.Contains(b, `id="f-tag"`) {
 		t.Error("an empty use-when or tag list is drawn")
 	}
@@ -288,6 +291,23 @@ func TestUseWhenAndTagsShowWhenSet(t *testing.T) {
 	}
 	if b := anon.do("GET", "/marketplace?tag=static", nil).Body.String(); strings.Count(b, `class="mkt-card"`) != 1 {
 		t.Error("the tag filter does not filter")
+	}
+}
+
+// The shipped templates' use_when and tags reach their cards and pages.
+func TestShippedTemplatesShowWhenToUseThem(t *testing.T) {
+	e := newEnv(t, "")
+	anon := e.browser("192.0.2.90")
+	want := "<strong>Use this when</strong> " + e.srv.tmpls["website"].UseWhen
+	if b := anon.do("GET", "/marketplace", nil).Body.String(); !strings.Contains(b, want) || !strings.Contains(b, `<span class="mkt-tag">build-step</span>`) {
+		t.Errorf("the website card lacks its use_when or tags")
+	}
+	if b := anon.do("GET", "/marketplace/templates/website", nil).Body.String(); !strings.Contains(b, e.srv.tmpls["website"].UseWhen) {
+		t.Error("the website page lacks its use_when")
+	}
+	b := anon.do("GET", "/marketplace?tag=database", nil).Body.String()
+	if !strings.Contains(b, `href="/marketplace/templates/web-app-postgres"`) || strings.Contains(b, `href="/marketplace/templates/website"`) {
+		t.Error("the tag filter does not keep only web-app-postgres")
 	}
 }
 
