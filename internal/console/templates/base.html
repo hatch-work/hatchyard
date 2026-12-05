@@ -55,7 +55,7 @@
 <header class="topbar">
   <form class="search" method="get" action="/search" role="search">
     <label class="sr-only" for="top-q">Search</label>
-    {{template "icon" "search"}}<input id="top-q" name="q" type="search" maxlength="100" autocomplete="off" placeholder="Search apps, templates, repositories and people">
+    {{template "icon" "search"}}<input id="top-q" name="q" type="search" maxlength="100" autocomplete="off" placeholder="Search apps, templates, repositories and people"{{with .Search}} value="{{.Query}}"{{end}}>
   </form>
   <div class="topbar-end">
     <a class="bell" href="/#attention">{{template "icon" "bell"}}<span class="sr-only">Needs attention{{if .Nav.Attention}}: something needs a look{{end}}</span>{{if .Nav.Attention}}<span class="bell-dot" aria-hidden="true"></span>{{end}}</a>

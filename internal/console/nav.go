@@ -100,6 +100,7 @@ var pageSections = map[string]string{
 	"ask_metrics":       "ask",
 	"ask_apps":          "ask",
 	"ask_site":          "ask",
+	"search":            "",
 }
 
 // sectionSubs are the sections that live inside a workspace, with the

@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Search}}{{if not .Query}}<section class="card">
+  <div class="empty">
+    <h2>Search your workspaces</h2>
+    <p>Type in the search box at the top to find apps, templates and building blocks, repositories{{if $.TeamAdmin}}, people on your team{{end}} and workspaces by name.</p>
+  </div>
+</section>{{else if not .Groups}}<section class="card">
+  <div class="empty">
+    <h2>Nothing matches “{{.Query}}”</h2>
+    <p>Search looks at names. Try fewer words or part of a name, or browse the Marketplace.</p>
+    <div class="btn-row"><a class="btn btn-secondary" href="/marketplace">Browse the Marketplace</a></div>
+  </div>
+</section>{{else}}<p class="search-summary" role="status">{{.Total}} {{if eq .Total 1}}result{{else}}results{{end}} for “{{.Query}}”</p>
+{{range .Groups}}<section class="card" aria-labelledby="h-{{.ID}}">
+  <h2 id="h-{{.ID}}">{{.Title}}</h2>
+  <ul class="stack-list results">
+    {{range .Hits}}<li><a class="stack-item" href="{{.Href}}">
+      <span class="stack-item-main"><strong>{{.Title}}</strong>{{if .Detail}}<span class="result-detail">{{.Detail}}</span>{{end}}</span>
+    </a></li>
+    {{end}}{{if .More}}<li><p class="result-more">{{.More}} more. Add a word to narrow the search.</p></li>
+    {{end}}</ul>
+</section>
+{{end}}{{end}}{{end}}{{end}}

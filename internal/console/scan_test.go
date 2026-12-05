@@ -643,6 +643,28 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 		}
 	}
 
+	// Search finds the apps on the stack, from what the overview read
+	// above, and links each to its own page: no address, so no IP.
+	// The stack itself, found by name, says it has no domain yet.
+	for q, wants := range map[string][]string{
+		"alpha":      {`href="` + stack + `/apps/` + ipOnly + `"`, "alpha-chat", `href="` + withDomain + `"`},
+		"domain box": {`<a class="stack-item" href="` + stack + `">`, "No domain yet"},
+	} {
+		rec := b.do("GET", "/search?q="+url.QueryEscape(q), nil)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK {
+			t.Errorf("search %q: status %d", q, rec.Code)
+		}
+		if strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io") {
+			t.Errorf("search %q shows the server's IP", q)
+		}
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("search %q lacks %q", q, w)
+			}
+		}
+	}
+
 	// The Open route reaches the app, with its address only in the header.
 	rec := b.do("GET", open, nil)
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://chat."+ip+".sslip.io" || rec.Body.Len() != 0 {

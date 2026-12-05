@@ -727,6 +727,11 @@ h2 + .app-grid, h2 + .section-lead { margin-top: 0; }
 a.stack-item { color: var(--foreground); text-decoration: none; }
 a.stack-item:hover { background: var(--muted); }
 
+/* ---------- search ---------- */
+.search-summary { color: var(--muted-foreground); margin: -0.75rem 0 1.25rem; }
+.results .stack-item-main .result-detail { font-family: inherit; font-size: 0.8125rem; }
+.result-more { margin: 0; padding: 0.875rem 1rem; color: var(--muted-foreground); font-size: 0.8125rem; }
+
 .steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.625rem; color: var(--muted-foreground); }
 .steps strong { color: var(--foreground); font-weight: 500; }
 .steps li::marker { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }

@@ -341,7 +341,7 @@ func New(cfg Config) (*Server, error) {
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics", "ask_apps", "ask_site",
-		"marketplace"} {
+		"marketplace", "search"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/mapsvg.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -537,6 +537,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
 	handle("POST /team/invites", s.requireRole(s.teamInvite, RoleAdmin))
 	handle("POST /team/invites/{id}/withdraw", s.requireRole(s.withdrawInvite, RoleAdmin))
+	handle("GET /search", s.requireSession(s.searchPage))
 	handle("GET /credentials", s.requireSession(s.credentialsPage))
 	handle("GET /credentials/new", s.requireSession(s.credentialNewPage))
 	handle("POST /credentials", s.requireSession(s.credentialCreate))
@@ -944,6 +945,8 @@ type page struct {
 	// their own heading, so the console's page header is left out.
 	Wide    bool
 	OwnHead bool
+	// Search is the search page's query and results.
+	Search *searchView
 	// Next is where sign-in goes afterwards: a path on this console,
 	// checked by safeNext.
 	Next string
