@@ -3,7 +3,9 @@ package console
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -285,6 +287,8 @@ func New(cfg Config) (*Server, error) {
 	if s.css, err = templateFS.ReadFile("templates/app.css"); err != nil {
 		return nil, err
 	}
+	sum := sha256.Sum256(s.css)
+	cssURL.Store("/static/app.css?v=" + hex.EncodeToString(sum[:6]))
 	return s, nil
 }
 
@@ -376,7 +380,13 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	})
 	handle("GET /static/app.css", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		// Pages link the file as /static/app.css?v=<hash of its bytes>, so a new
+		// build gets a new address and browsers never keep an old copy.
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		w.Write(s.css)
 	})
 	for _, font := range []string{"geist.woff2", "geist-mono.woff2"} {

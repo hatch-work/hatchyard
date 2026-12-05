@@ -4,6 +4,7 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
 // navInfo is what the sidebar and the page header draw. render fills it in
@@ -138,7 +139,18 @@ func appTone(state string) string {
 	return tone(state)
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone}
+// cssURL is the stylesheet's address with a hash of its bytes, set when the
+// console loads its files, so every build links a fresh address.
+var cssURL atomic.Value
+
+func stylesheetURL() string {
+	if v, ok := cssURL.Load().(string); ok {
+		return v
+	}
+	return "/static/app.css"
+}
+
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL}
 
 // hubInfo is a page that asks which stack to open a section on.
 type hubInfo struct {
