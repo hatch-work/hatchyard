@@ -98,7 +98,7 @@ func newScanner() *scanner {
 // ipShownPath are the pages that may show a server's IP: an app's
 // domains, the stack's settings (and saving its base domain), and Connect
 // your AI (an sslip.io MCP address holds the IP, and the page says so).
-var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys)$`)
+var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys|open/[a-z0-9-]+)$`)
 
 // techDetails is a site admin's Technical details disclosure.
 var techDetails = regexp.MustCompile(`(?s)<details class="tech">.*?</details>`)

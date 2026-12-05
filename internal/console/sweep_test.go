@@ -240,7 +240,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" {
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /installs/{id}/open/{bundle}" {
+			// (the sweep's stack has no domain, so open answers 404; TestOpenToolRedirect covers it)
 			continue
 		}
 		if strings.HasSuffix(path, "/raw") {

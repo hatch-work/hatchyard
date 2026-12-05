@@ -52,12 +52,18 @@ func TestPlatformURLs(t *testing.T) {
 // connection is pinned to the fake gateway on 127.0.0.1.
 func domainInstall(t *testing.T, e *testEnv, acct int64, id string, g *fakeGateway, key string) {
 	t.Helper()
+	domainInstallAt(t, e, acct, id, "yard.example.com", g, key)
+}
+
+// domainInstallAt is domainInstall with the gateway's host name chosen.
+func domainInstallAt(t *testing.T, e *testEnv, acct int64, id, host string, g *fakeGateway, key string) {
+	t.Helper()
 	sealed, err := e.srv.sealer.Seal(id, []byte(key))
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := g.URL()[strings.LastIndex(g.URL(), ":"):]
-	if err := e.store.CreateInstall(Install{ID: id, AccountID: acct, Name: "Domain box", URL: "http://yard.example.com" + port,
+	if err := e.store.CreateInstall(Install{ID: id, AccountID: acct, Name: "Domain box", URL: "http://" + host + port,
 		InstallID: gwInstallID, SealedKey: sealed, CreatedAt: e.clock.Now(), PinIP: "127.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +79,7 @@ func TestMapLinksPlatform(t *testing.T) {
 	b := e.browser("192.0.2.150")
 	b.mustSignIn("map@example.test", "a long test password")
 	body := b.do("GET", "/installs/"+id+"/map", nil).Body.String()
-	for _, want := range []string{`href="https://gitea.example.com"`, `href="https://jenkins.example.com"`} {
+	for _, want := range []string{`href="/installs/` + id + `/open/gitea"`, `href="/installs/` + id + `/open/jenkins"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the map lacks %q", want)
 		}
@@ -93,10 +99,10 @@ func TestMarketOpenTool(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `href="https://gitea.example.com" rel="noreferrer">Open Gitea</a>`) {
+	if !strings.Contains(body, `href="/installs/`+id+`/open/gitea" rel="noreferrer">Open Gitea</a>`) {
 		t.Error("an installed Gitea has no Open link")
 	}
-	if strings.Contains(body, "Open Jenkins") || strings.Contains(body, "https://jenkins.example.com") {
+	if strings.Contains(body, "Open Jenkins") || strings.Contains(body, "example.com") {
 		t.Error("Jenkins is not installed but has an Open link")
 	}
 }
@@ -105,14 +111,82 @@ func TestOverviewStackListsToolLinks(t *testing.T) {
 	e := newInstallEnv(t)
 	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
 	acct := e.addAccount("ov@example.test", "a long test password", false)
-	domainInstall(t, e, acct, strings.Repeat("e", 32), g, gwKeyA)
+	id := strings.Repeat("e", 32)
+	domainInstall(t, e, acct, id, g, gwKeyA)
 	b := e.browser("192.0.2.152")
 	b.mustSignIn("ov@example.test", "a long test password")
 	e.clock.Advance(time.Second)
 	body := b.do("GET", "/", nil).Body.String()
-	for _, want := range []string{`<a href="https://gitea.example.com" rel="noreferrer">Gitea</a>`, `<a href="https://jenkins.example.com" rel="noreferrer">Jenkins</a>`} {
+	for _, want := range []string{`<a href="/installs/` + id + `/open/gitea" rel="noreferrer">Gitea</a>`, `<a href="/installs/` + id + `/open/jenkins" rel="noreferrer">Jenkins</a>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the Stacks card lacks %q", want)
 		}
+	}
+}
+
+// On a stack with no domain of its own the tools' hosts hold the server's IP.
+// No page may show it (the test-wide scanner checks every response too); the
+// links go through the console's /open/ route.
+func TestPlatformLinksOnIPStackHideTheIP(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	acct := e.addAccount("ip@example.test", "a long test password", false)
+	id := strings.Repeat("f", 32)
+	domainInstallAt(t, e, acct, id, "yard.127.0.0.1.sslip.io", g, gwKeyA)
+	b := e.browser("192.0.2.153")
+	b.mustSignIn("ip@example.test", "a long test password")
+	for _, tc := range []struct{ path, want string }{
+		{"/installs/" + id + "/map", `href="/installs/` + id + `/open/gitea"`},
+		{"/installs/" + id + "/market", `href="/installs/` + id + `/open/jenkins" rel="noreferrer">Open Jenkins</a>`},
+		{"/", `<a href="/installs/` + id + `/open/gitea" rel="noreferrer">Gitea</a>`},
+	} {
+		rec := b.do("GET", tc.path, nil)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, tc.want) {
+			t.Errorf("%s: %d, lacks %q", tc.path, rec.Code, tc.want)
+		}
+		if strings.Contains(body, "127.0.0.1") || strings.Contains(body, "sslip.io") {
+			t.Errorf("%s shows the server's address", tc.path)
+		}
+	}
+	// The route itself still reaches the tool, with the address only in the header.
+	rec := b.do("GET", "/installs/"+id+"/open/gitea", nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://gitea.127.0.0.1.sslip.io" {
+		t.Errorf("open on an IP stack: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestOpenToolRedirect(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	acct := e.addAccount("op@example.test", "a long test password", false)
+	id := strings.Repeat("a", 32)
+	domainInstall(t, e, acct, id, g, gwKeyA)
+	b := e.browser("192.0.2.154")
+	b.mustSignIn("op@example.test", "a long test password")
+
+	rec := b.do("GET", "/installs/"+id+"/open/gitea", nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://gitea.example.com" || rec.Body.Len() != 0 {
+		t.Errorf("gitea: %d %q body %q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	for _, bundle := range []string{"nothing-here", "rollouts", "registry"} {
+		if rec := b.do("GET", "/installs/"+id+"/open/"+bundle, nil); rec.Code != http.StatusNotFound || rec.Header().Get("Location") != "" {
+			t.Errorf("%s: %d", bundle, rec.Code)
+		}
+	}
+	// A stack with no domain has nothing to open.
+	g2 := newFakeGateway(t, gwKeyB, "b0000000000000000000000000000002")
+	id2 := b.mustAddInstall("Plain", g2.URL(), gwKeyB)
+	if rec := b.do("GET", "/installs/"+id2+"/open/gitea", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("no domain: %d", rec.Code)
+	}
+	// Another account's install answers as it does everywhere else.
+	e.addAccount("other@example.test", "a long test password", false)
+	ob := e.browser("192.0.2.155")
+	ob.mustSignIn("other@example.test", "a long test password")
+	want := ob.do("GET", "/installs/"+id+"/map", nil)
+	got := ob.do("GET", "/installs/"+id+"/open/gitea", nil)
+	if got.Code != want.Code || got.Code != http.StatusNotFound || got.Header().Get("Location") != "" || got.Body.String() != want.Body.String() {
+		t.Errorf("stranger: %d vs %d", got.Code, want.Code)
 	}
 }

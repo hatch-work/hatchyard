@@ -123,7 +123,7 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 		rev, installed := have[n]
 		var link string
 		if installed && len(urls[n]) > 0 {
-			link = urls[n][0]
+			link = openPath(in.ID, n)
 		}
 		p.Tools = append(p.Tools, toolRow{URL: link, Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
 			Installed: installed, Revision: rev, SetKeys: keys, Title: platformTitle(n),

@@ -184,8 +184,10 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	snap := &stackSnap{}
 	if bs, err := rc.ListBundles(ctx); err == nil {
 		for _, b := range bs {
-			snap.Bundles = append(snap.Bundles, shorten(b.Name))
+			snap.Bundles = append(snap.Bundles, b.Name)
 		}
+	} else {
+		snap.Missing = append(snap.Missing, "platform tool links")
 	}
 	scans, err := rc.LatestScans(ctx)
 	if err != nil {

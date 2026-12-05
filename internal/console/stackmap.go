@@ -84,7 +84,7 @@ type mapNode struct {
 	Creds     []string
 	CredsNote string
 	Addresses []string
-	// URLs are its addresses as links, when the stack has a domain.
+	// URLs are links to open it, when the stack has a domain.
 	URLs      []string
 	ToolsText string
 	ToolNames []string
@@ -143,7 +143,8 @@ type mapInput struct {
 type platformInfo struct {
 	Public bool
 	Hosts  []string
-	// URLs are its public addresses as links (see platformURLs).
+	// URLs are links to open it: the console's own /open/ address, never the
+	// tool's host (see openTool).
 	URLs []string
 }
 
@@ -722,7 +723,9 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		for _, h := range mf.Hosts {
 			info.Hosts = append(info.Hosts, h.Name)
 		}
-		info.URLs = urls[n]
+		if len(urls[n]) > 0 {
+			info.URLs = []string{openPath(in.ID, n)}
+		}
 		mi.Platform[n] = info
 	}
 	c, ok := s.installClient(in)

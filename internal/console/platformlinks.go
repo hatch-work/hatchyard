@@ -1,5 +1,7 @@
 package console
 
+import "net/http"
+
 // Links to the platform tools' own web pages (Gitea, Jenkins, ArgoCD). A
 // bundle that has public hosts is reached at https://<host>.<domain>, the
 // same names the stack publishes, so the console can link them wherever it
@@ -49,10 +51,30 @@ func (s *Server) stackToolLinks(sr stackRead) []ovToolLink {
 		have[n] = true
 	}
 	var out []ovToolLink
-	for _, n := range []string{"gitea", "jenkins", "argocd"} {
+	for _, n := range overviewTools {
 		if have[n] && len(urls[n]) > 0 {
-			out = append(out, ovToolLink{Title: platformTitle(n), URL: urls[n][0]})
+			out = append(out, ovToolLink{Title: platformTitle(n), URL: openPath(sr.In.ID, n)})
 		}
 	}
 	return out
+}
+
+// openPath is the console's own address that sends a member to a platform
+// tool. Pages link to it and never to the tool's host, which for a stack
+// without a domain of its own holds the server's IP.
+func openPath(installID, bundle string) string {
+	return "/installs/" + installID + "/open/" + bundle
+}
+
+// openTool sends the member to the first public address of a platform tool:
+// 302 with a Location header and no body (so the address is in no page). It
+// is 404 for a tool with no public host and for a stack with no domain.
+func (s *Server) openTool(w http.ResponseWriter, r *http.Request, in *Install) {
+	urls := s.platformURLs(*in)[r.PathValue("bundle")]
+	if len(urls) == 0 {
+		s.message(w, http.StatusNotFound, "Nothing to open", "This stack has no public address for that tool.")
+		return
+	}
+	w.Header().Set("Location", urls[0])
+	w.WriteHeader(http.StatusFound)
 }
