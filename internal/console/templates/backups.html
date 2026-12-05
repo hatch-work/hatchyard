@@ -16,20 +16,34 @@
       <td><strong>{{.Title}}</strong><span class="sub">{{.How}}</span></td>
       <td>{{if .Problem}}<span class="pill pill-bad">The last try failed</span><span class="sub">{{.Problem}}</span>{{if .LastGood}}<span class="sub">Last good one: {{.LastGood}}</span>{{end}}{{else if not .LastGood}}<span class="pill pill-plain">None yet</span>{{else if .Late}}<span class="pill pill-warn">{{.LastGood}}</span><span class="sub">Late: backups should run every hour.</span>{{else}}<span class="pill pill-ok">{{.LastGood}}</span>{{end}}</td>
       <td>{{if .VerifyProblem}}<span class="pill pill-bad">Could not be put back</span><span class="sub">{{.VerifyProblem}}</span>{{else if .LastVerified}}<span class="pill pill-ok">{{.LastVerified}}</span>{{else}}<span class="pill pill-plain">Not yet</span>{{end}}</td>
-      {{if $.Backups.CanRestore}}<td class="actions">{{if and .Restorable .Snapshot}}<form method="post" action="/installs/{{$.Install.ID}}/backups/restore" class="form">
+      {{if $.Backups.CanRestore}}<td class="actions">{{if and .Restorable (or .Snapshots .Undos)}}<form method="post" action="/installs/{{$.Install.ID}}/backups/restore" class="form">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="item" value="{{.ID}}">
-        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Overwrite what it holds now with the last good backup</label>
+        <div class="field">
+          <label for="snap-{{.ID}}">Backup to put back</label>
+          <select id="snap-{{.ID}}" name="snapshot" required>
+            <option value="">Choose a backup</option>
+            {{if .Snapshots}}<optgroup label="Backups">
+              {{range .Snapshots}}<option value="{{.ID}}">{{.When}}, {{.Size}}, {{.Why}}{{if .Last}} (last good){{end}}</option>
+              {{end}}</optgroup>{{end}}
+            {{if .Undos}}<optgroup label="Copies taken just before a restore (to undo one)">
+              {{range .Undos}}<option value="{{.ID}}">{{.When}}, {{.Size}}, {{.Why}}</option>
+              {{end}}</optgroup>{{end}}
+          </select>
+        </div>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Overwrite what it holds now with this backup</label>
         <button type="submit" class="btn-danger">Restore</button>
-      </form>{{else if .Restorable}}<span class="hint">No backup to restore yet.</span>{{else}}<span class="hint">Restored from the server: <code>hatchyard backup restore {{.ID}}</code></span>{{end}}</td>{{end}}
+      </form>{{else if .Restorable}}<span class="hint">No backup to restore yet.</span>{{else}}<span class="hint">Restored from the server: <code>hatchyard backup restore {{.ID}} --snapshot &lt;id&gt; --to-file &lt;path&gt;</code></span>{{end}}</td>{{end}}
     </tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>Nothing on this stack keeps data yet.</p></div>{{end}}
-  {{if .CanRestore}}<p class="hint">Before a restore, the stack backs up what the app holds now, so a restore can be undone. The app is stopped while its files are put back.</p>{{end}}
+  {{if .CanRestore}}<p class="hint">Before a restore, the stack backs up what the app holds now; that copy is listed under "Copies taken just before a restore", so a restore can be undone. An app whose files are put back is stopped meanwhile and started again after. Files the backups leave out, such as build logs, are left as they are.</p>{{end}}
 </section>
 <section class="card card-narrow">
   <h2>The backup key</h2>
   <p>Backups are locked with a key made for this stack. Without it nobody, not your team and not Hatchyard, can read them. It was shown once to whoever set backups up; keep it in your password manager.</p>
+  {{if .KeyLost}}<p><span class="pill pill-bad">The console could not keep its copy of the key</span></p><p class="hint">The stack handed the key over once and the console could not save it. The copy shown at setup is now the only one away from the server: make sure it is in your password manager.</p>{{end}}
   <p class="hint">Key fingerprint: <code>{{.Fingerprint}}</code>. {{if .KeyKept}}This console keeps a sealed copy too.{{else if .KeyOther}}This console keeps a sealed copy of a different key, from an earlier setup.{{else}}This console has no copy of it yet; a team admin opening this page takes one.{{end}}</p>
+  {{if .StackID}}<p class="hint">The backups are kept under the stack id <code>{{.StackID}}</code>. A new server set up with the same storage and key finds them with <code>hatchyard backup list --from-stack {{.StackID}}</code>.</p>{{end}}
   {{if .CheckError}}<p><span class="pill pill-bad">The weekly check of the backups found a problem</span></p><p class="hint">{{.CheckError}}</p>{{else if .LastCheck}}<p class="hint">The backups were last checked for damage at {{.LastCheck}}.</p>{{end}}
 </section>{{end}}{{end}}{{end}}

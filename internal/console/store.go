@@ -341,6 +341,9 @@ CREATE TABLE backup_keys (
   install_row TEXT PRIMARY KEY REFERENCES installs(id) ON DELETE CASCADE,
   sealed      BLOB NOT NULL,
   fingerprint TEXT NOT NULL,
+  -- The stack id its snapshots are kept under: a new box finds them
+  -- with hatchyard backup restore --from-stack <id>.
+  stack_id    TEXT NOT NULL DEFAULT '',
   kept_at     TEXT NOT NULL
 );
 `,
