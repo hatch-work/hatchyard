@@ -219,6 +219,12 @@ func (r *recorder) all() []string {
 	return append([]string(nil), r.calls...)
 }
 
+func (r *recorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = nil
+}
+
 func (r *recorder) has(prefix string) bool {
 	for _, c := range r.all() {
 		if strings.HasPrefix(c, prefix) {
@@ -404,6 +410,7 @@ type fakeGW struct {
 	mu      sync.Mutex
 	secrets map[string][]byte
 	keys    map[string]string // name -> "active" | "revoked"
+	grants  map[string][]string
 	bundles map[string]model.Bundle
 	// values is every secret value the gateway was ever given or made.
 	values []string
@@ -466,8 +473,22 @@ func (g *fakeGW) CreateKey(_ context.Context, name string, grants []string) (str
 	g.n++
 	plain := fmt.Sprintf("hyk_PlainKey%dZz9", g.n)
 	g.keys[name] = "active"
+	if g.grants == nil {
+		g.grants = map[string][]string{}
+	}
+	g.grants[name] = slices.Clone(grants)
 	g.values = append(g.values, plain)
 	return plain, model.Key{Name: name, Grants: grants}, nil
+}
+
+func (g *fakeGW) ListKeys(_ context.Context) ([]model.Key, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []model.Key
+	for name, state := range g.keys {
+		out = append(out, model.Key{Name: name, Grants: slices.Clone(g.grants[name]), Revoked: state != "active"})
+	}
+	return out, nil
 }
 
 func (g *fakeGW) RevokeKey(_ context.Context, name string) error {
@@ -1083,6 +1104,49 @@ func TestAddGrantsSecretCreatesKeyOnce(t *testing.T) {
 		if strings.Contains(l, plain) {
 			t.Errorf("the log shows the plain key: %s", l)
 		}
+	}
+}
+
+// A newer revision that declares other grants for a stored key makes the
+// key again with them, stores the new value and restarts the pods; the
+// next run with the same grants leaves it alone.
+func TestAddGrantsSecretReissuedWhenGrantsChange(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.mustAdd("git")
+	e.mustAdd("ci", "git")
+	old := e.gw.secret("ci", "scans-key")
+	// The key as an older revision made it: fewer grants.
+	e.gw.grants["ci-scans-key"] = []string{"scans:report"}
+	e.rec.reset()
+	e.mustAdd("ci", "git")
+	var keyCalls []string
+	for _, c := range e.rec.all() {
+		if strings.HasPrefix(c, "gw.CreateKey") || strings.HasPrefix(c, "gw.RevokeKey") || c == "gw.PutSecret ci/scans-key" {
+			keyCalls = append(keyCalls, c)
+		}
+	}
+	want := []string{"gw.RevokeKey ci-scans-key", "gw.CreateKey ci-scans-key git:read,scans:report", "gw.PutSecret ci/scans-key"}
+	if !slices.Equal(keyCalls, want) {
+		t.Errorf("key calls = %q, want %q", keyCalls, want)
+	}
+	plain := e.gw.secret("ci", "scans-key")
+	if plain == old || !strings.Contains(string(e.helm.values["ci"]), plain) {
+		t.Error("the chart does not carry the new key")
+	}
+	if !e.rec.has("kube.RestartWorkloads ci") {
+		t.Error("the pods were not restarted to read the new key")
+	}
+	for _, l := range e.logs {
+		if strings.Contains(l, plain) || strings.Contains(l, old) {
+			t.Errorf("the log shows a key: %s", l)
+		}
+	}
+	// Same grants, in another order: nothing is made again.
+	e.gw.grants["ci-scans-key"] = []string{"scans:report", "git:read"}
+	e.rec.reset()
+	e.mustAdd("ci", "git")
+	if e.rec.has("gw.CreateKey ci-scans-key git:read,scans:report") || e.rec.has("kube.RestartWorkloads ci") {
+		t.Errorf("a current key was made again: %q", e.rec.all())
 	}
 }
 

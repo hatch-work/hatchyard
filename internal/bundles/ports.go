@@ -92,4 +92,6 @@ type Gateway interface {
 	CreateKey(ctx context.Context, name string, grants []string) (string, model.Key, error)
 	// RevokeKey revokes a key; client.ErrNotFound when it never existed.
 	RevokeKey(ctx context.Context, name string) error
+	// ListKeys lists every key, revoked ones too, without their values.
+	ListKeys(ctx context.Context) ([]model.Key, error)
 }

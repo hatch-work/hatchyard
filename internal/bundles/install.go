@@ -525,6 +525,9 @@ type addRun struct {
 	t     Target
 	// seen is every secret value this run read, made or received.
 	seen []string
+	// reissued is set when a stored gateway key was made again because
+	// its grants changed: the pods hold the old value until restarted.
+	reissued bool
 }
 
 // keep records a secret value so scrub can take it out of messages.
@@ -567,15 +570,31 @@ func (r *addRun) namespace() error {
 }
 
 // secrets makes each declared secret that the gateway does not hold yet.
-// A stored secret is never replaced.
+// A stored secret is never replaced, except a gateway key whose grants are
+// no longer the ones the manifest declares (a newer revision changed them)
+// or that is no longer active: it is made again with the declared grants.
 func (r *addRun) secrets() error {
 	gw := r.in.GW
+	var keys []model.Key
+	listed := false
 	for _, s := range r.m.Secrets {
 		_, err := gw.GetSecret(r.ctx, r.m.Name, s.Name)
 		if err == nil {
-			continue
-		}
-		if !errors.Is(err, client.ErrNotFound) {
+			if len(s.Grants) == 0 {
+				continue
+			}
+			if !listed {
+				if keys, err = gw.ListKeys(r.ctx); err != nil {
+					return fmt.Errorf("could not list the gateway keys to check %s: %w", s.Name, err)
+				}
+				listed = true
+			}
+			if keyCurrent(keys, r.m.Name+"-"+s.Name, s.Grants) {
+				continue
+			}
+			r.in.log(2, addSteps, "gateway key "+r.m.Name+"-"+s.Name+" does not have the grants this revision declares; making it again")
+			r.reissued = true
+		} else if !errors.Is(err, client.ErrNotFound) {
 			return fmt.Errorf("could not check secret %s in the gateway: %w", s.Name, err)
 		}
 		var value string
@@ -604,6 +623,25 @@ func (r *addRun) secrets() error {
 		}
 	}
 	return nil
+}
+
+// keyCurrent reports whether the active key called name has exactly the
+// grants want, in any order.
+func keyCurrent(keys []model.Key, name string, want []string) bool {
+	for _, k := range keys {
+		if k.Name != name || k.Revoked {
+			continue
+		}
+		if !k.ExpiresAt.IsZero() && !k.ExpiresAt.After(time.Now()) {
+			continue
+		}
+		have := slices.Clone(k.Grants)
+		w := slices.Clone(want)
+		slices.Sort(have)
+		slices.Sort(w)
+		return slices.Equal(have, w)
+	}
+	return false
 }
 
 // install grants the bundle's cluster access (or deletes any left from an
@@ -658,6 +696,12 @@ func (r *addRun) install() error {
 	if len(routes) > 0 {
 		if err := r.in.Kube.Apply(r.ctx, r.m.Name, routes); err != nil {
 			return err
+		}
+	}
+	if r.reissued {
+		// The pods read the old key from their Secret at start.
+		if err := r.in.Kube.RestartWorkloads(r.ctx, r.m.Name); err != nil {
+			return fmt.Errorf("the gateway key was made again, but the pods could not be restarted to read it: %w", err)
 		}
 	}
 	return nil
