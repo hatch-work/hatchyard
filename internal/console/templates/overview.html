@@ -1,9 +1,9 @@
-{{define "content"}}{{with .Overview}}<p class="lead">Everything your team runs, across every stack: what needs a look first, then repositories, builds, deploys, apps and what people and your AI did.{{if .ReadOnly}} You can look at all of it; changes are for admins and developers.{{end}}</p>
+{{define "content"}}{{with .Overview}}<p class="lead">Everything your team runs, across every workspace: how its apps are doing, what it built, what needs a look and what people and your AI did lately.{{if .ReadOnly}} You can look at all of it; changes are for admins and developers.{{end}}</p>
 <form class="filters" method="get" action="/" aria-label="Filter the overview">
   <div class="field">
-    <label for="f-stack">Stack</label>
+    <label for="f-stack">Workspace</label>
     <select id="f-stack" name="stack">
-      <option value="">All stacks</option>
+      <option value="">All workspaces</option>
       {{range .StackChoices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>
       {{end}}</select>
   </div>
@@ -17,59 +17,34 @@
   <div class="filters-go"><button type="submit" class="secondary">Show</button>{{if .Filtered}}<a class="btn btn-ghost" href="/">Clear</a>{{end}}</div>
 </form>
 {{range .Unreached}}<p class="callout callout-warn" role="status">{{.}}</p>
-{{end}}<div class="stats">
-  <div class="stat"><span class="stat-label">Stacks</span><span class="stat-value">{{.Stats.Stacks}}</span><span class="stat-note">Shown on this page</span></div>
-  <div class="stat"><span class="stat-label">Repositories</span><span class="stat-value">{{.Stats.Repos}}</span><span class="stat-note">On your Git hosting</span></div>
-  <div class="stat"><span class="stat-label">Builds to look at</span><span class="stat-value">{{.Stats.Builds}}</span><span class="stat-note">Failed or stopped by a scan</span></div>
-  <div class="stat"><span class="stat-label">Apps running</span><span class="stat-value">{{.Stats.Apps}}</span><span class="stat-note">From the marketplace</span></div>
+{{end}}<div class="ov-charts">
+<section class="card" aria-labelledby="h-health">
+  <div class="card-head"><div><h2 id="h-health">App health</h2><p class="card-sub">{{if .Repo}}Apps are not tied to a repository, so this shows every app{{if .Stack}} on {{.Stack}}{{end}}.{{else}}Every app{{if .Stack}} on {{.Stack}}{{else}} in your workspaces{{end}}, right now.{{end}}</p></div><a class="see-all" href="/apps">See all apps</a></div>
+  {{.Health}}
+</section>
+<section class="card" aria-labelledby="h-builds">
+  <div class="card-head"><div><h2 id="h-builds">Builds and deploys</h2><p class="card-sub">Last 14 days, {{if .Repo}}{{.Repo}}{{else}}every repository{{end}}.</p></div>
+    <ul class="chart-keys" aria-hidden="true"><li><span class="chart-key seg-good"></span>Passed</li><li><span class="chart-key seg-bad"></span>Failed or blocked</li></ul>
+    <a class="see-all" href="/builds">See all builds</a></div>
+  {{.Builds}}
+</section>
 </div>
+<div class="ov-lists">
 <section class="card" id="attention" aria-labelledby="h-attn">
   <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Failed builds, blocked scans, unhealthy deploys, apps waiting for setup{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
   {{if .Attention}}<ul class="attn-list">
-    {{range .Attention}}<li><span class="pill pill-{{.Tone}}">{{if eq .Tone "bad"}}Fix{{else}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
+    {{range .Attention}}<li><span class="pill pill-icon pill-{{.Tone}}">{{if eq .Tone "bad"}}{{template "icon" "fail"}}Fix{{else}}{{template "icon" "setup"}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
     {{end}}
-  </ul>{{else}}<p class="hint">Nothing needs your attention right now.</p>{{end}}
-</section>
-<section class="card" aria-labelledby="h-repos">
-  <div class="card-head"><div><h2 id="h-repos">Repositories</h2><p class="card-sub">Newest change first, and who made it: a person, or your AI through the gateway.</p></div></div>
-  {{if .Repos}}<div class="table-wrap"><table>
-    <tr><th>Repository</th><th>Stack</th><th>Last commit</th><th>Pushed by</th><th>When</th></tr>
-    {{range .Repos}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Stack}}</td><td>{{if .Commit}}<code>{{.Commit}}</code>{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}{{else}}<span class="muted">Not read</span>{{end}}</td><td>{{if .AI}}<span class="pill pill-info">AI</span><span class="sub">through the gateway</span>{{else if .Author}}{{.Author}}{{else}}<span class="muted">Not known</span>{{end}}</td><td>{{.When}}</td></tr>
-    {{end}}
-  </table></div>{{template "pager" .ReposP}}{{else}}<p class="hint">No repositories yet.</p>{{end}}
-</section>
-<section class="card" aria-labelledby="h-builds">
-  <div class="card-head"><div><h2 id="h-builds">Builds</h2><p class="card-sub">The latest build of each repository and its security scan. A blocked result stops the deploy.</p></div></div>
-  {{if .Builds}}<div class="table-wrap"><table>
-    <tr><th>Repository</th><th>Stack</th><th>Result</th><th class="num">Secrets</th><th class="num">High</th><th class="num">Misconfig</th><th class="num">Code errors</th><th>Findings</th></tr>
-    {{range .Builds}}<tr><td><strong>{{.Repo}}</strong>{{if .Commit}}<span class="sub"><code>{{.Commit}}</code> · {{.When}}</span>{{end}}</td><td>{{.Stack}}</td><td><span class="pill pill-{{.Tone}}">{{.State}}</span>{{if .By}}<span class="sub">reported by {{.By}}</span>{{end}}</td>{{if .Scanned}}<td class="num">{{.Secrets}}</td><td class="num">{{.High}}</td><td class="num">{{.Misconfig}}</td><td class="num">{{.CodeErrors}}</td>{{else}}<td class="num muted" colspan="4">Not scanned yet</td>{{end}}<td>{{if .Findings}}<a href="{{.Findings}}">See findings</a>{{else}}<span class="muted">On its stack</span>{{end}}</td></tr>
-    {{end}}
-  </table></div>{{template "pager" .BuildsP}}{{else}}<p class="hint">No builds yet. A push to a repository builds and scans it.</p>{{end}}
-</section>
-<section class="card" aria-labelledby="h-deploys">
-  <div class="card-head"><div><h2 id="h-deploys">Deploys</h2><p class="card-sub">What runs from your repositories, its version and health, and where a blue/green switch stands.</p></div></div>
-  {{if .Deploys}}<div class="table-wrap"><table>
-    <tr><th>App</th><th>Stack</th><th>Version</th><th>Health</th><th>Blue/green</th><th>Address</th></tr>
-    {{range .Deploys}}<tr><td><strong>{{.Name}}</strong>{{if .Sync}}<span class="sub">{{.Sync}}</span>{{end}}</td><td>{{.Stack}}</td><td>{{if .Revision}}<code>{{.Revision}}</code>{{else}}<span class="muted">Not read</span>{{end}}</td><td><span class="pill pill-{{.HealthTone}}">{{if .Health}}{{.Health}}{{else}}Not known{{end}}</span></td><td>{{if .BlueGreen}}<span class="pill pill-{{.BlueGreenTone}}">{{.BlueGreen}}</span>{{else}}<span class="muted">Not used</span>{{end}}</td><td>{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer">{{.URL}}</a>{{else}}<span class="muted">None shown</span>{{end}}</td></tr>
-    {{end}}
-  </table></div>{{template "pager" .DeploysP}}{{else}}<p class="hint">Nothing deployed from a repository yet.</p>{{end}}
-</section>
-<section class="card" aria-labelledby="h-apps">
-  <div class="card-head"><div><h2 id="h-apps">Apps</h2><p class="card-sub">Apps installed from the marketplace, on every stack.</p></div></div>
-  {{if .Apps}}<div class="table-wrap"><table>
-    <tr><th>App</th><th>Stack</th><th>State</th><th>Address</th></tr>
-    {{range .Apps}}<tr><td>{{if .Link}}<a href="{{.Link}}">{{.Name}}</a>{{else}}<strong>{{.Name}}</strong>{{end}}<span class="sub">{{.Recipe}}{{if .Version}} {{.Version}}{{end}}</span></td><td>{{.Stack}}</td><td><span class="pill pill-{{.Tone}}">{{.State}}</span></td><td>{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer">{{.URL}}</a>{{else if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a>{{else}}<span class="muted">None shown</span>{{end}}</td></tr>
-    {{end}}
-  </table></div>{{template "pager" .AppsP}}{{else}}<p class="hint">No apps yet. <a href="/marketplace">Browse the marketplace</a>.</p>{{end}}
+  </ul>{{else}}<p class="chart-empty">Nothing needs your attention right now.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="h-activity">
-  <div class="card-head"><div><h2 id="h-activity">Activity</h2><p class="card-sub">What people did in the console and what your AI did on each stack, newest first.</p></div></div>
-  {{if .Activity}}<div class="table-wrap"><table>
-    <tr><th>When</th><th>Stack</th><th>Who</th><th>What</th><th>Result</th></tr>
-    {{range .Activity}}<tr><td>{{.When}}</td><td>{{if .Stack}}{{.Stack}}{{else}}<span class="muted">Console</span>{{end}}</td><td>{{if .AI}}<span class="pill pill-info">AI</span><span class="sub">{{.Who}}</span>{{else}}{{.Who}}{{end}}</td><td>{{if .AI}}<code>{{.What}}</code>{{else}}{{.What}}{{end}}{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}</td><td><span class="pill pill-{{.Tone}}">{{.Result}}</span></td></tr>
+  <div class="card-head"><div><h2 id="h-activity">Recent activity</h2><p class="card-sub">People and your AI, newest first.</p></div><a class="see-all" href="/activity">See all activity</a></div>
+  {{if .Recent}}<ul class="feed">
+    {{range .Recent}}<li><span class="avatar" aria-hidden="true">{{.Initials}}</span><span class="feed-main">{{if .AI}}<code>{{.What}}</code>{{else}}{{.What}}{{end}}{{if .Detail}} <span class="sub">{{.Detail}}</span>{{end}}<small>{{if .AI}}<span class="pill pill-info">AI</span> {{end}}{{.Who}}{{if .Stack}} · {{.Stack}}{{end}} · {{.When}}</small></span><span class="pill pill-{{.Tone}}">{{.Result}}</span></li>
     {{end}}
-  </table></div>{{template "pager" .ActivityP}}{{else}}<p class="hint">Nothing yet.</p>{{end}}
+  </ul>{{else}}<p class="chart-empty">Nothing yet. What people and your AI do shows here.</p>{{end}}
 </section>
+</div>
 <section class="card" aria-labelledby="h-stacks">
   <div class="card-head"><div><h2 id="h-stacks">Workspaces</h2><p class="card-sub">Every workspace on this page. You can open the ones you added.</p></div></div>
   <ul class="stack-list">
@@ -81,8 +56,3 @@
     {{end}}
   </ul>
 </section>{{end}}{{end}}
-
-{{define "pager"}}{{if or .Prev .Next}}<nav class="pager" aria-label="Pages">
-  <span>{{.From}}–{{.To}} of {{.Total}}</span>
-  <span class="pager-links">{{if .Prev}}<a class="btn btn-ghost" href="{{.Prev}}">Previous</a>{{end}}{{if .Next}}<a class="btn btn-ghost" href="{{.Next}}">Next</a>{{end}}</span>
-</nav>{{end}}{{end}}

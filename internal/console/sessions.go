@@ -112,6 +112,7 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
 		if !m.Expired(now) {
 			acct.TeamRole = m.Role
 			acct.TeamName = m.TeamName
+			acct.TeamID = m.TeamID
 		}
 	}
 	return st

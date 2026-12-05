@@ -119,15 +119,28 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	body := a.do("GET", "/", nil).Body.String()
 	for _, want := range []string{
 		"Needs attention", "yard/alpha-web", "yard/bravo-api", "yard/charlie-web",
-		"Add the readme", "through the gateway", "dana", // who pushed: the AI, and a person
-		"Blocked", "Running", "A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
-		"yard-alpha-api is degraded on Alpha.", "waiting to switch", "https://alpha-web.example.org", "ffffffff",
-		"alpha-wiki on Alpha is waiting for its setup.", "https://alpha-status.example.org",
+		"A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
+		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha is waiting for its setup.",
 		"gitea.repo_create_file", "AI key claude-laptop", "connected a stack", "lead@example.test",
+		// The charts: three stacks of one running app and one waiting for
+		// setup; today each built two repositories, both failed or blocked.
+		`aria-label="App health: 3 running, 0 starting, 3 waiting for setup, 0 failing. 50% healthy."`,
+		"<title>Today: 0 passed, 6 failed or blocked</title>",
+		`<a class="see-all" href="/apps">See all apps</a>`, `<a class="see-all" href="/builds">See all builds</a>`,
+		`<a class="see-all" href="/activity">See all activity</a>`, "Recent activity",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the overview does not show %q", want)
 		}
+	}
+	// No number tiles and no long tables: those are on each workspace's pages.
+	for _, gone := range []string{`class="stat"`, `class="stats"`, "<table>", `class="pager"`, "Add the readme"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("the overview still has %q", gone)
+		}
+	}
+	if n := strings.Count(body, `<li><span class="avatar"`); n != overviewRecent {
+		t.Errorf("recent activity has %d rows, want %d", n, overviewRecent)
 	}
 	for _, never := range []string{"203.0.113.7", alpha.URL(), "a0000000000000000000000000000001", "console-overview-0badc0de", "/api/keys"} {
 		if strings.Contains(body, never) {
@@ -195,11 +208,14 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 
 	// Filters: by stack, then by repository.
 	body = a.do("GET", "/?stack=Alpha", nil).Body.String()
-	if !strings.Contains(body, "<strong>yard/alpha-web</strong>") || strings.Contains(body, "<strong>yard/bravo-web</strong>") || strings.Contains(body, "Couldn&#39;t reach Bravo") {
+	if !strings.Contains(body, "deploy of yard/alpha-web on Alpha") || strings.Contains(body, "on Bravo") || strings.Contains(body, "Couldn&#39;t reach Bravo") ||
+		!strings.Contains(body, "<title>Today: 0 passed, 2 failed or blocked</title>") || !strings.Contains(body, "1 running, 0 starting, 1 waiting for setup") {
 		t.Error("the stack filter does not keep to Alpha")
 	}
 	body = a.do("GET", "/?repo=yard/alpha-api", nil).Body.String()
-	if !strings.Contains(body, "<strong>yard-alpha-api</strong>") || strings.Contains(body, "<strong>yard/alpha-web</strong>") || strings.Contains(body, "<strong>yard-alpha-web</strong>") {
+	// (yard/alpha-web is still a choice in the filter's list.)
+	if !strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
+		!strings.Contains(body, "<title>Today: 0 passed, 1 failed or blocked</title>") {
 		t.Error("the repository filter does not keep to yard/alpha-api")
 	}
 	// An unknown filter value is ignored, not reflected.
@@ -351,19 +367,106 @@ func mustAccount(t *testing.T, e *testEnv, email string) int64 {
 	return a.ID
 }
 
-// Many stacks and repositories: the sections page, and the links keep the
-// filters.
-func TestOverviewPages(t *testing.T) {
-	_, _, p := paginate(45, "2", "rp", map[string][]string{"stack": {"Alpha"}})
-	if p.From != 21 || p.To != 40 || p.Total != 45 || p.Prev != "/?stack=Alpha" || p.Next != "/?rp=3&stack=Alpha" {
-		t.Fatalf("page 2: %+v", p)
+// The build chart counts every finished run of the last 14 days: a run a
+// scan blocked counts as failed, a scan with no run counts on its own, and
+// stopped, running or older runs do not count.
+func TestDailyBuilds(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	runs := []buildRun{
+		{Repo: "yard/web", Commit: "aaaaaaaa", At: now.Add(-time.Hour)},
+		{Repo: "yard/web", Commit: "bbbbbbbb", At: now.Add(-2 * time.Hour)},
+		{Repo: "yard/web", Commit: "cccccccc", At: now.Add(-26 * time.Hour), Failed: true},
+		{Repo: "yard/api", Commit: "dddddddd", At: now.AddDate(0, 0, -13).Add(-8 * time.Hour)}, // 13 days ago, 01:00
+		{Repo: "yard/api", Commit: "eeeeeeee", At: now.AddDate(0, 0, -14)},                     // too old
 	}
-	lo, hi, p := paginate(45, "9", "rp", nil)
-	if lo != 40 || hi != 45 || p.Next != "" || p.Prev != "/?rp=2" {
-		t.Fatalf("past the end: %d %d %+v", lo, hi, p)
+	scans := []gateway.Scan{
+		{Repo: "yard/web", Commit: strings.Repeat("A", 40), Blocking: true, ReceivedAt: now.Add(-time.Hour)},
+		{Repo: "yard/api", Commit: strings.Repeat("f", 40), Verdict: "clean", ReceivedAt: now.Add(-3 * time.Hour)},
+		{Repo: "yard/api", Commit: strings.Repeat("9", 40), Verdict: "error", ReceivedAt: now.Add(-3 * time.Hour)},
 	}
-	lo, hi, p = paginate(0, "x", "rp", nil)
-	if lo != 0 || hi != 0 || p.Prev != "" || p.Next != "" {
-		t.Fatalf("empty: %d %d %+v", lo, hi, p)
+	got := dailyBuilds(runs, scans, now)
+	want := []snapDay{
+		{Day: "2026-11-21", Repo: "yard/api", Passed: 1},
+		{Day: "2026-12-03", Repo: "yard/web", Failed: 1},
+		{Day: "2026-12-04", Repo: "yard/api", Passed: 1, Failed: 1},
+		{Day: "2026-12-04", Repo: "yard/web", Passed: 1, Failed: 1},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("day %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	days := lastDays(map[string][2]int{"2026-11-21": {1, 0}, "2026-12-04": {2, 2}}, now)
+	if len(days) != 14 || days[0].Label != "Nov 21" || days[0].Passed != 1 || days[13].Label != "Today" || days[13].Failed != 2 {
+		t.Errorf("last days: %+v", days)
+	}
+}
+
+// A team with no apps and no builds gets a sentence in place of each
+// chart: no drawing, no NaN.
+func TestOverviewChartsEmpty(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, "a0000000000000000000000000000001")
+	e.addAccount("lead@example.test", "the lead's long password", false)
+	a := e.browser("192.0.2.82")
+	a.mustSignIn("lead@example.test", "the lead's long password")
+	a.mustAddInstall("Alpha", g.URL(), gwKeyA)
+	rec := a.do("GET", "/", nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview: %d", rec.Code)
+	}
+	for _, want := range []string{"No apps yet.", "No builds in the last 14 days.", "Nothing needs your attention right now.", "App health", "Builds and deploys"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the empty overview lacks %q", want)
+		}
+	}
+	for _, never := range []string{`class="donut"`, `class="bars"`, "NaN", "Inf", `class="bell-dot"`} {
+		if strings.Contains(body, never) {
+			t.Errorf("the empty overview has %q", never)
+		}
+	}
+}
+
+// The bell lights on every signed-in page when the team's overview has
+// something to look at, from the stored reads: those pages never ask a
+// gateway for it.
+func TestBellOnEveryPage(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", e.clock.Now())
+	e.addAccount("lead@example.test", "the lead's long password", false)
+	a := e.browser("192.0.2.83")
+	a.mustSignIn("lead@example.test", "the lead's long password")
+	id := a.mustAddInstall("Alpha", g.URL(), gwKeyA)
+	dev, _ := joinTeam(t, a, "dev@example.test", "developer", "", "192.0.2.84")
+	const dot = `class="bell-dot"`
+	// Nothing read yet: no dot.
+	if body := a.do("GET", "/credentials", nil).Body.String(); strings.Contains(body, dot) {
+		t.Error("the bell lights before anything was read")
+	}
+	a.do("GET", "/", nil) // reads the stack: a blocked build, a degraded deploy
+	hits := g.hits.Load()
+	for _, p := range []string{"/credentials", "/account", "/marketplace", "/search?q=alpha"} {
+		if body := a.do("GET", p, nil).Body.String(); !strings.Contains(body, dot) {
+			t.Errorf("%s: the bell does not light", p)
+		}
+	}
+	if body := dev.do("GET", "/credentials", nil).Body.String(); !strings.Contains(body, dot) {
+		t.Error("a teammate's bell does not light for the team's stack")
+	}
+	// A filter that hides the trouble does not put the bell out.
+	if body := a.do("GET", "/?repo=nothing", nil).Body.String(); !strings.Contains(body, dot) {
+		t.Error("the bell went out under a filter")
+	}
+	if g.hits.Load() != hits {
+		// Only the overview itself may read, and it is still fresh.
+		t.Errorf("pages asked the gateway %d times for the bell", g.hits.Load()-hits)
+	}
+	// A workspace's own page (which reads its apps itself) lights it too.
+	if body := a.do("GET", "/installs/"+id+"/apps", nil).Body.String(); !strings.Contains(body, dot) {
+		t.Error("the workspace's apps page does not light the bell")
 	}
 }

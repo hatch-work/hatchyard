@@ -62,6 +62,29 @@ type stackSnap struct {
 	Bundles []string `json:"bundles,omitempty"`
 	// Missing names the parts that could not be read this time, in words.
 	Missing []string `json:"missing,omitempty"`
+	// Daily counts the finished builds of each repository on each of the
+	// last buildDays days, for the overview's build chart.
+	Daily []snapDay `json:"daily,omitempty"`
+}
+
+// snapDay is how many builds of one repository passed, and how many
+// failed or were blocked by a scan, on one day (UTC, as 2006-01-02).
+type snapDay struct {
+	Day    string `json:"day"`
+	Repo   string `json:"repo"`
+	Passed int    `json:"passed,omitempty"`
+	Failed int    `json:"failed,omitempty"`
+}
+
+// buildDays is how many days the build chart covers, today included.
+const buildDays = 14
+
+// buildRun is one finished build: a Jenkins run, or a scan with no run
+// read for its commit.
+type buildRun struct {
+	Repo, Commit string
+	At           time.Time
+	Failed       bool
 }
 
 type snapRepo struct {
@@ -229,6 +252,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		}
 	}
 	builds := map[string]*snapBuild{}
+	var runs []buildRun
 	for _, sc := range scans[:min(len(scans), 100)] {
 		b := &snapBuild{Repo: shorten(sc.Repo), Commit: shortCommit(sc.Commit), Scanned: true, Verdict: shorten(sc.Verdict), Sum: sc.Summary,
 			By: shorten(sc.KeyName), At: sc.ReceivedAt, Blocking: sc.Blocking}
@@ -248,7 +272,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 				}
 			}
 			if has("jenkins") {
-				if err := readBuilds(ctx, sess, builds); err != nil {
+				if err := readBuilds(ctx, sess, builds, &runs); err != nil {
 					snap.Missing = append(snap.Missing, "running builds")
 				}
 			}
@@ -264,6 +288,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		snap.Builds = append(snap.Builds, *b)
 	}
 	sort.Slice(snap.Builds, func(i, j int) bool { return snap.Builds[i].At.After(snap.Builds[j].At) })
+	snap.Daily = dailyBuilds(runs, scans, s.now())
 	// With no Git hosting to ask, the repositories are the ones with builds.
 	if !has("gitea") {
 		for _, b := range snap.Builds {
@@ -507,10 +532,61 @@ func firstLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// dailyBuilds counts the finished builds of the last buildDays days by day
+// and repository. A run whose commit a scan blocked (or could not check)
+// counts as failed; a scan with no run read for its commit counts on its
+// own, so a stack without Jenkins reads still has a chart.
+func dailyBuilds(runs []buildRun, scans []gateway.Scan, now time.Time) []snapDay {
+	for _, sc := range scans {
+		bad := sc.Blocking || sc.Verdict == "error"
+		repo, commit, matched := shorten(sc.Repo), shortCommit(sc.Commit), false
+		for i := range runs {
+			if runs[i].Repo == repo && strings.EqualFold(runs[i].Commit, commit) {
+				matched = true
+				runs[i].Failed = runs[i].Failed || bad
+			}
+		}
+		if !matched {
+			runs = append(runs, buildRun{Repo: repo, Commit: commit, At: sc.ReceivedAt, Failed: bad})
+		}
+	}
+	y, m, d := now.UTC().Date()
+	from := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(buildDays - 1))
+	counts := map[[2]string]*snapDay{}
+	var out []snapDay
+	for _, r := range runs {
+		if r.At.Before(from) || r.At.After(now) {
+			continue
+		}
+		k := [2]string{r.At.UTC().Format("2006-01-02"), r.Repo}
+		c := counts[k]
+		if c == nil {
+			c = &snapDay{Day: k[0], Repo: k[1]}
+			counts[k] = c
+		}
+		if r.Failed {
+			c.Failed++
+		} else {
+			c.Passed++
+		}
+	}
+	for _, c := range counts {
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day < out[j].Day
+		}
+		return out[i].Repo < out[j].Repo
+	})
+	return out
+}
+
 // readBuilds reads the build job's recent runs. Each run's name is
 // "#<n> <org/repo> <commit>"; the newest run of a repository says whether
-// it is running, passed or failed.
-func readBuilds(ctx context.Context, sess *mcp.ClientSession, builds map[string]*snapBuild) error {
+// it is running, passed or failed. Every finished run is added to runs,
+// for the build chart; a stopped run counts as neither.
+func readBuilds(ctx context.Context, sess *mcp.ClientSession, builds map[string]*snapBuild, runs *[]buildRun) error {
 	var job struct {
 		Builds []struct {
 			Number      int     `json:"number"`
@@ -525,7 +601,13 @@ func readBuilds(ctx context.Context, sess *mcp.ClientSession, builds map[string]
 	seen := map[string]bool{}
 	for _, run := range job.Builds { // newest first
 		f := strings.Fields(run.DisplayName)
-		if len(f) < 3 || !strings.Contains(f[1], "/") || seen[f[1]] {
+		if len(f) < 3 || !strings.Contains(f[1], "/") {
+			continue
+		}
+		if r := run.Result; r != nil && *r != "ABORTED" && *r != "NOT_BUILT" {
+			*runs = append(*runs, buildRun{Repo: shorten(f[1]), Commit: shortCommit(f[2]), At: time.UnixMilli(run.Timestamp).UTC(), Failed: *r != "SUCCESS"})
+		}
+		if seen[f[1]] {
 			continue
 		}
 		seen[f[1]] = true

@@ -872,9 +872,51 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .attn-list li + li { border-top: 1px solid var(--border); }
 .attn-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .attn-list .btn { height: 2rem; padding: 0 0.625rem; }
-.pager { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0.75rem 0 0; color: var(--muted-foreground); font-size: var(--text-compact); font-variant-numeric: tabular-nums; }
-.pager-links { display: flex; gap: 0.25rem; }
-.pager .btn { height: 2rem; padding: 0 0.75rem; }
+.pill-icon::before { display: none; }
+.pill-icon .icon { width: 12px; height: 12px; }
+.pill-icon.pill-warn .icon { color: #f18a59; }
+.see-all { font-size: var(--text-compact); color: var(--muted-foreground); white-space: nowrap; }
+.see-all:hover { color: var(--foreground); }
+.ov-charts, .ov-lists { display: grid; gap: 1.25rem; margin: 0 0 1.25rem; align-items: start; }
+.ov-charts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+.ov-lists { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+.ov-charts > .card, .ov-lists > .card { margin: 0; height: 100%; }
+.feed { list-style: none; margin: 0; padding: 0; }
+.feed li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; padding: 0.625rem 0; font-size: 0.875rem; }
+.feed li + li { border-top: 1px solid var(--border); }
+.feed .avatar { width: 1.75rem; height: 1.75rem; font-size: 0.6875rem; }
+.feed-main { min-width: 0; overflow-wrap: anywhere; }
+.feed-main small { display: block; color: var(--muted-foreground); font-size: 0.75rem; margin-top: 0.125rem; }
+.feed-main small .pill { padding: 0 0.375rem; font-size: 0.6875rem; }
+
+/* ---------- charts: inline SVG, geometry in attributes, colour here ----------
+   Status colours, each always shown with an icon and a word. */
+.seg-good { --seg: #0aac23; }
+.seg-warn { --seg: #fbb315; }
+.seg-serious { --seg: #f18a59; }
+.seg-bad { --seg: #dc3c3d; }
+.chart-empty { color: var(--muted-foreground); margin: 0; padding: 1.5rem 0; }
+.donut-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; }
+.donut { flex: none; }
+.donut-track { fill: none; stroke: var(--muted); stroke-width: 14; }
+.donut-arc { fill: none; stroke: var(--seg); stroke-width: 14; }
+.donut-value { fill: var(--foreground); font-size: 22px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.donut-note { fill: var(--muted-foreground); font-size: 10px; }
+.chart-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; font-size: var(--text-compact); min-width: 12rem; flex: 1; }
+.chart-legend li { display: grid; grid-template-columns: 10px 14px minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; }
+.chart-legend .icon { width: 14px; height: 14px; color: var(--seg); }
+.chart-legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--seg); }
+.chart-keys { list-style: none; margin: 0; padding: 0; display: flex; gap: 0.875rem; font-size: 0.75rem; color: var(--muted-foreground); margin-left: auto; }
+.chart-keys li { display: inline-flex; align-items: center; gap: 0.375rem; }
+.bars { display: block; width: 100%; height: auto; }
+.bar { fill: var(--seg); }
+.chart-grid { stroke: #e7e7e7; stroke-width: 1; }
+.chart-base { stroke: #c2c2c2; stroke-width: 1; }
+.chart-tick { fill: var(--muted-foreground); font-size: 10px; font-variant-numeric: tabular-nums; }
+@media (max-width: 1100px) {
+  .ov-charts, .ov-lists { grid-template-columns: minmax(0, 1fr); }
+}
 div.stack-item { color: var(--foreground); }
 
 /* ---------- responsive ---------- */

@@ -3,18 +3,18 @@ package console
 import (
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"net/http"
-	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
 
 // The overview is the team's home: one page across every stack of the
-// team (the installs of each member whose access has not ended), with what
-// needs attention first, then repositories, builds, deploys, apps and
-// activity. It is read-only for every role. Nobody grants repositories or
+// team (the installs of each member whose access has not ended), led by
+// two charts (app health, and builds over the last 14 days), then what
+// needs attention and the newest activity. The long lists are on each
+// workspace's own pages. It is read-only for every role. Nobody grants repositories or
 // apps one by one today, so a contributor sees the team's stacks like
 // everyone else, read-only, without the AI calls' details and without the
 // team admin's to-dos.
@@ -32,6 +32,10 @@ func decodeSnap(body string) *stackSnap {
 
 // --- what the page draws ---
 
+// overviewRecent is how many rows of activity the overview shows; the
+// rest is on each workspace's Activity page.
+const overviewRecent = 5
+
 type overviewView struct {
 	Stack, Repo  string // the filters, as chosen
 	StackChoices []filterChoice
@@ -39,19 +43,13 @@ type overviewView struct {
 	Filtered     bool
 	// Unreached says, for each stack that did not answer, which data is shown.
 	Unreached []string
-	Stats     struct{ Stacks, Repos, Builds, Apps, Attention int }
-	Attention []attentionRow
-	Repos     []ovRepo
-	ReposP    pager
-	Builds    []ovBuild
-	BuildsP   pager
-	Deploys   []ovDeploy
-	DeploysP  pager
-	Apps      []ovApp
-	AppsP     pager
-	Activity  []ovActivity
-	ActivityP pager
-	Stacks    []ovStack
+	// Health is the app health ring and Builds the 14-day build chart,
+	// each drawn already (see charts.go).
+	Health, Builds template.HTML
+	Attention      []attentionRow
+	// Recent is the newest activity, overviewRecent rows at most.
+	Recent []ovActivity
+	Stacks []ovStack
 	// ReadOnly is a contributor's view.
 	ReadOnly bool
 }
@@ -61,41 +59,16 @@ type filterChoice struct {
 	Selected bool
 }
 
-type pager struct {
-	From, To, Total int
-	Prev, Next      string
-}
-
 type attentionRow struct {
 	Tone, Text, Link, LinkText string
 }
 
-type ovRepo struct {
-	Name, Stack, Commit, Message, Author, When string
-	AI                                         bool
-	at                                         time.Time
-}
-
-type ovBuild struct {
-	Repo, Stack, State, Tone, Commit, When, By, Findings string
-	Scanned                                              bool
-	Secrets, High, Misconfig, CodeErrors                 int
-}
-
-type ovDeploy struct {
-	Name, Stack, Revision, Health, HealthTone, Sync, BlueGreen, BlueGreenTone, URL string
-}
-
-// ovApp is an app on the overview. URL is shown only when it is a real
-// domain name; otherwise Open is the console's link to the app.
-type ovApp struct {
-	Name, Recipe, Version, Stack, State, Tone, URL, Link, Open string
-}
-
 type ovActivity struct {
 	When, Stack, Who, What, Result, Tone, Detail string
-	AI                                           bool
-	at                                           time.Time
+	// Initials stand in for a picture: the person's, or "AI".
+	Initials string
+	AI       bool
+	at       time.Time
 }
 
 type ovStack struct {
@@ -185,10 +158,8 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	v.StackChoices = choices(stackNames, v.Stack)
 	v.RepoChoices = choices(repoNames, v.Repo)
 
-	var repos []ovRepo
-	var builds []ovBuild
-	var deploys []ovDeploy
-	var apps []ovApp
+	appStates := map[string]int{}
+	daily := map[string][2]int{}
 	var activity []ovActivity
 	byRowID, byGatewayID := map[string]string{}, map[string]string{}
 	stackRepo := func(name string) bool { return v.Repo == "" || name == v.Repo }
@@ -228,63 +199,59 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		if len(sn.Missing) > 0 {
 			v.Unreached = append(v.Unreached, sr.In.Name+" did not give its "+strings.Join(sn.Missing, ", ")+" this time.")
 		}
-		for _, rp := range sn.Repos {
-			if !stackRepo(rp.Name) {
-				continue
+		for _, d := range sn.Daily {
+			if stackRepo(d.Repo) {
+				c := daily[d.Day]
+				daily[d.Day] = [2]int{c[0] + d.Passed, c[1] + d.Failed}
 			}
-			repos = append(repos, ovRepo{Name: rp.Name, Stack: sr.In.Name, Commit: rp.Commit, Message: rp.Message, Author: rp.Author, AI: rp.AI, When: when(rp.At), at: rp.At})
 		}
 		for _, b := range sn.Builds {
-			if !stackRepo(b.Repo) {
+			if !stackRepo(b.Repo) || !buildNeedsAttention(b.State) {
 				continue
 			}
-			ob := ovBuild{Repo: b.Repo, Stack: sr.In.Name, State: buildWords(b.State), Tone: buildTone(b.State), Commit: b.Commit, When: when(b.At), By: b.By,
-				Scanned: b.Scanned, Secrets: b.Sum.Secrets, High: b.Sum.High, Misconfig: b.Sum.Misconfig, CodeErrors: b.Sum.CodeErrors}
+			row := attentionRow{Tone: "bad", Text: "The build of " + b.Repo + " failed on " + sr.In.Name + "."}
+			if b.State == "blocked" {
+				row.Text = fmt.Sprintf("A security scan stopped the deploy of %s on %s: %d secrets, %d high.", b.Repo, sr.In.Name, b.Sum.Secrets, b.Sum.High)
+			}
 			if sr.Own && b.Scanned {
-				ob.Findings = "/installs/" + sr.In.ID + "/scans"
+				row.Link, row.LinkText = "/installs/"+sr.In.ID+"/scans", "See findings"
 			}
-			builds = append(builds, ob)
-			switch b.State {
-			case "failed":
-				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: "The build of " + b.Repo + " failed on " + sr.In.Name + ".", Link: ob.Findings, LinkText: "See findings"})
-			case "blocked":
-				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: fmt.Sprintf("A security scan stopped the deploy of %s on %s: %d secrets, %d high.", b.Repo, sr.In.Name, b.Sum.Secrets, b.Sum.High), Link: ob.Findings, LinkText: "See findings"})
-			}
+			v.Attention = append(v.Attention, row)
 		}
 		for _, d := range sn.Deploys {
 			if v.Repo != "" && d.Name != argoName(v.Repo) {
 				continue
 			}
-			od := ovDeploy{Name: d.Name, Stack: sr.In.Name, Revision: d.Revision, Health: d.Health, HealthTone: healthTone(d.Health), Sync: d.Sync, BlueGreen: d.BlueGreen, BlueGreenTone: blueGreenTone(d.BlueGreen), URL: d.URL}
-			deploys = append(deploys, od)
-			if od.HealthTone == "bad" {
+			if !deployNeedsAttention(d) {
+				continue
+			}
+			if healthTone(d.Health) == "bad" {
 				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: d.Name + " is " + strings.ToLower(d.Health) + " on " + sr.In.Name + "."})
-			} else if d.BlueGreen == "switch failed" {
+			} else {
 				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: "The blue/green switch of " + d.Name + " failed on " + sr.In.Name + "."})
 			}
 		}
 		if v.Repo == "" {
 			for _, a := range sn.Apps {
-				oa := ovApp{Name: a.Name, Recipe: a.Recipe, Version: a.Version, Stack: sr.In.Name, State: appWords(a.State), Tone: appTone(a.State), URL: a.URL}
+				appStates[a.State]++
+				if !appNeedsAttention(a.State) {
+					continue
+				}
+				link := ""
 				if sr.Own {
-					oa.Link = "/installs/" + sr.In.ID + "/apps"
+					link = "/installs/" + sr.In.ID + "/apps"
 					if a.ID != "" {
-						oa.Link += "/" + a.ID
-						if a.Open {
-							oa.Open = appOpenPath(sr.In.ID, a.ID)
-						}
+						link += "/" + a.ID
 					}
 				}
-				apps = append(apps, oa)
-				switch a.State {
-				case "needs-setup":
-					v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " is waiting for its setup.", Link: oa.Link, LinkText: "Finish setup"})
-				case "failed":
-					v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: a.Name + " did not install on " + sr.In.Name + ".", Link: oa.Link, LinkText: "Open the app"})
+				if a.State == "needs-setup" {
+					v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " is waiting for its setup.", Link: link, LinkText: "Finish setup"})
+				} else {
+					v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: a.Name + " did not install on " + sr.In.Name + ".", Link: link, LinkText: "Open the app"})
 				}
 			}
 			for _, c := range sn.Calls {
-				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
+				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, Initials: "AI", AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
 				if v.ReadOnly {
 					// A contributor sees the tool, not whose key or what it touched.
 					act.Who = "a teammate's AI key"
@@ -297,42 +264,84 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	}
 	if v.Repo == "" {
 		activity = append(activity, s.peopleActivity(r, byRowID, byGatewayID, v.Stack)...)
-		v.Attention = append(v.Attention, s.teamAttention(r, ins, v.Stack)...)
+		v.Attention = append(v.Attention, s.teamAttention(st.member, st.account.ID, ins, v.Stack)...)
 	}
-	sort.SliceStable(repos, func(i, j int) bool { return repos[i].at.After(repos[j].at) })
 	sort.SliceStable(activity, func(i, j int) bool { return activity[i].at.After(activity[j].at) })
 	sort.SliceStable(v.Attention, func(i, j int) bool { return v.Attention[i].Tone == "bad" && v.Attention[j].Tone != "bad" })
-
-	v.Stats.Stacks, v.Stats.Repos, v.Stats.Attention = len(v.Stacks), len(repos), len(v.Attention)
-	for _, b := range builds {
-		if b.Tone == "bad" {
-			v.Stats.Builds++
-		}
-	}
-	for _, a := range apps {
-		if a.Tone == "ok" {
-			v.Stats.Apps++
-		}
-	}
-	base := url.Values{}
-	if v.Stack != "" {
-		base.Set("stack", v.Stack)
-	}
-	if v.Repo != "" {
-		base.Set("repo", v.Repo)
-	}
-	var lo, hi int
-	lo, hi, v.ReposP = paginate(len(repos), q.Get("rp"), "rp", base)
-	v.Repos = repos[lo:hi]
-	lo, hi, v.BuildsP = paginate(len(builds), q.Get("bp"), "bp", base)
-	v.Builds = builds[lo:hi]
-	lo, hi, v.DeploysP = paginate(len(deploys), q.Get("dp"), "dp", base)
-	v.Deploys = deploys[lo:hi]
-	lo, hi, v.AppsP = paginate(len(apps), q.Get("pp"), "pp", base)
-	v.Apps = apps[lo:hi]
-	lo, hi, v.ActivityP = paginate(len(activity), q.Get("ap"), "ap", base)
-	v.Activity = activity[lo:hi]
+	v.Recent = activity[:min(len(activity), overviewRecent)]
+	v.Health = donut(appHealth(appStates))
+	v.Builds = stackedBars(lastDays(daily, s.now()))
 	return v
+}
+
+// lastDays lays the daily build counts out on the chart's days, oldest
+// first, today last.
+func lastDays(daily map[string][2]int, now time.Time) []barDay {
+	y, m, d := now.UTC().Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	out := make([]barDay, buildDays)
+	for i := range out {
+		at := today.AddDate(0, 0, i-(buildDays-1))
+		c := daily[at.Format("2006-01-02")]
+		out[i] = barDay{Label: at.Format("Jan 2"), Passed: c[0], Failed: c[1]}
+	}
+	out[buildDays-1].Label = "Today"
+	return out
+}
+
+// What needs a look, the same on the overview and for the bell on every
+// page: a build that failed or was blocked, an unhealthy deploy or failed
+// blue/green switch, an app waiting for setup or that did not install.
+func buildNeedsAttention(state string) bool { return state == "failed" || state == "blocked" }
+
+func deployNeedsAttention(d snapDeploy) bool {
+	return healthTone(d.Health) == "bad" || d.BlueGreen == "switch failed"
+}
+
+func appNeedsAttention(state string) bool { return state == "needs-setup" || state == "failed" }
+
+// snapNeedsAttention reports whether a stack's read has anything for
+// Needs attention.
+func snapNeedsAttention(sn *stackSnap) bool {
+	if sn == nil {
+		return false
+	}
+	for _, b := range sn.Builds {
+		if buildNeedsAttention(b.State) {
+			return true
+		}
+	}
+	for _, d := range sn.Deploys {
+		if deployNeedsAttention(d) {
+			return true
+		}
+	}
+	for _, a := range sn.Apps {
+		if appNeedsAttention(a.State) {
+			return true
+		}
+	}
+	return false
+}
+
+// teamNeedsAttention lights the bell on pages other than the overview:
+// anything the team's overview would list under Needs attention, read
+// from the stored reads only, so no page asks a gateway for it.
+func (s *Server) teamNeedsAttention(a *Account) bool {
+	if a == nil || a.TeamRole == "" {
+		return false
+	}
+	ins, err := s.store.TeamInstalls(a.TeamID, s.now())
+	if err != nil {
+		return false
+	}
+	for _, in := range ins {
+		if c, err := s.store.OverviewCache(in.ID); err == nil && snapNeedsAttention(decodeSnap(c.Body)) {
+			return true
+		}
+	}
+	m := &Membership{TeamID: a.TeamID, Role: a.TeamRole}
+	return len(s.teamAttention(m, a.ID, ins, "")) > 0
 }
 
 func choices(set map[string]bool, chosen string) []filterChoice {
@@ -348,76 +357,9 @@ func choices(set map[string]bool, chosen string) []filterChoice {
 	return out
 }
 
-// paginate picks the rows of page raw (1-based) and the links around it.
-func paginate(total int, raw, param string, base url.Values) (int, int, pager) {
-	pages := max(1, (total+overviewPage-1)/overviewPage)
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 {
-		n = 1
-	}
-	n = min(n, pages)
-	lo, hi := (n-1)*overviewPage, min(n*overviewPage, total)
-	p := pager{From: lo + 1, To: hi, Total: total}
-	link := func(to int) string {
-		q := url.Values{}
-		for k, vs := range base {
-			q[k] = vs
-		}
-		if to > 1 {
-			q.Set(param, strconv.Itoa(to))
-		}
-		if len(q) == 0 {
-			return "/"
-		}
-		return "/?" + q.Encode()
-	}
-	if n > 1 {
-		p.Prev = link(n - 1)
-	}
-	if n < pages {
-		p.Next = link(n + 1)
-	}
-	return lo, hi, p
-}
-
 // argoName is the ArgoCD application the build job makes for a repository.
 func argoName(repo string) string {
 	return strings.NewReplacer("/", "-", ".", "-", "_", "-").Replace(strings.ToLower(repo))
-}
-
-func when(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return day(t)
-}
-
-func buildWords(state string) string {
-	switch state {
-	case "passed":
-		return "Passed"
-	case "blocked":
-		return "Blocked"
-	case "running":
-		return "Running"
-	case "failed":
-		return "Failed"
-	case "stopped":
-		return "Stopped"
-	}
-	return "Not known"
-}
-
-func buildTone(state string) string {
-	switch state {
-	case "passed":
-		return "ok"
-	case "blocked", "failed":
-		return "bad"
-	case "running":
-		return "warn"
-	}
-	return "neutral"
 }
 
 func healthTone(h string) string {
@@ -427,18 +369,6 @@ func healthTone(h string) string {
 	case "Degraded", "Missing":
 		return "bad"
 	case "Progressing", "Suspended":
-		return "warn"
-	}
-	return "neutral"
-}
-
-func blueGreenTone(b string) string {
-	switch b {
-	case "new version live":
-		return "ok"
-	case "switch failed":
-		return "bad"
-	case "waiting to switch", "switching":
 		return "warn"
 	}
 	return "neutral"
@@ -556,36 +486,35 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 		if readOnly {
 			who = "You"
 		}
-		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: who, What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
+		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: who, Initials: initials(emails[a.AccountID]), What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
 	}
 	return out
 }
 
-// teamAttention is the team's own to-dos: contributors whose access ends
-// soon (for admins) and base domains not checked yet (for admins and
-// developers).
-func (s *Server) teamAttention(r *http.Request, ins []Install, stack string) []attentionRow {
-	st := stateOf(r)
+// teamAttention is the team's own to-dos for member m (viewer is their
+// account): contributors whose access ends soon (for admins) and base
+// domains not checked yet (for admins and developers).
+func (s *Server) teamAttention(m *Membership, viewer int64, ins []Install, stack string) []attentionRow {
 	var out []attentionRow
-	if st.member.Role == RoleAdmin && stack == "" {
-		members, err := s.store.TeamMembers(st.member.TeamID)
+	if m.Role == RoleAdmin && stack == "" {
+		members, err := s.store.TeamMembers(m.TeamID)
 		if err != nil {
 			panic(err)
 		}
 		soon := s.now().Add(14 * 24 * time.Hour)
-		for _, m := range members {
-			if m.Role == RoleContributor && !m.Expires.IsZero() && m.Expires.After(s.now()) && m.Expires.Before(soon) {
-				out = append(out, attentionRow{Tone: "warn", Text: m.Email + "'s access ends " + day(m.Expires) + ".", Link: "/team", LinkText: "Open team"})
+		for _, o := range members {
+			if o.Role == RoleContributor && !o.Expires.IsZero() && o.Expires.After(s.now()) && o.Expires.Before(soon) {
+				out = append(out, attentionRow{Tone: "warn", Text: o.Email + "'s access ends " + day(o.Expires) + ".", Link: "/team", LinkText: "Open team"})
 			}
 		}
 	}
-	if st.member.Role == RoleAdmin || st.member.Role == RoleDeveloper {
+	if m.Role == RoleAdmin || m.Role == RoleDeveloper {
 		for _, in := range ins {
 			if in.BaseDomain == "" || in.BaseVerified || (stack != "" && in.Name != stack) {
 				continue
 			}
 			row := attentionRow{Tone: "warn", Text: "The base domain " + in.BaseDomain + " on " + in.Name + " is not checked yet, so no app gets a name under it."}
-			if in.AccountID == st.account.ID {
+			if in.AccountID == viewer {
 				row.Link, row.LinkText = "/installs/"+in.ID+"/edit", "Check DNS"
 			}
 			out = append(out, row)

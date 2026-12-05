@@ -1,0 +1,227 @@
+package console
+
+import (
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func numsOf(t *testing.T, s string) []float64 {
+	t.Helper()
+	var out []float64
+	for _, f := range strings.Fields(s) {
+		v, err := strconv.ParseFloat(f, 64)
+		if err != nil {
+			t.Fatalf("not a number %q in %q", f, s)
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func noBadNumbers(t *testing.T, html string) {
+	t.Helper()
+	for _, bad := range []string{"NaN", "Inf", "%!"} {
+		if strings.Contains(html, bad) {
+			t.Errorf("the chart holds %q: %s", bad, html)
+		}
+	}
+}
+
+var arcRe = regexp.MustCompile(`<circle class="donut-arc (seg-[a-z]+)"[^>]*stroke-dasharray="([^"]+)" stroke-dashoffset="([^"]+)"[^>]*>\s*<title>([^<]+)</title>`)
+
+// The donut draws each state's share of the circle, less a 2px gap, one
+// after the other; the centre says the share running; a legend and a
+// hidden table give the same counts in words.
+func TestDonutAppHealth(t *testing.T) {
+	segs := appHealth(map[string]int{"running": 9, "installing": 2, "needs-setup": 1, "failed": 1})
+	html := string(donut(segs))
+	noBadNumbers(t, html)
+	arcs := arcRe.FindAllStringSubmatch(html, -1)
+	if len(arcs) != 4 {
+		t.Fatalf("%d arcs, want 4: %s", len(arcs), html)
+	}
+	circ := 2 * math.Pi * donutR
+	counts := []float64{9, 2, 1, 1}
+	classes := []string{"seg-good", "seg-warn", "seg-serious", "seg-bad"}
+	start := 0.0
+	for i, a := range arcs {
+		if a[1] != classes[i] {
+			t.Errorf("arc %d is %s, want %s", i, a[1], classes[i])
+		}
+		dash := numsOf(t, a[2])
+		want := circ*counts[i]/13 - chartGap
+		if len(dash) != 2 || math.Abs(dash[0]-want) > 0.01 || math.Abs(dash[0]+dash[1]-circ) > 0.02 {
+			t.Errorf("arc %d dash %v, want %.2f of %.2f", i, dash, want, circ)
+		}
+		off := numsOf(t, a[3])[0]
+		if math.Abs(-off-(start+chartGap/2)) > 0.01 {
+			t.Errorf("arc %d starts at %v, want %.2f", i, -off, start+chartGap/2)
+		}
+		start += circ * counts[i] / 13
+	}
+	for _, want := range []string{
+		`role="img"`,
+		`aria-label="App health: 9 running, 2 starting, 1 waiting for setup, 1 failing. 69% healthy."`,
+		`>69%</text>`, ">healthy</text>",
+		"<title>Running: 9 apps</title>", "<title>Waiting for setup: 1 app</title>",
+		`<table class="sr-only">`, "<td>Running</td><td>9</td>", "<td>Failing</td><td>1</td>",
+		`<use href="#i-ok"/>`, `<use href="#i-wait"/>`, `<use href="#i-setup"/>`, `<use href="#i-fail"/>`,
+		"Running</span><b>9</b>", "Starting</span><b>2</b>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the donut lacks %q", want)
+		}
+	}
+	if strings.Contains(html, "style=") || strings.Contains(html, "<script") {
+		t.Error("the donut uses a style attribute or a script")
+	}
+}
+
+// One state only: a whole ring, no gap to cut.
+func TestDonutOneState(t *testing.T) {
+	html := string(donut(appHealth(map[string]int{"running": 3})))
+	noBadNumbers(t, html)
+	arcs := arcRe.FindAllStringSubmatch(html, -1)
+	circ := 2 * math.Pi * donutR
+	if len(arcs) != 1 || math.Abs(numsOf(t, arcs[0][2])[0]-circ) > 0.01 || !strings.Contains(html, ">100%</text>") {
+		t.Fatalf("one state: %s", html)
+	}
+}
+
+// No apps: a sentence, no drawing, and nothing divided by zero.
+func TestDonutNoApps(t *testing.T) {
+	for _, in := range []map[string]int{nil, {"running": 0}, {"removed": 0}} {
+		html := string(donut(appHealth(in)))
+		if strings.Contains(html, "<svg") || !strings.Contains(html, "No apps yet.") {
+			t.Fatalf("no apps: %s", html)
+		}
+		noBadNumbers(t, html)
+	}
+}
+
+var barRe = regexp.MustCompile(`<rect class="bar (seg-[a-z]+)" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)" rx="[^"]+">\s*<title>([^<]+)</title>`)
+
+func fourteen(f func(i int) (int, int)) []barDay {
+	days := make([]barDay, 14)
+	for i := range days {
+		days[i].Label = "Nov " + strconv.Itoa(22+i)
+		days[i].Passed, days[i].Failed = f(i)
+	}
+	days[13].Label = "Today"
+	return days
+}
+
+// Fourteen days, oldest on the left; a quiet day has no bar; the busiest
+// day fills the plot; every bar carries its figures.
+func TestStackedBars(t *testing.T) {
+	days := fourteen(func(i int) (int, int) {
+		switch i {
+		case 2:
+			return 4, 1
+		case 6:
+			return 0, 0
+		case 8:
+			return 7, 3 // the busiest: 10
+		}
+		return i%5 + 1, 0
+	})
+	html := string(stackedBars(days))
+	noBadNumbers(t, html)
+	bars := barRe.FindAllStringSubmatch(html, -1)
+	// 13 days with builds, two of them with a failed part too.
+	if len(bars) != 15 {
+		t.Fatalf("%d bars, want 15: %s", len(bars), html)
+	}
+	if n := strings.Count(html, "<rect "); n != len(bars) {
+		t.Errorf("%d rects but %d with a title", n, len(bars))
+	}
+	lastX := -1.0
+	top := barBase
+	for _, b := range bars {
+		x := numsOf(t, b[2])[0]
+		if x < lastX {
+			t.Errorf("bars out of order at x=%v", x)
+		}
+		lastX = x
+		y := numsOf(t, b[3])[0]
+		h := numsOf(t, b[5])[0]
+		if h <= 0 || y+h > barBase+0.001 {
+			t.Errorf("bar at x=%v: y %v height %v", x, y, h)
+		}
+		top = math.Min(top, y)
+	}
+	if math.Abs(top-(barBase-barPlot)) > 0.01 {
+		t.Errorf("the busiest day reaches %v, want %v", top, barBase-barPlot)
+	}
+	// Day 6 had nothing: no bar at its place.
+	x6 := strconv.FormatFloat(barX0+6*barStep, 'f', -1, 64)
+	if strings.Contains(html, `x="`+x6+`"`) {
+		t.Error("a day with no builds has a bar")
+	}
+	// The busiest day's two parts stand 2px apart.
+	var p8, f8 []string
+	for _, b := range bars {
+		if strings.HasPrefix(b[6], "Nov 30:") {
+			if b[1] == "seg-good" {
+				p8 = b
+			} else {
+				f8 = b
+			}
+		}
+	}
+	if p8 == nil || f8 == nil {
+		t.Fatalf("Nov 30's bars: %v %v", p8, f8)
+	}
+	fy, fh := numsOf(t, f8[3])[0], numsOf(t, f8[5])[0]
+	if py := numsOf(t, p8[3])[0]; math.Abs(py-(fy+fh)-chartGap) > 0.01 {
+		t.Errorf("the gap between parts is %v", py-(fy+fh))
+	}
+	for _, want := range []string{
+		`role="img"`, `aria-label="Builds over the last 14 days: `, `<table class="sr-only">`,
+		"<title>Nov 30: 7 passed, 3 failed or blocked</title>", "<title>Today: 4 passed</title>",
+		"<td>Nov 28</td><td>0</td><td>0</td>", `class="chart-grid"`, `class="chart-base"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the bars lack %q", want)
+		}
+	}
+	if strings.Contains(html, "style=") || strings.Contains(html, "<script") {
+		t.Error("the bars use a style attribute or a script")
+	}
+	// The hidden table lists the days oldest first.
+	if strings.Index(html, "<td>Nov 22</td>") > strings.Index(html, "<td>Today</td>") {
+		t.Error("the table is not oldest first")
+	}
+}
+
+// No builds in fourteen days, or no days at all: a sentence, no drawing.
+func TestStackedBarsNoBuilds(t *testing.T) {
+	for _, days := range [][]barDay{nil, fourteen(func(int) (int, int) { return 0, 0 })} {
+		html := string(stackedBars(days))
+		if strings.Contains(html, "<svg") || !strings.Contains(html, "No builds in the last 14 days.") {
+			t.Fatalf("no builds: %s", html)
+		}
+		noBadNumbers(t, html)
+	}
+}
+
+// A day with many builds still gives every part some height, and nothing
+// pokes out of the plot.
+func TestStackedBarsLopsided(t *testing.T) {
+	html := string(stackedBars(fourteen(func(i int) (int, int) {
+		if i == 0 {
+			return 5000, 1
+		}
+		return 0, 0
+	})))
+	noBadNumbers(t, html)
+	for _, b := range barRe.FindAllStringSubmatch(html, -1) {
+		y, h := numsOf(t, b[3])[0], numsOf(t, b[5])[0]
+		if h <= 0 || y < barBase-barPlot-0.001 {
+			t.Errorf("bar %s: y %v height %v", b[1], y, h)
+		}
+	}
+}

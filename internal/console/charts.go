@@ -1,0 +1,254 @@
+package console
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// The overview's two charts, drawn on the server as inline SVG: the
+// console runs no scripts and its CSP allows no style attributes, so the
+// geometry is worked out here and goes in SVG attributes, and the colours
+// come from classes in app.css. Every chart has a text summary for screen
+// readers, a hidden table of the same numbers and a tooltip on each mark;
+// with nothing to draw it is one plain sentence and no SVG.
+
+const (
+	// chartGap is the space between two parts of a chart, in px.
+	chartGap = 2.0
+	// donutR is the radius of the app health ring, in a 120 by 120 box.
+	donutR = 48.0
+	// The build chart's plot: bars stand on barBase and the busiest day
+	// reaches barPlot above it; day i's bar starts at barX0 + i*barStep.
+	barBase  = 120.0
+	barPlot  = 100.0
+	barX0    = 36.0
+	barStep  = 28.0
+	barWidth = 16.0
+)
+
+// donutSlice is one state in the app health ring. Class picks its colour
+// and Icon its symbol, so the colour never stands alone.
+type donutSlice struct {
+	Label, Class, Icon string
+	Count              int
+}
+
+// appHealth counts apps by the gateway's states into the ring's four
+// parts, always in the same order: running, starting (installing, new,
+// changing or not known), waiting for setup, failing.
+func appHealth(byState map[string]int) []donutSlice {
+	out := []donutSlice{
+		{Label: "Running", Class: "seg-good", Icon: "ok"},
+		{Label: "Starting", Class: "seg-warn", Icon: "wait"},
+		{Label: "Waiting for setup", Class: "seg-serious", Icon: "setup"},
+		{Label: "Failing", Class: "seg-bad", Icon: "fail"},
+	}
+	for state, n := range byState {
+		switch state {
+		case "removed":
+		case "running":
+			out[0].Count += n
+		case "needs-setup":
+			out[2].Count += n
+		case "failed":
+			out[3].Count += n
+		default:
+			out[1].Count += n
+		}
+	}
+	return out
+}
+
+// barDay is one day of the build chart: how many builds passed and how
+// many failed or were blocked by a scan.
+type barDay struct {
+	Label          string
+	Passed, Failed int
+}
+
+// num writes a coordinate with at most two decimals, never NaN.
+func num(f float64) string {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		f = 0
+	}
+	f = math.Round(f*100) / 100
+	if f == 0 {
+		f = 0 // no "-0"
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
+}
+
+type donutArc struct {
+	Class, Dash, Offset, Title string
+}
+
+type donutView struct {
+	Label, Percent string
+	Arcs           []donutArc
+	Slices         []donutSlice
+}
+
+// donut is the app health ring, its legend and its table, or a sentence
+// when there are no apps.
+func donut(segs []donutSlice) template.HTML {
+	total, drawn := 0, 0
+	for _, s := range segs {
+		if s.Count > 0 {
+			total += s.Count
+			drawn++
+		}
+	}
+	if total == 0 {
+		return execChart("donut-empty", nil)
+	}
+	circ := 2 * math.Pi * donutR
+	v := donutView{Slices: segs}
+	var words []string
+	start := 0.0
+	for _, s := range segs {
+		words = append(words, strconv.Itoa(s.Count)+" "+strings.ToLower(s.Label))
+		if s.Count == 0 {
+			continue
+		}
+		length := circ * float64(s.Count) / float64(total)
+		a := donutArc{Class: s.Class, Title: s.Label + ": " + plural(s.Count, "app", "apps")}
+		if drawn == 1 {
+			a.Dash, a.Offset = num(circ)+" 0", "0"
+		} else {
+			// Each part gives up half the gap at either end, keeping at
+			// least a sliver so a single app still shows.
+			seen := math.Max(length-chartGap, 0.5)
+			a.Dash = num(seen) + " " + num(circ-seen)
+			a.Offset = num(-(start + chartGap/2))
+		}
+		v.Arcs = append(v.Arcs, a)
+		start += length
+	}
+	pct := (segs[0].Count*200 + total) / (2 * total) // rounded half up
+	v.Percent = strconv.Itoa(pct) + "%"
+	v.Label = "App health: " + strings.Join(words, ", ") + ". " + v.Percent + " healthy."
+	return execChart("donut", v)
+}
+
+type barRect struct {
+	Class, X, Y, Height, Title string
+}
+
+type barTick struct{ Y, Label string }
+
+type barsView struct {
+	Label        string
+	Rects        []barRect
+	Grid         []barTick
+	Days         []barDay
+	First, Mid   string
+	FirstX, MidX string
+	LastX, Last  string
+}
+
+// stackedBars is the build chart: one bar a day, passed below and failed
+// or blocked on top, or a sentence when nothing was built.
+func stackedBars(days []barDay) template.HTML {
+	most, passed, failed, busiest := 0, 0, 0, ""
+	for _, d := range days {
+		if t := d.Passed + d.Failed; t > most {
+			most, busiest = t, d.Label
+		}
+		passed += d.Passed
+		failed += d.Failed
+	}
+	if most == 0 {
+		return execChart("bars-empty", nil)
+	}
+	v := barsView{Days: days}
+	v.Label = fmt.Sprintf("Builds over the last %d days: %d passed, %d failed or blocked. The busiest day, %s, had %s.",
+		len(days), passed, failed, busiest, plural(most, "build", "builds"))
+	v.Grid = []barTick{{num(barBase - barPlot), strconv.Itoa(most)}}
+	if most%2 == 0 {
+		v.Grid = append(v.Grid, barTick{num(barBase - barPlot/2), strconv.Itoa(most / 2)})
+	} else {
+		v.Grid = append(v.Grid, barTick{Y: num(barBase - barPlot/2)})
+	}
+	for i, d := range days {
+		total := d.Passed + d.Failed
+		if total == 0 {
+			continue
+		}
+		x := num(barX0 + float64(i)*barStep)
+		title := d.Label + ": " + strconv.Itoa(d.Passed) + " passed"
+		if d.Failed > 0 {
+			title += ", " + strconv.Itoa(d.Failed) + " failed or blocked"
+		}
+		full := barPlot * float64(total) / float64(most)
+		hp, hf := full, 0.0
+		switch {
+		case d.Passed == 0:
+			hp, hf = 0, full
+		case d.Failed > 0:
+			// Both parts share the bar's height, less the gap between them.
+			avail := math.Max(full-chartGap, 2)
+			hf = math.Max(avail*float64(d.Failed)/float64(total), 1)
+			hp = math.Max(avail-hf, 1)
+			hf = avail - hp
+		}
+		y := barBase
+		if hp > 0 {
+			hp = math.Max(hp, 1)
+			y -= hp
+			v.Rects = append(v.Rects, barRect{Class: "seg-good", X: x, Y: num(y), Height: num(hp), Title: title})
+			y -= chartGap
+		}
+		if hf > 0 {
+			hf = math.Max(hf, 1)
+			y -= hf
+			v.Rects = append(v.Rects, barRect{Class: "seg-bad", X: x, Y: num(y), Height: num(hf), Title: title})
+		}
+	}
+	mid := len(days) / 2
+	v.First, v.FirstX = days[0].Label, num(barX0+barWidth/2)
+	if len(days) > 2 {
+		v.Mid, v.MidX = days[mid].Label, num(barX0+float64(mid)*barStep+barWidth/2)
+	}
+	v.Last, v.LastX = days[len(days)-1].Label, num(barX0+float64(len(days)-1)*barStep+barWidth/2)
+	return execChart("bars", v)
+}
+
+func execChart(name string, v any) template.HTML {
+	var buf bytes.Buffer
+	if err := chartTmpl.ExecuteTemplate(&buf, name, v); err != nil {
+		panic(err) // the templates below are fixed; this is a bug
+	}
+	return template.HTML(buf.String())
+}
+
+var chartTmpl = template.Must(template.New("charts").Parse(`
+{{define "donut-empty"}}<p class="chart-empty">No apps yet. <a href="/marketplace">Install one from the marketplace</a>.</p>{{end}}
+{{define "donut"}}<div class="donut-wrap">
+<svg class="donut" viewBox="0 0 120 120" width="150" height="150" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+<circle class="donut-track" cx="60" cy="60" r="48"/>
+<g transform="rotate(-90 60 60)">{{range .Arcs}}
+<circle class="donut-arc {{.Class}}" cx="60" cy="60" r="48" stroke-dasharray="{{.Dash}}" stroke-dashoffset="{{.Offset}}"><title>{{.Title}}</title></circle>{{end}}
+</g>
+<text class="donut-value" x="60" y="62" text-anchor="middle">{{.Percent}}</text>
+<text class="donut-note" x="60" y="78" text-anchor="middle">healthy</text>
+</svg>
+<ul class="chart-legend" aria-hidden="true">{{range .Slices}}
+<li><span class="chart-key {{.Class}}"></span><svg class="icon {{.Class}}" aria-hidden="true" focusable="false"><use href="#i-{{.Icon}}"/></svg><span>{{.Label}}</span><b>{{.Count}}</b></li>{{end}}
+</ul>
+<table class="sr-only"><caption>Apps by state</caption><tr><th>State</th><th>Apps</th></tr>{{range .Slices}}<tr><td>{{.Label}}</td><td>{{.Count}}</td></tr>{{end}}</table>
+</div>{{end}}
+{{define "bars-empty"}}<p class="chart-empty">No builds in the last 14 days. A push to a repository builds and scans it.</p>{{end}}
+{{define "bars"}}<svg class="bars" viewBox="0 0 420 145" width="420" height="145" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+{{range .Grid}}<line class="chart-grid" x1="28" x2="420" y1="{{.Y}}" y2="{{.Y}}"/>{{if .Label}}<text class="chart-tick" x="22" y="{{.Y}}" dy="3" text-anchor="end">{{.Label}}</text>{{end}}
+{{end}}<line class="chart-base" x1="28" x2="420" y1="120" y2="120"/><text class="chart-tick" x="22" y="120" dy="3" text-anchor="end">0</text>
+<g>{{range .Rects}}
+<rect class="bar {{.Class}}" x="{{.X}}" y="{{.Y}}" width="16" height="{{.Height}}" rx="3"><title>{{.Title}}</title></rect>{{end}}
+</g>
+<text class="chart-tick" x="{{.FirstX}}" y="138" text-anchor="middle">{{.First}}</text>{{if .Mid}}<text class="chart-tick" x="{{.MidX}}" y="138" text-anchor="middle">{{.Mid}}</text>{{end}}<text class="chart-tick" x="{{.LastX}}" y="138" text-anchor="middle">{{.Last}}</text>
+</svg>
+<table class="sr-only"><caption>Builds per day</caption><tr><th>Day</th><th>Passed</th><th>Failed or blocked</th></tr>{{range .Days}}<tr><td>{{.Label}}</td><td>{{.Passed}}</td><td>{{.Failed}}</td></tr>{{end}}</table>{{end}}
+`))

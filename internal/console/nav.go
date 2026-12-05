@@ -37,7 +37,8 @@ type navInfo struct {
 	// empty on a section's own page.
 	Crumbs []crumb
 	Back   *crumb
-	// Attention lights the bell: the overview found something to look at.
+	// Attention lights the bell: something on the team's overview needs a
+	// look. It comes from the stored reads, never a gateway call.
 	Attention bool
 	// Overview is the sidebar's Overview item: the workspace's own overview
 	// on a workspace's pages, else the team's. OverviewCurrent marks it when
@@ -150,8 +151,10 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	if p.Account.Admin {
 		n.Role += " · site admin"
 	}
-	if p.Overview != nil {
+	if p.Overview != nil && !p.Overview.Filtered {
 		n.Attention = len(p.Overview.Attention) > 0
+	} else {
+		n.Attention = s.teamNeedsAttention(p.Account)
 	}
 	var current string
 	if p.Install != nil {

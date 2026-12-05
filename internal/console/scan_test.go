@@ -610,12 +610,7 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 	withDomain := stack + "/apps/" + strings.Repeat("1", 32)
 	open := stack + "/apps/" + ipOnly + "/open"
 	pages := map[string][]string{
-		"/": {
-			`href="https://alpha-web.example.org"`,
-			`href="https://alpha-status.example.org"`,
-			`<a href="` + stack + `/apps/` + ipOnly + `">alpha-chat</a>`,
-			`<a href="` + open + `" rel="noreferrer">Open</a>`,
-		},
+		"/":                       {"2 running, 0 starting, 1 waiting for setup", "alpha-wiki on Domain box is waiting for its setup."},
 		"/apps":                   nil,
 		"/marketplace":            nil,
 		stack:                     nil,

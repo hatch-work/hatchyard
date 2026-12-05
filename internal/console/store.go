@@ -431,9 +431,10 @@ type Account struct {
 	// TeamRole is the role in the account's team for this request; empty
 	// when it is in no team or its access has ended. Not stored here.
 	TeamRole Role
-	// TeamName is the account's team's name for this request, set with
-	// TeamRole. Not stored here.
+	// TeamName and TeamID are the account's team's, for this request, set
+	// with TeamRole. Not stored here.
 	TeamName string
+	TeamID   int64
 }
 
 // teamJoin is where a new account goes: an existing team with a role (and,

@@ -23,7 +23,6 @@ import (
 //     each stack read has overviewTimeout. A stack still waiting for its
 //     turn when the refresh's deadline passes keeps its cache as it is.
 const (
-	overviewPage       = 20
 	overviewRefreshGap = 15 * time.Second
 	overviewGlobal     = 16
 	// overviewQueueWait is how long a stack may wait for its turn.
