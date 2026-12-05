@@ -1,0 +1,251 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+// TemplatesFindTool is the built-in that helps an AI pick a stack template.
+// It only reads: installing stays on the console's install path.
+const TemplatesFindTool = "templates.find"
+
+// TemplatesBundle is the built-in bundle with templates.find. Only a key
+// granted templates:read may call it; there is no exception for it in
+// allowed().
+func TemplatesBundle(g *Gateway) Bundle {
+	return Bundle{
+		Name: "templates",
+		Tools: []Tool{{
+			Name: TemplatesFindTool,
+			Description: "Find the stack template that fits a project. Describe the project in `query` (for example 'plain portfolio site' or 'React app with a login') " +
+				"and, if you like, require `tags` (all must match, such as [\"database\"] or [\"no-build\"]). " +
+				"Returns every template that matches, best first: its name, title, summary, use_when (when to pick it), tags, " +
+				"the platform tools it needs and which of those are already installed on this stack. " +
+				"With no query and no tags it lists every template. This tool never installs anything; " +
+				"tell the person which template fits and why, and install it the usual way.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
+				`"query":{"type":"string","description":"The project in plain words, such as 'plain portfolio site'."},` +
+				`"tags":{"type":"array","items":{"type":"string"},"description":"Tags every result must have, such as database or static."}},` +
+				`"additionalProperties":false}`),
+			Handler: func(_ HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+				var in struct {
+					Query string   `json:"query"`
+					Tags  []string `json:"tags"`
+				}
+				if len(bytes.TrimSpace(args)) > 0 {
+					dec := json.NewDecoder(bytes.NewReader(args))
+					dec.DisallowUnknownFields()
+					if err := dec.Decode(&in); err != nil {
+						return nil, fmt.Errorf("the input must be {\"query\": text, \"tags\": [words]}: %v", err)
+					}
+				}
+				if len(in.Query) > 1000 || len(in.Tags) > 20 {
+					return nil, fmt.Errorf("the query is at most 1000 characters and at most 20 tags")
+				}
+				found := findTemplates(g.templates, g.platformInstalled, in.Query, in.Tags)
+				return json.Marshal(map[string]any{"templates": found})
+			},
+		}},
+		Scopes: map[string][]string{"read": {TemplatesFindTool}},
+	}
+}
+
+// platformInstalled reports whether a platform tool from the catalog is
+// registered on this gateway, which is how the console sees it installed.
+func (g *Gateway) platformInstalled(name string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	_, ok := g.bundles[name]
+	return ok && g.catalog[name]
+}
+
+// foundTemplate is one templates.find result.
+type foundTemplate struct {
+	Name          string   `json:"name"`
+	Title         string   `json:"title"`
+	Summary       string   `json:"summary"`
+	UseWhen       string   `json:"use_when"`
+	Tags          []string `json:"tags"`
+	NeedsPlatform []string `json:"needs_platform"`
+	// Installed is the part of NeedsPlatform already on this stack.
+	Installed []string `json:"installed"`
+}
+
+// Field weights: what the template says it is for counts most, then its
+// tags, then its summary.
+const (
+	weightTitle   = 3.0
+	weightUseWhen = 3.0
+	weightTags    = 2.0
+	weightSummary = 1.0
+)
+
+// stopWords carry no meaning for choosing a template.
+var stopWords = map[string]bool{
+	"a": true, "an": true, "the": true, "and": true, "or": true, "with": true, "for": true, "of": true,
+	"to": true, "in": true, "on": true, "my": true, "i": true, "me": true, "we": true, "our": true,
+	"it": true, "its": true, "that": true, "this": true, "is": true, "be": true, "some": true,
+	"need": true, "needs": true, "want": true, "like": true, "just": true, "from": true, "as": true,
+}
+
+// negations drop the word after them from a template's text, so "no build
+// step" does not match a search for a build.
+var negations = map[string]bool{"no": true, "not": true, "without": true}
+
+// words splits text into lower-case words of letters and digits; a dash
+// joins nothing, so "build-step" is build and step.
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// textWords is words without those a negation cancels.
+func textWords(s string) []string {
+	var out []string
+	skip := false
+	for _, w := range words(s) {
+		switch {
+		case negations[w]:
+			skip = true
+		case skip:
+			skip = false
+		default:
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// queryWords is the query's words that mean something, once each.
+func queryWords(q string) []string {
+	var out []string
+	for _, w := range words(q) {
+		if !stopWords[w] && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// wordMatch: the same word, or one the start of the other when the shorter
+// has 4 or more letters (site and sites, deploy and deploys).
+func wordMatch(q, w string) bool {
+	if q == w {
+		return true
+	}
+	short, long := q, w
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	return len(short) >= 4 && strings.HasPrefix(long, short)
+}
+
+func anyMatch(q string, ws []string) bool {
+	for _, w := range ws {
+		if wordMatch(q, w) {
+			return true
+		}
+	}
+	return false
+}
+
+type templateText struct{ title, useWhen, tags, summary []string }
+
+func (tt templateText) weight(q string) float64 {
+	best := 0.0
+	for _, f := range []struct {
+		ws []string
+		w  float64
+	}{{tt.title, weightTitle}, {tt.useWhen, weightUseWhen}, {tt.tags, weightTags}, {tt.summary, weightSummary}} {
+		if f.w > best && anyMatch(q, f.ws) {
+			best = f.w
+		}
+	}
+	return best
+}
+
+// findTemplates returns the templates that have every tag in tags and, when
+// the query has words that mean something, match at least one of them, best
+// first. A word scores its best field's weight, scaled up when few
+// templates have it (so "react" says more than "site"). Ties, and the list
+// without a query, go by name.
+func findTemplates(all map[string]*templates.Template, installed func(string) bool, query string, tags []string) []foundTemplate {
+	want := make([]string, 0, len(tags))
+	for _, t := range tags {
+		if t = strings.ToLower(strings.TrimSpace(t)); t != "" {
+			want = append(want, t)
+		}
+	}
+	var pool []*templates.Template
+	for _, t := range all {
+		ok := true
+		for _, w := range want {
+			if !slices.Contains(t.Tags, w) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			pool = append(pool, t)
+		}
+	}
+	text := map[string]templateText{}
+	for _, t := range pool {
+		var tagWords []string
+		for _, tag := range t.Tags {
+			tagWords = append(tagWords, textWords(strings.ReplaceAll(tag, "-", " "))...)
+		}
+		text[t.Name] = templateText{title: textWords(t.Title), useWhen: textWords(t.UseWhen), tags: tagWords, summary: textWords(t.Summary)}
+	}
+	qs := queryWords(query)
+	score := map[string]float64{}
+	for _, q := range qs {
+		df := 0
+		for _, t := range pool {
+			if text[t.Name].weight(q) > 0 {
+				df++
+			}
+		}
+		if df == 0 {
+			continue
+		}
+		idf := 1 + math.Log(float64(len(pool))/float64(df))
+		for _, t := range pool {
+			score[t.Name] += text[t.Name].weight(q) * idf
+		}
+	}
+	if len(qs) > 0 {
+		kept := pool[:0]
+		for _, t := range pool {
+			if score[t.Name] > 0 {
+				kept = append(kept, t)
+			}
+		}
+		pool = kept
+	}
+	sort.Slice(pool, func(i, j int) bool {
+		if score[pool[i].Name] != score[pool[j].Name] {
+			return score[pool[i].Name] > score[pool[j].Name]
+		}
+		return pool[i].Name < pool[j].Name
+	})
+	out := make([]foundTemplate, 0, len(pool))
+	for _, t := range pool {
+		f := foundTemplate{Name: t.Name, Title: t.Title, Summary: t.Summary, UseWhen: t.UseWhen,
+			Tags: append([]string{}, t.Tags...), NeedsPlatform: append([]string{}, t.NeedsPlatform...), Installed: []string{}}
+		for _, p := range t.NeedsPlatform {
+			if installed(p) {
+				f.Installed = append(f.Installed, p)
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}

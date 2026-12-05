@@ -97,6 +97,10 @@ to see the bundles on this gateway and the tools its own key can call.
   deployment, and `kube.ingress_hosts` for the public URLs in a namespace.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed bundles and your tools.
+- **Templates, read** (`templates:read`): `templates.find` helps the AI pick a stack
+  template: describe the project ("plain portfolio site") and it returns the
+  templates that fit, best first, with when to use each and which of their
+  platform tools are installed. It never installs anything.
 
 After `hatchyard upgrade` of a bundle, its new tools appear without a new key.
 The cluster tools for URLs need the gateway's cluster role to be re-applied (run
