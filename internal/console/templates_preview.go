@@ -1,0 +1,142 @@
+package console
+
+// The stack preview: a template's page draws the stack it will set up, with
+// the Stack map's own diagram, before anything is installed. The map is
+// built from the template alone (its platform tools, its built component
+// and the recipes it uses), then each box is told whether it is already on
+// the stack or will be added.
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+// appsToolCount is how many tools the gateway's own apps bundle gives the
+// AI (apps.list, apps.get, apps.install, apps.remove), used when the stack
+// could not be read.
+const appsToolCount = 4
+
+// templatePreview is the map of what installing t sets up. have is the
+// bundles registered on the stack and read whether reading them worked.
+// toolCounts is the catalog's tool count per bundle; a bundle missing from
+// it is not in the catalog (the registry is drawn only when it is).
+func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have map[string]bool, read bool, toolCounts map[string]int) *stackMap {
+	in := mapInput{Stack: t.Name, Reached: true, BundlesRead: true, Platform: map[string]platformInfo{}}
+	need := append([]string(nil), t.NeedsPlatform...)
+	if _, inCatalog := toolCounts["registry"]; inCatalog && slices.Contains(need, "jenkins") && !slices.Contains(need, "registry") {
+		need = append(need, "registry")
+	}
+	for _, n := range need {
+		b := gateway.Bundle{Name: n}
+		if slices.Contains(t.AI.Tools, n) {
+			b.Tools = make([]gateway.Tool, toolCounts[n])
+		}
+		in.Bundles = append(in.Bundles, b)
+	}
+	if slices.Contains(t.AI.Tools, "apps") {
+		n := toolCounts["apps"]
+		if n == 0 {
+			n = appsToolCount
+		}
+		in.Bundles = append(in.Bundles, gateway.Bundle{Name: "apps", Tools: make([]gateway.Tool, n)})
+	}
+	var deps []mapDepIn
+	for _, c := range t.Components {
+		if c.Built() {
+			continue
+		}
+		title := c.Recipe
+		if rec := all[c.Recipe]; rec != nil && rec.Title != "" {
+			title = rec.Title
+		}
+		deps = append(deps, mapDepIn{As: c.Name, Title: title})
+	}
+	for _, c := range t.Components {
+		if !c.Built() {
+			continue
+		}
+		a := mapAppIn{App: gateway.App{Name: builtTitle(t), State: "new"}, Title: builtTitle(t), Public: c.Expose != nil, Deps: deps}
+		if c.Expose != nil {
+			host := c.Expose.Host
+			if host == "" {
+				host = "<install name>"
+			}
+			a.Prefixes = []string{host}
+		}
+		in.Apps = append(in.Apps, a)
+	}
+	in.AppsRead = true
+
+	m := buildStackMap(in)
+	platforms, apps, services := 0, 0, 0
+	for _, n := range m.Nodes {
+		switch n.Kind {
+		case "gateway":
+			n.State, n.Tone = "already here", "ok"
+		case "platform":
+			platforms++
+			switch {
+			case !read:
+				n.State, n.Tone = "will be installed if missing", "neutral"
+			case have[strings.TrimPrefix(n.Key, "platform:")]:
+				n.State, n.Tone = "already here", "ok"
+			default:
+				n.State, n.Tone = "will be installed", "warn"
+			}
+		case "app", "dep":
+			if n.Kind == "app" {
+				apps++
+			} else {
+				services++
+			}
+			n.State, n.Tone = "will be created", "warn"
+		}
+		n.TitleText = n.Name + ": " + n.State
+	}
+	title := t.Title
+	if title == "" {
+		title = t.Name
+	}
+	m.Label = fmt.Sprintf("What the %s template sets up: the gateway your AI connects to, %s, %s and %s, with the lines between them.",
+		mapCut(title, 60), plural(platforms, "platform tool", "platform tools"), plural(apps, "app", "apps"), plural(services, "service it brings along", "services they bring along"))
+	return m
+}
+
+// templatePreviewFor reads what the stack already has and draws t's preview.
+// A stack that cannot be read is no error here: the boxes say "if missing".
+func (s *Server) templatePreviewFor(r *http.Request, in *Install, t *templates.Template) *stackMap {
+	counts := map[string]int{}
+	for _, n := range s.catalog.Names() {
+		mf, _, err := s.catalog.Get(n)
+		if err != nil {
+			continue
+		}
+		c := 0
+		if mf.Tools.OpenAPI != nil {
+			c = len(mf.Tools.OpenAPI.Include)
+		}
+		counts[n] = c
+	}
+	have, read := map[string]bool{}, false
+	if c, ok := s.installClient(in); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+		defer cancel()
+		if bundles, err := c.ListBundles(ctx); err == nil {
+			read = true
+			for _, b := range bundles {
+				have[b.Name] = true
+				if b.Name == "apps" {
+					counts["apps"] = len(b.Tools)
+				}
+			}
+		}
+	}
+	return templatePreview(t, s.recipes, have, read, counts)
+}

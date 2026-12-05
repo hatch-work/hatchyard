@@ -19,6 +19,12 @@
   {{else}}<p class="hint">{{if .Public}}No screenshots yet.{{else}}No screenshots: {{.Title}} has no screen of its own. Apps use it behind the scenes.{{end}}</p>{{end}}
 </section>
 
+{{if and (eq .Kind "template") .Preview}}<section aria-labelledby="preview-h">
+  <h2 id="preview-h">What it sets up</h2>
+  <p class="hint">The stack {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.</p>
+  {{template "mapsvg" .Preview}}
+</section>
+{{end}}
 <div class="cols cols-even">
 <section class="card" aria-labelledby="access-h">
   <div class="card-head"><div><h2 id="access-h">What it can access</h2><p class="card-sub">Worked out from the {{if eq .Kind "template"}}template{{else}}recipe{{end}}, not taken from the publisher's word.</p></div></div>

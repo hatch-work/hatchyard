@@ -1,0 +1,37 @@
+{{/* The Stack map's diagram, shared by the Stack map and a template's page (the stack it will set up). It takes a *stackMap. */}}
+{{define "mapsvg"}}<section class="map-board" aria-labelledby="map-heading">
+  <div class="map-board-head">
+    <h2 id="map-heading">Diagram</h2>
+    <ul class="map-legend" aria-hidden="true">
+      <li><span class="map-key map-key-tools"></span>AI tools</li>
+      <li><span class="map-key map-key-flow"></span>Platform link</li>
+      <li><span class="map-key map-key-dep"></span>Brings along</li>
+    </ul>
+  </div>
+  <div class="map-canvas">
+  <svg class="map" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead" d="M 0 1 L 9 5 L 0 9 z"/></marker>
+      <marker id="map-arrow-strong" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead-strong" d="M 0 1 L 9 5 L 0 9 z"/></marker>
+    </defs>
+    <g class="map-edges">{{range .Edges}}
+      <path class="map-edge map-edge-{{.Kind}}" d="{{.Path}}" marker-end="{{if or (eq .Kind "tools") (eq .Kind "manage")}}url(#map-arrow-strong){{else}}url(#map-arrow){{end}}"/>{{end}}
+    </g>
+    <g class="map-nodes">{{range .Nodes}}{{if .Drawn}}
+      <g class="map-node map-node-{{.Kind}}">
+        <title>{{.TitleText}}</title>
+        <rect class="map-box" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="10"/>
+        <text class="map-name" x="{{.NameX}}" y="{{.NameY}}">{{.Short}}</text>{{if .ToolsLabel}}
+        <text class="map-count" x="{{.ToolsX}}" y="{{.ToolsY}}">{{.ToolsLabel}}</text>{{end}}
+        <circle class="map-dot map-dot-{{.Tone}}" cx="{{.DotX}}" cy="{{.DotY}}" r="3.5"/>
+        <text class="map-state" x="{{.StateX}}" y="{{.StateY}}">{{.State}}</text>
+        <text class="map-kind" x="{{.KindX}}" y="{{.KindY}}">{{.Kind2}}</text>
+      </g>{{end}}{{end}}
+    </g>
+    <g class="map-tags">{{range .Edges}}{{if .Label}}
+      <g class="map-tag map-tag-{{.Kind}}"><rect x="{{.TagX}}" y="{{.TagY}}" width="{{.TagW}}" height="16" rx="8"/><text x="{{.TextX}}" y="{{.TextY}}">{{.Label}}</text></g>{{end}}{{end}}
+    </g>
+  </svg>
+  </div>
+  {{if .Hidden}}<p class="hint map-note">{{.Hidden}} more app(s) are not drawn; all of them are in the list below.</p>{{end}}
+</section>{{end}}

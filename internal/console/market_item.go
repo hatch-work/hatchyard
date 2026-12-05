@@ -294,6 +294,9 @@ type itemView struct {
 	Sizes          []sizeRow
 	Tools          []string
 	AnyRoot        bool
+	// Preview is the stack a template sets up, drawn like the Stack map;
+	// nil for an app.
+	Preview *stackMap
 }
 
 func (s *Server) itemViewOf(it marketItem, installID string) itemView {
@@ -413,6 +416,9 @@ func (s *Server) marketItemPage(w http.ResponseWriter, r *http.Request, in *Inst
 	st := stateOf(r)
 	row := rowOf(*in)
 	v := s.itemViewOf(it, in.ID)
+	if ti, ok := it.(templateItem); ok {
+		v.Preview = s.templatePreviewFor(r, in, ti.t)
+	}
 	p := page{Title: v.Title, Account: st.account, CSRF: st.session.CSRF, Install: &row, Item: &v, CanDeploy: s.canDeploy(r),
 		TitleIcon: v.Icon}
 	s.render(w, http.StatusOK, "market_app", p)
