@@ -242,9 +242,12 @@ func (s *Store) AskTeamSpend(teamID int64, since time.Time) (int64, error) {
 	return askSpend(s.db, teamID, since)
 }
 
+// askSpend is what the team spent since a time, with every running turn
+// counted at askBudgetCents (a session's budget) until it ends and its real
+// cost is recorded: answers under way cannot push the team past its cap.
 func askSpend(q querier, teamID int64, since time.Time) (int64, error) {
 	var n sql.NullInt64
-	err := q.QueryRow(`SELECT sum(t.cost_cents) FROM ask_turns t JOIN ask_conversations c ON c.id = t.conversation_id WHERE c.team_id = ? AND t.started_at >= ?`, teamID, ts(since)).Scan(&n)
+	err := q.QueryRow(`SELECT sum(CASE WHEN t.state = 'running' THEN max(t.cost_cents, ?) ELSE t.cost_cents END) FROM ask_turns t JOIN ask_conversations c ON c.id = t.conversation_id WHERE c.team_id = ? AND (t.started_at >= ? OR t.state = 'running')`, askBudgetCents, teamID, ts(since)).Scan(&n)
 	return n.Int64, err
 }
 
@@ -352,6 +355,13 @@ func (s *Store) AskConvs(teamID, accountID int64, limit int) ([]askConv, error) 
 // CloseAskConv records why a conversation takes no more questions.
 func (s *Store) CloseAskConv(convID, why string) error {
 	_, err := s.db.Exec(`UPDATE ask_conversations SET closed = ? WHERE id = ? AND closed = ''`, why, convID)
+	return err
+}
+
+// CloseAskConvsOfTeam closes every open conversation of a team that has a
+// session.
+func (s *Store) CloseAskConvsOfTeam(teamID int64, why string) error {
+	_, err := s.db.Exec(`UPDATE ask_conversations SET closed = ? WHERE team_id = ? AND session_id != '' AND closed = ''`, why, teamID)
 	return err
 }
 

@@ -49,6 +49,7 @@ type fakeMA struct {
 	// updates answer 404 (the key moved to another organisation).
 	interrupts int
 	agentGone  bool
+	archived   []string
 	clock      int
 }
 
@@ -113,6 +114,9 @@ func (f *fakeMA) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && p == "environments":
 		f.envs++
 		reply(map[string]any{"id": f.id("env"), "type": "environment", "name": "hatchyard-ask"})
+	case r.Method == "POST" && len(parts) == 3 && parts[0] == "environments" && parts[2] == "archive":
+		f.archived = append(f.archived, parts[1])
+		reply(map[string]any{"id": parts[1], "type": "environment"})
 	case r.Method == "POST" && p == "agents":
 		f.agents++
 		reply(map[string]any{"id": f.id("agent"), "type": "agent", "version": 1})

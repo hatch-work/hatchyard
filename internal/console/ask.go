@@ -763,17 +763,32 @@ func (s *Server) askSetup(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusConflict, "Ask cannot be set up yet", askStateWords(state, true))
 		return
 	}
-	have := askAgent{}
+	have, retire := askAgent{}, ""
 	if ag, err := s.store.AskAgent(st.member.TeamID); err == nil && ag.CredID == cred.ID {
 		// The same key: update the agent in place (Provision makes new
 		// ones when the key now belongs to another organisation). A new
 		// key may belong to another organisation, so it gets its own.
 		have = ag.askAgent
+		if ag.ConfigVersion < askEnvLockedVersion {
+			// Made when the sandbox could reach package registries: make
+			// a locked one instead, and retire the old one below.
+			retire = have.EnvironmentID
+			have.EnvironmentID = ""
+		}
 	}
 	ag, err := s.ask.ai.Provision(r.Context(), vals["key"], have)
 	if err != nil {
 		s.message(w, http.StatusBadGateway, "Ask could not be set up", askAPIProblem(err))
 		return
+	}
+	if retire != "" && retire != ag.EnvironmentID {
+		// Conversations whose session runs in the old environment end.
+		if err := s.store.CloseAskConvsOfTeam(st.member.TeamID, "Ask was set up again with a sandbox that has no network."); err != nil {
+			panic(err)
+		}
+		if err := s.ask.ai.RetireEnvironment(r.Context(), vals["key"], retire); err != nil {
+			fmt.Fprintf(s.log, "hatchyard console: Ask's old environment %s could not be archived: %v\n", retire, err)
+		}
 	}
 	row := askAgentRow{askAgent: ag, ConfigVersion: askConfigVersion, CredID: cred.ID, CredVersion: cred.Version}
 	if err := s.store.PutAskAgent(st.member.TeamID, row, st.account.ID, s.now()); err != nil {

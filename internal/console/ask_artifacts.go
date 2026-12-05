@@ -69,15 +69,30 @@ var reportTagsRefused = map[string]bool{
 	"script": true, "iframe": true, "frame": true, "frameset": true, "object": true, "embed": true, "applet": true,
 	"base": true, "form": true, "link": true, "portal": true, "meta": false, // meta: only http-equiv is refused
 	"animate": true, "set": true, "animatetransform": true, "animatemotion": true, "handler": true, "listener": true,
+	// Raw-text elements the tokenizer does not look into, which a browser
+	// without script parses as markup.
+	"noscript": true, "noembed": true, "noframes": true, "xmp": true, "plaintext": true, "textarea": true,
 }
 
-// reportURLAttrs are attributes that hold an address. href and src may be
-// a #anchor or a data: image; the others may hold nothing.
+// reportURLAttrs are attributes that hold an address. href may only be a
+// #anchor; src only a PNG, JPEG or GIF data: image on <img>; the others may
+// hold nothing.
 var reportURLAttrs = map[string]string{
-	"href": "anchor-or-image", "xlink:href": "anchor-or-image", "src": "image", "poster": "image",
-	"srcset": "never", "action": "never", "formaction": "never", "ping": "never", "background": "never", "lowsrc": "never",
+	"href": "anchor", "xlink:href": "anchor", "usemap": "anchor", "src": "image",
+	"poster": "never", "srcset": "never", "action": "never", "formaction": "never", "ping": "never", "background": "never", "lowsrc": "never",
 	"dynsrc": "never", "longdesc": "never", "cite": "never", "codebase": "never", "manifest": "never", "data": "never",
-	"archive": "never", "classid": "never", "usemap": "anchor-or-image",
+	"archive": "never", "classid": "never",
+}
+
+// reportImage reports whether a squashed value is a data: image Ask allows:
+// PNG, JPEG or GIF, never SVG (which can carry script and links).
+func reportImage(v string) bool {
+	for _, p := range []string{"data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif"} {
+		if strings.HasPrefix(v, p+";") || strings.HasPrefix(v, p+",") {
+			return true
+		}
+	}
+	return false
 }
 
 // checkReportHTML checks a report page has no script, loads nothing from
@@ -96,6 +111,7 @@ func checkReportHTML(body []byte) error {
 	}
 	z := html.NewTokenizer(bytes.NewReader(body))
 	inStyle := false
+	foreign := 0 // depth inside <svg> or <math>, where <style> holds markup
 	for {
 		tt := z.Next()
 		switch tt {
@@ -110,10 +126,19 @@ func checkReportHTML(body []byte) error {
 			if reportTagsRefused[name] {
 				return fmt.Errorf("the page has a <%s> element, which report pages may not have.", name)
 			}
+			if name == "style" && foreign > 0 {
+				return errors.New("the page has a <style> inside an SVG or MathML drawing, which report pages may not have; put styles in the page's head.")
+			}
+			if (name == "svg" || name == "math") && tt == html.StartTagToken {
+				foreign++
+			}
 			for _, a := range tok.Attr {
 				key := strings.ToLower(a.Key)
 				if a.Namespace != "" {
 					key = strings.ToLower(a.Namespace) + ":" + key
+				}
+				if strings.Contains(squash(a.Val), "data:image/svg") {
+					return errors.New("the page has an SVG data: address; draw charts as inline SVG instead.")
 				}
 				if err := checkReportAttr(name, key, a.Val); err != nil {
 					return err
@@ -122,6 +147,9 @@ func checkReportHTML(body []byte) error {
 			inStyle = name == "style" && tt == html.StartTagToken
 		case html.EndTagToken:
 			inStyle = false
+			if n, _ := z.TagName(); (string(n) == "svg" || string(n) == "math") && foreign > 0 {
+				foreign--
+			}
 		case html.TextToken:
 			if inStyle {
 				if err := checkReportCSS(string(z.Text())); err != nil {
@@ -166,12 +194,12 @@ func checkReportAttr(tag, key, val string) error {
 		return nil
 	case rule == "never":
 		return fmt.Errorf("the page has a %s address, which report pages may not have.", key)
-	case strings.HasPrefix(v, "data:image/"):
+	case rule == "anchor" && strings.HasPrefix(v, "#"):
 		return nil
-	case rule == "anchor-or-image" && strings.HasPrefix(v, "#"):
+	case rule == "image" && tag == "img" && reportImage(v):
 		return nil
 	}
-	return fmt.Errorf("the page links to or loads an address (%s=%q); report pages may hold only #anchors and data: images.", key, shorten(val))
+	return fmt.Errorf("the page links to or loads an address (%s=%q); report pages may hold only #anchors and PNG, JPEG or GIF data: images on <img>.", key, shorten(val))
 }
 
 // checkReportCSS allows inline style that loads nothing: every url() must
@@ -193,16 +221,26 @@ func checkReportCSS(css string) error {
 		}
 		rest = rest[i+4:]
 		u := strings.TrimLeft(rest, `"'`)
-		if !strings.HasPrefix(u, "data:image/") && !strings.HasPrefix(u, "#") {
-			return errors.New("the page's style loads an address; report pages may use only data: images.")
+		if !reportImage(u) && !strings.HasPrefix(u, "#") {
+			return errors.New("the page's style loads an address; report pages may use only PNG, JPEG or GIF data: images.")
 		}
 	}
 }
 
 // --- Office files ---
 
-// officePartRefused names parts an Office file Ask hands out may not have:
-// macros, embedded objects and controls, data connections and web
+// Ask checks the sandbox's Office file strictly rather than rebuilding it:
+// rebuilding in Go would drop the charts and formatting that are the point
+// of the file. Every part is read; part names, content types and every
+// place a formula can live are allowlisted or scanned.
+
+// officePartExts are the only part extensions an Office file Ask hands
+// out may have. A part with none is refused too: Office finds parts by
+// relationship and content type, so a worksheet could hide as "sheet1.dat".
+var officePartExts = map[string]bool{".xml": true, ".rels": true, ".png": true, ".jpeg": true, ".jpg": true, ".gif": true}
+
+// officePartRefused names parts an Office file Ask hands out may not have,
+// by name: macros, embedded objects and controls, data connections and web
 // queries, links to other workbooks, and custom ribbons.
 func officePartRefused(name string) string {
 	switch {
@@ -218,15 +256,38 @@ func officePartRefused(name string) string {
 		return "links to other workbooks"
 	case strings.HasPrefix(name, "customui/"), strings.Contains(name, "/customui/"):
 		return "custom ribbons"
-	case strings.HasSuffix(name, ".bin") && !strings.Contains(name, "printersettings"):
-		return "binary parts"
 	}
 	return ""
 }
 
-// officeFormulaRefused are formula functions and forms that reach outside
-// the workbook (or run something) when a sheet is opened.
-var officeFormulaRefused = []string{"webservice(", "hyperlink(", "filterxml(", "rtd(", "call(", "register(", "register.id(", "exec(", "dde"}
+// officeTypeRefused are words in a declared content type that mark a part
+// Ask never hands out, whatever the part is called.
+var officeTypeRefused = []string{"ddelink", "externallink", "connections", "querytable", "oleobject", "activex", "control", "vbaproject", "macroenabled", "ms-office", "ms-excel", "binary", "printersettings"}
+
+// officeTypeOK reports whether a declared content type is one Ask hands
+// out: Office Open XML parts, plain XML and the image types above.
+func officeTypeOK(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	for _, bad := range officeTypeRefused {
+		if strings.Contains(ct, bad) {
+			return false
+		}
+	}
+	switch ct {
+	case "application/xml", "text/xml", "image/png", "image/jpeg", "image/gif":
+		return true
+	}
+	return strings.HasPrefix(ct, "application/vnd.openxmlformats-")
+}
+
+// officeFormulaElems are the elements whose text is a formula: cells (f,
+// also chart references c:f and extension xm:f), defined names,
+// conditional formats (formula) and data validation (formula1, formula2).
+var officeFormulaElems = map[string]bool{"f": true, "formula": true, "formula1": true, "formula2": true, "definedname": true}
+
+// officeFormulaRefused are formula functions that reach outside the
+// workbook (or run something) when a sheet is opened.
+var officeFormulaRefused = []string{"webservice(", "hyperlink(", "filterxml(", "rtd(", "call(", "register(", "register.id(", "exec("}
 
 func checkOffice(kind string, body []byte) error {
 	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
@@ -237,27 +298,28 @@ func checkOffice(kind string, body []byte) error {
 		return errors.New("the file has too many parts.")
 	}
 	want := map[string]string{"xlsx": "xl/workbook.xml", "pptx": "ppt/presentation.xml"}[kind]
-	var declared uint64
 	has := map[string]bool{}
 	for _, f := range zr.File {
 		name := strings.ToLower(f.Name)
-		has[name] = true
-		declared += f.UncompressedSize64
-		if declared > askZipUnpacked {
-			return errors.New("the file unpacks to more than 50 MB.")
+		if strings.HasSuffix(name, "/") {
+			continue // a folder entry
 		}
+		has[name] = true
 		if what := officePartRefused(name); what != "" {
 			return fmt.Errorf("the file carries %s, which Ask never hands out.", what)
+		}
+		if name != "[content_types].xml" && !officePartExts[path.Ext(name)] {
+			return fmt.Errorf("the file has a part Ask does not hand out (%s); only XML parts and PNG, JPEG or GIF pictures are allowed.", shorten(f.Name))
 		}
 	}
 	if !has["[content_types].xml"] || !has[want] {
 		return fmt.Errorf("the file is not a valid %s.", askKindWords[kind])
 	}
-	// Read every XML part, counting what really comes out.
+	// Read every part, counting what really comes out.
 	var read int64
 	for _, f := range zr.File {
 		name := strings.ToLower(f.Name)
-		if !strings.HasSuffix(name, ".xml") && !strings.HasSuffix(name, ".rels") {
+		if strings.HasSuffix(name, "/") {
 			continue
 		}
 		limit := int64(askZipPartMax)
@@ -269,88 +331,89 @@ func checkOffice(kind string, body []byte) error {
 			return errors.New("the file unpacks to more than 50 MB, or a part could not be read.")
 		}
 		read += int64(len(b))
+		ext := path.Ext(name)
+		if ext != ".xml" && ext != ".rels" {
+			continue // a picture: never opened as anything else
+		}
 		low := bytes.ToLower(b)
-		switch {
-		case name == "[content_types].xml":
-			for _, bad := range []string{"macroenabled", "vbaproject", "oleobject", "activex"} {
-				if bytes.Contains(low, []byte(bad)) {
-					return errors.New("the file declares macros or embedded objects, which Ask never hands out.")
-				}
-			}
-		case strings.HasSuffix(name, ".rels"):
-			if err := checkRels(b); err != nil {
-				return err
-			}
-		}
-		for _, bad := range []string{"ddelink", "ddeservice", "oleobj", "<control ", ":control "} {
+		for _, bad := range []string{"ddelink", "ddeservice", "oleobj", "<control ", ":control ", "externalreference", "webpublish"} {
 			if bytes.Contains(low, []byte(bad)) {
-				return errors.New("the file carries DDE links or embedded objects, which Ask never hands out.")
+				return errors.New("the file carries DDE links, links to other workbooks or embedded objects, which Ask never hands out.")
 			}
 		}
-		if kind == "xlsx" && strings.HasPrefix(name, "xl/worksheets/") && strings.HasSuffix(name, ".xml") {
-			if err := checkFormulas(b); err != nil {
-				return err
-			}
+		if err := checkOfficeXML(name, b); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// checkRels refuses any relationship that points outside the file.
-func checkRels(b []byte) error {
+// checkOfficeXML reads one XML part: the content types must all be
+// allowed, no relationship may point outside the file, and no formula
+// anywhere may reach outside the workbook.
+func checkOfficeXML(name string, b []byte) error {
 	d := xml.NewDecoder(bytes.NewReader(b))
+	d.Strict = false
+	var in string // the formula element being read, if any
+	var text strings.Builder
 	for {
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
-			return errors.New("the file has a relationships part that could not be read.")
+			return fmt.Errorf("the file has a part that could not be read (%s).", shorten(name))
 		}
-		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "Relationship" {
-			continue
-		}
-		for _, a := range se.Attr {
-			if a.Name.Local == "TargetMode" && strings.EqualFold(strings.TrimSpace(a.Value), "External") {
-				return errors.New("the file links to something outside it (an external relationship), which Ask never hands out.")
+		switch t := tok.(type) {
+		case xml.StartElement:
+			local := strings.ToLower(t.Name.Local)
+			if name == "[content_types].xml" && (local == "default" || local == "override") {
+				for _, a := range t.Attr {
+					if a.Name.Local == "ContentType" && !officeTypeOK(a.Value) {
+						return fmt.Errorf("the file declares a part type Ask never hands out (%s).", shorten(a.Value))
+					}
+				}
+			}
+			if local == "relationship" {
+				for _, a := range t.Attr {
+					if a.Name.Local == "TargetMode" && strings.EqualFold(strings.TrimSpace(a.Value), "External") {
+						return errors.New("the file links to something outside it (an external relationship), which Ask never hands out.")
+					}
+				}
+			}
+			if officeFormulaElems[local] {
+				in = local
+				text.Reset()
+			}
+		case xml.CharData:
+			if in != "" {
+				text.Write(t)
+			}
+		case xml.EndElement:
+			if in != "" && strings.ToLower(t.Name.Local) == in {
+				if err := checkFormula(text.String()); err != nil {
+					return err
+				}
+				in = ""
 			}
 		}
 	}
 }
 
-// checkFormulas refuses formulas that reach outside the workbook.
-func checkFormulas(b []byte) error {
-	d := xml.NewDecoder(bytes.NewReader(b))
-	inF := false
-	for {
-		tok, err := d.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return errors.New("the file has a sheet that could not be read.")
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			inF = t.Name.Local == "f"
-		case xml.EndElement:
-			inF = false
-		case xml.CharData:
-			if !inF {
-				continue
-			}
-			f := strings.ToLower(string(t))
-			for _, bad := range officeFormulaRefused {
-				if strings.Contains(f, bad) {
-					return fmt.Errorf("the file has a formula that reaches outside the workbook (%s), which Ask never hands out.", strings.TrimSuffix(bad, "("))
-				}
-			}
-			if strings.Contains(f, "|") || strings.Contains(f, "[") {
-				return errors.New("the file has a formula that links to another program or workbook, which Ask never hands out.")
-			}
+// checkFormula refuses a formula that reaches outside the workbook: web
+// and DDE functions, calls into code, DDE references (program|topic!item)
+// and references to other workbooks ([1]Sheet!A1).
+func checkFormula(f string) error {
+	f = strings.ToLower(f)
+	for _, bad := range officeFormulaRefused {
+		if strings.Contains(f, bad) {
+			return fmt.Errorf("the file has a formula that reaches outside the workbook (%s), which Ask never hands out.", strings.TrimSuffix(bad, "("))
 		}
 	}
+	if strings.Contains(f, "|") || strings.Contains(f, "[") {
+		return errors.New("the file has a formula that links to another program or workbook, which Ask never hands out.")
+	}
+	return nil
 }
 
 func readZipEntry(f *zip.File, max int64) ([]byte, error) {
