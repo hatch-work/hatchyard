@@ -39,6 +39,7 @@ var pageSections = map[string]string{
 	"install_remove":    "apps",
 	"market":            "marketplace",
 	"market_app":        "marketplace",
+	"marketplace":       "marketplace",
 	"apps":              "apps",
 	"app":               "apps",
 	"app_domains":       "apps",
@@ -171,7 +172,6 @@ type hubRoute struct {
 var hubRoutes = []hubRoute{
 	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each stack runs its own apps. Pick one to see what is installed and what it is doing."}},
 	{"/map", "Stack map", hubInfo{"map", "/map", "See how a stack's apps, platform tools and your AI fit together. Pick a stack."}},
-	{"/marketplace", "Marketplace", hubInfo{"marketplace", "/market", "Install open-source apps from community recipes. Pick the stack to install them on."}},
 	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Give your AI one address and one key, and it can commit, fork, build and deploy. Pick the stack it should work on."}},
 	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every call your AI makes is logged. Pick a stack to see its calls."}},
 	{"/builds", "Repositories & builds", hubInfo{"builds", "/scans", "Every push is scanned before it deploys. Pick a stack to see its repositories."}},

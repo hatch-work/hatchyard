@@ -297,12 +297,18 @@ type itemView struct {
 	// Preview is the stack a template sets up, drawn like the Stack map;
 	// nil for an app.
 	Preview *stackMap
+	// Mkt is the rest of the page: tool documentation, setup facts and
+	// the Import or Install button (marketplace.go).
+	Mkt *mktItemView
 }
 
 func (s *Server) itemViewOf(it marketItem, installID string) itemView {
 	v := itemView{Kind: it.Kind(), Name: it.Name(), Title: it.Title(), Summary: it.Summary(), Version: it.Version(), Category: it.Category(),
-		InstallHref: it.InstallPath(installID), Tools: it.Tools(),
+		Tools:       it.Tools(),
 		listingInfo: s.listingInfoOf(it.Listing(), it.AssetPrefix(), it.Verified())}
+	if installID != "" {
+		v.InstallHref = it.InstallPath(installID)
+	}
 	v.Homepage = it.Homepage()
 	if v.License == "" {
 		v.License = it.License()
@@ -320,7 +326,11 @@ func (s *Server) itemViewOf(it marketItem, installID string) itemView {
 		if rec != nil {
 			cv.Runs = true
 			if i > 0 || it.Kind() == kindTemplate {
-				cv.Href = "/installs/" + installID + "/market/" + url.PathEscape(rec.Name)
+				if installID == "" {
+					cv.Href = "/marketplace/apps/" + url.PathEscape(rec.Name)
+				} else {
+					cv.Href = "/installs/" + installID + "/market/" + url.PathEscape(rec.Name)
+				}
 			}
 			cv.Icon = s.listingInfoOf(rec.Listing, rec.Name+"/", false).Icon
 			s.fillComponent(&cv, rec)
@@ -416,10 +426,12 @@ func (s *Server) marketItemPage(w http.ResponseWriter, r *http.Request, in *Inst
 	st := stateOf(r)
 	row := rowOf(*in)
 	v := s.itemViewOf(it, in.ID)
+	s.mktItemOf(it, &v)
+	v.Mkt.Mode, v.Mkt.ImportHref, v.Mkt.BackHref = "stack", v.InstallHref, "/installs/"+in.ID+"/market"
 	if ti, ok := it.(templateItem); ok {
 		v.Preview = s.templatePreviewFor(r, in, ti.t)
 	}
 	p := page{Title: v.Title, Account: st.account, CSRF: st.session.CSRF, Install: &row, Item: &v, CanDeploy: s.canDeploy(r),
-		TitleIcon: v.Icon}
+		Wide: true, OwnHead: true}
 	s.render(w, http.StatusOK, "market_app", p)
 }

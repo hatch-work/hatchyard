@@ -262,6 +262,39 @@ stay in the database after their server is deleted, with region, size and
 dates, for billing, and an account with orders can be turned off but not
 deleted.
 
+## The public marketplace
+
+The marketplace can be browsed without an account. These pages are public:
+
+| Address | What it is |
+| --- | --- |
+| `/marketplace` | The catalog: every template, app and platform tool, with a search box and filters by kind, category, tag and verified (`?q=`, `?kind=templates\|apps\|tools`, `?category=`, `?tag=`, `?verified=1`) |
+| `/marketplace/templates/<name>` | One template: its building blocks, the stack it sets up, what it can access, its setup, and the tools its AI gets |
+| `/marketplace/apps/<name>` | One app from a recipe |
+| `/marketplace/tools/<name>` | One platform tool, with every AI tool it adds |
+| `/marketplace/assets/...` | Listing icons and screenshots |
+| `/robots.txt` | Lets search engines read `/` and `/marketplace` only |
+
+Each page is drawn from the shipped manifests and listings alone: nothing
+about a team, a stack, an install, a credential or an account, and no
+count that comes from customers. Signed out, pages may be cached for five
+minutes (`Vary: Cookie`); signed in, the same content is shown inside the
+console and never cached.
+
+"Tools your AI gets" lists every tool by the name the AI calls
+(`argocd.deploy_and_wait`), its inputs from the tool's schema, the right a
+key needs for it (`argocd:deploy`), and an example `tools/call` request.
+A template lists the tools of every group it opens and says which rights
+its own setup key holds. Tools generated from an OpenAPI document (Gitea's)
+are documented from `internal/console/tooldocs/<bundle>.json`, made from
+the pinned upstream document; a test fails when it is out of date, and
+`HATCHYARD_UPDATE_TOOLDOCS=1 go test ./internal/console -run TestToolDocsMatchOpenAPI`
+writes it again.
+
+Import, signed out, goes to sign-in and back to the listing (`next` is
+kept only when it is a path on the console). Signed in, Import opens the
+install flow on the stack, asking which one when there are several.
+
 ## Templates
 
 A template is a whole project: starter code in the stack's Gitea, its own

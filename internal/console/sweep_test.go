@@ -150,6 +150,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		}
 		r := strings.NewReplacer(
 			"{$}", "?stack=First%27s+box&repo=yard%2Ffirst&rp=2",
+			"/marketplace/templates/{name}", "/marketplace/templates/website",
+			"/marketplace/apps/{name}", "/marketplace/apps/uptime-kuma",
+			"/marketplace/tools/{name}", "/marketplace/tools/gitea",
 			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
 			"/team/members/{id}", "/team/members/"+itoa(acctA),
@@ -202,6 +205,16 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/assets/{recipe}/{file}":             http.StatusOK,
 		"GET /marketplace/assets/tools/{bundle}/{file}":       http.StatusOK,
 		"GET /marketplace/assets/templates/{template}/{file}": http.StatusOK,
+		// The public marketplace. Import sends a stranger to sign in, with
+		// the listing to come back to.
+		"GET /marketplace":                         http.StatusOK,
+		"GET /marketplace/templates/{name}":        http.StatusOK,
+		"GET /marketplace/apps/{name}":             http.StatusOK,
+		"GET /marketplace/tools/{name}":            http.StatusOK,
+		"GET /marketplace/templates/{name}/import": http.StatusSeeOther,
+		"GET /marketplace/apps/{name}/import":      http.StatusSeeOther,
+		"GET /marketplace/tools/{name}/import":     http.StatusSeeOther,
+		"GET /robots.txt":                          http.StatusOK,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -217,7 +230,10 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"POST /api/register": true, "POST /api/register/progress": true,
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /marketplace/assets/templates/{template}/{file}": true,
-		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
+		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
+		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
+		"GET /robots.txt": true,
+		"GET /team":       true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 		"GET /ask": true, "POST /ask": true, "POST /ask/setup": true, "GET /ask/metrics": true, "POST /ask/goals": true,
 		"GET /ask/apps": true, "POST /ask/apps": true, "POST /ask/settings": true,
 	}

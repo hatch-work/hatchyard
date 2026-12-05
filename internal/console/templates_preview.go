@@ -113,18 +113,7 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 // templatePreviewFor reads what the stack already has and draws t's preview.
 // A stack that cannot be read is no error here: the boxes say "if missing".
 func (s *Server) templatePreviewFor(r *http.Request, in *Install, t *templates.Template) *stackMap {
-	counts := map[string]int{}
-	for _, n := range s.catalog.Names() {
-		mf, _, err := s.catalog.Get(n)
-		if err != nil {
-			continue
-		}
-		c := 0
-		if mf.Tools.OpenAPI != nil {
-			c = len(mf.Tools.OpenAPI.Include)
-		}
-		counts[n] = c
-	}
+	counts := s.catalogToolCounts()
 	have, read := map[string]bool{}, false
 	if c, ok := s.installClient(in); ok {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
@@ -140,4 +129,18 @@ func (s *Server) templatePreviewFor(r *http.Request, in *Install, t *templates.T
 		}
 	}
 	return templatePreview(t, s.recipes, have, read, counts)
+}
+
+// catalogToolCounts is how many AI tools each catalog bundle gives (the
+// tools its scopes open), and the gateway's own apps bundle.
+func (s *Server) catalogToolCounts() map[string]int {
+	counts := map[string]int{}
+	for _, n := range append(s.catalog.Names(), "apps") {
+		groups, err := s.bundleToolGroups(n, nil)
+		if err != nil {
+			continue
+		}
+		counts[n] = toolsViewOf(groups).Total
+	}
+	return counts
 }

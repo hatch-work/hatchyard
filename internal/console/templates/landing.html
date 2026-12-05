@@ -1,17 +1,5 @@
 {{define "content"}}<a class="skip" href="#main">Skip to content</a>
-<header class="site-head">
-  <div class="site-wrap site-head-row">
-    {{template "wordmark"}}
-    <nav class="site-nav" aria-label="Main">
-      <a class="site-nav-link" href="#templates">Templates</a>
-      <a class="site-nav-link" href="#safety">Safety</a>
-      <a class="site-nav-link" href="#ask">Ask</a>
-      <a class="site-nav-link" href="#teams">Teams</a>
-      <a class="btn btn-ghost site-head-btn" href="/signin">Sign in</a>
-      <a class="btn site-head-btn site-head-cta" href="#create-account">Create account</a>
-    </nav>
-  </div>
-</header>
+{{template "sitehead" .}}
 
 <main id="main">
 <section class="site-hero" aria-labelledby="h-hero">
@@ -34,8 +22,9 @@
       <p class="site-lead">Pick a template and Hatchyard sets up the code, build, deploy and domain on your server, with one door for your AI.</p>
       <div class="site-ctas">
         <a class="btn btn-arrow site-btn-lg" href="#create-account">Create account</a>
-        <a class="btn btn-secondary site-btn-lg" href="/signin">Sign in</a>
+        <a class="btn btn-secondary site-btn-lg" href="/marketplace">Browse the marketplace</a>
       </div>
+      <p class="site-hero-note">Already have an account? <a href="/signin">Sign in</a>.</p>
     </div>
 
     <figure class="site-diagram" aria-labelledby="diagram-caption">
@@ -98,7 +87,7 @@
   <div class="site-wrap site-split">
     <div class="site-intro">
       <h2 id="h-templates">Pick a template. Get a working project.</h2>
-      <p>Two today: <strong>Website</strong> and <strong>Web app with a database</strong>.</p>
+      <p>Two today: <strong>Website</strong> and <strong>Web app with a database</strong>. <a href="/marketplace">See every template, app and tool in the marketplace</a>, with the AI tools each one adds.</p>
       <figure class="site-anim site-anim-tpl" aria-labelledby="cap-tpl">
         <div aria-hidden="true">
           <p class="site-anim-head"><span>Website template</span><span class="site-swap"><span class="site-out-50">setting up</span><span class="site-in-50"><b class="site-tick">✓</b> ready</span></span></p>
@@ -312,10 +301,4 @@
 </section>
 </main>
 
-<footer class="site-foot">
-  <div class="site-wrap site-foot-row">
-    {{template "wordmark"}}
-    <span>Open source</span>
-    <span class="site-foot-links"><a href="https://github.com/hatch-work/hatchyard" rel="noreferrer">Source code</a><a href="/signin">Sign in</a></span>
-  </div>
-</footer>{{end}}
+{{template "sitefoot" .}}{{end}}

@@ -10,6 +10,8 @@
 <meta property="og:site_name" content="Hatchyard">
 <meta property="og:title" content="{{.Title}} · Hatchyard">
 <meta property="og:description" content="{{.Description}}">
+{{end}}{{if .Canonical}}<link rel="canonical" href="{{.Canonical}}">
+<meta property="og:url" content="{{.Canonical}}">
 {{end}}<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{{cssURL}}">
 </head>
@@ -55,14 +57,14 @@
   </div>
 </aside>
 <main class="main" id="main">
-<div class="main-inner">
-<header class="page-head">
+<div class="main-inner{{if .Wide}} main-wide{{end}}">
+{{if not .OwnHead}}<header class="page-head">
   <div class="page-head-text">
     {{if or .Nav.Team .Nav.Stack}}<p class="context">{{if .Nav.Team}}<span>Team {{.Nav.Team}}</span>{{end}}{{if and .Nav.Team .Nav.Stack}}<span class="sep" aria-hidden="true">·</span>{{end}}{{if .Nav.Stack}}<span>Stack {{.Nav.Stack}}</span>{{end}}</p>{{end}}
     <div class="title-row">{{if .TitleIcon}}<img class="app-icon app-icon-lg" src="{{.TitleIcon}}" alt="" width="48" height="48">{{end}}<h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>
   </div>
   <div class="page-actions">{{block "actions" .}}{{end}}</div>
-</header>
+</header>{{end}}
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{template "content" .}}
@@ -70,7 +72,12 @@
 </main>
 </div>
 </body>{{else if .Landing}}<body class="site">
+{{if .Public}}<a class="skip" href="#main">Skip to content</a>
+{{template "sitehead" .}}
+<main id="main" class="site-page">
 {{template "content" .}}
+</main>
+{{template "sitefoot" .}}{{else}}{{template "content" .}}{{end}}
 </body>{{else}}<body class="auth">
 <div class="auth-split">
 <div class="auth-side">
@@ -106,6 +113,31 @@
 </body>{{end}}
 </html>
 {{end}}
+
+{{/* The public site's header and footer: the homepage and the signed-out
+marketplace pages. */}}
+{{define "sitehead"}}<header class="site-head">
+  <div class="site-wrap site-head-row{{if .Public}} site-wrap-wide{{end}}">
+    {{template "wordmark"}}
+    <nav class="site-nav" aria-label="Main">
+      <a class="site-nav-link" href="/#templates">Templates</a>
+      <a class="site-nav-link" href="/marketplace"{{if .Market}} aria-current="page"{{else if .Item}} aria-current="page"{{end}}>Marketplace</a>
+      <a class="site-nav-link" href="/#safety">Safety</a>
+      <a class="site-nav-link" href="/#ask">Ask</a>
+      <a class="site-nav-link" href="/#teams">Teams</a>
+      <a class="btn btn-ghost site-head-btn" href="{{if .Next}}/signin?next={{.Next}}{{else}}/signin{{end}}">Sign in</a>
+      <a class="btn site-head-btn site-head-cta" href="/#create-account">Create account</a>
+    </nav>
+  </div>
+</header>{{end}}
+
+{{define "sitefoot"}}<footer class="site-foot">
+  <div class="site-wrap site-foot-row{{if .Public}} site-wrap-wide{{end}}">
+    {{template "wordmark"}}
+    <span>Open source</span>
+    <span class="site-foot-links"><a href="/marketplace">Marketplace</a><a href="https://github.com/hatch-work/hatchyard" rel="noreferrer">Source code</a><a href="/signin">Sign in</a></span>
+  </div>
+</footer>{{end}}
 
 {{define "wordmark"}}<a class="wordmark" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.75C8.4 2.75 5.25 8.1 5.25 13.1C5.25 17.6 8.3 21.25 12 21.25C15.7 21.25 18.75 17.6 18.75 13.1C18.75 8.1 15.6 2.75 12 2.75Z"/><path d="M5.6 12.4L8.3 14.3L10.5 11.6L13 14.1L15.4 11.6L18.4 13.7"/></svg>Hatchyard</a>{{end}}
 

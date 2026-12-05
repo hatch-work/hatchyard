@@ -1,0 +1,2189 @@
+[
+ {
+  "name": "repo_get",
+  "description": "Get a repository",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_search",
+  "description": "Search for repositories",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "archived": {
+     "description": "show only archived, non-archived or all repositories (defaults to all)",
+     "type": "boolean"
+    },
+    "exclusive": {
+     "description": "if `uid` is given, search only for repos that the user owns",
+     "type": "boolean"
+    },
+    "includeDesc": {
+     "description": "include search of keyword within repository description",
+     "type": "boolean"
+    },
+    "is_private": {
+     "description": "show only pubic, private or all repositories (defaults to all)",
+     "type": "boolean"
+    },
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "mode": {
+     "description": "type of repository to search for. Supported values are \"fork\", \"source\", \"mirror\" and \"collaborative\"",
+     "type": "string"
+    },
+    "order": {
+     "description": "sort order, either \"asc\" (ascending) or \"desc\" (descending). Default is \"asc\", ignored if \"sort\" is not specified.",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "priority_owner_id": {
+     "description": "repo owner to prioritize in the results",
+     "format": "int64",
+     "type": "integer"
+    },
+    "private": {
+     "description": "include private repositories this user has access to (defaults to true)",
+     "type": "boolean"
+    },
+    "q": {
+     "description": "keyword",
+     "type": "string"
+    },
+    "sort": {
+     "description": "sort repos by attribute. Supported values are \"alpha\", \"created\", \"updated\", \"size\", and \"id\". Default is \"alpha\"",
+     "type": "string"
+    },
+    "starredBy": {
+     "description": "search only for repos that the user with the given id has starred",
+     "format": "int64",
+     "type": "integer"
+    },
+    "team_id": {
+     "description": "search only for repos that belong to the given team id",
+     "format": "int64",
+     "type": "integer"
+    },
+    "template": {
+     "description": "include template repositories this user has access to (defaults to true)",
+     "type": "boolean"
+    },
+    "topic": {
+     "description": "Limit search to repositories with keyword as topic",
+     "type": "boolean"
+    },
+    "uid": {
+     "description": "search only for repos that the user with the given id owns or contributes to",
+     "format": "int64",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  }
+ },
+ {
+  "name": "org_list_repos",
+  "description": "List an organization's repos",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "org": {
+     "description": "name of the organization",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "org"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_list_branches",
+  "description": "List a repository's branches",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_contents",
+  "description": "Gets the metadata and contents (if a file) of an entry in a repository, or a list of entries if a dir",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "filepath": {
+     "description": "path of the dir, file, symlink or submodule in the repo",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "ref": {
+     "description": "The name of the commit/branch/tag. Default the repository’s default branch (usually master)",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "filepath"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_list_pull_requests",
+  "description": "List a repo's pull requests",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "labels": {
+     "description": "Label IDs",
+     "items": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "milestone": {
+     "description": "ID of the milestone",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    },
+    "sort": {
+     "description": "Type of sort",
+     "enum": [
+      "oldest",
+      "recentupdate",
+      "leastupdate",
+      "mostcomment",
+      "leastcomment",
+      "priority"
+     ],
+     "type": "string"
+    },
+    "state": {
+     "description": "State of pull request: open or closed (optional)",
+     "enum": [
+      "closed",
+      "open",
+      "all"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_pull_request",
+  "description": "Get a pull request",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "index": {
+     "description": "index of the pull request to get",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "issue_list_issues",
+  "description": "List a repository's issues",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "assigned_by": {
+     "description": "Only show items for which the given user is assigned",
+     "type": "string"
+    },
+    "before": {
+     "description": "Only show items updated before the given time. This is a timestamp in RFC 3339 format",
+     "format": "date-time",
+     "type": "string"
+    },
+    "created_by": {
+     "description": "Only show items which were created by the given user",
+     "type": "string"
+    },
+    "labels": {
+     "description": "comma separated list of labels. Fetch only issues that have any of this labels. Non existent labels are discarded",
+     "type": "string"
+    },
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "mentioned_by": {
+     "description": "Only show items in which the given user was mentioned",
+     "type": "string"
+    },
+    "milestones": {
+     "description": "comma separated list of milestone names or ids. It uses names and fall back to ids. Fetch only issues that have any of this milestones. Non existent milestones are discarded",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "q": {
+     "description": "search string",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    },
+    "since": {
+     "description": "Only show items updated after the given time. This is a timestamp in RFC 3339 format",
+     "format": "date-time",
+     "type": "string"
+    },
+    "state": {
+     "description": "whether issue is open or closed",
+     "enum": [
+      "closed",
+      "open",
+      "all"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "description": "filter by type (issues / pulls) if set",
+     "enum": [
+      "issues",
+      "pulls"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "issue_get_issue",
+  "description": "Get an issue",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "index": {
+     "description": "index of the issue to get",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_contents_list",
+  "description": "Gets the metadata of all the entries of the root dir",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "ref": {
+     "description": "The name of the commit/branch/tag. Default the repository’s default branch (usually master)",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_tree",
+  "description": "Gets the tree of a repository.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number; the 'truncated' field in the response will be true if there are still more items after this page, false if the last page",
+     "type": "integer"
+    },
+    "per_page": {
+     "description": "number of items per page",
+     "type": "integer"
+    },
+    "recursive": {
+     "description": "show all directories and files",
+     "type": "boolean"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    },
+    "sha": {
+     "description": "sha of the commit",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "sha"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_raw_file",
+  "description": "Get a file from a repository",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "filepath": {
+     "description": "filepath of the file to get",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "ref": {
+     "description": "The name of the commit/branch/tag. Default the repository’s default branch (usually master)",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "filepath"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_all_commits",
+  "description": "Get a list of all commits from a repository",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "files": {
+     "description": "include a list of affected files for every commit (disable for speedup, default 'true')",
+     "type": "boolean"
+    },
+    "limit": {
+     "description": "page size of results (ignored if used with 'path')",
+     "type": "integer"
+    },
+    "not": {
+     "description": "commits that match the given specifier will not be listed.",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "path": {
+     "description": "filepath of a file/dir",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    },
+    "sha": {
+     "description": "SHA or branch to start listing commits from (usually 'master')",
+     "type": "string"
+    },
+    "stat": {
+     "description": "include diff stats for every commit (disable for speedup, default 'true')",
+     "type": "boolean"
+    },
+    "verification": {
+     "description": "include verification for every commit (disable for speedup, default 'true')",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_single_commit",
+  "description": "Get a single commit from a repository",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "files": {
+     "description": "include a list of affected files for every commit (disable for speedup, default 'true')",
+     "type": "boolean"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    },
+    "sha": {
+     "description": "a git ref or commit sha",
+     "type": "string"
+    },
+    "stat": {
+     "description": "include diff stats for every commit (disable for speedup, default 'true')",
+     "type": "boolean"
+    },
+    "verification": {
+     "description": "include verification for every commit (disable for speedup, default 'true')",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "sha"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_branch",
+  "description": "Retrieve a specific branch from a repository, including its effective branch protection",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "branch": {
+     "description": "branch to get",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "branch"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_forks",
+  "description": "List a repository's forks",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_pull_request_files",
+  "description": "Get changed files for a pull request",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "index": {
+     "description": "index of the pull request to get",
+     "format": "int64",
+     "type": "integer"
+    },
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    },
+    "skip-to": {
+     "description": "skip to given file",
+     "type": "string"
+    },
+    "whitespace": {
+     "description": "whitespace behavior",
+     "enum": [
+      "ignore-all",
+      "ignore-change",
+      "ignore-eol",
+      "show-all"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_list_pull_reviews",
+  "description": "List all reviews for a pull request",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "index": {
+     "description": "index of the pull request",
+     "format": "int64",
+     "type": "integer"
+    },
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_get_combined_status_by_ref",
+  "description": "Get a commit's combined status, by branch/tag/commit reference",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "page size of results",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "page": {
+     "description": "page number of results to return (1-based)",
+     "type": "integer"
+    },
+    "ref": {
+     "description": "name of branch/tag/commit",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "ref"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "create_org_repo",
+  "description": "Create a repository in an organization",
+  "input_schema": {
+   "$defs": {
+    "CreateRepoOption": {
+     "description": "CreateRepoOption options when creating repository",
+     "properties": {
+      "auto_init": {
+       "description": "Whether the repository should be auto-initialized?",
+       "type": "boolean",
+       "x-go-name": "AutoInit"
+      },
+      "default_branch": {
+       "description": "DefaultBranch of the repository (used when initializes and in template)",
+       "type": "string",
+       "x-go-name": "DefaultBranch"
+      },
+      "description": {
+       "description": "Description of the repository to create",
+       "type": "string",
+       "x-go-name": "Description"
+      },
+      "gitignores": {
+       "description": "Gitignores to use",
+       "type": "string",
+       "x-go-name": "Gitignores"
+      },
+      "issue_labels": {
+       "description": "Label-Set to use",
+       "type": "string",
+       "x-go-name": "IssueLabels"
+      },
+      "license": {
+       "description": "License to use",
+       "type": "string",
+       "x-go-name": "License"
+      },
+      "name": {
+       "description": "Name of the repository to create",
+       "type": "string",
+       "uniqueItems": true,
+       "x-go-name": "Name"
+      },
+      "object_format_name": {
+       "description": "ObjectFormatName of the underlying git repository",
+       "enum": [
+        "sha1",
+        "sha256"
+       ],
+       "type": "string",
+       "x-go-name": "ObjectFormatName"
+      },
+      "private": {
+       "description": "Whether the repository is private",
+       "type": "boolean",
+       "x-go-name": "Private"
+      },
+      "readme": {
+       "description": "Readme of the repository to create",
+       "type": "string",
+       "x-go-name": "Readme"
+      },
+      "template": {
+       "description": "Whether the repository is template",
+       "type": "boolean",
+       "x-go-name": "Template"
+      },
+      "trust_model": {
+       "description": "TrustModel of the repository",
+       "enum": [
+        "default",
+        "collaborator",
+        "committer",
+        "collaboratorcommitter"
+       ],
+       "type": "string",
+       "x-go-name": "TrustModel"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateRepoOption"
+    },
+    "org": {
+     "description": "name of organization",
+     "type": "string"
+    }
+   },
+   "required": [
+    "org"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "create_current_user_repo",
+  "description": "Create a repository",
+  "input_schema": {
+   "$defs": {
+    "CreateRepoOption": {
+     "description": "CreateRepoOption options when creating repository",
+     "properties": {
+      "auto_init": {
+       "description": "Whether the repository should be auto-initialized?",
+       "type": "boolean",
+       "x-go-name": "AutoInit"
+      },
+      "default_branch": {
+       "description": "DefaultBranch of the repository (used when initializes and in template)",
+       "type": "string",
+       "x-go-name": "DefaultBranch"
+      },
+      "description": {
+       "description": "Description of the repository to create",
+       "type": "string",
+       "x-go-name": "Description"
+      },
+      "gitignores": {
+       "description": "Gitignores to use",
+       "type": "string",
+       "x-go-name": "Gitignores"
+      },
+      "issue_labels": {
+       "description": "Label-Set to use",
+       "type": "string",
+       "x-go-name": "IssueLabels"
+      },
+      "license": {
+       "description": "License to use",
+       "type": "string",
+       "x-go-name": "License"
+      },
+      "name": {
+       "description": "Name of the repository to create",
+       "type": "string",
+       "uniqueItems": true,
+       "x-go-name": "Name"
+      },
+      "object_format_name": {
+       "description": "ObjectFormatName of the underlying git repository",
+       "enum": [
+        "sha1",
+        "sha256"
+       ],
+       "type": "string",
+       "x-go-name": "ObjectFormatName"
+      },
+      "private": {
+       "description": "Whether the repository is private",
+       "type": "boolean",
+       "x-go-name": "Private"
+      },
+      "readme": {
+       "description": "Readme of the repository to create",
+       "type": "string",
+       "x-go-name": "Readme"
+      },
+      "template": {
+       "description": "Whether the repository is template",
+       "type": "boolean",
+       "x-go-name": "Template"
+      },
+      "trust_model": {
+       "description": "TrustModel of the repository",
+       "enum": [
+        "default",
+        "collaborator",
+        "committer",
+        "collaboratorcommitter"
+       ],
+       "type": "string",
+       "x-go-name": "TrustModel"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateRepoOption"
+    }
+   },
+   "required": [],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_create_file",
+  "description": "Create a file in a repository",
+  "input_schema": {
+   "$defs": {
+    "CommitDateOptions": {
+     "description": "CommitDateOptions store dates for GIT_AUTHOR_DATE and GIT_COMMITTER_DATE",
+     "properties": {
+      "author": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Author"
+      },
+      "committer": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Committer"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "CreateFileOptions": {
+     "description": "CreateFileOptions options for creating files\nNote: `author` and `committer` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used)",
+     "properties": {
+      "author": {
+       "$ref": "#/$defs/Identity"
+      },
+      "branch": {
+       "description": "branch (optional) to base this file from. if not given, the default branch is used",
+       "type": "string",
+       "x-go-name": "BranchName"
+      },
+      "committer": {
+       "$ref": "#/$defs/Identity"
+      },
+      "content": {
+       "description": "content must be base64 encoded",
+       "type": "string",
+       "x-go-name": "ContentBase64"
+      },
+      "dates": {
+       "$ref": "#/$defs/CommitDateOptions"
+      },
+      "message": {
+       "description": "message (optional) for the commit of this file. if not supplied, a default message will be used",
+       "type": "string",
+       "x-go-name": "Message"
+      },
+      "new_branch": {
+       "description": "new_branch (optional) will make a new branch from `branch` before creating the file",
+       "type": "string",
+       "x-go-name": "NewBranchName"
+      },
+      "signoff": {
+       "description": "Add a Signed-off-by trailer by the committer at the end of the commit log message.",
+       "type": "boolean",
+       "x-go-name": "Signoff"
+      }
+     },
+     "required": [
+      "content"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "Identity": {
+     "description": "Identity for a person's identity like an author or committer",
+     "properties": {
+      "email": {
+       "format": "email",
+       "type": "string",
+       "x-go-name": "Email"
+      },
+      "name": {
+       "type": "string",
+       "x-go-name": "Name"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateFileOptions"
+    },
+    "filepath": {
+     "description": "path of the file to create",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "filepath",
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_update_file",
+  "description": "Update a file in a repository",
+  "input_schema": {
+   "$defs": {
+    "CommitDateOptions": {
+     "description": "CommitDateOptions store dates for GIT_AUTHOR_DATE and GIT_COMMITTER_DATE",
+     "properties": {
+      "author": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Author"
+      },
+      "committer": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Committer"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "Identity": {
+     "description": "Identity for a person's identity like an author or committer",
+     "properties": {
+      "email": {
+       "format": "email",
+       "type": "string",
+       "x-go-name": "Email"
+      },
+      "name": {
+       "type": "string",
+       "x-go-name": "Name"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "UpdateFileOptions": {
+     "description": "UpdateFileOptions options for updating files\nNote: `author` and `committer` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used)",
+     "properties": {
+      "author": {
+       "$ref": "#/$defs/Identity"
+      },
+      "branch": {
+       "description": "branch (optional) to base this file from. if not given, the default branch is used",
+       "type": "string",
+       "x-go-name": "BranchName"
+      },
+      "committer": {
+       "$ref": "#/$defs/Identity"
+      },
+      "content": {
+       "description": "content must be base64 encoded",
+       "type": "string",
+       "x-go-name": "ContentBase64"
+      },
+      "dates": {
+       "$ref": "#/$defs/CommitDateOptions"
+      },
+      "from_path": {
+       "description": "from_path (optional) is the path of the original file which will be moved/renamed to the path in the URL",
+       "type": "string",
+       "x-go-name": "FromPath"
+      },
+      "message": {
+       "description": "message (optional) for the commit of this file. if not supplied, a default message will be used",
+       "type": "string",
+       "x-go-name": "Message"
+      },
+      "new_branch": {
+       "description": "new_branch (optional) will make a new branch from `branch` before creating the file",
+       "type": "string",
+       "x-go-name": "NewBranchName"
+      },
+      "sha": {
+       "description": "sha is the SHA for the file that already exists",
+       "type": "string",
+       "x-go-name": "SHA"
+      },
+      "signoff": {
+       "description": "Add a Signed-off-by trailer by the committer at the end of the commit log message.",
+       "type": "boolean",
+       "x-go-name": "Signoff"
+      }
+     },
+     "required": [
+      "sha",
+      "content"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/UpdateFileOptions"
+    },
+    "filepath": {
+     "description": "path of the file to update",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "filepath",
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_create_branch",
+  "description": "Create a branch",
+  "input_schema": {
+   "$defs": {
+    "CreateBranchRepoOption": {
+     "description": "CreateBranchRepoOption options when creating a branch in a repository",
+     "properties": {
+      "new_branch_name": {
+       "description": "Name of the branch to create",
+       "type": "string",
+       "uniqueItems": true,
+       "x-go-name": "BranchName"
+      },
+      "old_branch_name": {
+       "description": "Deprecated: true\nName of the old branch to create from",
+       "type": "string",
+       "uniqueItems": true,
+       "x-go-name": "OldBranchName"
+      },
+      "old_ref_name": {
+       "description": "Name of the old branch/tag/commit to create from",
+       "type": "string",
+       "uniqueItems": true,
+       "x-go-name": "OldRefName"
+      }
+     },
+     "required": [
+      "new_branch_name"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateBranchRepoOption"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_create_pull_request",
+  "description": "Create a pull request",
+  "input_schema": {
+   "$defs": {
+    "CreatePullRequestOption": {
+     "description": "CreatePullRequestOption options when creating a pull request",
+     "properties": {
+      "assignee": {
+       "type": "string",
+       "x-go-name": "Assignee"
+      },
+      "assignees": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array",
+       "x-go-name": "Assignees"
+      },
+      "base": {
+       "type": "string",
+       "x-go-name": "Base"
+      },
+      "body": {
+       "type": "string",
+       "x-go-name": "Body"
+      },
+      "due_date": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Deadline"
+      },
+      "head": {
+       "type": "string",
+       "x-go-name": "Head"
+      },
+      "labels": {
+       "items": {
+        "format": "int64",
+        "type": "integer"
+       },
+       "type": "array",
+       "x-go-name": "Labels"
+      },
+      "milestone": {
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "Milestone"
+      },
+      "title": {
+       "type": "string",
+       "x-go-name": "Title"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreatePullRequestOption"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_merge_pull_request",
+  "description": "Merge a pull request",
+  "input_schema": {
+   "$defs": {
+    "MergePullRequestOption": {
+     "description": "MergePullRequestForm form for merging Pull Request",
+     "properties": {
+      "Do": {
+       "enum": [
+        "merge",
+        "rebase",
+        "rebase-merge",
+        "squash",
+        "fast-forward-only",
+        "manually-merged"
+       ],
+       "type": "string"
+      },
+      "MergeCommitID": {
+       "type": "string"
+      },
+      "MergeMessageField": {
+       "type": "string"
+      },
+      "MergeTitleField": {
+       "type": "string"
+      },
+      "delete_branch_after_merge": {
+       "type": "boolean",
+       "x-go-name": "DeleteBranchAfterMerge"
+      },
+      "force_merge": {
+       "type": "boolean",
+       "x-go-name": "ForceMerge"
+      },
+      "head_commit_id": {
+       "type": "string",
+       "x-go-name": "HeadCommitID"
+      },
+      "merge_when_checks_succeed": {
+       "type": "boolean",
+       "x-go-name": "MergeWhenChecksSucceed"
+      }
+     },
+     "required": [
+      "Do"
+     ],
+     "type": "object",
+     "x-go-name": "MergePullRequestForm",
+     "x-go-package": "code.gitea.io/gitea/services/forms"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/MergePullRequestOption"
+    },
+    "index": {
+     "description": "index of the pull request to merge",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "issue_create_issue",
+  "description": "Create an issue. If using deadline only the date will be taken into account, and time of day ignored.",
+  "input_schema": {
+   "$defs": {
+    "CreateIssueOption": {
+     "description": "CreateIssueOption options to create one issue",
+     "properties": {
+      "assignee": {
+       "description": "deprecated",
+       "type": "string",
+       "x-go-name": "Assignee"
+      },
+      "assignees": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array",
+       "x-go-name": "Assignees"
+      },
+      "body": {
+       "type": "string",
+       "x-go-name": "Body"
+      },
+      "closed": {
+       "type": "boolean",
+       "x-go-name": "Closed"
+      },
+      "due_date": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Deadline"
+      },
+      "labels": {
+       "description": "list of label ids",
+       "items": {
+        "format": "int64",
+        "type": "integer"
+       },
+       "type": "array",
+       "x-go-name": "Labels"
+      },
+      "milestone": {
+       "description": "milestone id",
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "Milestone"
+      },
+      "ref": {
+       "type": "string",
+       "x-go-name": "Ref"
+      },
+      "title": {
+       "type": "string",
+       "x-go-name": "Title"
+      }
+     },
+     "required": [
+      "title"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateIssueOption"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "issue_create_comment",
+  "description": "Add a comment to an issue",
+  "input_schema": {
+   "$defs": {
+    "CreateIssueCommentOption": {
+     "description": "CreateIssueCommentOption options for creating a comment on an issue",
+     "properties": {
+      "body": {
+       "type": "string",
+       "x-go-name": "Body"
+      }
+     },
+     "required": [
+      "body"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateIssueCommentOption"
+    },
+    "index": {
+     "description": "index of the issue",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_change_files",
+  "description": "Modify multiple files in a repository",
+  "input_schema": {
+   "$defs": {
+    "ChangeFileOperation": {
+     "description": "ChangeFileOperation for creating, updating or deleting a file",
+     "properties": {
+      "content": {
+       "description": "new or updated file content, must be base64 encoded",
+       "type": "string",
+       "x-go-name": "ContentBase64"
+      },
+      "from_path": {
+       "description": "old path of the file to move",
+       "type": "string",
+       "x-go-name": "FromPath"
+      },
+      "operation": {
+       "description": "indicates what to do with the file",
+       "enum": [
+        "create",
+        "update",
+        "delete"
+       ],
+       "type": "string",
+       "x-go-name": "Operation"
+      },
+      "path": {
+       "description": "path to the existing or new file",
+       "type": "string",
+       "x-go-name": "Path"
+      },
+      "sha": {
+       "description": "sha is the SHA for the file that already exists, required for update or delete",
+       "type": "string",
+       "x-go-name": "SHA"
+      }
+     },
+     "required": [
+      "operation",
+      "path"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "ChangeFilesOptions": {
+     "description": "ChangeFilesOptions options for creating, updating or deleting multiple files\nNote: `author` and `committer` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used)",
+     "properties": {
+      "author": {
+       "$ref": "#/$defs/Identity"
+      },
+      "branch": {
+       "description": "branch (optional) to base this file from. if not given, the default branch is used",
+       "type": "string",
+       "x-go-name": "BranchName"
+      },
+      "committer": {
+       "$ref": "#/$defs/Identity"
+      },
+      "dates": {
+       "$ref": "#/$defs/CommitDateOptions"
+      },
+      "files": {
+       "description": "list of file operations",
+       "items": {
+        "$ref": "#/$defs/ChangeFileOperation"
+       },
+       "type": "array",
+       "x-go-name": "Files"
+      },
+      "message": {
+       "description": "message (optional) for the commit of this file. if not supplied, a default message will be used",
+       "type": "string",
+       "x-go-name": "Message"
+      },
+      "new_branch": {
+       "description": "new_branch (optional) will make a new branch from `branch` before creating the file",
+       "type": "string",
+       "x-go-name": "NewBranchName"
+      },
+      "signoff": {
+       "description": "Add a Signed-off-by trailer by the committer at the end of the commit log message.",
+       "type": "boolean",
+       "x-go-name": "Signoff"
+      }
+     },
+     "required": [
+      "files"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "CommitDateOptions": {
+     "description": "CommitDateOptions store dates for GIT_AUTHOR_DATE and GIT_COMMITTER_DATE",
+     "properties": {
+      "author": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Author"
+      },
+      "committer": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Committer"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "Identity": {
+     "description": "Identity for a person's identity like an author or committer",
+     "properties": {
+      "email": {
+       "format": "email",
+       "type": "string",
+       "x-go-name": "Email"
+      },
+      "name": {
+       "type": "string",
+       "x-go-name": "Name"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/ChangeFilesOptions"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_delete_file",
+  "description": "Delete a file in a repository",
+  "input_schema": {
+   "$defs": {
+    "CommitDateOptions": {
+     "description": "CommitDateOptions store dates for GIT_AUTHOR_DATE and GIT_COMMITTER_DATE",
+     "properties": {
+      "author": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Author"
+      },
+      "committer": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Committer"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "DeleteFileOptions": {
+     "description": "DeleteFileOptions options for deleting files (used for other File structs below)\nNote: `author` and `committer` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used)",
+     "properties": {
+      "author": {
+       "$ref": "#/$defs/Identity"
+      },
+      "branch": {
+       "description": "branch (optional) to base this file from. if not given, the default branch is used",
+       "type": "string",
+       "x-go-name": "BranchName"
+      },
+      "committer": {
+       "$ref": "#/$defs/Identity"
+      },
+      "dates": {
+       "$ref": "#/$defs/CommitDateOptions"
+      },
+      "message": {
+       "description": "message (optional) for the commit of this file. if not supplied, a default message will be used",
+       "type": "string",
+       "x-go-name": "Message"
+      },
+      "new_branch": {
+       "description": "new_branch (optional) will make a new branch from `branch` before creating the file",
+       "type": "string",
+       "x-go-name": "NewBranchName"
+      },
+      "sha": {
+       "description": "sha is the SHA for the file that already exists",
+       "type": "string",
+       "x-go-name": "SHA"
+      },
+      "signoff": {
+       "description": "Add a Signed-off-by trailer by the committer at the end of the commit log message.",
+       "type": "boolean",
+       "x-go-name": "Signoff"
+      }
+     },
+     "required": [
+      "sha"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "Identity": {
+     "description": "Identity for a person's identity like an author or committer",
+     "properties": {
+      "email": {
+       "format": "email",
+       "type": "string",
+       "x-go-name": "Email"
+      },
+      "name": {
+       "type": "string",
+       "x-go-name": "Name"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/DeleteFileOptions"
+    },
+    "filepath": {
+     "description": "path of the file to delete",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "filepath",
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "create_fork",
+  "description": "Fork a repository",
+  "input_schema": {
+   "$defs": {
+    "CreateForkOption": {
+     "description": "CreateForkOption options for creating a fork",
+     "properties": {
+      "name": {
+       "description": "name of the forked repository",
+       "type": "string",
+       "x-go-name": "Name"
+      },
+      "organization": {
+       "description": "organization name, if forking into an organization",
+       "type": "string",
+       "x-go-name": "Organization"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateForkOption"
+    },
+    "owner": {
+     "description": "owner of the repo to fork",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo to fork",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_create_pull_review",
+  "description": "Create a review to an pull request",
+  "input_schema": {
+   "$defs": {
+    "CreatePullReviewComment": {
+     "description": "CreatePullReviewComment represent a review comment for creation api",
+     "properties": {
+      "body": {
+       "type": "string",
+       "x-go-name": "Body"
+      },
+      "new_position": {
+       "description": "if comment to new file line or 0",
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "NewLineNum"
+      },
+      "old_position": {
+       "description": "if comment to old file line or 0",
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "OldLineNum"
+      },
+      "path": {
+       "description": "the tree path",
+       "type": "string",
+       "x-go-name": "Path"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "CreatePullReviewOptions": {
+     "description": "CreatePullReviewOptions are options to create a pull review",
+     "properties": {
+      "body": {
+       "type": "string",
+       "x-go-name": "Body"
+      },
+      "comments": {
+       "items": {
+        "$ref": "#/$defs/CreatePullReviewComment"
+       },
+       "type": "array",
+       "x-go-name": "Comments"
+      },
+      "commit_id": {
+       "type": "string",
+       "x-go-name": "CommitID"
+      },
+      "event": {
+       "$ref": "#/$defs/ReviewStateType"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    },
+    "ReviewStateType": {
+     "description": "ReviewStateType review state type",
+     "type": "string",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreatePullReviewOptions"
+    },
+    "index": {
+     "description": "index of the pull request",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index",
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_edit_pull_request",
+  "description": "Update a pull request. If using deadline only the date will be taken into account, and time of day ignored.",
+  "input_schema": {
+   "$defs": {
+    "EditPullRequestOption": {
+     "description": "EditPullRequestOption options when modify pull request",
+     "properties": {
+      "allow_maintainer_edit": {
+       "type": "boolean",
+       "x-go-name": "AllowMaintainerEdit"
+      },
+      "assignee": {
+       "type": "string",
+       "x-go-name": "Assignee"
+      },
+      "assignees": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array",
+       "x-go-name": "Assignees"
+      },
+      "base": {
+       "type": "string",
+       "x-go-name": "Base"
+      },
+      "body": {
+       "type": "string",
+       "x-go-name": "Body"
+      },
+      "due_date": {
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Deadline"
+      },
+      "labels": {
+       "items": {
+        "format": "int64",
+        "type": "integer"
+       },
+       "type": "array",
+       "x-go-name": "Labels"
+      },
+      "milestone": {
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "Milestone"
+      },
+      "state": {
+       "type": "string",
+       "x-go-name": "State"
+      },
+      "title": {
+       "type": "string",
+       "x-go-name": "Title"
+      },
+      "unset_due_date": {
+       "type": "boolean",
+       "x-go-name": "RemoveDeadline"
+      }
+     },
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/EditPullRequestOption"
+    },
+    "index": {
+     "description": "index of the pull request to edit",
+     "format": "int64",
+     "type": "integer"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "index"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "org_create",
+  "description": "Create an organization",
+  "input_schema": {
+   "$defs": {
+    "CreateOrgOption": {
+     "description": "CreateOrgOption options for creating an organization",
+     "properties": {
+      "description": {
+       "type": "string",
+       "x-go-name": "Description"
+      },
+      "email": {
+       "type": "string",
+       "x-go-name": "Email"
+      },
+      "full_name": {
+       "type": "string",
+       "x-go-name": "FullName"
+      },
+      "location": {
+       "type": "string",
+       "x-go-name": "Location"
+      },
+      "repo_admin_change_team_access": {
+       "type": "boolean",
+       "x-go-name": "RepoAdminChangeTeamAccess"
+      },
+      "username": {
+       "type": "string",
+       "x-go-name": "UserName"
+      },
+      "visibility": {
+       "description": "possible values are `public` (default), `limited` or `private`",
+       "enum": [
+        "public",
+        "limited",
+        "private"
+       ],
+       "type": "string",
+       "x-go-name": "Visibility"
+      },
+      "website": {
+       "type": "string",
+       "x-go-name": "Website"
+      }
+     },
+     "required": [
+      "username"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateOrgOption"
+    }
+   },
+   "required": [
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "admin_create_user",
+  "description": "Create a user",
+  "input_schema": {
+   "$defs": {
+    "CreateUserOption": {
+     "description": "CreateUserOption create user options",
+     "properties": {
+      "created_at": {
+       "description": "For explicitly setting the user creation timestamp. Useful when users are\nmigrated from other systems. When omitted, the user's creation timestamp\nwill be set to \"now\".",
+       "format": "date-time",
+       "type": "string",
+       "x-go-name": "Created"
+      },
+      "email": {
+       "format": "email",
+       "type": "string",
+       "x-go-name": "Email"
+      },
+      "full_name": {
+       "type": "string",
+       "x-go-name": "FullName"
+      },
+      "login_name": {
+       "type": "string",
+       "x-go-name": "LoginName"
+      },
+      "must_change_password": {
+       "type": "boolean",
+       "x-go-name": "MustChangePassword"
+      },
+      "password": {
+       "type": "string",
+       "x-go-name": "Password"
+      },
+      "restricted": {
+       "type": "boolean",
+       "x-go-name": "Restricted"
+      },
+      "send_notify": {
+       "type": "boolean",
+       "x-go-name": "SendNotify"
+      },
+      "source_id": {
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "SourceID"
+      },
+      "username": {
+       "type": "string",
+       "x-go-name": "Username"
+      },
+      "visibility": {
+       "type": "string",
+       "x-go-name": "Visibility"
+      }
+     },
+     "required": [
+      "username",
+      "email"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/CreateUserOption"
+    }
+   },
+   "required": [],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_delete",
+  "description": "Delete a repository",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "owner": {
+     "description": "owner of the repo to delete",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo to delete",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo"
+   ],
+   "type": "object"
+  }
+ }
+]

@@ -289,7 +289,8 @@ func New(cfg Config) (*Server, error) {
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
-		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics", "ask_apps", "ask_site"} {
+		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics", "ask_apps", "ask_site",
+		"marketplace"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/mapsvg.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -434,6 +435,14 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /marketplace/assets/{recipe}/{file}", s.recipeAsset)
 	handle("GET /marketplace/assets/tools/{bundle}/{file}", s.toolAsset)
 	handle("GET /marketplace/assets/templates/{template}/{file}", s.templateAsset)
+	// The public marketplace: the catalog and one page per item, open to
+	// anyone. Import signs in first, then picks the stack.
+	handle("GET /marketplace", s.marketplacePage)
+	for _, k := range mktKinds {
+		handle("GET /marketplace/"+k.slug+"/{name}", s.marketplaceItemPage(k.kind))
+		handle("GET /marketplace/"+k.slug+"/{name}/import", s.marketplaceImport(k.kind))
+	}
+	handle("GET /robots.txt", s.robots)
 	handle("GET /setup", s.setupPage)
 	handle("POST /setup", s.setupSubmit)
 	handle("GET /signin", s.signInPage)
@@ -739,6 +748,21 @@ type page struct {
 	Description string
 	// Home is what the homepage's pictures read from the product.
 	Home *homeView
+	// Public is a marketplace page drawn for someone signed out: the
+	// homepage's header and footer around it (with Landing set).
+	Public bool
+	// Canonical is the page's own full address, for search engines and
+	// link previews.
+	Canonical string
+	// Market is the public catalog (marketplace.go).
+	Market *catalogView
+	// Wide pages use the whole width of the screen; OwnHead pages draw
+	// their own heading, so the console's page header is left out.
+	Wide    bool
+	OwnHead bool
+	// Next is where sign-in goes afterwards: a path on this console,
+	// checked by safeNext.
+	Next string
 }
 
 // render executes a page into a buffer first, so a template error is a clean
@@ -772,15 +796,25 @@ func (s *Server) audit(accountID int64, action, detail string) {
 // --- pages ---
 
 func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
+	next := safeNext(r.URL.Query().Get("next"))
 	if stateOf(r).session != nil {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, afterSignIn(next), http.StatusSeeOther)
 		return
 	}
 	tok, err := anonCSRF(w, r)
 	if err != nil {
 		panic(err)
 	}
-	s.render(w, http.StatusOK, "signin", page{Title: "Sign in", CSRF: tok})
+	s.render(w, http.StatusOK, "signin", page{Title: "Sign in", CSRF: tok, Next: next})
+}
+
+// afterSignIn is where a signed-in browser goes: next when it is set (and
+// already checked by safeNext), else the start page.
+func afterSignIn(next string) string {
+	if next == "" {
+		return "/"
+	}
+	return next
 }
 
 // signInWrong is the only thing a failed sign-in ever says: an unknown email,
@@ -790,6 +824,7 @@ const signInWrong = "That email or password is wrong."
 func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 	email := normalizeEmail(r.PostForm.Get("email"))
 	password := r.PostForm.Get("password")
+	next := safeNext(r.PostForm.Get("next"))
 	ip := clientIP(r, s.proxyHops)
 	now := s.now()
 	again := func(status int, msg string) {
@@ -800,7 +835,7 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 		if st := stateOf(r); st.session != nil {
 			tok = st.session.CSRF
 		}
-		s.render(w, status, "signin", page{Title: "Sign in", CSRF: tok, Error: msg, Email: email})
+		s.render(w, status, "signin", page{Title: "Sign in", CSRF: tok, Error: msg, Email: email, Next: next})
 	}
 	busy := func() {
 		w.Header().Set("Retry-After", "10")
@@ -864,7 +899,7 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	s.audit(acct.ID, "signin", "")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, afterSignIn(next), http.StatusSeeOther)
 }
 
 // dummyHash is a hash of a random password, checked against when the email

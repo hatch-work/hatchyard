@@ -1,62 +1,160 @@
-{{define "pill"}}{{if .Item.Verified}}{{template "verified"}}{{end}}{{end}}
-{{define "actions"}}<a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Back to the marketplace</a>{{if .CanDeploy}}<a class="btn" href="{{.Item.InstallHref}}">Install {{.Item.Title}}</a>{{end}}{{end}}
+{{/* One marketplace item: a template, an app or a platform tool, drawn from
+its manifest and listing alone. The same page is the public listing
+(/marketplace/{kind}/{name}, signed out or in) and a stack's own listing
+(/installs/{id}/market/...), where the button installs on that stack. */}}
 {{define "content"}}{{template "stacktabs" .}}
-{{with .Item}}<p class="lead">{{.Summary}}</p>
-<section class="card listing-facts" aria-label="About this listing">
-  <dl class="facts">
-    <div><dt>Publisher</dt><dd>{{if .PublisherURL}}<a href="{{.PublisherURL}}" rel="noopener noreferrer">{{.Publisher}}</a>{{else if .Publisher}}{{.Publisher}}{{else}}Community{{end}}</dd></div>
-    <div><dt>{{if eq .Kind "template"}}Template{{else}}App{{end}} version</dt><dd class="mono">{{.Version}}</dd></div>
-    <div><dt>Licence</dt><dd>{{.License}}</dd></div>
-    {{if .Category}}<div><dt>Category</dt><dd>{{.Category}}</dd></div>{{end}}
-    <div><dt>Links</dt><dd class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source code</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}{{if and .Homepage (ne .Homepage .SourceURL)}}<a href="{{.Homepage}}" rel="noopener noreferrer">Website</a>{{end}}</dd></div>
-  </dl>
-  {{if .Verified}}<p class="callout callout-ok">Verified: reviewed by {{.Publisher}} and shipped inside this Hatchyard release. It runs the project's own image, pinned by digest, as its own non-root user.</p>{{else}}<p class="callout">Not verified. {{if .AnyRoot}}Part of it runs as root, and only listings whose every part runs as its own user can be verified.{{else}}It has not been through the verified review yet.{{end}} Hatchyard's validator still checked it, and it gets the same hardening as everything else on your stack.</p>{{end}}
-</section>
+{{with .Item}}{{$m := .Mkt}}<div class="mkt-item" data-kind="{{.Kind}}">
+<nav class="mkt-crumbs" aria-label="Breadcrumb">
+  <a href="{{$m.BackHref}}">Marketplace</a><span aria-hidden="true">/</span>{{if ne $m.Mode "stack"}}<a href="/marketplace?kind={{$m.KindSlug}}">{{$m.KindLabel}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{.Title}}</span>
+</nav>
 
-<section class="listing-shots" aria-label="Screenshots">
-  <h2>Screenshots</h2>
-  {{if .Shots}}<div class="shots">{{range .Shots}}<a class="shot" href="{{.URL}}"><img src="{{.URL}}" alt="{{.Alt}}" loading="lazy"></a>{{end}}</div>
-  {{else}}<p class="hint">{{if .Public}}No screenshots yet.{{else}}No screenshots: {{.Title}} has no screen of its own. Apps use it behind the scenes.{{end}}</p>{{end}}
-</section>
+<header class="mkt-hero" id="overview">
+  {{if .Icon}}<img class="app-icon mkt-hero-icon" src="{{.Icon}}" alt="" width="64" height="64">{{else}}<span class="app-icon app-icon-blank mkt-hero-icon" aria-hidden="true"></span>{{end}}
+  <div class="mkt-hero-text">
+    <p class="mkt-eyebrow">{{$m.KindOne}}</p>
+    <div class="mkt-hero-title"><h1>{{.Title}}</h1>{{if .Verified}}{{template "verified"}}{{end}}</div>
+    <p class="listing-by">by {{if .PublisherURL}}<a href="{{.PublisherURL}}" rel="noopener noreferrer">{{.Publisher}}</a>{{else if .Publisher}}{{.Publisher}}{{else}}Community{{end}}{{if .Version}} · <span class="mono">v{{.Version}}</span>{{end}}{{if .License}} · {{.License}}{{end}}</p>
+    <p class="mkt-hero-sum">{{.Summary}}</p>
+    {{if $m.UseWhen}}<p class="mkt-usewhen"><strong>Use this when</strong> {{$m.UseWhen}}</p>{{end}}
+    {{if $m.Tags}}<p class="mkt-tags">{{range $m.Tags}}<a class="mkt-tag" href="/marketplace?tag={{.}}">{{.}}</a>{{end}}</p>{{end}}
+  </div>
+</header>
 
-{{if and (eq .Kind "template") .Preview}}<section aria-labelledby="preview-h">
-  <h2 id="preview-h">What it sets up</h2>
-  <p class="hint">The stack {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.</p>
+{{if and (eq .Kind "template") .Preview}}<section class="mkt-band" id="sets-up" aria-labelledby="preview-h">
+  <div class="mkt-sec-head"><h2 id="preview-h">What it sets up</h2><p class="hint">{{if eq $m.Mode "stack"}}The stack {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.{{else}}The stack {{.Title}} gives you: the gateway your AI connects to, the platform tools it runs on and the parts it adds.{{end}}</p></div>
   {{template "mapsvg" .Preview}}
 </section>
 {{end}}
-<div class="cols cols-even">
-<section class="card" aria-labelledby="access-h">
-  <div class="card-head"><div><h2 id="access-h">What it can access</h2><p class="card-sub">Worked out from the {{if eq .Kind "template"}}template{{else}}recipe{{end}}, not taken from the publisher's word.</p></div></div>
-  <ul class="facts-list">
-    <li><span class="facts-k">Installs</span><span class="facts-v">{{range $i, $c := .Components}}{{if $i}}<br>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Title}}</a>{{else}}<strong>{{$c.Title}}</strong>{{end}} <span class="muted">{{$c.Role}}{{if $c.Note}}. {{$c.Note}}{{end}}</span>{{end}}</span></li>
-    <li><span class="facts-k">Your credentials</span><span class="facts-v">{{if .CredNeeds}}{{range $i, $c := .CredNeeds}}{{if $i}}; {{end}}{{$c.Title}} <code>{{$c.Type}}</code>{{if $c.Optional}} (optional){{end}}{{end}}. You pick which of your team's credentials at install; it goes into the secret store, never into settings.{{else}}None. It asks for no keys or passwords of yours.{{end}}</span></li>
-    {{if .SecretSettings}}<li><span class="facts-k">Secrets you choose</span><span class="facts-v">{{range $i, $k := .SecretSettings}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}}, sent write-only and never shown again.</span></li>{{end}}
-    <li><span class="facts-k">Internet-facing</span><span class="facts-v">{{range $i, $c := .Components}}{{if $c.Runs}}{{if $i}}<br>{{end}}{{$c.Title}}: {{if $c.Public}}yes, over HTTPS at {{range $j, $h := $c.Hosts}}{{if $j}}, {{end}}<code>{{$h}}.&lt;your domain&gt;</code>{{end}}{{else}}no, only reachable inside the stack{{end}}{{end}}{{end}}</span></li>
-    <li><span class="facts-k">Network</span><span class="facts-v">Can reach the internet. Cannot reach your other apps, the cluster's services, private networks or the cloud metadata address.</span></li>
-    {{if .Sizes}}<li><span class="facts-k">Resources</span><span class="facts-v">{{range $i, $z := .Sizes}}{{if $i}}<br>{{end}}<strong>{{$z.Name}}</strong>: {{$z.CPU}}, {{$z.Memory}} memory{{if $z.Storage}}, {{$z.Storage}} disk{{end}}{{end}}<br><span class="muted">Hard limits: it cannot use more than the size you pick.</span></span></li>{{end}}
-    <li><span class="facts-k">Data it keeps</span><span class="facts-v">{{range $i, $c := .Components}}{{if $c.Runs}}{{if $i}}<br>{{end}}{{$c.Title}}: {{if $c.Volumes}}{{range $j, $v := $c.Volumes}}{{if $j}}; {{end}}<code>{{$v.Path}}</code>, {{$v.Size}}{{end}}{{else}}nothing between restarts{{end}}{{if $c.Generated}} <span class="muted">(makes its own {{range $j, $g := $c.Generated}}{{if $j}}, {{end}}{{$g}}{{end}}, kept in the secret store)</span>{{end}}{{end}}{{end}}</span></li>
-    <li><span class="facts-k">AI tools</span><span class="facts-v">{{if .Tools}}{{range $i, $t := .Tools}}{{if $i}}<br>{{end}}{{$t}}{{end}}{{else}}None. It offers your AI no tools.{{end}}</span></li>
-  </ul>
-</section>
+<div class="mkt-cols">
+<div class="mkt-overview">
+  <section class="mkt-sec" id="parts" aria-labelledby="parts-h">
+    <h2 id="parts-h">{{if eq .Kind "template"}}Building blocks{{else}}What it installs{{end}}</h2>
+    <ul class="mkt-parts">
+      {{range .Components}}<li>
+        {{if .Icon}}<img class="app-icon" src="{{.Icon}}" alt="" width="32" height="32" loading="lazy">{{else}}<span class="app-icon app-icon-blank" aria-hidden="true"></span>{{end}}
+        <div><p class="mkt-part-name">{{if .Href}}<a href="{{.Href}}">{{.Title}}</a>{{else}}<strong>{{.Title}}</strong>{{end}} <span class="pill pill-plain">{{.Role}}</span></p>{{if .Note}}<p class="muted">{{.Note}}</p>{{end}}</div>
+      </li>{{end}}
+    </ul>
+  </section>
 
-<section class="card" aria-labelledby="security-h">
-  <div class="card-head"><div><h2 id="security-h">Security</h2><p class="card-sub">What runs, and how it is fenced in.</p></div></div>
-  <ul class="facts-list">
-    {{range .Components}}{{if .Runs}}<li><span class="facts-k">{{.Title}}</span><span class="facts-v">
-      {{if .Build}}Built on your stack from a pinned commit.{{else}}<code>{{.Image}}</code><br><span class="pill pill-ok">Pinned by digest</span> <code title="{{.Digest}}">{{.DigestShort}}…</code>{{end}}<br>
-      {{with .Scan}}<span class="pill {{if .Clean}}pill-ok{{else}}pill-warn{{end}}">{{if .Clean}}Scan: no critical or high{{else}}Scan: {{.Critical}} critical, {{.High}} high{{end}}</span> <span class="muted">{{.Scanner}}, {{.Date}}: {{.Critical}} critical, {{.High}} high, {{.Medium}} medium, {{.Low}} low</span>{{else}}<span class="pill pill-plain">Not scanned yet</span> <span class="muted">No scan of this digest is recorded; release CI will add a Trivy result here.</span>{{end}}<br>
-      {{if .Root}}<span class="pill pill-warn">Runs as root</span>{{else if .User}}<span class="pill pill-ok">Runs as uid {{.User}}</span>{{end}} {{if .ReadOnlyRoot}}<span class="pill pill-ok">Read-only filesystem</span>{{else}}<span class="pill pill-plain">Writable filesystem</span>{{end}}
-    </span></li>{{end}}{{end}}
-    <li><span class="facts-k">Every app</span><span class="facts-v">Every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own namespace.</span></li>
-  </ul>
-  {{if .AnyRoot}}<p class="callout callout-warn">Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.</p>{{end}}
-</section>
+  {{if .Shots}}<section class="listing-shots mkt-sec" aria-label="Screenshots">
+    <h2>Screenshots</h2>
+    <div class="shots mkt-shots">{{range .Shots}}<a class="shot" href="{{.URL}}"><img src="{{.URL}}" alt="{{.Alt}}" loading="lazy"></a>{{end}}</div>
+  </section>{{else if ne .Kind "tool"}}<p class="hint">{{if .Public}}No screenshots yet.{{else}}No screenshots: {{.Title}} has no screen of its own. Apps use it behind the scenes.{{end}}</p>{{end}}
+
+  <section class="card mkt-card-sec" id="access" aria-labelledby="access-h">
+    <div class="card-head"><div><h2 id="access-h">What it can access</h2><p class="card-sub">Worked out from the {{if eq .Kind "template"}}template{{else if eq .Kind "tool"}}manifest{{else}}recipe{{end}}, not taken from the publisher's word.</p></div></div>
+    <ul class="facts-list">
+    {{with $m.Bundle}}
+      <li><span class="facts-k">Network</span><span class="facts-v">{{if .Hosts}}Internet-facing over HTTPS at {{range $j, $h := .Hosts}}{{if $j}}, {{end}}<code>{{$h}}.&lt;your domain&gt;</code>{{end}}, behind its own sign-in.{{else}}No public address: only reachable inside the stack.{{end}}</span></li>
+      <li><span class="facts-k">Your credentials</span><span class="facts-v">None. It asks for no keys or passwords of yours.</span></li>
+      <li><span class="facts-k">Secrets it makes</span><span class="facts-v">{{if or .Generated .SetupOutputs}}{{range $i, $g := .Generated}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}{{if and .Generated .SetupOutputs}}; {{end}}{{if .SetupOutputs}}keys from its setup job: {{range $i, $g := .SetupOutputs}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}{{end}}. Kept in the gateway's secret store, never shown to your AI.{{else}}None.{{end}}</span></li>
+      {{if .Shares}}<li><span class="facts-k">Shares</span><span class="facts-v">{{range $i, $g := .Shares}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}, with the platform tools that need it. Each belongs to its own limited account.</span></li>{{end}}
+      <li><span class="facts-k">Cluster</span><span class="facts-v">{{if .ClusterAccess}}{{range $i, $g := .ClusterAccess}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}: the only rights it has outside its own namespace.{{else}}Nothing outside its own namespace.{{end}}</span></li>
+      {{if .Requires}}<li><span class="facts-k">Needs</span><span class="facts-v">{{range $i, $q := .Requires}}{{if $i}}, {{end}}<a href="{{$q.Href}}">{{$q.Title}}</a>{{end}}, installed first.</span></li>{{end}}
+      {{if .GrantOnly}}<li><span class="facts-k">Extra rights</span><span class="facts-v">{{range $i, $g := .GrantOnly}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}: a key may be given this right without any tool; the gateway checks it itself.</span></li>{{end}}
+      <li><span class="facts-k">Backups</span><span class="facts-v">{{if .HasBackup}}Its data is in the stack's encrypted backups.{{else}}It keeps nothing that needs a backup.{{end}}</span></li>
+    {{else}}
+      <li><span class="facts-k">Installs</span><span class="facts-v">{{range $i, $c := .Components}}{{if $i}}<br>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Title}}</a>{{else}}<strong>{{$c.Title}}</strong>{{end}} <span class="muted">{{$c.Role}}{{if $c.Note}}. {{$c.Note}}{{end}}</span>{{end}}</span></li>
+      <li><span class="facts-k">Your credentials</span><span class="facts-v">{{if .CredNeeds}}{{range $i, $c := .CredNeeds}}{{if $i}}; {{end}}{{$c.Title}} <code>{{$c.Type}}</code>{{if $c.Optional}} (optional){{end}}{{end}}. You pick which of your team's credentials at install; it goes into the secret store, never into settings.{{else}}None. It asks for no keys or passwords of yours.{{end}}</span></li>
+      {{if .SecretSettings}}<li><span class="facts-k">Secrets you choose</span><span class="facts-v">{{range $i, $k := .SecretSettings}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}}, sent write-only and never shown again.</span></li>{{end}}
+      <li><span class="facts-k">Internet-facing</span><span class="facts-v">{{if eq .Kind "template"}}Your code: built and deployed only into this install's own namespace, at the address the template names.{{end}}{{range $i, $c := .Components}}{{if $c.Runs}}{{if $i}}<br>{{end}}{{$c.Title}}: {{if $c.Public}}yes, over HTTPS at {{range $j, $h := $c.Hosts}}{{if $j}}, {{end}}<code>{{$h}}.&lt;your domain&gt;</code>{{end}}{{else}}no, only reachable inside the stack{{end}}{{end}}{{end}}</span></li>
+      <li><span class="facts-k">Network</span><span class="facts-v">Can reach the internet. Cannot reach your other apps, the cluster's services, private networks or the cloud metadata address.</span></li>
+      {{if .Sizes}}<li><span class="facts-k">Resources</span><span class="facts-v">{{range $i, $z := .Sizes}}{{if $i}}<br>{{end}}<strong>{{$z.Name}}</strong>: {{$z.CPU}}, {{$z.Memory}} memory{{if $z.Storage}}, {{$z.Storage}} disk{{end}}{{end}}<br><span class="muted">Hard limits: it cannot use more than the size you pick.</span></span></li>{{end}}
+      <li><span class="facts-k">Data it keeps</span><span class="facts-v">{{if eq .Kind "template"}}Your code: in its own repository in your Gitea.{{end}}{{range $i, $c := .Components}}{{if $c.Runs}}{{if $i}}<br>{{end}}{{$c.Title}}: {{if $c.Volumes}}{{range $j, $v := $c.Volumes}}{{if $j}}; {{end}}<code>{{$v.Path}}</code>, {{$v.Size}}{{end}}{{else}}nothing between restarts{{end}}{{if $c.Generated}} <span class="muted">(makes its own {{range $j, $g := $c.Generated}}{{if $j}}, {{end}}{{$g}}{{end}}, kept in the secret store)</span>{{end}}{{end}}{{end}}</span></li>
+    {{end}}
+      <li><span class="facts-k">AI tools</span><span class="facts-v">{{if $m.Tools.Total}}{{$m.Tools.Total}} tools, each listed with its inputs under <a href="#tools">Tools your AI gets</a>. A key only reaches the ones its rights open.{{else if .Tools}}{{range $i, $t := .Tools}}{{if $i}}<br>{{end}}{{$t}}{{end}}{{else if $m.Tools.FromApp}}{{$m.Tools.FromApp}}{{else}}None. It offers your AI no tools.{{end}}</span></li>
+    </ul>
+  </section>
+
+  <section class="card mkt-card-sec" id="security" aria-labelledby="security-h">
+    <div class="card-head"><div><h2 id="security-h">Security</h2><p class="card-sub">What runs, and how it is fenced in.</p></div></div>
+    {{if .Verified}}<p class="callout callout-ok">Verified: reviewed by {{.Publisher}} and shipped inside this Hatchyard release.{{if ne .Kind "tool"}} It runs the project's own image, pinned by digest, as its own non-root user.{{end}}</p>{{else if eq .Kind "tool"}}<p class="callout">Not verified yet. It ships inside this Hatchyard release and passed the catalog's checks: a pinned chart, declared hosts, and tools that only reach their own secrets.</p>{{else}}<p class="callout">Not verified. {{if .AnyRoot}}Part of it runs as root, and only listings whose every part runs as its own user can be verified.{{else}}It has not been through the verified review yet.{{end}} Hatchyard's validator still checked it, and it gets the same hardening as everything else on your stack.</p>{{end}}
+    <ul class="facts-list">
+      {{with $m.Bundle}}{{if .Chart}}<li><span class="facts-k">Installs</span><span class="facts-v">The <code>{{.Chart}}</code> Helm chart, version <code>{{.ChartVersion}}</code>, pinned. <span class="muted">From {{.ChartRepo}}</span></span></li>{{end}}
+      <li><span class="facts-k">Its own space</span><span class="facts-v">Its own namespace, removed with it.{{if .Hosts}} Only the hosts above are published.{{end}}</span></li>{{end}}
+      {{range .Components}}{{if .Runs}}<li><span class="facts-k">{{.Title}}</span><span class="facts-v">
+        {{if .Build}}Built on your stack from a pinned commit.{{else}}<code>{{.Image}}</code><br><span class="pill pill-ok">Pinned by digest</span> <code title="{{.Digest}}">{{.DigestShort}}…</code>{{end}}<br>
+        {{with .Scan}}<span class="pill {{if .Clean}}pill-ok{{else}}pill-warn{{end}}">{{if .Clean}}Scan: no critical or high{{else}}Scan: {{.Critical}} critical, {{.High}} high{{end}}</span> <span class="muted">{{.Scanner}}, {{.Date}}: {{.Critical}} critical, {{.High}} high, {{.Medium}} medium, {{.Low}} low</span>{{else}}<span class="pill pill-plain">Not scanned yet</span> <span class="muted">No scan of this digest is recorded; release CI will add a Trivy result here.</span>{{end}}<br>
+        {{if .Root}}<span class="pill pill-warn">Runs as root</span>{{else if .User}}<span class="pill pill-ok">Runs as uid {{.User}}</span>{{end}} {{if .ReadOnlyRoot}}<span class="pill pill-ok">Read-only filesystem</span>{{else}}<span class="pill pill-plain">Writable filesystem</span>{{end}}
+      </span></li>{{end}}{{end}}
+      {{if eq .Kind "template"}}<li><span class="facts-k">Your code</span><span class="facts-v">Every push is built on your stack and scanned before it deploys; a critical finding stops the deploy.</span></li>{{end}}
+      {{if ne .Kind "tool"}}<li><span class="facts-k">Every app</span><span class="facts-v">Every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own namespace.</span></li>{{end}}
+    </ul>
+    {{if .AnyRoot}}<p class="callout callout-warn">Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.</p>{{end}}
+  </section>
+
+  <section class="card mkt-card-sec" id="setup" aria-labelledby="setup-h">
+    <div class="card-head"><div><h2 id="setup-h">Setup</h2><p class="card-sub">{{if eq $m.SetupMode "Automatic"}}Automatic: Hatchyard does the first-run setup.{{else if eq $m.SetupMode "Manual"}}Manual: you finish the first-run setup yourself.{{else}}Nothing to set up by hand.{{end}}</p></div></div>
+    <ul class="facts-list">
+      {{range $m.Setup}}<li><span class="facts-k">{{.Title}}</span><span class="facts-v">{{.Text}}</span></li>{{end}}
+      {{if $m.Inputs}}<li><span class="facts-k">Asked at install</span><span class="facts-v">{{range $i, $in := $m.Inputs}}{{if $i}}<br>{{end}}<strong>{{$in.Name}}</strong>{{if $in.Describe}}: {{$in.Describe}}{{end}}{{if $in.Default}} <span class="muted">Default: {{$in.Default}}</span>{{end}}{{if $in.Secret}} <span class="muted">Secret, never shown again.</span>{{end}}{{end}}</span></li>{{end}}
+    </ul>
+  </section>
 </div>
 
-<div class="btn-row">
-  {{if $.CanDeploy}}<a class="btn" href="{{.InstallHref}}">Install {{.Title}}</a>{{else}}<p class="hint">Only admins and developers of your team can install.</p>{{end}}
-  <a class="btn btn-ghost" href="/installs/{{$.Install.ID}}/market">Back to the marketplace</a>
+{{$tv := $m.Tools}}<section class="mkt-tools" id="tools" aria-labelledby="tools-h">
+  <div class="mkt-sec-head">
+    <h2 id="tools-h">Tools your AI gets</h2>
+    {{if $tv.Total}}<p class="mkt-tools-sum"><strong>{{$tv.Total}} tools</strong><span aria-hidden="true"> · </span><span class="sr-only">, </span>{{$tv.Read}} read<span aria-hidden="true"> · </span><span class="sr-only">, </span>{{$tv.Write}} write</p>{{end}}
+  </div>
+  {{if $tv.Total}}<p class="mkt-tools-lead">Your AI reaches these through the stack's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.</p>
+  {{if $tv.ForTemplate}}<p class="callout mkt-keynote">Least privilege: the key Hatchyard makes to set {{.Title}} up may only {{range $i, $g := $tv.KeyGrants}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}, and it stops working within 2 hours. Each group below says whether that key holds its right.</p>{{end}}
+  {{if $tv.ForTemplate}}<p class="hint mkt-fold-note">Open a group to see its tools, their inputs and an example call.</p>{{end}}
+  {{range $tv.Groups}}<details class="mkt-group" id="{{.Anchor}}"{{if not $tv.ForTemplate}} open{{end}}>
+    <summary class="mkt-group-head">
+      <h3>{{.Title}} <span class="muted">· {{.Scope}}</span></h3>
+      <span class="pill {{if .Write}}pill-warn{{else}}pill-ok{{end}}">{{if .Write}}write{{else}}read{{end}}</span>
+      <span class="mkt-grant">needs <code>{{.Grant}}</code> · {{len .Tools}} tools</span>
+      {{if $tv.ForTemplate}}<span class="mkt-keyhas">{{if .KeyHas}}template key: yes{{else}}template key: no{{end}}</span>{{end}}
+    </summary>
+    {{range .Tools}}<article class="mkt-tool" id="{{.Anchor}}" data-tool="{{.Name}}">
+      <h4><a class="mkt-anchor" href="#{{.Anchor}}"><code>{{.Name}}</code></a><span class="mkt-rw mkt-rw-{{if .Write}}w{{else}}r{{end}}">{{if .Write}}write{{else}}read{{end}}</span></h4>
+      {{if .Description}}<p class="mkt-tool-desc">{{.Description}}</p>{{end}}
+      {{if .Inputs}}<div class="table-wrap"><table class="mkt-inputs">
+        <thead><tr><th scope="col">Input</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>
+        <tbody>{{range .Inputs}}<tr{{if .Child}} class="mkt-child"{{end}}><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td>{{if .Required}}<span class="mkt-req">required</span>{{else}}<span class="muted">optional</span>{{end}}</td><td>{{.Description}}</td></tr>{{end}}</tbody>
+      </table></div>{{else}}<p class="hint">No inputs.</p>{{end}}
+      <details class="mkt-example"><summary>Example call</summary><pre><code>{{.Example}}</code></pre></details>
+    </article>{{end}}
+  </details>{{end}}
+  {{else if $tv.FromApp}}<p class="hint">{{$tv.FromApp}}</p>{{else if .Tools}}<ul class="mkt-plain">{{range .Tools}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="hint">None. {{.Title}} gives your AI no tools of its own; on a stack, your AI can still see and manage it through the gateway's apps tools.</p>{{end}}
+</section>
+
+<aside class="mkt-side" aria-label="Import and facts">
+  <div class="mkt-side-in">
+    <section class="mkt-import" aria-labelledby="import-h">
+      {{if eq $m.Mode "stack"}}<h2 id="import-h">Install on {{$.Install.Name}}</h2>
+      {{if $.CanDeploy}}<a class="btn btn-block" href="{{.InstallHref}}">Install {{.Title}}</a>{{else}}<p class="hint">Only admins and developers of your team can install.</p>{{end}}
+      {{else}}<h2 id="import-h">Import</h2>
+      <p class="muted">{{if eq $m.Mode "public"}}Sign in, pick one of your stacks, and Hatchyard sets {{.Title}} up there.{{else}}Pick one of your stacks, and Hatchyard sets {{.Title}} up there.{{end}}</p>
+      <a class="btn btn-block btn-arrow" href="{{$m.ImportHref}}">Import</a>
+      {{end}}
+      <p class="mkt-selfhost">Use with your own server: <a href="{{$m.SelfHost}}" rel="noreferrer">install Hatchyard yourself</a>, free and open source.</p>
+    </section>
+    <dl class="mkt-facts">
+      <div><dt>{{if eq .Kind "template"}}Template version{{else if eq .Kind "app"}}App version{{else}}Version{{end}}</dt><dd class="mono">{{if .Version}}{{.Version}}{{else}}ships with this release{{end}}</dd></div>
+      <div><dt>Publisher</dt><dd>{{if .PublisherURL}}<a href="{{.PublisherURL}}" rel="noopener noreferrer">{{.Publisher}}</a>{{else if .Publisher}}{{.Publisher}}{{else}}Community{{end}}</dd></div>
+      <div><dt>Licence</dt><dd>{{if .License}}{{.License}}{{else}}<span class="muted">not stated</span>{{end}}</dd></div>
+      {{if .Category}}<div><dt>Category</dt><dd>{{.Category}}</dd></div>{{end}}
+      <div><dt>Setup</dt><dd>{{if eq $m.SetupMode "None"}}none needed{{else}}{{$m.SetupMode}}{{end}}</dd></div>
+      {{with $m.Scan}}<div><dt>Scan</dt><dd><span class="pill {{if .Clean}}pill-ok{{else}}pill-warn{{end}}">{{if .Clean}}no critical or high{{else}}{{.Critical}} critical, {{.High}} high{{end}}</span> <span class="muted">{{.Scanner}}, {{.Date}}</span></dd></div>{{end}}
+      {{if or .SourceURL .DocsURL .Homepage}}<div><dt>Links</dt><dd class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source code</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}{{if and .Homepage (ne .Homepage .SourceURL)}}<a href="{{.Homepage}}" rel="noopener noreferrer">Website</a>{{end}}</dd></div>{{end}}
+    </dl>
+    <nav class="mkt-toc" aria-labelledby="toc-h">
+      <p class="mkt-rail-h" id="toc-h">On this page</p>
+      <ol>
+        {{if and (eq .Kind "template") .Preview}}<li><a href="#sets-up">What it sets up</a></li>{{end}}
+        <li><a href="#parts">{{if eq .Kind "template"}}Building blocks{{else}}What it installs{{end}}</a></li>
+        <li><a href="#access">What it can access</a></li>
+        <li><a href="#security">Security</a></li>
+        <li><a href="#setup">Setup</a></li>
+        <li><a href="#tools">Tools your AI gets</a>{{if $tv.Groups}}
+          <ol>{{range $tv.Groups}}<li><a href="#{{.Anchor}}">{{.Title}} · {{.Scope}}</a> <span class="mkt-count">{{len .Tools}}</span></li>{{end}}</ol>{{end}}</li>
+      </ol>
+    </nav>
+    {{if .IconCredit}}<p class="credit">{{if .IconCreditURL}}<a href="{{.IconCreditURL}}" rel="noopener noreferrer">{{.IconCredit}}</a>{{else}}{{.IconCredit}}{{end}}</p>{{end}}
+  </div>
+</aside>
 </div>
-{{if .IconCredit}}<p class="credit">{{if .IconCreditURL}}<a href="{{.IconCreditURL}}" rel="noopener noreferrer">{{.IconCredit}}</a>{{else}}{{.IconCredit}}{{end}}</p>{{end}}
-{{end}}{{end}}
+</div>{{end}}{{end}}
