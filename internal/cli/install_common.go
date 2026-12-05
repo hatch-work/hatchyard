@@ -223,7 +223,10 @@ var installDeps = struct {
 	newGateway    func(url, key string) gatewayAPI
 	newInstaller  func(in *bundles.Installer) bundleOps
 	ensureGateway func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
-	waitHealthy   func(ctx context.Context, url string, timeout time.Duration) error
+	// gatewaySentryDSN is the HATCHYARD_SENTRY_DSN the running gateway has;
+	// upgrade keeps it when the variable is not set.
+	gatewaySentryDSN func(ctx context.Context, k *cluster.Kube) (string, error)
+	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
 	// applyTraefikACME refreshes Traefik's certificate settings on k3s.
 	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
 	isTerminal       func() bool
@@ -243,6 +246,7 @@ var installDeps = struct {
 	newGateway:       func(url, key string) gatewayAPI { return client.New(url, key) },
 	newInstaller:     func(in *bundles.Installer) bundleOps { return in },
 	ensureGateway:    cluster.EnsureGateway,
+	gatewaySentryDSN: func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
 	waitHealthy:      cluster.WaitHealthy,
 	applyTraefikACME: cluster.ApplyTraefikACME,
 	isTerminal:       stdinIsTerminal,

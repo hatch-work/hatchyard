@@ -291,21 +291,6 @@ func TestConsoleSentryDSN(t *testing.T) {
 	}
 }
 
-// agent install puts the DSN in the unit, and only when one is set.
-func TestAgentUnitSentryDSN(t *testing.T) {
-	if strings.Contains(agentUnit("/usr/local/bin/hatchyard", "/etc/hatchyard", ""), "SENTRY") {
-		t.Fatal("the unit mentions Sentry without a DSN")
-	}
-	u := agentUnit("/usr/local/bin/hatchyard", "/etc/hatchyard", "https://abc123@o1.ingest.example.com/42")
-	if !strings.Contains(u, "\nEnvironment=HATCHYARD_SENTRY_DSN=https://abc123@o1.ingest.example.com/42\n") {
-		t.Fatalf("unit:\n%s", u)
-	}
-	u = agentUnit("/usr/local/bin/hatchyard", "/etc/hatchyard", "https://abc123@o1.ingest.example.com/4%2")
-	if !strings.Contains(u, "/4%%2") {
-		t.Fatalf("a percent sign is not doubled:\n%s", u)
-	}
-}
-
 func TestAgentInstallRefusesUnsafeDSN(t *testing.T) {
 	s, unit := installFakeSystemd(t, "linux", 0)
 	dir := t.TempDir()

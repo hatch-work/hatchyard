@@ -746,13 +746,23 @@ func agentInstall(args []string, io IO) int {
 			return fail(io, fmt.Errorf("the path %q has a character a systemd unit cannot hold. Move it to a plain path, then run again: sudo hatchyard agent install", p))
 		}
 	}
-	dsn := os.Getenv("HATCHYARD_SENTRY_DSN")
+	// HATCHYARD_SENTRY_DSN set means use it ("" turns reporting off); unset
+	// keeps what the agent has now, so a rerun does not drop it.
+	envPath := filepath.Join(dir, agentEnvFile)
+	old, readErr := os.ReadFile(unitPath)
+	dsn, set := os.LookupEnv("HATCHYARD_SENTRY_DSN")
 	if err := obs.CheckDSN(dsn); err != nil {
 		return fail2(io, err.Error())
 	}
-	unit := agentUnit(exe, dir, dsn)
+	if !set {
+		dsn = currentAgentDSN(envPath, string(old))
+	}
+	envChanged, err := writeAgentEnv(envPath, dsn)
+	if err != nil {
+		return fail(io, fmt.Errorf("%s Then run again: sudo hatchyard agent install", sentence(err)))
+	}
+	unit := agentUnit(exe, dir)
 
-	old, readErr := os.ReadFile(unitPath)
 	changed := readErr != nil || string(old) != unit
 	if changed {
 		if err := writeFile0600(unitPath, []byte(unit)); err != nil {
@@ -766,8 +776,8 @@ func agentInstall(args []string, io IO) int {
 		fmt.Fprintf(io.Stdout, "%s is already up to date.\n", unitPath)
 	}
 	steps := [][]string{{"daemon-reload"}, {"enable", "--now", agentUnitName}}
-	if changed && readErr == nil {
-		// enable --now leaves a running service alone; the new unit needs a restart.
+	if (changed || envChanged) && readErr == nil {
+		// enable --now leaves a running service alone; a new unit or settings need a restart.
 		steps = append(steps, []string{"restart", agentUnitName})
 	}
 	for _, argv := range steps {
@@ -779,14 +789,62 @@ func agentInstall(args []string, io IO) int {
 	return 0
 }
 
-// agentUnit is the systemd unit that runs the agent.
-// A non-empty sentryDSN is passed to the agent as HATCHYARD_SENTRY_DSN, so it
-// reports scrubbed errors there.
-func agentUnit(exe, dir, sentryDSN string) string {
-	env := ""
-	if sentryDSN != "" {
-		env = "Environment=" + systemdArg("HATCHYARD_SENTRY_DSN="+sentryDSN) + "\n"
+// agentEnvFile holds the agent's HATCHYARD_SENTRY_DSN, in the config folder,
+// readable by root only. The unit reads it with EnvironmentFile.
+const agentEnvFile = "agent.env"
+
+const agentDSNVar = "HATCHYARD_SENTRY_DSN"
+
+// currentAgentDSN is the DSN the agent has now: from its env file, else from
+// an Environment= line of a unit an earlier version wrote. A value that fails
+// obs.CheckDSN is not reused.
+func currentAgentDSN(envPath, unit string) string {
+	var cands []string
+	if b, err := os.ReadFile(envPath); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), agentDSNVar+"="); ok {
+				cands = append(cands, v)
+			}
+		}
 	}
+	for _, line := range strings.Split(unit, "\n") {
+		line, ok := strings.CutPrefix(strings.TrimSpace(line), "Environment=")
+		if !ok {
+			continue
+		}
+		line = strings.TrimSuffix(strings.TrimPrefix(line, `"`), `"`)
+		if v, ok := strings.CutPrefix(line, agentDSNVar+"="); ok {
+			cands = append(cands, strings.ReplaceAll(v, "%%", "%"))
+		}
+	}
+	for _, v := range cands {
+		if v != "" && obs.CheckDSN(v) == nil {
+			return v
+		}
+	}
+	return ""
+}
+
+// writeAgentEnv makes the agent's env file hold dsn (0600), or removes it
+// when dsn is empty. It reports whether anything changed.
+func writeAgentEnv(path, dsn string) (bool, error) {
+	old, err := os.ReadFile(path)
+	if dsn == "" {
+		if err != nil {
+			return false, nil
+		}
+		return true, os.Remove(path)
+	}
+	want := agentDSNVar + "=" + dsn + "\n"
+	if err == nil && string(old) == want {
+		return false, nil
+	}
+	return true, writeFile0600(path, []byte(want))
+}
+
+// agentUnit is the systemd unit that runs the agent. Its Sentry address, if
+// any, comes from the env file, so the world-readable unit never holds it.
+func agentUnit(exe, dir string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Hatchyard installer agent (runs the installs queued in the console)
 Wants=network-online.target
@@ -803,10 +861,11 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=%s
 Environment=XDG_CACHE_HOME=/var/cache
-%s
+EnvironmentFile=-%s
+
 [Install]
 WantedBy=multi-user.target
-`, systemdArg(exe), systemdArg(dir), systemdArg(dir), env)
+`, systemdArg(exe), systemdArg(dir), systemdArg(dir), systemdArg(filepath.Join(dir, agentEnvFile)))
 }
 
 // systemdArg writes s as one word of a systemd unit line: % and $ doubled

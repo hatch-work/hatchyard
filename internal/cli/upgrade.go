@@ -256,7 +256,11 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 	if err != nil {
 		return fail(io, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", filepath.Join(env.dir, policyFile)))
 	}
-	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy, SentryDSN: os.Getenv("HATCHYARD_SENTRY_DSN")}
+	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
+	// HATCHYARD_SENTRY_DSN set means use it ("" turns reporting off); unset
+	// keeps what the running gateway has, read below.
+	var dsnSet bool
+	opts.SentryDSN, dsnSet = os.LookupEnv("HATCHYARD_SENTRY_DSN")
 	if !bundles.ValidIngressClass(opts.IngressClass) {
 		return fail(io, fmt.Errorf("the ingress class %q saved in %s is not a valid name. Fix ingressClass there (for example: traefik), then run again: hatchyard upgrade", opts.IngressClass, filepath.Join(env.dir, "hatchyard.yaml")))
 	}
@@ -275,6 +279,16 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 	defer unlock()
 	ctx, stop := installContext()
 	defer stop()
+	if !dsnSet {
+		cur, err := installDeps.gatewaySentryDSN(ctx, kube)
+		if err != nil {
+			return fail(io, fmt.Errorf("%s Then run again: hatchyard upgrade", sentence(err)))
+		}
+		opts.SentryDSN = cur
+		if _, err := cluster.GatewayManifests(opts); err != nil {
+			return fail2(io, err.Error())
+		}
+	}
 	log := stepLogger(io.Stderr)
 	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
 		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {

@@ -503,6 +503,26 @@ func healthy(ctx context.Context, client *http.Client, target string) bool {
 	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
 }
 
+// GatewaySentryDSN is the HATCHYARD_SENTRY_DSN the running gateway has, or ""
+// when it has none or there is no gateway.
+func (k *Kube) GatewaySentryDSN(ctx context.Context) (string, error) {
+	dep, err := k.typed.AppsV1().Deployments(gatewayNamespace).Get(ctx, gatewayName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("could not read the gateway's settings: %w", err)
+	}
+	for _, c := range dep.Spec.Template.Spec.Containers {
+		for _, e := range c.Env {
+			if e.Name == "HATCHYARD_SENTRY_DSN" {
+				return e.Value, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // GatewayExists reports whether the cluster already has a Hatchyard
 // gateway: its Deployment, or its master key Secret (kept from an earlier
 // install, whose database may still hold an operator key). The installer
