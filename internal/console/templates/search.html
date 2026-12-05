@@ -1,12 +1,12 @@
 {{define "content"}}{{with .Search}}{{if not .Query}}<section class="card">
   <div class="empty">
     <h2>Search your workspaces</h2>
-    <p>Type in the search box at the top to find apps, templates and building blocks, repositories{{if $.TeamAdmin}}, people on your team{{end}} and workspaces by name.</p>
+    <p>Type in the search box at the top. Search looks at the names of apps, repositories{{if $.TeamAdmin}}, people on your team{{end}} and workspaces, at the kind of app each one is, and at the names and descriptions of templates and building blocks.</p>
   </div>
 </section>{{else if not .Groups}}<section class="card">
   <div class="empty">
     <h2>Nothing matches “{{.Query}}”</h2>
-    <p>Search looks at names. Try fewer words or part of a name, or browse the Marketplace.</p>
+    <p>Search looks at names, kinds of app and the Marketplace's descriptions. Try fewer words or part of a name, or browse the Marketplace.</p>
     <div class="btn-row"><a class="btn btn-secondary" href="/marketplace">Browse the Marketplace</a></div>
   </div>
 </section>{{else}}<p class="search-summary" role="status">{{.Total}} {{if eq .Total 1}}result{{else}}results{{end}} for “{{.Query}}”</p>

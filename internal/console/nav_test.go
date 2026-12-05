@@ -241,8 +241,8 @@ func TestWorkspaceSettingsAdvancedConnect(t *testing.T) {
 	}
 }
 
-// Inside a workspace, Overview is that workspace's own overview; elsewhere
-// it is the team's. It is marked current only on the page it links to, and
+// On a workspace's pages, Overview is that workspace's own overview;
+// elsewhere it is the team's. It is marked current only on the page it links to, and
 // the switcher names a workspace only on a workspace's own pages.
 func TestOverviewItemFollowsTheWorkspace(t *testing.T) {
 	f := newAppTeam(t)
@@ -260,10 +260,10 @@ func TestOverviewItemFollowsTheWorkspace(t *testing.T) {
 	}{
 		{base, base, true, "Boss box"},
 		{base + "/apps", base, false, "Boss box"},
-		// With one workspace, every page is inside it, so Overview goes
-		// there; the team's overview is not that page.
-		{"/", base, false, "All workspaces"},
-		{"/credentials", base, false, "All workspaces"},
+		// Off a workspace's pages, Overview is the team's, even with one
+		// workspace.
+		{"/", "/", true, "All workspaces"},
+		{"/credentials", "/", false, "All workspaces"},
 	}
 	for _, c := range cases {
 		body := f.admin.do("GET", c.path, nil).Body.String()

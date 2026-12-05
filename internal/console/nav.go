@@ -40,7 +40,7 @@ type navInfo struct {
 	// Attention lights the bell: the overview found something to look at.
 	Attention bool
 	// Overview is the sidebar's Overview item: the workspace's own overview
-	// inside a workspace, else the team's. OverviewCurrent marks it when
+	// on a workspace's pages, else the team's. OverviewCurrent marks it when
 	// this page is that one.
 	Overview        string
 	OverviewCurrent bool
@@ -170,8 +170,8 @@ func (s *Server) navFor(name string, p *page) navInfo {
 		}
 	}
 	n.Overview = "/"
-	if n.Base != "" {
-		n.Overview = n.Base
+	if p.Install != nil {
+		n.Overview = "/installs/" + p.Install.ID
 	}
 	switch name {
 	case "home", "overview":

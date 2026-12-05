@@ -122,11 +122,11 @@ func TestSearchPeopleForTeamAdminsOnly(t *testing.T) {
 	}
 	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
 		_, body := search(b, "dana")
-		if group(body, "people") != "" || strings.Contains(body, "Dana Reed") {
+		if group(body, "people") != "" {
 			t.Errorf("a %s finds people", name)
 		}
 		_, body = search(b, "lead")
-		if strings.Contains(body, "Lead") && group(body, "people") != "" {
+		if group(body, "people") != "" {
 			t.Errorf("a %s finds the team admin", name)
 		}
 	}

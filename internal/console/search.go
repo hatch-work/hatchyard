@@ -13,10 +13,14 @@ package console
 // a workspace whose address is made from the server's IP shows no IP.
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"unicode"
 )
+
+// searchKinds are the marketplace kinds search lists, in words.
+var searchKinds = map[string]string{kindTemplate: "Template", kindApp: "Building block"}
 
 // searchPerGroup bounds how many results each group lists.
 const searchPerGroup = 20
@@ -107,8 +111,11 @@ func (s *Server) searchFor(r *http.Request, q string) []searchGroup {
 			spaces.add(searchHit{Title: row.Name, Detail: detail, Href: base})
 		}
 		c, err := s.store.OverviewCache(in.ID)
-		if err != nil {
+		if errors.Is(err, ErrNotFound) {
 			continue // never read yet: nothing to look through
+		}
+		if err != nil {
+			panic(err)
 		}
 		sn := decodeSnap(c.Body)
 		if sn == nil {
@@ -132,7 +139,7 @@ func (s *Server) searchFor(r *http.Request, q string) []searchGroup {
 	}
 
 	for _, it := range s.allItems() {
-		kind := map[string]string{kindTemplate: "Template", kindApp: "Building block"}[it.Kind()]
+		kind := searchKinds[it.Kind()]
 		if kind == "" || !m.match(it.Title(), it.Name(), it.Summary()) {
 			continue
 		}
