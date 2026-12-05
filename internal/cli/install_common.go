@@ -270,11 +270,11 @@ const lockFile = "hatchyard.lock"
 
 // lockBusyError is a lock someone else holds. It is bundles.ErrLocked, so
 // the installer gives its own busy message; path says which file to delete
-// if that someone is gone.
-type lockBusyError struct{ path string }
+// if that someone is gone, and holder says who it is, as the holder wrote it.
+type lockBusyError struct{ path, holder string }
 
 func (e *lockBusyError) Error() string {
-	return "another hatchyard command is already running; wait for it to finish. " + lockAdvice(e.path)
+	return "another hatchyard command is already running; wait for it to finish. " + holderSentence(e.holder) + lockAdvice(e.path)
 }
 
 func (e *lockBusyError) Unwrap() error { return bundles.ErrLocked }
@@ -283,27 +283,67 @@ func lockAdvice(path string) string {
 	return "If no other hatchyard command is running, delete " + path + " and try again."
 }
 
+// holderSentence names the command holding the lock, or is empty when the
+// lock file did not say.
+func holderSentence(holder string) string {
+	if holder == "" {
+		return ""
+	}
+	return "It is " + holder + ". "
+}
+
 // fileLock is an Installer.Lock backed by <dir>/hatchyard.lock. The file
-// holds the pid and start time of the command that holds the lock, and is
-// removed by unlock.
+// holds the pid and start time of the command that holds the lock. Where the
+// system has file locks (Linux and the other unix systems), the lock is the
+// kernel's and ends with the process, so a command that is killed, or a
+// reboot, does not leave the box stuck; elsewhere the file itself is the
+// lock. Either way unlock removes the file.
 func fileLock(dir string) func(name string) (func(), error) {
 	return func(string) (func(), error) {
-		path := filepath.Join(dir, lockFile)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			return nil, &lockBusyError{path: path}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("could not create %s: %v", path, err)
-		}
-		_, werr := fmt.Fprintf(f, "pid %d\nstarted %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
-		cerr := f.Close()
-		if werr != nil || cerr != nil {
-			os.Remove(path)
-			return nil, fmt.Errorf("could not write %s", path)
-		}
-		return func() { os.Remove(path) }, nil
+		return lockPath(filepath.Join(dir, lockFile))
 	}
+}
+
+// writeLockOwner writes this process's pid and start time into the lock
+// file f, from the start.
+func writeLockOwner(f *os.File) error {
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(f, "pid %d\nstarted %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+// lockHolder reads who holds the lock from the lock file, in plain words
+// ("pid 123, started 2026-12-04T10:00:00Z"), or "" when it cannot tell.
+func lockHolder(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var pid, started string
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "pid":
+			pid = strings.TrimSpace(v)
+		case "started":
+			started = strings.TrimSpace(v)
+		}
+	}
+	switch {
+	case pid != "" && started != "":
+		return "pid " + pid + ", started " + started
+	case pid != "":
+		return "pid " + pid
+	}
+	return ""
 }
 
 // stdinIsTerminal reports whether a person can type answers on stdin.
@@ -323,8 +363,10 @@ type installEnv struct {
 	gw      gatewayAPI
 	catalog *bundles.Catalog
 	policy  *config.Policy
-	// busyPath is set when the lock was found taken.
-	busyPath string
+	// busyPath is set when the lock was found taken, and busyHolder to who
+	// held it, when the lock file said.
+	busyPath   string
+	busyHolder string
 	// out is where the installer writes, set by installer.
 	out io.Writer
 	// held is set while this command holds the installer lock itself; the
@@ -428,7 +470,7 @@ func (e *installEnv) lock() func(name string) (func(), error) {
 		unlock, err := lock(name)
 		var busy *lockBusyError
 		if errors.As(err, &busy) {
-			e.busyPath = busy.path
+			e.busyPath, e.busyHolder = busy.path, busy.holder
 		}
 		return unlock, err
 	}
@@ -467,7 +509,7 @@ func (e *installEnv) explain(err error) error {
 	}
 	msg := err.Error()
 	if !strings.Contains(msg, e.busyPath) {
-		msg = sentence(err) + " " + lockAdvice(e.busyPath)
+		msg = sentence(err) + " " + holderSentence(e.busyHolder) + lockAdvice(e.busyPath)
 	}
 	return &busyError{msg: msg}
 }

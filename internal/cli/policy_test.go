@@ -69,9 +69,11 @@ func TestPolicyApplyWaitsForTheLock(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"jenkins": {Version: "x", Revision: 1}})
-	if err := os.WriteFile(filepath.Join(dir, lockFile), []byte("pid 1\n"), 0o600); err != nil {
+	unlock, err := fileLock(dir)(bundles.InstallLock)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	code, _, errOut := run(t, "policy", "apply", "--config-dir", dir)
 	if code != 1 || !strings.Contains(errOut, "another hatchyard command is already running") || len(f.ops.calls) != 0 {
 		t.Fatalf("exit %d stderr %q calls %v", code, errOut, f.ops.calls)
@@ -117,9 +119,11 @@ func TestUpgradeDecidesUnderTheLock(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 3, Rendered: fakeRender(bundles.Target{})}})
-	if err := os.WriteFile(filepath.Join(dir, lockFile), []byte("pid 1\n"), 0o600); err != nil {
+	unlock, err := fileLock(dir)(bundles.InstallLock)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 1 || strings.Contains(out, "up to date") || !strings.Contains(errOut, "already running") || len(f.ops.calls) != 0 {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)

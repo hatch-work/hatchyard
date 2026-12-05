@@ -267,7 +267,7 @@ func TestFileLockBusy(t *testing.T) {
 	if !errors.Is(err, bundles.ErrLocked) {
 		t.Fatalf("second lock: %v, want ErrLocked", err)
 	}
-	for _, want := range []string{"another hatchyard command is already running", "If no other hatchyard command is running, delete " + path + " and try again."} {
+	for _, want := range []string{"another hatchyard command is already running", fmt.Sprintf("It is pid %d, started ", os.Getpid()), "If no other hatchyard command is running, delete " + path + " and try again."} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("busy message %q lacks %q", err, want)
 		}
@@ -289,14 +289,17 @@ func TestAddWhileLockedSaysWhatToDo(t *testing.T) {
 	writeInstall(t, dir, nil)
 	// The real installer, so its own busy message comes through.
 	installDeps.newInstaller = func(in *bundles.Installer) bundleOps { return in }
-	if err := os.WriteFile(filepath.Join(dir, "hatchyard.lock"), []byte("pid 1\n"), 0o600); err != nil {
+	// A live holder: this test takes the lock and keeps it.
+	unlock, err := fileLock(dir)(bundles.InstallLock)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	code, _, errOut := run(t, "add", "gitea", "--config-dir", dir)
 	if code != 1 {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	for _, want := range []string{"another hatchyard command is already running", "delete " + filepath.Join(dir, "hatchyard.lock")} {
+	for _, want := range []string{"another hatchyard command is already running", fmt.Sprintf("It is pid %d, started ", os.Getpid()), "delete " + filepath.Join(dir, "hatchyard.lock")} {
 		if !strings.Contains(errOut, want) {
 			t.Fatalf("stderr %q lacks %q", errOut, want)
 		}

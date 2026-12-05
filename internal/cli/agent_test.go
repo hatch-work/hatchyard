@@ -466,9 +466,12 @@ func TestAgentReportsFailureScrubbed(t *testing.T) {
 func TestAgentLockBusyFailsPlainly(t *testing.T) {
 	h := newAgentHarness(t, nil)
 	installDeps.newInstaller = func(in *bundles.Installer) bundleOps { return in }
-	if err := os.WriteFile(filepath.Join(h.dir, "hatchyard.lock"), []byte("pid 1\n"), 0o600); err != nil {
+	// A live holder: this test takes the lock and keeps it.
+	unlock, err := fileLock(h.dir)(bundles.InstallLock)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	h.q.pending = []gateway.InstallRequest{agentRequest("r1", "add", "gitea")}
 	h.q.wantFinals = 1
 	h.run(t)
