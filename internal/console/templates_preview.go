@@ -106,6 +106,7 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 	}
 	m.Label = fmt.Sprintf("What the %s template sets up: the gateway your AI connects to, %s, %s and %s, with the lines between them.",
 		mapCut(title, 60), plural(platforms, "platform tool", "platform tools"), plural(apps, "app", "apps"), plural(services, "service it brings along", "services they bring along"))
+	m.Bare = true
 	return m
 }
 

@@ -636,6 +636,7 @@ h2 + .app-grid, h2 + .section-lead { margin-top: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
   padding: 0.875rem 1rem;
 }
+.stack-list .hint { margin: 0; padding: 0 1rem 0.875rem; }
 .stack-item-main { display: grid; gap: 0.125rem; min-width: 0; }
 .stack-item-main strong { font-weight: 500; }
 .stack-item-main span { color: var(--muted-foreground); font-size: 0.75rem; font-family: var(--font-mono); overflow-wrap: anywhere; }

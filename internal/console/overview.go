@@ -219,7 +219,9 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		if v.Stack != "" && sr.In.Name != v.Stack {
 			continue
 		}
-		stk.Tools = s.stackToolLinks(sr)
+		if sr.Own {
+			stk.Tools = s.stackToolLinks(sr)
+		}
 		v.Stacks = append(v.Stacks, stk)
 		if sr.Problem != "" {
 			if sr.Snap != nil {

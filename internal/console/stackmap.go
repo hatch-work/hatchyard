@@ -121,7 +121,8 @@ type stackMap struct {
 	Edges  []mapEdge
 	W, H   int
 	Label  string
-	Hidden int // apps listed but not drawn
+	Hidden int  // apps listed but not drawn
+	Bare   bool // drawn under another heading, so no "Diagram" heading of its own
 }
 
 // mapInput is everything the map is drawn from, already read from the

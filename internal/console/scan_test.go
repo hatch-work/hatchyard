@@ -98,7 +98,11 @@ func newScanner() *scanner {
 // ipShownPath are the pages that may show a server's IP: an app's
 // domains, the stack's settings (and saving its base domain), and Connect
 // your AI (an sslip.io MCP address holds the IP, and the page says so).
-var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys|open/[a-z0-9-]+)$`)
+var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(apps/[0-9a-f]{32}/domains|edit|domain|keys)$`)
+
+// openRoute is the redirect route to a platform tool; its 302 (empty body)
+// carries the tool's address in Location, and nothing else on it may.
+var openRoute = regexp.MustCompile(`^/installs/[0-9a-f]{32}/open/[a-z0-9-]+$`)
 
 // techDetails is a site admin's Technical details disclosure.
 var techDetails = regexp.MustCompile(`(?s)<details class="tech">.*?</details>`)
@@ -106,10 +110,21 @@ var techDetails = regexp.MustCompile(`(?s)<details class="tech">.*?</details>`)
 // teeWriter passes the response through and keeps a copy of the body.
 type teeWriter struct {
 	http.ResponseWriter
-	buf bytes.Buffer
+	buf    bytes.Buffer
+	status int
+}
+
+func (t *teeWriter) WriteHeader(code int) {
+	if t.status == 0 {
+		t.status = code
+	}
+	t.ResponseWriter.WriteHeader(code)
 }
 
 func (t *teeWriter) Write(p []byte) (int, error) {
+	if t.status == 0 {
+		t.status = http.StatusOK
+	}
 	t.buf.Write(p)
 	return t.ResponseWriter.Write(p)
 }
@@ -137,7 +152,7 @@ func (sc *scanner) wrap(s *Server, next http.Handler) http.Handler {
 		next.ServeHTTP(tee, r)
 		sc.noteSetCookies(w.Header())
 		sc.noteStore(s)
-		sc.check(r.Method, r.URL.Path, w.Header(), tee.buf.Bytes())
+		sc.check(r.Method, r.URL.Path, tee.status, w.Header(), tee.buf.Bytes())
 	})
 }
 
@@ -328,7 +343,7 @@ var tokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{43,}`)
 var keyCreatePath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/keys$`)
 
 // check scans one response. method and path name the request in findings.
-func (sc *scanner) check(method, path string, h http.Header, body []byte) {
+func (sc *scanner) check(method, path string, status int, h http.Header, body []byte) {
 	text := string(body)
 	for name, vs := range h {
 		if http.CanonicalHeaderKey(name) == "Set-Cookie" {
@@ -386,7 +401,7 @@ func (sc *scanner) check(method, path string, h http.Header, body []byte) {
 			add("a session id")
 		}
 	}
-	if !ipShownPath.MatchString(path) && !strings.HasPrefix(path, "/api/") {
+	if !ipShownPath.MatchString(path) && !(openRoute.MatchString(path) && status == http.StatusFound && len(body) == 0) && !strings.HasPrefix(path, "/api/") {
 		shown := techDetails.ReplaceAllString(text, "")
 		for ip := range sc.serverIPs {
 			if strings.Contains(shown, ip) {
@@ -492,15 +507,15 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	}
 	for _, tc := range cases {
 		before := len(sc.problems)
-		sc.check(tc.method, tc.path, http.Header{}, []byte(tc.body))
+		sc.check(tc.method, tc.path, http.StatusOK, http.Header{}, []byte(tc.body))
 		if got := len(sc.problems) - before; got != tc.want {
 			t.Errorf("%s: %d findings, want %d", tc.name, got, tc.want)
 		}
 	}
 	// A header counts too, except the session cookie.
 	before := len(sc.problems)
-	sc.check("GET", "/", http.Header{"Location": {"/x?k=" + gwKeyA}}, nil)
-	sc.check("GET", "/", http.Header{"Set-Cookie": {sessionCookie + "=" + sessionID}}, nil)
+	sc.check("GET", "/", http.StatusOK, http.Header{"Location": {"/x?k=" + gwKeyA}}, nil)
+	sc.check("GET", "/", http.StatusOK, http.Header{"Set-Cookie": {sessionCookie + "=" + sessionID}}, nil)
 	if got := len(sc.problems) - before; got != 1 {
 		t.Errorf("headers: %d findings, want 1", got)
 	}

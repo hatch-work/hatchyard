@@ -1,7 +1,7 @@
 {{/* The Stack map's diagram, shared by the Stack map and a template's page (the stack it will set up). It takes a *stackMap. */}}
-{{define "mapsvg"}}<section class="map-board" aria-labelledby="map-heading">
+{{define "mapsvg"}}<section class="map-board"{{if .Bare}} aria-label="Diagram"{{else}} aria-labelledby="map-heading"{{end}}>
   <div class="map-board-head">
-    <h2 id="map-heading">Diagram</h2>
+    {{if not .Bare}}<h2 id="map-heading">Diagram</h2>{{end}}
     <ul class="map-legend" aria-hidden="true">
       <li><span class="map-key map-key-tools"></span>AI tools</li>
       <li><span class="map-key map-key-flow"></span>Platform link</li>

@@ -466,7 +466,8 @@ func TestStackPagesHideTheIP(t *testing.T) {
 	ub := e.browser("192.0.2.140")
 	ub.mustSignIn("user@example.test", "a long test password")
 	for _, p := range []string{"/", "/apps", "/marketplace", "/installs/" + userIn, "/installs/" + userIn + "/edit", "/installs/" + userIn + "/remove",
-		"/installs/" + userIn + "/apps", "/installs/" + userIn + "/market", "/installs/" + userIn + "/calls", "/installs/" + userIn + "/scans"} {
+		"/installs/" + userIn + "/apps", "/installs/" + userIn + "/market", "/installs/" + userIn + "/calls", "/installs/" + userIn + "/scans",
+		"/installs/" + userIn + "/map", "/installs/" + userIn + "/market/templates/website"} {
 		rec := ub.do("GET", p, nil)
 		body := rec.Body.String()
 		if strings.Contains(body, ip) || strings.Contains(body, gwInstallID) {

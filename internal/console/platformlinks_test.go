@@ -124,6 +124,30 @@ func TestOverviewStackListsToolLinks(t *testing.T) {
 	}
 }
 
+// A teammate's overview lists the owner's stack, but its tool links only
+// work for the owner, so only the owner is given them.
+func TestOverviewToolLinksOnlyOnYourOwnStack(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	acct := e.addAccount("own@example.test", "a long test password", false)
+	id := strings.Repeat("9", 32)
+	domainInstall(t, e, acct, id, g, gwKeyA)
+	owner := e.browser("192.0.2.160")
+	owner.mustSignIn("own@example.test", "a long test password")
+	dev, _ := joinTeam(t, owner, "mate@example.test", "developer", "", "192.0.2.161")
+	e.clock.Advance(time.Second)
+	if body := owner.do("GET", "/", nil).Body.String(); !strings.Contains(body, "/installs/"+id+"/open/gitea") {
+		t.Error("the owner's overview lacks their own tool links")
+	}
+	body := dev.do("GET", "/", nil).Body.String()
+	if !strings.Contains(body, "yard/alpha-web") {
+		t.Fatal("the teammate does not see the team's stack")
+	}
+	if strings.Contains(body, "/open/") {
+		t.Error("the teammate is offered tool links that would 404")
+	}
+}
+
 // On a stack with no domain of its own the tools' hosts hold the server's IP.
 // No page may show it (the test-wide scanner checks every response too); the
 // links go through the console's /open/ route.
