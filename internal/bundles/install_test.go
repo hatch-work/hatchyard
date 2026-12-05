@@ -1709,6 +1709,30 @@ func TestRenderHashFollowsThePolicyAndSettings(t *testing.T) {
 	}
 }
 
+// A gateway key without the declared grants changes the hash, so
+// hatchyard upgrade applies and the secrets step makes the key again.
+func TestRenderHashFollowsKeyGrants(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.mustAdd("git")
+	e.mustAdd("ci", "git")
+	ctx := context.Background()
+	h1, err := e.in.RenderHash(ctx, "ci", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.gw.grants["ci-scans-key"] = []string{"scans:report"}
+	h2, err := e.in.RenderHash(ctx, "ci", target)
+	if err != nil || h2 == h1 {
+		t.Fatalf("a key with old grants did not change the hash (%v)", err)
+	}
+	// Once made again (a new value, so a new hash), the hash holds still.
+	e.mustAdd("ci", "git")
+	h3, _ := e.in.RenderHash(ctx, "ci", target)
+	if h4, _ := e.in.RenderHash(ctx, "ci", target); h3 == h2 || h4 != h3 {
+		t.Fatal("the hash does not settle once the key was made again")
+	}
+}
+
 const ctlManifest = `name: ctl
 version: 1.0.0
 revision: 1

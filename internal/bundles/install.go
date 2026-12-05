@@ -219,6 +219,19 @@ func (in *Installer) RenderHash(ctx context.Context, name string, t Target) (str
 		return "", err
 	}
 	h.Write(routes)
+	// A gateway key whose grants are not the declared ones counts as a
+	// changed setting, so hatchyard upgrade applies and makes it again.
+	if hasKeys(m) {
+		keys, err := in.GW.ListKeys(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, s := range m.Secrets {
+			if len(s.Grants) > 0 && !keyCurrent(keys, m.Name+"-"+s.Name, s.Grants) {
+				fmt.Fprintf(h, "key %s-%s is not current\n", m.Name, s.Name)
+			}
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
