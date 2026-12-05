@@ -15,6 +15,7 @@ import (
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // The install queue: requests to add, upgrade or remove a bundle are stored
@@ -217,7 +218,7 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 		ID: randomHex(16), Nonce: randomHex(16), Kind: "bundle",
 		Action: in.Action, Bundle: in.Bundle, Set: in.Set, Purge: in.Purge,
 		RequestedBy: scrubText(in.RequestedBy, maxRequestedBy), KeyName: keyName,
-		State: "pending", CreatedAt: at, UpdatedAt: at,
+		State: "pending", CreatedAt: at, UpdatedAt: at, TraceID: obs.TraceID(ctx),
 	}
 	if recipeReq.Kind == "recipe" || recipeReq.Kind == "template" {
 		r.Kind, r.App, r.Recipe, r.Template = recipeReq.Kind, recipeReq.App, recipeReq.Recipe, recipeReq.Template

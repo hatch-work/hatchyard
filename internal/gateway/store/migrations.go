@@ -197,4 +197,7 @@ CREATE TABLE backup_status (
 -- no row and were lost when the gateway restarted.
 ALTER TABLE bundles ADD COLUMN grant_only_json TEXT NOT NULL DEFAULT '[]';
 `,
+	// An install request keeps the trace ID of the request that queued it.
+	// Rows from before this read as ''.
+	`ALTER TABLE install_requests ADD COLUMN trace_id TEXT NOT NULL DEFAULT '';`,
 }

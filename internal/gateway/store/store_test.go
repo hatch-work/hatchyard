@@ -35,8 +35,8 @@ func TestOpenCreatesSchemaAndIsIdempotent(t *testing.T) {
 	}
 	defer s2.Close()
 	v, err := s2.SchemaVersion()
-	if err != nil || v != 11 {
-		t.Fatalf("schema version = %d, %v; want 11", v, err)
+	if err != nil || v != 12 {
+		t.Fatalf("schema version = %d, %v; want 12", v, err)
 	}
 }
 
@@ -205,5 +205,30 @@ func TestCallsInsertListFilterAndPrune(t *testing.T) {
 	n, err := s.DeleteCallsBefore(now.Add(-30 * time.Minute))
 	if err != nil || n != 2 {
 		t.Fatalf("pruned %d, %v; want 2", n, err)
+	}
+}
+
+func TestInstallRequestTraceIDAndOldRows(t *testing.T) {
+	s := open(t)
+	at := time.Now().UTC()
+	if err := s.InsertInstallRequest(model.InstallRequest{ID: "new", Nonce: "n", Kind: "bundle", Action: "add", Bundle: "a",
+		State: "pending", CreatedAt: at, TraceID: "4bf92f3577b34da6a3ce929d0e0e4736"}); err != nil {
+		t.Fatal(err)
+	}
+	// A row from before the trace_id column was added.
+	if _, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json)
+		VALUES ('old', 'n2', 'add', 'b', '{}', 0, '', '', 'pending', ?, ?, 'bundle', '', '', 'b', '')`, fmtTime(at), fmtTime(at)); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListInstallRequests(10)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %d, %v", len(list), err)
+	}
+	got := map[string]string{}
+	for _, r := range list {
+		got[r.ID] = r.TraceID
+	}
+	if got["new"] != "4bf92f3577b34da6a3ce929d0e0e4736" || got["old"] != "" {
+		t.Fatalf("trace ids = %v", got)
 	}
 }

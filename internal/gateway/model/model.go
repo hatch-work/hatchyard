@@ -224,6 +224,10 @@ type InstallRequest struct {
 	LeaseUntil  time.Time         `json:"lease_until,omitzero"`
 	FinishedAt  time.Time         `json:"finished_at,omitzero"`
 	Heartbeats  int               `json:"-"`
+	// TraceID is the trace of the request that queued this one, so a
+	// failure on the box can be followed back to the click. Empty for
+	// requests queued before it was kept.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // App is a recipe installed (or to be installed) on this stack: one app,

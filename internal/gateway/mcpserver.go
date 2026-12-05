@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/time/rate"
 
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
@@ -60,12 +61,26 @@ func (g *Gateway) Handler() http.Handler {
 	}
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return trace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if setupHost != "" && hostOnly(r.Host) == setupHost {
 			g.serveSetup(w, r, setupHost)
 			return
 		}
 		mux.ServeHTTP(w, r)
+	}))
+}
+
+// trace continues the caller's W3C trace when it sent a valid traceparent and
+// starts a new one otherwise. The ID rides the request context and comes
+// back in X-Trace-Id; an invalid header is ignored, never echoed.
+func trace(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := obs.ParseTraceparent(r.Header.Get("traceparent"))
+		if !ok {
+			id = obs.NewTraceID()
+		}
+		w.Header().Set("X-Trace-Id", id)
+		next.ServeHTTP(w, r.WithContext(obs.WithTrace(r.Context(), id)))
 	})
 }
 
