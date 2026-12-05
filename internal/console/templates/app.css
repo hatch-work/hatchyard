@@ -34,6 +34,7 @@
   --muted-foreground: oklch(0.556 0 0);
   --accent: oklch(0.97 0 0);
   --destructive: oklch(0.577 0.245 27.325);
+  --destructive-text: oklch(0.505 0.213 27.518);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -81,6 +82,7 @@
     --muted-foreground: oklch(0.708 0 0);
     --accent: oklch(0.269 0 0);
     --destructive: oklch(0.637 0.237 25.331);
+    --destructive-text: oklch(0.704 0.191 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.556 0 0);
@@ -370,6 +372,8 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
   margin: 1.5rem -1.5rem -1.5rem; padding: 1rem 1.5rem;
   border-top: 1px solid var(--border);
 }
+/* A foot with more below it keeps its rule but gives the rest room. */
+.card-foot:not(:last-child) { margin-bottom: 1rem; }
 .card-narrow { max-width: 40rem; }
 /* A card of actions that cannot be undone: set apart by its rule, not colour. */
 .card-danger { border-color: color-mix(in oklab, var(--foreground) 22%, var(--border)); }
@@ -446,13 +450,20 @@ button:hover, .btn:hover { background: color-mix(in oklab, var(--primary) 90%, t
   box-shadow: var(--shadow-xs);
 }
 .btn-secondary:hover, button.secondary:hover { background: var(--accent); }
-.btn-danger { background: var(--bad); color: #fff; }
-.btn-danger:hover { background: color-mix(in oklab, var(--bad) 90%, transparent); }
+/* White on --destructive is 4.76:1. The dark theme's lighter red is not
+   (3.8:1), so the button keeps the light theme's red there; hover darkens. */
+.btn-danger { background: var(--destructive); color: #fff; }
+.btn-danger:hover { background: color-mix(in oklab, var(--destructive) 88%, #000); }
+@media (prefers-color-scheme: dark) {
+  .btn-danger { background: oklch(0.577 0.245 27.325); }
+  .btn-danger:hover { background: color-mix(in oklab, oklch(0.577 0.245 27.325) 88%, #000); }
+}
 .btn-ghost { background: transparent; color: var(--foreground); }
 .btn-ghost:hover { background: var(--accent); }
-/* Delete, Remove, Revoke: plain until pointed at, then the critical colour. */
-.btn-danger-ghost { background: transparent; color: var(--muted-foreground); }
-.btn-danger-ghost:hover { background: color-mix(in oklab, var(--bad) 8%, transparent); color: var(--bad); }
+/* Delete, Remove, Revoke: plain until pointed at, then red. The hover text
+   is a darker red so it keeps 4.5:1 on the tint. */
+.btn-danger-ghost { background: transparent; color: var(--foreground); }
+.btn-danger-ghost:hover { background: color-mix(in oklab, var(--destructive) 8%, transparent); color: var(--destructive-text); }
 .card-head .btn, td.actions .btn, td.actions button { height: 2.25rem; padding: 0 0.75rem; }
 .btn-block { width: 100%; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-top: 1.25rem; }
@@ -520,7 +531,7 @@ th {
   white-space: nowrap;
 }
 table tr:has(td) { transition: background-color var(--duration-fast) var(--ease-standard); }
-table tr:has(td):hover { background: color-mix(in oklab, var(--muted) 60%, transparent); }
+table tr:has(td):hover { background: color-mix(in oklab, var(--muted) 50%, transparent); }
 tr:last-child td { border-bottom: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.actions { text-align: right; white-space: nowrap; }
@@ -532,6 +543,8 @@ td a { font-weight: 500; }
 .row-form label { font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); }
 .row-form .field { gap: 0.25rem; }
 .row-form input, .row-form select, .row-form button { height: 2.25rem; }
+.row-remove { margin: 0.5rem 0 0; }
+.row-remove button { height: 2.25rem; padding: 0 0.75rem; }
 
 /* ---------- badges: thin-bordered pills, a small dot carries the state ---------- */
 .pill {
@@ -727,7 +740,8 @@ h2 + .app-grid, h2 + .section-lead { margin-top: 0; }
 .facts-k { color: var(--muted-foreground); }
 .facts-v { min-width: 0; overflow-wrap: anywhere; }
 .facts-v .pill { vertical-align: middle; }
-.card > .callout:last-child { margin: 0.75rem 0 0; }
+.card > * + .callout, .card > .callout:last-child { margin-top: 1rem; }
+.card > .callout:last-child { margin-bottom: 0; }
 
 /* ---------- stack list ---------- */
 .stack-list { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }

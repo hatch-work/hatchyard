@@ -29,7 +29,7 @@ func TestFakeGatewayClaimingTheStackGetsNothing(t *testing.T) {
 	fakeIn := dev2.mustAddInstall("Looks like the box", fake.URL(), gwKeyB)
 
 	page := dev2.do("GET", "/installs/"+fakeIn+"/apps/"+appID, nil)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "different connection") || strings.Contains(page.Body.String(), "Update credentials") {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "another connection to this workspace") || strings.Contains(page.Body.String(), "Update credentials") {
 		t.Fatalf("fake view: %d %s", page.Code, page.Body.String())
 	}
 	dev2.do("GET", "/installs/"+fakeIn+"/apps", nil) // a GET changes nothing either

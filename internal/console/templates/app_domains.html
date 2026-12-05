@@ -48,10 +48,10 @@
   </section>
   {{with .Record}}<section class="card">
     <h2>Point {{.Host}} at this workspace</h2>
-    <p>Create {{if .Verified}}this record{{else}}these records{{end}} at your DNS provider, then check {{if .Verified}}it{{else}}them{{end}} here. The A record's value is this workspace's address: it is shown here, to admins and developers only, because the record cannot be made without it.{{if not .Verified}} The TXT record holds your team's token and proves the name is yours.{{end}}</p>
+    <p>Create {{if .Verified}}this record{{else}}these records{{end}} at your DNS provider, then check {{if .Verified}}it{{else}}them{{end}} here. {{if .AskAdmin}}Ask a team admin to set up this domain: the A record's value is this workspace's address, which only team admins see.{{else}}The A record's value is this workspace's address: it is shown here, to team admins only, because the record cannot be made without it.{{end}}{{if not .Verified}} The TXT record holds your team's token and proves the name is yours.{{end}}</p>
     <div class="table-wrap"><table>
       <tr><th>Type</th><th>Name</th><th>Value</th>{{if .Checked}}<th>Found</th>{{end}}</tr>
-      <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td>{{if .Checked}}<td>{{if .AOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>
+      <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td>{{if .AskAdmin}}<span class="muted">Ask a team admin to set up this domain.</span>{{else}}<code>{{.Value}}</code>{{end}}</td>{{if .Checked}}<td>{{if .AOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>
       {{if .IPv6}}<tr><td>AAAA</td><td><code>{{.Name}}</code></td><td><code>{{.IPv6}}</code></td>{{if .Checked}}<td></td>{{end}}</tr>{{end}}
       {{if not .Verified}}<tr><td>TXT</td><td><code>{{.TXTName}}</code></td><td><code>{{.TXTValue}}</code></td>{{if .Checked}}<td>{{if .TXTOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>{{end}}
     </table></div>

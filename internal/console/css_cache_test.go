@@ -54,11 +54,16 @@ func TestStylesheetSidebarStates(t *testing.T) {
 		t.Error("transitions keep running under prefers-reduced-motion")
 	}
 	for _, rule := range []string{".badge-verified {", ".pill-info::before {"} {
-		i := strings.Index(css, rule)
-		if i < 0 {
-			t.Fatalf("the stylesheet lacks %q", rule)
+		_, rest, found := strings.Cut(css, rule)
+		block, closed := "", false
+		if found {
+			block, _, closed = strings.Cut(rest, "}")
 		}
-		if block := css[i : i+strings.Index(css[i:], "}")]; strings.Contains(block, "--info") {
+		if !closed {
+			t.Errorf("the stylesheet lacks a whole %q rule", rule)
+			continue
+		}
+		if strings.Contains(block, "--info") {
 			t.Errorf("%s is coloured blue", rule)
 		}
 	}

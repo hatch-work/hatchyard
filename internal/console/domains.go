@@ -121,7 +121,7 @@ func (s *Server) domainLimit(in *Install, host string, add bool) string {
 		panic(err)
 	}
 	if add && adds >= maxDomainAddsPerDay {
-		return fmt.Sprintf("This stack has added %d domains in the last 24 hours, the most it may add in a day. Each new domain asks Let's Encrypt for a certificate, and Let's Encrypt limits how many one server may ask for. Try again tomorrow. Nothing was changed.", adds)
+		return fmt.Sprintf("This workspace has added %d domains in the last 24 hours, the most it may add in a day. Each new domain asks Let's Encrypt for a certificate, and Let's Encrypt limits how many one address may ask for. Try again tomorrow. Nothing was changed.", adds)
 	}
 	if ofHost >= maxHostChangesPerDay {
 		return fmt.Sprintf("%s was added or removed %d times on this stack in the last 24 hours, the most allowed in a day, so Let's Encrypt is not asked for it again. Try again tomorrow. Nothing was changed.", host, ofHost)
@@ -321,6 +321,21 @@ type dnsRecord struct {
 	// private answer (a split-horizon or internal zone) is never shown.
 	Found   []string
 	Problem string
+	// AskAdmin says the address was left out: only team admins see it.
+	AskAdmin bool
+}
+
+// forViewer is rec as the signed-in member may see it. The A record's value
+// is the workspace's address, so only team admins get it (and what the
+// name resolves to now); anyone else sees the names and the TXT proof and
+// is asked to have a team admin finish.
+func (s *Server) forViewer(r *http.Request, rec *dnsRecord) *dnsRecord {
+	if rec == nil || s.canCleanUp(r) {
+		return rec
+	}
+	c := *rec
+	c.Value, c.IPv6, c.Found, c.AskAdmin = "", "", nil, true
+	return &c
 }
 
 // domainsInfo is what the domains page and the stack settings draw.
@@ -462,8 +477,9 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 	ar := s.appRowOf(r, in, a)
 	info := &domainsInfo{CanEdit: s.canDeploy(r) && ar.Ours, Record: rec, Host: typed, Max: recipes.MaxExtraHosts}
 	if !info.CanEdit {
-		info.Record = nil // the server's IP and the token are only for those who can add a domain
+		info.Record = nil // the address and the token are only for those who can add a domain
 	}
+	info.Record = s.forViewer(r, info.Record)
 	for _, h := range a.Hosts {
 		if len(h) > 253 || !hostShownRe.MatchString(h) {
 			continue
@@ -596,7 +612,7 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 	}
 	rec := s.recordFor(ctx, in, st.member.TeamID, host, host)
 	if rec == nil {
-		again(http.StatusConflict, "The console does not know this server's public address, so it cannot say which record to create or check it. A domain needs a server with a public address, reachable on ports 80 and 443. Nothing was changed.", nil)
+		again(http.StatusConflict, "The console does not know this workspace's public address, so it cannot say which record to create or check it. A domain needs a workspace with a public address, reachable on ports 80 and 443. Nothing was changed.", nil)
 		return
 	}
 	if action == "add" {
@@ -612,7 +628,7 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 		panic(err)
 	}
 	s.setDomains(ctx, w, r, in, c, a, append(slices.Clone(a.ExtraHosts), host), host, "add",
-		host+" is yours, points at this server and is added to "+a.Name+".")
+		host+" is yours, points at this workspace and is added to "+a.Name+".")
 }
 
 // setDomains stores the app's domains of its own on the stack, notes the
@@ -687,7 +703,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 		}
 		rec := s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain)
 		if rec == nil {
-			s.renderInstallEdit(w, r, http.StatusConflict, in, "The console does not know this server's public address, so it cannot check the records. Nothing was changed.", in.Name)
+			s.renderInstallEdit(w, r, http.StatusConflict, in, "The console does not know this workspace's public address, so it cannot check the records. Nothing was changed.", in.Name)
 			return
 		}
 		if !s.checkDNS(ctx, in, rec) {
@@ -702,7 +718,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 		}
 		in.BaseVerified = true
 		s.audit(st.account.ID, "install_base_domain_verified", "install "+in.ID)
-		s.renderInstallEditNotice(w, r, in, "The base domain is yours and points at this server. New apps also get <app>."+in.BaseDomain+".")
+		s.renderInstallEditNotice(w, r, in, "The base domain is yours and points at this workspace. New apps also get <app>."+in.BaseDomain+".")
 		return
 	}
 	base := cleanDomain(r.PostForm.Get("base"))

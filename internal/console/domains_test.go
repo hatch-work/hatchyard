@@ -141,11 +141,11 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 		t.Fatal("a refused name reached the gateway")
 	}
 
-	// Add: the A record with the server's IP, the TXT record with the
-	// team's token, and Check DNS.
+	// Add: the A record (its value, the address, only for team admins),
+	// the TXT record with the team's token, and Check DNS.
 	token := teamToken(t, f)
 	code, body := p.post("add", "Status.Acme.org.")
-	if code != http.StatusOK || !strings.Contains(body, serverIP) || !strings.Contains(body, "_hatchyard-verify.status.acme.org") ||
+	if code != http.StatusOK || strings.Contains(body, serverIP) || !strings.Contains(body, "Ask a team admin to set up this domain.") || !strings.Contains(body, "_hatchyard-verify.status.acme.org") ||
 		!strings.Contains(body, token) || !strings.Contains(body, `value="check"`) {
 		t.Fatalf("add: %d\n%s", code, body)
 	}
@@ -379,7 +379,7 @@ func TestBaseDomain(t *testing.T) {
 	}
 	token := teamToken(t, f)
 	code, body := post(url.Values{"base": {"Apps.Acme.org"}})
-	if code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || !strings.Contains(body, serverIP) ||
+	if code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || strings.Contains(body, serverIP) || !strings.Contains(body, "Ask a team admin to set up this domain.") ||
 		!strings.Contains(body, "_hatchyard-verify.apps.acme.org") || !strings.Contains(body, token) || !strings.Contains(body, "Not in use yet") {
 		t.Fatalf("set base: %d\n%s", code, body)
 	}
@@ -522,5 +522,38 @@ func TestPublicOnly(t *testing.T) {
 	}
 	if err := publicOnly(serverIP + ":443"); err != nil {
 		t.Errorf("a public address: %v", err)
+	}
+}
+
+// The A record's value is the workspace's address: a team admin sees it,
+// a developer does not, on the domains page, after adding or checking a
+// name, and on the settings with a base domain. Every response also went
+// through the response scanner.
+func TestOnlyTeamAdminsSeeTheAddress(t *testing.T) {
+	f, d, appID := newDomainTeam(t)
+	token := teamToken(t, f)
+	d.set("status.acme.org", "198.51.100.9") // somewhere else, public
+	dev := domainPoster{f.dev, "/installs/" + f.devIn + "/apps/" + appID + "/domains", ""}
+	dev.tok = f.dev.csrf(dev.base)
+	for _, action := range []string{"add", "check"} {
+		code, body := dev.post(action, "status.acme.org")
+		if code != http.StatusOK || strings.Contains(body, serverIP) || strings.Contains(body, "198.51.100.9") ||
+			!strings.Contains(body, "Ask a team admin to set up this domain.") || !strings.Contains(body, token) {
+			t.Errorf("a developer's %s: %d, shows the address or lacks the ask:\n%s", action, code, body)
+		}
+	}
+	if body := f.dev.do("GET", dev.base, nil).Body.String(); strings.Contains(body, serverIP) {
+		t.Error("a developer's domains page shows the address")
+	}
+	settings := "/installs/" + f.devIn + "/edit"
+	f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {f.dev.csrf(settings)}, "base": {"apps.acme.org"}})
+	if body := f.dev.do("GET", settings, nil).Body.String(); strings.Contains(body, serverIP) || !strings.Contains(body, "Ask a team admin to set up this domain.") {
+		t.Error("a developer's settings show the address")
+	}
+
+	admin := domainPoster{f.admin, "/installs/" + f.adminIn + "/apps/" + appID + "/domains", ""}
+	admin.tok = f.admin.csrf(admin.base)
+	if code, body := admin.post("add", "status.acme.org"); code != http.StatusOK || !strings.Contains(body, serverIP) || strings.Contains(body, "Ask a team admin") {
+		t.Errorf("a team admin's add: %d, lacks the address:\n%s", code, body)
 	}
 }

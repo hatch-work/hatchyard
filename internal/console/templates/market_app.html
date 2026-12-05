@@ -21,7 +21,7 @@ its manifest and listing alone. The same page is the public listing
 </header>
 
 {{if and (eq .Kind "template") .Preview}}<section class="mkt-band" id="sets-up" aria-labelledby="preview-h">
-  <div class="mkt-sec-head"><h2 id="preview-h">What it sets up</h2><p class="hint">{{if eq $m.Mode "stack"}}The stack {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.{{else}}The stack {{.Title}} gives you: the gateway your AI connects to, the platform tools it runs on and the parts it adds.{{end}}</p></div>
+  <div class="mkt-sec-head"><h2 id="preview-h">What it sets up</h2><p class="hint">{{if eq $m.Mode "stack"}}The workspace {{.Title}} gives you on {{$.Install.Name}}: what is already there, and what Install adds.{{else}}The stack {{.Title}} gives you: the gateway your AI connects to, the platform tools it runs on and the parts it adds.{{end}}</p></div>
   {{template "mapsvg" .Preview}}
 </section>
 {{end}}
@@ -53,7 +53,7 @@ its manifest and listing alone. The same page is the public listing
       <li><span class="facts-k">Outside its space</span><span class="facts-v">{{if .ClusterAccess}}{{range $i, $g := .ClusterAccess}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}: the only rights it has outside its own space.{{else}}Nothing.{{end}}</span></li>
       {{if .Requires}}<li><span class="facts-k">Needs</span><span class="facts-v">{{range $i, $q := .Requires}}{{if $i}}, {{end}}<a href="{{$q.Href}}">{{$q.Title}}</a>{{end}}, installed first.</span></li>{{end}}
       {{if .GrantOnly}}<li><span class="facts-k">Extra rights</span><span class="facts-v">{{range $i, $g := .GrantOnly}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}: a key may be given this right without any tool; the gateway checks it itself.</span></li>{{end}}
-      <li><span class="facts-k">Backups</span><span class="facts-v">{{if .HasBackup}}Its data is in the stack's encrypted backups.{{else}}It keeps nothing that needs a backup.{{end}}</span></li>
+      <li><span class="facts-k">Backups</span><span class="facts-v">{{if .HasBackup}}Its data is in the workspace's encrypted backups.{{else}}It keeps nothing that needs a backup.{{end}}</span></li>
     {{else}}
       <li><span class="facts-k">Installs</span><span class="facts-v">{{range $i, $c := .Components}}{{if $i}}<br>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Title}}</a>{{else}}<strong>{{$c.Title}}</strong>{{end}} <span class="muted">{{$c.Role}}{{if $c.Note}}. {{$c.Note}}{{end}}</span>{{end}}</span></li>
       <li><span class="facts-k">Your credentials</span><span class="facts-v">{{if .CredNeeds}}{{range $i, $c := .CredNeeds}}{{if $i}}; {{end}}{{$c.Title}} <code>{{$c.Type}}</code>{{if $c.Optional}} (optional){{end}}{{end}}. You pick which of your team's credentials at install; it goes into the secret store, never into settings.{{else}}None. It asks for no keys or passwords of yours.{{end}}</span></li>
@@ -74,11 +74,11 @@ its manifest and listing alone. The same page is the public listing
       {{with $m.Bundle}}{{if .Chart}}<li><span class="facts-k">Installs</span><span class="facts-v">The <code>{{.Chart}}</code> Helm chart, version <code>{{.ChartVersion}}</code>, pinned. <span class="muted">From {{.ChartRepo}}</span></span></li>{{end}}
       <li><span class="facts-k">Its own space</span><span class="facts-v">Kept apart from your other apps, and removed with it.{{if .Hosts}} Only the hosts above are published.{{end}}</span></li>{{end}}
       {{range .Components}}{{if .Runs}}<li><span class="facts-k">{{.Title}}</span><span class="facts-v">
-        {{if .Build}}Built on your stack from a pinned commit.{{else}}<code>{{.Image}}</code><br><span class="pill pill-ok">Pinned by digest</span> <code title="{{.Digest}}">{{.DigestShort}}…</code>{{end}}<br>
+        {{if .Build}}Built in your workspace from a pinned commit.{{else}}<code>{{.Image}}</code><br><span class="pill pill-ok">Pinned by digest</span> <code title="{{.Digest}}">{{.DigestShort}}…</code>{{end}}<br>
         {{with .Scan}}<span class="pill {{if .Clean}}pill-ok{{else}}pill-warn{{end}}">{{if .Clean}}Scan: no critical or high{{else}}Scan: {{.Critical}} critical, {{.High}} high{{end}}</span> <span class="muted">{{.Scanner}}, {{.Date}}: {{.Critical}} critical, {{.High}} high, {{.Medium}} medium, {{.Low}} low</span>{{else}}<span class="pill pill-plain">Not scanned yet</span> <span class="muted">No scan of this digest is recorded; release CI will add a Trivy result here.</span>{{end}}<br>
         {{if .Root}}<span class="pill pill-warn">Runs as root</span>{{else if .User}}<span class="pill pill-ok">Runs as uid {{.User}}</span>{{end}} {{if .ReadOnlyRoot}}<span class="pill pill-ok">Read-only filesystem</span>{{else}}<span class="pill pill-plain">Writable filesystem</span>{{end}}
       </span></li>{{end}}{{end}}
-      {{if eq .Kind "template"}}<li><span class="facts-k">Your code</span><span class="facts-v">Every push is built on your stack and scanned before it deploys; a critical finding stops the deploy.</span></li>{{end}}
+      {{if eq .Kind "template"}}<li><span class="facts-k">Your code</span><span class="facts-v">Every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.</span></li>{{end}}
       {{if ne .Kind "tool"}}<li><span class="facts-k">Every app</span><span class="facts-v">Every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.</span></li>{{end}}
     </ul>
     {{if .AnyRoot}}<p class="callout callout-warn">Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.</p>{{end}}
@@ -98,7 +98,7 @@ its manifest and listing alone. The same page is the public listing
     <h2 id="tools-h">Tools your AI gets</h2>
     {{if $tv.Total}}<p class="mkt-tools-sum"><strong>{{$tv.Total}} tools</strong><span aria-hidden="true"> · </span><span class="sr-only">, </span>{{$tv.Read}} read<span aria-hidden="true"> · </span><span class="sr-only">, </span>{{$tv.Write}} write</p>{{end}}
   </div>
-  {{if $tv.Total}}<p class="mkt-tools-lead">Your AI reaches these through the stack's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.</p>
+  {{if $tv.Total}}<p class="mkt-tools-lead">Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.</p>
   {{if $tv.ForTemplate}}<p class="callout mkt-keynote">Least privilege: the key Hatchyard makes to set {{.Title}} up may only {{range $i, $g := $tv.KeyGrants}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}, and it stops working within 2 hours. Each group below says whether that key holds its right.</p>{{end}}
   {{if $tv.ForTemplate}}<p class="hint mkt-fold-note">Open a group to see its tools, their inputs and an example call.</p>{{end}}
   {{range $tv.Groups}}<details class="mkt-group" id="{{.Anchor}}"{{if not $tv.ForTemplate}} open{{end}}>
@@ -127,7 +127,7 @@ its manifest and listing alone. The same page is the public listing
       {{if eq $m.Mode "stack"}}<h2 id="import-h">Install on {{$.Install.Name}}</h2>
       {{if $.CanDeploy}}<a class="btn btn-block" href="{{.InstallHref}}">Install {{.Title}}</a>{{else}}<p class="hint">Only admins and developers of your team can install.</p>{{end}}
       {{else}}<h2 id="import-h">Import</h2>
-      <p class="muted">{{if eq $m.Mode "public"}}Sign in, pick one of your stacks, and Hatchyard sets {{.Title}} up there.{{else}}Pick one of your stacks, and Hatchyard sets {{.Title}} up there.{{end}}</p>
+      <p class="muted">{{if eq $m.Mode "public"}}Sign in, pick one of your workspaces, and Hatchyard sets {{.Title}} up there.{{else}}Pick one of your workspaces, and Hatchyard sets {{.Title}} up there.{{end}}</p>
       <a class="btn btn-block btn-arrow" href="{{$m.ImportHref}}">Import</a>
       {{end}}
       <p class="mkt-selfhost">Prefer to run it yourself? <a href="{{$m.SelfHost}}" rel="noreferrer">Install Hatchyard</a>: it is free and open source.</p>

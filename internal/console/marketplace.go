@@ -103,7 +103,7 @@ func (i bundleItem) InstallPath(installID string) string {
 }
 func (i bundleItem) Components() []component {
 	return []component{{Name: i.m.Name, Title: i.Title(), Role: "platform tool",
-		Note: "Installed once per stack in its own namespace and shared by every app."}}
+		Note: "Installed once per workspace and shared by every app."}}
 }
 
 // allItems is every item in the marketplace: templates, apps, tools.

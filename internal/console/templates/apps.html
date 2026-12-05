@@ -1,4 +1,4 @@
-{{define "actions"}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
+{{define "actions"}}{{if .TeamAdmin}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a>{{end}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
 {{define "content"}}
 <p class="lead">The apps installed on {{.Install.Name}} from the marketplace. Each runs in its own space, with its own address.</p>
 <section class="card">
@@ -13,8 +13,8 @@
     </tr>
     {{end}}
   </table></div>{{else if .AppsRead}}<div class="empty">
-    <p>No apps are installed on this stack yet. Open-source apps from the marketplace run here in minutes.</p>
+    <p>No apps are installed on this workspace yet. Open-source apps from the marketplace run here in minutes.</p>
     <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
-  </div>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}
+  </div>{{else}}<p class="hint">Not known right now: the console cannot reach this workspace.</p>{{end}}
 </section>
-{{if .TeamAdmin}}<div class="btn-row"><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a></div>{{end}}{{end}}
+{{end}}

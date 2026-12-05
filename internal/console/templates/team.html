@@ -22,9 +22,9 @@
           </div>
           <button type="submit" class="secondary">Change role</button>
         </form>
-        {{if not .Self}}<form method="post" action="/team/members/{{.ID}}/remove">
+        {{if not .Self}}<form method="post" action="/team/members/{{.ID}}/remove" class="row-remove">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button type="submit" class="btn-danger-ghost">Remove from the team</button>
+          <button type="submit" class="secondary">Remove from the team</button>
         </form>{{end}}
       </td>{{end}}
     </tr>

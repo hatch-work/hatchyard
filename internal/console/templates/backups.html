@@ -1,10 +1,10 @@
 {{define "content"}}
 {{with .Backups}}{{if not .Read}}{{else if not .Configured}}<section class="card card-narrow">
   <div class="empty">
-    <p><strong>Backups are not set up on this stack yet.</strong> Until they are, a broken disk or a mistaken delete can lose its data for good.</p>
-    <p class="hint">Whoever runs this workspace for you runs <code>hatchyard backup setup --target &lt;file&gt;</code> there once, with a storage bucket and its access key. After that the workspace backs itself up every hour.</p>
+    <p><strong>Backups are not set up on this workspace yet.</strong> Until they are, a broken disk or a mistaken delete can lose its data for good.</p>
+    <p class="hint">Whoever looks after this workspace for you runs <code>hatchyard backup setup --target &lt;file&gt;</code> once, with a storage bucket and its access key. After that the workspace backs itself up every hour.</p>
   </div>
-</section>{{else}}<p class="lead">The stack backs itself up every hour to {{.Target}}, keeps the backups for months, and once a week checks that one can really be put back.{{if .NextRun}} The next backup runs at {{.NextRun}}.{{end}}</p>
+</section>{{else}}<p class="lead">The workspace backs itself up every hour to {{.Target}}, keeps the backups for months, and once a week checks that one can really be put back.{{if .NextRun}} The next backup runs at {{.NextRun}}.{{end}}</p>
 <section class="card">
   <div class="card-head"><h2>What is backed up</h2>{{if .CanBackup}}<form method="post" action="/installs/{{$.Install.ID}}/backups/now">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -36,12 +36,12 @@
       </form>{{else if .Restorable}}<span class="hint">No backup to restore yet.</span>{{else}}<span class="hint">Restore it where the workspace runs with <code>hatchyard backup restore {{.ID}} --snapshot &lt;id&gt; --to-file &lt;path&gt;</code></span>{{end}}</td>{{end}}
     </tr>
     {{end}}
-  </table></div>{{else}}<div class="empty"><p>Nothing on this stack keeps data yet.</p></div>{{end}}
-  {{if .CanRestore}}<p class="hint">Before a restore, the stack backs up what the app holds now; that copy is listed under "Copies taken just before a restore", so a restore can be undone. An app whose files are put back is stopped meanwhile and started again after. Files the backups leave out, such as build logs, are left as they are.</p>{{end}}
+  </table></div>{{else}}<div class="empty"><p>Nothing on this workspace keeps data yet.</p></div>{{end}}
+  {{if .CanRestore}}<p class="hint">Before a restore, the workspace backs up what the app holds now; that copy is listed under "Copies taken just before a restore", so a restore can be undone. An app whose files are put back is stopped meanwhile and started again after. Files the backups leave out, such as build logs, are left as they are.</p>{{end}}
 </section>
 <section class="card card-narrow">
   <h2>The backup key</h2>
-  <p>Backups are locked with a key made for this stack. Without it nobody, not your team and not Hatchyard, can read them. It was shown once to whoever set backups up; keep it in your password manager.</p>
+  <p>Backups are locked with a key made for this workspace. Without it nobody, not your team and not Hatchyard, can read them. It was shown once to whoever set backups up; keep it in your password manager.</p>
   {{if .KeyLost}}<p><span class="pill pill-bad">The console could not keep its copy of the key</span></p><p class="hint">The workspace handed the key over once and the console could not save it. The copy shown at setup is now the only one away from the workspace: make sure it is in your password manager.</p>{{end}}
   <p class="hint">Key fingerprint: <code>{{.Fingerprint}}</code>. {{if .KeyKept}}This console keeps a sealed copy too.{{else if .KeyOther}}This console keeps a sealed copy of a different key, from an earlier setup.{{else}}This console has no copy of it yet; a team admin opening this page takes one.{{end}}</p>
   {{if .StackID}}<p class="hint">The backups are kept under the workspace id <code>{{.StackID}}</code>. A new workspace set up with the same storage and key finds them with <code>hatchyard backup list --from-stack {{.StackID}}</code>.</p>{{end}}

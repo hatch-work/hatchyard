@@ -14,9 +14,9 @@
       {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}</td><td><span class="pill pill-{{appTone .State}}">{{.State}}</span></td></tr>
       {{end}}
     </table></div>{{else if .AppsRead}}<div class="empty">
-      <p>No apps are installed on this stack yet.</p>
+      <p>No apps are installed on this workspace yet.</p>
       <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
-    </div>{{else}}<p class="hint">Not known right now: the console cannot read this stack's apps.</p>{{end}}
+    </div>{{else}}<p class="hint">Not known right now: the console cannot read this workspace's apps.</p>{{end}}
   </section>
   <section class="card">
     <div class="card-head"><h2>Platform tools</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Open the marketplace</a></div>
@@ -24,7 +24,7 @@
       <tr><th>Tool</th><th>Revision</th></tr>
       {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
       {{end}}
-    </table></div>{{else if .BundlesRead}}<p class="hint">No platform tools are installed on this stack yet.</p>{{else}}<p class="hint">Not known right now: the console cannot reach this stack.</p>{{end}}
+    </table></div>{{else if .BundlesRead}}<p class="hint">No platform tools are installed on this workspace yet.</p>{{else}}<p class="hint">Not known right now: the console cannot reach this workspace.</p>{{end}}
   </section>
   <section class="card">
     <h2>Recent install requests</h2>
@@ -37,7 +37,7 @@
 </div>
 <div>
   <section class="card">
-    <h2>Stack details</h2>
+    <h2>Workspace details</h2>
     <dl class="meta">
       <dt>Domain</dt><dd>{{template "stackdomain" .Install}}</dd>
       {{if .Install.BaseDomain}}<dt>New apps</dt><dd>&lt;app&gt;.{{.Install.BaseDomain}}</dd>

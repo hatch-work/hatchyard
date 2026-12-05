@@ -40,7 +40,7 @@
       <button type="submit" name="action" value="upgrade">Try the setup again</button>
     </form>{{end}}{{end}}
     {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}
-    {{if .OtherConnection}}<p class="callout">This app belongs to a different connection to that workspace (another address or operator key), so this install can look at it but not change it or send its values.</p>{{else if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
+    {{if .OtherConnection}}<p class="callout">This app was added through another connection to this workspace, so you can look at it here but not change it or send it values.</p>{{else if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
     {{if $.Refresh}}<p class="hint">This page refreshes every 5 seconds while the app changes.</p>{{end}}
   </section>

@@ -426,6 +426,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 			defer cancel()
 			p.Domains.Record = s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain)
 		}
+		p.Domains.Record = s.forViewer(r, p.Domains.Record)
 	}
 	s.render(w, status, "install_edit", p)
 }

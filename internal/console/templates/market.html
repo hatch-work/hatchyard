@@ -7,22 +7,22 @@
     </div>
   </div>
   <p class="summary">{{.Summary}}</p>
-  <p class="listing-tags">{{if .Category}}<span class="pill pill-plain">{{.Category}}</span>{{end}}<span class="version">v{{.Version}}</span>{{if .Root}}<span class="pill pill-warn">Runs as root</span>{{end}}</p>
+  <p class="listing-tags">{{if .Category}}<span class="pill pill-plain">{{.Category}}</span>{{end}}{{if .Version}}<span class="version">v{{.Version}}</span>{{end}}{{if .Root}}<span class="pill pill-warn">Runs as root</span>{{end}}</p>
   {{if .Needs}}<p class="requires">Needs {{range $i, $n := .Needs}}{{if $i}}, {{end}}{{$n}}{{end}} from your team's credentials</p>{{end}}
   {{if .Parts}}<p class="requires">{{if eq .Kind "template"}}Sets up {{else}}Also installs {{end}}{{range $i, $n := .Parts}}{{if $i}}, {{end}}{{$n}}{{end}}{{if ne .Kind "template"}} for it{{end}}</p>{{end}}
 </article>{{end}}
 
 {{define "content"}}
-<p class="lead">Start a whole stack from a template, or add single apps and platform tools to {{.Install.Name}}. Open any listing to see exactly what it can reach before you install it.</p>
+<p class="lead">Start from a template that sets up everything an app needs, or add single apps and platform tools to {{.Install.Name}}. Open any listing to see exactly what it can reach before you install it.</p>
 
 <section class="market-section" aria-labelledby="templates-h">
 <h2 id="templates-h">Templates</h2>
-<p class="section-lead">A whole stack in one install: starter code in your Git, builds and scans on every push, blue/green deploys, a database, a domain, credentials and AI tools.</p>
+<p class="section-lead">Everything an app needs in one install: starter code in your Git, builds and scans on every push, blue/green deploys, a database, a domain, credentials and AI tools.</p>
 {{if .Templates}}<div class="app-grid">
 {{range .Templates}}{{template "itemcard" .}}
 {{end}}</div>{{else}}<section class="card"><div class="empty">
   <h2>No templates yet</h2>
-  <p>Stack templates are on their way. Until then, start with a building block below.</p>
+  <p>Templates are on their way. Until then, start with a building block below.</p>
 </div></section>{{end}}
 </section>
 
@@ -37,7 +37,7 @@
 
 <section class="market-section" aria-labelledby="platform-h">
 <h2 id="platform-h">Platform</h2>
-<p class="section-lead">Git hosting, builds and deploys for your own code. Installed once per stack, shared by every app.</p>
+<p class="section-lead">Git hosting, builds and deploys for your own code. Installed once per workspace, shared by every app.</p>
 {{if .BundlesRead}}<div class="app-grid">
 {{range .Tools}}<article class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
   <div class="listing-head">
@@ -49,7 +49,7 @@
   </div>
   {{if .Installed}}<p><span class="pill pill-ok">Installed · revision {{.Revision}}</span></p>{{end}}
   <p class="summary">{{.Summary}}</p>
-  <p class="listing-tags"><span class="pill pill-plain">platform</span><span class="version">v{{.Version}}</span>{{if .License}}<span class="version">{{.License}}</span>{{end}}</p>
+  <p class="listing-tags"><span class="pill pill-plain">platform</span>{{if .Version}}<span class="version">v{{.Version}}</span>{{end}}{{if .License}}<span class="version">{{.License}}</span>{{end}}</p>
   {{if .Requires}}<p class="requires">Requires {{.Requires}}</p>{{end}}
   {{if or .SourceURL .DocsURL}}<p class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}</p>{{end}}
   <div class="app-actions">
@@ -87,7 +87,7 @@
 </article>
 {{end}}</div>{{else}}<section class="card">
   <div class="empty">
-    <p>The console cannot read what is installed on this stack right now, so it cannot offer buttons. Try again in a moment.</p>
+    <p>The console cannot read what is installed on this workspace right now, so it cannot offer buttons. Try again in a moment.</p>
   </div>
 </section>{{end}}
 </section>{{end}}

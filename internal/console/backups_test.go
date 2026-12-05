@@ -18,7 +18,7 @@ func TestBackupsPage(t *testing.T) {
 
 	// Not set up: plain words, how to set it up, no buttons.
 	body := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "not set up on this stack yet") || strings.Contains(body, "Restore</button>") {
+	if !strings.Contains(body, "not set up on this workspace yet") || strings.Contains(body, "Restore</button>") {
 		t.Fatalf("not set up page:\n%s", body)
 	}
 
