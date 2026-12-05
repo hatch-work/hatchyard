@@ -10,8 +10,6 @@
   </ul>
 </section>{{else}}<section class="card">
   <div class="empty">
-    <p>You have no workspace of your own yet.{{if .Account.Admin}} Set one up under Hosting.{{else if .TeamAdmin}} If your team already runs one, connect it.{{else}} Ask a team admin to set one up for you.{{end}}</p>
-    {{if .Account.Admin}}<div class="btn-row"><a class="btn btn-arrow" href="/servers">Open Hosting</a></div>
-    {{else if .TeamAdmin}}<div class="btn-row"><a class="btn btn-secondary" href="/installs/new">Connect a workspace</a></div>
-    {{end}}</div>
+    <p>You have no workspace of your own yet. {{template "noworkspace" .}}</p>
+    {{template "noworkspace-act" .}}</div>
 </section>{{end}}{{end}}

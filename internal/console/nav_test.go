@@ -59,7 +59,7 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 	body := f.admin.do("GET", base+"/apps", nil).Body.String()
 	side := between(body, `<aside class="sidebar"`, `</aside>`)
 	ws := between(side, `<nav class="nav-group" aria-label="Workspace">`, `</nav>`)
-	want := []string{"Overview /", "Apps " + base + "/apps", "Marketplace " + base + "/market", "Map " + base + "/map",
+	want := []string{"Overview " + base, "Apps " + base + "/apps", "Marketplace " + base + "/market", "Map " + base + "/map",
 		"Code &amp; builds " + base + "/scans", "Backups " + base + "/backups", "Activity " + base + "/calls"}
 	if got := hrefsIn(ws); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("Workspace group:\n got %q\nwant %q", got, want)
@@ -237,6 +237,85 @@ func TestWorkspaceSettingsAdvancedConnect(t *testing.T) {
 		}
 		if body := b.do("GET", "/installs/"+in+"/edit", nil).Body.String(); strings.Contains(body, `action="/installs"`) {
 			t.Errorf("a %s gets the connect form", name)
+		}
+	}
+}
+
+// Inside a workspace, Overview is that workspace's own overview; elsewhere
+// it is the team's. It is marked current only on the page it links to, and
+// the switcher names a workspace only on a workspace's own pages.
+func TestOverviewItemFollowsTheWorkspace(t *testing.T) {
+	f := newAppTeam(t)
+	base := "/installs/" + f.adminIn
+	overview := func(body string) string {
+		return between(between(body, `<nav class="nav-group" aria-label="Workspace">`, `</nav>`), `<li>`, `</li>`)
+	}
+	switcher := func(body string) string {
+		return between(body, `<span class="switcher-name">`, `</span>`)
+	}
+	cases := []struct {
+		path, link string
+		current    bool
+		name       string
+	}{
+		{base, base, true, "Boss box"},
+		{base + "/apps", base, false, "Boss box"},
+		// With one workspace, every page is inside it, so Overview goes
+		// there; the team's overview is not that page.
+		{"/", base, false, "All workspaces"},
+		{"/credentials", base, false, "All workspaces"},
+	}
+	for _, c := range cases {
+		body := f.admin.do("GET", c.path, nil).Body.String()
+		item := overview(body)
+		if !strings.Contains(item, `href="`+c.link+`"`) {
+			t.Errorf("%s: Overview is %s, want a link to %s", c.path, item, c.link)
+		}
+		if got := strings.Contains(item, `aria-current="page"`); got != c.current {
+			t.Errorf("%s: Overview current = %v, want %v", c.path, got, c.current)
+		}
+		if got := switcher(body); !strings.Contains(got, ">"+c.name+"<") {
+			t.Errorf("%s: the switcher says %s, want %s", c.path, got, c.name)
+		}
+	}
+	// An account with two workspaces is not inside one on the team's
+	// overview: Overview links there and is current.
+	second := newFakeGateway(t, gwKeyB, strings.Repeat("7", 32))
+	f.admin.mustAddInstall("Second box", second.URL(), gwKeyB)
+	body := f.admin.do("GET", "/", nil).Body.String()
+	if item := overview(body); !strings.Contains(item, `href="/" aria-current="page"`) {
+		t.Errorf("the team's overview: Overview is %s", item)
+	}
+	if got := switcher(body); !strings.Contains(got, ">All workspaces<") {
+		t.Errorf("the team's overview: the switcher says %s", got)
+	}
+}
+
+// An account in no team (here a site admin taken off their team) gets no
+// workspace menu at all: no switcher, no Workspace or Team group and no
+// Workspace settings, even though it once connected a workspace.
+func TestNoTeamAccountHasNoWorkspaceMenu(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	siteID := e.addAccount("lone@example.test", "a long test password", true)
+	site := e.browser("192.0.2.170")
+	site.mustSignIn("lone@example.test", "a long test password")
+	site.mustAddInstall("Lone box", g.URL(), gwKeyA)
+	other, _ := joinTeam(t, site, "co-admin@example.test", "admin", "", "192.0.2.171")
+	tok := other.csrf("/team")
+	if rec := other.do("POST", "/team/members/"+itoa(siteID)+"/remove", url.Values{"csrf": {tok}}); rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d %s", rec.Code, rec.Body.String())
+	}
+	site.mustSignIn("lone@example.test", "a long test password")
+	for _, p := range []string{"/", "/admin", "/credentials"} {
+		body := site.do("GET", p, nil).Body.String()
+		if !strings.Contains(body, `<details class="profile">`) {
+			t.Fatalf("%s: not the signed-in layout", p)
+		}
+		for _, bad := range []string{`<details class="switcher"`, `aria-label="Workspace"`, `aria-label="Team"`, "Workspace settings", "Lone box", "/installs/"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s shows %q to an account in no team", p, bad)
+			}
 		}
 	}
 }

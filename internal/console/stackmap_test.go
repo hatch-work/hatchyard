@@ -207,12 +207,12 @@ func TestStackMapPage(t *testing.T) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	// CSP: no scripts, no inline styles, no event handlers, nothing loaded
-	// from another origin (a plain link out, such as Docs, is not loaded).
-	low := strings.ToLower(body)
+	// CSP: no scripts, no inline styles, no event handlers, nothing from
+	// another origin. The one link out allowed is the profile menu's Docs.
+	low := strings.ToLower(withoutDocsLink(body))
 	if strings.Contains(low, "<script") || strings.Contains(low, " style=") || strings.Contains(low, "<style") ||
-		regexp.MustCompile(`\son[a-z]+=`).MatchString(low) || regexp.MustCompile(`(src="|<link[^>]* href=")(https?:)?//`).MatchString(low) {
-		t.Error("the map page has a script, an inline style, a handler or an outside resource")
+		regexp.MustCompile(`\son[a-z]+=`).MatchString(low) || regexp.MustCompile(`(src|href)="(https?:)?//`).MatchString(low) {
+		t.Error("the map page has a script, an inline style, a handler or an outside link")
 	}
 	// No ids and no addresses.
 	for _, secret := range []string{gwInstallID, appID, credID, "127.0.0.1", g.URL(), "203-0-113-7", "203.0.113.7"} {
@@ -381,17 +381,28 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	// The page's own content links nowhere outside and not to the settings
-	// (the menus around it link to Docs and to Workspace settings).
+	// The page links nowhere outside but Docs, and its own content not to
+	// the settings (the profile menu has Workspace settings).
 	content := body[strings.Index(body, `<main`):]
 	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the map shows %q", bad)
 		}
 	}
-	for _, bad := range []string{`href="https://`, `/edit">`} {
-		if strings.Contains(content, bad) {
-			t.Errorf("the map shows %q", bad)
-		}
+	if strings.Contains(withoutDocsLink(body), `href="https://`) {
+		t.Error("the map links outside the console")
 	}
+	if strings.Contains(content, `/edit">`) {
+		t.Error("the map's content links to the settings")
+	}
+}
+
+// docsLink is the profile menu's link to the docs, the one outside link
+// every signed-in page has.
+const docsLink = `href="https://github.com/hatch-work/hatchyard/tree/main/docs"`
+
+// withoutDocsLink is body with the Docs link taken out, so a check for
+// outside links finds any other.
+func withoutDocsLink(body string) string {
+	return strings.ReplaceAll(body, docsLink, "")
 }

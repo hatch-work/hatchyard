@@ -22,7 +22,7 @@
 <aside class="sidebar" aria-label="Main">
   <div class="sidebar-top">{{template "wordmark"}}</div>
   {{if .Nav.Member}}<details class="switcher">
-    <summary><span class="switcher-text"><span class="switcher-label">Workspace</span><span class="switcher-name">{{if .Nav.Stack}}{{.Nav.Stack}}{{else}}All workspaces{{end}}</span></span>{{template "icon" "chevrons"}}</summary>
+    <summary><span class="switcher-text"><span class="switcher-label">Workspace</span><span class="switcher-name">{{if .Install}}{{.Install.Name}}{{else}}All workspaces{{end}}</span></span>{{template "icon" "chevrons"}}</summary>
     <ul class="switcher-list">
       <li><a href="/"{{if eq .Nav.Section "overview"}}{{if not .Install}} aria-current="true"{{end}}{{end}}>All workspaces</a></li>
       {{range .Nav.Switch}}<li><a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}</a></li>
@@ -33,7 +33,7 @@
   {{if .Nav.Member}}{{$b := .Nav.Base}}{{$s := .Nav.Section}}<nav class="nav-group" aria-label="Workspace">
     <p class="nav-label">Workspace</p>
     <ul class="nav">
-      <li><a href="/"{{if eq $s "overview"}} aria-current="page"{{end}}>{{template "icon" "overview"}}Overview</a></li>
+      <li><a href="{{.Nav.Overview}}"{{if .Nav.OverviewCurrent}} aria-current="page"{{end}}>{{template "icon" "overview"}}Overview</a></li>
       <li><a href="{{if $b}}{{$b}}/apps{{else}}/apps{{end}}"{{if eq $s "apps"}} aria-current="page"{{end}}>{{template "icon" "apps"}}Apps</a></li>
       <li><a href="{{if $b}}{{$b}}/market{{else}}/marketplace{{end}}"{{if eq $s "marketplace"}} aria-current="page"{{end}}>{{template "icon" "market"}}Marketplace</a></li>
       <li><a href="{{if $b}}{{$b}}/map{{else}}/map{{end}}"{{if eq $s "map"}} aria-current="page"{{end}}>{{template "icon" "map"}}Map</a></li>
@@ -171,6 +171,13 @@ marketplace pages. */}}
 {{define "verified"}}<span class="badge-verified" title="Reviewed by Hatch Work and shipped inside Hatchyard: the project's own image, pinned by digest, running as its own non-root user."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5l2.4 1.7 2.9-.2.9 2.8 2.4 1.7-.9 2.8.9 2.8-2.4 1.7-.9 2.8-2.9-.2L12 21.5l-2.4-1.7-2.9.2-.9-2.8-2.4-1.7.9-2.8-.9-2.8 2.4-1.7.9-2.8 2.9.2z"/><path d="M8.5 12.2l2.3 2.3 4.7-4.9"/></svg>Verified</span>{{end}}
 
 {{define "check"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>{{end}}
+
+{{/* What someone with no workspace of their own can do about it. */}}
+{{define "noworkspace"}}{{if .Account.Admin}}Set one up under Hosting.{{else if .TeamAdmin}}If your team already runs one, connect it.{{else}}Ask a team admin to set one up for you.{{end}}{{end}}
+
+{{define "noworkspace-act"}}{{if .Account.Admin}}<div class="btn-row"><a class="btn btn-arrow" href="/servers">Open Hosting</a></div>
+    {{else if .TeamAdmin}}<div class="btn-row"><a class="btn btn-secondary" href="/installs/new">Connect a workspace</a></div>
+    {{end}}{{end}}
 
 {{define "stackdomain"}}{{if .Domain}}{{.Domain}}{{else}}No domain yet{{end}}{{end}}
 

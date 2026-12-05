@@ -39,6 +39,11 @@ type navInfo struct {
 	Back   *crumb
 	// Attention lights the bell: the overview found something to look at.
 	Attention bool
+	// Overview is the sidebar's Overview item: the workspace's own overview
+	// inside a workspace, else the team's. OverviewCurrent marks it when
+	// this page is that one.
+	Overview        string
+	OverviewCurrent bool
 }
 
 // crumb is one step of a breadcrumb trail.
@@ -162,6 +167,16 @@ func (s *Server) navFor(name string, p *page) navInfo {
 				n.Switch = append(n.Switch, switchLink{Name: in.Name, Href: "/installs/" + in.ID + sectionSubs[n.Section], Current: in.ID == current})
 			}
 		}
+	}
+	n.Overview = "/"
+	if n.Base != "" {
+		n.Overview = n.Base
+	}
+	switch name {
+	case "home", "overview":
+		n.OverviewCurrent = n.Overview == "/"
+	case "install":
+		n.OverviewCurrent = p.Install != nil && n.Overview == "/installs/"+p.Install.ID
 	}
 	n.Crumbs = s.crumbsFor(name, p, n)
 	if len(n.Crumbs) > 1 {

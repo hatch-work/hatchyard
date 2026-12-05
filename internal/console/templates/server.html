@@ -9,5 +9,4 @@
   {{if .Reason}}<p class="error">{{.Reason}}</p>{{end}}
   {{if .Waiting}}<p class="callout">Setting up a server takes about 15 minutes. This page refreshes every 5 seconds.</p>{{end}}
   {{if not .Deleted}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/servers/{{.ID}}/delete">Delete this server</a></div>{{end}}
-</section>{{end}}
-<div class="btn-row"><a class="btn btn-secondary" href="/servers">Back to your servers</a></div>{{end}}
+</section>{{end}}{{end}}

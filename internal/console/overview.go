@@ -114,7 +114,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF}
+	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, TeamAdmin: st.member.Role == RoleAdmin}
 	if len(ins) == 0 {
 		s.render(w, http.StatusOK, "home", p)
 		return
