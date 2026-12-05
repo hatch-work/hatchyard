@@ -98,7 +98,7 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 			}
 			n.State, n.Tone = "will be created", "warn"
 		}
-		n.TitleText = n.Name + ": " + n.State
+		n.TitleText = n.tooltip()
 	}
 	title := t.Title
 	if title == "" {

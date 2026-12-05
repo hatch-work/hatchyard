@@ -20,6 +20,13 @@ func nodeNamed(m *stackMap, name string) *mapNode {
 	return nil
 }
 
+func nodeTitle(n *mapNode) string {
+	if n == nil {
+		return "(no box)"
+	}
+	return n.TitleText
+}
+
 func hasEdge(m *stackMap, from, to, label string) bool {
 	for _, e := range m.Edges {
 		if e.From == from && e.To == to && e.Label == label {
@@ -53,6 +60,12 @@ func TestTemplatePreviewWebsite(t *testing.T) {
 		}
 		if n.State != state {
 			t.Errorf("%s: state %q, want %q", name, n.State, state)
+		}
+	}
+	// Tools known by count only: the hover gives the count, never "none".
+	for name, want := range map[string]string{"Gitea": "Gitea · already here\n12 AI tools", "Gateway": "Gateway · already here\n"} {
+		if n := nodeNamed(m, name); n == nil || !strings.HasPrefix(n.TitleText, want) || strings.Contains(n.TitleText, "No AI tools") {
+			t.Errorf("%s tooltip %q", name, nodeTitle(n))
 		}
 	}
 	if n := nodeNamed(m, "Gitea"); n != nil && n.Tone != "ok" {

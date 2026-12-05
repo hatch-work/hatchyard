@@ -79,7 +79,7 @@ func TestMapLinksPlatform(t *testing.T) {
 	b := e.browser("192.0.2.150")
 	b.mustSignIn("map@example.test", "a long test password")
 	body := b.do("GET", "/installs/"+id+"/map", nil).Body.String()
-	for _, want := range []string{`href="/installs/` + id + `/open/gitea"`, `href="/installs/` + id + `/open/jenkins"`} {
+	for _, want := range []string{`href="https://gitea.example.com" rel="noreferrer">https://gitea.example.com</a>`, `href="https://jenkins.example.com" rel="noreferrer">https://jenkins.example.com</a>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the map lacks %q", want)
 		}

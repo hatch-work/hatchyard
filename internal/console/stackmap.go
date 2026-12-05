@@ -327,10 +327,6 @@ func scopeLabel(s string) string {
 	return strings.ToUpper(string(r)) + s[size:]
 }
 
-// toolCount is how many AI tools a bundle gives: its Tools only, never a
-// name a scope lists that the bundle does not have.
-func toolCount(b gateway.Bundle) int { return len(b.Tools) }
-
 // setTools gives a node its tool groups and the words that open them.
 func (n *mapNode) setTools(groups []mapToolGroup) {
 	n.ToolGroups = groups
@@ -373,7 +369,7 @@ func buildStackMap(in mapInput) *stackMap {
 	}
 	total := 0
 	for _, b := range in.Bundles {
-		total += toolCount(b)
+		total += len(b.Tools)
 	}
 	m.NoDomain = !in.HasDomain
 
@@ -463,12 +459,8 @@ func buildStackMap(in mapInput) *stackMap {
 		node.Public = info.Public
 		switch {
 		case in.HasDomain && len(info.Full) > 0:
-			for i, u := range info.Full {
-				href := u
-				if i == 0 && len(info.URLs) > 0 {
-					href = info.URLs[0]
-				}
-				node.Open = append(node.Open, mapLink{Href: href, Text: u})
+			for _, u := range info.Full {
+				node.Open = append(node.Open, mapLink{Href: u, Text: u})
 			}
 		case len(info.URLs) > 0:
 			node.Open = []mapLink{{Href: info.URLs[0], Text: "Open " + title}}
@@ -477,7 +469,7 @@ func buildStackMap(in mapInput) *stackMap {
 				node.Addresses = append(node.Addresses, h+" (on your stack's address)")
 			}
 		}
-		node.Tools = toolCount(b)
+		node.Tools = len(b.Tools)
 		node.ToolsText = plural(node.Tools, "AI tool", "AI tools")
 		node.ToolsUnknown = !in.BundlesRead
 		node.setTools(toolGroups(b))
@@ -544,7 +536,7 @@ func buildStackMap(in mapInput) *stackMap {
 		node.Creds, node.CredsNote = a.Creds, a.CredsNote
 		node.ToolsUnknown = !in.BundlesRead
 		if b, ok := tools[a.App.Name]; ok && a.App.Name != "apps" {
-			node.Tools = toolCount(b)
+			node.Tools = len(b.Tools)
 			node.setTools(toolGroups(b))
 			node.ToolsText = plural(node.Tools, "AI tool", "AI tools") + " of its own"
 		} else if _, ok := tools["apps"]; ok {
@@ -580,7 +572,6 @@ func buildStackMap(in mapInput) *stackMap {
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."
 			dn.ToolsText = "None."
-			dn.ToolsUnknown = node.ToolsUnknown
 			dn.Scan = "Not built here: it runs a published image."
 			dn.Links = []string{name + " uses it as " + d.As}
 			m.Nodes = append(m.Nodes, dn)
@@ -603,11 +594,11 @@ func buildStackMap(in mapInput) *stackMap {
 		n.Links = append(n.Links, "Your AI reaches it through the gateway: "+n.ToolsText)
 		gw.Links = append(gw.Links, "Gives your AI "+n.ToolsText+" for "+n.Name)
 	}
-	if t, ok := tools["apps"]; ok && toolCount(t) > 0 {
-		gw.Links = append(gw.Links, "Gives your AI "+plural(toolCount(t), "tool", "tools")+" to see, install and remove apps")
+	if t, ok := tools["apps"]; ok && len(t.Tools) > 0 {
+		gw.Links = append(gw.Links, "Gives your AI "+plural(len(t.Tools), "tool", "tools")+" to see, install and remove apps")
 		// The app tools reach every app without tools of its own: one
 		// managing line each, the label on the first only.
-		label := plural(toolCount(t), "app tool", "app tools")
+		label := plural(len(t.Tools), "app tool", "app tools")
 		for _, n := range appNodes {
 			if n.Tools > 0 || !n.Drawn {
 				continue
@@ -820,6 +811,9 @@ func (n *mapNode) tooltip() string {
 	switch {
 	case n.ToolsUnknown:
 		b.WriteString("\nIts AI tools are not known right now.")
+	case len(n.ToolGroups) == 0 && n.Tools > 0:
+		// Tools known by count only (a template's preview): no names.
+		b.WriteString("\n" + plural(n.Tools, "AI tool", "AI tools"))
 	case len(n.ToolGroups) == 0:
 		b.WriteString("\nNo AI tools of its own.")
 	}

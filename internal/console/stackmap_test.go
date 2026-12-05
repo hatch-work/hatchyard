@@ -282,6 +282,9 @@ func TestStackMapToolsByScope(t *testing.T) {
 	if got, want := nodes["Registry"].TitleText, "Registry · running\nNo AI tools of its own."; got != want {
 		t.Errorf("registry tooltip %q, want %q", got, want)
 	}
+	if nodes["PostgreSQL"].ToolsUnknown {
+		t.Error("a service's tools are never unknown")
+	}
 	if got, want := nodes["PostgreSQL"].TitleText, "PostgreSQL · running\nNo AI tools of its own."; got != want {
 		t.Errorf("dependency tooltip %q, want %q", got, want)
 	}
@@ -338,7 +341,7 @@ func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
 		t.Fatalf("map: %d", rec.Code)
 	}
 	for _, want := range []string{
-		`href="/installs/` + id + `/open/gitea" rel="noreferrer">https://gitea.example.com</a>`,
+		`href="https://gitea.example.com" rel="noreferrer">https://gitea.example.com</a>`,
 		`href="https://status.example.com" rel="noreferrer">https://status.example.com</a>`,
 		"1 removed app is not shown.",
 		"Gitea · running\nRead: gitea.org_list_repos, gitea.repo_get_all_commits\nWrite: gitea.repo_create_file",
