@@ -37,15 +37,12 @@ var templateFS embed.FS
 
 // The console's fonts, Geist and Geist Mono (SIL Open Font License, the
 // licence is static/OFL.txt). Served by the console itself, like the CSS.
+// Beside them, the homepage's "See it work" clip and its poster frame: a
+// real recording of a template install, a pushed change and its blue/green
+// release.
 //
-//go:embed static/geist.woff2 static/geist-mono.woff2
+//go:embed static/geist.woff2 static/geist-mono.woff2 static/hatchyard-demo.webm static/hatchyard-demo.jpg
 var fontFS embed.FS
-
-// The homepage's "See it work" clip and its poster frame: a real recording
-// of a template install, a pushed change and its blue/green release.
-//
-//go:embed static/hatchyard-demo.webm static/hatchyard-demo.jpg
-var demoFS embed.FS
 
 // demoModTime is a fixed time for the demo files' Last-Modified, so
 // conditional requests work although embedded files carry no time.
@@ -410,7 +407,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// The demo clip and its poster. http.ServeContent answers Range
 	// requests, which browsers need to play and seek a video.
 	for file, ctype := range map[string]string{"hatchyard-demo.webm": "video/webm", "hatchyard-demo.jpg": "image/jpeg"} {
-		body, _ := demoFS.ReadFile("static/" + file)
+		body, _ := fontFS.ReadFile("static/" + file)
 		handle("GET /static/"+file, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", ctype)
 			w.Header().Set("Cache-Control", "public, max-age=86400")
