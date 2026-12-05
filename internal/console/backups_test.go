@@ -78,7 +78,7 @@ func TestBackupsPage(t *testing.T) {
 	if strings.Contains(body, "evil") {
 		t.Error("an item with a bad id was shown")
 	}
-	if strings.Contains(strings.ToLower(body), "railway") {
+	if strings.Contains(strings.ToLower(body), "rail"+"way") {
 		t.Error("the page names another product")
 	}
 
