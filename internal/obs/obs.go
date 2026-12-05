@@ -107,6 +107,14 @@ func Setup(o Options) (logger *slog.Logger, shutdown func()) {
 	}
 }
 
+// NewRedactHandler wraps h with the same rules as Setup's logger: secret
+// attrs and secret-looking runs are hidden, and the context's trace ID and
+// attrs are added. Unlike Setup it changes no global state: records are not
+// kept for Recent and nothing is sent to Sentry.
+func NewRedactHandler(h slog.Handler) slog.Handler {
+	return &handler{base: h, inner: h}
+}
+
 // step is one WithAttrs or WithGroup call, replayed when a record's context
 // adds attrs that must sit at the top level.
 type step struct {
@@ -190,18 +198,20 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	nr.AddAttrs(recAttrs...)
 	err := out.Handle(ctx, nr)
 
-	if r.Level >= slog.LevelError {
+	if r.Level >= slog.LevelError && (h.ring != nil || h.sink != nil) {
 		flat := map[string]string{}
 		flatten(flat, "", fromCtx)
 		maps.Copy(flat, h.pre)
 		flatten(flat, h.prefix, recAttrs)
-		h.ring.add(Record{
-			Time:      r.Time,
-			Component: h.component,
-			Message:   nr.Message,
-			TraceID:   traceID,
-			Attrs:     flat,
-		})
+		if h.ring != nil {
+			h.ring.add(Record{
+				Time:      r.Time,
+				Component: h.component,
+				Message:   nr.Message,
+				TraceID:   traceID,
+				Attrs:     flat,
+			})
+		}
 		if h.sink != nil {
 			h.sink.send(h.sink.event(sentry.LevelError, nr.Message, traceID, flat))
 		}

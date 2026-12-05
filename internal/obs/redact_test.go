@@ -1,6 +1,7 @@
 package obs
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -122,5 +123,30 @@ func TestScrubURLCredentials(t *testing.T) {
 	// A URL with no password is left alone.
 	if s := "https://git.example.com/acme/shop.git"; scrubSecrets(s) != s {
 		t.Fatalf("plain URL changed: %q", scrubSecrets(s))
+	}
+}
+
+// NewRedactHandler applies the same rules to any handler: secret-named
+// attrs, long secret-looking runs in messages, and the ctx trace ID, without
+// touching the ring of recent errors.
+func TestNewRedactHandler(t *testing.T) {
+	var out strings.Builder
+	before := len(Recent())
+	l := slog.New(NewRedactHandler(slog.NewTextHandler(&out, nil))).With("api_key", "s3cr3t-with")
+	ctx := WithTrace(context.Background(), "4bf92f3577b34da6a3ce929d0e0e4736")
+	l.ErrorContext(ctx, "failed with "+strings.Repeat("ab12", 10), "password", "hunter2", "path", "/x")
+	got := out.String()
+	for _, secret := range []string{"hunter2", "s3cr3t", strings.Repeat("ab12", 10)} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("%q reached the output: %s", secret, got)
+		}
+	}
+	for _, want := range []string{"password=[hidden]", "api_key=[hidden]", "path=/x", "trace_id=4bf92f3577b34da6a3ce929d0e0e4736"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("output lacks %q: %s", want, got)
+		}
+	}
+	if len(Recent()) != before {
+		t.Fatal("a redact-only handler filled the ring of recent errors")
 	}
 }

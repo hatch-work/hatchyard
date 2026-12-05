@@ -2,6 +2,7 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -243,5 +244,48 @@ func TestServerErrorPageLogsError(t *testing.T) {
 	serve(h, httptest.NewRequest("GET", testPublicURL+"/missing", nil))
 	if errs := linesAt(logLines(t, out), "ERROR"); len(errs) != 0 {
 		t.Fatalf("a 404 logged an error: %s", out.String())
+	}
+}
+
+// Without an obs logger, the plain text logger on Config.Log still hides
+// secret-named attributes.
+func TestFallbackLoggerRedacts(t *testing.T) {
+	var buf bytes.Buffer
+	l := consoleLogger(Config{Log: &buf})
+	l.ErrorContext(context.Background(), "a call failed", "token", "hunter2-token-value")
+	if strings.Contains(buf.String(), "hunter2") || !strings.Contains(buf.String(), "token=[hidden]") {
+		t.Fatalf("log: %s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "component=console") {
+		t.Fatalf("log lacks the component: %s", buf.String())
+	}
+}
+
+// The setup notice never names the admin's email.
+func TestSetupNoticeHasNoEmail(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	if err := e.srv.PrepareSetup(); err != nil {
+		t.Fatal(err)
+	}
+	if !setupLine.MatchString(e.log.String()) || strings.Contains(e.log.String(), "admin@example.test") {
+		t.Fatalf("log: %s", e.log.String())
+	}
+}
+
+// A long Origin header is cut to 200 bytes in the log.
+func TestRefusedOriginIsCapped(t *testing.T) {
+	e, out := newObsEnv(t, "")
+	r := httptest.NewRequest("POST", testPublicURL+"/signin", strings.NewReader("csrf=x"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "https://"+strings.Repeat("x", 5000)+".example.com")
+	if rec := serve(e.h, r); rec.Code != http.StatusForbidden {
+		t.Fatalf("status %d", rec.Code)
+	}
+	warns := linesAt(logLines(t, out), "WARN")
+	if len(warns) != 1 {
+		t.Fatalf("Warn lines = %d", len(warns))
+	}
+	if o, _ := warns[0]["origin"].(string); len(o) != maxLoggedOrigin || !strings.HasPrefix(o, "https://xxx") {
+		t.Fatalf("logged origin is %d bytes", len(o))
 	}
 }

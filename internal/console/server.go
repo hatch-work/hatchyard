@@ -92,7 +92,7 @@ type Config struct {
 	Now func() time.Time
 	// Log receives the one-time setup token notice, as plain lines. Never
 	// passwords, session ids or keys. Without Logger, the console's log
-	// records are written to it too, as text.
+	// records are written to it too, as text with secrets hidden.
 	Log io.Writer
 	// Logger receives the console's log records: the logger from obs.Setup,
 	// which hides secrets, keeps recent errors and reports them. nil means
@@ -316,14 +316,14 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// consoleLogger is cfg.Logger, or a text logger on cfg.Log, or a logger that
-// writes nothing.
+// consoleLogger is cfg.Logger, or a text logger on cfg.Log that hides
+// secrets by the same rules as obs, or a logger that writes nothing.
 func consoleLogger(cfg Config) *slog.Logger {
 	switch {
 	case cfg.Logger != nil:
 		return cfg.Logger
 	case cfg.Log != nil:
-		return slog.New(slog.NewTextHandler(cfg.Log, nil)).With("component", "console")
+		return slog.New(obs.NewRedactHandler(slog.NewTextHandler(cfg.Log, nil))).With("component", "console")
 	default:
 		return slog.New(slog.DiscardHandler)
 	}
@@ -387,9 +387,10 @@ func (s *Server) PrepareSetup() error {
 		return err
 	}
 	// The token goes to the notice writer as it is: a log record would hide
-	// it, and the operator needs to read it.
+	// it, and the operator needs to read it. These are the only lines the
+	// console writes outside its logger. The admin's email is not printed.
 	fmt.Fprintf(s.notice, "Console setup token (shown once): %s\n", tok)
-	fmt.Fprintf(s.notice, "Open %s/setup, paste the token and choose a password for %s. A restart before then makes a new token.\n", s.publicURL, s.adminEmail)
+	fmt.Fprintf(s.notice, "Open %s/setup, paste the token and choose a password for the admin account. A restart before then makes a new token.\n", s.publicURL)
 	return nil
 }
 
@@ -695,7 +696,7 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 // are public addresses.
 func (s *Server) formRefusal(r *http.Request, st *reqState) (reason string, args []any) {
 	if !s.sameOrigin(r) {
-		return "origin", []any{"origin", r.Header.Get("Origin"), "expected_origin", s.origin, "sec_fetch_site", r.Header.Get("Sec-Fetch-Site")}
+		return "origin", []any{"origin", capLen(r.Header.Get("Origin"), maxLoggedOrigin), "expected_origin", s.origin, "sec_fetch_site", capLen(r.Header.Get("Sec-Fetch-Site"), maxLoggedOrigin)}
 	}
 	if r.ParseForm() != nil {
 		return "form", nil
@@ -704,6 +705,18 @@ func (s *Server) formRefusal(r *http.Request, st *reqState) (reason string, args
 		return "csrf", nil
 	}
 	return "", nil
+}
+
+// maxLoggedOrigin caps a request's Origin header in the log: the client
+// chooses it, and it could be long.
+const maxLoggedOrigin = 200
+
+// capLen is s cut to at most n bytes.
+func capLen(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }
 
 // sameOrigin refuses a request whose Origin (when the browser sends one) is
