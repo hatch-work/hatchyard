@@ -191,4 +191,10 @@ CREATE TABLE backup_status (
   reported_at TEXT NOT NULL
 );
 `,
+	`
+-- A bundle's grant-only scopes (scopes with no tools, such as
+-- registry:push). The scopes table holds one row per tool, so these had
+-- no row and were lost when the gateway restarted.
+ALTER TABLE bundles ADD COLUMN grant_only_json TEXT NOT NULL DEFAULT '[]';
+`,
 }

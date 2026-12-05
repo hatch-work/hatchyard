@@ -227,8 +227,17 @@ func (s *Store) PutBundle(b model.Bundle) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO bundles (name, revision, registered_at) VALUES (?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET revision = excluded.revision, registered_at = excluded.registered_at`, b.Name, b.Revision, now()); err != nil {
+	grantOnly := b.GrantOnly
+	if grantOnly == nil {
+		grantOnly = []string{}
+	}
+	grantOnlyJSON, err := json.Marshal(grantOnly)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO bundles (name, revision, registered_at, grant_only_json) VALUES (?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET revision = excluded.revision, registered_at = excluded.registered_at, grant_only_json = excluded.grant_only_json`,
+		b.Name, b.Revision, now(), string(grantOnlyJSON)); err != nil {
 		return fmt.Errorf("bundle %q: %w", b.Name, err)
 	}
 	if _, err := tx.Exec(`DELETE FROM tools WHERE bundle = ?`, b.Name); err != nil {
@@ -275,18 +284,29 @@ func (s *Store) DeleteBundle(name string) error {
 
 // ListBundles returns every bundle with its tools (ordered by name) and scopes.
 func (s *Store) ListBundles() ([]model.Bundle, error) {
-	rows, err := s.db.Query(`SELECT name, revision FROM bundles ORDER BY name`)
+	rows, err := s.db.Query(`SELECT name, revision, grant_only_json FROM bundles ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	var out []model.Bundle
 	for rows.Next() {
 		var b model.Bundle
-		if err := rows.Scan(&b.Name, &b.Revision); err != nil {
+		var grantOnly string
+		if err := rows.Scan(&b.Name, &b.Revision, &grantOnly); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		if err := json.Unmarshal([]byte(grantOnly), &b.GrantOnly); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("bundle %q: grant-only scopes: %w", b.Name, err)
+		}
+		if len(b.GrantOnly) == 0 {
+			b.GrantOnly = nil
+		}
 		b.Scopes = map[string][]string{}
+		for _, sc := range b.GrantOnly {
+			b.Scopes[sc] = []string{}
+		}
 		out = append(out, b)
 	}
 	rows.Close()

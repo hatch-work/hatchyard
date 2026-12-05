@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,8 +35,8 @@ func TestOpenCreatesSchemaAndIsIdempotent(t *testing.T) {
 	}
 	defer s2.Close()
 	v, err := s2.SchemaVersion()
-	if err != nil || v != 10 {
-		t.Fatalf("schema version = %d, %v; want 10", v, err)
+	if err != nil || v != 11 {
+		t.Fatalf("schema version = %d, %v; want 11", v, err)
 	}
 }
 
@@ -119,6 +120,34 @@ func TestPutBundleReplacesToolsAndScopes(t *testing.T) {
 	bundles, _ = s.ListBundles()
 	if len(bundles) != 0 {
 		t.Fatalf("after delete = %v", bundles)
+	}
+}
+
+// A grant-only scope has no tool rows; it must survive a reload (a
+// gateway restart), or keys with that grant can no longer be made.
+func TestPutBundleKeepsGrantOnlyScopes(t *testing.T) {
+	s := open(t)
+	b := model.Bundle{Name: "registry", Revision: 5, Scopes: map[string][]string{"push": {}}, GrantOnly: []string{"push"}}
+	if err := s.PutBundle(b); err != nil {
+		t.Fatal(err)
+	}
+	bundles, err := s.ListBundles()
+	if err != nil || len(bundles) != 1 {
+		t.Fatalf("bundles = %v, %v", bundles, err)
+	}
+	got := bundles[0]
+	if !slices.Equal(got.GrantOnly, []string{"push"}) {
+		t.Fatalf("grant only = %v", got.GrantOnly)
+	}
+	if tools, ok := got.Scopes["push"]; !ok || len(tools) != 0 {
+		t.Fatalf("scopes = %v", got.Scopes)
+	}
+	// Registered again without it: gone.
+	if err := s.PutBundle(model.Bundle{Name: "registry", Revision: 6}); err != nil {
+		t.Fatal(err)
+	}
+	if bundles, _ := s.ListBundles(); len(bundles[0].GrantOnly) != 0 || len(bundles[0].Scopes) != 0 {
+		t.Fatalf("after re-register = %+v", bundles[0])
 	}
 }
 
