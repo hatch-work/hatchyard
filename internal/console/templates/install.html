@@ -44,7 +44,7 @@
       {{end}}<dt>Added</dt><dd>{{.Install.Added}}</dd>
       <dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>
     </dl>
-    {{if .Install.IPBased}}<p class="hint">This stack's addresses are made from its server's IP address. <a href="/installs/{{.Install.ID}}/edit">Add your own domain</a> so they do not show it.</p>{{end}}
+    {{if .Install.IPBased}}<p class="hint">This workspace has no domain of its own yet, so its addresses are not shown. <a href="/installs/{{.Install.ID}}/edit">Add your own domain</a> to show them.</p>{{end}}
     {{template "techdetails" .}}
     <div class="card-foot">
       <a class="btn btn-secondary" href="/installs/{{.Install.ID}}/edit">Settings</a>

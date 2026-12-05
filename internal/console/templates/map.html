@@ -1,7 +1,7 @@
 {{define "actions"}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
 {{define "content"}}
 <p class="lead">How the parts of {{.Install.Name}} fit together: where your AI connects, the platform tools that build and deploy your code, and the apps with what each brings along.</p>
-{{with .Map}}{{if .NoDomain}}<p class="hint">This stack&#39;s address is made from its server&#39;s IP, so full addresses are not shown here. They appear once the stack has a domain of its own.</p>{{end}}
+{{with .Map}}{{if .NoDomain}}<p class="hint">This workspace has no domain of its own yet, so full addresses are not shown here. They appear once it has one.</p>{{end}}
 {{template "mapsvg" .}}
 {{if .RemovedText}}<p class="hint">{{.RemovedText}}</p>{{end}}
 

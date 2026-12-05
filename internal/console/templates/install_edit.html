@@ -30,8 +30,8 @@
     <button type="submit" class="btn-secondary">Save the base domain</button>
   </form>
   {{$verified := .BaseVerified}}{{with .Record}}<h3>The DNS records it needs</h3>
-  {{if $verified}}<p class="callout callout-ok">{{.Host}} is checked: it is yours and points at this server. New apps also get &lt;app&gt;.{{.Host}}.</p>{{else}}<p class="callout callout-warn">Not in use yet: new apps get a name under {{.Host}} only once both records below are checked.</p>{{end}}
-  <p>The wildcard record sends every name under {{.Host}} to the server. Its value is the server's IP address: it is shown here, to admins and developers only, because the record cannot be made without it. The TXT record holds your team's token and proves the domain is yours. Each app's certificate is issued once its name resolves here; port 80 must be open for that.</p>
+  {{if $verified}}<p class="callout callout-ok">{{.Host}} is checked: it is yours and points at this workspace. New apps also get &lt;app&gt;.{{.Host}}.</p>{{else}}<p class="callout callout-warn">Not in use yet: new apps get a name under {{.Host}} only once both records below are checked.</p>{{end}}
+  <p>The wildcard record sends every name under {{.Host}} to this workspace. Its value is this workspace's address: it is shown here, to admins and developers only, because the record cannot be made without it. The TXT record holds your team's token and proves the domain is yours. Each app's certificate is issued once its name resolves here; port 80 must be open for that.</p>
   <div class="table-wrap"><table>
     <tr><th>Type</th><th>Name</th><th>Value</th>{{if .Checked}}<th>Found</th>{{end}}</tr>
     <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td>{{if .Checked}}<td>{{if .AOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>

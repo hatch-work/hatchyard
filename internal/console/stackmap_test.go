@@ -374,7 +374,7 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 		t.Fatalf("map: %d", rec.Code)
 	}
 	for _, want := range []string{
-		"This stack&#39;s address is made from its server&#39;s IP, so full addresses are not shown here. They appear once the stack has a domain of its own.",
+		"This workspace has no domain of its own yet, so full addresses are not shown here. They appear once it has one.",
 		`href="/installs/` + id + `/open/gitea" rel="noreferrer">Open Gitea</a>`,
 	} {
 		if !strings.Contains(body, want) {

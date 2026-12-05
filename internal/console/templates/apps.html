@@ -1,6 +1,6 @@
 {{define "actions"}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
 {{define "content"}}
-<p class="lead">The apps installed on {{.Install.Name}} from the marketplace. Each runs in its own space on the server, with its own address.</p>
+<p class="lead">The apps installed on {{.Install.Name}} from the marketplace. Each runs in its own space, with its own address.</p>
 <section class="card">
   {{if .Apps}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>App</th><th>State</th><th>Address</th><th>Last change</th></tr>

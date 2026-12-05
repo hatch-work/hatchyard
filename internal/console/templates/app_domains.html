@@ -2,7 +2,7 @@
 {{with .Domains}}<div class="cols">
 <div>
   <section class="card">
-    <div class="card-head"><div><h2>Domains</h2><p class="card-sub">Every name {{$.App.Name}} answers at. Certificates are issued automatically by Let's Encrypt for each name that points at the server.</p></div></div>
+    <div class="card-head"><div><h2>Domains</h2><p class="card-sub">Every name {{$.App.Name}} answers at. Certificates are issued automatically by Let's Encrypt for each name that points at this workspace.</p></div></div>
     {{if .Hosts}}<div class="table-wrap"><table>
       <tr><th>Domain</th><th>Certificate</th><th></th></tr>
       {{range .Hosts}}<tr><td>{{if .Live}}<a href="{{.URL}}" rel="noreferrer">{{.Host}}</a>{{else}}{{.Host}}{{end}}{{if .Own}} <span class="pill pill-neutral pill-plain">your domain</span>{{end}}</td>
@@ -14,7 +14,7 @@
         </form>{{end}}</td></tr>
       {{end}}
     </table></div>{{else}}<p class="hint">None yet. The app gets its names once it is running.</p>{{end}}
-    <p class="hint">A certificate usually arrives within a few minutes of the name pointing at the server. If it keeps waiting, check that the name's DNS points only at the server and that port 80 is open to the internet: Let's Encrypt checks the name over port 80. Certificates are checked again at most every 10 minutes.</p>
+    <p class="hint">A certificate usually arrives within a few minutes of the name pointing at this workspace. If it keeps waiting, check that the name's DNS points only at this workspace and that port 80 is open to the internet: Let's Encrypt checks the name over port 80. Certificates are checked again at most every 10 minutes.</p>
   </section>
   {{if .Removing}}<section class="card">
     <h2>Being removed</h2>
@@ -35,7 +35,7 @@
 <div>
   {{if .CanEdit}}<section class="card">
     <h2>Add a domain</h2>
-    <p>Use a name you own, such as status.example.org or example.org. It goes to the app's first public address. A stack may add up to 10 domains a day, and one name may be added or removed up to 3 times a day, because Let's Encrypt limits how many certificates one server may ask for.</p>
+    <p>Use a name you own, such as status.example.org or example.org. It goes to the app's first public address. A workspace may add up to 10 domains a day, and one name may be added or removed up to 3 times a day, because Let's Encrypt limits how many certificates one address may ask for.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains" class="form" autocomplete="off">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <div class="field">
@@ -47,8 +47,8 @@
     </form>
   </section>
   {{with .Record}}<section class="card">
-    <h2>Point {{.Host}} at the server</h2>
-    <p>Create {{if .Verified}}this record{{else}}these records{{end}} at your DNS provider, then check {{if .Verified}}it{{else}}them{{end}} here. The A record's value is the server's IP address: it is shown here, to admins and developers only, because the record cannot be made without it.{{if not .Verified}} The TXT record holds your team's token and proves the name is yours.{{end}}</p>
+    <h2>Point {{.Host}} at this workspace</h2>
+    <p>Create {{if .Verified}}this record{{else}}these records{{end}} at your DNS provider, then check {{if .Verified}}it{{else}}them{{end}} here. The A record's value is this workspace's address: it is shown here, to admins and developers only, because the record cannot be made without it.{{if not .Verified}} The TXT record holds your team's token and proves the name is yours.{{end}}</p>
     <div class="table-wrap"><table>
       <tr><th>Type</th><th>Name</th><th>Value</th>{{if .Checked}}<th>Found</th>{{end}}</tr>
       <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td>{{if .Checked}}<td>{{if .AOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>

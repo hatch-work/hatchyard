@@ -15,7 +15,7 @@
     <summary>Remove this install</summary>
     <form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/remove" class="form">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <p class="help">ArgoCD stops deploying it and its space on the server is removed. The repository stays in Gitea: it is your code.</p>
+      <p class="help">ArgoCD stops deploying it and its space in the workspace is removed. The repository stays in Gitea: it is your code.</p>
       <label class="check"><input type="checkbox" name="purge" value="1"> Also delete its data now, instead of keeping it for a week</label>
       <div class="field"><label for="confirm">Type {{.Tmpl.InstallName}} to confirm</label><input id="confirm" type="text" name="confirm" required></div>
       <div class="btn-row"><button type="submit" class="btn-danger">Remove {{.Tmpl.InstallName}}</button></div>

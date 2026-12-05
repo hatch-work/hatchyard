@@ -1,5 +1,5 @@
 {{define "content"}}
-<p class="lead">{{.Recipe.Summary}} It runs on {{.Install.Name}} with its own address, and the installer agent on the server sets it up.</p>
+<p class="lead">{{.Recipe.Summary}} It runs on {{.Install.Name}} with its own address, and the workspace sets it up for you.</p>
 <section class="card card-narrow">
 <form method="post" action="/installs/{{.Install.ID}}/apps" class="form" autocomplete="off">
   <input type="hidden" name="csrf" value="{{.CSRF}}">

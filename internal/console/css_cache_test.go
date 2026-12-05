@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -26,5 +27,39 @@ func TestStylesheetAddressChangesWithItsBytes(t *testing.T) {
 	e.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testPublicURL+"/static/app.css", nil))
 	if rec.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("plain stylesheet address is cached: %q", rec.Header().Get("Cache-Control"))
+	}
+}
+
+// The sidebar's items follow Hatch's: the accent background on hover with
+// a short transition that stops under reduced motion, the current page
+// highlighted, and a clear focus ring. The stylesheet colours nothing but
+// status and charts: no blue badge.
+func TestStylesheetSidebarStates(t *testing.T) {
+	e := newEnv(t, "admin@example.com")
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testPublicURL+"/static/app.css", nil))
+	css := rec.Body.String()
+	for _, want := range []string{
+		`.nav a:hover { background: var(--sidebar-accent);`,
+		`.nav a[aria-current="page"] { background: var(--sidebar-accent);`,
+		`transition: background-color var(--duration-fast)`,
+		`.nav a:focus-visible { outline: 2px solid var(--foreground); outline-offset: -2px;`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("the stylesheet lacks %q", want)
+		}
+	}
+	motion := regexp.MustCompile(`(?s)@media \(prefers-reduced-motion: reduce\) \{[^@]*?\*, \*::before, \*::after \{ transition: none !important; \}`)
+	if !motion.MatchString(css) {
+		t.Error("transitions keep running under prefers-reduced-motion")
+	}
+	for _, rule := range []string{".badge-verified {", ".pill-info::before {"} {
+		i := strings.Index(css, rule)
+		if i < 0 {
+			t.Fatalf("the stylesheet lacks %q", rule)
+		}
+		if block := css[i : i+strings.Index(css[i:], "}")]; strings.Contains(block, "--info") {
+			t.Errorf("%s is coloured blue", rule)
+		}
 	}
 }

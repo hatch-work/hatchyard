@@ -113,7 +113,7 @@ func TestAppPageSaysWhatItCanAccess(t *testing.T) {
 	}
 	// Postgres: verified, not public, read-only, its own uid.
 	body = a.do("GET", "/installs/"+id+"/market/postgres", nil).Body.String()
-	for _, want := range []string{"badge-verified", "no, only reachable inside the stack", "Read-only filesystem", "Runs as uid 999",
+	for _, want := range []string{"badge-verified", "no, only reachable inside the workspace", "Read-only filesystem", "Runs as uid 999",
 		"None. It asks for no keys or passwords of yours.", "has no screen of its own"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the postgres page lacks %q", want)

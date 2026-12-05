@@ -1,4 +1,4 @@
-{{define "lead"}}<p class="lead">Sign in to manage your stacks, apps and credentials.</p>{{end}}
+{{define "lead"}}<p class="lead">Sign in to manage your workspaces, apps and credentials.</p>{{end}}
 {{define "content"}}<form method="post" action="/signin" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">
