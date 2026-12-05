@@ -1,0 +1,62 @@
+#!/bin/sh
+# Refuses a push that could publish something private. See CLAUDE.md.
+# Install: cp .githooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+#
+# For every ref pushed it checks:
+#   - only main and vX.Y.Z tags are pushed;
+#   - every new commit's author and committer use a noreply address;
+#   - no private pattern is in the pushed tree, or in any line a new commit adds.
+# Private patterns are read from ~/.hatch/private-patterns.txt (outside the
+# repository); the push is refused if that file is missing.
+set -u
+url=$2
+patterns="$HOME/.hatch/private-patterns.txt"
+zero=0000000000000000000000000000000000000000
+fail=0
+
+say() { echo "pre-push: $*" >&2; }
+
+if [ ! -s "$patterns" ]; then
+	say "refusing: $patterns is missing, so the private-pattern check cannot run."
+	exit 1
+fi
+
+# What the remote already has; new commits are everything past it.
+remote_main=$(git ls-remote "$url" refs/heads/main 2>/dev/null | cut -f1)
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ "$local_sha" = "$zero" ] && { say "refusing to delete $remote_ref."; fail=1; continue; }
+	case "$remote_ref" in
+	refs/heads/main) ;;
+	refs/tags/v[0-9]*.[0-9]*.[0-9]*) ;;
+	*) say "refusing to push $remote_ref: only main and vX.Y.Z tags are pushed (CLAUDE.md)."; fail=1; continue ;;
+	esac
+
+	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha" 2>/dev/null; then
+		range="$remote_sha..$local_sha"
+	elif [ -n "$remote_main" ] && git cat-file -e "$remote_main" 2>/dev/null; then
+		range="$remote_main..$local_sha"
+	else
+		range="$local_sha"
+	fi
+
+	bad=$(git log --format='%h %ae %ce' "$range" | awk '{
+		for (i = 2; i <= 3; i++) if ($i !~ /@users\.noreply\.github\.com$/ && $i != "noreply@github.com" && $i != "noreply@anthropic.com") { print $1 " " $i; break }
+	}')
+	if [ -n "$bad" ]; then
+		say "refusing $remote_ref: these commits use an email address that is not a noreply address:"
+		echo "$bad" | sed 's/^/  /' >&2
+		fail=1
+	fi
+
+	if git grep -qIE -f "$patterns" "$local_sha" -- . 2>/dev/null; then
+		say "refusing $remote_ref: a private pattern is in the files being pushed. Run: git grep -nIE -f ~/.hatch/private-patterns.txt $local_sha"
+		fail=1
+	fi
+	if git log -p --format= "$range" | grep '^+' | grep -qIE -f "$patterns"; then
+		say "refusing $remote_ref: a commit being pushed adds a line with a private pattern (it would stay in history)."
+		fail=1
+	fi
+done
+
+exit $fail
