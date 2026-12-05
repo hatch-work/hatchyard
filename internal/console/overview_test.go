@@ -121,7 +121,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 		"Needs attention", "yard/alpha-web", "yard/bravo-api", "yard/charlie-web",
 		"A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
 		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha is waiting for its setup.",
-		"gitea.repo_create_file", "AI key claude-laptop", "connected a stack", "lead@example.test",
+		"gitea.repo_create_file", "AI key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
 		// The charts: three stacks of one running app and one waiting for
 		// setup; today each built two repositories, both failed or blocked.
 		`aria-label="App health: 3 running, 0 starting, 3 waiting for setup, 0 failing. 50% healthy."`,
@@ -134,7 +134,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 		}
 	}
 	// No number tiles and no long tables: those are on each workspace's pages.
-	for _, gone := range []string{`class="stat"`, `class="stats"`, "<table>", `class="pager"`, "Add the readme"} {
+	for _, gone := range []string{`class="stat"`, `class="stats"`, "<table>", `class="pager"`, "Add the readme", "<small>lead@example.test", "a stack", "server"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("the overview still has %q", gone)
 		}
@@ -215,7 +215,9 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	body = a.do("GET", "/?repo=yard/alpha-api", nil).Body.String()
 	// (yard/alpha-web is still a choice in the filter's list.)
 	if !strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
-		!strings.Contains(body, "<title>Today: 0 passed, 1 failed or blocked</title>") {
+		!strings.Contains(body, "<title>Today: 0 passed, 1 failed or blocked</title>") ||
+		// Apps belong to no repository: the ring still counts all of them.
+		!strings.Contains(body, `aria-label="App health: 3 running, 0 starting, 3 waiting for setup, 0 failing. 50% healthy."`) {
 		t.Error("the repository filter does not keep to yard/alpha-api")
 	}
 	// An unknown filter value is ignored, not reflected.
@@ -335,10 +337,10 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 		t.Error("the contributor sees the AI call's target or key")
 	}
 	// People: a contributor sees only their own actions, and no admin's.
-	if !strings.Contains(adminBody, "invited someone to the team") || !strings.Contains(adminBody, "lead@example.test") {
+	if !strings.Contains(adminBody, "invited someone to the team") || !strings.Contains(adminBody, "<small>Lead · ") {
 		t.Error("the admin does not see the team's activity")
 	}
-	if strings.Contains(conBody, "invited someone") || strings.Contains(conBody, "connected a stack") || strings.Contains(conBody, "dev@example.test") {
+	if strings.Contains(conBody, "invited someone") || strings.Contains(conBody, "connected a workspace") || strings.Contains(conBody, "dev@example.test") {
 		t.Error("the contributor sees a teammate's activity or email")
 	}
 	if !strings.Contains(conBody, "You can look at all of it") {

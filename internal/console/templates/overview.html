@@ -33,7 +33,7 @@
 <section class="card" id="attention" aria-labelledby="h-attn">
   <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Failed builds, blocked scans, unhealthy deploys, apps waiting for setup{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
   {{if .Attention}}<ul class="attn-list">
-    {{range .Attention}}<li><span class="pill pill-icon pill-{{.Tone}}">{{if eq .Tone "bad"}}{{template "icon" "fail"}}Fix{{else}}{{template "icon" "setup"}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
+    {{range .Attention}}<li><span class="pill pill-icon pill-{{.Tone}}">{{if eq .Tone "bad"}}{{template "icon" "fail"}}Fix{{else}}{{template "icon" "alert"}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
     {{end}}
   </ul>{{else}}<p class="chart-empty">Nothing needs your attention right now.</p>{{end}}
 </section>

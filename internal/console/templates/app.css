@@ -874,7 +874,7 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .attn-list .btn { height: 2rem; padding: 0 0.625rem; }
 .pill-icon::before { display: none; }
 .pill-icon .icon { width: 12px; height: 12px; }
-.pill-icon.pill-warn .icon { color: #f18a59; }
+.pill-icon.pill-warn .icon { color: #fbb315; }
 .see-all { font-size: var(--text-compact); color: var(--muted-foreground); white-space: nowrap; }
 .see-all:hover { color: var(--foreground); }
 .ov-charts, .ov-lists { display: grid; gap: 1.25rem; margin: 0 0 1.25rem; align-items: start; }
@@ -898,7 +898,6 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .chart-empty { color: var(--muted-foreground); margin: 0; padding: 1.5rem 0; }
 .donut-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; }
 .donut { flex: none; }
-.donut-track { fill: none; stroke: var(--muted); stroke-width: 14; }
 .donut-arc { fill: none; stroke: var(--seg); stroke-width: 14; }
 .donut-value { fill: var(--foreground); font-size: 22px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .donut-note { fill: var(--muted-foreground); font-size: 10px; }

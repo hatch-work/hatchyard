@@ -231,9 +231,13 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: "The blue/green switch of " + d.Name + " failed on " + sr.In.Name + "."})
 			}
 		}
+		// Apps belong to no repository: the ring counts them all, and only
+		// their attention rows keep to a repository filter.
+		for _, a := range sn.Apps {
+			appStates[a.State]++
+		}
 		if v.Repo == "" {
 			for _, a := range sn.Apps {
-				appStates[a.State]++
 				if !appNeedsAttention(a.State) {
 					continue
 				}
@@ -335,6 +339,7 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 	if err != nil {
 		return false
 	}
+	ins = s.dedupeStacks(ins, a.ID)
 	for _, in := range ins {
 		if c, err := s.store.OverviewCache(in.ID); err == nil && snapNeedsAttention(decodeSnap(c.Body)) {
 			return true
@@ -407,21 +412,21 @@ func callWords(status string) string {
 
 // peopleActions are the console audit rows the overview shows, in words.
 var peopleActions = map[string]string{
-	"install_added":                "connected a stack",
-	"install_removed":              "removed a stack from the console",
-	"install_renamed":              "renamed a stack",
-	"install_request_queued":       "asked a stack to add or remove a tool",
-	"install_base_domain":          "set a stack's base domain",
-	"install_base_domain_verified": "checked a stack's base domain",
+	"install_added":                "connected a workspace",
+	"install_removed":              "removed a workspace from the console",
+	"install_renamed":              "renamed a workspace",
+	"install_request_queued":       "asked a workspace to add or remove a tool",
+	"install_base_domain":          "set a workspace's base domain",
+	"install_base_domain_verified": "checked a workspace's base domain",
 	"app_created":                  "installed an app",
-	"app_request_queued":           "asked a stack to change an app",
+	"app_request_queued":           "asked a workspace to change an app",
 	"app_setup_opened":             "opened an app's setup page",
 	"app_credentials_changed":      "changed an app's credentials",
 	"app_forgotten":                "cleared a removed app",
 	"key_created":                  "made a key for an AI",
 	"key_revoked":                  "revoked an AI key",
-	"order_created":                "ordered a server",
-	"order_deleted":                "deleted a server",
+	"order_created":                "set up a workspace",
+	"order_deleted":                "removed a workspace",
 	"team_invite_created":          "invited someone to the team",
 	"member_role_changed":          "changed someone's role",
 	"member_removed":               "removed someone from the team",
@@ -482,7 +487,7 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 		if stack != "" && name != stack {
 			continue
 		}
-		who := emails[a.AccountID]
+		who := personName(emails[a.AccountID])
 		if readOnly {
 			who = "You"
 		}
@@ -497,10 +502,9 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 func (s *Server) teamAttention(m *Membership, viewer int64, ins []Install, stack string) []attentionRow {
 	var out []attentionRow
 	if m.Role == RoleAdmin && stack == "" {
-		members, err := s.store.TeamMembers(m.TeamID)
-		if err != nil {
-			panic(err)
-		}
+		// Without the member list there is no to-do to show; the rest of
+		// the page still draws.
+		members, _ := s.store.TeamMembers(m.TeamID)
 		soon := s.now().Add(14 * 24 * time.Hour)
 		for _, o := range members {
 			if o.Role == RoleContributor && !o.Expires.IsZero() && o.Expires.After(s.now()) && o.Expires.Before(soon) {

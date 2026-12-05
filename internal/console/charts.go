@@ -168,10 +168,9 @@ func stackedBars(days []barDay) template.HTML {
 	v.Label = fmt.Sprintf("Builds over the last %d days: %d passed, %d failed or blocked. The busiest day, %s, had %s.",
 		len(days), passed, failed, busiest, plural(most, "build", "builds"))
 	v.Grid = []barTick{{num(barBase - barPlot), strconv.Itoa(most)}}
-	if most%2 == 0 {
-		v.Grid = append(v.Grid, barTick{num(barBase - barPlot/2), strconv.Itoa(most / 2)})
-	} else {
-		v.Grid = append(v.Grid, barTick{Y: num(barBase - barPlot/2)})
+	if half := (most + 1) / 2; most >= 2 && half < most {
+		// A whole number, drawn at its own height.
+		v.Grid = append(v.Grid, barTick{num(barBase - barPlot*float64(half)/float64(most)), strconv.Itoa(half)})
 	}
 	for i, d := range days {
 		total := d.Passed + d.Failed
@@ -229,7 +228,6 @@ var chartTmpl = template.Must(template.New("charts").Parse(`
 {{define "donut-empty"}}<p class="chart-empty">No apps yet. <a href="/marketplace">Install one from the marketplace</a>.</p>{{end}}
 {{define "donut"}}<div class="donut-wrap">
 <svg class="donut" viewBox="0 0 120 120" width="150" height="150" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
-<circle class="donut-track" cx="60" cy="60" r="48"/>
 <g transform="rotate(-90 60 60)">{{range .Arcs}}
 <circle class="donut-arc {{.Class}}" cx="60" cy="60" r="48" stroke-dasharray="{{.Dash}}" stroke-dashoffset="{{.Offset}}"><title>{{.Title}}</title></circle>{{end}}
 </g>

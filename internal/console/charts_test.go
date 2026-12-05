@@ -225,3 +225,26 @@ func TestStackedBarsLopsided(t *testing.T) {
 		}
 	}
 }
+
+// The middle gridline is labelled with a whole number at its own height,
+// even when the busiest day is odd.
+func TestStackedBarsMiddleTick(t *testing.T) {
+	for most, want := range map[int]string{
+		10: `<line class="chart-grid" x1="28" x2="420" y1="70" y2="70"/><text class="chart-tick" x="22" y="70" dy="3" text-anchor="end">5</text>`,
+		9:  `<line class="chart-grid" x1="28" x2="420" y1="64.44" y2="64.44"/><text class="chart-tick" x="22" y="64.44" dy="3" text-anchor="end">5</text>`,
+	} {
+		html := string(stackedBars(fourteen(func(i int) (int, int) {
+			if i == 3 {
+				return most, 0
+			}
+			return 0, 0
+		})))
+		if !strings.Contains(html, want) {
+			t.Errorf("busiest %d: no middle tick %q in %s", most, want, html)
+		}
+	}
+	// One build at most: no middle line to label.
+	if html := string(stackedBars(fourteen(func(i int) (int, int) { return 1, 0 }))); strings.Count(html, `class="chart-grid"`) != 1 {
+		t.Errorf("busiest 1: %s", html)
+	}
+}
