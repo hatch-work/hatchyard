@@ -145,8 +145,15 @@ func (s *sink) event(level sentry.Level, msg, traceID string, attrs map[string]s
 }
 
 // Capture sends a Sentry message, such as a Health alert. Without a DSN it
-// does nothing.
+// does nothing. Sentry groups the messages by their text.
 func Capture(ctx context.Context, msg string, attrs ...slog.Attr) {
+	CaptureKey(ctx, msg, "", attrs...)
+}
+
+// CaptureKey is Capture with a grouping key: messages with the same text and
+// different keys, such as one per order ID, become separate Sentry issues.
+// An empty key groups by the text alone.
+func CaptureKey(ctx context.Context, msg, key string, attrs ...slog.Attr) {
 	s := currentSink.Load()
 	if s == nil {
 		return
@@ -154,7 +161,12 @@ func Capture(ctx context.Context, msg string, attrs ...slog.Attr) {
 	flat := map[string]string{}
 	flatten(flat, "", redactAttrs(ctxAttrs(ctx)))
 	flatten(flat, "", redactAttrs(attrs))
-	s.send(s.event(sentry.LevelWarning, scrubSecrets(msg), TraceID(ctx), flat))
+	msg = scrubSecrets(msg)
+	ev := s.event(sentry.LevelWarning, msg, TraceID(ctx), flat)
+	if key != "" {
+		ev.Fingerprint = []string{msg, key}
+	}
+	s.send(ev)
 }
 
 // beforeSend is the last check on every event: it drops the request body,

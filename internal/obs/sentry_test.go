@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,6 +191,36 @@ func TestSentryCaptureMessage(t *testing.T) {
 	}
 	if a := e.Contexts[attrsContext]; a["api_token"] != hiddenText {
 		t.Fatalf("attrs = %v", a)
+	}
+}
+
+// A grouping key gives one Sentry issue per key; without one, the text
+// alone groups the messages.
+func TestSentryCaptureKeyFingerprint(t *testing.T) {
+	tr := newFakeTransport()
+	setupSentry(t, tr)
+
+	CaptureKey(context.Background(), "order stuck", "o-1", slog.String("order_id", "o-1"))
+	CaptureKey(context.Background(), "order stuck", "o-2", slog.String("order_id", "o-2"))
+	Capture(context.Background(), "order stuck")
+	evs := tr.waitEvents(t, 3)
+	fps := map[string]bool{}
+	for _, e := range evs {
+		switch e.Tags["order_id"] {
+		case "o-1", "o-2":
+			want := []string{"order stuck", e.Tags["order_id"]}
+			if !slices.Equal(e.Fingerprint, want) {
+				t.Fatalf("fingerprint = %v, want %v", e.Fingerprint, want)
+			}
+			fps[strings.Join(e.Fingerprint, "|")] = true
+		default:
+			if e.Fingerprint != nil {
+				t.Fatalf("no key: fingerprint = %v, want none", e.Fingerprint)
+			}
+		}
+	}
+	if len(fps) != 2 {
+		t.Fatalf("fingerprints %v, want two different ones", fps)
 	}
 }
 

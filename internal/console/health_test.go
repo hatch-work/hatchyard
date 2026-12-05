@@ -249,7 +249,7 @@ type captureLog struct {
 	msgs []string
 }
 
-func (c *captureLog) capture(_ context.Context, msg string, _ ...slog.Attr) {
+func (c *captureLog) capture(_ context.Context, msg, _ string, _ ...slog.Attr) {
 	c.mu.Lock()
 	c.msgs = append(c.msgs, msg)
 	c.mu.Unlock()
@@ -324,9 +324,15 @@ func TestSweepHealthSendsToSentry(t *testing.T) {
 		}
 		if ev.Tags["order_id"] == id {
 			sawOrder = true
+			if len(ev.Fingerprint) != 2 || ev.Fingerprint[1] != id {
+				t.Errorf("stuck order fingerprint = %v, want the message and the order ID", ev.Fingerprint)
+			}
 		}
 		if ev.Tags["install_id"] == pinned {
 			sawGateway = true
+			if len(ev.Fingerprint) != 2 || ev.Fingerprint[1] != pinned {
+				t.Errorf("gateway fingerprint = %v, want the message and the install ID", ev.Fingerprint)
+			}
 		}
 		if strings.Contains(ev.Message, "203.0.113.9") || strings.Contains(ev.Message, "buyer@") {
 			t.Errorf("the alert names an IP or email: %q", ev.Message)

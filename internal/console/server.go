@@ -199,11 +199,11 @@ type Server struct {
 	// ask is Ask's Claude client and its workers (ask_run.go).
 	ask *askRuntime
 
-	// The Health page and its sweep (health.go). capture sends an alert
-	// (obs.Capture; tests replace it); healthTimeout bounds each gateway's
+	// The Health page and its sweep (health.go). capture sends an alert,
+	// one Sentry issue per key (obs.CaptureKey; tests replace it); healthTimeout bounds each gateway's
 	// answer (healthGatewayTimeout; tests shorten it).
 	health          *healthState
-	capture         func(ctx context.Context, msg string, attrs ...slog.Attr)
+	capture         func(ctx context.Context, msg, key string, attrs ...slog.Attr)
 	healthTimeout   time.Duration
 	sentryIssuesURL string
 	// sentryDSN is given to ordered servers; never logged or shown.
@@ -266,7 +266,7 @@ func New(cfg Config) (*Server, error) {
 		ask:             newAskRuntime(&sdkAI{hc: askHTTP()}),
 
 		health:          newHealthState(),
-		capture:         obs.Capture,
+		capture:         obs.CaptureKey,
 		healthTimeout:   healthGatewayTimeout,
 		sentryIssuesURL: cfg.SentryIssuesURL,
 		sentryDSN:       cfg.SentryDSN,

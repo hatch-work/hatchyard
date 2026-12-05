@@ -249,9 +249,11 @@ func (s *Server) SweepHealth(ctx context.Context) {
 	}
 }
 
-// healthProblem is one condition the sweep watches.
+// healthProblem is one condition the sweep watches. key (an order or
+// install ID) makes each its own Sentry issue.
 type healthProblem struct {
 	msg   string
+	key   string
 	attrs []slog.Attr
 }
 
@@ -264,12 +266,14 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	for _, o := range rep.StuckOrders {
 		current["stuck-order:"+o.ID] = healthProblem{
 			"health: an ordered server is stuck while being set up",
+			o.ID,
 			[]slog.Attr{slog.String("order_id", o.ID), slog.String("state", o.State)},
 		}
 	}
 	for _, g := range rep.Unreachable {
 		current["unreachable:"+g.id] = healthProblem{
 			"health: the console has not reached a gateway for 15 minutes",
+			g.installID,
 			[]slog.Attr{slog.String("install_id", g.installID)},
 		}
 	}
@@ -295,7 +299,7 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	}
 	s.health.mu.Unlock()
 	for _, p := range due {
-		s.capture(ctx, p.msg, p.attrs...)
+		s.capture(ctx, p.msg, p.key, p.attrs...)
 	}
 }
 
