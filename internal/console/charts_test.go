@@ -248,3 +248,15 @@ func TestStackedBarsMiddleTick(t *testing.T) {
 		t.Errorf("busiest 1: %s", html)
 	}
 }
+
+// Apps on their way out, removing or removed, are not part of the ring.
+func TestDonutLeavesOutRemovingApps(t *testing.T) {
+	segs := appHealth(map[string]int{"running": 2, "removing": 3, "removed": 4})
+	total := 0
+	for _, s := range segs {
+		total += s.Count
+	}
+	if total != 2 || segs[0].Count != 2 || segs[1].Count != 0 {
+		t.Errorf("appHealth = %+v, want only the 2 running apps", segs)
+	}
+}

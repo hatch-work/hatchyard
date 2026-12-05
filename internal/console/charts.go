@@ -39,7 +39,8 @@ type donutSlice struct {
 
 // appHealth counts apps by the gateway's states into the ring's four
 // parts, always in the same order: running, starting (installing, new,
-// changing or not known), waiting for setup, failing.
+// changing or not known), waiting for setup, failing. Apps being removed
+// or removed are left out.
 func appHealth(byState map[string]int) []donutSlice {
 	out := []donutSlice{
 		{Label: "Running", Class: "seg-good", Icon: "ok"},
@@ -49,7 +50,7 @@ func appHealth(byState map[string]int) []donutSlice {
 	}
 	for state, n := range byState {
 		switch state {
-		case "removed":
+		case "removed", "removing":
 		case "running":
 			out[0].Count += n
 		case "needs-setup":
