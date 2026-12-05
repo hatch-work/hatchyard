@@ -45,7 +45,7 @@ var namePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 // change: the cluster's own, the gateway's, and default. The ClusterRole the
 // installer grants cannot exclude namespaces, so the tool does.
 func reservedNamespace(ns string) bool {
-	return ns == "hatchyard" || ns == "default" || strings.HasPrefix(ns, "kube-")
+	return ns == "hatchyard" || ns == "hatchyard-backups" || ns == "default" || strings.HasPrefix(ns, "kube-")
 }
 
 // Executor runs kind "kube" upstreams.

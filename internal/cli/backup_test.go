@@ -108,6 +108,9 @@ func (c *backupFakeCluster) Exec(_ context.Context, ns, _, container string, cmd
 		return err
 	}
 	args := cmd[1:]
+	for len(args) > 1 && args[0] == "-o" {
+		args = args[2:]
+	}
 	var out bytes.Buffer
 	c.mu.Lock()
 	switch args[0] {
@@ -147,6 +150,9 @@ func (c *backupFakeCluster) ScaleDown(context.Context, string, string) (map[stri
 	return map[string]int32{"Deployment/x": 1}, nil
 }
 func (c *backupFakeCluster) ScaleTo(context.Context, string, map[string]int32) error { return nil }
+func (c *backupFakeCluster) PauseSync(context.Context, string) (func(context.Context) error, error) {
+	return nil, nil
+}
 
 func (c *backupFakeCluster) snapOf(item string) string {
 	c.mu.Lock()
@@ -188,11 +194,12 @@ func withFakeBackups(t *testing.T) (dir string, c *backupFakeCluster, g *backupF
 	dir = t.TempDir()
 	c = &backupFakeCluster{secrets: map[string]map[string][]byte{"hatchyard/hatchyard-master-key": {"key": []byte("k")}}}
 	g = &backupFakeGateway{apps: []gateway.App{{ID: "0123456789abcdef0123456789abcdef", Name: "db", Recipe: "postgres", Namespace: "app-db", Placed: true, State: "running"}}}
+	settings := backup.SettingsFile(filepath.Join(dir, "backup-settings.json"))
 	oldEnv, oldProbe := newBackupEnv, probeTarget
 	newBackupEnv = func(d string, log func(string)) (*backupEnv, error) {
 		return &backupEnv{dir: d, gw: g, sched: backup.Schedule{Minute: 30, PruneEvery: 24 * time.Hour, VerifyEvery: 7 * 24 * time.Hour},
 			now: func() time.Time { return time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC) },
-			runner: &backup.Runner{Cluster: c, Host: "install-1", Log: log, Gateway: fakeDB{}, TempDir: t.TempDir(),
+			runner: &backup.Runner{Cluster: c, Host: "install-1", Log: log, Gateway: fakeDB{}, TempDir: t.TempDir(), Settings: settings,
 				Lookup: func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("203.0.113.9")}, nil }}}, nil
 	}
 	probeTarget = func(context.Context, backup.Target) error { return nil }

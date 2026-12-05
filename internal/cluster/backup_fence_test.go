@@ -68,7 +68,7 @@ func TestBackupNamespaceFence(t *testing.T) {
 	typed.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		sar := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
 		asked = append(asked, sar.Spec.User)
-		if sar.Spec.ResourceAttributes.Namespace != ns {
+		if ra := sar.Spec.ResourceAttributes; ra.Namespace != ns && ra.Namespace != "" {
 			t.Errorf("asked about namespace %s", sar.Spec.ResourceAttributes.Namespace)
 		}
 		sar.Status.Allowed = sar.Spec.User == "system:serviceaccount:jenkins:jenkins" && sar.Spec.ResourceAttributes.Resource == "pods"
@@ -84,6 +84,43 @@ func TestBackupNamespaceFence(t *testing.T) {
 	for _, u := range asked {
 		if strings.Contains(u, ":argocd:") {
 			t.Error("a trusted namespace's service account was checked")
+		}
+	}
+}
+
+// Changing a running pod, adding an ephemeral container, minting a
+// token, opening the network, acting as someone else, granting oneself
+// rights, or the kubelet's exec: each one is a way in, and each is asked.
+// The cluster-wide ones are asked with no namespace.
+func TestBackupFenceAsksEveryWayIn(t *testing.T) {
+	ns := "hatchyard-backups"
+	want := map[string]bool{
+		"patch pods": false, "update pods": false, "patch pods/ephemeralcontainers": false,
+		"create serviceaccounts/token": false, "create networkpolicies": false, "patch networkpolicies": false,
+		"impersonate users": true, "impersonate groups": true, "impersonate serviceaccounts": false,
+		"bind roles": false, "escalate roles": false, "bind clusterroles": true, "escalate clusterroles": true,
+		"create clusterrolebindings": true, "get nodes/proxy": true, "create nodes/proxy": true,
+	}
+	for what, cluster := range want {
+		k, typed := appKube(&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: "operators"}})
+		typed.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			sar := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+			ra := sar.Spec.ResourceAttributes
+			got := ra.Verb + " " + ra.Resource
+			if ra.Subresource != "" {
+				got += "/" + ra.Subresource
+			}
+			if got == what {
+				if cluster != (ra.Namespace == "") {
+					t.Errorf("%s asked in namespace %q", what, ra.Namespace)
+				}
+				sar.Status.Allowed = true
+			}
+			return true, sar, nil
+		})
+		who, err := k.WhoCanReach(context.Background(), ns, nil)
+		if err != nil || len(who) != 1 || !strings.Contains(who[0], what) {
+			t.Errorf("%s: %v %v", what, who, err)
 		}
 	}
 }

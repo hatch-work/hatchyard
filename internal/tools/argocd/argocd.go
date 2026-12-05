@@ -30,7 +30,7 @@ const (
 var (
 	namePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	// systemNamespaces are never deploy targets through the gateway.
-	systemNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "hatchyard": true, "argocd": true, "gitea": true, "jenkins": true}
+	systemNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "hatchyard": true, "hatchyard-backups": true, "argocd": true, "gitea": true, "jenkins": true}
 )
 
 // Executor runs kind "argocd" upstreams: {kind: argocd, op: deploy_and_wait,

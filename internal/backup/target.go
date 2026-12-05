@@ -16,6 +16,7 @@ package backup
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"runtime"
@@ -34,6 +35,9 @@ type Target struct {
 	Region          string `yaml:"region"`
 	AccessKeyID     string `yaml:"access_key_id"`
 	SecretAccessKey string `yaml:"secret_access_key"`
+	// BucketLookup is how restic names the bucket: "path" (the default:
+	// https://<endpoint>/<bucket>) or "dns" (https://<bucket>.<endpoint>).
+	BucketLookup string `yaml:"bucket_lookup"`
 
 	// insecure lets the endpoint be plain http, for the tests' fake S3
 	// on 127.0.0.1 only.
@@ -77,6 +81,10 @@ func (t Target) Check() error {
 		return fmt.Errorf("path %q must be folder names separated by /, with no leading or trailing /", t.Path)
 	case !regionRe.MatchString(t.Region):
 		return fmt.Errorf("region %q is not a region name", t.Region)
+	case t.BucketLookup != "" && t.BucketLookup != "path" && t.BucketLookup != "dns":
+		return fmt.Errorf("bucket_lookup %q is path or dns", t.BucketLookup)
+	case t.BucketLookup == "dns" && (strings.Contains(t.Bucket, ".") || net.ParseIP(hostOnly(t.Endpoint)) != nil):
+		return errors.New("bucket_lookup: dns needs an endpoint host name and a bucket name without dots")
 	case !accessKeyRe.MatchString(t.AccessKeyID):
 		return errors.New("access_key_id is missing or is not an access key id")
 	case len(t.SecretAccessKey) < 8 || len(t.SecretAccessKey) > 256 || strings.ContainsAny(t.SecretAccessKey, " \t\r\n"):
@@ -146,6 +154,7 @@ const (
 	keyEndpoint = "endpoint"
 	keyBucket   = "bucket"
 	keyPath     = "path"
+	keyLookup   = "bucket_lookup"
 	// keyStack is the stack id the snapshots are kept under.
 	keyStack = "stack_id"
 )
@@ -178,6 +187,7 @@ func (t Target) SecretData(repoKey string) map[string][]byte {
 		keyEndpoint:   []byte(t.Endpoint),
 		keyBucket:     []byte(t.Bucket),
 		keyPath:       []byte(t.Path),
+		keyLookup:     []byte(t.BucketLookup),
 	}
 }
 
@@ -185,7 +195,7 @@ func (t Target) SecretData(repoKey string) map[string][]byte {
 // Secret's data.
 func TargetFromSecret(data map[string][]byte) (Target, string, error) {
 	t := Target{
-		Endpoint: string(data[keyEndpoint]), Bucket: string(data[keyBucket]), Path: string(data[keyPath]),
+		Endpoint: string(data[keyEndpoint]), Bucket: string(data[keyBucket]), Path: string(data[keyPath]), BucketLookup: string(data[keyLookup]),
 		Region: string(data[envRegion]), AccessKeyID: string(data[envAccessKey]), SecretAccessKey: string(data[envSecretKey]),
 	}
 	if err := t.Check(); err != nil {
@@ -196,4 +206,21 @@ func TargetFromSecret(data map[string][]byte) (Target, string, error) {
 		return Target{}, "", errors.New("the backup settings on this box hold no valid repository key; run hatchyard backup setup again with --key")
 	}
 	return t, key, nil
+}
+
+// hostOnly is the endpoint without its port.
+func hostOnly(endpoint string) string {
+	if h, _, err := net.SplitHostPort(endpoint); err == nil {
+		return h
+	}
+	return endpoint
+}
+
+// lookup is restic's s3.bucket-lookup for this target: path unless the
+// target asks for dns.
+func (t Target) lookup() string {
+	if t.BucketLookup == "dns" {
+		return "dns"
+	}
+	return "path"
 }

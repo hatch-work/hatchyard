@@ -64,6 +64,9 @@ type fakeCluster struct {
 	n          int
 	failRestic map[string]error // by restic verb
 	sizeLie    int64            // added to a backup's reported size
+	// settings is the box's settings file.
+	settings memSettings
+	pauseErr error
 	// files is the volumes' contents: "<claim>/<path>" -> data.
 	files map[string]string
 }
@@ -150,7 +153,7 @@ func (c *fakeCluster) Exec(ctx context.Context, ns, pod, container string, cmd [
 		if p == nil {
 			return errors.New("no such pod")
 		}
-		return c.restic(p, cmd[1:], stdin, stdout)
+		return c.restic(p, resticArgs(cmd), stdin, stdout)
 	case "io":
 		if p == nil {
 			return errors.New("no such pod")
@@ -430,7 +433,7 @@ func (c *fakeCluster) lastExec(t *testing.T, first string) []string {
 	defer c.mu.Unlock()
 	for i := len(c.execs) - 1; i >= 0; i-- {
 		e := c.execs[i]
-		if e[0] == first || (e[0] == resticBin && len(e) > 1 && e[1] == first) {
+		if e[0] == first || (e[0] == resticBin && len(e) > 3 && e[3] == first) {
 			return e
 		}
 	}

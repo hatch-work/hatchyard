@@ -204,7 +204,7 @@ func needsBaseline(level string) bool {
 // reservedNamespace reports whether ns belongs to Hatchyard or Kubernetes,
 // so no bundle may install into it.
 func reservedNamespace(ns string) bool {
-	return ns == "hatchyard" || ns == "default" || strings.HasPrefix(ns, "kube-")
+	return ns == "hatchyard" || ns == "hatchyard-backups" || ns == "default" || strings.HasPrefix(ns, "kube-")
 }
 
 // EnsureNamespace creates the bundle namespace ns if it does not exist. The

@@ -7,6 +7,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +18,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
@@ -286,28 +289,55 @@ func (k *Kube) FenceNamespace(ctx context.Context, ns string) error {
 	})
 }
 
+// reachCheck is one thing a service account must not be able to do.
+// Cluster checks are asked with no namespace: they reach every namespace,
+// the backup one included.
+type reachCheck struct {
+	authorizationv1.ResourceAttributes
+	Cluster bool
+}
+
 // reachChecks are what a service account must not be able to do in the
-// backup namespace: read its Secrets, or run anything there that could
-// mount them.
-var reachChecks = []authorizationv1.ResourceAttributes{
-	{Verb: "get", Resource: "secrets"},
-	{Verb: "list", Resource: "secrets"},
-	{Verb: "watch", Resource: "secrets"},
-	{Verb: "create", Resource: "pods"},
-	{Verb: "create", Resource: "pods", Subresource: "exec"},
-	{Verb: "create", Resource: "pods", Subresource: "attach"},
-	{Verb: "create", Group: "apps", Resource: "deployments"},
-	{Verb: "create", Group: "apps", Resource: "statefulsets"},
-	{Verb: "create", Group: "apps", Resource: "daemonsets"},
-	{Verb: "create", Group: "apps", Resource: "replicasets"},
-	{Verb: "create", Group: "batch", Resource: "jobs"},
-	{Verb: "create", Group: "batch", Resource: "cronjobs"},
-	{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "rolebindings"},
+// backup namespace, or anywhere: read its Secrets; run, change or get
+// into a pod there that could mount them; open its network; act as
+// someone who can; or give itself any of that.
+var reachChecks = []reachCheck{
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "get", Resource: "secrets"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "list", Resource: "secrets"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "watch", Resource: "secrets"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Resource: "pods"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "patch", Resource: "pods"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "update", Resource: "pods"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "exec"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "attach"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "patch", Resource: "pods", Subresource: "ephemeralcontainers"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "update", Resource: "pods", Subresource: "ephemeralcontainers"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Resource: "serviceaccounts", Subresource: "token"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "serviceaccounts"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "apps", Resource: "deployments"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "apps", Resource: "statefulsets"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "apps", Resource: "daemonsets"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "apps", Resource: "replicasets"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "batch", Resource: "jobs"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "batch", Resource: "cronjobs"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "networking.k8s.io", Resource: "networkpolicies"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "patch", Group: "networking.k8s.io", Resource: "networkpolicies"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "update", Group: "networking.k8s.io", Resource: "networkpolicies"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "rolebindings"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "bind", Group: "rbac.authorization.k8s.io", Resource: "roles"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "escalate", Group: "rbac.authorization.k8s.io", Resource: "roles"}},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "bind", Group: "rbac.authorization.k8s.io", Resource: "clusterroles"}, Cluster: true},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "escalate", Group: "rbac.authorization.k8s.io", Resource: "clusterroles"}, Cluster: true},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"}, Cluster: true},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "users"}, Cluster: true},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "groups"}, Cluster: true},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "get", Resource: "nodes", Subresource: "proxy"}, Cluster: true},
+	{ResourceAttributes: authorizationv1.ResourceAttributes{Verb: "create", Resource: "nodes", Subresource: "proxy"}, Cluster: true},
 }
 
 // WhoCanReach asks the API server, for every service account outside the
-// trusted namespaces, whether it may read Secrets or start or exec into
-// pods in ns, and lists those that may ("ns/name: what").
+// trusted namespaces, whether it may do any of reachChecks, and lists
+// those that may ("ns/name (what)").
 func (k *Kube) WhoCanReach(ctx context.Context, ns string, trusted []string) ([]string, error) {
 	sas, err := k.typed.CoreV1().ServiceAccounts("").List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -325,8 +355,10 @@ func (k *Kube) WhoCanReach(ctx context.Context, ns string, trusted []string) ([]
 		user := "system:serviceaccount:" + sa.Namespace + ":" + sa.Name
 		groups := []string{"system:serviceaccounts", "system:serviceaccounts:" + sa.Namespace, "system:authenticated"}
 		for _, chk := range reachChecks {
-			attrs := chk
-			attrs.Namespace = ns
+			attrs := chk.ResourceAttributes
+			if !chk.Cluster {
+				attrs.Namespace = ns
+			}
 			res, err := k.typed.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
 				Spec: authorizationv1.SubjectAccessReviewSpec{User: user, Groups: groups, ResourceAttributes: &attrs},
 			}, metav1.CreateOptions{})
@@ -338,6 +370,9 @@ func (k *Kube) WhoCanReach(ctx context.Context, ns string, trusted []string) ([]
 				if chk.Subresource != "" {
 					what += "/" + chk.Subresource
 				}
+				if chk.Cluster {
+					what += " anywhere"
+				}
 				out = append(out, sa.Namespace+"/"+sa.Name+" ("+what+")")
 				break
 			}
@@ -346,17 +381,46 @@ func (k *Kube) WhoCanReach(ctx context.Context, ns string, trusted []string) ([]
 	return out, nil
 }
 
-// ScaleDown scales the Deployments and StatefulSets matching selector in
-// ns to zero, waits up to 5 minutes for their pods to go, and returns
-// their replicas before ("Deployment/<name>": n).
+// absent says the cluster has no such kind (its CRD is not installed).
+func absent(err error) bool {
+	return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
+}
+
+// ScaleDown scales the Deployments, StatefulSets and Argo Rollouts
+// matching selector in ns to zero, waits up to 5 minutes for their pods
+// to go, and returns their replicas before ("Deployment/<name>": n). A
+// Deployment a Rollout runs (workloadRef) is left to the Rollout. A
+// workload a HorizontalPodAutoscaler scales is refused before anything
+// changes: the autoscaler would start it again in the middle.
 func (k *Kube) ScaleDown(ctx context.Context, ns, selector string) (map[string]int32, error) {
 	prev := map[string]int32{}
 	opts := metav1.ListOptions{LabelSelector: selector}
+	ros, err := k.dyn.Resource(rolloutGVR).Namespace(ns).List(ctx, opts)
+	if err != nil && !absent(err) {
+		return nil, err
+	}
+	byRollout := map[string]bool{}
+	if err == nil {
+		for _, ro := range ros.Items {
+			n, ok, _ := unstructured.NestedInt64(ro.Object, "spec", "replicas")
+			if !ok {
+				n = 1
+			}
+			prev["Rollout/"+ro.GetName()] = int32(n)
+			if kind, _, _ := unstructured.NestedString(ro.Object, "spec", "workloadRef", "kind"); kind == "Deployment" {
+				name, _, _ := unstructured.NestedString(ro.Object, "spec", "workloadRef", "name")
+				byRollout[name] = true
+			}
+		}
+	}
 	deps, err := k.typed.AppsV1().Deployments(ns).List(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	for _, d := range deps.Items {
+		if byRollout[d.Name] {
+			continue
+		}
 		n := int32(1)
 		if d.Spec.Replicas != nil {
 			n = *d.Spec.Replicas
@@ -376,6 +440,16 @@ func (k *Kube) ScaleDown(ctx context.Context, ns, selector string) (map[string]i
 	}
 	if len(prev) == 0 {
 		return nil, fmt.Errorf("nothing in namespace %s matches %s", ns, selector)
+	}
+	hpas, err := k.typed.AutoscalingV2().HorizontalPodAutoscalers(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("could not check for autoscalers in namespace %s: %w", ns, err)
+	}
+	for _, h := range hpas.Items {
+		ref := h.Spec.ScaleTargetRef
+		if _, ok := prev[ref.Kind+"/"+ref.Name]; ok || byRollout[ref.Name] && ref.Kind == "Deployment" {
+			return nil, fmt.Errorf("%s %s is scaled by the autoscaler %s, which would start it again in the middle of the restore. Delete or pause the autoscaler (kubectl -n %s delete hpa %s), restore, then put it back", ref.Kind, ref.Name, h.Name, ns, h.Name)
+		}
 	}
 	zero := map[string]int32{}
 	for k := range prev {
@@ -416,6 +490,8 @@ func (k *Kube) ScaleTo(ctx context.Context, ns string, replicas map[string]int32
 			_, err = k.typed.AppsV1().Deployments(ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager})
 		case "StatefulSet":
 			_, err = k.typed.AppsV1().StatefulSets(ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager})
+		case "Rollout":
+			_, err = k.dyn.Resource(rolloutGVR).Namespace(ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager})
 		default:
 			err = fmt.Errorf("cannot scale a %s", kind)
 		}
@@ -424,4 +500,50 @@ func (k *Kube) ScaleTo(ctx context.Context, ns string, replicas map[string]int32
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// PauseSync turns off ArgoCD's automatic sync (and so its self-heal) for
+// every Application that deploys into ns, so ArgoCD does not start an app
+// again while its files are restored. resume puts each one's automatic
+// sync back as it was; it is nil when no Application deploys there (or
+// ArgoCD is not installed).
+func (k *Kube) PauseSync(ctx context.Context, ns string) (resume func(context.Context) error, err error) {
+	apps, err := k.dyn.Resource(applicationGVR).Namespace(ArgoNamespace).List(ctx, metav1.ListOptions{})
+	if absent(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not read ArgoCD's applications: %w", err)
+	}
+	type paused struct {
+		name      string
+		automated map[string]any
+	}
+	var done []paused
+	resume = func(ctx context.Context) error {
+		var errs []error
+		for _, p := range done {
+			patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"syncPolicy": map[string]any{"automated": p.automated}}})
+			if _, err := k.dyn.Resource(applicationGVR).Namespace(ArgoNamespace).Patch(ctx, p.name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+				errs = append(errs, fmt.Errorf("could not turn ArgoCD's automatic sync of %s back on: %w", p.name, err))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	for _, a := range apps.Items {
+		dest, _, _ := unstructured.NestedString(a.Object, "spec", "destination", "namespace")
+		auto, ok, _ := unstructured.NestedMap(a.Object, "spec", "syncPolicy", "automated")
+		if dest != ns || !ok {
+			continue
+		}
+		patch := []byte(`{"spec":{"syncPolicy":{"automated":null}}}`)
+		if _, err := k.dyn.Resource(applicationGVR).Namespace(ArgoNamespace).Patch(ctx, a.GetName(), types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+			return nil, errors.Join(fmt.Errorf("could not pause ArgoCD's automatic sync of %s: %w", a.GetName(), err), resume(ctx))
+		}
+		done = append(done, paused{a.GetName(), auto})
+	}
+	if len(done) == 0 {
+		return nil, nil
+	}
+	return resume, nil
 }

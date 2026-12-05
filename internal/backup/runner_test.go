@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
@@ -21,7 +23,7 @@ var testTarget = Target{Endpoint: "fra1.digitaloceanspaces.com", Bucket: "bkt", 
 var testKey = strings.Repeat("a", 43)
 
 func newRunnerOn(c *fakeCluster, host string) *Runner {
-	return &Runner{Cluster: c, Host: host, Gateway: fakeGatewayDB{data: []byte(sqliteHeader + " fake")},
+	return &Runner{Cluster: c, Host: host, Gateway: fakeGatewayDB{data: []byte(sqliteHeader + " fake")}, Settings: &c.settings,
 		Lookup: func(ctx context.Context, h string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.7")}, nil
 		}}
@@ -93,7 +95,7 @@ func TestSetupChecksTheKeyBeforeSavingIt(t *testing.T) {
 	if !slices.Contains(c.fences, Namespace) {
 		t.Error("setup did not fence the backup namespace")
 	}
-	saved := string(c.secrets[Namespace+"/"+SecretName][envPassword])
+	saved := string(c.settings.data[envPassword])
 
 	// Another key against the same repository: refused, nothing changed.
 	other := newRunnerOn(c, "install-1")
@@ -101,7 +103,7 @@ func TestSetupChecksTheKeyBeforeSavingIt(t *testing.T) {
 	if !errors.Is(err, ErrWrongKey) || !strings.Contains(err.Error(), "Nothing was changed") {
 		t.Fatalf("wrong key: %v", err)
 	}
-	if got := string(c.secrets[Namespace+"/"+SecretName][envPassword]); got != saved {
+	if got := string(c.settings.data[envPassword]); got != saved {
 		t.Fatal("a wrong key replaced the working settings")
 	}
 	if _, left := c.secrets[Namespace+"/"+SetupSecretName]; left {
@@ -112,7 +114,7 @@ func TestSetupChecksTheKeyBeforeSavingIt(t *testing.T) {
 	if created, err := again.Setup(context.Background(), testTarget, testKey, ""); err != nil || created {
 		t.Fatalf("same key: %v %v", created, err)
 	}
-	if string(c.secrets[Namespace+"/"+SecretName][keyStack]) != "install-1" {
+	if string(c.settings.data[keyStack]) != "install-1" {
 		t.Error("the stack id was not saved")
 	}
 	_ = r
@@ -217,7 +219,7 @@ func TestEndpointOnPrivateNetworkRefused(t *testing.T) {
 			t.Errorf("%s: %v", ip, err)
 		}
 	}
-	if c.repoKey != "" || c.secrets[Namespace+"/"+SecretName] != nil {
+	if c.repoKey != "" || c.settings.data != nil {
 		t.Error("a refused endpoint changed something")
 	}
 }
@@ -288,7 +290,9 @@ func TestFilesRestoreKeepsWhatTheBackupLeftOut(t *testing.T) {
 	if !strings.Contains(x, "tar -x") || strings.Contains(x, "delete") || !strings.HasSuffix(x, "-o jenkins") {
 		t.Errorf("extract %q", x)
 	}
-	if len(c.scaled) != 2 || !strings.HasPrefix(c.scaled[0], "down jenkins") || !strings.HasPrefix(c.scaled[1], "up jenkins") {
+	// ArgoCD's sync is paused before the app is stopped and turned back
+	// on after it is started again.
+	if len(c.scaled) != 4 || c.scaled[0] != "pause jenkins" || !strings.HasPrefix(c.scaled[1], "down jenkins") || !strings.HasPrefix(c.scaled[2], "up jenkins") || c.scaled[3] != "resume jenkins" {
 		t.Errorf("scaling %v", c.scaled)
 	}
 	noCredentialsOutside(t, c)
@@ -309,8 +313,99 @@ func TestScaleDownFailureRestoresNothingAndStartsTheAppAgain(t *testing.T) {
 	if c.files["jenkins/config.xml"] != "v2" {
 		t.Error("files were restored although the app did not stop")
 	}
-	if len(c.scaled) != 2 || c.scaled[1] != "up jenkins map[Deployment/app:1]" {
+	if len(c.scaled) != 4 || c.scaled[2] != "up jenkins map[Deployment/app:1]" || c.scaled[3] != "resume jenkins" {
 		t.Errorf("the app was not started again: %v", c.scaled)
+	}
+
+	// ArgoCD's sync cannot be paused: nothing is stopped or restored.
+	c.scaled, c.scaleErr = nil, nil
+	c.pauseErr = errors.New("forbidden")
+	_, err = r.Restore(context.Background(), it, snap.ID, Source{})
+	if err == nil || !strings.Contains(err.Error(), "could not pause ArgoCD") || c.files["jenkins/config.xml"] != "v2" || len(c.scaled) != 0 {
+		t.Fatalf("pause failure: %v, files %v, scaled %v", err, c.files["jenkins/config.xml"], c.scaled)
+	}
+}
+
+// The keys are in the cluster only while a run lasts: between runs they
+// are in the box's settings file alone.
+func TestKeysLeaveTheClusterBetweenRuns(t *testing.T) {
+	c := newFakeCluster()
+	r := newTestRunner(t, c)
+	if _, err := r.Backup(context.Background(), pgItem(t), "scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	for name := range c.secrets {
+		if strings.HasPrefix(name, Namespace+"/") {
+			t.Errorf("Secret %s stayed in the cluster after the run", name)
+		}
+	}
+	if string(c.settings.data[envPassword]) != testKey {
+		t.Error("the settings file does not hold the key")
+	}
+	// Each session took its settings from a Secret made for the run.
+	if !slices.ContainsFunc(c.pods, func(p *corev1.Pod) bool {
+		return p.Namespace == Namespace && slices.ContainsFunc(p.Spec.Containers[0].Env, func(e corev1.EnvVar) bool {
+			return e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && e.ValueFrom.SecretKeyRef.Name == SecretName
+		})
+	}) {
+		t.Error("no session pod took the run's Secret")
+	}
+
+	// Settings an older Hatchyard kept in a Secret are moved to the file.
+	c2 := newFakeCluster()
+	c2.secrets[Namespace+"/"+SecretName] = testTarget.secretWithStack(testKey, "old-stack")
+	r2 := newRunnerOn(c2, "install-2")
+	if err := r2.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r2.StackID() != "old-stack" || string(c2.settings.data[envPassword]) != testKey || c2.secrets[Namespace+"/"+SecretName] != nil {
+		t.Errorf("not moved: stack %s, file %v, secret %v", r2.StackID(), c2.settings.data != nil, c2.secrets[Namespace+"/"+SecretName] != nil)
+	}
+}
+
+// restic names the bucket in the URL path unless the target says dns, so
+// the one host name pinned in the pod is the one it connects to.
+func TestBucketLookupMatchesThePinnedHost(t *testing.T) {
+	c := newFakeCluster()
+	r := newTestRunner(t, c)
+	if _, err := r.Backup(context.Background(), pgItem(t), "scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	x := c.lastExec(t, "backup")
+	if len(x) < 3 || x[1] != "-o" || x[2] != "s3.bucket-lookup=path" {
+		t.Errorf("restic ran without the bucket lookup: %v", x)
+	}
+	p := c.lastPod(t, Namespace)
+	if len(p.Spec.HostAliases) != 1 || p.Spec.HostAliases[0].Hostnames[0] != "fra1.digitaloceanspaces.com" {
+		t.Errorf("hosts %v", p.Spec.HostAliases)
+	}
+
+	// dns: the bucket's own name is the one looked up and pinned.
+	c2 := newFakeCluster()
+	r2 := newRunnerOn(c2, "install-1")
+	var asked []string
+	r2.Lookup = func(_ context.Context, h string) ([]net.IP, error) {
+		asked = append(asked, h)
+		return []net.IP{net.ParseIP("203.0.113.8")}, nil
+	}
+	dns := testTarget
+	dns.BucketLookup = "dns"
+	if _, err := r2.Setup(context.Background(), dns, testKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	if x := c2.lastExec(t, "init"); x[2] != "s3.bucket-lookup=dns" {
+		t.Errorf("dns lookup flag %v", x)
+	}
+	if len(asked) == 0 || asked[0] != "bkt.fra1.digitaloceanspaces.com" {
+		t.Errorf("looked up %v", asked)
+	}
+	if p := c2.lastPod(t, Namespace); p.Spec.HostAliases[0].Hostnames[0] != "bkt.fra1.digitaloceanspaces.com" {
+		t.Errorf("hosts %v", p.Spec.HostAliases)
+	}
+	bad := testTarget
+	bad.BucketLookup = "virtual"
+	if bad.Check() == nil {
+		t.Error("an unknown bucket_lookup was accepted")
 	}
 }
 
@@ -369,7 +464,7 @@ func TestRestoreFromAStackThatMoved(t *testing.T) {
 	}
 	// The new box: another install id and another app id, the same
 	// repository and key.
-	delete(c.secrets, Namespace+"/"+SecretName)
+	c.settings.Write(nil)
 	nb := newRunnerOn(c, "stack-new")
 	if created, err := nb.Setup(context.Background(), testTarget, testKey, ""); err != nil || created {
 		t.Fatalf("new box setup: %v %v", created, err)
@@ -491,7 +586,8 @@ func TestScheduledAndVerify(t *testing.T) {
 }
 
 func TestNotConfigured(t *testing.T) {
-	r := &Runner{Cluster: newFakeCluster(), Host: "h"}
+	c0 := newFakeCluster()
+	r := &Runner{Cluster: c0, Host: "h", Settings: &c0.settings}
 	if _, err := r.Backup(context.Background(), GatewayItem(), "manual"); !errors.Is(err, ErrNotConfigured) {
 		t.Errorf("got %v", err)
 	}

@@ -52,6 +52,10 @@ type Cluster interface {
 	ScaleDown(ctx context.Context, ns, selector string) (map[string]int32, error)
 	// ScaleTo puts the replicas ScaleDown returned back.
 	ScaleTo(ctx context.Context, ns string, replicas map[string]int32) error
+	// PauseSync turns off ArgoCD's automatic sync of whatever deploys
+	// into ns; resume (nil when there was nothing to pause) turns it back
+	// on as it was.
+	PauseSync(ctx context.Context, ns string) (resume func(context.Context) error, err error)
 }
 
 // GatewayDB streams an online copy of the gateway's database (the agent's
@@ -137,6 +141,9 @@ type Runner struct {
 	// TempDir holds the gateway's database copy while it is sent; "" is
 	// the system's.
 	TempDir string
+	// Settings keeps the target, key and stack id between runs, off the
+	// cluster; nil means the root-only file DefaultSettingsFile.
+	Settings Settings
 
 	target Target
 	key    string
@@ -159,18 +166,42 @@ func (r *Runner) KeyFingerprint() string { return Fingerprint(r.key) }
 // StackID is the stack id snapshots are kept under.
 func (r *Runner) StackID() string { return r.Host }
 
-// Load reads the target, key and stack id from the box's backup Secret.
-// ErrNotConfigured means there is none.
+func (r *Runner) settings() Settings {
+	if r.Settings == nil {
+		return SettingsFile(DefaultSettingsFile)
+	}
+	return r.Settings
+}
+
+// Load reads the target, key and stack id from the box's settings file.
+// ErrNotConfigured means there is none. Settings an older Hatchyard kept
+// in a Secret are moved to the file once, and the Secret deleted.
 func (r *Runner) Load(ctx context.Context) error {
 	if r.loaded {
 		return nil
 	}
-	data, err := r.Cluster.SecretData(ctx, Namespace, SecretName)
+	data, err := r.settings().Read()
 	if err != nil {
 		return fmt.Errorf("could not read the backup settings on this box: %w", err)
 	}
 	if data == nil {
-		return ErrNotConfigured
+		old, err := r.Cluster.SecretData(ctx, Namespace, SecretName)
+		if err != nil {
+			return fmt.Errorf("could not read the backup settings on this box: %w", err)
+		}
+		if old == nil {
+			return ErrNotConfigured
+		}
+		if _, _, err := TargetFromSecret(old); err != nil {
+			return err
+		}
+		if err := r.settings().Write(old); err != nil {
+			return fmt.Errorf("could not move the backup settings out of the cluster: %w", err)
+		}
+		if err := r.Cluster.DeleteSecret(ctx, Namespace, SecretName); err != nil {
+			r.logf("could not delete the old backup Secret after moving it: %v", err)
+		}
+		data = old
 	}
 	t, key, err := TargetFromSecret(data)
 	if err != nil {
@@ -205,19 +236,10 @@ func (r *Runner) Setup(ctx context.Context, t Target, key, stackID string) (crea
 	}
 	// Try the new settings under their own name first, so a mistake
 	// leaves the working ones alone.
-	if err := r.Cluster.PutSecret(ctx, Namespace, SetupSecretName, t.secretWithStack(key, stackID)); err != nil {
-		return false, fmt.Errorf("could not save the settings to try on this box: %w", err)
-	}
-	defer func() {
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if derr := r.Cluster.DeleteSecret(dctx, Namespace, SetupSecretName); derr != nil {
-			r.logf("could not delete the settings setup tried: %v", derr)
-		}
-	}()
+	data := t.secretWithStack(key, stackID)
 	prev := r.target
 	r.target = t
-	s, err := r.open(ctx, SetupSecretName)
+	s, err := r.open(ctx, SetupSecretName, data)
 	if err != nil {
 		r.target = prev
 		return false, err
@@ -239,9 +261,13 @@ func (r *Runner) Setup(ctx context.Context, t Target, key, stackID string) (crea
 		r.target = prev
 		return false, fmt.Errorf("could not open the backup repository in %s, and nothing was changed: %w", t, err)
 	}
-	if err := r.Cluster.PutSecret(ctx, Namespace, SecretName, t.secretWithStack(key, stackID)); err != nil {
+	if err := r.settings().Write(data); err != nil {
 		r.target = prev
 		return false, fmt.Errorf("could not save the backup settings on this box: %w", err)
+	}
+	// Settings an older Hatchyard kept in the cluster go.
+	if err := r.Cluster.DeleteSecret(ctx, Namespace, SecretName); err != nil {
+		r.logf("could not delete the old backup Secret: %v", err)
 	}
 	r.key, r.Host, r.loaded = key, stackID, true
 	return created, nil
@@ -292,9 +318,11 @@ func isPublic(ip net.IP) bool {
 	return true
 }
 
-// resolve looks the target's endpoint up again for this run: the
-// addresses the run policy allows and the pod's hosts entry names.
-func (r *Runner) resolve(ctx context.Context) (string, []net.IP, int, error) {
+// resolve looks the host name restic connects to up again for this run:
+// the endpoint, or with bucket_lookup: dns the bucket's own name under
+// it. It returns the pod's hosts entries pinning that name, the addresses
+// the run policy allows, and the port.
+func (r *Runner) resolve(ctx context.Context) ([]corev1.HostAlias, []net.IP, int, error) {
 	host, port := r.target.Endpoint, 443
 	if h, p, err := net.SplitHostPort(r.target.Endpoint); err == nil {
 		host = h
@@ -302,9 +330,14 @@ func (r *Runner) resolve(ctx context.Context) (string, []net.IP, int, error) {
 	} else if r.target.insecure {
 		port = 80
 	}
+	name := host
+	if r.target.lookup() == "dns" {
+		name = r.target.Bucket + "." + host
+	}
 	var ips []net.IP
-	if ip := net.ParseIP(host); ip != nil {
-		ips = []net.IP{ip}
+	pin := net.ParseIP(host) == nil
+	if !pin {
+		ips = []net.IP{net.ParseIP(host)}
 	} else {
 		lookup := r.Lookup
 		if lookup == nil {
@@ -313,49 +346,60 @@ func (r *Runner) resolve(ctx context.Context) (string, []net.IP, int, error) {
 			}
 		}
 		var err error
-		if ips, err = lookup(ctx, host); err != nil || len(ips) == 0 {
-			return "", nil, 0, fmt.Errorf("could not look up the backup endpoint %s: %v", host, err)
+		if ips, err = lookup(ctx, name); err != nil || len(ips) == 0 {
+			return nil, nil, 0, fmt.Errorf("could not look up the backup endpoint %s: %v", name, err)
 		}
 	}
+	var hosts []corev1.HostAlias
 	for _, ip := range ips {
 		if !isPublic(ip) && !r.target.insecure {
-			return "", nil, 0, fmt.Errorf("the backup endpoint %s points at %s, an address on this box or its own network, not on the internet, so backups did not run. Check the endpoint in the target file and its DNS", host, ip)
+			return nil, nil, 0, fmt.Errorf("the backup endpoint %s points at %s, an address on this box or its own network, not on the internet, so backups did not run. Check the endpoint in the target file and its DNS", name, ip)
+		}
+		if pin {
+			hosts = append(hosts, corev1.HostAlias{IP: ip.String(), Hostnames: []string{name}})
 		}
 	}
-	return host, ips, port, nil
+	return hosts, ips, port, nil
 }
 
-// session is one run's restic pod in the backup namespace.
+// session is one run's restic pod in the backup namespace, and the
+// Secret it took its settings from.
 type session struct {
-	r    *Runner
-	name string
+	r            *Runner
+	name, secret string
+}
+
+// openRun opens a session with the loaded settings.
+func (r *Runner) openRun(ctx context.Context) (*session, error) {
+	return r.open(ctx, SecretName, r.target.secretWithStack(r.key, r.Host))
 }
 
 // open lets the backup namespace reach the bucket's addresses as resolved
-// now, and starts the run's restic pod with the settings in secret.
-func (r *Runner) open(ctx context.Context, secret string) (*session, error) {
+// now, puts the settings in data into Secret secret for the run only, and
+// starts the run's restic pod with them. close deletes all three.
+func (r *Runner) open(ctx context.Context, secret string, data map[string][]byte) (*session, error) {
 	if err := r.fence(ctx); err != nil {
 		return nil, err
 	}
-	host, ips, port, err := r.resolve(ctx)
+	hosts, ips, port, err := r.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := r.Cluster.ApplyNetworkPolicy(ctx, runPolicy(ips, port)); err != nil {
 		return nil, fmt.Errorf("could not open the backup namespace's network to the bucket: %w", err)
 	}
-	var hosts []corev1.HostAlias
-	if net.ParseIP(host) == nil {
-		for _, ip := range ips {
-			hosts = append(hosts, corev1.HostAlias{IP: ip.String(), Hostnames: []string{host}})
-		}
+	s := &session{r: r, secret: secret}
+	if err := r.Cluster.PutSecret(ctx, Namespace, secret, data); err != nil {
+		s.close()
+		return nil, fmt.Errorf("could not hand the backup settings to the backup namespace: %w", err)
 	}
 	name, err := r.Cluster.StartPod(ctx, sessionPod(secret, hosts))
 	if err != nil {
-		r.closeNetwork(ctx)
+		s.close()
 		return nil, fmt.Errorf("could not start the backup pod: %w", err)
 	}
-	return &session{r: r, name: name}, nil
+	s.name = name
+	return s, nil
 }
 
 func (r *Runner) closeNetwork(ctx context.Context) {
@@ -366,19 +410,28 @@ func (r *Runner) closeNetwork(ctx context.Context) {
 	}
 }
 
-// close deletes the run's pod and closes the network again.
+// close deletes the run's pod and its Secret, and closes the network
+// again.
 func (s *session) close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.r.Cluster.DeletePod(ctx, Namespace, s.name); err != nil {
-		s.r.logf("could not delete the backup pod %s: %v", s.name, err)
+	if s.name != "" {
+		if err := s.r.Cluster.DeletePod(ctx, Namespace, s.name); err != nil {
+			s.r.logf("could not delete the backup pod %s: %v", s.name, err)
+		}
+	}
+	if err := s.r.Cluster.DeleteSecret(ctx, Namespace, s.secret); err != nil {
+		s.r.logf("could not delete the backup settings from the backup namespace after the run: %v", err)
 	}
 	s.r.closeNetwork(ctx)
 }
 
-// restic runs one restic command in the run's pod.
+// restic runs one restic command in the run's pod. The bucket is always
+// named the way the pinned host names allow (s3.bucket-lookup), so restic
+// never needs a host name the pod cannot resolve.
 func (s *session) restic(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
-	return s.r.Cluster.Exec(ctx, Namespace, s.name, "restic", append([]string{resticBin}, args...), stdin, stdout)
+	cmd := append([]string{resticBin, "-o", "s3.bucket-lookup=" + s.r.target.lookup()}, args...)
+	return s.r.Cluster.Exec(ctx, Namespace, s.name, "restic", cmd, stdin, stdout)
 }
 
 func (s *session) output(ctx context.Context, args []string) ([]byte, error) {
@@ -517,7 +570,7 @@ func (r *Runner) Backup(ctx context.Context, it Item, reason string) (Snapshot, 
 	default:
 		return Snapshot{}, fmt.Errorf("item %s has no way to be backed up", it.ID)
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -671,7 +724,7 @@ func (r *Runner) SnapshotsOf(ctx context.Context, src Source, it Item) ([]Snapsh
 	if err := r.Load(ctx); err != nil {
 		return nil, err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +743,7 @@ func (r *Runner) StackSnapshots(ctx context.Context, stack string) ([]Snapshot, 
 	if stack == "" {
 		stack = r.Host
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -796,7 +849,7 @@ func (r *Runner) Restore(ctx context.Context, it Item, id string, src Source) (S
 	if err := r.Load(ctx); err != nil {
 		return Snapshot{}, err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -832,6 +885,23 @@ func (r *Runner) restoreInto(ctx context.Context, it Item, snap Snapshot) (err e
 			return nil
 		}
 	case KindFiles:
+		// ArgoCD would start the app again (self-heal) or sync over it
+		// in the middle, so its automatic sync is paused first and put
+		// back last, whatever happens.
+		resume, perr := r.Cluster.PauseSync(ctx, it.Namespace)
+		if perr != nil {
+			return fmt.Errorf("could not pause ArgoCD's automatic sync of %s, so nothing was restored: %w", it.Title, perr)
+		}
+		if resume != nil {
+			defer func() {
+				sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+				defer cancel()
+				if uerr := resume(sctx); uerr != nil {
+					r.logf("%v; turn it back on in ArgoCD", uerr)
+					err = errors.Join(err, fmt.Errorf("%v; turn it back on in ArgoCD", uerr))
+				}
+			}()
+		}
 		prev, serr := r.Cluster.ScaleDown(ctx, it.Namespace, it.Selector)
 		if prev != nil {
 			// Started again whatever happens below.
@@ -861,7 +931,7 @@ func (r *Runner) restoreInto(ctx context.Context, it Item, snap Snapshot) (err e
 	default:
 		return fmt.Errorf("Hatchyard cannot put %s back by itself", it.Title)
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return err
 	}
@@ -877,7 +947,7 @@ func (r *Runner) SaveTo(ctx context.Context, it Item, id string, src Source, w i
 	if err := r.Load(ctx); err != nil {
 		return Snapshot{}, err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -895,7 +965,7 @@ func (r *Runner) Forget(ctx context.Context) error {
 	if err := r.Load(ctx); err != nil {
 		return err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return err
 	}
@@ -918,7 +988,7 @@ func (r *Runner) ForgetIncomplete(ctx context.Context, ids []string) error {
 	if err := r.Load(ctx); err != nil {
 		return err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return err
 	}
@@ -940,7 +1010,7 @@ func (r *Runner) Check(ctx context.Context) error {
 	if err := r.Load(ctx); err != nil {
 		return err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return err
 	}
@@ -965,7 +1035,7 @@ func (r *Runner) Verify(ctx context.Context, it Item, id string) (Snapshot, erro
 	if err := r.Load(ctx); err != nil {
 		return Snapshot{}, err
 	}
-	s, err := r.open(ctx, SecretName)
+	s, err := r.openRun(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
