@@ -5,7 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .Refresh}}<meta http-equiv="refresh" content="5">
 {{end}}<title>{{.Title}} · Hatchyard</title>
-<link rel="stylesheet" href="/static/app.css">
+{{if .Description}}<meta name="description" content="{{.Description}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hatchyard">
+<meta property="og:title" content="{{.Title}} · Hatchyard">
+<meta property="og:description" content="{{.Description}}">
+{{end}}<link rel="stylesheet" href="/static/app.css">
 </head>
 {{if .Account}}<body>
 <a class="skip" href="#main">Skip to content</a>
@@ -63,6 +68,8 @@
 </div>
 </main>
 </div>
+</body>{{else if .Landing}}<body class="site">
+{{template "content" .}}
 </body>{{else}}<body class="auth">
 <div class="auth-split">
 <div class="auth-side">

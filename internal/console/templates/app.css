@@ -846,3 +846,141 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .ask-report-banner { position: sticky; top: 0; z-index: 1; background: var(--background); border: 1px solid var(--border); border-left: 3px solid var(--foreground); border-radius: var(--radius-md); padding: 0.625rem 0.875rem; font-size: 0.875rem; margin: 0 0 0.75rem; }
 .ask-report { display: block; width: 100%; height: 75vh; border: 1px solid var(--border); border-radius: var(--radius-lg); background: #fff; }
 .ask-rate button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+/* ---------- public homepage (signed out, at /): Hatch's landing layout ---------- */
+.site { min-height: 100vh; }
+.site-wrap { max-width: 72rem; margin: 0 auto; padding: 0 2.5rem; }
+.site-head {
+  position: sticky; top: 0; z-index: 5;
+  background: color-mix(in oklab, var(--background) 92%, transparent);
+  border-bottom: 1px solid var(--border);
+}
+.site-head-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 60px; }
+.site-nav { display: flex; align-items: center; gap: 0.25rem; }
+.site-nav-link {
+  padding: 0.5rem 0.75rem; border-radius: var(--radius-md);
+  color: var(--muted-foreground); font-size: 0.875rem; text-decoration: none;
+}
+.site-nav-link:hover { color: var(--foreground); }
+.site-head-btn { height: 2.25rem; padding: 0 0.875rem; }
+.site-head-cta { margin-left: 0.25rem; }
+
+.site-hero { padding: 6rem 0 5rem; }
+.site-hero-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4rem; align-items: center; }
+.site-hero-text { display: grid; gap: 1.5rem; justify-items: start; }
+.site-eyebrow {
+  margin: 0; color: var(--muted-foreground);
+  font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase;
+}
+.site-hero h1 { font-size: 3rem; line-height: 1.08; letter-spacing: -0.035em; max-width: 14ch; }
+.site-lead { margin: 0; max-width: 36rem; color: var(--muted-foreground); font-size: 1.125rem; line-height: 1.6; }
+.site-ctas { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.site-btn-lg { height: 2.75rem; padding: 0 1.25rem; font-size: 0.9375rem; }
+.site-note { margin: 0; color: var(--muted-foreground); font-size: var(--text-compact); }
+
+/* The diagram: a stack drawn in plain HTML, the AI gateway beside it. */
+.site-diagram {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.site-diagram-body { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1.25rem; padding: 1.5rem; }
+.site-flow { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.5rem; counter-reset: flow; }
+.site-flow li {
+  position: relative;
+  display: grid; gap: 0.125rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+}
+.site-flow li + li::before {
+  content: ""; position: absolute; left: 1.25rem; top: calc(-1.5rem - 1px);
+  height: 1.5rem; border-left: 1px solid color-mix(in oklab, var(--foreground) 35%, transparent);
+}
+.site-flow li + li::after {
+  content: ""; position: absolute; left: calc(1.25rem - 3px); top: -6px;
+  border: 3.5px solid transparent; border-top: 4px solid color-mix(in oklab, var(--foreground) 35%, transparent); border-bottom: 0;
+}
+.site-flow-live { border-color: color-mix(in oklab, var(--foreground) 40%, var(--border)) !important; }
+.site-flow-live .site-flow-name::before {
+  content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.4rem;
+  border-radius: 50%; background: var(--ok); vertical-align: 0.05em;
+}
+.site-flow-name { font-size: var(--text-compact); font-weight: 600; letter-spacing: -0.01em; }
+.site-flow-sub { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.6875rem; line-height: 1.45; overflow-wrap: anywhere; }
+.site-gate { display: grid; grid-template-rows: auto 1fr; gap: 0.75rem; }
+.site-gate-ai {
+  margin: 0; justify-self: start;
+  padding: 0.25rem 0.625rem; border: 1px dashed color-mix(in oklab, var(--foreground) 30%, transparent); border-radius: 999px;
+  font-size: 0.75rem; font-weight: 500;
+}
+.site-gate-box {
+  display: grid; align-content: center; gap: 0.375rem;
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--primary); color: var(--primary-foreground);
+}
+.site-gate-box .site-flow-sub { color: color-mix(in oklab, var(--primary-foreground) 70%, transparent); }
+
+/* Sections: a rule above each, every other one on the muted ground. */
+.site-section { border-top: 1px solid var(--border); padding: 5rem 0; }
+.site-muted { background: color-mix(in oklab, var(--muted) 40%, var(--background)); }
+.site-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 2rem 4rem; align-items: start; }
+.site-intro { display: grid; gap: 0.875rem; max-width: 30rem; }
+.site-intro h2 { margin: 0; font-size: 1.875rem; line-height: 1.2; letter-spacing: -0.03em; }
+.site-intro p { margin: 0; color: var(--muted-foreground); font-size: 1rem; line-height: 1.65; }
+.site-intro strong { color: var(--foreground); font-weight: 500; }
+.site-label {
+  margin: 0 0 0.75rem; color: var(--muted-foreground);
+  font-family: var(--font-mono); font-size: var(--text-nano); font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase;
+}
+.site-rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.site-rows li { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 0.5rem; padding: 1rem 0; border-bottom: 1px solid var(--border); }
+.site-row-n { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.75rem; padding-top: 0.2rem; }
+.site-rows strong { font-weight: 600; font-size: 0.9375rem; }
+.site-rows p { margin: 0.25rem 0 0; color: var(--muted-foreground); }
+.site-facts, .site-roles { margin: 0; display: grid; border-top: 1px solid var(--border); }
+.site-facts > div, .site-roles > div { padding: 1rem 0; border-bottom: 1px solid var(--border); }
+.site-facts dt, .site-roles dt { font-weight: 600; font-size: 0.9375rem; }
+.site-facts dd, .site-roles dd { margin: 0.25rem 0 0; color: var(--muted-foreground); }
+.site-roles > div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 0.25rem 1rem; }
+.site-roles dd { margin: 0; }
+.site-formats { list-style: none; margin: 0 0 1.25rem; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--radius-xl); overflow: hidden; background: var(--card); }
+.site-formats li { display: grid; gap: 0.25rem; padding: 1.125rem 1.25rem; border-left: 1px solid var(--border); margin-left: -1px; }
+.site-formats strong { font-weight: 600; }
+.site-formats span { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.75rem; }
+.site-small { margin: 0; color: var(--muted-foreground); font-size: 0.875rem; max-width: 34rem; }
+.site-source { display: flex; align-items: center; }
+.site-end-actions { display: grid; gap: 0.75rem; justify-items: start; }
+.site-foot { border-top: 1px solid var(--border); }
+.site-foot-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem; padding-top: 2rem; padding-bottom: 2rem; color: var(--muted-foreground); font-size: 0.75rem; }
+.site-foot-links { display: inline-flex; gap: 1rem; }
+.site-foot-links a { color: var(--muted-foreground); }
+.site-foot-links a:hover { color: var(--foreground); }
+
+@media (max-width: 960px) {
+  .site-hero { padding: 3.5rem 0 3.5rem; }
+  .site-hero-grid, .site-split { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+  .site-split { gap: 1.5rem; }
+  .site-nav-link { display: none; }
+}
+@media (max-width: 560px) {
+  .site-wrap { padding: 0 1.25rem; }
+  .site-head-row { height: 56px; }
+  .site-head-btn { padding: 0 0.625rem; }
+  .site-hero { padding: 2.5rem 0 3rem; }
+  .site-hero h1 { font-size: 2.25rem; }
+  .site-lead { font-size: 1rem; }
+  .site-ctas, .site-ctas .btn { width: 100%; }
+  .site-diagram-body { grid-template-columns: minmax(0, 1fr); padding: 1rem; }
+  .site-section { padding: 3rem 0; }
+  .site-intro h2 { font-size: 1.5rem; }
+  .site-roles > div { grid-template-columns: minmax(0, 1fr); }
+  .site-formats { grid-template-columns: minmax(0, 1fr); }
+  .site-formats li { border-left: 0; margin-left: 0; border-top: 1px solid var(--border); margin-top: -1px; }
+  .site-source .btn { width: 100%; white-space: normal; height: auto; min-height: 2.75rem; }
+}

@@ -166,13 +166,14 @@ func (b *browser) mustSignIn(email, password string) {
 	}
 }
 
-// signedIn reports whether GET / shows the signed-in page.
+// signedIn reports whether GET / shows the signed-in page rather than the
+// public homepage.
 func (b *browser) signedIn() bool {
 	b.e.t.Helper()
 	rec := b.do("GET", "/", nil)
 	switch rec.Code {
 	case http.StatusOK:
-		return true
+		return !strings.Contains(rec.Body.String(), `<body class="site">`)
 	case http.StatusSeeOther:
 		if rec.Header().Get("Location") != "/signin" {
 			b.e.t.Fatalf("GET / redirected to %q", rec.Header().Get("Location"))

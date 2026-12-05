@@ -9,6 +9,10 @@ installs. From it you can:
 
 Each person sees only their own account and installs, never anyone else's.
 
+Someone who is not signed in gets a public homepage at `/` that says what
+Hatchyard is, with links to sign in and to how to get an account (accounts
+are by invite). Signed in, `/` is the dashboard.
+
 The console is a client of each install's gateway, the same way your AI is. It
 never holds cluster credentials and never reaches into a cluster. Changes to a
 cluster are made on the box itself, by the **agent**: a small service that only

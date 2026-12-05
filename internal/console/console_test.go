@@ -399,7 +399,7 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 		{anon, "GET", "/static/missing.css", nil, 404, true},
 		{anon, "GET", "/signin", nil, 200, false},
 		{anon, "GET", "/setup", nil, 200, false},
-		{anon, "GET", "/", nil, 303, false},
+		{anon, "GET", "/", nil, 200, false},
 		{anon, "GET", "/no-such-page", nil, 404, false},
 		{anon, "POST", "/signin", url.Values{}, 403, false},
 		{anon, "POST", "/signout", url.Values{}, 403, false},

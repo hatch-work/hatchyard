@@ -270,7 +270,7 @@ func New(cfg Config) (*Server, error) {
 	if s.allowPrivateGateways {
 		fmt.Fprintln(s.log, "hatchyard console: gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
 	}
-	for _, page := range []string{"signin", "setup", "home", "message", "invite", "account", "admin",
+	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
@@ -423,7 +423,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	for _, rt := range askRoutes(s) {
 		handle(rt.pattern, rt.h)
 	}
-	handle("GET /{$}", s.requireSession(s.home))
+	handle("GET /{$}", s.root)
 	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}))
@@ -690,6 +690,10 @@ type page struct {
 	AskSite *askSiteView
 	// Nav is the sidebar and page header; render fills it in.
 	Nav navInfo
+	// Landing is the public homepage (signed out, at /): its own layout,
+	// with Description as the meta and Open Graph description.
+	Landing     bool
+	Description string
 }
 
 // render executes a page into a buffer first, so a template error is a clean

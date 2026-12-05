@@ -186,6 +186,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /setup":                   http.StatusNotFound, // setup is closed: an admin exists
 		"POST /setup":                  http.StatusNotFound,
 		"GET /signin":                  http.StatusOK,
+		"GET /{$}":                     http.StatusOK, // the public homepage
 		"POST /signin":                 http.StatusUnauthorized,
 		"GET /invite/{token}":          http.StatusNotFound,
 		"POST /invite/{token}":         http.StatusNotFound,
