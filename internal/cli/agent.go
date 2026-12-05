@@ -746,7 +746,11 @@ func agentInstall(args []string, io IO) int {
 			return fail(io, fmt.Errorf("the path %q has a character a systemd unit cannot hold. Move it to a plain path, then run again: sudo hatchyard agent install", p))
 		}
 	}
-	unit := agentUnit(exe, dir)
+	dsn := os.Getenv("HATCHYARD_SENTRY_DSN")
+	if err := obs.CheckDSN(dsn); err != nil {
+		return fail2(io, err.Error())
+	}
+	unit := agentUnit(exe, dir, dsn)
 
 	old, readErr := os.ReadFile(unitPath)
 	changed := readErr != nil || string(old) != unit
@@ -776,7 +780,13 @@ func agentInstall(args []string, io IO) int {
 }
 
 // agentUnit is the systemd unit that runs the agent.
-func agentUnit(exe, dir string) string {
+// A non-empty sentryDSN is passed to the agent as HATCHYARD_SENTRY_DSN, so it
+// reports scrubbed errors there.
+func agentUnit(exe, dir, sentryDSN string) string {
+	env := ""
+	if sentryDSN != "" {
+		env = "Environment=" + systemdArg("HATCHYARD_SENTRY_DSN="+sentryDSN) + "\n"
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Hatchyard installer agent (runs the installs queued in the console)
 Wants=network-online.target
@@ -793,10 +803,10 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=%s
 Environment=XDG_CACHE_HOME=/var/cache
-
+%s
 [Install]
 WantedBy=multi-user.target
-`, systemdArg(exe), systemdArg(dir), systemdArg(dir))
+`, systemdArg(exe), systemdArg(dir), systemdArg(dir), env)
 }
 
 // systemdArg writes s as one word of a systemd unit line: % and $ doubled

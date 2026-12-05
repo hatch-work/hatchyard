@@ -8,6 +8,7 @@ import (
 	"text/template"
 
 	"github.com/hatch-work/hatchyard/deploy"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // orderTools are the tools an ordered server comes with, installed in this
@@ -53,6 +54,7 @@ type userDataInput struct {
 	Token      string // the registration token, 43 base64url characters
 	Email      string // the account's email, for Let's Encrypt
 	Version    string // the hatchyard release to install; "" means the latest
+	SentryDSN  string // HATCHYARD_SENTRY_DSN for the gateway and agent; "" means none
 }
 
 var (
@@ -136,14 +138,14 @@ DOMAIN="$IP.sslip.io"
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
-{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
+{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
 rm -f /root/hatchyard-install.sh
 {{range .Tools}}
 step adding_{{.}}
 /usr/local/bin/hatchyard add {{.}} || fail
 {{end}}
 step starting_agent
-/usr/local/bin/hatchyard agent install || fail
+{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}/usr/local/bin/hatchyard agent install || fail
 
 step registering
 KEY=$(tr -d ' \t\r\n' </etc/hatchyard/operator.key) || fail
@@ -172,6 +174,8 @@ func renderUserData(in userDataInput) (string, error) {
 		return "", errors.New("the registration token is not 43 base64url characters")
 	case !safeEmail.MatchString(in.Email):
 		return "", errUnsafeEmail
+	case obs.CheckDSN(in.SentryDSN) != nil:
+		return "", errors.New("the Sentry address cannot be written into the server setup")
 	case in.Version != "" && !releaseVersion.MatchString(in.Version):
 		return "", errors.New("the hatchyard version is not a release version")
 	}

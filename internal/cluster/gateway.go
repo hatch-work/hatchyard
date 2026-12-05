@@ -27,6 +27,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // Names of the gateway's objects. The gateway (internal/cli/serve.go) and
@@ -60,6 +61,9 @@ const healthRequestTimeout = 10 * time.Second
 type GatewayOpts struct {
 	Domain, Image, IngressClass string
 	Policy                      []byte
+	// SentryDSN is HATCHYARD_SENTRY_DSN for the gateway: where it reports
+	// scrubbed errors. Empty means it reports nowhere.
+	SentryDSN string
 }
 
 var gatewayLabels = map[string]string{
@@ -88,6 +92,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 	}
 	if strings.TrimSpace(o.Image) == "" || strings.ContainsAny(o.Image, " \t\r\n") {
 		return nil, fmt.Errorf("the gateway image %q is not a valid image reference", o.Image)
+	}
+	if err := obs.CheckDSN(o.SentryDSN); err != nil {
+		return nil, err
 	}
 	class := o.IngressClass
 	if class == "" {
@@ -202,6 +209,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		},
+	}
+	if o.SentryDSN != "" {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "HATCHYARD_SENTRY_DSN", Value: o.SentryDSN})
 	}
 	podLabels := gatewayLabelSet()
 	dep := &appsv1.Deployment{

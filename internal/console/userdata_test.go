@@ -145,3 +145,105 @@ func TestUserDataIsValidShell(t *testing.T) {
 		t.Fatalf("the script is %d bytes; DigitalOcean takes at most 64 KiB of user data", len(got))
 	}
 }
+
+const testDSN = "https://abc123@o1.ingest.example.com/42"
+
+// With a DSN the gateway's install (hatchyard up, through install.sh) and
+// the agent's install both get it in their environment; without one the
+// script never mentions it.
+func TestUserDataSentryDSN(t *testing.T) {
+	plain, err := renderUserData(goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "SENTRY") {
+		t.Fatal("the script mentions Sentry without a DSN")
+	}
+	in := goldenInput
+	in.SentryDSN = testDSN
+	got, err := renderUserData(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"HATCHYARD_VERSION='v1.2.3' HATCHYARD_SENTRY_DSN='" + testDSN + "' sh /root/hatchyard-install.sh",
+		"HATCHYARD_SENTRY_DSN='" + testDSN + "' /usr/local/bin/hatchyard agent install",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the script lacks %q", want)
+		}
+	}
+	if n := strings.Count(got, testDSN); n != 2 {
+		t.Errorf("the DSN appears %d times, want 2 (gateway install, agent install)", n)
+	}
+	// Nothing else in the script changed.
+	if strings.Replace(strings.Replace(got, "HATCHYARD_SENTRY_DSN='"+testDSN+"' ", "", 2), "\r", "", -1) != plain {
+		t.Error("the DSN changed more than the two commands")
+	}
+}
+
+func TestUserDataRefusesUnsafeDSN(t *testing.T) {
+	for _, dsn := range []string{
+		"http://abc@o1.ingest.example.com/42",
+		"https://abc@o1.ingest.example.com/42\nrm -rf /",
+		"https://abc@o1.ingest.example.com/42'; touch /x; '",
+		`https://abc@o1.ingest.example.com/4\2`,
+		"https://abc@o1.ingest.example.com/$(id)",
+		"https://abc@o1.ingest.example.com/`id`",
+		"https://abc@o1.ingest.example.com/4 2",
+		"https://abc@o1.ingest.example.com/" + strings.Repeat("1", 512),
+	} {
+		in := goldenInput
+		in.SentryDSN = dsn
+		if _, err := renderUserData(in); err == nil {
+			t.Errorf("accepted %q", dsn)
+		} else if strings.Contains(err.Error(), "abc") {
+			t.Errorf("the error repeats the DSN: %v", err)
+		}
+	}
+}
+
+func TestConsoleRefusesUnsafeDSN(t *testing.T) {
+	e := newInstallEnv(t)
+	_, err := New(Config{Store: e.store, Sealer: e.srv.sealer, PublicURL: testPublicURL, SentryDSN: "http://abc@o1.ingest.example.com/42"})
+	if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "HATCHYARD_SENTRY_DSN") {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+const orderSentence = "Error reports from this server go to Hatchyard so we can fix problems. They never include your data or secrets."
+
+// The order page says where errors go, only when a DSN is set; an order
+// carries the DSN to the server, and the DSN is never shown or logged.
+func TestOrderSentryDSNSentenceAndHandoff(t *testing.T) {
+	e := newOrderEnv(t)
+	b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.70")
+	if rec := b.do("GET", "/servers/new", nil); rec.Code != 200 || strings.Contains(rec.Body.String(), orderSentence) {
+		t.Fatalf("without a DSN: %d, sentence shown: %v", rec.Code, strings.Contains(rec.Body.String(), orderSentence))
+	}
+	b.mustOrder("Plain")
+	if strings.Contains(e.do.created[0].UserData, "SENTRY") {
+		t.Fatal("an order without a DSN mentions Sentry")
+	}
+
+	e.srv.sentryDSN = testDSN
+	rec := b.do("GET", "/servers/new", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), orderSentence) {
+		t.Fatalf("with a DSN: %d, sentence missing", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "abc123") || strings.Contains(rec.Body.String(), "ingest.example.com") {
+		t.Fatal("the order page shows the DSN")
+	}
+	id := b.mustOrder("Reporting")
+	if !strings.Contains(e.do.created[1].UserData, "HATCHYARD_SENTRY_DSN='"+testDSN+"'") {
+		t.Fatal("the order's user data lacks the DSN")
+	}
+	for _, p := range []string{"/servers", "/servers/" + id} {
+		if r := b.do("GET", p, nil); strings.Contains(r.Body.String(), "abc123") {
+			t.Fatalf("%s shows the DSN", p)
+		}
+	}
+	if strings.Contains(dbSnapshot(t, e.store.db), "abc123") {
+		t.Fatal("the DSN is stored in the database")
+	}
+}

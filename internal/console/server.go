@@ -116,6 +116,11 @@ type Config struct {
 	// When set, each error on the Health page links to its Sentry issues by
 	// trace ID. Empty means no links.
 	SentryIssuesURL string
+	// SentryDSN is HATCHYARD_SENTRY_DSN, the console's own Sentry address.
+	// Servers the console orders are given it too, so their gateway and
+	// agent report scrubbed errors there. Empty means they report nowhere.
+	// It is never logged or shown.
+	SentryDSN string
 }
 
 // Server is the console's HTTP side.
@@ -201,6 +206,8 @@ type Server struct {
 	capture         func(ctx context.Context, msg string, attrs ...slog.Attr)
 	healthTimeout   time.Duration
 	sentryIssuesURL string
+	// sentryDSN is given to ordered servers; never logged or shown.
+	sentryDSN string
 }
 
 // New checks the configuration and builds the server.
@@ -212,6 +219,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("the console needs its master key to seal operator keys")
 	}
 	if err := CheckSentryIssuesURL(cfg.SentryIssuesURL); err != nil {
+		return nil, err
+	}
+	if err := obs.CheckDSN(cfg.SentryDSN); err != nil {
 		return nil, err
 	}
 	if cfg.ProxyHops < 0 {
@@ -259,6 +269,7 @@ func New(cfg Config) (*Server, error) {
 		capture:         obs.Capture,
 		healthTimeout:   healthGatewayTimeout,
 		sentryIssuesURL: cfg.SentryIssuesURL,
+		sentryDSN:       cfg.SentryDSN,
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -843,9 +854,12 @@ type page struct {
 	Orders      []orderRow
 	Order       *orderRow
 	OrderingOff bool
-	Orphans     []orphanRow
-	FormAction  string
-	Back        string
+	// ServerReports is true when ordered servers report their errors to the
+	// console owner's Sentry.
+	ServerReports bool
+	Orphans       []orphanRow
+	FormAction    string
+	Back          string
 	// Team and credentials.
 	TeamAdmin   bool
 	MaxDays     int

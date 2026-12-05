@@ -179,6 +179,10 @@ Runs the hosted web console. It is configured by environment variables:
 	if err := console.CheckSentryIssuesURL(issuesURL); err != nil {
 		return fail(io, err)
 	}
+	sentryDSN := os.Getenv("HATCHYARD_SENTRY_DSN")
+	if err := obs.CheckDSN(sentryDSN); err != nil {
+		return fail(io, err)
+	}
 	hops, err := consoleProxyHops()
 	if err != nil {
 		return fail(io, err)
@@ -219,6 +223,7 @@ Runs the hosted web console. It is configured by environment variables:
 		AllowPrivateGateways: allowPrivate,
 		Provision:            provision,
 		SentryIssuesURL:      issuesURL,
+		SentryDSN:            sentryDSN,
 	})
 	if err != nil {
 		return fail(io, err)

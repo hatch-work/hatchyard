@@ -710,3 +710,28 @@ func TestBootstrapHash(t *testing.T) {
 		t.Fatalf("API failure: %v", err)
 	}
 }
+
+func TestGatewayManifestsSentryDSN(t *testing.T) {
+	envOf := func(o GatewayOpts) map[string]string {
+		docs, _ := gatewayDocs(t, o)
+		var dep appsv1.Deployment
+		decodeDoc(t, docs, "Deployment/hatchyard-gateway", &dep)
+		out := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			out[e.Name] = e.Value
+		}
+		return out
+	}
+	if _, ok := envOf(testGatewayOpts())["HATCHYARD_SENTRY_DSN"]; ok {
+		t.Fatal("the gateway gets a DSN when none is set")
+	}
+	o := testGatewayOpts()
+	o.SentryDSN = "https://abc123@o1.ingest.example.com/42"
+	if got := envOf(o)["HATCHYARD_SENTRY_DSN"]; got != o.SentryDSN {
+		t.Fatalf("HATCHYARD_SENTRY_DSN = %q", got)
+	}
+	o.SentryDSN = "http://abc123@o1.ingest.example.com/42"
+	if _, err := GatewayManifests(o); err == nil || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("an unsafe DSN: %v", err)
+	}
+}

@@ -115,7 +115,7 @@ func runUp(args []string, io IO) int {
 	if err != nil {
 		return fail(io, fmt.Errorf("could not build the default policy: %v", err))
 	}
-	opts := cluster.GatewayOpts{Domain: *domain, Image: *image, IngressClass: *ingressClass, Policy: policy}
+	opts := cluster.GatewayOpts{Domain: *domain, Image: *image, IngressClass: *ingressClass, Policy: policy, SentryDSN: os.Getenv("HATCHYARD_SENTRY_DSN")}
 	if _, err := cluster.GatewayManifests(opts); err != nil {
 		return fail2(io, err.Error())
 	}

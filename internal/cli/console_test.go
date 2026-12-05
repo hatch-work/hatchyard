@@ -263,3 +263,56 @@ func TestConsoleSentryIssuesURL(t *testing.T) {
 		t.Fatalf("bad URL: exit %d, stderr %q", code, stderr.String())
 	}
 }
+
+// HATCHYARD_SENTRY_DSN reaches the console (which hands it to ordered
+// servers), and an unsafe one stops the start without repeating it.
+func TestConsoleSentryDSN(t *testing.T) {
+	keepSlogDefault(t)
+	consoleEnv(t)
+	saved := newConsole
+	t.Cleanup(func() { newConsole = saved })
+	var got console.Config
+	newConsole = func(cfg console.Config) (*console.Server, error) {
+		got = cfg
+		return nil, errors.New("stop here")
+	}
+	t.Setenv("HATCHYARD_SENTRY_DSN", "https://abc123@o1.ingest.example.com/42")
+	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: io.Discard}); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if got.SentryDSN != "https://abc123@o1.ingest.example.com/42" {
+		t.Fatal("SentryDSN did not reach the console")
+	}
+	t.Setenv("HATCHYARD_SENTRY_DSN", "http://abc123@o1.ingest.example.com/42")
+	stderr := &syncBuffer{}
+	got = console.Config{}
+	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: stderr}); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_SENTRY_DSN") || strings.Contains(stderr.String(), "abc123") || got.PublicURL != "" {
+		t.Fatalf("bad DSN: exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+// agent install puts the DSN in the unit, and only when one is set.
+func TestAgentUnitSentryDSN(t *testing.T) {
+	if strings.Contains(agentUnit("/usr/local/bin/hatchyard", "/etc/hatchyard", ""), "SENTRY") {
+		t.Fatal("the unit mentions Sentry without a DSN")
+	}
+	u := agentUnit("/usr/local/bin/hatchyard", "/etc/hatchyard", "https://abc123@o1.ingest.example.com/42")
+	if !strings.Contains(u, "\nEnvironment=HATCHYARD_SENTRY_DSN=https://abc123@o1.ingest.example.com/42\n") {
+		t.Fatalf("unit:\n%s", u)
+	}
+	u = agentUnit("/usr/local/bin/hatchyard", "/etc/hatchyard", "https://abc123@o1.ingest.example.com/4%2")
+	if !strings.Contains(u, "/4%%2") {
+		t.Fatalf("a percent sign is not doubled:\n%s", u)
+	}
+}
+
+func TestAgentInstallRefusesUnsafeDSN(t *testing.T) {
+	s, unit := installFakeSystemd(t, "linux", 0)
+	dir := t.TempDir()
+	writeK3sInstall(t, dir)
+	t.Setenv("HATCHYARD_SENTRY_DSN", "https://abc123@o1.ingest.example.com/4 2")
+	code, _, errOut := run(t, "agent", "install", "--config-dir", dir)
+	if code == 0 || strings.Contains(errOut, "abc123") || !strings.Contains(errOut, "HATCHYARD_SENTRY_DSN") || len(s.argv) != 0 || fileExists(unit) {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+}

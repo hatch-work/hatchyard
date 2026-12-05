@@ -212,7 +212,7 @@ func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string) {
 	st := stateOf(r)
-	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil}
+	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil, ServerReports: s.sentryDSN != ""}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
@@ -240,7 +240,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version)})
+	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: s.sentryDSN})
 	if errors.Is(err, errUnsafeEmail) {
 		again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 		return

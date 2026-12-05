@@ -256,7 +256,7 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 	if err != nil {
 		return fail(io, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", filepath.Join(env.dir, policyFile)))
 	}
-	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
+	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy, SentryDSN: os.Getenv("HATCHYARD_SENTRY_DSN")}
 	if !bundles.ValidIngressClass(opts.IngressClass) {
 		return fail(io, fmt.Errorf("the ingress class %q saved in %s is not a valid name. Fix ingressClass there (for example: traefik), then run again: hatchyard upgrade", opts.IngressClass, filepath.Join(env.dir, "hatchyard.yaml")))
 	}
