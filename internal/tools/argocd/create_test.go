@@ -41,7 +41,9 @@ func projectMux(f *fakeArgo, projects map[string]string) *http.ServeMux {
 const guestsProject = `{"spec":{"destinations":[{"server":"https://kubernetes.default.svc","namespace":"app-guests"}]}}`
 
 func TestAppCreateWithAProject(t *testing.T) {
-	f := &fakeArgo{apps: map[string]map[string]any{}}
+	// ArgoCD hides whether an application exists unless the request names
+	// its project.
+	f := &fakeArgo{apps: map[string]map[string]any{}, hideMissing: true}
 	srv := httptest.NewServer(projectMux(f, map[string]string{
 		"app-guests": guestsProject,
 		"default":    `{"spec":{}}`,

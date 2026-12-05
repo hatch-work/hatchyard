@@ -377,7 +377,9 @@ func (c *client) create(ctx context.Context, a deployArgs) (json.RawMessage, err
 	if !covers(project, a.Namespace) {
 		return nil, fmt.Errorf("project %s does not allow namespace %s; an application may only deploy where its project already allows", a.Project, a.Namespace)
 	}
-	path := "/api/v1/applications/" + url.PathEscape(a.Name)
+	// ArgoCD answers 403 for an application that does not exist unless the
+	// request names a project; with it, 404.
+	path := "/api/v1/applications/" + url.PathEscape(a.Name) + "?project=" + url.QueryEscape(a.Project)
 	status, existing, err := c.do(ctx, "GET", path, nil)
 	if err != nil {
 		return nil, err

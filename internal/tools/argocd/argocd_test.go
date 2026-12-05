@@ -22,8 +22,11 @@ type fakeArgo struct {
 	syncs     int
 	polls     int
 	healthyAt int // after this many gets the app reports Healthy/Synced
-	auth      []string
-	fail      int // status to answer with for every request, 0 = ok
+	// hideMissing answers a GET for a missing application the way ArgoCD
+	// does when no project is named: 403 permission denied, not 404.
+	hideMissing bool
+	auth        []string
+	fail        int // status to answer with for every request, 0 = ok
 
 	manifest  string           // the Rollout as JSON
 	nodes     []map[string]any // the resource tree
@@ -94,6 +97,11 @@ func (f *fakeArgo) handler() http.Handler {
 			f.syncs++
 			json.NewEncoder(w).Encode(app)
 		case r.Method == "GET":
+			if !ok && f.hideMissing && r.URL.Query().Get("project") == "" {
+				w.WriteHeader(403)
+				w.Write([]byte(`{"error":"permission denied","code":7,"message":"permission denied"}`))
+				return
+			}
 			if !ok {
 				w.WriteHeader(404)
 				w.Write([]byte(`{"error":"applications.argoproj.io \"` + name + `\" not found"}`))
