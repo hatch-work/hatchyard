@@ -282,8 +282,10 @@ func TestAvatarAppearsEverywhere(t *testing.T) {
 	}
 	tealStripes := `<svg class="av av-teal" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" focusable="false"><rect class="av-bg" width="32" height="32"/><path class="av-line"`
 
-	menu := f.dev.do("GET", "/account", nil).Body.String()
-	if !strings.Contains(menu, `<summary>`+tealStripes) || strings.Count(menu, tealStripes) < 2 {
+	// On a page other than the account page (which has its own previews),
+	// the menu's summary and its who-is-this row both draw it.
+	menu := f.dev.do("GET", "/credentials", nil).Body.String()
+	if !strings.Contains(menu, `<summary>`+tealStripes) || !strings.Contains(menu, `<div class="menu-who">`+tealStripes) {
 		t.Error("the profile menu does not show the chosen avatar")
 	}
 	team := f.admin.do("GET", "/team", nil).Body.String()

@@ -90,7 +90,7 @@ func (s *Server) setupNotice(r *http.Request, c *client.Client, a gateway.App) s
 	if cur.AppID == a.ID {
 		return "Its setup page is open until " + until + ". Finish setup again closes that one and opens a new one."
 	}
-	return "The setup page of " + shorten(cur.AppName) + " is open on this stack until " + until + ". A stack opens one setup page at a time: Finish setup here closes that one."
+	return "The setup page of " + shorten(cur.AppName) + " is open in this workspace until " + until + ". A workspace opens one setup page at a time: Finish setup here closes that one."
 }
 
 // setupURLFits says the setup link is an https address on the gateway's

@@ -683,12 +683,13 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 	}
 }
 
-// Connect your AI shows a workspace's MCP address, with its note, only to a
-// team admin whose access has not ended: on a workspace with no domain of
-// its own the address is an sslip.io name that holds the server's IP. A
-// developer and a contributor, each on the IP-stack fixture, see neither
-// the address nor the IP, on the page or after making a key, and are asked
-// to have a team admin connect their AI.
+// On a workspace with no domain of its own the MCP address is an sslip.io
+// name that holds the server's IP, so Connect your AI shows it, with its
+// note, only to a team admin whose access has not ended. A developer and a
+// contributor, each on the IP-stack fixture, see neither the address nor
+// the IP, on the page or after making a key, and are asked to get a team
+// admin's help, never to hand over their key. On a workspace with its own
+// domain every member sees the address.
 func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	const ip = "203.0.113.8"
 	e := newInstallEnv(t)
@@ -707,7 +708,7 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	domainInstallAt(t, e, devID, ids["dev"], "yard."+ip+".sslip.io", g, gwKeyA)
 	domainInstallAt(t, e, conID, ids["con"], "yard."+ip+".sslip.io", g, gwKeyA)
 
-	const ask = "Ask a team admin to connect your AI."
+	const ask = "Only team admins see this workspace's AI address for now."
 	showsIP := func(body string) bool {
 		return strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io")
 	}
@@ -722,26 +723,32 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 		if rec.Code != http.StatusOK || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) || strings.Contains(body, "Add your own domain") {
 			t.Errorf("a %s's Connect your AI: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
 		}
-		var grant string
-		for _, bd := range g.bundles {
-			for scope := range bd.Scopes {
-				if keyNamePattern.MatchString(bd.Name) && keyNamePattern.MatchString(scope) && scope != gateway.OperatorGrant {
-					grant = bd.Name + ":" + scope
-				}
-			}
-		}
-		if grant == "" {
-			grant = gateway.ScansReportGrant
-		}
-		rec = b.do("POST", keys, url.Values{"csrf": {b.csrf(keys)}, "name": {"laptop-" + who}, "grant": {grant}})
+		rec = b.do("POST", keys, url.Values{"csrf": {b.csrf(keys)}, "name": {"laptop-" + who}, "grant": {gateway.ScansReportGrant}})
 		body = rec.Body.String()
 		if rec.Code != http.StatusOK || !strings.Contains(body, "Your new key") || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) {
 			t.Errorf("a %s's new key: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
+		}
+		if strings.Contains(body, "give them the key") || !strings.Contains(body, "Keep your key to yourself.") {
+			t.Errorf("a %s's new key page does not tell them to keep the key", who)
 		}
 	}
 
 	body := admin.do("GET", "/installs/"+ids["admin"]+"/keys", nil).Body.String()
 	if !strings.Contains(body, "yard."+ip+".sslip.io") || !strings.Contains(body, "Add your own domain") || strings.Contains(body, ask) {
 		t.Errorf("a team admin's Connect your AI lacks the address or its note:\n%s", body)
+	}
+
+	// A workspace with its own domain: a developer sees the address.
+	dev2, dev2ID := joinTeam(t, admin, "dev2@example.test", "developer", "", "192.0.2.163")
+	named := strings.Repeat("5", 32)
+	domainInstallAt(t, e, dev2ID, named, "yard.example.com", g, gwKeyA)
+	keys := "/installs/" + named + "/keys"
+	body = dev2.do("GET", keys, nil).Body.String()
+	if !strings.Contains(body, "http://yard.example.com:") || !strings.Contains(body, "/mcp</pre>") || strings.Contains(body, ask) {
+		t.Errorf("a developer's Connect your AI on a workspace with a domain lacks the address:\n%s", body)
+	}
+	body = dev2.do("POST", keys, url.Values{"csrf": {dev2.csrf(keys)}, "name": {"laptop-named"}, "grant": {gateway.ScansReportGrant}}).Body.String()
+	if !strings.Contains(body, "Your new key") || !strings.Contains(body, "http://yard.example.com:") || strings.Contains(body, ask) {
+		t.Errorf("a developer's new key on a workspace with a domain lacks the address:\n%s", body)
 	}
 }

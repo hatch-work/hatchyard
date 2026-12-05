@@ -133,7 +133,7 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	if n := nodes["Registry"]; n.Public || n.State != "running" {
 		t.Errorf("registry %+v", n)
 	}
-	if n := nodes["chat"]; !n.Public || len(n.Addresses) != 1 || n.Addresses[0] != "chat (on your stack's address)" || n.Creds[0] != "Team OpenAI (OpenAI API key)" {
+	if n := nodes["chat"]; !n.Public || len(n.Addresses) != 1 || n.Addresses[0] != "chat (on your workspace's address)" || n.Creds[0] != "Team OpenAI (OpenAI API key)" {
 		t.Errorf("chat %+v", n)
 	}
 	if n := nodes["status"]; n.State != "installing" || len(n.Addresses) != 1 || n.Addresses[0] != "status (once it runs)" {
@@ -156,8 +156,8 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 func TestAddressNameDropsIPs(t *testing.T) {
 	for host, want := range map[string]string{
 		"chat.example.com":            "chat.example.com",
-		"chat.203-0-113-7.sslip.io":   "chat (on your stack's address)",
-		"chat.203.0.113.7.nip.io":     "chat (on your stack's address)",
+		"chat.203-0-113-7.sslip.io":   "chat (on your workspace's address)",
+		"chat.203.0.113.7.nip.io":     "chat (on your workspace's address)",
 		"203-0-113-7.sslip.io":        "",
 		"not a host":                  "",
 		"app.2001-db8--1.example.com": "app.2001-db8--1.example.com",
@@ -200,7 +200,7 @@ func TestStackMapPage(t *testing.T) {
 		`<svg class="map"`, `role="img"`, `aria-label="Map of stack Boss box`,
 		`href="/installs/` + f.adminIn + `/map" aria-current="page">`,
 		"Your AI connects here", "Gitea", "Jenkins", "ArgoCD", "Registry", "PostgreSQL", "chat",
-		"Team OpenAI (OpenAI API key)", "chat (on your stack&#39;s address)", "5 tools", "webhook", "repository", "images",
+		"Team OpenAI (OpenAI API key)", "chat (on your workspace&#39;s address)", "5 tools", "webhook", "repository", "images",
 		`class="map-edge map-edge-dep"`, `class="map-edge map-edge-tools"`, "running",
 	} {
 		if !strings.Contains(body, want) {

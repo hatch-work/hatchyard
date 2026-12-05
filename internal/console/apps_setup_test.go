@@ -62,7 +62,7 @@ func TestFinishSetupPageHeadersAndNotice(t *testing.T) {
 		t.Fatalf("apps list CSP %q", got)
 	}
 	f.g.setupLive = &gateway.SetupSession{AppID: appID, AppName: "status", ExpiresAt: time.Date(2026, 12, 4, 10, 30, 0, 0, time.UTC)}
-	if body := f.admin.do("GET", otherPath, nil).Body.String(); !strings.Contains(body, "The setup page of status is open on this stack until 10:30 UTC") {
+	if body := f.admin.do("GET", otherPath, nil).Body.String(); !strings.Contains(body, "The setup page of status is open in this workspace until 10:30 UTC") {
 		t.Fatalf("notice missing:\n%s", body)
 	}
 	if body := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(body, "Its setup page is open until 10:30 UTC") {

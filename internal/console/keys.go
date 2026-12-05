@@ -102,11 +102,12 @@ func grantChoices(bundles []gateway.Bundle) []string {
 func mcpURL(gatewayURL string) string { return strings.TrimRight(gatewayURL, "/") + "/mcp" }
 
 // mcpURLFor is the workspace's MCP address as the signed-in member may see
-// it: a team admin whose access has not ended gets it, anyone else gets ""
-// and is asked to have a team admin connect the AI. For a workspace with no
-// domain of its own, the address is a name made from the server's IP.
+// it. A workspace with a domain of its own shows it to every member. For
+// one without, the address is a name made from the server's IP, so only a
+// team admin whose access has not ended gets it; anyone else gets "" and
+// is asked to have a team admin help.
 func (s *Server) mcpURLFor(r *http.Request, in *Install) string {
-	if !s.canCleanUp(r) {
+	if _, ipBased := stackDomainOf(in.URL); ipBased && !s.canCleanUp(r) {
 		return ""
 	}
 	return mcpURL(in.URL)

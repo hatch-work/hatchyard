@@ -221,7 +221,7 @@ func addressName(host string) string {
 	if first == "" || ipLike.MatchString(first) {
 		return ""
 	}
-	return first + " (on your stack's address)"
+	return first + " (on your workspace's address)"
 }
 
 // appMapState is the state words for an app.
@@ -466,7 +466,7 @@ func buildStackMap(in mapInput) *stackMap {
 			node.Open = []mapLink{{Href: info.URLs[0], Text: "Open " + title}}
 		default:
 			for _, h := range info.Hosts {
-				node.Addresses = append(node.Addresses, h+" (on your stack's address)")
+				node.Addresses = append(node.Addresses, h+" (on your workspace's address)")
 			}
 		}
 		node.Tools = len(b.Tools)
