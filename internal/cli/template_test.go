@@ -89,8 +89,13 @@ func TestTemplateCheckRefusesShadowAndSecrets(t *testing.T) {
 	tpl := strings.Replace(string(src), "name: web-app-postgres", "name: shop", 1)
 	tpl = strings.Replace(tpl, "starter: starter", "starter: .", 1)
 	tpl = strings.Replace(tpl, "name: Hatch Work", "name: Shop Co", 1)
+	icon, err := os.ReadFile(filepath.Join("..", "..", "templates", "web-app-postgres", "icon.svg"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
 		"template.yaml":                tpl,
+		"icon.svg":                     string(icon),
 		"Dockerfile":                   "FROM x/y:1@sha256:" + strings.Repeat("a", 64) + "\n",
 		"recipes/postgres/recipe.yaml": "recipe: 1\nname: postgres\n",
 		"recipes/mq/recipe.yaml":       "recipe: 1\nname: mq\nrun:\n  env:\n    RABBITMQ_ERLANG_COOKIE: cookievalue123\n  args: [server, --password, hunter22]\n",
