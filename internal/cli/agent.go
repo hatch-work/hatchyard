@@ -255,9 +255,6 @@ func saveAgentInstallID(dir, id string) error {
 	return config.SaveInstall(dir, in)
 }
 
-// logf writes one line of the agent's own to stderr (the journal under
-// systemd), through obs: a request's lines carry its request_id and
-// trace_id from ctx. It is never handed the operator key.
 // logInstallID makes every later line of the agent, and every Sentry event
 // from it, carry the gateway's install id.
 func (a *agent) logInstallID() {
@@ -267,6 +264,9 @@ func (a *agent) logInstallID() {
 	a.log = a.log.With(slog.String("install_id", a.installID))
 }
 
+// logf writes one line of the agent's own to stderr (the journal under
+// systemd), through obs: a request's lines carry its request_id and
+// trace_id from ctx. It is never handed the operator key.
 func (a *agent) logf(ctx context.Context, level slog.Level, format string, args ...any) {
 	log := a.log
 	if log == nil {

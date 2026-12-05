@@ -217,8 +217,6 @@ func TestSignedInLinesCarryAccountID(t *testing.T) {
 	}
 }
 
-// A server-side failure page (5xx) is logged at Error with its status and
-// the trace ID; a 4xx page is not an error.
 // A page for a gateway that did not answer (502, 504) is logged at Warn: it
 // is about that gateway. Any other 5xx is ours and logged at Error, which
 // reaches Sentry. Each line has the trace ID and says why.

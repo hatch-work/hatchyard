@@ -117,7 +117,7 @@ func TestHealthStuckOrders(t *testing.T) {
 	seedOrder(t, e, acct, strings.Repeat("6", 32), "Ancient failure", orderFailed, 72*time.Hour)
 	e.store.db.Exec(`UPDATE orders SET failed_at = ? WHERE id = ?`, ts(e.clock.Now().Add(-48*time.Hour)), strings.Repeat("6", 32))
 
-	rep := e.srv.healthReport(context.Background(), e.clock.Now())
+	rep := e.srv.healthReport(context.Background(), e.clock.Now(), e.srv.healthDeadline)
 	var stuck []string
 	for _, o := range rep.StuckOrders {
 		stuck = append(stuck, o.Name)
@@ -320,6 +320,43 @@ func TestSweepHealthAlertsOncePerEpisode(t *testing.T) {
 	step(40, 1)
 	step(45, 2)
 	step(50, 2)
+}
+
+// A gateway the sweep's deadline ran out on is unknown, never an alert; a
+// dead gateway, cut by its own timeout, still alerts.
+func TestSweepHealthIgnoresNotInTime(t *testing.T) {
+	e, _ := healthEnv(t)
+	c := &captureLog{}
+	e.srv.capture = c.capture
+	e.srv.healthTimeout = 10 * time.Second
+	e.srv.sweepDeadline = 100 * time.Millisecond
+	acct := e.addAccount("slow@example.test", "a long test password", false)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	g.slow = 5 * time.Second
+	seedInstall(t, e, acct, strings.Repeat("a", 32), "Slow stack", g, gwKeyA, "")
+	t0 := e.clock.Now()
+	for min := 0; min <= 25; min += 5 {
+		e.srv.sweepHealthOnce(context.Background(), t0.Add(time.Duration(min)*time.Minute))
+	}
+	if c.n() != 0 {
+		t.Fatalf("a gateway cut by the sweep's deadline raised alerts: %v", c.msgs)
+	}
+
+	d, _ := healthEnv(t)
+	dc := &captureLog{}
+	d.srv.capture = dc.capture
+	d.srv.healthTimeout = 200 * time.Millisecond
+	dacct := d.addAccount("dead@example.test", "a long test password", false)
+	dead := newFakeGateway(t, gwKeyA, gwInstallID)
+	dead.slow = 5 * time.Second // answers after its own timeout: dead to the console
+	seedInstall(t, d, dacct, strings.Repeat("b", 32), "Dead stack", dead, gwKeyA, "")
+	d0 := d.clock.Now()
+	for min := 0; min <= 15; min += 5 {
+		d.srv.sweepHealthOnce(context.Background(), d0.Add(time.Duration(min)*time.Minute))
+	}
+	if dc.n() != 1 || !strings.Contains(dc.msgs[0], "has not reached a gateway") {
+		t.Fatalf("a dead gateway's alerts: %v", dc.msgs)
+	}
 }
 
 // An alert reaches Sentry as one message naming the order, with no IP.

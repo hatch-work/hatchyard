@@ -29,9 +29,13 @@ const (
 	// healthGatewayTimeout bounds each gateway's answer, so a dead gateway
 	// cannot hold up the page or the sweep.
 	healthGatewayTimeout = 5 * time.Second
-	// healthReportDeadline bounds asking all the gateways, however many
-	// there are; those not asked or not done by then did not answer in time.
+	// healthReportDeadline bounds asking all the gateways for the page,
+	// however many there are; those not asked or not done by then did not
+	// answer in time.
 	healthReportDeadline = 20 * time.Second
+	// healthSweepDeadline is the same bound for the sweep: longer, so slow
+	// but healthy gateways are asked, and under HealthEvery.
+	healthSweepDeadline = 4 * time.Minute
 	// healthGatewayParallel is how many gateways are asked at once.
 	healthGatewayParallel = 8
 	// healthRequestLimit is how many recent install requests are read from
@@ -111,16 +115,16 @@ func (s *Server) requireSiteAdmin(h http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
-	rep := s.healthReport(r.Context(), s.now())
+	rep := s.healthReport(r.Context(), s.now(), s.healthDeadline)
 	s.render(w, http.StatusOK, "health", page{Title: "Health", Account: st.account, CSRF: st.session.CSRF, Health: &rep})
 }
 
 // healthReport gathers the page: orders from the database, failed install
 // requests and reachability from every gateway the console knows (asked at
-// once, each for at most healthTimeout, all within healthDeadline), and the
-// recent errors.
-func (s *Server) healthReport(ctx context.Context, now time.Time) healthReport {
-	ctx, cancel := context.WithTimeout(ctx, s.healthDeadline)
+// once, each for at most healthTimeout, all within deadline), and the recent
+// errors.
+func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.Duration) healthReport {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	rep := healthReport{IssuesURL: s.sentryIssuesURL}
 	orders, err := s.store.AllOrders()
@@ -278,10 +282,12 @@ type healthProblem struct {
 
 // sweepHealthOnce notes which problems are present at now. A problem seen
 // continuously for alertAfter raises one alert; it can alert again only
-// after it has cleared and come back.
+// after it has cleared and come back. A gateway the sweep's deadline ran out
+// on is unknown: it neither starts nor clears its episode.
 func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
-	rep := s.healthReport(ctx, now)
+	rep := s.healthReport(ctx, now, s.sweepDeadline)
 	current := map[string]healthProblem{}
+	unknown := map[string]bool{}
 	for _, o := range rep.StuckOrders {
 		current["stuck-order:"+o.ID] = healthProblem{
 			"health: an ordered server is stuck while being set up",
@@ -290,6 +296,10 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 		}
 	}
 	for _, g := range rep.Unreachable {
+		if g.Problem == problemNotInTime {
+			unknown["unreachable:"+g.id] = true
+			continue
+		}
 		current["unreachable:"+g.id] = healthProblem{
 			"health: the console has not reached a gateway for 15 minutes",
 			g.installID,
@@ -311,7 +321,7 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 		}
 	}
 	for key := range s.health.since {
-		if _, still := current[key]; !still {
+		if _, still := current[key]; !still && !unknown[key] {
 			delete(s.health.since, key)
 			delete(s.health.alerted, key)
 		}
