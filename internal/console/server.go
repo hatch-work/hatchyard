@@ -41,6 +41,16 @@ var templateFS embed.FS
 //go:embed static/geist.woff2 static/geist-mono.woff2
 var fontFS embed.FS
 
+// The homepage's "See it work" clip and its poster frame: a real recording
+// of a template install, a pushed change and its blue/green release.
+//
+//go:embed static/hatchyard-demo.webm static/hatchyard-demo.jpg
+var demoFS embed.FS
+
+// demoModTime is a fixed time for the demo files' Last-Modified, so
+// conditional requests work although embedded files carry no time.
+var demoModTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+
 // The console's Content-Security-Policy. No inline script or style anywhere.
 var csp = cspWith()
 
@@ -395,6 +405,16 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 			w.Header().Set("Content-Type", "font/woff2")
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 			w.Write(body)
+		})
+	}
+	// The demo clip and its poster. http.ServeContent answers Range
+	// requests, which browsers need to play and seek a video.
+	for file, ctype := range map[string]string{"hatchyard-demo.webm": "video/webm", "hatchyard-demo.jpg": "image/jpeg"} {
+		body, _ := demoFS.ReadFile("static/" + file)
+		handle("GET /static/"+file, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			http.ServeContent(w, r, file, demoModTime, bytes.NewReader(body))
 		})
 	}
 	// Marketplace icons and screenshots, from the binary. They are the

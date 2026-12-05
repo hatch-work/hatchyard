@@ -179,18 +179,20 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// Routes anyone may use, and what they answer to a stranger. Every other
 	// route must send a signed-out browser to sign in.
 	public := map[string]int{
-		"GET /healthz":                 http.StatusOK,
-		"GET /static/app.css":          http.StatusOK,
-		"GET /static/geist.woff2":      http.StatusOK,
-		"GET /static/geist-mono.woff2": http.StatusOK,
-		"GET /setup":                   http.StatusNotFound, // setup is closed: an admin exists
-		"POST /setup":                  http.StatusNotFound,
-		"GET /signin":                  http.StatusOK,
-		"GET /{$}":                     http.StatusOK, // the public homepage
-		"POST /signin":                 http.StatusUnauthorized,
-		"GET /invite/{token}":          http.StatusNotFound,
-		"POST /invite/{token}":         http.StatusNotFound,
-		"/":                            http.StatusNotFound,
+		"GET /healthz":                    http.StatusOK,
+		"GET /static/app.css":             http.StatusOK,
+		"GET /static/geist.woff2":         http.StatusOK,
+		"GET /static/geist-mono.woff2":    http.StatusOK,
+		"GET /static/hatchyard-demo.webm": http.StatusOK,
+		"GET /static/hatchyard-demo.jpg":  http.StatusOK,
+		"GET /setup":                      http.StatusNotFound, // setup is closed: an admin exists
+		"POST /setup":                     http.StatusNotFound,
+		"GET /signin":                     http.StatusOK,
+		"GET /{$}":                        http.StatusOK, // the public homepage
+		"POST /signin":                    http.StatusUnauthorized,
+		"GET /invite/{token}":             http.StatusNotFound,
+		"POST /invite/{token}":            http.StatusNotFound,
+		"/":                               http.StatusNotFound,
 		// The ordered server's API: a form post is not JSON.
 		"POST /api/register":          http.StatusUnsupportedMediaType,
 		"POST /api/register/progress": http.StatusUnsupportedMediaType,
@@ -202,7 +204,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// them on itself; the check is that the first account's rows stay put and
 	// nothing of the first account shows.
 	own := map[string]bool{
-		"GET /healthz": true, "GET /static/app.css": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true, "GET /setup": true, "POST /setup": true,
+		"GET /healthz": true, "GET /static/app.css": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
+		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /account": true, "POST /account/password": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
