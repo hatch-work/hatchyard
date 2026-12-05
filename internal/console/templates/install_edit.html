@@ -5,18 +5,17 @@
   <div class="field">
     <label for="name">Name</label>
     <input id="name" name="name" type="text" required maxlength="100" value="{{.Name}}">
-    <p class="help">To change the gateway address or operator key, remove the install and add it again.</p>
+    <p class="help">To change the gateway address or operator key, remove the workspace and connect it again.</p>
   </div>
   <div class="btn-row">
     <button type="submit">Save</button>
-    <a class="btn btn-ghost" href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a>
   </div>
 </form>
 </section>
 <section class="card card-narrow">
   <h2>Domain</h2>
   <dl class="meta">
-    <dt>Stack domain</dt><dd>{{template "stackdomain" .Install}}</dd>
+    <dt>Workspace domain</dt><dd>{{template "stackdomain" .Install}}</dd>
   </dl>
   {{template "ipnote" .}}
   {{with .Domains}}<h3>Base domain for new apps</h3>
@@ -45,4 +44,27 @@
   </form>{{end}}{{end}}{{end}}
   {{if not .CanDeploy}}<p class="hint">Only admins and developers of your team can set a base domain.</p>{{end}}
   {{template "techdetails" .}}
-</section>{{end}}
+</section>
+{{if .TeamAdmin}}<details class="advanced">
+  <summary>Advanced</summary>
+  <h2>Connect another workspace</h2>
+  <p>Connect a workspace your team already runs elsewhere. You need its gateway address and its operator key.</p>
+  <form method="post" action="/installs" class="form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="c-name">Name</label>
+      <input id="c-name" name="name" type="text" required maxlength="100">
+      <p class="help">What your team calls the workspace, such as Production.</p>
+    </div>
+    <div class="field">
+      <label for="c-url">Gateway address</label>
+      <input id="c-url" name="url" type="url" required placeholder="https://gateway.example.com">
+    </div>
+    <div class="field">
+      <label for="c-key">Operator key</label>
+      <input id="c-key" name="key" type="password" autocomplete="off" required aria-describedby="c-key-help">
+      <p class="help" id="c-key-help">The console checks the gateway with this key before saving. The key is stored encrypted, is only ever sent to this gateway and is never shown again.</p>
+    </div>
+    <div class="btn-row"><button type="submit" class="btn-secondary">Check and connect</button></div>
+  </form>
+</details>{{end}}{{end}}

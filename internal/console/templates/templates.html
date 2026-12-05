@@ -1,5 +1,5 @@
 {{define "actions"}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Browse templates</a>{{end}}{{end}}
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 <p class="lead">The templates installed on {{.Install.Name}}: whole projects with their code in Git, builds and deploys.</p>
 <section class="card">
   {{if .TmplRows}}<div class="table-wrap"><table>

@@ -555,7 +555,7 @@ tools: none
 func TestSidebarAppsGoesToTheStacksApps(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	body := a.do("GET", "/installs/"+id+"/keys", nil).Body.String()
-	if !strings.Contains(body, `href="/installs/`+id+`/apps">Apps</a>`) && !strings.Contains(body, `href="/installs/`+id+`/apps" aria-current`) {
+	if !strings.Contains(between(body, `<aside class="sidebar"`, `</aside>`), `href="/installs/`+id+`/apps"`) {
 		t.Fatalf("no apps link: %s", body)
 	}
 	hub := a.do("GET", "/apps", nil).Body.String()

@@ -12,7 +12,7 @@
   {{if .Parts}}<p class="requires">{{if eq .Kind "template"}}Sets up {{else}}Also installs {{end}}{{range $i, $n := .Parts}}{{if $i}}, {{end}}{{$n}}{{end}}{{if ne .Kind "template"}} for it{{end}}</p>{{end}}
 </article>{{end}}
 
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 <p class="lead">Start a whole stack from a template, or add single apps and platform tools to {{.Install.Name}}. Open any listing to see exactly what it can reach before you install it.</p>
 
 <section class="market-section" aria-labelledby="templates-h">

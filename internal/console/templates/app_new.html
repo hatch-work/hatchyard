@@ -1,4 +1,4 @@
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 <p class="lead">{{.Recipe.Summary}} It runs on {{.Install.Name}} with its own address, and the installer agent on the server sets it up.</p>
 <section class="card card-narrow">
 <form method="post" action="/installs/{{.Install.ID}}/apps" class="form" autocomplete="off">

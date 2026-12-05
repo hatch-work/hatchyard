@@ -1,5 +1,5 @@
-{{define "actions"}}{{if not .OrderingOff}}<a class="btn btn-arrow" href="/servers/new">Order a server</a>{{end}}{{end}}
-{{define "content"}}<p class="lead">Servers Hatchyard runs for you. Each one comes with Git hosting, builds and deploys, and shows up as a stack once it is ready.</p>
+{{define "actions"}}{{if not .OrderingOff}}<a class="btn btn-arrow" href="/servers/new">Order a server</a>{{end}}<a class="btn btn-secondary" href="/installs/new">Connect an existing server</a><a class="btn btn-secondary" href="/admin/servers">All servers</a>{{end}}
+{{define "content"}}<p class="lead">The servers behind your workspaces, for site admins only. Order a server and Hatchyard sets it up with Git hosting, builds and deploys; it shows up as a workspace once it is ready. Or connect a server that already runs Hatchyard.</p>
 {{if .OrderingOff}}<p class="callout callout-warn">Ordering servers is not set up on this console yet. You can still add a server you run yourself with <a href="/installs/new">Add an install</a>.</p>{{end}}
 <section class="card">
   {{if .Orders}}<div class="table-wrap"><table>

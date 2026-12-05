@@ -106,26 +106,15 @@ type ovStack struct {
 
 type ovToolLink struct{ Title, URL string }
 
-// home is the start page. With no stack and no server yet it is the
-// getting-started page; otherwise it is the team's overview.
+// home is the start page. With no workspace yet it is the getting-started
+// page; otherwise it is the team's overview.
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	ins, err := s.store.TeamInstalls(st.member.TeamID, s.now())
 	if err != nil {
 		panic(err)
 	}
-	orders, err := s.store.ListOrders(st.account.ID)
-	if err != nil {
-		panic(err)
-	}
-	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
-	for _, o := range orders {
-		s.expireOrder(r.Context(), &o)
-		if o.State == orderDeleted {
-			continue
-		}
-		p.Orders = append(p.Orders, orderRowOf(o))
-	}
+	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF}
 	if len(ins) == 0 {
 		s.render(w, http.StatusOK, "home", p)
 		return

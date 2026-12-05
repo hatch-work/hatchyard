@@ -876,7 +876,7 @@ func toward(a, b [2]int, d int) [2]int {
 func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Stack map", Account: st.account, CSRF: st.session.CSRF, Install: &row}
+	p := page{Title: "Map", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	mi := mapInput{Stack: in.Name, Platform: map[string]platformInfo{}}
 	if domain, ipBased := stackDomainOf(in.URL); domain != "" && !ipBased {
 		mi.HasDomain = true

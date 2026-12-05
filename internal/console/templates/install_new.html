@@ -1,11 +1,11 @@
-{{define "content"}}<p class="lead">Connect a server that already runs Hatchyard. You need its gateway address and its operator key.</p>
+{{define "content"}}<p class="lead">Connect a workspace that already runs Hatchyard. You need its gateway address and its operator key.</p>
 <section class="card card-narrow">
 <form method="post" action="/installs" class="form" autocomplete="off">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
     <label for="name">Name</label>
     <input id="name" name="name" type="text" required maxlength="100" value="{{.Name}}">
-    <p class="help">What your team calls this stack, such as Production.</p>
+    <p class="help">What your team calls this workspace, such as Production.</p>
   </div>
   <div class="field">
     <label for="url">Gateway address</label>
@@ -21,5 +21,4 @@
     <a class="btn btn-ghost" href="/">Cancel</a>
   </div>
 </form>
-</section>
-<p class="hint">No server yet? <a href="/servers/new">Order one</a> and we set it up for you.</p>{{end}}
+</section>{{end}}

@@ -1,6 +1,6 @@
 {{define "content"}}<p class="lead">{{.Hub.Lead}}</p>
 {{if .Installs}}<section class="card">
-  <h2>Pick a stack</h2>
+  <h2>Pick a workspace</h2>
   <ul class="stack-list">
     {{range .Installs}}<li><a class="stack-item" href="/installs/{{.ID}}{{$.Hub.Sub}}">
       <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{template "stackdomain" .}}</span></span>
@@ -10,10 +10,8 @@
   </ul>
 </section>{{else}}<section class="card">
   <div class="empty">
-    <p>You need a stack first. Order a server and we set it up for you, or add a server you already run.</p>
-    <div class="btn-row">
-      <a class="btn btn-arrow" href="/servers/new">Order your first server</a>
-      <a class="btn btn-secondary" href="/installs/new">Add an existing install</a>
-    </div>
-  </div>
+    <p>You have no workspace of your own yet.{{if .Account.Admin}} Set one up under Hosting.{{else if .TeamAdmin}} If your team already runs one, connect it.{{else}} Ask a team admin to set one up for you.{{end}}</p>
+    {{if .Account.Admin}}<div class="btn-row"><a class="btn btn-arrow" href="/servers">Open Hosting</a></div>
+    {{else if .TeamAdmin}}<div class="btn-row"><a class="btn btn-secondary" href="/installs/new">Connect a workspace</a></div>
+    {{end}}</div>
 </section>{{end}}{{end}}

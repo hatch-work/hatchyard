@@ -1,5 +1,5 @@
 {{define "pill"}}{{if .Request}}<span class="pill pill-{{tone .Request.State}}">{{.Request.State}}</span>{{end}}{{end}}
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 {{if .Request}}<section class="card card-narrow">
   <h2>{{.Request.Action}} {{.Request.Bundle}}</h2>
   <dl class="meta">

@@ -20,7 +20,7 @@ func (e *orderEnv) sweep() { e.srv.SweepOrders(context.Background()) }
 
 func TestSweepFailsOrdersPastTwoHours(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.90")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.90")
 	id := b.mustOrder("Quiet server")
 	e.clock.Advance(time.Hour)
 	e.sweep()
@@ -39,7 +39,7 @@ func TestSweepFailsOrdersPastTwoHours(t *testing.T) {
 
 func TestSweepDeletesFailedDropletsAfterRetention(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.91")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.91")
 	failedID := b.mustOrder("Broken")
 	readyID := b.mustOrder("Fine")
 	if rec := e.progress(e.do.tokenOf(t, 0), "adding_gitea", true); rec.Code != http.StatusNoContent {
@@ -79,7 +79,7 @@ func TestSweepDeletesFailedDropletsAfterRetention(t *testing.T) {
 
 func TestSweepFindsAndDeletesOrphanDroplets(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.92")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.92")
 	liveID := b.mustOrder("Live")
 	goneID := b.mustOrder("Gone")
 	// An order marked deleted whose droplet is still there (say, a delete
@@ -149,7 +149,7 @@ func TestDeleteWhileTheDropletIsBeingCreated(t *testing.T) {
 	}{{"the order request deletes it", false}, {"the sweeper deletes it", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newOrderEnv(t)
-			b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.93")
+			b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.93")
 			e.do.started, e.do.release = make(chan struct{}), make(chan struct{})
 			tok := b.csrf("/servers/new")
 			session := b.cookies[sessionCookie].Value
@@ -204,10 +204,16 @@ func TestDeleteWhileTheDropletIsBeingCreated(t *testing.T) {
 
 func TestAdminServersPageAndDelete(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.94")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.94")
 	id := b.mustOrder("Customer box")
-	if rec := b.do("GET", "/admin/servers", nil); rec.Code != http.StatusForbidden {
+	// Ordering is for site admins; a customer reaches neither Hosting nor
+	// the admin page.
+	cust, _ := e.signedInBrowser("customer@example.test", "192.0.2.95")
+	if rec := cust.do("GET", "/admin/servers", nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("a customer on the admin page: %d", rec.Code)
+	}
+	if rec := cust.do("GET", "/servers/"+id, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("a customer on Hosting: %d", rec.Code)
 	}
 	a := e.adminBrowser()
 	page := a.do("GET", "/admin/servers", nil)
@@ -233,7 +239,7 @@ func TestAdminServersPageAndDelete(t *testing.T) {
 
 func TestOrdersKeepTheirAccount(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.95")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.95")
 	b.mustOrder("Billed box")
 	if _, err := e.store.db.Exec(`DELETE FROM accounts WHERE id = ?`, acct); err == nil {
 		t.Fatal("an account with orders was deleted; its billing rows would go with it")
@@ -314,7 +320,7 @@ func TestOrderedGatewayIsDialedAtTheDropletIP(t *testing.T) {
 		t.Fatalf("unpinned: %v (the fake DNS answer was not used)", err)
 	}
 
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.96")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.96")
 	id := b.mustOrder("Pinned")
 	if rec := e.register(e.do.tokenOf(t, 0), gwURL, gwKeyA); rec.Code != http.StatusOK {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())

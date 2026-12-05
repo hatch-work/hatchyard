@@ -5,38 +5,59 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"unicode"
 )
 
-// navInfo is what the sidebar and the page header draw. render fills it in
-// from the page's name and data, so no handler has to.
+// navInfo is what the sidebar, the top bar and the page header draw.
+// render fills it in from the page's name and data, so no handler has to.
 type navInfo struct {
 	// Section is the sidebar item the page belongs to.
 	Section string
-	// Tab is the stack tab the page belongs to: Section, except the stack
-	// overview, which has its own tab.
-	Tab string
-	// Team is the team's name; Stack is the install the page is about, or
-	// the account's only install.
+	// Team is the team's name; Stack is the workspace (install) the page
+	// is about, or the account's only one.
 	Team  string
 	Stack string
 	// Base is "/installs/<id>" for Stack, or empty: the sidebar then links
-	// to the pages that ask which stack.
+	// to the pages that ask which workspace.
 	Base string
 	// Member is true for an account with access to its team: only then does
-	// the sidebar show the workspace. TeamNav adds Team (admins and
-	// developers).
+	// the sidebar show the workspace. TeamNav adds Team & invites (admins
+	// and developers).
 	Member  bool
 	TeamNav bool
+	// Role is the person's role in words, for the profile menu; Initials
+	// stand in for a picture.
+	Role     string
+	Initials string
+	// Switch is the workspace switcher: the account's own workspaces, the
+	// only ones it can open.
+	Switch []switchLink
+	// Crumbs is the trail from the section down to this page, the page
+	// itself last with no link; Back is the page one level up. Both are
+	// empty on a section's own page.
+	Crumbs []crumb
+	Back   *crumb
+	// Attention lights the bell: the overview found something to look at.
+	Attention bool
+}
+
+// crumb is one step of a breadcrumb trail.
+type crumb struct{ Label, Href string }
+
+// switchLink is one workspace in the switcher.
+type switchLink struct {
+	Name, Href string
+	Current    bool
 }
 
 // pageSections maps each page to its sidebar item.
 var pageSections = map[string]string{
 	"home":              "overview",
 	"overview":          "overview",
-	"install":           "apps",
-	"install_new":       "apps",
-	"install_edit":      "apps",
-	"install_remove":    "apps",
+	"install":           "overview",
+	"install_new":       "",
+	"install_edit":      "",
+	"install_remove":    "",
 	"market":            "marketplace",
 	"market_app":        "marketplace",
 	"marketplace":       "marketplace",
@@ -45,6 +66,9 @@ var pageSections = map[string]string{
 	"app_domains":       "apps",
 	"app_new":           "marketplace",
 	"apps_cleanup":      "apps",
+	"templates":         "apps",
+	"template_run":      "apps",
+	"template_new":      "marketplace",
 	"backups":           "backups",
 	"map":               "map",
 	"request":           "marketplace",
@@ -53,10 +77,11 @@ var pageSections = map[string]string{
 	"key_revoke":        "connect",
 	"calls":             "activity",
 	"scans":             "builds",
-	"servers":           "servers",
-	"server_new":        "servers",
-	"server":            "servers",
-	"server_delete":     "servers",
+	"servers":           "hosting",
+	"server_new":        "hosting",
+	"server":            "hosting",
+	"server_delete":     "hosting",
+	"admin_servers":     "hosting",
 	"team":              "team",
 	"credentials":       "credentials",
 	"credential_new":    "credentials",
@@ -64,7 +89,6 @@ var pageSections = map[string]string{
 	"credential_delete": "credentials",
 	"account":           "account",
 	"admin":             "admin",
-	"admin_servers":     "admin-servers",
 	"health":            "admin-health",
 	"ask":               "ask",
 	"ask_conv":          "ask",
@@ -73,16 +97,36 @@ var pageSections = map[string]string{
 	"ask_site":          "ask",
 }
 
-// navFor works out the sidebar and header for a page about to be drawn.
+// sectionSubs are the sections that live inside a workspace, with the
+// page under /installs/<id> each opens. The switcher keeps a person in
+// the same section when they change workspace.
+var sectionSubs = map[string]string{
+	"apps": "/apps", "marketplace": "/market", "map": "/map", "builds": "/scans",
+	"backups": "/backups", "activity": "/calls", "connect": "/keys",
+}
+
+// sectionRoot is the label and address of a section's own page, the first
+// step of a trail.
+func (n navInfo) sectionRoot() crumb {
+	label := map[string]string{"apps": "Apps", "marketplace": "Marketplace", "map": "Map", "builds": "Code & builds",
+		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
+		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview"}[n.Section]
+	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
+		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/"}[n.Section]
+	if sub, ok := sectionSubs[n.Section]; ok {
+		if n.Base != "" {
+			href = n.Base + sub
+		} else if href == "" {
+			href = sub
+		}
+	}
+	return crumb{label, href}
+}
+
+// navFor works out the sidebar, top bar and header for a page about to be
+// drawn.
 func (s *Server) navFor(name string, p *page) navInfo {
 	n := navInfo{Section: pageSections[name]}
-	n.Tab = n.Section
-	if name == "install" {
-		n.Tab = "overview"
-	}
-	if name == "server_delete" && strings.HasPrefix(p.Back, "/admin") {
-		n.Section = "admin-servers"
-	}
 	if p.Hub != nil {
 		n.Section = p.Hub.Section
 	}
@@ -91,20 +135,124 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	}
 	n.Member = p.Account.TeamRole != ""
 	n.TeamNav = p.Account.TeamRole == RoleAdmin || p.Account.TeamRole == RoleDeveloper
+	n.Initials = initials(p.Account.Email)
+	n.Role = "No team access"
 	if n.Member {
 		n.Team = p.Account.TeamName
+		n.Role = "Team " + string(p.Account.TeamRole)
 	}
-	switch {
-	case p.Install != nil:
-		n.Stack, n.Base = p.Install.Name, "/installs/"+p.Install.ID
-	case n.Member:
+	if p.Account.Admin {
+		n.Role += " · site admin"
+	}
+	if p.Overview != nil {
+		n.Attention = len(p.Overview.Attention) > 0
+	}
+	var current string
+	if p.Install != nil {
+		n.Stack, n.Base, current = p.Install.Name, "/installs/"+p.Install.ID, p.Install.ID
+	}
+	if n.Member {
 		// Only the account's own installs, by its id: the same query the
 		// list pages use.
-		if ins, err := s.store.ListInstalls(p.Account.ID); err == nil && len(ins) == 1 {
-			n.Stack, n.Base = ins[0].Name, "/installs/"+ins[0].ID
+		if ins, err := s.store.ListInstalls(p.Account.ID); err == nil {
+			if p.Install == nil && len(ins) == 1 {
+				n.Stack, n.Base = ins[0].Name, "/installs/"+ins[0].ID
+			}
+			for _, in := range ins {
+				n.Switch = append(n.Switch, switchLink{Name: in.Name, Href: "/installs/" + in.ID + sectionSubs[n.Section], Current: in.ID == current})
+			}
+		}
+	}
+	n.Crumbs = s.crumbsFor(name, p, n)
+	if len(n.Crumbs) > 1 {
+		n.Back = &n.Crumbs[len(n.Crumbs)-2]
+		if name == "market_app" {
+			// The kind is only a part of the Marketplace's own page.
+			n.Back = &n.Crumbs[0]
 		}
 	}
 	return n
+}
+
+// crumbsFor is the trail down to a page below a section's own page, or nil
+// for a section's own page.
+func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
+	root := n.sectionRoot()
+	here := crumb{Label: p.Title}
+	switch name {
+	case "app", "apps_cleanup", "templates", "key_created", "key_revoke",
+		"credential_new", "credential_edit", "credential_delete", "server", "server_new", "admin_servers":
+		return []crumb{root, here}
+	case "server_delete":
+		if strings.HasPrefix(p.Back, "/admin") {
+			return []crumb{root, {"All servers", "/admin/servers"}, here}
+		}
+		if p.Order != nil {
+			return []crumb{root, {p.Order.Name, "/servers/" + p.Order.ID}, here}
+		}
+		return []crumb{root, here}
+	case "app_domains":
+		if p.App != nil && p.App.ID != "" {
+			return []crumb{root, {p.App.Name, n.Base + "/apps/" + p.App.ID}, {Label: "Domains"}}
+		}
+		return []crumb{root, here}
+	case "template_run":
+		return []crumb{root, {"Template installs", n.Base + "/templates"}, here}
+	case "market_app":
+		if p.Item == nil || p.Item.Mkt == nil {
+			return []crumb{root, here}
+		}
+		m := p.Item.Mkt
+		kind := crumb{m.KindLabel, "/marketplace?kind=" + m.KindSlug}
+		if m.Mode == "stack" {
+			kind.Href = m.BackHref + "#" + map[string]string{"templates": "templates-h", "apps": "blocks-h", "tools": "platform-h"}[m.KindSlug]
+		}
+		return []crumb{{"Marketplace", m.BackHref}, kind, {Label: p.Item.Title}}
+	case "app_new":
+		if p.Recipe != nil {
+			return []crumb{root, {"Building blocks", n.Base + "/market#blocks-h"}, {p.Recipe.Title, n.Base + "/market/" + p.Recipe.Name}, {Label: "Install"}}
+		}
+		return []crumb{root, here}
+	case "template_new":
+		if p.Tmpl != nil {
+			return []crumb{root, {"Templates", n.Base + "/market#templates-h"}, {p.Tmpl.Title, n.Base + "/market/templates/" + p.Tmpl.Template}, {Label: "Install"}}
+		}
+		return []crumb{root, here}
+	case "request":
+		return []crumb{root, here}
+	case "install_edit", "install_remove":
+		if p.Install != nil {
+			return []crumb{{"Overview", "/"}, {p.Install.Name, "/installs/" + p.Install.ID}, here}
+		}
+	case "install_new":
+		if p.Account.Admin {
+			return []crumb{{"Hosting", "/servers"}, here}
+		}
+		return []crumb{{"Overview", "/"}, here}
+	}
+	return nil
+}
+
+// initials are up to two letters from an email address's name part, for
+// the profile button.
+func initials(email string) string {
+	local, _, _ := strings.Cut(email, "@")
+	var out []rune
+	for _, part := range strings.FieldsFunc(local, func(r rune) bool { return r == '.' || r == '_' || r == '-' || r == '+' }) {
+		for _, r := range part {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				out = append(out, unicode.ToUpper(r))
+				break
+			}
+		}
+		if len(out) == 2 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return "?"
+	}
+	return string(out)
 }
 
 // tone picks a status pill's colour from the words of a state.
@@ -168,15 +316,16 @@ type hubRoute struct {
 	hub   hubInfo
 }
 
-// hubRoutes are the sidebar's way into each stack page when the account has
-// no install or more than one. They take no id and show only the account's
+// hubRoutes are the sidebar's way into each workspace page when the
+// account has no install or more than one. They take no id and show only the account's
 // own installs.
 var hubRoutes = []hubRoute{
-	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each stack runs its own apps. Pick one to see what is installed and what it is doing."}},
-	{"/map", "Stack map", hubInfo{"map", "/map", "See how a stack's apps, platform tools and your AI fit together. Pick a stack."}},
-	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Give your AI one address and one key, and it can commit, fork, build and deploy. Pick the stack it should work on."}},
-	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every call your AI makes is logged. Pick a stack to see its calls."}},
-	{"/builds", "Repositories & builds", hubInfo{"builds", "/scans", "Every push is scanned before it deploys. Pick a stack to see its repositories."}},
+	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each workspace runs its own apps. Pick one to see what is installed and what it is doing."}},
+	{"/map", "Map", hubInfo{"map", "/map", "See how a workspace's apps, platform tools and your AI fit together. Pick a workspace."}},
+	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Give your AI one address and one key, and it can commit, fork, build and deploy. Pick the workspace it should work on."}},
+	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every call your AI makes is logged. Pick a workspace to see its calls."}},
+	{"/builds", "Code & builds", hubInfo{"builds", "/scans", "Every push is scanned before it deploys. Pick a workspace to see its repositories."}},
+	{"/backups", "Backups", hubInfo{"backups", "/backups", "Each workspace backs up its own apps and data. Pick a workspace to see its backups."}},
 }
 
 func (s *Server) hubPage(rt hubRoute) http.HandlerFunc {
@@ -187,7 +336,7 @@ func (s *Server) hubPage(rt hubRoute) http.HandlerFunc {
 			panic(err)
 		}
 		hub := rt.hub
-		p := page{Title: rt.title, Account: st.account, CSRF: st.session.CSRF, Hub: &hub}
+		p := page{Title: rt.title, Account: st.account, CSRF: st.session.CSRF, Hub: &hub, TeamAdmin: st.member.Role == RoleAdmin}
 		for _, in := range ins {
 			p.Installs = append(p.Installs, rowOf(in))
 		}

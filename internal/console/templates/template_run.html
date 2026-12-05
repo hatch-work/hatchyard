@@ -1,5 +1,5 @@
 {{define "pill"}}<span class="pill pill-{{tone .Tmpl.State}}">{{.Tmpl.State}}</span>{{end}}
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 <section class="card card-narrow">
   <h2>{{if .Tmpl.Title}}{{.Tmpl.Title}}: {{end}}{{.Tmpl.InstallName}}</h2>
   {{if .Tmpl.Done}}<p class="callout">{{.Tmpl.Done}}</p>{{end}}

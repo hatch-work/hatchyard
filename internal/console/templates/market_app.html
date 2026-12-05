@@ -2,11 +2,11 @@
 its manifest and listing alone. The same page is the public listing
 (/marketplace/{kind}/{name}, signed out or in) and a stack's own listing
 (/installs/{id}/market/...), where the button installs on that stack. */}}
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 {{with .Item}}{{$m := .Mkt}}<div class="mkt-item" data-kind="{{.Kind}}">
-<nav class="mkt-crumbs" aria-label="Breadcrumb">
+{{if not $.Account}}<nav class="mkt-crumbs" aria-label="Breadcrumb">
   <a href="{{$m.BackHref}}">Marketplace</a><span aria-hidden="true">/</span>{{if ne $m.Mode "stack"}}<a href="/marketplace?kind={{$m.KindSlug}}">{{$m.KindLabel}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{.Title}}</span>
-</nav>
+</nav>{{end}}
 
 <header class="mkt-hero" id="overview">
   {{if .Icon}}<img class="app-icon mkt-hero-icon" src="{{.Icon}}" alt="" width="64" height="64">{{else}}<span class="app-icon app-icon-blank mkt-hero-icon" aria-hidden="true"></span>{{end}}

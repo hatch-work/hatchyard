@@ -201,7 +201,7 @@ func (s *Server) installNewPage(w http.ResponseWriter, r *http.Request) {
 // renderInstallNew draws the add form. The key field always comes back empty.
 func (s *Server) renderInstallNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name, gwURL string) {
 	st := stateOf(r)
-	s.render(w, status, "install_new", page{Title: "Add an existing server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, GatewayURL: gwURL})
+	s.render(w, status, "install_new", page{Title: "Connect a workspace", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, GatewayURL: gwURL})
 }
 
 // cleanName checks an install name: 1 to 100 characters, no control
@@ -417,8 +417,8 @@ func (s *Server) renderInstallEditNotice(w http.ResponseWriter, r *http.Request,
 func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, notice, name string, checked *dnsRecord) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Settings of " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name,
-		CanDeploy: s.canDeploy(r)}
+	p := page{Title: "Workspace settings", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name,
+		CanDeploy: s.canDeploy(r), TeamAdmin: st.member.Role == RoleAdmin}
 	if p.CanDeploy {
 		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain, BaseVerified: in.BaseVerified, Record: checked}
 		if in.BaseDomain != "" && checked == nil {

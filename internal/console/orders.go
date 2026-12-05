@@ -167,7 +167,7 @@ func orderRoutes(s *Server) []orderRoute {
 // signed-in account. Another account's order, an unknown id and a malformed
 // one all get the same 404.
 func (s *Server) withOrder(h orderHandler) http.HandlerFunc {
-	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+	return s.requireHosting(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !isInstallID(id) {
 			s.orderNotFound(w)
@@ -185,6 +185,18 @@ func (s *Server) withOrder(h orderHandler) http.HandlerFunc {
 	})
 }
 
+// requireHosting lets only site admins reach Hosting: ordering servers and
+// the servers' pages. To anyone else they are not there at all.
+func (s *Server) requireHosting(h http.HandlerFunc) http.HandlerFunc {
+	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		if !stateOf(r).account.Admin {
+			s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
+			return
+		}
+		h(w, r)
+	})
+}
+
 func (s *Server) orderNotFound(w http.ResponseWriter) {
 	s.message(w, http.StatusNotFound, "Server not found",
 		"There is no server at this address in your account. Go to your servers to see the ones you ordered.")
@@ -198,7 +210,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
+	p := page{Title: "Hosting", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, o := range list {
 		s.expireOrder(r.Context(), &o)
 		p.Orders = append(p.Orders, orderRowOf(o))

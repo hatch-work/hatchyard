@@ -1,4 +1,4 @@
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 {{with .Backups}}{{if not .Read}}{{else if not .Configured}}<section class="card card-narrow">
   <div class="empty">
     <p><strong>Backups are not set up on this stack yet.</strong> Until they are, a broken disk or a mistaken delete can lose its data for good.</p>

@@ -17,51 +17,74 @@
 </head>
 {{if .Account}}<body>
 <a class="skip" href="#main">Skip to content</a>
+{{template "icons"}}
 <div class="app">
 <aside class="sidebar" aria-label="Main">
   <div class="sidebar-top">{{template "wordmark"}}</div>
+  {{if .Nav.Member}}<details class="switcher">
+    <summary><span class="switcher-text"><span class="switcher-label">Workspace</span><span class="switcher-name">{{if .Nav.Stack}}{{.Nav.Stack}}{{else}}All workspaces{{end}}</span></span>{{template "icon" "chevrons"}}</summary>
+    <ul class="switcher-list">
+      <li><a href="/"{{if eq .Nav.Section "overview"}}{{if not .Install}} aria-current="true"{{end}}{{end}}>All workspaces</a></li>
+      {{range .Nav.Switch}}<li><a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}</a></li>
+      {{else}}<li class="switcher-empty">No workspace of your own yet</li>
+      {{end}}</ul>
+  </details>{{end}}
   <div class="sidebar-nav">
-  {{if .Nav.Member}}<nav class="nav-group" aria-label="Workspace">
+  {{if .Nav.Member}}{{$b := .Nav.Base}}{{$s := .Nav.Section}}<nav class="nav-group" aria-label="Workspace">
     <p class="nav-label">Workspace</p>
     <ul class="nav">
-      <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}>Overview</a></li>
-      <li><a href="/ask"{{if eq .Nav.Section "ask"}} aria-current="page"{{end}}>Ask</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/apps{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/map{{else}}/map{{end}}"{{if eq .Nav.Section "map"}} aria-current="page"{{end}}>Stack map</a></li>
-      <li><a href="/credentials"{{if eq .Nav.Section "credentials"}} aria-current="page"{{end}}>Credentials</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/keys{{else}}/connect{{end}}"{{if eq .Nav.Section "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/scans{{else}}/builds{{end}}"{{if eq .Nav.Section "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
-      <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/calls{{else}}/activity{{end}}"{{if eq .Nav.Section "activity"}} aria-current="page"{{end}}>Activity</a></li>
-      {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}>Team</a></li>
-      {{end}}<li><a href="/servers"{{if eq .Nav.Section "servers"}} aria-current="page"{{end}}>Servers</a></li>
+      <li><a href="/"{{if eq $s "overview"}} aria-current="page"{{end}}>{{template "icon" "overview"}}Overview</a></li>
+      <li><a href="{{if $b}}{{$b}}/apps{{else}}/apps{{end}}"{{if eq $s "apps"}} aria-current="page"{{end}}>{{template "icon" "apps"}}Apps</a></li>
+      <li><a href="{{if $b}}{{$b}}/market{{else}}/marketplace{{end}}"{{if eq $s "marketplace"}} aria-current="page"{{end}}>{{template "icon" "market"}}Marketplace</a></li>
+      <li><a href="{{if $b}}{{$b}}/map{{else}}/map{{end}}"{{if eq $s "map"}} aria-current="page"{{end}}>{{template "icon" "map"}}Map</a></li>
+      <li><a href="{{if $b}}{{$b}}/scans{{else}}/builds{{end}}"{{if eq $s "builds"}} aria-current="page"{{end}}>{{template "icon" "code"}}Code &amp; builds</a></li>
+      <li><a href="{{if $b}}{{$b}}/backups{{else}}/backups{{end}}"{{if eq $s "backups"}} aria-current="page"{{end}}>{{template "icon" "backups"}}Backups</a></li>
+      <li><a href="{{if $b}}{{$b}}/calls{{else}}/activity{{end}}"{{if eq $s "activity"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Activity</a></li>
     </ul>
-  </nav>{{end}}
-  {{if .Account.Admin}}<nav class="nav-group" aria-label="Site admin">
-    <p class="nav-label">Admin</p>
+  </nav>
+  <nav class="nav-group" aria-label="Team">
+    <p class="nav-label">Team</p>
     <ul class="nav">
-      <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}>People &amp; invites</a></li>
-      <li><a href="/admin/servers"{{if eq .Nav.Section "admin-servers"}} aria-current="page"{{end}}>All servers</a></li>
-      <li><a href="/admin/health"{{if eq .Nav.Section "admin-health"}} aria-current="page"{{end}}>Health</a></li>
+      <li><a href="/credentials"{{if eq $s "credentials"}} aria-current="page"{{end}}>{{template "icon" "key"}}Credentials</a></li>
+      <li><a href="{{if $b}}{{$b}}/keys{{else}}/connect{{end}}"{{if eq $s "connect"}} aria-current="page"{{end}}>{{template "icon" "plug"}}Connect your AI</a></li>
     </ul>
   </nav>{{end}}
-  </div>
-  <div class="sidebar-foot">
-    <div class="who">
-      <span class="who-email">{{.Account.Email}}</span>
-      <span class="who-role">{{if .Account.TeamRole}}Team {{.Account.TeamRole}}{{else}}No team access{{end}}{{if .Account.Admin}} · site admin{{end}}</span>
-    </div>
-    <div class="foot-links">
-      <a class="btn-side" href="/account"{{if eq .Nav.Section "account"}} aria-current="page"{{end}}>Account</a>
-      <form method="post" action="/signout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="btn-side">Sign out</button></form>
-    </div>
   </div>
 </aside>
+<div class="main-col">
+<header class="topbar">
+  <form class="search" method="get" action="/search" role="search">
+    <label class="sr-only" for="top-q">Search</label>
+    {{template "icon" "search"}}<input id="top-q" name="q" type="search" maxlength="100" autocomplete="off" placeholder="Search apps, templates, repositories and people">
+  </form>
+  <div class="topbar-end">
+    <a class="bell" href="/#attention">{{template "icon" "bell"}}<span class="sr-only">Needs attention{{if .Nav.Attention}}: something needs a look{{end}}</span>{{if .Nav.Attention}}<span class="bell-dot" aria-hidden="true"></span>{{end}}</a>
+    <details class="profile">
+      <summary><span class="avatar" aria-hidden="true">{{.Nav.Initials}}</span><span class="sr-only">Your account</span></summary>
+      <div class="menu">
+        <div class="menu-who"><span class="menu-email">{{.Account.Email}}</span><span class="menu-role">{{.Nav.Role}}{{if .Nav.Team}} · {{.Nav.Team}}{{end}}</span></div>
+        <ul class="menu-list">
+          <li><a href="/account"{{if eq .Nav.Section "account"}} aria-current="page"{{end}}>Profile</a></li>
+          {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}>Team &amp; invites</a></li>
+          {{end}}{{if .Nav.Base}}<li><a href="{{.Nav.Base}}/edit">Workspace settings</a></li>
+          {{end}}<li><a href="https://github.com/hatch-work/hatchyard/tree/main/docs" rel="noreferrer">Docs</a></li>
+        </ul>
+        {{/* Site admins only. Add new admin pages to this list. */}}{{if .Account.Admin}}<p class="menu-label">Admin</p>
+        <ul class="menu-list">
+          <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}>People &amp; invites</a></li>
+          <li><a href="/servers"{{if eq .Nav.Section "hosting"}} aria-current="page"{{end}}>Hosting</a></li>
+          <li><a href="/admin/health"{{if eq .Nav.Section "admin-health"}} aria-current="page"{{end}}>Health</a></li>
+        </ul>
+        {{end}}<form method="post" action="/signout" class="menu-foot"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="menu-button">Sign out</button></form>
+      </div>
+    </details>
+  </div>
+</header>
 <main class="main" id="main">
 <div class="main-inner{{if .Wide}} main-wide{{end}}">
+{{template "trail" .}}
 {{if not .OwnHead}}<header class="page-head">
   <div class="page-head-text">
-    {{if or .Nav.Team .Nav.Stack}}<p class="context">{{if .Nav.Team}}<span>Team {{.Nav.Team}}</span>{{end}}{{if and .Nav.Team .Nav.Stack}}<span class="sep" aria-hidden="true">·</span>{{end}}{{if .Nav.Stack}}<span>Stack {{.Nav.Stack}}</span>{{end}}</p>{{end}}
     <div class="title-row">{{if .TitleIcon}}<img class="app-icon app-icon-lg" src="{{.TitleIcon}}" alt="" width="48" height="48">{{end}}<h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>
   </div>
   <div class="page-actions">{{block "actions" .}}{{end}}</div>
@@ -71,6 +94,7 @@
 {{template "content" .}}
 </div>
 </main>
+</div>
 </div>
 </body>{{else if .Landing}}<body class="site">
 {{if .Public}}<a class="skip" href="#main">Skip to content</a>
@@ -162,18 +186,30 @@ marketplace pages. */}}
   </dl>
 </details>{{end}}{{end}}
 
-{{define "stacktabs"}}{{if .Install}}<nav aria-label="Stack">
-<ul class="tabs">
-  <li><a href="/installs/{{.Install.ID}}"{{if eq .Nav.Tab "overview"}} aria-current="page"{{end}}>Overview</a></li>
-  <li><a href="/installs/{{.Install.ID}}/apps"{{if eq .Nav.Tab "apps"}} aria-current="page"{{end}}>Apps</a></li>
-  <li><a href="/installs/{{.Install.ID}}/map"{{if eq .Nav.Tab "map"}} aria-current="page"{{end}}>Map</a></li>
-  <li><a href="/installs/{{.Install.ID}}/market"{{if eq .Nav.Tab "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
-  <li><a href="/installs/{{.Install.ID}}/keys"{{if eq .Nav.Tab "connect"}} aria-current="page"{{end}}>Connect your AI</a></li>
-  <li><a href="/installs/{{.Install.ID}}/scans"{{if eq .Nav.Tab "builds"}} aria-current="page"{{end}}>Repositories &amp; builds</a></li>
-  <li><a href="/installs/{{.Install.ID}}/backups"{{if eq .Nav.Tab "backups"}} aria-current="page"{{end}}>Backups</a></li>
-  <li><a href="/installs/{{.Install.ID}}/calls"{{if eq .Nav.Tab "activity"}} aria-current="page"{{end}}>Activity</a></li>
-</ul>
-</nav>{{end}}{{end}}
+{{/* The way back from a page below a section: the trail from the
+section down, and a link to the page one level up. */}}
+{{define "trail"}}{{if .Nav.Crumbs}}<div class="trail">
+<nav class="crumbs" aria-label="Breadcrumb"><ol>{{range .Nav.Crumbs}}<li>{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>{{end}}</ol></nav>
+{{with .Nav.Back}}<a class="back" href="{{.Href}}"><span aria-hidden="true">&larr;</span> Back to {{.Label}}</a>{{end}}
+</div>{{end}}{{end}}
+
+{{/* Line icons for the menu, drawn once per page and used by name. */}}
+{{define "icon"}}<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{.}}"/></svg>{{end}}
+
+{{define "icons"}}<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+<symbol id="i-overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
+<symbol id="i-apps" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></symbol>
+<symbol id="i-market" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16l-1 11H5L4 9Z"/><path d="M9 9V7a3 3 0 0 1 6 0v2"/></symbol>
+<symbol id="i-map" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.3 8.2l3.4 7.6M16.7 8.2l-3.4 7.6"/></symbol>
+<symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></symbol>
+<symbol id="i-backups" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/><path d="M4 11.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m17 6 3 3"/><path d="m15 8 2 2"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0V8Z"/><path d="M12 17v4"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+<symbol id="i-chevrons" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
+</svg>{{end}}
 
 {{define "needs"}}{{range .NeedFields}}<div class="field">
       <label for="{{.Input}}">{{.TypeTitle}}{{if .Optional}} (optional){{end}}</label>

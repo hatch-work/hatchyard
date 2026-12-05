@@ -213,7 +213,7 @@ func (e *orderEnv) order(acct int64, id string) Order {
 
 func TestOrderFlowFromFormToReadyInstall(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.70")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.70")
 	if rec := b.do("GET", "/", nil); !strings.Contains(rec.Body.String(), `href="/servers"`) {
 		t.Fatal("the start page does not link to ordering a server")
 	}
@@ -300,7 +300,7 @@ func TestOrderFlowFromFormToReadyInstall(t *testing.T) {
 
 func TestRegisterRefusesWhatIsNotTheOrdersServer(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.71")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.71")
 	id := b.mustOrder("Team server")
 	tok := e.do.tokenOf(t, 0)
 	noInstall := func(what string) {
@@ -375,7 +375,7 @@ func TestRegisterRefusesWhatIsNotTheOrdersServer(t *testing.T) {
 
 func TestRegisterTokenExpiresAfterTwoHours(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.72")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.72")
 	id := b.mustOrder("Slow server")
 	tok := e.do.tokenOf(t, 0)
 	e.clock.Advance(2*time.Hour + time.Minute)
@@ -399,7 +399,7 @@ func TestRegisterTokenExpiresAfterTwoHours(t *testing.T) {
 
 func TestOrderPageExpiresAnOrderThatNeverRegistered(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.73")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.73")
 	id := b.mustOrder("Quiet server")
 	e.clock.Advance(3 * time.Hour)
 	if rec := b.do("GET", "/servers/"+id, nil); !strings.Contains(rec.Body.String(), "within 2 hours") {
@@ -412,7 +412,7 @@ func TestOrderPageExpiresAnOrderThatNeverRegistered(t *testing.T) {
 
 func TestProgressReportsAFailedStep(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.74")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.74")
 	id := b.mustOrder("Team server")
 	tok := e.do.tokenOf(t, 0)
 	if rec := e.progress(tok, "no_such_step", false); rec.Code != http.StatusBadRequest {
@@ -436,7 +436,7 @@ func TestProgressReportsAFailedStep(t *testing.T) {
 func TestOrderingOffExplainsAndOrdersNothing(t *testing.T) {
 	e := newOrderEnv(t)
 	e.srv.provision = nil
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.75")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.75")
 	for _, p := range []string{"/servers", "/servers/new"} {
 		if rec := b.do("GET", p, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not set up on this console yet") {
 			t.Fatalf("%s: %d %s", p, rec.Code, rec.Body.String())
@@ -453,7 +453,7 @@ func TestOrderingOffExplainsAndOrdersNothing(t *testing.T) {
 
 func TestOrderCreateFailureIsAFailedOrder(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.76")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.76")
 	e.do.createErr = errors.New("DigitalOcean create droplet: status 422 (unprocessable_entity): region unavailable")
 	id := b.mustOrder("Unlucky")
 	o := e.order(acct, id)
@@ -467,7 +467,7 @@ func TestOrderCreateFailureIsAFailedOrder(t *testing.T) {
 
 func TestOrderLimitsPerAccount(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.76")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.76")
 	tok := b.csrf("/servers/new")
 	// A bad name is refused before any limit counts it.
 	for i := 0; i < 8; i++ {
@@ -516,8 +516,8 @@ func TestOrderLimitsPerAccount(t *testing.T) {
 func TestOrderLimitsAcrossAccounts(t *testing.T) {
 	e := newOrderEnv(t)
 	e.srv.provision.MaxServers = 2
-	a, _ := e.signedInBrowser("first@example.test", "192.0.2.81")
-	b, _ := e.signedInBrowser("second@example.test", "192.0.2.82")
+	a, _ := e.signedInSiteAdmin("first@example.test", "192.0.2.81")
+	b, _ := e.signedInSiteAdmin("second@example.test", "192.0.2.82")
 	a.mustOrder("A one")
 	b.mustOrder("B one")
 	tok := b.csrf("/servers/new")
@@ -547,7 +547,7 @@ func TestParallelOrdersStayWithinTheCaps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newOrderEnv(t)
 			e.srv.provision.MaxServers = tc.maxServers
-			b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.83")
+			b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.83")
 			tok := b.csrf("/servers/new")
 			session := b.cookies[sessionCookie].Value
 			var wg sync.WaitGroup
@@ -576,7 +576,7 @@ func TestParallelOrdersStayWithinTheCaps(t *testing.T) {
 
 func TestOrderDeleteNeedsTheNameAndDeletesByTag(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.77")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.77")
 	id := b.mustOrder("Team server")
 	tok := e.do.tokenOf(t, 0)
 	if rec := e.register(tok, e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
@@ -628,8 +628,8 @@ func TestOrderDeleteNeedsTheNameAndDeletesByTag(t *testing.T) {
 
 func TestOrdersAreIsolatedBetweenAccounts(t *testing.T) {
 	e := newOrderEnv(t)
-	a, acctA := e.signedInBrowser("first@example.test", "192.0.2.78")
-	b, acctB := e.signedInBrowser("second@example.test", "192.0.2.79")
+	a, acctA := e.signedInSiteAdmin("first@example.test", "192.0.2.78")
+	b, acctB := e.signedInSiteAdmin("second@example.test", "192.0.2.79")
 	idA := a.mustOrder("First's server")
 	tokA := e.do.tokenOf(t, 0)
 
@@ -679,7 +679,7 @@ func TestRegisterIsRateLimitedPerAddress(t *testing.T) {
 
 func TestAPIRoutesIgnoreSessionsAndCSRF(t *testing.T) {
 	e := newOrderEnv(t)
-	b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.80")
+	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.80")
 	// A signed-in browser posting a form to the API gets nothing from its
 	// cookie: the API wants JSON and a token.
 	csrf := b.csrf("/account")

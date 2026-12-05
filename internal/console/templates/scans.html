@@ -1,4 +1,4 @@
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 <section class="card">
   <div class="card-head"><div><h2>Repositories</h2><p class="card-sub">The latest security scan of each repository on {{.Install.Name}}. A blocking result stops the deploy.</p></div></div>
   {{if .Scans}}<div class="table-wrap"><table>

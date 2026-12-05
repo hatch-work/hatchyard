@@ -1,4 +1,3 @@
-{{define "actions"}}{{if not .OrderingOff}}<a class="btn btn-arrow" href="/servers/new">Order a server</a>{{end}}<a class="btn btn-secondary" href="/installs/new">Add an existing server</a>{{end}}
 {{define "content"}}{{with .Overview}}<p class="lead">Everything your team runs, across every stack: what needs a look first, then repositories, builds, deploys, apps and what people and your AI did.{{if .ReadOnly}} You can look at all of it; changes are for admins and developers.{{end}}</p>
 <form class="filters" method="get" action="/" aria-label="Filter the overview">
   <div class="field">
@@ -24,7 +23,7 @@
   <div class="stat"><span class="stat-label">Builds to look at</span><span class="stat-value">{{.Stats.Builds}}</span><span class="stat-note">Failed or stopped by a scan</span></div>
   <div class="stat"><span class="stat-label">Apps running</span><span class="stat-value">{{.Stats.Apps}}</span><span class="stat-note">From the marketplace</span></div>
 </div>
-<section class="card" aria-labelledby="h-attn">
+<section class="card" id="attention" aria-labelledby="h-attn">
   <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Failed builds, blocked scans, unhealthy deploys, apps waiting for setup{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
   {{if .Attention}}<ul class="attn-list">
     {{range .Attention}}<li><span class="pill pill-{{.Tone}}">{{if eq .Tone "bad"}}Fix{{else}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
@@ -72,7 +71,7 @@
   </table></div>{{template "pager" .ActivityP}}{{else}}<p class="hint">Nothing yet.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="h-stacks">
-  <div class="card-head"><div><h2 id="h-stacks">Stacks</h2><p class="card-sub">Every stack on this page. You can open the ones you added.</p></div><a class="btn btn-ghost" href="/installs/new">Add an existing server</a></div>
+  <div class="card-head"><div><h2 id="h-stacks">Workspaces</h2><p class="card-sub">Every workspace on this page. You can open the ones you added.</p></div></div>
   <ul class="stack-list">
     {{range .Stacks}}<li>{{if .Link}}<a class="stack-item" href="{{.Link}}">{{else}}<div class="stack-item">{{end}}
       <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{template "stackdomain" .}} · {{.Read}}</span></span>

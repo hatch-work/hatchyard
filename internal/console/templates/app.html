@@ -1,6 +1,6 @@
 {{define "pill"}}{{if .App}}<span class="pill pill-{{appTone .App.State}}">{{.App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-bad">needs a credential</span>{{end}}{{end}}{{end}}
 {{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{break}}{{else}}{{if .Open}}<a class="btn btn-arrow" href="{{.Open}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{end}}{{end}}{{end}}{{end}}
-{{define "content"}}{{template "stacktabs" .}}
+{{define "content"}}
 {{with .Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
 <section class="card">
   <h2>Admin login</h2>

@@ -493,6 +493,16 @@ func (e *testEnv) signedInBrowser(email, ip string) (*browser, int64) {
 	return b, id
 }
 
+// signedInSiteAdmin is signedInBrowser for a site admin: only site admins
+// reach Hosting, where servers are ordered.
+func (e *testEnv) signedInSiteAdmin(email, ip string) (*browser, int64) {
+	e.t.Helper()
+	id := e.addAccount(email, "a long test password", true)
+	b := e.browser(ip)
+	b.mustSignIn(email, "a long test password")
+	return b, id
+}
+
 var installLink = regexp.MustCompile(`^/installs/([0-9a-f]{32})$`)
 
 // addInstall posts the add form and returns the response.

@@ -198,7 +198,7 @@ func TestStackMapPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<svg class="map"`, `role="img"`, `aria-label="Map of stack Boss box`,
-		`href="/installs/` + f.adminIn + `/map" aria-current="page">Stack map</a>`,
+		`href="/installs/` + f.adminIn + `/map" aria-current="page">`,
 		"Your AI connects here", "Gitea", "Jenkins", "ArgoCD", "Registry", "PostgreSQL", "chat",
 		"Team OpenAI (OpenAI API key)", "chat (on your stack&#39;s address)", "5 tools", "webhook", "repository", "images",
 		`class="map-edge map-edge-dep"`, `class="map-edge map-edge-tools"`, "running",
@@ -207,11 +207,11 @@ func TestStackMapPage(t *testing.T) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	// CSP: no scripts, no inline styles, no event handlers, nothing from
-	// another origin.
+	// CSP: no scripts, no inline styles, no event handlers, nothing loaded
+	// from another origin (a plain link out, such as Docs, is not loaded).
 	low := strings.ToLower(body)
 	if strings.Contains(low, "<script") || strings.Contains(low, " style=") || strings.Contains(low, "<style") ||
-		regexp.MustCompile(`\son[a-z]+=`).MatchString(low) || regexp.MustCompile(`(src|href)="(https?:)?//`).MatchString(low) {
+		regexp.MustCompile(`\son[a-z]+=`).MatchString(low) || regexp.MustCompile(`(src="|<link[^>]* href=")(https?:)?//`).MatchString(low) {
 		t.Error("the map page has a script, an inline style, a handler or an outside resource")
 	}
 	// No ids and no addresses.
@@ -230,7 +230,7 @@ func TestStackMapPage(t *testing.T) {
 	}
 
 	// The sidebar's hub reaches the map too.
-	if rec := f.admin.do("GET", "/map", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Stack map") {
+	if rec := f.admin.do("GET", "/map", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<h1>Map</h1>") {
 		t.Fatalf("hub: %d", rec.Code)
 	}
 	// Another member of the team, through the same connection, sees the
@@ -381,8 +381,16 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7", `href="https://`, `/edit">`} {
+	// The page's own content links nowhere outside and not to the settings
+	// (the menus around it link to Docs and to Workspace settings).
+	content := body[strings.Index(body, `<main`):]
+	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7"} {
 		if strings.Contains(body, bad) {
+			t.Errorf("the map shows %q", bad)
+		}
+	}
+	for _, bad := range []string{`href="https://`, `/edit">`} {
+		if strings.Contains(content, bad) {
 			t.Errorf("the map shows %q", bad)
 		}
 	}
