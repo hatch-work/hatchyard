@@ -185,6 +185,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /static/geist-mono.woff2":    http.StatusOK,
 		"GET /static/hatchyard-demo.webm": http.StatusOK,
 		"GET /static/hatchyard-demo.jpg":  http.StatusOK,
+		"GET /favicon.svg":                http.StatusOK,
+		"GET /favicon.ico":                http.StatusMovedPermanently,
 		"GET /setup":                      http.StatusNotFound, // setup is closed: an admin exists
 		"POST /setup":                     http.StatusNotFound,
 		"GET /signin":                     http.StatusOK,
@@ -205,7 +207,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// nothing of the first account shows.
 	own := map[string]bool{
 		"GET /healthz": true, "GET /static/app.css": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
-		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /setup": true, "POST /setup": true,
+		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /account": true, "POST /account/password": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,

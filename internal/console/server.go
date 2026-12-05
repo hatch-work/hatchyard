@@ -48,6 +48,11 @@ var fontFS embed.FS
 // conditional requests work although embedded files carry no time.
 var demoModTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 
+// faviconSVG is the tab icon: the wordmark's mark on its own.
+//
+//go:embed static/favicon.svg
+var faviconSVG []byte
+
 // The console's Content-Security-Policy. No inline script or style anywhere.
 var csp = cspWith()
 
@@ -414,6 +419,16 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 			http.ServeContent(w, r, file, demoModTime, bytes.NewReader(body))
 		})
 	}
+	// The tab icon is the same for everyone, so it needs no session.
+	handle("GET /favicon.svg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Content-Security-Policy", assetCSP)
+		w.Write(faviconSVG)
+	})
+	handle("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/favicon.svg", http.StatusMovedPermanently)
+	})
 	// Marketplace icons and screenshots, from the binary. They are the
 	// same for everyone, so they need no session and may be cached.
 	handle("GET /marketplace/assets/{recipe}/{file}", s.recipeAsset)
