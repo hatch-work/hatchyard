@@ -93,7 +93,7 @@ func TestTemplatePreviewWebsite(t *testing.T) {
 			t.Error("a tools line to Argo Rollouts, which opens no tools")
 		}
 	}
-	if !strings.HasPrefix(m.Label, "What the Website template sets up: ") {
+	if !strings.HasPrefix(m.Label, "What the Website with a build template sets up: ") {
 		t.Errorf("label %q", m.Label)
 	}
 	if m.W == 0 || m.H == 0 {

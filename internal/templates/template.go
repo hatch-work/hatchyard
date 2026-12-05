@@ -39,6 +39,11 @@ type Template struct {
 	Title    string `yaml:"title"`
 	Summary  string `yaml:"summary"`
 	Category string `yaml:"category"`
+	// UseWhen is one plain sentence on when to pick this template over
+	// the others; required for templates shipped with Hatchyard.
+	UseWhen string `yaml:"use_when"`
+	// Tags are short lower-case words people and AIs filter templates by.
+	Tags []string `yaml:"tags"`
 	// Listing is the recipes' listing: block (icon, screenshots,
 	// publisher, links); verified may not be set here.
 	Listing *listing.Listing `yaml:"listing"`

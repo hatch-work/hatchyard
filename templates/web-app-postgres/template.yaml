@@ -3,6 +3,8 @@ name: web-app-postgres
 title: Web app with a database
 summary: A small web app backed by its own PostgreSQL database, with its code in Git, a build and scan on every change, and blue/green releases to a public address.
 category: web-app
+use_when: A web app that keeps its data in its own PostgreSQL database.
+tags: [web-app, database, build-step, blue-green]
 listing:
   icon: icon.svg
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }

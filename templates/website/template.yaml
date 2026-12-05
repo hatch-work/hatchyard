@@ -1,8 +1,10 @@
 template: 1
 name: website
-title: Website
+title: Website with a build
 summary: A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
 category: website
+use_when: A site that needs a build step, such as React, Astro or Hugo, released blue/green.
+tags: [website, build-step, blue-green]
 listing:
   icon: icon.svg
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }

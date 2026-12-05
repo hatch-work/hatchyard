@@ -52,6 +52,7 @@ const (
 	RuleRecipeField = "recipe-field"
 	RuleStarter     = "starter"
 	RuleBaseImage   = "base-image"
+	RuleMeta        = "use-when-tags"
 )
 
 // Limits of v1.
@@ -67,14 +68,17 @@ const (
 	MaxWiring     = 60
 	MaxValue      = 4096
 	MaxPattern    = 200
+	MaxUseWhen    = 160
+	MaxTags       = 8
 )
 
 var (
-	nameRe    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
-	compRe    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
-	identRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	commitRe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	nameRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
+	compRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
+	identRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	envNameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	commitRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	labelTagRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 )
 
 // Parse decodes and validates one template. file is its path, such as
@@ -165,6 +169,10 @@ func load(fsys fs.FS, dir string, types recipes.CredentialTypes, shipped bool) (
 		return nil, err
 	}
 	var vs Violations
+	if shipped && strings.TrimSpace(t.UseWhen) == "" {
+		vs = append(vs, Violation{file, t.line("name"), RuleMeta,
+			"use_when is required for a template shipped with Hatchyard: one plain sentence on when to pick it over the others"})
+	}
 	if t.Listing != nil && !shipped && ReservedPublisher(t.Listing.Publisher.Name) {
 		vs = append(vs, Violation{file, t.line("listing", "publisher", "name"), RuleListing,
 			fmt.Sprintf("publisher %q is kept for the templates that ship with Hatchyard; use your own name", t.Listing.Publisher.Name)})
@@ -293,6 +301,7 @@ func (p *parser) check(t *Template) {
 			p.at(RuleWiring, fmt.Sprintf("%s is longer than %d characters", k, MaxValue), "wiring", k)
 		}
 	}
+	p.checkMeta(t)
 	p.checkListing(t)
 	p.checkSource(t)
 	p.checkInputs(t)
@@ -321,6 +330,27 @@ func (p *parser) todo(n *yaml.Node, loc []string) {
 		if strings.HasPrefix(n.Value, "TODO") || strings.Contains(n.Value, "TODO-") {
 			p.add(n.Line, RuleTODO, fmt.Sprintf("%s is still a TODO the importer left: %s", strings.Join(loc, "."), n.Value))
 		}
+	}
+}
+
+// checkMeta checks use_when and tags, what people and AIs choose a
+// template by.
+func (p *parser) checkMeta(t *Template) {
+	if len(t.UseWhen) > MaxUseWhen {
+		p.at(RuleMeta, fmt.Sprintf("use_when is at most %d characters: one plain sentence on when to pick this template", MaxUseWhen), "use_when")
+	}
+	if len(t.Tags) > MaxTags {
+		p.at(RuleMeta, fmt.Sprintf("at most %d tags", MaxTags), "tags")
+	}
+	seen := map[string]bool{}
+	for i, tag := range t.Tags {
+		switch {
+		case !labelTagRe.MatchString(tag):
+			p.at(RuleMeta, fmt.Sprintf("tag %q must be 1 to 24 lower-case letters, digits and dashes, starting with a letter", tag), "tags", strconv.Itoa(i))
+		case seen[tag]:
+			p.at(RuleMeta, fmt.Sprintf("tag %s is listed twice", tag), "tags", strconv.Itoa(i))
+		}
+		seen[tag] = true
 	}
 }
 

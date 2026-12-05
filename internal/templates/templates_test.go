@@ -250,7 +250,7 @@ func TestWebsitePlan(t *testing.T) {
 	if b := p.Steps[7].Build; b.Repo != "yard/site" || b.App != "yard-site" {
 		t.Errorf("build %+v", b)
 	}
-	if !strings.HasPrefix(p.Done, "Your website is live at https://www.acme.example.") || !strings.Contains(p.Done, "homepage") {
+	if !strings.HasPrefix(p.Done, "Your website with a build is live at https://www.acme.example.") || !strings.Contains(p.Done, "homepage") {
 		t.Errorf("done %q", p.Done)
 	}
 }

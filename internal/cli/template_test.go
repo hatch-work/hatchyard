@@ -22,7 +22,7 @@ func TestTemplatePlanShipped(t *testing.T) {
 		t.Fatalf("code %d: %s%s", code, out, errs)
 	}
 	for _, want := range []string{"Create repository yard/site", "deploy/rollout.yaml", "Create the ArgoCD application for web (blue/green)", "Prepare namespace app-acme",
-		"Your website is live at https://www.acme.example", "The AI gets the gitea, jenkins, argocd, apps tools"} {
+		"Your website with a build is live at https://www.acme.example", "The AI gets the gitea, jenkins, argocd, apps tools"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("plan lacks %q:\n%s", want, out)
 		}
