@@ -200,7 +200,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p := page{Title: "Servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, o := range list {
-		s.expireOrder(&o)
+		s.expireOrder(r.Context(), &o)
 		p.Orders = append(p.Orders, orderRowOf(o))
 	}
 	s.render(w, http.StatusOK, "servers", p)
@@ -301,12 +301,16 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // expireOrder fails a waiting order whose server did not register in time.
-func (s *Server) expireOrder(o *Order) {
+// It logs an Error only when it is the one that fails the order.
+func (s *Server) expireOrder(ctx context.Context, o *Order) {
 	if !o.waiting() || !s.now().After(o.TokenExpiresAt) {
 		return
 	}
 	reason := "The server did not finish setting up within 2 hours. It is still running: delete it below, then order a new one."
-	if err := s.store.FailOrder(o.AccountID, o.ID, reason, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+	switch err := s.store.FailOrder(o.AccountID, o.ID, reason, s.now()); {
+	case err == nil:
+		s.log.ErrorContext(ctx, "order: the server did not finish setting up within 2 hours", "order_id", o.ID)
+	case !errors.Is(err, ErrNotFound):
 		panic(err)
 	}
 	if fresh, err := s.store.Order(o.AccountID, o.ID); err == nil {
@@ -316,7 +320,7 @@ func (s *Server) expireOrder(o *Order) {
 
 func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	st := stateOf(r)
-	s.expireOrder(o)
+	s.expireOrder(r.Context(), o)
 	row := orderRowOf(*o)
 	s.render(w, http.StatusOK, "server", page{Title: o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Refresh: row.Waiting})
 }
@@ -452,7 +456,7 @@ func (s *Server) orderForToken(w http.ResponseWriter, tok string) (Order, bool) 
 		panic(err)
 	}
 	if s.now().After(o.TokenExpiresAt) {
-		s.expireOrder(&o)
+		s.expireOrder(logCtx(w), &o)
 		apiError(w, http.StatusForbidden, "that registration token has expired")
 		return Order{}, false
 	}
@@ -562,6 +566,9 @@ func (s *Server) apiProgress(w http.ResponseWriter, r *http.Request) {
 		reason := "Setting up the server stopped at this step: " + label + ". It is still running: delete it below, then order a new one. If it keeps failing, tell the console's admin."
 		err = s.store.FailOrder(o.AccountID, o.ID, reason, s.now())
 		s.audit(o.AccountID, "order_failed", "order "+o.ID+" step "+body.Step)
+		if err == nil {
+			s.log.ErrorContext(r.Context(), "order: the server stopped setting up", "order_id", o.ID, "step", body.Step)
+		}
 	} else {
 		state := orderInstalling
 		if body.Step == "booting" {

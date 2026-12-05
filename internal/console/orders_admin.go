@@ -25,8 +25,8 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	if s.provision == nil {
 		return
 	}
-	// Every line says it came from the sweep. Failures, an order failing
-	// among them, are Error; what the sweep did is Info.
+	// Every line says it came from the sweep. Failures are Error; what the
+	// sweep did is Info. An order failing is logged by expireOrder.
 	failed := func(msg string, args ...any) { s.log.ErrorContext(ctx, "sweep: "+msg, args...) }
 	did := func(msg string, args ...any) { s.log.InfoContext(ctx, "sweep: "+msg, args...) }
 	retention := s.provision.FailedRetention
@@ -40,8 +40,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		now := s.now()
 		switch {
 		case o.waiting() && now.After(o.TokenExpiresAt):
-			s.expireOrder(&o)
-			failed("order did not finish within 2 hours and is now failed", "order_id", o.ID)
+			s.expireOrder(ctx, &o) // logs the failure itself
 		case o.State == orderFailed && !o.FailedAt.IsZero() && now.Sub(o.FailedAt) >= retention:
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
 			err := s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID))

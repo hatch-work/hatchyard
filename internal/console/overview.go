@@ -118,7 +118,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
 	for _, o := range orders {
-		s.expireOrder(&o)
+		s.expireOrder(r.Context(), &o)
 		if o.State == orderDeleted {
 			continue
 		}

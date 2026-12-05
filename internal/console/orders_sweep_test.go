@@ -1,10 +1,12 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -326,5 +328,50 @@ func TestOrderedGatewayIsDialedAtTheDropletIP(t *testing.T) {
 	rec := b.do("GET", "/installs/"+in.ID, nil)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "could not reach") {
 		t.Fatalf("overview of the pinned install: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// orderErrors points the console's log at a buffer and returns a function
+// that reads the Error lines logged so far.
+func (e *orderEnv) orderErrors() func() []map[string]any {
+	var out bytes.Buffer
+	e.srv.log = slog.New(slog.NewJSONHandler(&out, nil))
+	return func() []map[string]any { return linesAt(logLines(e.t, &out), "ERROR") }
+}
+
+// A server that reports a failed step is logged once, at Error, so it
+// reaches Sentry.
+func TestFailedProgressLogsOneError(t *testing.T) {
+	e := newOrderEnv(t)
+	errs := e.orderErrors()
+	b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.93")
+	id := b.mustOrder("Broken")
+	if rec := e.progress(e.do.tokenOf(t, 0), "adding_gitea", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("progress: %d", rec.Code)
+	}
+	got := errs()
+	if len(got) != 1 || got[0]["msg"] != "order: the server stopped setting up" || got[0]["order_id"] != id || got[0]["step"] != "adding_gitea" {
+		t.Fatalf("error lines: %v", got)
+	}
+}
+
+// An order that runs out of time is logged once, at Error, by whichever of
+// the page and the sweep fails it first.
+func TestExpiredOrderLogsOneError(t *testing.T) {
+	e := newOrderEnv(t)
+	errs := e.orderErrors()
+	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.94")
+	id := b.mustOrder("Slow")
+	stale := e.order(acct, id)
+	e.clock.Advance(2*time.Hour + time.Minute)
+	e.sweep()
+	e.sweep()
+	e.srv.expireOrder(context.Background(), &stale) // already failed: not logged again
+	got := errs()
+	if len(got) != 1 || got[0]["msg"] != "order: the server did not finish setting up within 2 hours" || got[0]["order_id"] != id {
+		t.Fatalf("error lines: %v", got)
+	}
+	if e.order(acct, id).State != orderFailed {
+		t.Fatal("the order was not failed")
 	}
 }
