@@ -154,6 +154,9 @@ Runs the hosted web console. It is configured by environment variables:
                                        at most this many orders an hour, all accounts together (default 10)
   HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS
                                        hours a failed or orphaned server is kept before it is deleted (default 24)
+  HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
+                                       https://example.sentry.io/issues/; the admin Health page then
+                                       links each error to Sentry by its trace ID
 `)
 	}
 	if err := fs.Parse(args); err != nil {
@@ -170,6 +173,10 @@ Runs the hosted web console. It is configured by environment variables:
 	keyFile := envOr("HATCHYARD_CONSOLE_MASTER_KEY_FILE", filepath.Join(filepath.Dir(dbPath), "console-master.key"))
 	// Check the configuration before touching the volume.
 	if err := console.CheckPublicURL(publicURL); err != nil {
+		return fail(io, err)
+	}
+	issuesURL := os.Getenv("HATCHYARD_SENTRY_ISSUES_URL")
+	if err := console.CheckSentryIssuesURL(issuesURL); err != nil {
 		return fail(io, err)
 	}
 	hops, err := consoleProxyHops()
@@ -211,6 +218,7 @@ Runs the hosted web console. It is configured by environment variables:
 
 		AllowPrivateGateways: allowPrivate,
 		Provision:            provision,
+		SentryIssuesURL:      issuesURL,
 	})
 	if err != nil {
 		return fail(io, err)
@@ -238,6 +246,9 @@ Runs the hosted web console. It is configured by environment variables:
 	if provision != nil {
 		go sweepOrders(ctx, srv)
 	}
+	// The Health sweep runs every console.HealthEvery; its alerts go to
+	// Sentry only when HATCHYARD_SENTRY_DSN is set.
+	go srv.SweepHealth(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

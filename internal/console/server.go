@@ -111,6 +111,11 @@ type Config struct {
 	// Provision turns on ordering servers on DigitalOcean (spec §2.5). nil
 	// means ordering is not set up.
 	Provision *ProvisionConfig
+	// SentryIssuesURL is HATCHYARD_SENTRY_ISSUES_URL, the address of the
+	// Sentry project's issues, such as https://example.sentry.io/issues/.
+	// When set, each error on the Health page links to its Sentry issues by
+	// trace ID. Empty means no links.
+	SentryIssuesURL string
 }
 
 // Server is the console's HTTP side.
@@ -188,6 +193,14 @@ type Server struct {
 	certs certCache
 	// ask is Ask's Claude client and its workers (ask_run.go).
 	ask *askRuntime
+
+	// The Health page and its sweep (health.go). capture sends an alert
+	// (obs.Capture; tests replace it); healthTimeout bounds each gateway's
+	// answer (healthGatewayTimeout; tests shorten it).
+	health          *healthState
+	capture         func(ctx context.Context, msg string, attrs ...slog.Attr)
+	healthTimeout   time.Duration
+	sentryIssuesURL string
 }
 
 // New checks the configuration and builds the server.
@@ -197,6 +210,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Sealer == nil {
 		return nil, errors.New("the console needs its master key to seal operator keys")
+	}
+	if err := CheckSentryIssuesURL(cfg.SentryIssuesURL); err != nil {
+		return nil, err
 	}
 	if cfg.ProxyHops < 0 {
 		return nil, errors.New("the number of trusted proxies cannot be negative")
@@ -238,6 +254,11 @@ func New(cfg Config) (*Server, error) {
 		overviewTimeout: overviewStackTimeout,
 		overviewSem:     make(chan struct{}, overviewGlobal),
 		ask:             newAskRuntime(&sdkAI{hc: askHTTP()}),
+
+		health:          newHealthState(),
+		capture:         obs.Capture,
+		healthTimeout:   healthGatewayTimeout,
+		sentryIssuesURL: cfg.SentryIssuesURL,
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -297,7 +318,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
-		"servers", "server_new", "server", "server_delete", "admin_servers",
+		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics", "ask_apps", "ask_site",
@@ -491,6 +512,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
+	handle("GET /admin/health", s.requireSiteAdmin(s.healthPage))
 	handle("POST /signout", s.requireSignedIn(s.signOut))
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
@@ -875,6 +897,8 @@ type page struct {
 	Backups *backupsView
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
+	// Health is the site admin's Health page (health.go).
+	Health *healthReport
 	// Ask is the Ask tab's pages (ask.go); AskSite the page around a report.
 	Ask     *askView
 	AskSite *askSiteView

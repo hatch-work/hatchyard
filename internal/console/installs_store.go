@@ -131,3 +131,43 @@ func (s *Store) DeleteInstall(accountID int64, id string) error {
 	}
 	return nil
 }
+
+// adminInstall is an install with its account's email, for the Health page.
+type adminInstall struct {
+	Install
+	Email string
+}
+
+// withExtra scans a row's leading columns with scan and the rest into extra.
+type withExtra struct {
+	row   rowScanner
+	extra []any
+}
+
+func (w withExtra) Scan(dest ...any) error { return w.row.Scan(append(dest, w.extra...)...) }
+
+// AllInstalls returns every install of every account with its email, by
+// name. Only the site admin's Health page and its sweep use it.
+func (s *Store) AllInstalls() ([]adminInstall, error) {
+	cols := strings.Split(installColumns, ", ")
+	for i, c := range cols {
+		cols[i] = "i." + c
+	}
+	rows, err := s.db.Query(`SELECT ` + strings.Join(cols, ", ") + `, a.email FROM installs i
+		JOIN accounts a ON a.id = i.account_id ORDER BY i.name, i.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []adminInstall
+	for rows.Next() {
+		var ai adminInstall
+		in, err := scanInstall(withExtra{rows, []any{&ai.Email}})
+		if err != nil {
+			return nil, err
+		}
+		ai.Install = in
+		out = append(out, ai)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,50 @@
+{{define "actions"}}<a class="btn btn-secondary" href="/admin">Back to admin</a>{{end}}
+{{define "health-ok"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>{{end}}
+{{define "health-alert"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.3 3.9 2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>{{end}}
+{{define "health-state"}}{{if eq .N 0}}<span class="health-state health-ok">{{template "health-ok"}}None</span>{{else}}<span class="health-state health-bad">{{template "health-alert"}}{{healthCount .N .Word}}</span>{{end}}{{end}}
+{{define "content"}}{{with .Health}}<p class="hint">What needs a look across every account on this console. The console checks again every 5 minutes, and sends an alert when a problem here lasts 15 minutes.</p>
+<section class="card">
+  <div class="card-head"><div><h2>Servers stuck while being set up</h2><p class="card-sub">Ordered servers still being created, started or installed more than 30 minutes after the order.</p></div>
+    {{template "health-state" (healthStat (len .StuckOrders) "stuck")}}</div>
+  {{if .StuckOrders}}<div class="table-wrap"><table>
+    <tr><th>Name</th><th>Account</th><th>Where it is</th><th>Ordered</th></tr>
+    {{range .StuckOrders}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Status}}</td><td>{{.Created}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No server is stuck.</p>{{end}}
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Servers that failed today</h2><p class="card-sub">Orders that failed in the last 24 hours, with the reason the customer sees.</p></div>
+    {{template "health-state" (healthStat (len .FailedOrders) "failed")}}</div>
+  {{if .FailedOrders}}<div class="table-wrap"><table>
+    <tr><th>Name</th><th>Account</th><th>Why</th><th>Failed</th></tr>
+    {{range .FailedOrders}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Reason}}</td><td>{{.Created}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No server failed in the last 24 hours.</p>{{end}}
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Installs that failed today</h2><p class="card-sub">App installs and changes that failed on a stack in the last 24 hours. The trace ID finds the same request in the logs.</p></div>
+    {{template "health-state" (healthStat (len .FailedRequests) "failed")}}</div>
+  {{if .FailedRequests}}<div class="table-wrap"><table>
+    <tr><th>Stack</th><th>What</th><th>What went wrong</th><th>When</th><th>Trace ID</th></tr>
+    {{range .FailedRequests}}<tr><td><strong>{{.Stack}}</strong></td><td>{{.Action}} {{.Bundle}}</td><td>{{.Message}}</td><td>{{.Updated}}</td><td>{{if .TraceID}}<code>{{.TraceID}}</code>{{else}}<span class="muted">Not kept</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No install failed in the last 24 hours.</p>{{end}}
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Servers the console cannot reach</h2><p class="card-sub">Stacks whose gateway did not answer the console just now.</p></div>
+    {{template "health-state" (healthStat (len .Unreachable) "unreachable")}}</div>
+  {{if .Unreachable}}<div class="table-wrap"><table>
+    <tr><th>Stack</th><th>Account</th><th>Problem</th><th>Last answer</th></tr>
+    {{range .Unreachable}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Problem}}</td><td>{{if .LastReached}}Last reached {{.LastReached}}{{else}}Not reached since the console started{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">The console reached every server.</p>{{end}}
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Recent errors</h2><p class="card-sub">The last errors this console logged, newest first. Email and IP addresses are hidden.</p></div>
+    {{template "health-state" (healthStat (len .Errors) "errors")}}</div>
+  {{if .Errors}}<div class="table-wrap"><table>
+    <tr><th>When</th><th>Part</th><th>Error</th><th>Trace ID</th></tr>
+    {{range .Errors}}<tr><td>{{.Time.UTC.Format "2006-01-02 15:04:05"}} UTC</td><td>{{.Component}}</td><td>{{.Message}}</td><td>{{if .TraceID}}<code>{{.TraceID}}</code>{{with issueLink $.Health.IssuesURL .TraceID}} <a href="{{.}}" rel="noreferrer">Open in Sentry</a>{{end}}{{else}}<span class="muted">None</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No errors since the console started.</p>{{end}}
+</section>{{end}}{{end}}

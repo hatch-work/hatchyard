@@ -1801,3 +1801,10 @@ details.mkt-group:not([open]) { margin-bottom: 0.75rem; }
   .mkt-search { flex-basis: 100%; }
   .mkt-card-sec .facts-list li { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
 }
+
+/* ---------- Health page: each section's state, an icon and a label ---------- */
+.health-state { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.875rem; font-weight: 500; white-space: nowrap; }
+.health-state svg { width: 16px; height: 16px; flex: none; }
+.health-ok { color: var(--muted-foreground); }
+.health-ok svg { color: var(--ok); }
+.health-bad { color: var(--destructive); }

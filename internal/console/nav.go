@@ -65,6 +65,7 @@ var pageSections = map[string]string{
 	"account":           "account",
 	"admin":             "admin",
 	"admin_servers":     "admin-servers",
+	"health":            "admin-health",
 	"ask":               "ask",
 	"ask_conv":          "ask",
 	"ask_metrics":       "ask",
@@ -151,7 +152,8 @@ func stylesheetURL() string {
 	return "/static/app.css"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "hasDemo": hasDemoVideo}
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "hasDemo": hasDemoVideo,
+	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink}
 
 // hubInfo is a page that asks which stack to open a section on.
 type hubInfo struct {

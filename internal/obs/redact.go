@@ -137,3 +137,7 @@ func scrubPII(s string) string {
 	}
 	return s
 }
+
+// HidePII hides email and IP addresses in s, as every Sentry event does.
+// Pages that show log text, such as the console's Health page, use it too.
+func HidePII(s string) string { return scrubPII(s) }

@@ -236,3 +236,30 @@ func TestConsoleLogsThroughObs(t *testing.T) {
 		t.Fatalf("stderr %q", stderr.String())
 	}
 }
+
+// HATCHYARD_SENTRY_ISSUES_URL reaches the console, and a bad one stops the
+// start with a plain reason.
+func TestConsoleSentryIssuesURL(t *testing.T) {
+	keepSlogDefault(t)
+	consoleEnv(t)
+	saved := newConsole
+	t.Cleanup(func() { newConsole = saved })
+	var got console.Config
+	newConsole = func(cfg console.Config) (*console.Server, error) {
+		got = cfg
+		return nil, errors.New("stop here")
+	}
+	t.Setenv("HATCHYARD_SENTRY_ISSUES_URL", "https://example.sentry.io/issues/")
+	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: io.Discard}); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if got.SentryIssuesURL != "https://example.sentry.io/issues/" {
+		t.Fatalf("SentryIssuesURL = %q", got.SentryIssuesURL)
+	}
+	t.Setenv("HATCHYARD_SENTRY_ISSUES_URL", "http://example.sentry.io/issues/")
+	stderr := &syncBuffer{}
+	got = console.Config{}
+	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: stderr}); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_SENTRY_ISSUES_URL") || got.PublicURL != "" {
+		t.Fatalf("bad URL: exit %d, stderr %q", code, stderr.String())
+	}
+}

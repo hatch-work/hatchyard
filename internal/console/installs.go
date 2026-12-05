@@ -74,6 +74,9 @@ type requestRow struct {
 	Created  string
 	Updated  string
 	Hint     string // plain advice for a request nobody is working on
+	// The Health page only: the stack it ran on and its trace ID.
+	Stack   string
+	TraceID string
 }
 
 func rowOf(in Install) installRow {
