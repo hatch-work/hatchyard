@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -38,7 +39,7 @@ func runServe(args []string, io IO) int {
 // runServeContext is serve with a caller-controlled lifetime (tests).
 func runServeContext(ctx context.Context, args []string, io IO) int {
 	// The gateway logs through slog.Default, which Setup sets.
-	_, shutdown := obs.Setup(obs.OptionsFromEnv("gateway", Version, io.Stderr))
+	logger, shutdown := obs.Setup(obs.OptionsFromEnv("gateway", Version, io.Stderr))
 	defer shutdown()
 	fs := newFlagSet("serve", io)
 	listen := fs.String("listen", envOr("HATCHYARD_LISTEN", ":8080"), "address to listen on (or HATCHYARD_LISTEN)")
@@ -147,7 +148,10 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err != nil {
 		return fail(io, fmt.Errorf("could not listen on %s: %v", *listen, err))
 	}
-	srv := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// The server's own errors go through obs too, at Warn: they are about a
+	// connection (a bad TLS handshake, say), not a failure of ours.
+	srv := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
 	fmt.Fprintf(io.Stderr, "hatchyard gateway listening on %s\n", ln.Addr())
 	go prune(ctx, g, *retain, io)
 	errc := make(chan error, 1)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -61,13 +62,31 @@ func (g *Gateway) Handler() http.Handler {
 	}
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
-	return trace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return trace(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if setupHost != "" && hostOnly(r.Host) == setupHost {
 			g.serveSetup(w, r, setupHost)
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
+}
+
+// recovery turns a panic into a plain 500 and one Error line, with the
+// request's trace ID, that names only the path: not the query string, the
+// caller's address or the panic's value, which may hold anything.
+func recovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				slog.ErrorContext(r.Context(), "a request failed unexpectedly", "path", r.URL.Path)
+				http.Error(w, "Something went wrong on the gateway. Try again in a moment.", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // trace continues the caller's W3C trace when it sent a valid traceparent and

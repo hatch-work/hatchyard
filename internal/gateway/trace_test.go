@@ -1,9 +1,14 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/obs"
@@ -96,5 +101,71 @@ func TestQueuedInstallOverHTTPGetsFreshTrace(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	if seen == "" || seen != rec.Header().Get("X-Trace-Id") {
 		t.Fatalf("context trace %q, header %q", seen, rec.Header().Get("X-Trace-Id"))
+	}
+}
+
+// A panic becomes a plain 500 and one Error line with the path and trace ID,
+// and nothing of the request (query, caller address, panic value) is echoed
+// or logged.
+func TestRecoveryLogsOneErrorAndEchoesNothing(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var out bytes.Buffer
+	_, shutdown := obs.Setup(obs.Options{Component: "gateway", Version: "test", Format: "json", Out: &out})
+	t.Cleanup(shutdown)
+
+	const secret = "panic-value-do-not-show"
+	h := trace(recovery(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(secret) })))
+	req := httptest.NewRequest("GET", "/api/boom?token=query-value-do-not-show", nil)
+	req.RemoteAddr = "198.51.100.23:40000"
+	req.Header.Set("traceparent", "00-"+goodTrace+"-00f067aa0ba902b7-01")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", rec.Code)
+	}
+	for _, leak := range []string{secret, "query-value", "198.51.100.23", "/api/boom"} {
+		if strings.Contains(rec.Body.String(), leak) {
+			t.Fatalf("the answer echoes %q: %q", leak, rec.Body.String())
+		}
+	}
+	var errs []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		m := map[string]any{}
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("log line is not JSON: %q", l)
+		}
+		if m["level"] == "ERROR" {
+			errs = append(errs, m)
+		}
+	}
+	if len(errs) != 1 || errs[0]["path"] != "/api/boom" || errs[0]["trace_id"] != goodTrace {
+		t.Fatalf("error lines: %v", errs)
+	}
+	for _, leak := range []string{secret, "query-value", "198.51.100.23"} {
+		if strings.Contains(out.String(), leak) {
+			t.Fatalf("the log holds %q: %s", leak, out.String())
+		}
+	}
+}
+
+// Handler wraps its routes in recovery.
+func TestHandlerRecoversPanics(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	g := newTestGateway(t)
+	operator, _, err := g.CreateKey(context.Background(), "ops", []string{OperatorGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.api = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })
+	req := httptest.NewRequest("GET", "/api/anything", nil)
+	req.Header.Set("Authorization", "Bearer "+operator)
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || rec.Header().Get("X-Trace-Id") == "" {
+		t.Fatalf("status %d, X-Trace-Id %q; want 500 with a trace ID", rec.Code, rec.Header().Get("X-Trace-Id"))
 	}
 }
