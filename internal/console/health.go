@@ -29,6 +29,9 @@ const (
 	// healthGatewayTimeout bounds each gateway's answer, so a dead gateway
 	// cannot hold up the page or the sweep.
 	healthGatewayTimeout = 5 * time.Second
+	// healthReportDeadline bounds asking all the gateways, however many
+	// there are; those not asked or not done by then did not answer in time.
+	healthReportDeadline = 20 * time.Second
 	// healthGatewayParallel is how many gateways are asked at once.
 	healthGatewayParallel = 8
 	// healthRequestLimit is how many recent install requests are read from
@@ -114,8 +117,11 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 
 // healthReport gathers the page: orders from the database, failed install
 // requests and reachability from every gateway the console knows (asked at
-// once, each for at most healthTimeout), and the recent errors.
+// once, each for at most healthTimeout, all within healthDeadline), and the
+// recent errors.
 func (s *Server) healthReport(ctx context.Context, now time.Time) healthReport {
+	ctx, cancel := context.WithTimeout(ctx, s.healthDeadline)
+	defer cancel()
 	rep := healthReport{IssuesURL: s.sentryIssuesURL}
 	orders, err := s.store.AllOrders()
 	if err != nil {
@@ -147,7 +153,12 @@ func (s *Server) healthReport(ctx context.Context, now time.Time) healthReport {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				answers[i].problem = problemNotInTime
+				return
+			}
 			defer func() { <-sem }()
 			answers[i] = s.healthGateway(ctx, &ai.Install, now)
 		}()
@@ -197,22 +208,29 @@ type gatewayAnswer struct {
 	problem string // empty when the gateway answered
 }
 
+// problemNotInTime is a gateway the report's deadline ran out on.
+const problemNotInTime = "Did not answer in time."
+
 // healthGateway reads one gateway's recent install requests and returns its
 // failures of the last day, or a plain reason it could not be read.
-func (s *Server) healthGateway(ctx context.Context, in *Install, now time.Time) (out gatewayAnswer) {
+func (s *Server) healthGateway(report context.Context, in *Install, now time.Time) (out gatewayAnswer) {
 	c, ok := s.installClient(in)
 	if !ok {
 		out.problem = "The stored operator key could not be opened."
 		return out
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.healthTimeout)
+	ctx, cancel := context.WithTimeout(report, s.healthTimeout)
 	defer cancel()
 	reqs, err := c.ListInstalls(ctx, healthRequestLimit)
 	if err != nil {
 		switch client.StatusCode(err) {
 		case 0:
-			out.problem = fmt.Sprintf("Did not answer within %d seconds.", int(s.healthTimeout.Seconds()+0.5))
-			if ctx.Err() == nil {
+			switch {
+			case report.Err() != nil:
+				out.problem = problemNotInTime
+			case ctx.Err() != nil:
+				out.problem = fmt.Sprintf("Did not answer within %d seconds.", int(s.healthTimeout.Seconds()+0.5))
+			default:
 				out.problem = "Could not be reached."
 			}
 		case http.StatusUnauthorized, http.StatusForbidden:

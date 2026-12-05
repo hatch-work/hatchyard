@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -201,6 +202,33 @@ func TestHealthUnreachableGatewayShowsNoIP(t *testing.T) {
 	}
 	if strings.Contains(body, "203.0.113.9") {
 		t.Fatal("the Health page shows a server IP")
+	}
+}
+
+// The page asks all the gateways within one deadline, however many there
+// are: those still asking or still queued when it runs out are shown as not
+// answering in time.
+func TestHealthPageDeadline(t *testing.T) {
+	e, a := healthEnv(t)
+	e.srv.healthTimeout = 10 * time.Second
+	e.srv.healthDeadline = 300 * time.Millisecond
+	acct := e.addAccount("slow@example.test", "a long test password", false)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	g.slow = 5 * time.Second
+	n := healthGatewayParallel + 2 // more than are asked at once
+	for i := range n {
+		seedInstall(t, e, acct, fmt.Sprintf("%032x", i+1), fmt.Sprintf("Slow stack %d", i+1), g, gwKeyA, "")
+	}
+	start := time.Now()
+	body := a.do("GET", "/admin/health", nil).Body.String()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the page took %s with slow gateways", took)
+	}
+	if got := strings.Count(body, problemNotInTime); got != n {
+		t.Fatalf("%d gateways shown as not answering in time, want %d", got, n)
+	}
+	if !strings.Contains(body, fmt.Sprintf("%d unreachable", n)) {
+		t.Error("the page does not count the slow gateways as unreachable")
 	}
 }
 

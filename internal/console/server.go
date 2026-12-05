@@ -201,11 +201,14 @@ type Server struct {
 	ask *askRuntime
 
 	// The Health page and its sweep (health.go). capture sends an alert,
-	// one Sentry issue per key (obs.CaptureKey; tests replace it); healthTimeout bounds each gateway's
-	// answer (healthGatewayTimeout; tests shorten it).
+	// one Sentry issue per key (obs.CaptureKey; tests replace it).
+	// healthTimeout bounds each gateway's answer (healthGatewayTimeout) and
+	// healthDeadline all of them together (healthReportDeadline); tests
+	// shorten both.
 	health          *healthState
 	capture         func(ctx context.Context, msg, key string, attrs ...slog.Attr)
 	healthTimeout   time.Duration
+	healthDeadline  time.Duration
 	sentryIssuesURL string
 	// sentryDSN is given to ordered servers; never logged or shown.
 	sentryDSN string
@@ -269,6 +272,7 @@ func New(cfg Config) (*Server, error) {
 		health:          newHealthState(),
 		capture:         obs.CaptureKey,
 		healthTimeout:   healthGatewayTimeout,
+		healthDeadline:  healthReportDeadline,
 		sentryIssuesURL: cfg.SentryIssuesURL,
 		sentryDSN:       cfg.SentryDSN,
 	}
