@@ -138,7 +138,10 @@ func overviewProblemOf(err error) *overviewProblem {
 }
 
 // overviewGrants are the grants the overview key needs on a gateway with
-// these bundles: observer, and the read scope of each tool it reads.
+// these bundles: observer, and the read scope of each tool it reads. Ask
+// reads with the same key, so it also gets the read scope of every other
+// bundle whose read scope lists tools (an app connected from its OpenAPI
+// document puts only its GET operations there), except askNeverRead.
 func overviewGrants(bundles []gateway.Bundle) []string {
 	out := []string{gateway.ObserverGrant}
 	for _, name := range overviewTools {
@@ -150,40 +153,30 @@ func overviewGrants(bundles []gateway.Bundle) []string {
 			}
 		}
 	}
-	return out
+	var extra []string
+	for _, b := range bundles {
+		if slices.Contains(overviewTools, b.Name) || askNeverRead[b.Name] || len(b.Scopes["read"]) == 0 {
+			continue
+		}
+		extra = append(extra, b.Name+":read")
+	}
+	sort.Strings(extra)
+	return append(out, extra...)
 }
+
+// askNeverRead are bundles whose read scope Ask's key never gets: the
+// cluster tools read across every app on the server, logs included, where
+// secrets end up.
+var askNeverRead = map[string]bool{"kube": true}
 
 // readStack reads one stack with its overview key.
 func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error) {
 	lock := s.stackLock(in.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	plain, k, err := s.overviewReader(ctx, in)
+	plain, k, rc, err := s.freshReader(ctx, in)
 	if err != nil {
 		return nil, err
-	}
-	rc := s.installGateway(in, plain)
-	bundles, err := rc.ListBundles(ctx)
-	if code := client.StatusCode(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
-		// The key was revoked on the box or on Connect your AI: make another.
-		if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
-			return nil, err
-		}
-		rc = s.installGateway(in, plain)
-		bundles, err = rc.ListBundles(ctx)
-	}
-	if err != nil {
-		return nil, err
-	}
-	// A tool installed since the key was made needs a key that can read it.
-	for _, g := range overviewGrants(bundles) {
-		if !slices.Contains(k.Grants, g) {
-			if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
-				return nil, err
-			}
-			rc = s.installGateway(in, plain)
-			break
-		}
 	}
 	snap := &stackSnap{}
 	scans, err := rc.LatestScans(ctx)
@@ -260,6 +253,41 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		}
 	}
 	return snap, nil
+}
+
+// freshReader is the install's read-only key, made again when the gateway
+// no longer takes it or when a tool installed since needs a grant it lacks,
+// and a client that reads with it. The caller holds the install's
+// stackLock.
+func (s *Server) freshReader(ctx context.Context, in *Install) (string, overviewKey, *client.Client, error) {
+	plain, k, err := s.overviewReader(ctx, in)
+	if err != nil {
+		return "", overviewKey{}, nil, err
+	}
+	rc := s.installGateway(in, plain)
+	bundles, err := rc.ListBundles(ctx)
+	if code := client.StatusCode(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
+		// The key was revoked on the box or on Connect your AI: make another.
+		if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
+			return "", overviewKey{}, nil, err
+		}
+		rc = s.installGateway(in, plain)
+		bundles, err = rc.ListBundles(ctx)
+	}
+	if err != nil {
+		return "", overviewKey{}, nil, err
+	}
+	// A tool installed since the key was made needs a key that can read it.
+	for _, g := range overviewGrants(bundles) {
+		if !slices.Contains(k.Grants, g) {
+			if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
+				return "", overviewKey{}, nil, err
+			}
+			rc = s.installGateway(in, plain)
+			break
+		}
+	}
+	return plain, k, rc, nil
 }
 
 // aiCall reports whether an audited call was made by an AI key: not the

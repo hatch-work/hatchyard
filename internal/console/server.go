@@ -162,6 +162,8 @@ type Server struct {
 	overviewSem     chan struct{}
 	// certs caches certificate probe answers per host.
 	certs certCache
+	// ask is Ask's Claude client and its workers (ask_run.go).
+	ask *askRuntime
 }
 
 // New checks the configuration and builds the server.
@@ -210,6 +212,7 @@ func New(cfg Config) (*Server, error) {
 		orderGatewayURL: sslipGatewayURL,
 		overviewTimeout: overviewStackTimeout,
 		overviewSem:     make(chan struct{}, overviewGlobal),
+		ask:             newAskRuntime(&sdkAI{hc: askHTTP()}),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -272,7 +275,7 @@ func New(cfg Config) (*Server, error) {
 		"servers", "server_new", "server", "server_delete", "admin_servers",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
-		"template_new", "template_run", "templates", "overview", "backups"} {
+		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -416,6 +419,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	}
 	for _, rt := range credentialRoutes(s) {
 		handle(rt.pattern, s.withCredential(rt.h))
+	}
+	for _, rt := range askRoutes(s) {
+		handle(rt.pattern, rt.h)
 	}
 	handle("GET /{$}", s.requireSession(s.home))
 	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
@@ -679,6 +685,8 @@ type page struct {
 	Backups *backupsView
 	// Hub is set on the pages that ask which stack to open.
 	Hub *hubInfo
+	// Ask is the Ask tab's pages (ask.go).
+	Ask *askView
 	// Nav is the sidebar and page header; render fills it in.
 	Nav navInfo
 }

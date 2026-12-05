@@ -332,7 +332,7 @@ func (v *Vault) Bind(ctx context.Context, m Member, id, app string) error {
 	if err != nil {
 		return err
 	}
-	if !v.can(m, ActionBind, c) {
+	if !v.can(m, ActionBind, c) || serviceType(c) {
 		return ErrForbidden
 	}
 	if _, err := v.db.ExecContext(ctx, `INSERT INTO credential_bindings (credential_id, app_ref, state, requested_by, bound_by, created_at) VALUES (?, ?, 'active', ?, ?, ?)
@@ -500,7 +500,7 @@ func (v *Vault) RequestBind(ctx context.Context, m Member, id, app string) error
 	if err != nil {
 		return err
 	}
-	if !v.can(m, ActionRequestBind, c) {
+	if !v.can(m, ActionRequestBind, c) || serviceType(c) {
 		return ErrNotFound
 	}
 	if _, err := v.db.ExecContext(ctx, `INSERT INTO credential_bindings (credential_id, app_ref, state, requested_by, created_at) VALUES (?, ?, 'requested', ?, ?)
@@ -637,7 +637,7 @@ func (v *Vault) Resolve(ctx context.Context, teamID int64, app string, ref Ref) 
 	if err != nil {
 		return nil, err
 	}
-	if c.Orphaned() {
+	if c.Orphaned() || serviceType(c) {
 		return nil, ErrUnusable
 	}
 	if c.Personal() {

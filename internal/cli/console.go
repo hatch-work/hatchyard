@@ -288,6 +288,9 @@ func runTemplates(ctx context.Context, srv *console.Server) {
 		srv.AdvanceTemplates(ctx)
 		// Overview keys still to revoke are tried on the same tick.
 		srv.RetryOverviewRevokes(ctx)
+		// Ask: answers left running by a restart carry on, and files past
+		// their 7 days are deleted.
+		srv.AdvanceAsk(ctx)
 		select {
 		case <-ctx.Done():
 			return

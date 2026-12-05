@@ -17,6 +17,7 @@
     <p class="nav-label">Workspace</p>
     <ul class="nav">
       <li><a href="/"{{if eq .Nav.Section "overview"}} aria-current="page"{{end}}>Overview</a></li>
+      <li><a href="/ask"{{if eq .Nav.Section "ask"}} aria-current="page"{{end}}>Ask</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/market{{else}}/marketplace{{end}}"{{if eq .Nav.Section "marketplace"}} aria-current="page"{{end}}>Marketplace</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/apps{{else}}/apps{{end}}"{{if eq .Nav.Section "apps"}} aria-current="page"{{end}}>Apps</a></li>
       <li><a href="{{if .Nav.Base}}{{.Nav.Base}}/map{{else}}/map{{end}}"{{if eq .Nav.Section "map"}} aria-current="page"{{end}}>Stack map</a></li>
@@ -143,3 +144,21 @@
       <p class="help">{{if .Asks}}Someone else's own credential is used only once they approve it. {{end}}The value goes straight to the stack and is never shown. <a href="{{.AddLink}}">Add a new one</a>.</p>{{end}}
     </div>
     {{end}}{{end}}
+
+{{define "askstate"}}{{if eq .State "nokey"}}<section class="card card-narrow" aria-labelledby="h-nokey">
+  <h2 id="h-nokey">Ask needs your team's Claude API key</h2>
+  <p>Ask runs on your team's own Claude API key, so its use is billed to your team's Anthropic account and your data goes only there. The key is stored encrypted in this console and is never shown again.</p>
+  {{if .TeamAdmin}}<ol>
+    <li>Make a key in the <a href="https://console.anthropic.com/settings/keys" rel="noreferrer">Claude Console</a>.</li>
+    <li><a href="{{.AddKeyLink}}">Add it here</a> as a credential of the type Claude API key for Ask, for the whole team.</li>
+    <li>Come back and press Set up Ask.</li>
+  </ol>
+  <div class="btn-row"><a class="btn" href="{{.AddKeyLink}}">Add the key</a></div>{{else}}<p class="callout">Only a team admin can add the key. Ask one of them to add a Claude API key for Ask under Credentials.</p>{{end}}
+</section>{{else if eq .State "twokeys"}}<p class="callout callout-warn" role="status">Your team has more than one Claude API key for Ask, so Ask does not know which to use. {{if .TeamAdmin}}Delete all but one under <a href="/credentials">Credentials</a>.{{else}}Ask a team admin to delete all but one.{{end}}</p>
+{{else if or (eq .State "setup") (eq .State "stale")}}<section class="card card-narrow" aria-labelledby="h-setup">
+  <h2 id="h-setup">{{if eq .State "setup"}}Set up Ask{{else}}Set up Ask again{{end}}</h2>
+  <p>{{if eq .State "setup"}}The key is in place.{{else}}The team's key or Ask itself changed since Ask was set up.{{end}} Setting up makes Ask's agent and its sandbox in your team's Anthropic organisation. It takes a few seconds and costs nothing until someone asks.</p>
+  {{if .TeamAdmin}}<form method="post" action="/ask/setup" class="form"><input type="hidden" name="csrf" value="{{.CSRF}}"><div class="btn-row"><button type="submit">Set up Ask</button></div></form>{{else}}<p class="callout">A team admin needs to do this. Ask one of them to open the Ask page.</p>{{end}}
+</section>{{end}}{{end}}
+
+{{define "askartlinks"}}{{if .Deleted}}<span class="muted">Deleted</span>{{else}}{{if .Site}}<a class="btn btn-ghost" href="/ask/sites/{{.ID}}" target="_blank" rel="noopener noreferrer">Open page</a>{{end}}<a class="btn btn-ghost" href="/ask/files/{{.ID}}">Download</a>{{end}}{{end}}

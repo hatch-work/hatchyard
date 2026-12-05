@@ -1,0 +1,8 @@
+name: anthropic.ask_key
+title: Claude API key for Ask
+help: https://console.anthropic.com/settings/keys
+fields:
+  - name: key
+    title: API key
+    secret: true
+    pattern: '^sk-ant-[A-Za-z0-9_-]{20,}$'

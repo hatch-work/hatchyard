@@ -347,6 +347,8 @@ CREATE TABLE backup_keys (
   kept_at     TEXT NOT NULL
 );
 `,
+	// Ask (ask_store.go).
+	askSchema,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

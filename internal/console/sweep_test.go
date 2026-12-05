@@ -139,6 +139,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64",
 		MaxServers: defaultMaxServers, MaxOrdersPerHour: defaultMaxOrdersPerHour, FailedRetention: defaultFailedRetention}
 	orderID := a.mustOrder("First's server")
+	askConvID, askArtID, askGoalID := addAskFixture(t, e, acctA)
 
 	// Each pattern's concrete path, with the first account's ids.
 	fill := func(pattern string) (method, path string) {
@@ -164,6 +165,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"{template}", "website",
 			"{file}", "icon.svg",
 			"{bundle}", "gitea",
+			"{conv}", askConvID,
+			"{art}", askArtID,
+			"{goal}", askGoalID,
 		)
 		path = r.Replace(path)
 		if pattern == "/" {
@@ -206,6 +210,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"POST /api/register": true, "POST /api/register/progress": true,
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
+		"GET /ask": true, "POST /ask": true, "POST /ask/setup": true, "GET /ask/metrics": true, "POST /ask/goals": true,
 	}
 
 	routes := registeredRoutes(e.srv)

@@ -63,6 +63,9 @@ var pageSections = map[string]string{
 	"account":           "account",
 	"admin":             "admin",
 	"admin_servers":     "admin-servers",
+	"ask":               "ask",
+	"ask_conv":          "ask",
+	"ask_metrics":       "ask",
 }
 
 // navFor works out the sidebar and header for a page about to be drawn.

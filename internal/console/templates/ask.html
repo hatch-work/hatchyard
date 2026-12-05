@@ -1,0 +1,45 @@
+{{define "actions"}}{{if and .Ask .Ask.TeamAdmin}}<a class="btn btn-secondary" href="/ask/metrics">How Ask is going</a>{{end}}{{end}}
+{{define "content"}}{{with .Ask}}<p class="lead">Ask for data from your stacks in plain words and get back an Excel sheet, a slide deck or a short-lived analytics page. Ask reads only; it never changes anything.{{if .ReadOnly}} As a contributor, Ask sees the same stack summaries you see on the overview.{{end}}</p>
+{{template "askstate" .}}
+{{if eq .State "ready"}}<section class="card" aria-labelledby="h-ask">
+  <div class="card-head"><div><h2 id="h-ask">New question</h2><p class="card-sub">Your conversations are private to you. Files Ask makes can be opened by anyone in your team who has the link.</p></div></div>
+  <form method="post" action="/ask" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="field">
+      <label for="question">Question</label>
+      <textarea id="question" name="question" rows="4" maxlength="4000" required placeholder="Builds per repository this month, with failures, as a sheet">{{.Question}}</textarea>
+    </div>
+    <div class="field">
+      <label for="want">What to make</label>
+      <select id="want" name="want">
+        {{range .Wants}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{if eq .Value "any"}}Let Ask pick{{else if eq .Value "xlsx"}}Excel sheet{{else if eq .Value "pptx"}}Slide deck{{else}}Analytics page (deleted after 7 days unless kept){{end}}</option>
+        {{end}}</select>
+    </div>
+    <div class="btn-row"><button type="submit">Ask</button></div>
+  </form>
+</section>{{end}}
+<section class="card" aria-labelledby="h-convs">
+  <div class="card-head"><div><h2 id="h-convs">Your conversations</h2></div></div>
+  {{if .Convs}}<div class="table-wrap"><table>
+    <tr><th>Question</th><th>State</th><th>Last change</th></tr>
+    {{range .Convs}}<tr><td><a href="/ask/c/{{.ID}}"><strong>{{.Title}}</strong></a></td><td>{{if .State}}<span class="pill pill-{{.Tone}}">{{.State}}</span>{{end}}</td><td>{{.When}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No conversations yet.</p>{{end}}
+</section>
+<section class="card" aria-labelledby="h-kept">
+  <div class="card-head"><div><h2 id="h-kept">Kept files</h2><p class="card-sub">Files someone in your team chose to keep. Others are deleted 7 days after Ask makes them.</p></div></div>
+  {{if .Kept}}<div class="table-wrap"><table>
+    <tr><th>File</th><th>Kind</th><th>Made</th><th></th></tr>
+    {{range .Kept}}<tr><td><strong>{{.Name}}</strong><span class="sub">{{.Size}}</span></td><td>{{.KindWords}}</td><td>{{.When}}</td><td class="actions">{{template "askartlinks" .}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No kept files yet.</p>{{end}}
+</section>
+<section class="card" id="goals" aria-labelledby="h-goals">
+  <div class="card-head"><div><h2 id="h-goals">Living reports and goals</h2><p class="card-sub">Saved questions that can be asked again for fresh data, with a number to watch against a target. Refresh by hand for now.</p></div></div>
+  {{if .Goals}}<div class="table-wrap"><table>
+    <tr><th>Report</th><th>Number</th><th>Last reading</th><th>Target</th><th></th></tr>
+    {{range .Goals}}<tr><td><strong>{{.Title}}</strong><span class="sub">Saved by {{.By}} · {{.Schedule}}</span></td><td>{{if .Metric}}{{.Metric}}{{else}}<span class="muted">None</span>{{end}}</td><td>{{if .Last}}{{.Last}}<span class="sub">{{.LastAt}}</span>{{else}}<span class="muted">None yet</span>{{end}}</td><td>{{if .Target}}{{.Comparator}} {{.Target}} <span class="pill pill-{{.Tone}}">{{.Verdict}}</span>{{else}}<span class="muted">No target</span>{{end}}</td><td class="actions">{{if .Mine}}<form class="inline" method="post" action="/ask/goals/{{.ID}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Refresh</button></form>{{end}}{{if .CanDelete}} <form class="inline" method="post" action="/ask/goals/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No saved reports yet. Save one from a file in a conversation.</p>{{end}}
+</section>
+{{end}}{{end}}

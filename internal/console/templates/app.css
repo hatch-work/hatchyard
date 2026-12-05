@@ -816,3 +816,31 @@ div.stack-item { color: var(--foreground); }
   .meta { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
   .meta dd { margin-bottom: 0.5rem; }
 }
+
+/* Ask */
+textarea {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  box-shadow: var(--shadow-xs);
+  resize: vertical;
+}
+textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--ring-focus); }
+.ask-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 0.75rem; line-height: 1.6; }
+.ask-answer { border-top: 1px solid var(--border); padding-top: 0.25rem; }
+.ask-answer h3 { margin-top: 0.75rem; }
+.ask-turn .table-wrap { margin: 0.75rem 0; }
+.ask-save { border-top: 1px solid var(--border); margin-top: 0.75rem; padding-top: 0.5rem; }
+.ask-save summary { cursor: pointer; font-size: 0.875rem; font-weight: 500; padding: 0.25rem 0; }
+.ask-save .form { margin-top: 0.75rem; }
+.ask-save > form.inline { display: block; margin: 0.5rem 0; }
+.ask-rate { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 0.75rem; }
+.ask-rate input[type="text"] { flex: 1 1 14rem; width: auto; height: 2.25rem; }
+.ask-rate button { height: 2.25rem; padding: 0 0.75rem; }
+.ask-rate button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
