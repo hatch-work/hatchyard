@@ -236,7 +236,7 @@ func TestSentryIssuesURLMustBeHTTPS(t *testing.T) {
 			t.Errorf("%q was accepted", bad)
 		}
 	}
-	for _, good := range []string{"", "https://example.sentry.io/issues/"} {
+	for _, good := range []string{"", "https://sentry.example.com/organizations/example/issues/"} {
 		if err := CheckSentryIssuesURL(good); err != nil {
 			t.Errorf("%q: %v", good, err)
 		}

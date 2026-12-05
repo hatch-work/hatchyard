@@ -112,9 +112,10 @@ type Config struct {
 	// means ordering is not set up.
 	Provision *ProvisionConfig
 	// SentryIssuesURL is HATCHYARD_SENTRY_ISSUES_URL, the address of the
-	// Sentry project's issues, such as https://example.sentry.io/issues/.
-	// When set, each error on the Health page links to its Sentry issues by
-	// trace ID. Empty means no links.
+	// Sentry project's issues, such as
+	// https://sentry.example.com/organizations/example/issues/. When set,
+	// each error on the Health page links to its Sentry issues by trace ID.
+	// Empty means no links.
 	SentryIssuesURL string
 	// SentryDSN is HATCHYARD_SENTRY_DSN, the console's own Sentry address.
 	// Servers the console orders are given it too, so their gateway and

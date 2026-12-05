@@ -249,14 +249,14 @@ func TestConsoleSentryIssuesURL(t *testing.T) {
 		got = cfg
 		return nil, errors.New("stop here")
 	}
-	t.Setenv("HATCHYARD_SENTRY_ISSUES_URL", "https://example.sentry.io/issues/")
+	t.Setenv("HATCHYARD_SENTRY_ISSUES_URL", "https://sentry.example.com/organizations/example/issues/")
 	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: io.Discard}); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	if got.SentryIssuesURL != "https://example.sentry.io/issues/" {
+	if got.SentryIssuesURL != "https://sentry.example.com/organizations/example/issues/" {
 		t.Fatalf("SentryIssuesURL = %q", got.SentryIssuesURL)
 	}
-	t.Setenv("HATCHYARD_SENTRY_ISSUES_URL", "http://example.sentry.io/issues/")
+	t.Setenv("HATCHYARD_SENTRY_ISSUES_URL", "http://sentry.example.com/organizations/example/issues/")
 	stderr := &syncBuffer{}
 	got = console.Config{}
 	if code := runConsoleContext(context.Background(), nil, IO{Stdout: io.Discard, Stderr: stderr}); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_SENTRY_ISSUES_URL") || got.PublicURL != "" {

@@ -155,7 +155,7 @@ Runs the hosted web console. It is configured by environment variables:
   HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS
                                        hours a failed or orphaned server is kept before it is deleted (default 24)
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
-                                       https://example.sentry.io/issues/; the admin Health page then
+                                       https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID
 `)
 	}
