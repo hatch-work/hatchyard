@@ -254,3 +254,124 @@ func TestStackMapUnreachableGateway(t *testing.T) {
 		t.Fatalf("unreachable map: %d", rec.Code)
 	}
 }
+
+// Each box's tooltip lists every AI tool the part gives, grouped by scope in
+// a fixed order, and the list says the same.
+func TestStackMapToolsByScope(t *testing.T) {
+	in := mapFixture()
+	in.Bundles[0] = gateway.Bundle{Name: "gitea", Tools: []gateway.Tool{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}},
+		Scopes: map[string][]string{"write": {"c"}, "read": {"a", "b"}, "issues": {"d"}}}
+	in.Bundles[4] = gateway.Bundle{Name: "apps", Tools: []gateway.Tool{{Name: "apps.list"}, {Name: "apps.install"}}, Scopes: map[string][]string{"read": {"apps.list"}, "deploy": {"apps.install"}}}
+	m := buildStackMap(in)
+	nodes := map[string]*mapNode{}
+	for _, n := range m.Nodes {
+		nodes[n.Name] = n
+	}
+	if got, want := nodes["Gitea"].TitleText, "Gitea · running\nRead: a, b\nWrite: c\nIssues: d"; got != want {
+		t.Errorf("gitea tooltip %q, want %q", got, want)
+	}
+	if got := nodes["Gitea"].ToolGroups; len(got) != 3 || got[0].Label != "Read" || strings.Join(got[0].Names, ",") != "a,b" {
+		t.Errorf("gitea groups %+v", got)
+	}
+	if got, want := nodes["Gateway"].TitleText, "Gateway · online\nRead: apps.list\nDeploy: apps.install"; got != want {
+		t.Errorf("gateway tooltip %q, want %q", got, want)
+	}
+	if got, want := nodes["Registry"].TitleText, "Registry · running\nNo AI tools of its own."; got != want {
+		t.Errorf("registry tooltip %q, want %q", got, want)
+	}
+	if got, want := nodes["PostgreSQL"].TitleText, "PostgreSQL · running\nNo AI tools of its own."; got != want {
+		t.Errorf("dependency tooltip %q, want %q", got, want)
+	}
+	// A bundle with tools and no scopes still lists them all.
+	if got, want := nodes["Jenkins"].TitleText, "Jenkins · running\nTools: jenkins.tool_a, jenkins.tool_b, jenkins.tool_c"; got != want {
+		t.Errorf("jenkins tooltip %q, want %q", got, want)
+	}
+}
+
+// Removed apps are neither drawn nor listed; the map counts them.
+func TestStackMapLeavesOutRemovedApps(t *testing.T) {
+	in := mapFixture()
+	in.Apps = append(in.Apps, mapAppIn{App: gateway.App{ID: strings.Repeat("c", 32), Name: "gone", State: "removed"}, Title: "Old"})
+	m := buildStackMap(in)
+	for _, n := range m.Nodes {
+		if n.Name == "gone" {
+			t.Fatal("a removed app is on the map")
+		}
+	}
+	if m.Removed != 1 || m.RemovedText != "1 removed app is not shown." {
+		t.Errorf("removed %d %q", m.Removed, m.RemovedText)
+	}
+	in.Apps = append(in.Apps, mapAppIn{App: gateway.App{ID: strings.Repeat("d", 32), Name: "gone2", State: "removed"}})
+	if m := buildStackMap(in); m.RemovedText != "2 removed apps are not shown." {
+		t.Errorf("plural %q", m.RemovedText)
+	}
+}
+
+// A stack with a domain of its own shows the full address of every tool and
+// app; removed apps are left out with a note.
+func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
+	e := newInstallEnv(t)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	g.bundles = toolBundles()
+	g.apps = []gateway.App{
+		{ID: strings.Repeat("1", 32), Name: "status", Recipe: "uptime-kuma", State: "running", Hosts: []string{"status.example.com", "status.203.0.113.7.sslip.io"}},
+		{ID: strings.Repeat("2", 32), Name: "oldwiki", Recipe: "uptime-kuma", State: "removed", Hosts: []string{"oldwiki.example.com"}},
+	}
+	acct := e.addAccount("addr@example.test", "a long test password", false)
+	id := strings.Repeat("c", 32)
+	domainInstall(t, e, acct, id, g, gwKeyA)
+	b := e.browser("192.0.2.160")
+	b.mustSignIn("addr@example.test", "a long test password")
+	rec := b.do("GET", "/installs/"+id+"/map", nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("map: %d", rec.Code)
+	}
+	for _, want := range []string{
+		`href="/installs/` + id + `/open/gitea" rel="noreferrer">https://gitea.example.com</a>`,
+		`href="https://status.example.com" rel="noreferrer">https://status.example.com</a>`,
+		"1 removed app is not shown.",
+		"Gitea · running\nRead: gitea.org_list_repos, gitea.repo_get_all_commits\nWrite: gitea.repo_create_file",
+		"Show the 3 tools", "gitea.repo_create_file", "argocd.app_sync", "jenkins.build_start",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the map lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "no domain of its own"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the map shows %q", bad)
+		}
+	}
+}
+
+// A stack without a domain of its own shows no addresses and says how to
+// get them.
+func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
+	e := newInstallEnv(t)
+	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
+	acct := e.addAccount("iphint@example.test", "a long test password", false)
+	id := strings.Repeat("f", 32)
+	domainInstallAt(t, e, acct, id, "yard.127.0.0.1.sslip.io", g, gwKeyA)
+	b := e.browser("192.0.2.161")
+	b.mustSignIn("iphint@example.test", "a long test password")
+	rec := b.do("GET", "/installs/"+id+"/map", nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("map: %d", rec.Code)
+	}
+	for _, want := range []string{
+		"This stack has no domain of its own yet, so addresses are not shown.",
+		`href="/installs/` + id + `/edit">Add a domain</a> to see them.`,
+		`href="/installs/` + id + `/open/gitea" rel="noreferrer">Open Gitea</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the map lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7", `href="https://`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the map shows %q", bad)
+		}
+	}
+}

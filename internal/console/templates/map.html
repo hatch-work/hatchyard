@@ -1,7 +1,9 @@
 {{define "actions"}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
 {{define "content"}}{{template "stacktabs" .}}
 <p class="lead">How the parts of {{.Install.Name}} fit together: where your AI connects, the platform tools that build and deploy your code, and the apps with what each brings along.</p>
-{{with .Map}}{{template "mapsvg" .}}
+{{with .Map}}{{if .NoDomain}}<p class="hint">This stack has no domain of its own yet, so addresses are not shown. <a href="/installs/{{$.Install.ID}}/edit">Add a domain</a> to see them.</p>{{end}}
+{{template "mapsvg" .}}
+{{if .RemovedText}}<p class="hint">{{.RemovedText}}</p>{{end}}
 
 <section class="map-parts" aria-labelledby="parts-heading">
   <h2 id="parts-heading">Every part, in words</h2>
@@ -16,8 +18,11 @@
       <dl class="meta map-meta">
         <dt>Connects to</dt><dd>{{range .Links}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">Nothing else on this stack.</span>{{end}}</dd>
         <dt>Credentials</dt><dd>{{range .Creds}}<span class="map-line">{{.}}</span>{{else}}<span class="muted">{{.CredsNote}}</span>{{end}}</dd>
-        <dt>Public address</dt><dd>{{if .URLs}}{{$name := .Name}}{{range .URLs}}<span class="map-line"><a href="{{.}}" rel="noreferrer">Open {{$name}}</a></span>{{end}}{{else}}{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{else}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the stack.{{end}}</span>{{end}}{{end}}</dd>
-        <dt>AI tools</dt><dd>{{.ToolsText}}{{if .ToolNames}} <span class="map-tools">{{range .ToolNames}}<code>{{.}}</code> {{end}}…</span>{{end}}</dd>
+        <dt>Public address</dt><dd>{{range .Open}}<span class="map-line"><a href="{{.Href}}" rel="noreferrer">{{.Text}}</a></span>{{end}}{{range .Addresses}}<span class="map-line"><code>{{.}}</code></span>{{end}}{{if not (or .Open .Addresses)}}<span class="muted">{{if eq .Kind "gateway"}}Its MCP address is on the Connect your AI page.{{else if .Public}}None yet.{{else}}None: reached only inside the stack.{{end}}</span>{{end}}</dd>
+        <dt>AI tools</dt><dd>{{.ToolsText}}{{if .ToolGroups}}
+          <details class="map-tools"><summary>{{.ToolsSummary}}</summary>{{range .ToolGroups}}
+            <span class="map-line">{{.Label}}: {{range $i, $t := .Names}}{{if $i}}, {{end}}<code>{{$t}}</code>{{end}}</span>{{end}}
+          </details>{{end}}</dd>
         {{if ne .Kind "gateway"}}<dt>Last scan</dt><dd>{{.Scan}}</dd>{{end}}
       </dl>
     </li>{{end}}

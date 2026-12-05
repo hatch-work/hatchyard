@@ -11,7 +11,9 @@ package console
 // Content-Security-Policy. Every colour and line weight comes from classes
 // in app.css. A text list under the diagram says the same in words.
 //
-// The page never shows an address of the stack or an id: names only.
+// The page never shows an id, and never an address that holds the server's
+// IP: a stack with a domain of its own shows its tools' and apps' full
+// addresses; one without shows names only.
 
 import (
 	"context"
@@ -84,11 +86,16 @@ type mapNode struct {
 	Creds     []string
 	CredsNote string
 	Addresses []string
-	// URLs are links to open it, when the stack has a domain.
-	URLs      []string
+	// Open are links to open it: its full addresses on a stack with a domain
+	// of its own, else "Open <name>" through the console's /open/ route.
+	Open      []mapLink
 	ToolsText string
-	ToolNames []string
-	Scan      string
+	// ToolGroups are every AI tool it gives, by what each may do.
+	ToolGroups   []mapToolGroup
+	ToolsSummary string // "Show the 5 tools"
+	// ToolsUnknown is true when the gateway's tools could not be read.
+	ToolsUnknown bool
+	Scan         string
 	// Drawn is false for an app past mapMaxApps: listed, not drawn.
 	Drawn bool
 	// Geometry, set by layout.
@@ -100,6 +107,15 @@ type mapNode struct {
 	ToolsLabel             string
 	TitleText              string
 	CenterX, Bottom, Right int
+}
+
+// mapLink is a link the list shows: where it goes and its text.
+type mapLink struct{ Href, Text string }
+
+// mapToolGroup is the AI tools of one scope: "Read" and the tool names.
+type mapToolGroup struct {
+	Label string
+	Names []string
 }
 
 // mapEdge is one line. Path is SVG path data made here from numbers only.
@@ -123,6 +139,12 @@ type stackMap struct {
 	Label  string
 	Hidden int  // apps listed but not drawn
 	Bare   bool // drawn under another heading, so no "Diagram" heading of its own
+	// Removed is how many removed apps were left out; RemovedText says so.
+	Removed     int
+	RemovedText string
+	// NoDomain is true when the stack has no domain of its own, so no
+	// addresses are shown.
+	NoDomain bool
 }
 
 // mapInput is everything the map is drawn from, already read from the
@@ -139,6 +161,9 @@ type mapInput struct {
 	Scans       []gateway.Scan
 	// Platform describes the bundles the console's catalog knows.
 	Platform map[string]platformInfo
+	// HasDomain is true when the stack has a domain of its own (not one made
+	// from the server's IP): only then are full addresses shown.
+	HasDomain bool
 }
 
 type platformInfo struct {
@@ -147,6 +172,9 @@ type platformInfo struct {
 	// URLs are links to open it: the console's own /open/ address, never the
 	// tool's host (see openTool).
 	URLs []string
+	// Full are its full public addresses (https://gitea.example.com), shown
+	// only on a stack with a domain of its own.
+	Full []string
 }
 
 // mapAppIn is one app with what the console knows about it.
@@ -224,6 +252,105 @@ func appMapState(a mapAppIn) (string, string) {
 	return shorten(a.App.State), tone(a.App.State)
 }
 
+// scopeOrder is the order the scopes of a bundle are listed in; any other
+// scope follows, by name.
+var scopeOrder = []string{"read", "write", "deploy", "admin"}
+
+// toolGroups is every AI tool of a bundle, grouped by scope in scopeOrder.
+// Tools in no scope come last, as "Tools" when the bundle has no scopes at
+// all, else as "Other".
+func toolGroups(b gateway.Bundle) []mapToolGroup {
+	rank := func(s string) int {
+		for i, o := range scopeOrder {
+			if s == o {
+				return i
+			}
+		}
+		return len(scopeOrder)
+	}
+	scopes := make([]string, 0, len(b.Scopes))
+	for s, names := range b.Scopes {
+		if len(names) > 0 {
+			scopes = append(scopes, s)
+		}
+	}
+	sort.Slice(scopes, func(i, j int) bool {
+		if ri, rj := rank(scopes[i]), rank(scopes[j]); ri != rj {
+			return ri < rj
+		}
+		return scopes[i] < scopes[j]
+	})
+	var out []mapToolGroup
+	inScope := map[string]bool{}
+	for _, s := range scopes {
+		g := mapToolGroup{Label: scopeLabel(s)}
+		for _, n := range b.Scopes[s] {
+			inScope[n] = true
+			g.Names = append(g.Names, shorten(n))
+		}
+		out = append(out, g)
+	}
+	var rest []string
+	seen := map[string]bool{}
+	for _, t := range b.Tools {
+		if t.Name == "" || inScope[t.Name] || seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
+		rest = append(rest, shorten(t.Name))
+	}
+	if len(rest) > 0 {
+		label := "Other"
+		if len(scopes) == 0 {
+			label = "Tools"
+		}
+		out = append(out, mapToolGroup{Label: label, Names: rest})
+	}
+	return out
+}
+
+// scopeLabel is a scope name as people read it: "read" is "Read".
+func scopeLabel(s string) string {
+	s = shorten(s)
+	r, size := utf8.DecodeRuneInString(s)
+	return strings.ToUpper(string(r)) + s[size:]
+}
+
+// toolCount is how many different AI tools a bundle gives: its tools and the
+// names in its scopes.
+func toolCount(b gateway.Bundle) int {
+	c := len(b.Tools)
+	seen := map[string]bool{}
+	for _, t := range b.Tools {
+		seen[t.Name] = true
+	}
+	for _, names := range b.Scopes {
+		for _, n := range names {
+			if !seen[n] {
+				seen[n] = true
+				c++
+			}
+		}
+	}
+	return c
+}
+
+// setTools gives a node its tool groups and the words that open them.
+func (n *mapNode) setTools(groups []mapToolGroup) {
+	n.ToolGroups = groups
+	c := 0
+	for _, g := range groups {
+		c += len(g.Names)
+	}
+	switch c {
+	case 0:
+	case 1:
+		n.ToolsSummary = "Show the tool"
+	default:
+		n.ToolsSummary = "Show the " + strconv.Itoa(c) + " tools"
+	}
+}
+
 func plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
@@ -250,8 +377,9 @@ func buildStackMap(in mapInput) *stackMap {
 	}
 	total := 0
 	for _, b := range in.Bundles {
-		total += len(b.Tools)
+		total += toolCount(b)
 	}
+	m.NoDomain = !in.HasDomain
 
 	// The gateway.
 	gw := &mapNode{Key: "gateway", Kind: "gateway", Name: "Gateway", Drawn: true,
@@ -268,6 +396,8 @@ func buildStackMap(in mapInput) *stackMap {
 		gw.ToolsText = "Not known right now."
 	}
 	gw.CredsNote = "Keys for your AI are on the Connect your AI page."
+	gw.ToolsUnknown = !in.BundlesRead
+	gw.setTools(toolGroups(tools["apps"]))
 	m.Nodes = append(m.Nodes, gw)
 
 	// Platform tools: registered bundles, and ones being installed or that
@@ -335,18 +465,26 @@ func buildStackMap(in mapInput) *stackMap {
 		}
 		info := in.Platform[n]
 		node.Public = info.Public
-		node.URLs = info.URLs
-		for _, h := range info.Hosts {
-			node.Addresses = append(node.Addresses, h+" (on your stack's address)")
-		}
-		node.Tools = len(b.Tools)
-		node.ToolsText = plural(node.Tools, "AI tool", "AI tools")
-		for i, t := range b.Tools {
-			if i == 3 {
-				break
+		switch {
+		case in.HasDomain && len(info.Full) > 0:
+			for i, u := range info.Full {
+				href := u
+				if i == 0 && len(info.URLs) > 0 {
+					href = info.URLs[0]
+				}
+				node.Open = append(node.Open, mapLink{Href: href, Text: u})
 			}
-			node.ToolNames = append(node.ToolNames, shorten(t.Name))
+		case len(info.URLs) > 0:
+			node.Open = []mapLink{{Href: info.URLs[0], Text: "Open " + title}}
+		default:
+			for _, h := range info.Hosts {
+				node.Addresses = append(node.Addresses, h+" (on your stack's address)")
+			}
 		}
+		node.Tools = toolCount(b)
+		node.ToolsText = plural(node.Tools, "AI tool", "AI tools")
+		node.ToolsUnknown = !in.BundlesRead
+		node.setTools(toolGroups(b))
 		node.CredsNote = "Set up by the stack itself: none to bind."
 		node.Scan = "Not scanned: platform tools come from pinned releases."
 		if n == "jenkins" {
@@ -367,8 +505,19 @@ func buildStackMap(in mapInput) *stackMap {
 		byKey[node.Key] = node
 	}
 
-	// Apps, by name, and what each brings with it.
-	apps := append([]mapAppIn(nil), in.Apps...)
+	// Apps, by name, and what each brings with it. Removed apps are left
+	// out: the page says how many.
+	var apps []mapAppIn
+	for _, a := range in.Apps {
+		if a.App.State == "removed" {
+			m.Removed++
+			continue
+		}
+		apps = append(apps, a)
+	}
+	if m.Removed > 0 {
+		m.RemovedText = plural(m.Removed, "removed app is", "removed apps are") + " not shown."
+	}
 	sort.SliceStable(apps, func(i, j int) bool {
 		if apps[i].App.Name != apps[j].App.Name {
 			return apps[i].App.Name < apps[j].App.Name
@@ -382,18 +531,25 @@ func buildStackMap(in mapInput) *stackMap {
 			Role: a.Title + ", from the marketplace."}
 		node.State, node.Tone = appMapState(a)
 		for _, h := range a.App.Hosts {
-			if v := addressName(h); v != "" {
+			v := addressName(h)
+			switch {
+			case v == "":
+			case in.HasDomain && v == h:
+				node.Open = append(node.Open, mapLink{Href: "https://" + h, Text: "https://" + h})
+			default:
 				node.Addresses = append(node.Addresses, v)
 			}
 		}
-		if len(node.Addresses) == 0 && a.Public {
+		if len(node.Addresses) == 0 && len(node.Open) == 0 && a.Public {
 			for _, p := range a.Prefixes {
 				node.Addresses = append(node.Addresses, p+" (once it runs)")
 			}
 		}
 		node.Creds, node.CredsNote = a.Creds, a.CredsNote
+		node.ToolsUnknown = !in.BundlesRead
 		if b, ok := tools[a.App.Name]; ok && a.App.Name != "apps" {
-			node.Tools = len(b.Tools)
+			node.Tools = toolCount(b)
+			node.setTools(toolGroups(b))
 			node.ToolsText = plural(node.Tools, "AI tool", "AI tools") + " of its own"
 		} else if _, ok := tools["apps"]; ok {
 			node.ToolsText = "None of its own. Your AI can see, install and remove it with the gateway's app tools."
@@ -428,6 +584,7 @@ func buildStackMap(in mapInput) *stackMap {
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."
 			dn.ToolsText = "None."
+			dn.ToolsUnknown = node.ToolsUnknown
 			dn.Scan = "Not built here: it runs a published image."
 			dn.Links = []string{name + " uses it as " + d.As}
 			m.Nodes = append(m.Nodes, dn)
@@ -450,11 +607,11 @@ func buildStackMap(in mapInput) *stackMap {
 		n.Links = append(n.Links, "Your AI reaches it through the gateway: "+n.ToolsText)
 		gw.Links = append(gw.Links, "Gives your AI "+n.ToolsText+" for "+n.Name)
 	}
-	if t, ok := tools["apps"]; ok && len(t.Tools) > 0 {
-		gw.Links = append(gw.Links, "Gives your AI "+plural(len(t.Tools), "tool", "tools")+" to see, install and remove apps")
+	if t, ok := tools["apps"]; ok && toolCount(t) > 0 {
+		gw.Links = append(gw.Links, "Gives your AI "+plural(toolCount(t), "tool", "tools")+" to see, install and remove apps")
 		// The app tools reach every app without tools of its own: one
 		// managing line each, the label on the first only.
-		label := plural(len(t.Tools), "app tool", "app tools")
+		label := plural(toolCount(t), "app tool", "app tools")
 		for _, n := range appNodes {
 			if n.Tools > 0 || !n.Drawn {
 				continue
@@ -640,7 +797,7 @@ func (n *mapNode) place() {
 		chars = 28
 	}
 	n.Short = mapCut(n.Name, chars)
-	n.TitleText = n.Name + ": " + n.State
+	n.TitleText = n.tooltip()
 	n.NameX, n.NameY = n.X+14, n.Y+25
 	n.DotX, n.DotY = n.X+18, n.Y+44
 	n.StateX, n.StateY = n.X+27, n.Y+48
@@ -657,6 +814,23 @@ func (n *mapNode) place() {
 		n.ToolsLabel = plural(n.Tools, "tool", "tools")
 		n.ToolsX, n.ToolsY = n.Right-14, n.Y+25
 	}
+}
+
+// tooltip is the text shown on hovering the box: its name and state, then
+// every AI tool it gives, a line per scope.
+func (n *mapNode) tooltip() string {
+	var b strings.Builder
+	b.WriteString(n.Name + " · " + n.State)
+	switch {
+	case n.ToolsUnknown:
+		b.WriteString("\nIts AI tools are not known right now.")
+	case len(n.ToolGroups) == 0:
+		b.WriteString("\nNo AI tools of its own.")
+	}
+	for _, g := range n.ToolGroups {
+		b.WriteString("\n" + g.Label + ": " + strings.Join(g.Names, ", "))
+	}
+	return b.String()
 }
 
 // tag places an edge's label, centred on x, y.
@@ -714,6 +888,9 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	row := rowOf(*in)
 	p := page{Title: "Stack map", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	mi := mapInput{Stack: in.Name, Platform: map[string]platformInfo{}}
+	if domain, ipBased := stackDomainOf(in.URL); domain != "" && !ipBased {
+		mi.HasDomain = true
+	}
 	urls := s.platformURLs(*in)
 	for _, n := range s.catalog.Names() {
 		mf, _, err := s.catalog.Get(n)
@@ -726,6 +903,9 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		}
 		if len(urls[n]) > 0 {
 			info.URLs = []string{openPath(in.ID, n)}
+			if mi.HasDomain {
+				info.Full = urls[n]
+			}
 		}
 		mi.Platform[n] = info
 	}
