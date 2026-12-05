@@ -57,11 +57,15 @@ func TestManualWithSetupCheck(t *testing.T) {
 	if done, err := c.SetupDone(200, []byte(`{"type":"entryPage"}`)); err != nil || !done {
 		t.Fatal("entry page read as not done")
 	}
+	// A null field is none of the values, like a missing one.
+	if done, err := c.SetupDone(200, []byte(`{"type":null}`)); err != nil || !done {
+		t.Fatalf("null field: done %v (%v)", done, err)
+	}
 	if _, err := c.SetupDone(500, []byte(`{}`)); err == nil {
 		t.Fatal("a 500 read as an answer")
 	}
 	eq := recipes.SetupCheck{All: []recipes.Condition{{Field: "state", Equals: "done"}}}
-	for answer, want := range map[string]bool{`{"state":"done"}`: true, `{"state":"new"}`: false, `{}`: false} {
+	for answer, want := range map[string]bool{`{"state":"done"}`: true, `{"state":"new"}`: false, `{}`: false, `{"state":null}`: false} {
 		if done, err := eq.SetupDone(200, []byte(answer)); err != nil || done != want {
 			t.Errorf("equals on %s: %v %v", answer, done, err)
 		}
@@ -79,7 +83,9 @@ func TestManualWithSetupCheck(t *testing.T) {
 	}
 }
 
-// Uptime Kuma 2's answers to GET /api/entry-page, as it gives them.
+// Uptime Kuma 2's answers to GET /api/entry-page. 2.5.13 answers
+// {"type":"entryPage","entryPage":null} once its database is chosen until
+// someone saves its settings, so that answer must not stop publishing.
 func TestUptimeKumaSetupCheck(t *testing.T) {
 	all, err := recipes.LoadAll(recipesfs.FS, recipes.BuiltinTypes)
 	if err != nil {
@@ -90,6 +96,7 @@ func TestUptimeKumaSetupCheck(t *testing.T) {
 		`{"type":"setup-database"}`:                               false, // no database chosen yet
 		`{"type":"entryPage","entryPage":"setup"}`:                false, // no admin yet
 		`{"type":"entryPage","entryPage":"dashboard"}`:            true,  // set up
+		`{"type":"entryPage","entryPage":null}`:                   true,  // 2.5.13, database chosen
 		`{"type":"statusPageMatchedDomain","statusPageSlug":"x"}`: true,
 	} {
 		if done, err := c.SetupDone(200, []byte(answer)); err != nil || done != want {

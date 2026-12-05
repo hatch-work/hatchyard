@@ -677,6 +677,34 @@ func Capture(answer []byte, path string) (string, error) {
 	return out, nil
 }
 
+// isNull reports whether the value at the dotted path of the JSON answer
+// is null.
+func isNull(answer []byte, path string) bool {
+	var v any
+	if json.Unmarshal(answer, &v) != nil {
+		return false
+	}
+	for _, part := range strings.Split(path, ".") {
+		switch x := v.(type) {
+		case map[string]any:
+			y, ok := x[part]
+			if !ok {
+				return false
+			}
+			v = y
+		case []any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(x) {
+				return false
+			}
+			v = x[i]
+		default:
+			return false
+		}
+	}
+	return v == nil
+}
+
 // SetupDone reads a setup check's answer: whether the setup is done.
 func (c *SetupCheck) SetupDone(status int, answer []byte) (bool, error) {
 	if !c.Expect.OK(status) {
@@ -688,7 +716,9 @@ func (c *SetupCheck) SetupDone(status int, answer []byte) (bool, error) {
 	}
 	for _, cond := range c.All {
 		v, err := Capture(answer, cond.Field)
-		missing := err != nil && strings.Contains(err.Error(), "has no ")
+		// A JSON null counts as missing: Uptime Kuma 2.5 answers
+		// "entryPage": null until someone saves its settings.
+		missing := err != nil && (strings.Contains(err.Error(), "has no ") || isNull(answer, cond.Field))
 		if err != nil && !missing {
 			return false, err
 		}
