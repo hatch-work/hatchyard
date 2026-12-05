@@ -219,26 +219,46 @@ func TestSignedInLinesCarryAccountID(t *testing.T) {
 
 // A server-side failure page (5xx) is logged at Error with its status and
 // the trace ID; a 4xx page is not an error.
+// A page for a gateway that did not answer (502, 504) is logged at Warn: it
+// is about that gateway. Any other 5xx is ours and logged at Error, which
+// reaches Sentry. Each line has the trace ID and says why.
 func TestServerErrorPageLogsError(t *testing.T) {
 	e, out := newObsEnv(t, "")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /bad-gateway", func(w http.ResponseWriter, r *http.Request) {
 		e.srv.message(w, http.StatusBadGateway, "The stack cannot be reached", "The gateway did not answer.")
 	})
+	mux.HandleFunc("GET /gateway-timeout", func(w http.ResponseWriter, r *http.Request) {
+		e.srv.message(w, http.StatusGatewayTimeout, "The stack did not answer", "The gateway took too long.")
+	})
+	mux.HandleFunc("GET /ours", func(w http.ResponseWriter, r *http.Request) {
+		e.srv.message(w, http.StatusInternalServerError, "Something went wrong", "The database could not be read.")
+	})
 	mux.HandleFunc("GET /missing", func(w http.ResponseWriter, r *http.Request) {
 		e.srv.message(w, http.StatusNotFound, "Page not found", "There is no page at this address.")
 	})
 	h := e.srv.wrap(mux)
-	rec := serve(h, httptest.NewRequest("GET", testPublicURL+"/bad-gateway", nil))
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status %d", rec.Code)
-	}
-	errs := linesAt(logLines(t, out), "ERROR")
-	if len(errs) != 1 || errs[0]["status"] != float64(http.StatusBadGateway) || errs[0]["trace_id"] != rec.Header().Get("X-Trace-Id") {
-		t.Fatalf("want one Error line with status 502 and the trace ID: %s", out.String())
-	}
-	if !strings.Contains(out.String(), "The gateway did not answer.") {
-		t.Fatalf("the Error line does not say why: %s", out.String())
+	for _, c := range []struct {
+		path, level, why string
+		status           int
+	}{
+		{"/bad-gateway", "WARN", "The gateway did not answer.", http.StatusBadGateway},
+		{"/gateway-timeout", "WARN", "The gateway took too long.", http.StatusGatewayTimeout},
+		{"/ours", "ERROR", "The database could not be read.", http.StatusInternalServerError},
+	} {
+		out.Reset()
+		rec := serve(h, httptest.NewRequest("GET", testPublicURL+c.path, nil))
+		if rec.Code != c.status {
+			t.Fatalf("%s: status %d", c.path, rec.Code)
+		}
+		lines := logLines(t, out)
+		got := linesAt(lines, c.level)
+		if len(got) != 1 || got[0]["status"] != float64(c.status) || got[0]["trace_id"] != rec.Header().Get("X-Trace-Id") || got[0]["detail"] != c.why {
+			t.Fatalf("%s: want one %s line with status %d, the trace ID and why: %s", c.path, c.level, c.status, out.String())
+		}
+		if c.level == "WARN" && len(linesAt(lines, "ERROR")) != 0 {
+			t.Fatalf("%s: a gateway that did not answer logged an Error: %s", c.path, out.String())
+		}
 	}
 	out.Reset()
 	serve(h, httptest.NewRequest("GET", testPublicURL+"/missing", nil))

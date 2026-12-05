@@ -964,9 +964,14 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 }
 
 // message answers with a plain page: a title and what to do next. A server
-// side failure (5xx) is logged at Error with what the page says.
+// side failure is logged with what the page says: at Warn when a gateway did
+// not answer or answered badly (502, 504), which is about that gateway, and
+// at Error for any other 5xx, which is ours.
 func (s *Server) message(w http.ResponseWriter, status int, title, msg string) {
-	if status >= 500 {
+	switch {
+	case status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
+		s.log.WarnContext(logCtx(w), "a request failed: "+title, "status", status, "detail", msg)
+	case status >= 500:
 		s.log.ErrorContext(logCtx(w), "a request failed: "+title, "status", status, "detail", msg)
 	}
 	s.render(w, status, "message", page{Title: title, Message: msg})
