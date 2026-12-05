@@ -768,7 +768,8 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 		who, b, keys := m.who, m.b, "/installs/"+m.id+"/keys"
 		rec := b.do("GET", keys, nil)
 		body := rec.Body.String()
-		if rec.Code != http.StatusOK || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) || strings.Contains(body, "Add your own domain") {
+		if rec.Code != http.StatusOK || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) || strings.Contains(body, "Add your own domain") ||
+			strings.Contains(body, "send you the address") || !strings.Contains(body, "Ask a team admin to connect your AI with you. Keep your key to yourself.") {
 			t.Errorf("a %s's Connect your AI: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
 		}
 		rec = b.do("POST", keys, url.Values{"csrf": {b.csrf(keys)}, "name": {"laptop-" + who}, "grant": {gateway.ScansReportGrant}})
@@ -776,7 +777,7 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(body, "Your new key") || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) {
 			t.Errorf("a %s's new key: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
 		}
-		if strings.Contains(body, "give them the key") || !strings.Contains(body, "Keep your key to yourself.") {
+		if strings.Contains(body, "give them the key") || strings.Contains(body, "send you the address") || !strings.Contains(body, "Ask a team admin to connect your AI with you. Keep your key to yourself.") {
 			t.Errorf("a %s's new key page does not tell them to keep the key", who)
 		}
 	}
