@@ -129,6 +129,16 @@ func TestTeamMigrationBackfills(t *testing.T) {
 	st2.Close()
 }
 
+// spareTeam adds a team with no members, so the teams made after it have
+// ids that differ from their accounts' ids: a test that mixes the two up
+// then fails.
+func spareTeam(t *testing.T, e *testEnv) {
+	t.Helper()
+	if _, err := e.store.db.Exec(`INSERT INTO teams (name, created_at) VALUES ('Spare', ?)`, ts(e.clock.Now())); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // seedTeamInstall stores an install of g in the team, added by acct, the
 // way the store is meant to be used: with the team's id.
 func seedTeamInstall(t *testing.T, e *testEnv, teamID, acct int64, name string, g *fakeGateway) string {
@@ -200,8 +210,9 @@ func TestDeveloperSeesAdminsWorkspace(t *testing.T) {
 			t.Errorf("developer GET %s: %d", p, rec.Code)
 		}
 	}
-	if body := f.dev.do("GET", "/", nil).Body.String(); !strings.Contains(body, base) || !strings.Contains(body, "Team box") {
-		t.Error("the admin's workspace is not in the developer's switcher")
+	sw := between(f.dev.do("GET", "/", nil).Body.String(), `<details class="switcher"`, `</details>`)
+	if !strings.Contains(sw, base) || !strings.Contains(sw, "Team box") {
+		t.Errorf("the admin's workspace is not in the developer's switcher: %s", sw)
 	}
 	if body := f.dev.do("GET", "/search?q=Team+box", nil).Body.String(); !strings.Contains(body, base) {
 		t.Error("search does not find the team's workspace for the developer")

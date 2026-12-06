@@ -370,7 +370,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	if rec := a.do("GET", "/installs/"+id, nil); rec.Code != http.StatusOK {
 		t.Fatalf("first account's install after the sweep: %d", rec.Code)
 	}
-	if inst, err := e.store.Install(acctA, id); err != nil || inst.Name != "First's box" {
+	if inst, err := e.store.Install(teamOf(t, e, acctA), id); err != nil || inst.Name != "First's box" {
 		t.Fatalf("first account's install changed: %+v %v", inst, err)
 	}
 	if o, err := e.store.Order(acctA, orderID); err != nil || o.State != orderBooting || o.Name != "First's server" {

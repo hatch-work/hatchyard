@@ -326,7 +326,7 @@ func TestOrderedGatewayIsDialedAtTheDropletIP(t *testing.T) {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
 	}
 	o := e.order(acct, id)
-	in, err := e.store.Install(acct, o.InstallRow)
+	in, err := e.store.Install(teamOf(t, e.testEnv, acct), o.InstallRow)
 	if err != nil || in.PinIP != "127.0.0.1" || in.URL != gwURL {
 		t.Fatalf("install: %+v %v", in, err)
 	}

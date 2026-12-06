@@ -167,10 +167,8 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	for _, sr := range reads {
 		byRowID[sr.In.ID], byGatewayID[sr.In.InstallID] = sr.In.Name, sr.In.Name
 		row := rowOf(sr.In)
-		stk := ovStack{Name: row.Name, Domain: row.Domain}
-		if sr.Own {
-			stk.Link = "/installs/" + sr.In.ID
-		}
+		// Every stack listed is the team's, so every member may open it.
+		stk := ovStack{Name: row.Name, Domain: row.Domain, Link: "/installs/" + sr.In.ID}
 		switch {
 		case sr.Problem != "" && sr.Snap != nil:
 			stk.State, stk.Tone, stk.Read = "Couldn't reach", "warn", "Showing data from "+day(sr.ReadAt)
@@ -182,9 +180,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		if v.Stack != "" && sr.In.Name != v.Stack {
 			continue
 		}
-		if sr.Own {
-			stk.Tools = s.stackToolLinks(sr)
-		}
+		stk.Tools = s.stackToolLinks(sr)
 		v.Stacks = append(v.Stacks, stk)
 		if sr.Problem != "" {
 			if sr.Snap != nil {
@@ -214,7 +210,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 			if b.State == "blocked" {
 				row.Text = fmt.Sprintf("A security scan stopped the deploy of %s on %s: %d secrets, %d high.", b.Repo, sr.In.Name, b.Sum.Secrets, b.Sum.High)
 			}
-			if sr.Own && b.Scanned {
+			if b.Scanned {
 				row.Link, row.LinkText = "/installs/"+sr.In.ID+"/scans", "See findings"
 			}
 			v.Attention = append(v.Attention, row)
@@ -242,12 +238,9 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				if !appNeedsAttention(a.State) {
 					continue
 				}
-				link := ""
-				if sr.Own {
-					link = "/installs/" + sr.In.ID + "/apps"
-					if a.ID != "" {
-						link += "/" + a.ID
-					}
+				link := "/installs/" + sr.In.ID + "/apps"
+				if a.ID != "" {
+					link += "/" + a.ID
 				}
 				if a.State == "needs-setup" {
 					v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " is waiting for its setup.", Link: link, LinkText: "Finish setup"})

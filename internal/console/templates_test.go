@@ -19,7 +19,7 @@ import (
 // account's stack straight in the database, for the route sweep.
 func addTemplateInstallRow(t *testing.T, e *testEnv, accountID int64, installRow, appID string) string {
 	t.Helper()
-	in, err := e.store.Install(accountID, installRow)
+	in, err := e.store.Install(teamOf(t, e, accountID), installRow)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -283,7 +283,7 @@ func TestOrderFlowFromFormToReadyInstall(t *testing.T) {
 	if o.State != orderReady || o.TokenHash != "" || o.InstallRow == "" {
 		t.Fatalf("order after register: %+v", o)
 	}
-	in, err := e.store.Install(acct, o.InstallRow)
+	in, err := e.store.Install(teamOf(t, e.testEnv, acct), o.InstallRow)
 	if err != nil || in.Name != "Team server" || in.URL != e.gw.URL() || in.InstallID != gwInstallID {
 		t.Fatalf("install: %+v %v", in, err)
 	}
@@ -305,7 +305,7 @@ func TestOrderFlowFromFormToReadyInstall(t *testing.T) {
 	if rec := e.progress(tok, "registering", false); rec.Code != http.StatusForbidden {
 		t.Fatalf("progress with a used token: %d", rec.Code)
 	}
-	if ins, _ := e.store.ListInstalls(acct); len(ins) != 1 {
+	if ins, _ := e.store.ListInstalls(teamOf(t, e.testEnv, acct)); len(ins) != 1 {
 		t.Fatalf("%d installs after a reused token", len(ins))
 	}
 }
@@ -317,7 +317,7 @@ func TestRegisterRefusesWhatIsNotTheOrdersServer(t *testing.T) {
 	tok := e.do.tokenOf(t, 0)
 	noInstall := func(what string) {
 		t.Helper()
-		if ins, _ := e.store.ListInstalls(acct); len(ins) != 0 {
+		if ins, _ := e.store.ListInstalls(teamOf(t, e.testEnv, acct)); len(ins) != 0 {
 			t.Fatalf("%s stored an install", what)
 		}
 		if o := e.order(acct, id); o.State != orderBooting || o.TokenHash == "" {
@@ -399,7 +399,7 @@ func TestRegisterTokenExpiresAfterTwoHours(t *testing.T) {
 	if o.State != orderFailed || o.TokenHash != "" || !strings.Contains(o.Reason, "2 hours") {
 		t.Fatalf("order after expiry: %+v", o)
 	}
-	if ins, _ := e.store.ListInstalls(acct); len(ins) != 0 {
+	if ins, _ := e.store.ListInstalls(teamOf(t, e.testEnv, acct)); len(ins) != 0 {
 		t.Fatal("an expired token stored an install")
 	}
 	// The page says so too, and stops refreshing.
@@ -626,7 +626,7 @@ func TestOrderDeleteNeedsTheNameAndDeletesByTag(t *testing.T) {
 	if o.State != orderDeleted || o.DeletedAt.IsZero() || o.InstallRow != "" {
 		t.Fatalf("order after delete: %+v", o)
 	}
-	if _, err := e.store.Install(acct, installRow); !errors.Is(err, ErrNotFound) {
+	if _, err := e.store.Install(teamOf(t, e.testEnv, acct), installRow); !errors.Is(err, ErrNotFound) {
 		t.Fatal("the server's install is still there")
 	}
 	if rec := b.do("GET", "/servers", nil); !strings.Contains(rec.Body.String(), "Deleted") {
@@ -640,6 +640,7 @@ func TestOrderDeleteNeedsTheNameAndDeletesByTag(t *testing.T) {
 
 func TestOrdersAreIsolatedBetweenAccounts(t *testing.T) {
 	e := newOrderEnv(t)
+	spareTeam(t, e.testEnv) // team ids differ from account ids
 	a, acctA := e.signedInSiteAdmin("first@example.test", "192.0.2.78")
 	b, acctB := e.signedInSiteAdmin("second@example.test", "192.0.2.79")
 	idA := a.mustOrder("First's server")
@@ -665,10 +666,10 @@ func TestOrdersAreIsolatedBetweenAccounts(t *testing.T) {
 	if rec := e.register(tokA, e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
 		t.Fatalf("register: %d", rec.Code)
 	}
-	if ins, _ := e.store.ListInstalls(acctB); len(ins) != 0 {
+	if ins, _ := e.store.ListInstalls(teamOf(t, e.testEnv, acctB)); len(ins) != 0 {
 		t.Fatal("the install landed in the second account")
 	}
-	if ins, _ := e.store.ListInstalls(acctA); len(ins) != 1 {
+	if ins, _ := e.store.ListInstalls(teamOf(t, e.testEnv, acctA)); len(ins) != 1 {
 		t.Fatal("the install is not in the first account")
 	}
 }

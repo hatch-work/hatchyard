@@ -551,7 +551,7 @@ func TestAddInstallChecksAndSeals(t *testing.T) {
 		}
 	}
 
-	inst, err := e.store.Install(acct, id)
+	inst, err := e.store.Install(teamOf(t, e, acct), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -735,7 +735,7 @@ func TestEditAndRemoveInstall(t *testing.T) {
 	if rec := a.do("POST", "/installs/"+id+"/edit", url.Values{"csrf": {tok}, "name": {"Renamed box"}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("rename: %d %s", rec.Code, rec.Body.String())
 	}
-	if inst, _ := e.store.Install(acct, id); inst.Name != "Renamed box" {
+	if inst, _ := e.store.Install(teamOf(t, e, acct), id); inst.Name != "Renamed box" {
 		t.Fatalf("name = %q", inst.Name)
 	}
 	if rec := a.do("POST", "/installs/"+id+"/edit", url.Values{"csrf": {tok}, "name": {""}}); rec.Code != http.StatusBadRequest {
@@ -770,6 +770,7 @@ func TestEditAndRemoveInstall(t *testing.T) {
 // answers the same 404 as an unknown id and changes nothing.
 func TestInstallIsolation(t *testing.T) {
 	e := newInstallEnv(t)
+	spareTeam(t, e) // team ids differ from account ids
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
 	a, acctA := e.signedInBrowser("a@example.test", "192.0.2.20")
 	id := a.mustAddInstall("A's box", g.URL(), gwKeyA)
@@ -805,11 +806,11 @@ func TestInstallIsolation(t *testing.T) {
 	if g.hits.Load() != hitsBefore {
 		t.Fatal("another account's request reached A's gateway")
 	}
-	inst, err := e.store.Install(acctA, id)
+	inst, err := e.store.Install(teamOf(t, e, acctA), id)
 	if err != nil || inst.Name != "A's box" {
 		t.Fatalf("A's install changed: %+v %v", inst, err)
 	}
-	if _, err := e.store.Install(acctB, id); err != ErrNotFound {
+	if _, err := e.store.Install(teamOf(t, e, acctB), id); err != ErrNotFound {
 		t.Fatalf("the store loads A's install for B: %v", err)
 	}
 	if body := b.do("GET", "/", nil).Body.String(); strings.Contains(body, id) || strings.Contains(body, "A's box") {
@@ -860,7 +861,7 @@ func TestSealedKeyNeverRendered(t *testing.T) {
 	g.srv.Close() // the overview with the gateway down
 	keep(a.do("GET", "/installs/"+id, nil))
 
-	inst, err := e.store.Install(acct, id)
+	inst, err := e.store.Install(teamOf(t, e, acct), id)
 	if err != nil {
 		t.Fatal(err)
 	}
