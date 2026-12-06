@@ -92,7 +92,7 @@ func (s *Server) backupsPage(w http.ResponseWriter, r *http.Request, in *Install
 		s.render(w, http.StatusOK, "backups", p)
 		return
 	}
-	admin := s.canCleanUp(r)
+	admin := s.canAdmin(r)
 	lost := false
 	if admin && status.Configured {
 		lost = !s.keepBackupKey(ctx, c, in, st.account.ID)
@@ -215,7 +215,7 @@ func (s *Server) backupRestore(w http.ResponseWriter, r *http.Request, in *Insta
 		s.audit(st.account.ID, "backup_restore_refused", "stack "+in.InstallID+" item "+shorten(item)+" snapshot "+shorten(snap)+": "+why)
 		s.message(w, status, title, msg)
 	}
-	if !s.canCleanUp(r) {
+	if !s.canAdmin(r) {
 		refused(http.StatusForbidden, "Only team admins can restore",
 			"A restore puts an app back as it was in a backup and overwrites what it holds now, so only an admin of your team can start one. Nothing was changed.", "not an admin")
 		return

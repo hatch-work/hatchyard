@@ -731,9 +731,9 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 // name that holds the server's IP, so Connect your AI shows it, with its
 // note, only to a team admin whose access has not ended. A developer and a
 // contributor, each on the IP-stack fixture, see neither the address nor
-// the IP, on the page or after making a key, and are asked to get a team
-// admin's help, never to hand over their key. On a workspace with its own
-// domain every member sees the address.
+// the IP, are asked to get a team admin's help, and cannot make a key: only
+// team admins make keys. On a workspace with its own domain every member
+// sees the address.
 func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	const ip = "203.0.113.8"
 	e := newInstallEnv(t)
@@ -765,17 +765,18 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 		rec := b.do("GET", keys, nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) || strings.Contains(body, "Add your own domain") ||
-			strings.Contains(body, "send you the address") || !strings.Contains(body, "Ask a team admin to connect your AI with you. Keep your key to yourself.") {
+			strings.Contains(body, "send you the address") || !strings.Contains(body, "Ask a team admin to connect your AI with you.") ||
+			!strings.Contains(body, "Only a team admin can make or revoke keys.") {
 			t.Errorf("a %s's Connect your AI: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
 		}
+		// Only team admins make keys.
 		rec = b.do("POST", keys, url.Values{"csrf": {b.csrf(keys)}, "name": {"laptop-" + who}, "grant": {gateway.ScansReportGrant}})
-		body = rec.Body.String()
-		if rec.Code != http.StatusOK || !strings.Contains(body, "Your new key") || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) {
-			t.Errorf("a %s's new key: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
+		if body = rec.Body.String(); rec.Code != http.StatusForbidden || showsIP(body) || strings.Contains(body, "/mcp") {
+			t.Errorf("a %s's new key: %d, made or shows the address:\n%s", who, rec.Code, body)
 		}
-		if strings.Contains(body, "give them the key") || strings.Contains(body, "send you the address") || !strings.Contains(body, "Ask a team admin to connect your AI with you. Keep your key to yourself.") {
-			t.Errorf("a %s's new key page does not tell them to keep the key", who)
-		}
+	}
+	if len(g.keyReqs) != 0 {
+		t.Fatalf("a developer or contributor made a key: %v", g.keyReqs)
 	}
 
 	body := admin.do("GET", "/installs/"+ids["admin"]+"/keys", nil).Body.String()
@@ -793,8 +794,8 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	if !strings.Contains(body, "http://yard.example.com:") || !strings.Contains(body, "/mcp</pre>") || strings.Contains(body, ask) {
 		t.Errorf("a developer's Connect your AI on a workspace with a domain lacks the address:\n%s", body)
 	}
-	body = dev2.do("POST", keys, url.Values{"csrf": {dev2.csrf(keys)}, "name": {"laptop-named"}, "grant": {gateway.ScansReportGrant}}).Body.String()
+	body = admin.do("POST", keys, url.Values{"csrf": {admin.csrf(keys)}, "name": {"laptop-named"}, "grant": {gateway.ScansReportGrant}}).Body.String()
 	if !strings.Contains(body, "Your new key") || !strings.Contains(body, "http://yard.example.com:") || strings.Contains(body, ask) {
-		t.Errorf("a developer's new key on a workspace with a domain lacks the address:\n%s", body)
+		t.Errorf("a team admin's new key on a workspace with a domain lacks the address:\n%s", body)
 	}
 }

@@ -134,12 +134,14 @@ func TestOverviewKeysRevokedOnRemoveLeaveAndRetried(t *testing.T) {
 	now := e.clock.Now()
 	g := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", now)
 	dg := stackFixture(t, gwKeyB, "b0000000000000000000000000000002", "devbox", now)
-	e.addAccount("lead@example.test", "the lead's long password", false)
+	leadID := e.addAccount("lead@example.test", "the lead's long password", false)
 	admin := e.browser("192.0.2.72")
 	admin.mustSignIn("lead@example.test", "the lead's long password")
 	id := admin.mustAddInstall("Alpha", g.URL(), gwKeyA)
-	dev, devID := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.73")
-	dev.mustAddInstall("Dev box", dg.URL(), gwKeyB)
+	_, devID := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.73")
+	// Only team admins connect workspaces now; this one was added by the
+	// developer before that.
+	seedTeamInstall(t, e, teamOf(t, e, leadID), devID, "Dev box", dg)
 	if body := admin.do("GET", "/", nil).Body.String(); !strings.Contains(body, "yard/devbox-web") {
 		t.Fatal("the developer's stack is not on the team overview")
 	}

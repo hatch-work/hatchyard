@@ -68,6 +68,20 @@ func (s *Server) deployRefused(w http.ResponseWriter) {
 		"Only admins and developers of your team can install, change or remove apps. Ask one of them, or ask a team admin to change your role.")
 }
 
+// canAdmin reports whether the signed-in member is a team admin whose
+// access has not ended. Only they connect, rename or remove a workspace,
+// set its domain, manage its keys, remove a platform tool or clean up app
+// records (spec 3).
+func (s *Server) canAdmin(r *http.Request) bool {
+	m := stateOf(r).member
+	return m != nil && !m.Expired(s.now()) && m.Role == RoleAdmin
+}
+
+func (s *Server) teamAdminRefused(w http.ResponseWriter) {
+	s.message(w, http.StatusForbidden, "Only team admins can do this",
+		"Only a team admin can connect, rename or remove a workspace, set its domain or manage its keys. Ask one of them.")
+}
+
 func (s *Server) notOurApp(w http.ResponseWriter) {
 	s.message(w, http.StatusForbidden, "Your team did not install this app",
 		"This app was not installed from this console by your team, so you can look at it here but not change it. Nothing was changed.")
@@ -590,7 +604,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	p.AppsRead = true
-	p.TeamAdmin = s.canCleanUp(r)
+	p.TeamAdmin = s.canAdmin(r)
 	for _, a := range apps[:min(len(apps), maxApps)] {
 		p.Apps = append(p.Apps, s.appRowOf(r, in, a))
 	}
@@ -598,13 +612,6 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 }
 
 // --- cleaning up records of apps that are gone ---
-
-// canCleanUp reports whether the member may clean up app records: team
-// admins whose access has not ended.
-func (s *Server) canCleanUp(r *http.Request) bool {
-	m := stateOf(r).member
-	return m != nil && !m.Expired(s.now()) && m.Role == RoleAdmin
-}
 
 // goneApps lists the team's records of apps on this install's connection
 // that the stack positively says are gone: the gateway answers with its
@@ -641,7 +648,7 @@ func (s *Server) appsCleanupPage(w http.ResponseWriter, r *http.Request, in *Ins
 }
 
 func (s *Server) renderCleanup(w http.ResponseWriter, r *http.Request, in *Install, status int, notice string) {
-	if !s.canCleanUp(r) {
+	if !s.canAdmin(r) {
 		s.message(w, http.StatusForbidden, "Only team admins can do this", "Only an admin of your team can clean up the records of apps that no longer exist.")
 		return
 	}
@@ -660,7 +667,7 @@ func (s *Server) renderCleanup(w http.ResponseWriter, r *http.Request, in *Insta
 // appsCleanup forgets, after a confirmation, the records the stack says
 // are gone, and releases their bindings.
 func (s *Server) appsCleanup(w http.ResponseWriter, r *http.Request, in *Install) {
-	if !s.canCleanUp(r) {
+	if !s.canAdmin(r) {
 		s.renderCleanup(w, r, in, http.StatusForbidden, "")
 		return
 	}

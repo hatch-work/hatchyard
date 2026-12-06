@@ -1,6 +1,6 @@
 {{define "content"}}<section class="card card-narrow">
 <h2>Name</h2>
-<form method="post" action="/installs/{{.Install.ID}}/edit" class="form">
+{{if .TeamAdmin}}<form method="post" action="/installs/{{.Install.ID}}/edit" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
     <label for="name">Name</label>
@@ -10,7 +10,9 @@
   <div class="btn-row">
     <button type="submit">Save</button>
   </div>
-</form>
+</form>{{else}}<dl class="meta">
+  <dt>Name</dt><dd>{{.Install.Name}}</dd>
+</dl>{{end}}
 </section>
 <section class="card card-narrow">
   <h2>Domain</h2>
@@ -42,7 +44,7 @@
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" name="action" value="check">Check DNS</button>
   </form>{{end}}{{end}}{{end}}
-  {{if not .CanDeploy}}<p class="hint">Only admins and developers of your team can set a base domain.</p>{{end}}
+  {{if not .TeamAdmin}}<p class="hint">Only a team admin can rename this workspace or set its domain. Ask one of them.</p>{{end}}
   {{template "techdetails" .}}
 </section>
 {{if .TeamAdmin}}<details class="advanced">

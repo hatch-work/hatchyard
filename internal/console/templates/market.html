@@ -54,12 +54,12 @@
   {{if or .SourceURL .DocsURL}}<p class="listing-links">{{if .SourceURL}}<a href="{{.SourceURL}}" rel="noopener noreferrer">Source</a>{{end}}{{if .DocsURL}}<a href="{{.DocsURL}}" rel="noopener noreferrer">Docs</a>{{end}}</p>{{end}}
   <div class="app-actions">
   {{if .URL}}<a class="btn btn-secondary btn-arrow" href="{{.URL}}" rel="noreferrer">Open {{.Title}}</a>
-  {{end}}{{if .Installed}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
+  {{end}}{{if and $.CanDeploy .Installed}}<form method="post" action="/installs/{{$.Install.ID}}/requests">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="bundle" value="{{.Name}}">
     <button type="submit" name="action" value="upgrade" class="btn-block btn-secondary">Upgrade</button>
   </form>
-  <details>
+  {{if $.TeamAdmin}}<details>
     <summary>Remove {{.Name}}</summary>
     <form method="post" action="/installs/{{$.Install.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -72,8 +72,8 @@
       </div>
       <button type="submit" name="action" value="remove" class="btn-danger">Remove</button>
     </form>
-  </details>
-  {{else}}<form method="post" action="/installs/{{$.Install.ID}}/requests" class="form">
+  </details>{{end}}
+  {{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/requests" class="form">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="bundle" value="{{.Name}}">
     {{range .SetKeys}}<div class="field">

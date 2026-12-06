@@ -204,6 +204,10 @@ func newRowID() (string, error) {
 // --- adding ---
 
 func (s *Server) installNewPage(w http.ResponseWriter, r *http.Request) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	s.renderInstallNew(w, r, http.StatusOK, "", "", "")
 }
 
@@ -267,6 +271,10 @@ func operatorKeyOK(key string) bool {
 }
 
 func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	st := stateOf(r)
 	rawName := r.PostForm.Get("name")
 	rawURL := r.PostForm.Get("url")
@@ -339,7 +347,7 @@ func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
 func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row}
+	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r)}
 	key, err := s.sealer.Open(in.ID, in.SealedKey)
 	if err != nil {
 		p.Error = "The stored operator key for this install could not be opened, so the console cannot reach its gateway. Remove the install and add it again with its operator key."
@@ -419,16 +427,16 @@ func (s *Server) renderInstallEditNotice(w http.ResponseWriter, r *http.Request,
 	s.renderSettings(w, r, http.StatusOK, in, "", notice, in.Name, nil)
 }
 
-// renderSettings draws the stack's settings: its name, and for admins and
-// developers its base domain with the records it needs (the wildcard A
+// renderSettings draws the stack's settings: its name, and for team admins
+// its base domain with the records it needs (the wildcard A
 // record, one other place the server's IP is shown, and the team's TXT
 // proof). checked is a record just checked, with what the check found.
 func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, notice, name string, checked *dnsRecord) {
 	st := stateOf(r)
 	row := rowOf(*in)
 	p := page{Title: "Workspace settings", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name,
-		CanDeploy: s.canDeploy(r), TeamAdmin: st.member.Role == RoleAdmin}
-	if p.CanDeploy {
+		TeamAdmin: s.canAdmin(r)}
+	if p.TeamAdmin {
 		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain, BaseVerified: in.BaseVerified, Record: checked}
 		if in.BaseDomain != "" && checked == nil {
 			ctx, cancel := context.WithTimeout(r.Context(), dnsTimeout)
@@ -441,6 +449,10 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 }
 
 func (s *Server) installEdit(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	st := stateOf(r)
 	name, ok := cleanName(r.PostForm.Get("name"))
 	if !ok {
@@ -458,12 +470,20 @@ func (s *Server) installEdit(w http.ResponseWriter, r *http.Request, in *Install
 }
 
 func (s *Server) installRemovePage(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	st := stateOf(r)
 	row := rowOf(*in)
 	s.render(w, http.StatusOK, "install_remove", page{Title: "Remove " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row})
 }
 
 func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	st := stateOf(r)
 	// Its overview key goes first, while the operator key is still here
 	// to revoke it with.

@@ -310,13 +310,13 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 			t.Errorf("the %s's overview does not link the team's stack", who)
 		}
 	}
-	// Team to-dos: contributors ending soon for admins, base domains for
-	// admins and developers, neither for contributors.
+	// Team to-dos, for admins only: contributors ending soon and base
+	// domains not checked yet.
 	if !strings.Contains(adminBody, "con@example.test&#39;s access ends") || strings.Contains(devBody, "access ends") || strings.Contains(conBody, "access ends") {
 		t.Error("the contributor's end date is not an admin-only to-do")
 	}
-	if !strings.Contains(adminBody, "apps.acme.org on Alpha is not checked yet") || !strings.Contains(devBody, "apps.acme.org on Alpha is not checked yet") || strings.Contains(conBody, "apps.acme.org") {
-		t.Error("the unchecked base domain is not for admins and developers only")
+	if !strings.Contains(adminBody, "apps.acme.org on Alpha is not checked yet") || strings.Contains(devBody, "apps.acme.org") || strings.Contains(conBody, "apps.acme.org") {
+		t.Error("the unchecked base domain is not for admins only")
 	}
 	// AI calls: the tool and what it touched for admins and developers,
 	// never the other arguments; the tool alone for a contributor.

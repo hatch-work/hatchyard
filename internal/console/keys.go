@@ -107,7 +107,7 @@ func mcpURL(gatewayURL string) string { return strings.TrimRight(gatewayURL, "/"
 // team admin whose access has not ended gets it; anyone else gets "" and
 // is asked to have a team admin help.
 func (s *Server) mcpURLFor(r *http.Request, in *Install) string {
-	if _, ipBased := stackDomainOf(in.URL); ipBased && !s.canCleanUp(r) {
+	if _, ipBased := stackDomainOf(in.URL); ipBased && !s.canAdmin(r) {
 		return ""
 	}
 	return mcpURL(in.URL)
@@ -121,7 +121,8 @@ func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, in *Install) {
 func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice, name string, checked map[string]bool) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: s.mcpURLFor(r, in)}
+	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: s.mcpURLFor(r, in),
+		TeamAdmin: s.canAdmin(r)}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Error = keyUnreadable
@@ -163,6 +164,10 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 // goes into the response page and nowhere else: not the log, not the audit
 // table, not the console's database.
 func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	st := stateOf(r)
 	name := r.PostForm.Get("name")
 	checked := map[string]bool{}
@@ -231,6 +236,10 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 // revokeKey asks first, then revokes: the first POST draws the question, a
 // second POST with confirm=yes does it.
 func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
 	st := stateOf(r)
 	name := r.PathValue("name")
 	again := func(status int, msg string) { s.renderKeys(w, r, in, status, msg, "", "", nil) }

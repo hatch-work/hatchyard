@@ -82,7 +82,7 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 	st := stateOf(r)
 	row := rowOf(*in)
 	p := page{Title: "Marketplace", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
-		CanDeploy: s.canDeploy(r)}
+		CanDeploy: s.canDeploy(r), TeamAdmin: s.canAdmin(r)}
 	for _, t := range s.templates {
 		p.Templates = append(p.Templates, s.cardOf(t, in.ID))
 	}
@@ -139,6 +139,16 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	again := func(status int, msg string) { s.renderMarket(w, r, in, status, msg) }
 	action := r.PostForm.Get("action")
 	bundle := r.PostForm.Get("bundle")
+	// Removing a platform tool can delete its data, so only a team admin
+	// may; installing or upgrading one is a developer action.
+	if action == "remove" && !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
+	if !s.canDeploy(r) {
+		s.deployRefused(w)
+		return
+	}
 	if action != "add" && action != "upgrade" && action != "remove" {
 		again(http.StatusBadRequest, "Choose install, upgrade or remove.")
 		return

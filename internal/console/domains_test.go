@@ -363,15 +363,16 @@ func TestContributorCannotChangeDomains(t *testing.T) {
 	}
 }
 
-// A base domain is used only once the team's TXT proof and the wildcard
-// record are both checked; then a new app also gets <app>.<base>.
+// A base domain, which only a team admin sets, is used only once the
+// team's TXT proof and the wildcard record are both checked; then a new app
+// a developer installs also gets <app>.<base>.
 func TestBaseDomain(t *testing.T) {
 	f, d, _ := newDomainTeam(t)
-	settings := "/installs/" + f.devIn + "/edit"
-	tok := f.dev.csrf(settings)
+	settings := "/installs/" + f.adminIn + "/edit"
+	tok := f.admin.csrf(settings)
 	post := func(form url.Values) (int, string) {
 		form.Set("csrf", tok)
-		rec := f.dev.do("POST", "/installs/"+f.devIn+"/domain", form)
+		rec := f.admin.do("POST", "/installs/"+f.adminIn+"/domain", form)
 		return rec.Code, rec.Body.String()
 	}
 	for _, bad := range []string{"*.acme.org", "localhost", "10.0.0.1.sslip.io", "hatchyard.acme.org", "example.test"} {
@@ -381,7 +382,7 @@ func TestBaseDomain(t *testing.T) {
 	}
 	token := teamToken(t, f)
 	code, body := post(url.Values{"base": {"Apps.Acme.org"}})
-	if code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || strings.Contains(body, serverIP) || !strings.Contains(body, "Ask a team admin to set up this domain.") ||
+	if code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || !strings.Contains(body, serverIP) || strings.Contains(body, "Ask a team admin") ||
 		!strings.Contains(body, "_hatchyard-verify.apps.acme.org") || !strings.Contains(body, token) || !strings.Contains(body, "Not in use yet") {
 		t.Fatalf("set base: %d\n%s", code, body)
 	}
@@ -548,8 +549,11 @@ func TestOnlyTeamAdminsSeeTheAddress(t *testing.T) {
 		t.Error("a developer's domains page shows the address")
 	}
 	settings := "/installs/" + f.devIn + "/edit"
-	f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {f.dev.csrf(settings)}, "base": {"apps.acme.org"}})
-	if body := f.dev.do("GET", settings, nil).Body.String(); strings.Contains(body, serverIP) || !strings.Contains(body, "Ask a team admin to set up this domain.") {
+	if rec := f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {f.dev.csrf(settings)}, "base": {"apps.acme.org"}}); rec.Code != http.StatusForbidden {
+		t.Errorf("a developer set the base domain: %d", rec.Code)
+	}
+	f.admin.do("POST", "/installs/"+f.adminIn+"/domain", url.Values{"csrf": {f.admin.csrf(settings)}, "base": {"apps.acme.org"}})
+	if body := f.dev.do("GET", settings, nil).Body.String(); strings.Contains(body, serverIP) || !strings.Contains(body, "Only a team admin can rename this workspace or set its domain.") {
 		t.Error("a developer's settings show the address")
 	}
 

@@ -24,13 +24,16 @@ func newSearchTeam(t *testing.T) *searchTeam {
 	alpha := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", now)
 	bravo := stackFixture(t, gwKeyB, "b0000000000000000000000000000002", "bravo", now)
 	f := &searchTeam{e: e, leadEmail: "lead@example.test", devEmail: "dana.reed@example.test"}
-	e.addAccount(f.leadEmail, "the lead's long password", false)
+	leadID := e.addAccount(f.leadEmail, "the lead's long password", false)
 	f.lead = e.browser("192.0.2.180")
 	f.lead.mustSignIn(f.leadEmail, "the lead's long password")
-	f.dev, _ = joinTeam(t, f.lead, f.devEmail, "developer", "", "192.0.2.181")
+	var devID int64
+	f.dev, devID = joinTeam(t, f.lead, f.devEmail, "developer", "", "192.0.2.181")
 	f.con, _ = joinTeam(t, f.lead, "con@example.test", "contributor", "30", "192.0.2.182")
 	f.alphaID = f.lead.mustAddInstall("Alpha", alpha.URL(), gwKeyA)
-	f.bravoID = f.dev.mustAddInstall("Bravo", bravo.URL(), gwKeyB)
+	// Only team admins connect workspaces now; this one was added by the
+	// developer before that.
+	f.bravoID = seedTeamInstall(t, e, teamOf(t, e, leadID), devID, "Bravo", bravo)
 	// The team's overview reads both workspaces into the cache; search
 	// only ever reads that cache.
 	if rec := f.lead.do("GET", "/", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "yard/bravo-web") {

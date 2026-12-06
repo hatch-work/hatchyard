@@ -29,7 +29,7 @@ func TestFakeGatewayClaimingTheStackGetsNothing(t *testing.T) {
 	fake.apps = []gateway.App{f.g.apps[0]}
 	fake.apps[0].State, fake.apps[0].Placed = "running", true
 	dev2, dev2ID := joinTeam(t, f.admin, "dev2@example.test", "developer", "", "192.0.2.130")
-	if rec := dev2.addInstall("Looks like the box", fake.URL(), gwKeyB); rec.Code != http.StatusConflict {
+	if rec := f.admin.addInstall("Looks like the box", fake.URL(), gwKeyB); rec.Code != http.StatusConflict {
 		t.Fatalf("adding a second connection to the team's stack: %d", rec.Code)
 	}
 	fakeIn := seedLegacyInstall(t, f.e, team, dev2ID, "Looks like the box", fake)

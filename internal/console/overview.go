@@ -588,8 +588,8 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 }
 
 // teamAttention is the team's own to-dos for member m: contributors whose
-// access ends soon (for admins) and base domains not checked yet (for
-// admins and developers).
+// access ends soon and base domains not checked yet, both for admins only:
+// only they can set a domain.
 func (s *Server) teamAttention(m *Membership, ins []Install, stack string) []attentionRow {
 	var out []attentionRow
 	if m.Role == RoleAdmin && stack == "" {
@@ -603,7 +603,7 @@ func (s *Server) teamAttention(m *Membership, ins []Install, stack string) []att
 			}
 		}
 	}
-	if m.Role == RoleAdmin || m.Role == RoleDeveloper {
+	if m.Role == RoleAdmin {
 		for _, in := range ins {
 			if in.BaseDomain == "" || in.BaseVerified || (stack != "" && in.Name != stack) {
 				continue

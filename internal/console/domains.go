@@ -356,7 +356,7 @@ type dnsRecord struct {
 // name resolves to now); anyone else sees the names and the TXT proof and
 // is asked to have a team admin finish.
 func (s *Server) forViewer(r *http.Request, rec *dnsRecord) *dnsRecord {
-	if rec == nil || s.canCleanUp(r) {
+	if rec == nil || s.canAdmin(r) {
 		return rec
 	}
 	c := *rec
@@ -722,13 +722,13 @@ func (s *Server) redeploy(ctx context.Context, w http.ResponseWriter, r *http.Re
 // --- the stack's base domain ---
 
 // installBaseDomain sets, checks or clears the stack's base domain. Only
-// admins and developers may: it decides the names new apps get. A base
-// domain is saved unverified; action check looks for the team's TXT proof
-// at _hatchyard-verify.<base> and that *.<base> points at the server, and
-// only then do new apps get names under it.
+// team admins may: it decides the names new apps get. A base domain is
+// saved unverified; action check looks for the team's TXT proof at
+// _hatchyard-verify.<base> and that *.<base> points at the server, and only
+// then do new apps get names under it.
 func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *Install) {
-	if !s.canDeploy(r) {
-		s.deployRefused(w)
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
 		return
 	}
 	st := stateOf(r)
