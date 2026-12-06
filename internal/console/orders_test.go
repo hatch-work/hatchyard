@@ -126,7 +126,19 @@ type orderEnv struct {
 }
 
 func newOrderEnv(t *testing.T) *orderEnv {
-	e := newInstallEnv(t)
+	return orderEnvOn(newInstallEnv(t))
+}
+
+// newOrderEnvWithDSN is newOrderEnv for a console that has its own Sentry
+// DSN.
+func newOrderEnvWithDSN(t *testing.T, dsn string) *orderEnv {
+	e := newEnvWith(t, "", func(c *Config) { c.SentryDSN = dsn })
+	e.srv.allowLoopbackHTTP = true
+	return orderEnvOn(e)
+}
+
+func orderEnvOn(e *testEnv) *orderEnv {
+	t := e.t
 	do := newFakeDO()
 	// The droplets "are" on 127.0.0.1, where the fake gateway listens: the
 	// console connects to the droplet IP DigitalOcean reports.

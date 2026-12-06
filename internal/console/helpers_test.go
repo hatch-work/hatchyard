@@ -49,6 +49,12 @@ var cheapParams = argonParams{time: 1, memory: 8 * 1024, threads: 1, saltLen: 16
 
 func newEnv(t *testing.T, adminEmail string) *testEnv {
 	t.Helper()
+	return newEnvWith(t, adminEmail, nil)
+}
+
+// newEnvWith is newEnv with tweak applied to the console's Config.
+func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
+	t.Helper()
 	st, err := OpenStore(filepath.Join(t.TempDir(), "console.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -60,14 +66,18 @@ func newEnv(t *testing.T, adminEmail string) *testEnv {
 	}
 	clock := &fakeClock{t: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
 	log := &bytes.Buffer{}
-	srv, err := New(Config{
+	cfg := Config{
 		Store:      st,
 		Sealer:     sealer,
 		PublicURL:  testPublicURL,
 		AdminEmail: adminEmail,
 		Now:        clock.Now,
 		Log:        log,
-	})
+	}
+	if tweak != nil {
+		tweak(&cfg)
+	}
+	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

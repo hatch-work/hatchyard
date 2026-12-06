@@ -118,8 +118,8 @@ type Config struct {
 	// Empty means no links.
 	SentryIssuesURL string
 	// SentryDSN is HATCHYARD_SENTRY_DSN, the console's own Sentry address.
-	// Servers the console orders are given it too, so their gateway and
-	// agent report scrubbed errors there. Empty means they report nowhere.
+	// It is checked here and never handed to a server the console orders:
+	// those report only to a DSN their customer gives on the order form.
 	// It is never logged or shown.
 	SentryDSN string
 }
@@ -214,8 +214,6 @@ type Server struct {
 	healthDeadline  time.Duration
 	sweepDeadline   time.Duration
 	sentryIssuesURL string
-	// sentryDSN is given to ordered servers; never logged or shown.
-	sentryDSN string
 }
 
 // New checks the configuration and builds the server.
@@ -279,7 +277,6 @@ func New(cfg Config) (*Server, error) {
 		healthDeadline:  healthReportDeadline,
 		sweepDeadline:   healthSweepDeadline,
 		sentryIssuesURL: cfg.SentryIssuesURL,
-		sentryDSN:       cfg.SentryDSN,
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -866,12 +863,9 @@ type page struct {
 	Orders      []orderRow
 	Order       *orderRow
 	OrderingOff bool
-	// ServerReports is true when ordered servers report their errors to the
-	// console owner's Sentry.
-	ServerReports bool
-	Orphans       []orphanRow
-	FormAction    string
-	Back          string
+	Orphans     []orphanRow
+	FormAction  string
+	Back        string
 	// Team and credentials.
 	TeamAdmin bool
 	MaxDays   int

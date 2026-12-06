@@ -185,9 +185,9 @@ func TestHealthUnreachableGatewayShowsNoIP(t *testing.T) {
 	g.srv.Close()
 	e.clock.Advance(10 * time.Minute)
 	// A second install pinned to a documentation address that never answers.
-	seedInstall(t, e, acct, strings.Repeat("f", 32), "Pinned stack", nil, gwKeyA, "203.0.113.9")
+	seedInstall(t, e, acct, strings.Repeat("f", 32), "Pinned stack", nil, gwKeyA, "198.51.100.231")
 	// An error record that names an IP.
-	e.srv.log.Error("the gateway at 203.0.113.9 did not answer")
+	e.srv.log.Error("the gateway at 198.51.100.231 did not answer")
 
 	start := time.Now()
 	rec := a.do("GET", "/admin/health", nil)
@@ -200,7 +200,7 @@ func TestHealthUnreachableGatewayShowsNoIP(t *testing.T) {
 			t.Errorf("the Health page lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "203.0.113.9") {
+	if strings.Contains(body, "198.51.100.231") {
 		t.Fatal("the Health page shows a server IP")
 	}
 }
@@ -374,7 +374,7 @@ func TestSweepHealthSendsToSentry(t *testing.T) {
 	id := strings.Repeat("8", 32)
 	seedOrder(t, e, acct, id, "Stuck box", orderBooting, time.Hour)
 	pinned := strings.Repeat("9", 32)
-	seedInstall(t, e, acct, pinned, "Pinned stack", nil, gwKeyA, "203.0.113.9")
+	seedInstall(t, e, acct, pinned, "Pinned stack", nil, gwKeyA, "198.51.100.231")
 	t0 := e.clock.Now()
 	e.srv.sweepHealthOnce(context.Background(), t0)
 	e.srv.sweepHealthOnce(context.Background(), t0.Add(15*time.Minute))
@@ -404,7 +404,7 @@ func TestSweepHealthSendsToSentry(t *testing.T) {
 				t.Errorf("gateway fingerprint = %v, want the message and the install ID", ev.Fingerprint)
 			}
 		}
-		if strings.Contains(ev.Message, "203.0.113.9") || strings.Contains(ev.Message, "buyer@") {
+		if strings.Contains(ev.Message, "198.51.100.231") || strings.Contains(ev.Message, "buyer@") {
 			t.Errorf("the alert names an IP or email: %q", ev.Message)
 		}
 	}

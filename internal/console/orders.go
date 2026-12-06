@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // ProvisionConfig turns on ordering servers (spec §2.5). Without it, the
@@ -224,7 +226,7 @@ func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string) {
 	st := stateOf(r)
-	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil, ServerReports: s.sentryDSN != ""}
+	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
@@ -244,6 +246,14 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "Give the server a name of up to 100 characters, such as Team server.")
 		return
 	}
+	// The customer's own Sentry DSN, if they gave one. It goes only into
+	// this server's user data: never stored, shown again, or logged. The
+	// console's own DSN is never given to a server.
+	dsn := strings.TrimSpace(r.PostForm.Get("sentry_dsn"))
+	if obs.CheckDSN(dsn) != nil {
+		again(http.StatusBadRequest, "That Sentry DSN can't be used, so nothing was ordered. Copy it from your Sentry project's settings (Client Keys): it starts with https:// and has no spaces or quotes. Or leave the field empty.")
+		return
+	}
 	id, err := newRowID()
 	if err != nil {
 		panic(err)
@@ -252,7 +262,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: s.sentryDSN})
+	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn})
 	if errors.Is(err, errUnsafeEmail) {
 		again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 		return

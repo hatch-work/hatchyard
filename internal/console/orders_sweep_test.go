@@ -350,7 +350,7 @@ func (e *orderEnv) orderErrors() func() []map[string]any {
 func TestFailedProgressLogsOneError(t *testing.T) {
 	e := newOrderEnv(t)
 	errs := e.orderErrors()
-	b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.93")
+	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.93")
 	id := b.mustOrder("Broken")
 	if rec := e.progress(e.do.tokenOf(t, 0), "adding_gitea", true); rec.Code != http.StatusNoContent {
 		t.Fatalf("progress: %d", rec.Code)
@@ -366,7 +366,7 @@ func TestFailedProgressLogsOneError(t *testing.T) {
 func TestExpiredOrderLogsOneError(t *testing.T) {
 	e := newOrderEnv(t)
 	errs := e.orderErrors()
-	b, acct := e.signedInBrowser("buyer@example.test", "192.0.2.94")
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.94")
 	id := b.mustOrder("Slow")
 	stale := e.order(acct, id)
 	e.clock.Advance(2*time.Hour + time.Minute)

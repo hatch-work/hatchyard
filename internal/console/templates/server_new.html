@@ -6,11 +6,15 @@
 <form method="post" action="/servers" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <p>We create a server for you at DigitalOcean{{with .Order}} ({{.Size}} in {{.Region}}){{end}}, install Hatchyard with Gitea, Argo CD and Jenkins on it, and add it to your installs here. It takes about 15 minutes, and there is nothing else for you to do.</p>
-{{if .ServerReports}}  <p class="help">Error reports from this server go to Hatchyard so we can fix problems. They never include your data or secrets.</p>
-{{end}}  <div class="field">
+  <div class="field">
     <label for="server-name">Name</label>
     <input id="server-name" name="name" value="{{.Name}}" maxlength="100" required>
     <p class="help">What your team calls this server, such as Production.</p>
+  </div>
+  <div class="field">
+    <label for="sentry-dsn">Your Sentry DSN (optional)</label>
+    <input id="sentry-dsn" name="sentry_dsn" maxlength="512" autocomplete="off" spellcheck="false" inputmode="url">
+    <p class="help">To get this server's error reports in your own Sentry project, paste its DSN. Leave it empty and the server sends error reports nowhere. Reports never include your data or secrets.</p>
   </div>
   <div class="btn-row">
     <button type="submit">Order the server</button>

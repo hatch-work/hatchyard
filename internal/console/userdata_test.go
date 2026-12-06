@@ -1,7 +1,11 @@
 package console
 
 import (
+	"bytes"
 	"flag"
+	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,37 +215,56 @@ func TestConsoleRefusesUnsafeDSN(t *testing.T) {
 	}
 }
 
-const orderSentence = "Error reports from this server go to Hatchyard so we can fix problems. They never include your data or secrets."
+// The console's own DSN never reaches a server it orders. A server reports
+// only to a DSN its customer gives on the order form; that DSN goes into the
+// user data alone and is never shown again, logged or stored.
+func TestOrderSentryDSNIsTheCustomersOnly(t *testing.T) {
+	// The console has its own DSN, set the way a deploy sets it.
+	const consoleDSN = "https://console999@o9.ingest.example.com/9"
+	t.Setenv("HATCHYARD_SENTRY_DSN", consoleDSN)
+	e := newOrderEnvWithDSN(t, consoleDSN)
+	var logs bytes.Buffer
+	e.srv.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.70")
 
-// The order page says where errors go, only when a DSN is set; an order
-// carries the DSN to the server, and the DSN is never shown or logged.
-func TestOrderSentryDSNSentenceAndHandoff(t *testing.T) {
-	e := newOrderEnv(t)
-	b, _ := e.signedInBrowser("buyer@example.test", "192.0.2.70")
-	if rec := b.do("GET", "/servers/new", nil); rec.Code != 200 || strings.Contains(rec.Body.String(), orderSentence) {
-		t.Fatalf("without a DSN: %d, sentence shown: %v", rec.Code, strings.Contains(rec.Body.String(), orderSentence))
+	page := b.do("GET", "/servers/new", nil)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `name="sentry_dsn"`) {
+		t.Fatalf("order page: %d, DSN field missing", page.Code)
 	}
 	b.mustOrder("Plain")
-	if strings.Contains(e.do.created[0].UserData, "SENTRY") {
-		t.Fatal("an order without a DSN mentions Sentry")
+	if ud := e.do.created[0].UserData; strings.Contains(ud, "SENTRY") || strings.Contains(ud, "console999") {
+		t.Fatal("an order without a customer DSN mentions Sentry")
 	}
 
-	e.srv.sentryDSN = testDSN
-	rec := b.do("GET", "/servers/new", nil)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), orderSentence) {
-		t.Fatalf("with a DSN: %d, sentence missing", rec.Code)
+	tok := b.csrf("/servers/new")
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Reporting"}, "sentry_dsn": {" " + testDSN + " "}})
+	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || m == nil {
+		t.Fatalf("order with a DSN: %d", rec.Code)
 	}
-	if strings.Contains(rec.Body.String(), "abc123") || strings.Contains(rec.Body.String(), "ingest.example.com") {
-		t.Fatal("the order page shows the DSN")
+	ud := e.do.created[1].UserData
+	if !strings.Contains(ud, "HATCHYARD_SENTRY_DSN='"+testDSN+"'") || strings.Contains(ud, "console999") {
+		t.Fatal("the order's user data does not carry the customer's DSN alone")
 	}
-	id := b.mustOrder("Reporting")
-	if !strings.Contains(e.do.created[1].UserData, "HATCHYARD_SENTRY_DSN='"+testDSN+"'") {
-		t.Fatal("the order's user data lacks the DSN")
+
+	for _, bad := range []string{"http://abc123@o1.ingest.example.com/42", "https://abc123@o1.example.com/42'; rm -rf /", "not a dsn"} {
+		tok := b.csrf("/servers/new")
+		rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Bad"}, "sentry_dsn": {bad}})
+		if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "abc123") {
+			t.Fatalf("bad DSN %q: %d", bad, rec.Code)
+		}
 	}
-	for _, p := range []string{"/servers", "/servers/" + id} {
+	if len(e.do.created) != 2 {
+		t.Fatalf("%d droplets, want 2: a bad DSN ordered a server", len(e.do.created))
+	}
+
+	for _, p := range []string{"/servers", "/servers/" + m[1], "/servers/new"} {
 		if r := b.do("GET", p, nil); strings.Contains(r.Body.String(), "abc123") {
 			t.Fatalf("%s shows the DSN", p)
 		}
+	}
+	if strings.Contains(logs.String(), "abc123") {
+		t.Fatal("the DSN is logged")
 	}
 	if strings.Contains(dbSnapshot(t, e.store.db), "abc123") {
 		t.Fatal("the DSN is stored in the database")
