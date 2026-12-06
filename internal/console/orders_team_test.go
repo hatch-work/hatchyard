@@ -180,3 +180,27 @@ func TestOrderPageLinksOwnTeamWorkspace(t *testing.T) {
 		t.Fatalf("order page for the admin's own team: %s", page)
 	}
 }
+
+// A site admin in no team gets the "access has ended" page on the order
+// pages, never a crash: they are refused before any order handler runs.
+func TestOrderPagesForSiteAdminInNoTeam(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.71")
+	tok := b.csrf("/servers/new")
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Own server"}, "team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
+	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || m == nil {
+		t.Fatalf("order: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := e.store.db.Exec(`DELETE FROM memberships WHERE account_id = ?`, acct); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/servers/new", "/servers/" + m[1]} {
+		if rec := b.do("GET", p, nil); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Your access has ended") {
+			t.Fatalf("%s for a site admin in no team: %d", p, rec.Code)
+		}
+	}
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"x"}, "team": {"1"}}); rec.Code != http.StatusForbidden {
+		t.Fatalf("an order from a site admin in no team: %d", rec.Code)
+	}
+}

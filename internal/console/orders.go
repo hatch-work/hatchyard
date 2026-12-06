@@ -224,7 +224,16 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
-	s.renderOrderNew(w, r, http.StatusOK, "", "", stateOf(r).member.TeamID)
+	s.renderOrderNew(w, r, http.StatusOK, "", "", ownTeamID(stateOf(r)))
+}
+
+// ownTeamID is the signed-in account's team, or 0 when it is in no team
+// (a site admin can be).
+func ownTeamID(st *reqState) int64 {
+	if st.member == nil {
+		return 0
+	}
+	return st.member.TeamID
 }
 
 func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string, teamID int64) {
@@ -267,7 +276,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	shown := teamID
 	if shown == 0 {
-		shown = st.member.TeamID
+		shown = ownTeamID(st)
 	}
 	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, shown) }
 	if s.provision == nil {
@@ -386,7 +395,7 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	}
 	// The install belongs to the order's team: only a member of that team
 	// can open it.
-	if o.TeamID != st.member.TeamID {
+	if o.TeamID != ownTeamID(st) {
 		row.Elsewhere = true
 	}
 	s.render(w, http.StatusOK, "server", page{Title: o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Refresh: row.Waiting})
