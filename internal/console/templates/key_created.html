@@ -11,7 +11,7 @@
 </section>
 <section class="card">
   <h2>Hand it to your AI</h2>
-  {{if .NewKey.MCPURL}}<div class="code">
+  <div class="code">
     <div class="code-label">Claude Code: run this on your computer <span>Select to copy</span></div>
     <pre>claude mcp add --transport http hatchyard {{.NewKey.MCPURL}} --header "Authorization: Bearer {{.NewKey.Key}}"</pre>
   </div>
@@ -20,7 +20,6 @@
     <pre>Address: {{.NewKey.MCPURL}}
 Header:  Authorization: Bearer {{.NewKey.Key}}</pre>
   </div>
-  <p class="hint">For Hatch, paste the address and the key when it asks to connect.</p>{{else}}
-  <p class="callout">Only team admins see this workspace's AI address for now. Ask a team admin to connect your AI with you. Keep your key to yourself.</p>{{end}}
+  <p class="hint">For Hatch, paste the address and the key when it asks to connect.</p>
 </section>
 <div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Back to keys</a></div>{{end}}

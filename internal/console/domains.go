@@ -572,7 +572,7 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	wg.Wait()
 	p := page{Title: "Domains of " + ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
-		CanDeploy: info.CanEdit, Domains: info}
+		CanDeploy: info.CanEdit, Domains: info, TeamAdmin: s.canAdmin(r)}
 	s.render(w, status, "app_domains", p)
 }
 

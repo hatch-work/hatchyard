@@ -13,32 +13,37 @@ import (
 type roleRequest struct {
 	method, path string
 	form         url.Values
-	// want is the status for admin, developer and contributor. A negative
-	// status means "anything but": -403 is "not 403".
+	// want is the status for admin, developer and contributor: the
+	// handler's success status, or 403.
 	want [3]int
 }
-
-const notForbidden = -http.StatusForbidden
 
 func TestWorkspaceRoleMatrix(t *testing.T) {
 	const id = "{id}"
 	rows := []roleRequest{
 		{"GET", "/installs/new", nil, [3]int{http.StatusOK, 403, 403}},
-		{"POST", "/installs", url.Values{"name": {"Again"}, "url": {"{gw}"}, "key": {gwKeyA}}, [3]int{notForbidden, 403, 403}},
+		{"POST", "/installs", url.Values{"name": {"Second box"}, "url": {"{gw2}"}, "key": {gwKeyB}}, [3]int{http.StatusSeeOther, 403, 403}},
 		{"POST", "/installs/" + id + "/edit", url.Values{"name": {"Renamed"}}, [3]int{http.StatusSeeOther, 403, 403}},
 		{"POST", "/installs/" + id + "/remove", nil, [3]int{http.StatusSeeOther, 403, 403}},
-		{"POST", "/installs/" + id + "/domain", url.Values{"base": {"apps.example.test"}}, [3]int{notForbidden, 403, 403}},
-		{"POST", "/installs/" + id + "/keys", url.Values{"name": {"laptop"}, "grant": {"scans:report"}}, [3]int{notForbidden, 403, 403}},
-		{"POST", "/installs/" + id + "/keys/laptop/revoke", nil, [3]int{notForbidden, 403, 403}},
-		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"remove"}, "bundle": {"gitea"}}, [3]int{notForbidden, 403, 403}},
-		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"remove"}, "bundle": {"gitea"}, "purge": {"1"}, "confirm": {"gitea"}}, [3]int{notForbidden, 403, 403}},
-		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"add"}, "bundle": {"argocd"}}, [3]int{notForbidden, notForbidden, 403}},
-		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"upgrade"}, "bundle": {"gitea"}}, [3]int{notForbidden, notForbidden, 403}},
-		{"POST", "/installs/" + id + "/apps", url.Values{"recipe": {"uptime-kuma"}, "name": {"kuma"}, "size": {"small"}}, [3]int{notForbidden, notForbidden, 403}},
+		{"POST", "/installs/" + id + "/domain", url.Values{"base": {"apps.acme.org"}}, [3]int{http.StatusOK, 403, 403}},
+		{"POST", "/installs/" + id + "/keys", url.Values{"name": {"laptop"}, "grant": {"scans:report"}}, [3]int{http.StatusOK, 403, 403}},
+		{"POST", "/installs/" + id + "/keys/old-laptop/revoke", nil, [3]int{http.StatusOK, 403, 403}},
+		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"remove"}, "bundle": {"gitea"}}, [3]int{http.StatusSeeOther, 403, 403}},
+		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"remove"}, "bundle": {"gitea"}, "purge": {"1"}, "confirm": {"gitea"}}, [3]int{http.StatusSeeOther, 403, 403}},
+		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"add"}, "bundle": {"argocd"}}, [3]int{http.StatusSeeOther, http.StatusSeeOther, 403}},
+		{"POST", "/installs/" + id + "/requests", url.Values{"action": {"upgrade"}, "bundle": {"gitea"}}, [3]int{http.StatusSeeOther, http.StatusSeeOther, 403}},
+		{"POST", "/installs/" + id + "/apps", url.Values{"recipe": {"uptime-kuma"}, "name": {"{role}"}, "size": {"small"}}, [3]int{http.StatusSeeOther, http.StatusSeeOther, 403}},
 	}
 	roles := []string{"admin", "developer", "contributor"}
 	for _, row := range rows {
 		f := newWorkspaceTeam(t)
+		// No name resolves: setting a base domain must not reach real DNS.
+		(&fakeNames{names: map[string][]string{}, txts: map[string][]string{}, certs: map[string]bool{}}).install(f.e.srv)
+		f.g.mu.Lock()
+		f.g.keys = append(f.g.keys, gateway.Key{Name: "old-laptop", Grants: []string{"scans:report"}})
+		f.g.mu.Unlock()
+		// A second server, so that connecting one can succeed.
+		gw2 := newFakeGateway(t, gwKeyB, "fedcba9876543210fedcba9876543210")
 		path := strings.Replace(row.path, id, f.id, 1)
 		// Developer and contributor go first: the admin's request may
 		// remove the workspace.
@@ -48,16 +53,18 @@ func TestWorkspaceRoleMatrix(t *testing.T) {
 			if row.method == "POST" {
 				form = url.Values{"csrf": {b.csrf("/account")}}
 				for k, v := range row.form {
-					if v[0] == "{gw}" {
-						v = []string{f.g.URL()}
+					switch v[0] {
+					case "{gw2}":
+						v = []string{gw2.URL()}
+					case "{role}":
+						v = []string{"kuma-" + roles[i]}
 					}
 					form[k] = v
 				}
 			}
 			before := f.g.hits.Load()
 			rec := b.do(row.method, path, form)
-			want := row.want[i]
-			if want < 0 && rec.Code == -want || want > 0 && rec.Code != want {
+			if want := row.want[i]; rec.Code != want {
 				t.Errorf("%s: %s %s %v: %d, want %d", roles[i], row.method, path, row.form, rec.Code, want)
 			}
 			if rec.Code != http.StatusForbidden {
@@ -91,6 +98,7 @@ func TestNonAdminsSeeNoAdminControls(t *testing.T) {
 		`/revoke"`,
 		`name="action" value="remove"`,
 		"Check DNS",
+		`>workspace settings</a>`,
 	}
 	f.g.mu.Lock()
 	f.g.keys = append(f.g.keys, gateway.Key{Name: "laptop", Grants: []string{"scans:report"}})

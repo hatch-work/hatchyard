@@ -212,7 +212,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Hosting", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
+	p := page{Title: "Hosting", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
 	for _, o := range list {
 		s.expireOrder(r.Context(), &o)
 		p.Orders = append(p.Orders, orderRowOf(o))
@@ -226,7 +226,7 @@ func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string) {
 	st := stateOf(r)
-	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil}
+	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
