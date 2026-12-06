@@ -122,3 +122,32 @@ func (b *browser) ownTeamOption() string {
 	}
 	return m[1]
 }
+
+func TestOrderFormKeepsTheChosenTeamAfterAnError(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
+	custTeam := teamOf(t, e.testEnv, e.addAccount("customer@example.test", "a long test password", false))
+	own := teamOf(t, e.testEnv, acct)
+	for name, form := range map[string]url.Values{
+		"empty name": {"name": {""}},
+		"long name":  {"name": {strings.Repeat("x", 101)}},
+		"bad DSN":    {"name": {"Fine"}, "sentry_dsn": {"not a dsn"}},
+	} {
+		form.Set("csrf", b.csrf("/servers/new"))
+		form.Set("team", strconv.FormatInt(custTeam, 10))
+		rec := b.do("POST", "/servers", form)
+		body := rec.Body.String()
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d", name, rec.Code)
+		}
+		if !strings.Contains(body, `value="`+strconv.FormatInt(custTeam, 10)+`" selected`) {
+			t.Errorf("%s: the customer team is not selected", name)
+		}
+		if strings.Contains(body, `value="`+strconv.FormatInt(own, 10)+`" selected`) {
+			t.Errorf("%s: the admin's own team is selected", name)
+		}
+	}
+	if len(e.do.created) != 0 {
+		t.Fatal("a droplet was created")
+	}
+}

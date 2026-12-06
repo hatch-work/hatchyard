@@ -55,6 +55,18 @@ func (s *Store) AllTeams() ([]Team, error) {
 	return out, rows.Err()
 }
 
+// Team is the team with the id, or ErrNotFound.
+func (s *Store) Team(id int64) (Team, error) {
+	var t Team
+	var created string
+	err := s.db.QueryRow(`SELECT id, name, created_at FROM teams WHERE id = ?`, id).Scan(&t.ID, &t.Name, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Team{}, ErrNotFound
+	}
+	t.CreatedAt = parseTS(created)
+	return t, err
+}
+
 // Membership is an account's place in a team.
 type Membership struct {
 	TeamID    int64

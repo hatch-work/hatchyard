@@ -261,18 +261,23 @@ func (s *Server) orderTeam(raw string) (int64, error) {
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	rawName := strings.TrimSpace(r.PostForm.Get("name"))
-	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, st.member.TeamID) }
-	if s.provision == nil {
-		again(http.StatusServiceUnavailable, orderingOff)
-		return
-	}
 	// The team comes first: nothing is created for one that does not exist.
+	// Every later refusal draws the form with the team that was chosen.
 	teamID, err := s.orderTeam(r.PostForm.Get("team"))
 	if err != nil {
 		panic(err)
 	}
+	shown := teamID
+	if shown == 0 {
+		shown = st.member.TeamID
+	}
+	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, shown) }
+	if s.provision == nil {
+		again(http.StatusServiceUnavailable, orderingOff)
+		return
+	}
 	if teamID == 0 {
-		s.renderOrderNew(w, r, http.StatusBadRequest, "Choose a team for this workspace", rawName, st.member.TeamID)
+		again(http.StatusBadRequest, "Choose a team for this workspace")
 		return
 	}
 	name, ok := cleanName(rawName)
@@ -378,12 +383,8 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	st := stateOf(r)
 	s.expireOrder(r.Context(), o)
 	row := orderRowOf(*o)
-	if teams, err := s.store.AllTeams(); err == nil {
-		for _, t := range teams {
-			if t.ID == o.TeamID {
-				row.Team = t.Name
-			}
-		}
+	if t, err := s.store.Team(o.TeamID); err == nil {
+		row.Team = t.Name
 	}
 	s.render(w, http.StatusOK, "server", page{Title: o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Refresh: row.Waiting})
 }
