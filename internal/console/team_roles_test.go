@@ -23,6 +23,7 @@ func TestWorkspaceRoleMatrix(t *testing.T) {
 	rows := []roleRequest{
 		{"GET", "/installs/new", nil, [3]int{http.StatusOK, 403, 403}},
 		{"POST", "/installs", url.Values{"name": {"Second box"}, "url": {"{gw2}"}, "key": {gwKeyB}}, [3]int{http.StatusSeeOther, 403, 403}},
+		{"GET", "/installs/" + id + "/remove", nil, [3]int{http.StatusOK, 403, 403}},
 		{"POST", "/installs/" + id + "/edit", url.Values{"name": {"Renamed"}}, [3]int{http.StatusSeeOther, 403, 403}},
 		{"POST", "/installs/" + id + "/remove", nil, [3]int{http.StatusSeeOther, 403, 403}},
 		{"POST", "/installs/" + id + "/domain", url.Values{"base": {"apps.acme.org"}}, [3]int{http.StatusOK, 403, 403}},

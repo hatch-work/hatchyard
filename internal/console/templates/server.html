@@ -1,5 +1,5 @@
 {{define "pill"}}{{with .Order}}<span class="pill pill-{{tone .State}}">{{.State}}</span>{{end}}{{end}}
-{{define "actions"}}{{with .Order}}{{if .Install}}<a class="btn" href="/installs/{{.Install}}">Open the install</a>{{end}}{{end}}{{end}}
+{{define "actions"}}{{with .Order}}{{if and .Install (not .Elsewhere)}}<a class="btn" href="/installs/{{.Install}}">Open the workspace</a>{{end}}{{end}}{{end}}
 {{define "content"}}{{with .Order}}<section class="card card-narrow">
   <dl class="meta">
     <dt>State</dt><dd><strong>{{.Status}}</strong></dd>
@@ -7,6 +7,7 @@
     <dt>Ordered</dt><dd>{{.Created}}</dd>
     <dt>Size</dt><dd>{{.Size}} in {{.Region}}</dd>
   </dl>
+  {{if and .Install .Elsewhere .Team}}<p class="hint">It is in the workspaces of team {{.Team}}.</p>{{end}}
   {{if .Reason}}<p class="error">{{.Reason}}</p>{{end}}
   {{if .Waiting}}<p class="callout">Setting up a server takes about 15 minutes. This page refreshes every 5 seconds.</p>{{end}}
   {{if not .Deleted}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/servers/{{.ID}}/delete">Delete this server</a></div>{{end}}

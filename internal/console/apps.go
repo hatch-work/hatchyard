@@ -79,7 +79,7 @@ func (s *Server) canAdmin(r *http.Request) bool {
 
 func (s *Server) teamAdminRefused(w http.ResponseWriter) {
 	s.message(w, http.StatusForbidden, "Only team admins can do this",
-		"Only a team admin can connect, rename or remove a workspace, set its domain or manage its keys. Ask one of them.")
+		"Only a team admin can connect, rename or remove a workspace, set its domain, manage its keys or remove a platform tool. Ask one of them.")
 }
 
 func (s *Server) notOurApp(w http.ResponseWriter) {

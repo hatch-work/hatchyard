@@ -2,7 +2,7 @@
 <form method="post" action="{{$.FormAction}}" class="form">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <h2>Delete the server {{.Name}}?</h2>
-  <p class="callout callout-bad">This destroys the server at DigitalOcean with everything on it: its tools, repositories and data. It cannot be undone. Its install is removed from the console too.</p>
+  <p class="callout callout-bad">This destroys the server at DigitalOcean with everything on it: its tools, repositories and data. It cannot be undone. {{if .Team}}Its workspace is removed from team {{.Team}} too.{{else}}Its workspace is removed from the console too.{{end}}</p>
   <div class="field">
     <label for="confirm">Type the server's name, {{.Name}}, to confirm</label>
     <input id="confirm" name="confirm" autocomplete="off" required>

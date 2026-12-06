@@ -115,6 +115,7 @@ type orderRow struct {
 	DropletID int64
 	Email     string // admin page only
 	Team      string // the team whose workspace it is
+	Elsewhere bool   // the workspace is in a team the viewer is not in
 }
 
 func orderRowOf(o Order) orderRow {
@@ -206,7 +207,7 @@ func (s *Server) orderNotFound(w http.ResponseWriter) {
 		"There is no server at this address in your account. Go to your servers to see the ones you ordered.")
 }
 
-const orderingOff = "Ordering servers is not set up on this console yet. You can still add a server you run yourself with Add an install."
+const orderingOff = "Ordering servers is not set up on this console yet."
 
 func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
@@ -246,16 +247,13 @@ func (s *Server) orderTeam(raw string) (int64, error) {
 	if err != nil || id <= 0 {
 		return 0, nil
 	}
-	teams, err := s.store.AllTeams()
-	if err != nil {
+	if _, err := s.store.Team(id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return 0, nil
+		}
 		return 0, err
 	}
-	for _, t := range teams {
-		if t.ID == id {
-			return id, nil
-		}
-	}
-	return 0, nil
+	return id, nil
 }
 
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
@@ -386,6 +384,11 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	if t, err := s.store.Team(o.TeamID); err == nil {
 		row.Team = t.Name
 	}
+	// The install belongs to the order's team: only a member of that team
+	// can open it.
+	if o.TeamID != st.member.TeamID {
+		row.Elsewhere = true
+	}
 	s.render(w, http.StatusOK, "server", page{Title: o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Refresh: row.Waiting})
 }
 
@@ -398,6 +401,9 @@ func (s *Server) orderDeletePage(w http.ResponseWriter, r *http.Request, o *Orde
 func (s *Server) renderOrderDelete(w http.ResponseWriter, r *http.Request, status int, o *Order, errMsg, base, back string) {
 	st := stateOf(r)
 	row := orderRowOf(*o)
+	if t, err := s.store.Team(o.TeamID); err == nil {
+		row.Team = t.Name
+	}
 	s.render(w, status, "server_delete", page{Title: "Delete " + o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Error: errMsg,
 		FormAction: base + "/delete", Back: back})
 }

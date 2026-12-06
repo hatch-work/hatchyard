@@ -52,6 +52,16 @@ func TestOrderForATeam(t *testing.T) {
 	if err != nil || in.TeamID != custTeam {
 		t.Fatalf("install: %+v %v", in, err)
 	}
+	// The install is in the customer's team, so the site admin gets no link
+	// to it (it would 404), only the team's name.
+	page := b.do("GET", "/servers/"+id, nil).Body.String()
+	if strings.Contains(page, `href="/installs/`+o.InstallRow+`"`) || strings.Contains(page, "Open the workspace") ||
+		!strings.Contains(page, "It is in the workspaces of team customer@example.test.") {
+		t.Fatalf("order page for another team's workspace: %s", page)
+	}
+	if got := b.do("GET", "/servers/"+id+"/delete", nil).Body.String(); !strings.Contains(got, "Its workspace is removed from team customer@example.test too.") {
+		t.Fatalf("delete page does not name the team: %s", got)
+	}
 	if _, err := e.store.Install(ownTeam, o.InstallRow); err == nil {
 		t.Fatal("the site admin's own team can see the install")
 	}
@@ -149,5 +159,24 @@ func TestOrderFormKeepsTheChosenTeamAfterAnError(t *testing.T) {
 	}
 	if len(e.do.created) != 0 {
 		t.Fatal("a droplet was created")
+	}
+}
+
+func TestOrderPageLinksOwnTeamWorkspace(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
+	tok := b.csrf("/servers/new")
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Own server"}, "team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
+	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || m == nil {
+		t.Fatalf("order: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.register(e.do.tokenOf(t, 0), e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	o := e.order(acct, m[1])
+	page := b.do("GET", "/servers/"+m[1], nil).Body.String()
+	if !strings.Contains(page, `href="/installs/`+o.InstallRow+`"`) || !strings.Contains(page, "Open the workspace") || strings.Contains(page, "It is in the workspaces of team") {
+		t.Fatalf("order page for the admin's own team: %s", page)
 	}
 }

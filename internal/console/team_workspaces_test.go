@@ -323,9 +323,14 @@ func TestSameGatewayTwiceInOneTeamRefused(t *testing.T) {
 	if err := e.store.CreateInstall(elsewhere); err != nil {
 		t.Fatalf("the same gateway in another team: %v", err)
 	}
+	// A different account and gateway install id, so only the explicit
+	// guard on the team id can refuse it, not a uniqueness check.
+	third := e.addAccount("third@example.test", "a long test password", false)
 	noTeam := in
-	noTeam.ID, noTeam.TeamID = strings.Repeat("4", 32), 0
-	if err := e.store.CreateInstall(noTeam); err == nil {
-		t.Fatal("an install without a team was stored")
+	noTeam.ID, noTeam.TeamID, noTeam.AccountID, noTeam.InstallID = strings.Repeat("4", 32), 0, third, "0123456789abcdef0123456789abcdef"
+	// The database's own foreign key would refuse team 0 too, so check
+	// that the explicit guard is what answered.
+	if err := e.store.CreateInstall(noTeam); err == nil || err.Error() != "an install must belong to a team" {
+		t.Fatalf("an install without a team: %v", err)
 	}
 }
