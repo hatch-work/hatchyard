@@ -701,7 +701,7 @@ func (s *Server) importItem(w http.ResponseWriter, r *http.Request, it marketIte
 	}
 	s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		st := stateOf(r)
-		ins, err := s.store.ListInstalls(st.account.ID)
+		ins, err := s.store.ListInstalls(st.member.TeamID)
 		if err != nil {
 			panic(err)
 		}

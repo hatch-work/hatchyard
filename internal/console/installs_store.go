@@ -7,13 +7,18 @@ import (
 	"time"
 )
 
-// ErrInstallTaken is an account adding the same gateway install twice.
-var ErrInstallTaken = errors.New("that install is already added to this account")
+// ErrInstallTaken is a team adding the same gateway install twice.
+var ErrInstallTaken = errors.New("that install is already added to this team")
 
-// Install is one of an account's installs as stored. SealedKey is the
-// operator key sealed for this row; it never leaves the server.
+// Install is one of a team's installs (workspaces) as stored. SealedKey is
+// the operator key sealed for this row; it never leaves the server.
 type Install struct {
-	ID        string
+	ID string
+	// TeamID is the team the install belongs to: every member sees it,
+	// and access is decided by it alone.
+	TeamID int64
+	// AccountID is who added it (or ordered its server). It decides no
+	// access.
 	AccountID int64
 	Name      string
 	URL       string
@@ -35,15 +40,24 @@ type Install struct {
 
 // installInsertColumns are the columns a new install is stored with; the
 // base domain is set later, in the stack's settings.
-const installInsertColumns = `id, account_id, name, url, install_id, sealed_key, created_at, pin_ip`
+const installInsertColumns = `id, team_id, account_id, name, url, install_id, sealed_key, created_at, pin_ip`
 
 const installColumns = installInsertColumns + `, base_domain, base_verified`
+
+// installColumnsOf is installColumns with each column prefixed "<alias>.".
+func installColumnsOf(alias string) string {
+	cols := strings.Split(installColumns, ", ")
+	for i, c := range cols {
+		cols[i] = alias + "." + c
+	}
+	return strings.Join(cols, ", ")
+}
 
 func scanInstall(row rowScanner) (Install, error) {
 	var in Install
 	var created string
 	var verified int
-	if err := row.Scan(&in.ID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP, &in.BaseDomain, &verified); err != nil {
+	if err := row.Scan(&in.ID, &in.TeamID, &in.AccountID, &in.Name, &in.URL, &in.InstallID, &in.SealedKey, &created, &in.PinIP, &in.BaseDomain, &verified); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Install{}, ErrNotFound
 		}
@@ -54,31 +68,62 @@ func scanInstall(row rowScanner) (Install, error) {
 	return in, nil
 }
 
-// CreateInstall stores a checked install. ErrInstallTaken when the account
-// already has that gateway install.
-func (s *Store) CreateInstall(in Install) error {
-	_, err := s.db.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP)
+// insertInstall stores a new install inside tx. It needs a team, and
+// refuses with ErrInstallTaken a gateway install the team already has.
+// No unique index backs that: members may each have added the same
+// gateway before installs belonged to the team, and those rows stay.
+func insertInstall(tx *sql.Tx, in Install) error {
+	if in.TeamID == 0 {
+		return errors.New("an install must belong to a team")
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM installs WHERE team_id = ? AND install_id = ?`, in.TeamID, in.InstallID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrInstallTaken
+	}
+	_, err := tx.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID, in.TeamID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrInstallTaken
 	}
 	return err
 }
 
-// Install loads one of the account's installs. Another account's install is
+// CreateInstall stores a checked install in its team. ErrInstallTaken when
+// the team already has that gateway install.
+func (s *Store) CreateInstall(in Install) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertInstall(tx, in); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Install loads one of the team's installs. Another team's install is
 // ErrNotFound, exactly like one that does not exist.
-func (s *Store) Install(accountID int64, id string) (Install, error) {
-	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE id = ? AND account_id = ?`, id, accountID))
+func (s *Store) Install(teamID int64, id string) (Install, error) {
+	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE id = ? AND team_id = ?`, id, teamID))
 }
 
-// InstallByGatewayID finds the account's install of a gateway install id.
-func (s *Store) InstallByGatewayID(accountID int64, installID string) (Install, error) {
-	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE install_id = ? AND account_id = ?`, installID, accountID))
+// InstallByGatewayID finds the team's install of a gateway install id (the
+// oldest, should two members have added it before installs belonged to the
+// team).
+func (s *Store) InstallByGatewayID(teamID int64, gatewayInstallID string) (Install, error) {
+	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE install_id = ? AND team_id = ?
+		ORDER BY created_at, id LIMIT 1`, gatewayInstallID, teamID))
 }
 
-// ListInstalls returns the account's installs by name.
-func (s *Store) ListInstalls(accountID int64) ([]Install, error) {
-	rows, err := s.db.Query(`SELECT `+installColumns+` FROM installs WHERE account_id = ? ORDER BY name, created_at`, accountID)
+// ListInstalls returns the team's installs by name. Every one is listed,
+// whoever added it and whether or not they are still on the team: the
+// install belongs to the team.
+func (s *Store) ListInstalls(teamID int64) ([]Install, error) {
+	rows, err := s.db.Query(`SELECT `+installColumns+` FROM installs WHERE team_id = ? ORDER BY name, created_at`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -94,42 +139,21 @@ func (s *Store) ListInstalls(accountID int64) ([]Install, error) {
 	return out, rows.Err()
 }
 
-// RenameInstall changes the name of one of the account's installs.
-func (s *Store) RenameInstall(accountID int64, id, name string) error {
-	res, err := s.db.Exec(`UPDATE installs SET name = ? WHERE id = ? AND account_id = ?`, name, id, accountID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrNotFound
-	}
-	return nil
+// RenameInstall changes the name of one of the team's installs.
+func (s *Store) RenameInstall(teamID int64, id, name string) error {
+	return oneRow(s.db.Exec(`UPDATE installs SET name = ? WHERE id = ? AND team_id = ?`, name, id, teamID))
 }
 
 // SetInstallBaseDomain sets (or, with "", clears) the base domain of one of
-// the account's installs, and whether it is verified.
-func (s *Store) SetInstallBaseDomain(accountID int64, id, base string, verified bool) error {
-	res, err := s.db.Exec(`UPDATE installs SET base_domain = ?, base_verified = ? WHERE id = ? AND account_id = ?`, base, boolInt(verified), id, accountID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrNotFound
-	}
-	return nil
+// the team's installs, and whether it is verified.
+func (s *Store) SetInstallBaseDomain(teamID int64, id, base string, verified bool) error {
+	return oneRow(s.db.Exec(`UPDATE installs SET base_domain = ?, base_verified = ? WHERE id = ? AND team_id = ?`, base, boolInt(verified), id, teamID))
 }
 
-// DeleteInstall removes one of the account's installs from the console. The
+// DeleteInstall removes one of the team's installs from the console. The
 // gateway and its box are not touched.
-func (s *Store) DeleteInstall(accountID int64, id string) error {
-	res, err := s.db.Exec(`DELETE FROM installs WHERE id = ? AND account_id = ?`, id, accountID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrNotFound
-	}
-	return nil
+func (s *Store) DeleteInstall(teamID int64, id string) error {
+	return oneRow(s.db.Exec(`DELETE FROM installs WHERE id = ? AND team_id = ?`, id, teamID))
 }
 
 // adminInstall is an install with its account's email, for the Health page.
@@ -149,11 +173,7 @@ func (w withExtra) Scan(dest ...any) error { return w.row.Scan(append(dest, w.ex
 // AllInstalls returns every install of every account with its email, by
 // name. Only the site admin's Health page and its sweep use it.
 func (s *Store) AllInstalls() ([]adminInstall, error) {
-	cols := strings.Split(installColumns, ", ")
-	for i, c := range cols {
-		cols[i] = "i." + c
-	}
-	rows, err := s.db.Query(`SELECT ` + strings.Join(cols, ", ") + `, a.email FROM installs i
+	rows, err := s.db.Query(`SELECT ` + installColumnsOf("i") + `, a.email FROM installs i
 		JOIN accounts a ON a.id = i.account_id ORDER BY i.name, i.created_at`)
 	if err != nil {
 		return nil, err

@@ -456,7 +456,7 @@ func TestStackPagesHideTheIP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.store.CreateInstall(Install{ID: id, AccountID: acct, Name: "Droplet box", URL: sslipGatewayURL(ip),
+		if err := e.store.CreateInstall(Install{ID: id, TeamID: teamOf(t, e, acct), AccountID: acct, Name: "Droplet box", URL: sslipGatewayURL(ip),
 			InstallID: gwInstallID, SealedKey: sealed, CreatedAt: e.clock.Now(), PinIP: ip}); err != nil {
 			t.Fatal(err)
 		}

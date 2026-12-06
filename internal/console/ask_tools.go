@@ -108,7 +108,7 @@ func (s *Server) setAskStatus(c askCaller, status string) {
 // askInstalls is the team's stacks the caller may read, as the overview
 // has them: one install per stack.
 func (s *Server) askInstalls(c askCaller) ([]Install, error) {
-	ins, err := s.store.TeamInstalls(c.TeamID, s.now())
+	ins, err := s.store.ListInstalls(c.TeamID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (s *Server) askListStacks(ctx context.Context, c askCaller) askToolResult {
 	if err != nil {
 		return toolErr("The team's stacks could not be read.")
 	}
-	reads := s.gatherOverview(ctx, c.TeamID, ins, c.AccountID)
+	reads := s.gatherOverview(ctx, c.TeamID, ins)
 	type stackOut struct {
 		Name      string   `json:"name"`
 		Domain    string   `json:"domain,omitempty"`
@@ -174,7 +174,7 @@ func (s *Server) askStackSummary(ctx context.Context, c askCaller, name string) 
 	if !ok {
 		return bad
 	}
-	reads := s.gatherOverview(ctx, c.TeamID, []Install{*in}, c.AccountID)
+	reads := s.gatherOverview(ctx, c.TeamID, []Install{*in})
 	if len(reads) == 0 || reads[0].Snap == nil {
 		msg := "Nothing has been read from " + in.Name + " yet"
 		if len(reads) > 0 && reads[0].Problem != "" {

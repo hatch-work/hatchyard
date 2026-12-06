@@ -271,8 +271,8 @@ func TestOverviewKeyReplacedAndOldGateway(t *testing.T) {
 	}
 }
 
-// Roles: everyone in the team sees the team's stacks, read-only. Only the
-// owner's own stack is linked; a contributor sees no AI call details and
+// Roles: everyone in the team sees the team's stacks, read-only, each
+// linked to its pages; a contributor sees no AI call details and
 // no team to-dos; another team sees nothing.
 func TestOverviewRolesAndTeams(t *testing.T) {
 	e := newInstallEnv(t)
@@ -282,11 +282,11 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 	admin := e.browser("192.0.2.90")
 	admin.mustSignIn("lead@example.test", "the lead's long password")
 	id := admin.mustAddInstall("Alpha", g.URL(), gwKeyA)
-	in, err := e.store.Install(mustAccount(t, e, "lead@example.test"), id)
+	in, err := e.store.Install(teamOf(t, e, mustAccount(t, e, "lead@example.test")), id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.store.SetInstallBaseDomain(in.AccountID, id, "apps.acme.org", false); err != nil {
+	if err := e.store.SetInstallBaseDomain(in.TeamID, id, "apps.acme.org", false); err != nil {
 		t.Fatal(err)
 	}
 	dev, _ := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.91")
@@ -304,13 +304,10 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 			t.Errorf("the %s's overview has a form that changes a stack", who)
 		}
 	}
-	// Links go only to the viewer's own stack pages.
-	if !strings.Contains(adminBody, `href="/installs/`+id+`"`) || !strings.Contains(adminBody, `/installs/`+id+`/scans`) {
-		t.Error("the owner's overview does not link their stack")
-	}
-	for who, body := range map[string]string{"developer": devBody, "contributor": conBody} {
-		if strings.Contains(body, id) {
-			t.Errorf("the %s's overview names the owner's install id", who)
+	// The stack is the team's: every member's overview links its pages.
+	for who, body := range map[string]string{"admin": adminBody, "developer": devBody, "contributor": conBody} {
+		if !strings.Contains(body, `href="/installs/`+id+`"`) {
+			t.Errorf("the %s's overview does not link the team's stack", who)
 		}
 	}
 	// Team to-dos: contributors ending soon for admins, base domains for

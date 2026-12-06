@@ -271,7 +271,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	now := s.now()
-	o := Order{ID: id, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
+	o := Order{ID: id, TeamID: st.member.TeamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
 		Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now}
 	var limit *errOrderLimit
 	if err := s.store.CreateOrder(o, s.orderLimits()); errors.As(err, &limit) {
@@ -546,13 +546,13 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	in := Install{ID: rowID, AccountID: o.AccountID, Name: o.Name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now(), PinIP: ip.String()}
+	in := Install{ID: rowID, TeamID: o.TeamID, AccountID: o.AccountID, Name: o.Name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now(), PinIP: ip.String()}
 	switch err := s.store.CompleteOrder(o.AccountID, o.ID, o.TokenHash, in, s.now()); {
 	case errors.Is(err, ErrOrderNotWaiting):
 		apiError(w, http.StatusConflict, "that order is not waiting for a server")
 		return
 	case errors.Is(err, ErrInstallTaken):
-		apiError(w, http.StatusConflict, "this gateway is already an install in that account")
+		apiError(w, http.StatusConflict, "this gateway is already a workspace of that team")
 		return
 	case err != nil:
 		panic(err)

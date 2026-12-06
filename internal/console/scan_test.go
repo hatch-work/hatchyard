@@ -693,12 +693,11 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 		t.Errorf("open before setup: %d", rec.Code)
 	}
 
-	// A developer and a contributor, each with a workspace on the same
-	// address: an app's domains page names no address made from the IP.
+	// A developer and a contributor of the team, on the team's workspace:
+	// an app's domains page names no address made from the IP.
 	for i, m := range []struct{ role, days string }{{"developer", ""}, {"contributor", "30"}} {
-		mb, mID := joinTeam(t, b, m.role+"@example.test", m.role, m.days, fmt.Sprintf("192.0.2.%d", 170+i))
-		mid := strings.Repeat(fmt.Sprint(4+i), 32)
-		domainInstallAt(t, e, mID, mid, "yard."+ip+".sslip.io", g, gwKeyA)
+		mb, _ := joinTeam(t, b, m.role+"@example.test", m.role, m.days, fmt.Sprintf("192.0.2.%d", 170+i))
+		mid := id
 		mopen := "/installs/" + mid + "/apps/" + ipOnly + "/open"
 		for p, wants := range map[string][]string{
 			"/installs/" + mid + "/apps/" + ipOnly + "/domains":                  {`<a href="` + mopen + `" rel="noreferrer">Open</a>`, "It has no name of its own yet."},
@@ -742,16 +741,16 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	e.addAccount("lead@example.test", "a long test password", false)
 	admin := e.browser("192.0.2.160")
 	admin.mustSignIn("lead@example.test", "a long test password")
-	dev, devID := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.161")
-	con, conID := joinTeam(t, admin, "con@example.test", "contributor", "30", "192.0.2.162")
+	dev, _ := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.161")
+	con, _ := joinTeam(t, admin, "con@example.test", "contributor", "30", "192.0.2.162")
 	adminAcct, err := e.store.AccountByEmail("lead@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := map[string]string{"admin": strings.Repeat("6", 32), "dev": strings.Repeat("7", 32), "con": strings.Repeat("8", 32)}
-	domainInstallAt(t, e, adminAcct.ID, ids["admin"], "yard."+ip+".sslip.io", g, gwKeyA)
-	domainInstallAt(t, e, devID, ids["dev"], "yard."+ip+".sslip.io", g, gwKeyA)
-	domainInstallAt(t, e, conID, ids["con"], "yard."+ip+".sslip.io", g, gwKeyA)
+	// One workspace, the team's: every member opens the same one.
+	team := strings.Repeat("6", 32)
+	ids := map[string]string{"admin": team, "dev": team, "con": team}
+	domainInstallAt(t, e, adminAcct.ID, team, "yard."+ip+".sslip.io", g, gwKeyA)
 
 	const ask = "Only team admins see this workspace's AI address for now."
 	showsIP := func(body string) bool {
@@ -787,7 +786,8 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	// A workspace with its own domain: a developer sees the address.
 	dev2, dev2ID := joinTeam(t, admin, "dev2@example.test", "developer", "", "192.0.2.163")
 	named := strings.Repeat("5", 32)
-	domainInstallAt(t, e, dev2ID, named, "yard.example.com", g, gwKeyA)
+	g2 := stackFixture(t, gwKeyA, "b0000000000000000000000000000002", "gamma", e.clock.Now())
+	domainInstallAt(t, e, dev2ID, named, "yard.example.com", g2, gwKeyA)
 	keys := "/installs/" + named + "/keys"
 	body = dev2.do("GET", keys, nil).Body.String()
 	if !strings.Contains(body, "http://yard.example.com:") || !strings.Contains(body, "/mcp</pre>") || strings.Contains(body, ask) {

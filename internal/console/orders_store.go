@@ -3,7 +3,6 @@ package console
 import (
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -48,7 +47,10 @@ const (
 // Order is one server ordered from the console, as stored. TokenHash is empty
 // once the registration token was used or voided.
 type Order struct {
-	ID             string
+	ID string
+	// TeamID is the team the ordered server's workspace belongs to.
+	TeamID int64
+	// AccountID is who ordered it.
 	AccountID      int64
 	Name           string
 	State          string
@@ -72,13 +74,13 @@ func (o Order) waiting() bool {
 	return o.State == orderCreating || o.State == orderBooting || o.State == orderInstalling
 }
 
-const orderColumns = `id, account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
+const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
 	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, '')`
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
 	var expires, created, updated, failed, deleted string
-	dest := []any{&o.ID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
+	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
 		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -101,14 +103,17 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 // orders cannot all see room for one more. The hourly counts come from the
 // orders table itself, so a restart resets nothing.
 func (s *Store) CreateOrder(o Order, l orderLimits) error {
+	if o.TeamID == 0 {
+		return errors.New("an order must belong to a team")
+	}
 	hourAgo := ts(o.CreatedAt.Add(-time.Hour))
-	res, err := s.db.Exec(`INSERT INTO orders (id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+	res, err := s.db.Exec(`INSERT INTO orders (id, team_id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE (SELECT count(*) FROM orders WHERE account_id = ? AND state != 'deleted') < ?
 		  AND (SELECT count(*) FROM orders WHERE account_id = ? AND created_at > ?) < ?
 		  AND (SELECT count(*) FROM orders WHERE state != 'deleted') < ?
 		  AND (SELECT count(*) FROM orders WHERE created_at > ?) < ?`,
-		o.ID, o.AccountID, o.Name, o.State, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image, ts(o.CreatedAt), ts(o.CreatedAt),
+		o.ID, o.TeamID, o.AccountID, o.Name, o.State, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image, ts(o.CreatedAt), ts(o.CreatedAt),
 		o.AccountID, l.perAccountLive,
 		o.AccountID, hourAgo, l.perAccountPerHour,
 		l.globalLive,
@@ -247,9 +252,10 @@ func (s *Store) OrderProgress(accountID int64, id, step, state string, at time.T
 		step, state, ts(at), id, accountID, orderBooting, orderInstalling))
 }
 
-// CompleteOrder burns the registration token, stores the install under the
-// order's account and marks the order ready, in one transaction. The token
-// is checked again inside it, so two racing registrations cannot both win.
+// CompleteOrder burns the registration token, stores the install in the
+// order's team (added by the order's account) and marks the order ready, in
+// one transaction. The token is checked again inside it, so two racing
+// registrations cannot both win.
 func (s *Store) CompleteOrder(accountID int64, id, tokenHash string, in Install, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -268,11 +274,10 @@ func (s *Store) CompleteOrder(accountID int64, id, tokenHash string, in Install,
 	if in.AccountID != accountID {
 		return errors.New("an ordered server's install must belong to the order's account")
 	}
-	if _, err := tx.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.AccountID, in.Name, in.URL, in.InstallID, in.SealedKey, ts(in.CreatedAt), in.PinIP); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return ErrInstallTaken
-		}
+	if err := tx.QueryRow(`SELECT COALESCE(team_id, 0) FROM orders WHERE id = ?`, id).Scan(&in.TeamID); err != nil {
+		return err
+	}
+	if err := insertInstall(tx, in); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE orders SET install_row = ? WHERE id = ? AND account_id = ?`, in.ID, id, accountID); err != nil {
@@ -306,7 +311,7 @@ func (s *Store) DeleteOrder(accountID int64, id, reason string, at time.Time) er
 		return err
 	}
 	if installRow.Valid && installRow.String != "" {
-		if _, err := tx.Exec(`DELETE FROM installs WHERE id = ? AND account_id = ?`, installRow.String, accountID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM installs WHERE id = ? AND team_id = (SELECT team_id FROM orders WHERE id = ?)`, installRow.String, id); err != nil {
 			return err
 		}
 	}

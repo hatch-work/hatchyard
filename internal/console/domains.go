@@ -751,7 +751,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 		if err := s.store.SetDomainVerified(st.member.TeamID, in.BaseDomain, "base", s.now()); err != nil {
 			panic(err)
 		}
-		if err := s.store.SetInstallBaseDomain(st.account.ID, in.ID, in.BaseDomain, true); err != nil {
+		if err := s.store.SetInstallBaseDomain(st.member.TeamID, in.ID, in.BaseDomain, true); err != nil {
 			panic(err)
 		}
 		in.BaseVerified = true
@@ -780,7 +780,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 			panic(err)
 		}
 	}
-	if err := s.store.SetInstallBaseDomain(st.account.ID, in.ID, base, false); errors.Is(err, ErrNotFound) {
+	if err := s.store.SetInstallBaseDomain(st.member.TeamID, in.ID, base, false); errors.Is(err, ErrNotFound) {
 		s.installNotFound(w)
 		return
 	} else if err != nil {

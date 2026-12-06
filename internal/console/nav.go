@@ -161,9 +161,9 @@ func (s *Server) navFor(name string, p *page) navInfo {
 		n.Stack, n.Base, current = p.Install.Name, "/installs/"+p.Install.ID, p.Install.ID
 	}
 	if n.Member {
-		// Only the account's own installs, by its id: the same query the
-		// list pages use.
-		if ins, err := s.store.ListInstalls(p.Account.ID); err == nil {
+		// Only the team's installs, by its id: the same query the list
+		// pages use.
+		if ins, err := s.store.ListInstalls(p.Account.TeamID); err == nil {
 			if p.Install == nil && len(ins) == 1 {
 				n.Stack, n.Base = ins[0].Name, "/installs/"+ins[0].ID
 			}
@@ -350,7 +350,7 @@ var hubRoutes = []hubRoute{
 func (s *Server) hubPage(rt hubRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		st := stateOf(r)
-		ins, err := s.store.ListInstalls(st.account.ID)
+		ins, err := s.store.ListInstalls(st.member.TeamID)
 		if err != nil {
 			panic(err)
 		}

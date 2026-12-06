@@ -250,12 +250,6 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, m *Members
 	case err != nil:
 		panic(err)
 	}
-	// Their stacks leave the team's overview: revoke the overview's keys.
-	if ins, err := s.store.ListInstalls(m.AccountID); err == nil {
-		for i := range ins {
-			s.dropOverview(&ins[i])
-		}
-	}
 	s.audit(st.account.ID, "member_removed", fmt.Sprintf("team %d account %d orphaned %d", m.TeamID, m.AccountID, n))
 	notice := m.Email + " was removed from the team and signed out."
 	if n > 0 {

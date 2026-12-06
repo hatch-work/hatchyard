@@ -218,7 +218,8 @@ func TestAvatarMigrationKeepsRowsAndGivesTheDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := len(migrations) - 1
+	// The avatar migration is the 16th: build the database as it was before.
+	const prev = 15
 	for _, m := range migrations[:prev] {
 		if _, err := db.Exec(m); err != nil {
 			t.Fatal(err)
@@ -294,6 +295,10 @@ func TestAvatarAppearsEverywhere(t *testing.T) {
 	}
 	if !strings.Contains(team, `<span class="person"><svg class="av av-neutral"`) {
 		t.Error("the team list does not show the default avatar for the others")
+	}
+	// The developer does something the team's activity lists.
+	if code, msg := installApp(f.dev, f.devIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}}); code != http.StatusSeeOther {
+		t.Fatalf("developer installs an app: %d %s", code, msg)
 	}
 	home := f.admin.do("GET", "/", nil).Body.String()
 	if !strings.Contains(home, `<li>`+tealStripes) {

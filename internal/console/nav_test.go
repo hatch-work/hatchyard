@@ -84,8 +84,10 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 	if !strings.Contains(sw, "Boss box") || !strings.Contains(sw, `href="`+base+`/apps"`) {
 		t.Errorf("the switcher does not offer the stack: %s", sw)
 	}
-	if strings.Contains(sw, f.devIn) || strings.Contains(sw, "Dev box") {
-		t.Error("the switcher offers another member's stack")
+	// The developer's switcher offers the same team stack.
+	devSide := between(f.dev.do("GET", base+"/apps", nil).Body.String(), `<details class="switcher"`, `</details>`)
+	if !strings.Contains(devSide, "Boss box") || !strings.Contains(devSide, `href="`+base+`/apps"`) {
+		t.Errorf("the developer's switcher does not offer the team's stack: %s", devSide)
 	}
 	// A page without a stack links the sidebar to the pages that ask which.
 	body = f.admin.do("GET", "/credentials", nil).Body.String()

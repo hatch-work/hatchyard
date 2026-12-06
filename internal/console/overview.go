@@ -84,7 +84,7 @@ type ovToolLink struct{ Title, URL string }
 // page; otherwise it is the team's overview.
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
-	ins, err := s.store.TeamInstalls(st.member.TeamID, s.now())
+	ins, err := s.store.ListInstalls(st.member.TeamID)
 	if err != nil {
 		panic(err)
 	}
@@ -134,7 +134,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	st := stateOf(r)
 	q := r.URL.Query()
 	v := &overviewView{Stack: q.Get("stack"), Repo: q.Get("repo"), ReadOnly: st.member.Role == RoleContributor}
-	reads := s.gatherOverview(r.Context(), st.member.TeamID, ins, st.account.ID)
+	reads := s.gatherOverview(r.Context(), st.member.TeamID, ins)
 
 	// Filter choices come from everything, before filtering.
 	stackNames, repoNames := map[string]bool{}, map[string]bool{}
@@ -269,7 +269,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	}
 	if v.Repo == "" {
 		activity = append(activity, s.peopleActivity(r, byRowID, byGatewayID, v.Stack)...)
-		v.Attention = append(v.Attention, s.teamAttention(st.member, st.account.ID, ins, v.Stack)...)
+		v.Attention = append(v.Attention, s.teamAttention(st.member, ins, v.Stack)...)
 	}
 	sort.SliceStable(activity, func(i, j int) bool { return activity[i].at.After(activity[j].at) })
 	sort.SliceStable(v.Attention, func(i, j int) bool { return v.Attention[i].Tone == "bad" && v.Attention[j].Tone != "bad" })
@@ -345,7 +345,7 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 	// Taken before the reads: an answer from reads older than a refresh
 	// that ends meanwhile is not kept.
 	gen := s.bell.generation(a.TeamID)
-	ins, err := s.store.TeamInstalls(a.TeamID, now)
+	ins, err := s.store.ListInstalls(a.TeamID)
 	if err != nil {
 		return false
 	}
@@ -361,7 +361,7 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 	}
 	if !on {
 		m := &Membership{TeamID: a.TeamID, Role: a.TeamRole}
-		on = len(s.teamAttention(m, a.ID, ins, "")) > 0
+		on = len(s.teamAttention(m, ins, "")) > 0
 	}
 	s.bell.put(a.TeamID, a.TeamRole, on, now, gen)
 	return on
@@ -594,10 +594,10 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 	return out
 }
 
-// teamAttention is the team's own to-dos for member m (viewer is their
-// account): contributors whose access ends soon (for admins) and base
-// domains not checked yet (for admins and developers).
-func (s *Server) teamAttention(m *Membership, viewer int64, ins []Install, stack string) []attentionRow {
+// teamAttention is the team's own to-dos for member m: contributors whose
+// access ends soon (for admins) and base domains not checked yet (for
+// admins and developers).
+func (s *Server) teamAttention(m *Membership, ins []Install, stack string) []attentionRow {
 	var out []attentionRow
 	if m.Role == RoleAdmin && stack == "" {
 		// Without the member list there is no to-do to show; the rest of
@@ -615,11 +615,8 @@ func (s *Server) teamAttention(m *Membership, viewer int64, ins []Install, stack
 			if in.BaseDomain == "" || in.BaseVerified || (stack != "" && in.Name != stack) {
 				continue
 			}
-			row := attentionRow{Tone: "warn", Text: "The base domain " + in.BaseDomain + " on " + in.Name + " is not checked yet, so no app gets a name under it."}
-			if in.AccountID == viewer {
-				row.Link, row.LinkText = "/installs/"+in.ID+"/edit", "Check DNS"
-			}
-			out = append(out, row)
+			out = append(out, attentionRow{Tone: "warn", Text: "The base domain " + in.BaseDomain + " on " + in.Name + " is not checked yet, so no app gets a name under it.",
+				Link: "/installs/" + in.ID + "/edit", LinkText: "Check DNS"})
 		}
 	}
 	return out

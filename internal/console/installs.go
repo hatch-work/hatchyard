@@ -151,11 +151,13 @@ func installRoutes(s *Server) []installRoute {
 }
 
 // withInstall signs the request in and loads the install named by {id} for
-// the signed-in account. Another account's install, an unknown id and a
-// malformed one all get the same 404.
+// the signed-in account's team. Another team's install, an unknown id, a
+// malformed one and an account in no team (one removed from its team) all
+// get the same 404. A member whose access has ended is refused as on every
+// other page.
 func (s *Server) withInstall(h installHandler) http.HandlerFunc {
-	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
-		in, err := s.loadInstall(r.Context(), stateOf(r).account.ID, r.PathValue("id"))
+	session := s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		in, err := s.loadInstall(r.Context(), stateOf(r).member.TeamID, r.PathValue("id"))
 		if errors.Is(err, ErrNotFound) {
 			s.installNotFound(w)
 			return
@@ -165,20 +167,27 @@ func (s *Server) withInstall(h installHandler) http.HandlerFunc {
 		}
 		h(w, r, &in)
 	})
+	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {
+		if stateOf(r).member == nil {
+			s.installNotFound(w)
+			return
+		}
+		session(w, r)
+	})
 }
 
-// loadInstall is the only way a handler gets an install: by id and account
-// id together, in the query.
-func (s *Server) loadInstall(_ context.Context, accountID int64, id string) (Install, error) {
+// loadInstall is the only way a handler gets an install: by id and team id
+// together, in the query.
+func (s *Server) loadInstall(_ context.Context, teamID int64, id string) (Install, error) {
 	if !isInstallID(id) {
 		return Install{}, ErrNotFound
 	}
-	return s.store.Install(accountID, id)
+	return s.store.Install(teamID, id)
 }
 
 func (s *Server) installNotFound(w http.ResponseWriter) {
-	s.message(w, http.StatusNotFound, "Install not found",
-		"There is no install at this address in your account. Go to the start page to see your installs.")
+	s.message(w, http.StatusNotFound, "Workspace not found",
+		"There is no workspace at this address in your team. Go to the start page to see your team's workspaces.")
 }
 
 // newRowID is a console install row id: 16 random bytes as hex.
@@ -293,13 +302,13 @@ func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taken := func() {
-		msg := "You have already added this install."
-		if old, err := s.store.InstallByGatewayID(st.account.ID, gwID); err == nil {
-			msg = "You have already added this install, as " + old.Name + "."
+		msg := "Your team has already added this workspace."
+		if old, err := s.store.InstallByGatewayID(st.member.TeamID, gwID); err == nil {
+			msg = "Your team has already added this workspace, as " + old.Name + "."
 		}
-		again(http.StatusConflict, msg+" Open it from your list of installs; nothing was saved.")
+		again(http.StatusConflict, msg+" Open it from your team's workspaces; nothing was saved.")
 	}
-	if _, err := s.store.InstallByGatewayID(st.account.ID, gwID); err == nil {
+	if _, err := s.store.InstallByGatewayID(st.member.TeamID, gwID); err == nil {
 		taken()
 		return
 	} else if !errors.Is(err, ErrNotFound) {
@@ -313,7 +322,7 @@ func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	err = s.store.CreateInstall(Install{ID: id, AccountID: st.account.ID, Name: name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now()})
+	err = s.store.CreateInstall(Install{ID: id, TeamID: st.member.TeamID, AccountID: st.account.ID, Name: name, URL: gwURL, InstallID: gwID, SealedKey: sealed, CreatedAt: s.now()})
 	if errors.Is(err, ErrInstallTaken) {
 		taken()
 		return
@@ -438,7 +447,7 @@ func (s *Server) installEdit(w http.ResponseWriter, r *http.Request, in *Install
 		s.renderInstallEdit(w, r, http.StatusBadRequest, in, nameRule, strings.TrimSpace(r.PostForm.Get("name")))
 		return
 	}
-	if err := s.store.RenameInstall(st.account.ID, in.ID, name); errors.Is(err, ErrNotFound) {
+	if err := s.store.RenameInstall(st.member.TeamID, in.ID, name); errors.Is(err, ErrNotFound) {
 		s.installNotFound(w)
 		return
 	} else if err != nil {
@@ -459,7 +468,7 @@ func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Insta
 	// Its overview key goes first, while the operator key is still here
 	// to revoke it with.
 	s.dropOverview(in)
-	if err := s.store.DeleteInstall(st.account.ID, in.ID); errors.Is(err, ErrNotFound) {
+	if err := s.store.DeleteInstall(st.member.TeamID, in.ID); errors.Is(err, ErrNotFound) {
 		s.installNotFound(w)
 		return
 	} else if err != nil {

@@ -138,33 +138,6 @@ func (s *Store) PutOverviewProblem(installID, problem string, at time.Time) erro
 	return err
 }
 
-// TeamInstalls lists the installs of every member of the team whose access
-// has not ended and whose account is turned on: the team's stacks.
-func (s *Store) TeamInstalls(teamID int64, now time.Time) ([]Install, error) {
-	cols := strings.Split(installColumns, ", ")
-	for i, c := range cols {
-		cols[i] = "i." + c
-	}
-	rows, err := s.db.Query(`SELECT `+strings.Join(cols, ", ")+` FROM installs i
-		JOIN memberships m ON m.account_id = i.account_id
-		JOIN accounts a ON a.id = i.account_id
-		WHERE m.team_id = ? AND a.disabled = 0 AND (m.expires_at IS NULL OR m.expires_at > ?)
-		ORDER BY i.name, i.created_at`, teamID, ts(now))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Install
-	for rows.Next() {
-		in, err := scanInstall(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, in)
-	}
-	return out, rows.Err()
-}
-
 // auditRow is one row of the console's own audit log.
 type auditRow struct {
 	At        time.Time

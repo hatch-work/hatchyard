@@ -113,7 +113,7 @@ func (s *Server) AdvanceTemplates(ctx context.Context) {
 func (s *Server) templateStack(ti templateInstall) (*Install, templateOps, bool) {
 	// Requests go to the stack's own pinned address, recorded when the
 	// install started, whichever member's row carries the key.
-	if in, err := s.store.Install(ti.AccountID, ti.InstallRow); err == nil && in.InstallID == ti.StackID && in.URL == ti.StackURL {
+	if in, err := s.store.Install(ti.TeamID, ti.InstallRow); err == nil && in.InstallID == ti.StackID && in.URL == ti.StackURL {
 		in.PinIP = ti.StackPin
 		if ops, ok := s.templateOpsOf(&in); ok {
 			return &in, ops, true

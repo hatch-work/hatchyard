@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// searchTeam is a team admin with one workspace, a developer with one of
-// their own and a contributor, after one overview read of both.
+// searchTeam is a team admin and a developer who each added one of the
+// team's two workspaces, and a contributor, after one overview read of
+// both.
 type searchTeam struct {
 	e                   *testEnv
 	lead, dev, con      *browser
@@ -83,7 +84,7 @@ func TestSearchFindsEachKindInItsGroup(t *testing.T) {
 	if g := group(body, "catalog"); !strings.Contains(g, `href="/marketplace/apps/uptime-kuma"`) || !strings.Contains(g, "Building block") {
 		t.Errorf("searching uptime does not find the building block:\n%s", g)
 	}
-	if g := group(body, "apps"); !strings.Contains(g, "alpha-status") || strings.Contains(g, "bravo") {
+	if g := group(body, "apps"); !strings.Contains(g, "alpha-status") || !strings.Contains(g, "bravo-status") {
 		t.Errorf("searching uptime: apps\n%s", g)
 	}
 	if len(f.e.srv.templates) == 0 {
@@ -132,33 +133,37 @@ func TestSearchPeopleForTeamAdminsOnly(t *testing.T) {
 	}
 }
 
-// A person finds only what is on workspaces they can open: another
-// member's workspace, its apps and its repositories stay out, though the
-// team's overview has read them.
+// A person finds what is on the team's workspaces, whoever added them;
+// another team's member finds nothing of them, though the team's overview
+// has read them.
 func TestSearchOnlyOpenableWorkspaces(t *testing.T) {
 	f := newSearchTeam(t)
+	// The team admin finds the workspace the developer added.
 	_, body := search(f.lead, "bravo")
-	for _, bad := range []string{"bravo-status", "yard/bravo-web", "Bravo", f.bravoID} {
-		if strings.Contains(body, bad) && !strings.Contains(between(body, `<header class="topbar"`, `</header>`), bad) {
-			t.Errorf("the team admin finds %q on another member's workspace", bad)
-		}
-	}
-	if !strings.Contains(body, "Nothing matches") {
-		t.Error("searching another member's workspace finds something")
-	}
-	// Its owner finds it.
-	_, body = search(f.dev, "bravo")
 	if !strings.Contains(group(body, "apps"), "/installs/"+f.bravoID+"/apps/") || !strings.Contains(group(body, "workspaces"), "Bravo") {
-		t.Errorf("the developer does not find their own workspace:\n%s", body)
+		t.Errorf("the team admin does not find the developer's workspace:\n%s", body)
 	}
-	if strings.Contains(body, f.alphaID) {
-		t.Error("the developer finds the team admin's workspace")
+	// The developer finds the one the team admin added.
+	_, body = search(f.dev, "alpha")
+	if !strings.Contains(group(body, "apps"), "/installs/"+f.alphaID+"/apps/") || !strings.Contains(group(body, "workspaces"), "Alpha") {
+		t.Errorf("the developer does not find the team admin's workspace:\n%s", body)
 	}
-	// A contributor with no workspace of their own finds none.
-	_, body = search(f.con, "a")
-	for _, id := range []string{"apps", "repos", "workspaces"} {
-		if group(body, id) != "" {
-			t.Errorf("a contributor with no workspace finds %s", id)
+	// A contributor finds the team's workspaces too.
+	_, body = search(f.con, "bravo")
+	if !strings.Contains(group(body, "workspaces"), "Bravo") {
+		t.Errorf("the contributor does not find the team's workspace:\n%s", body)
+	}
+	// Another team finds nothing.
+	outsider, _ := f.e.signedInBrowser("outsider@example.test", "192.0.2.183")
+	for _, q := range []string{"alpha", "bravo"} {
+		_, body = search(outsider, q)
+		for _, bad := range []string{q + "-status", "yard/" + q + "-web", f.alphaID, f.bravoID} {
+			if strings.Contains(body, bad) {
+				t.Errorf("another team's member finds %q", bad)
+			}
+		}
+		if !strings.Contains(body, "Nothing matches") {
+			t.Errorf("searching %s from another team finds something", q)
 		}
 	}
 }

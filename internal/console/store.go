@@ -356,6 +356,33 @@ CREATE TABLE backup_keys (
 ALTER TABLE accounts ADD COLUMN avatar_style TEXT NOT NULL DEFAULT 'initials';
 ALTER TABLE accounts ADD COLUMN avatar_colour TEXT NOT NULL DEFAULT 'neutral';
 `,
+	`
+-- Workspaces (installs) and ordered servers belong to a team; every member
+-- of the team sees them. From here on installs.account_id and
+-- orders.account_id mean "added by" (or "ordered by"): no access is decided
+-- by them. The tables are not rebuilt: accounts are never deleted (only
+-- turned off), and rebuilding installs, which other tables reference with
+-- ON DELETE CASCADE, could wipe their rows. So account_id keeps its
+-- constraint, and a future "delete account" must first move its installs.
+ALTER TABLE installs ADD COLUMN team_id INTEGER REFERENCES teams(id);
+ALTER TABLE orders   ADD COLUMN team_id INTEGER REFERENCES teams(id);
+-- An account that owns an install or order but is in no team gets a team of
+-- its own, as its admin (the rule invites already use).
+INSERT INTO teams (name, created_at)
+  SELECT 'pending-team:' || a.id, a.created_at FROM accounts a
+  WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+    AND (EXISTS (SELECT 1 FROM installs i WHERE i.account_id = a.id)
+      OR EXISTS (SELECT 1 FROM orders o WHERE o.account_id = a.id));
+INSERT INTO memberships (team_id, account_id, role, created_at)
+  SELECT t.id, CAST(substr(t.name, 14) AS INTEGER), 'admin', t.created_at
+  FROM teams t WHERE t.name LIKE 'pending-team:%';
+UPDATE teams SET name = (SELECT a.email FROM accounts a WHERE a.id = CAST(substr(teams.name, 14) AS INTEGER))
+  WHERE name LIKE 'pending-team:%';
+UPDATE installs SET team_id = (SELECT m.team_id FROM memberships m WHERE m.account_id = installs.account_id);
+UPDATE orders   SET team_id = (SELECT m.team_id FROM memberships m WHERE m.account_id = orders.account_id);
+CREATE INDEX installs_team ON installs(team_id);
+CREATE INDEX orders_team ON orders(team_id);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

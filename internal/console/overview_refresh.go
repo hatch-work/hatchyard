@@ -35,7 +35,7 @@ type stackRead struct {
 	Snap    *stackSnap
 	ReadAt  time.Time // when Snap was read; zero when never
 	Problem string    // why the newest try failed, "" when it did not
-	Own     bool      // the signed-in account's own install: its pages may be linked
+	Own     bool      // the viewer's team's install: its pages may be linked
 }
 
 // refreshTeam brings the team's stale stacks up to date, or waits for the
@@ -166,11 +166,11 @@ func (s *Server) readStackSafely(in *Install) (snap *stackSnap, problem *overvie
 
 // gatherOverview refreshes the team's stacks as above and returns them as
 // the cache now holds them.
-func (s *Server) gatherOverview(ctx context.Context, teamID int64, ins []Install, viewer int64) []stackRead {
+func (s *Server) gatherOverview(ctx context.Context, teamID int64, ins []Install) []stackRead {
 	s.refreshTeam(ctx, teamID, ins)
 	out := make([]stackRead, len(ins))
 	for i := range ins {
-		out[i] = stackRead{In: ins[i], Own: ins[i].AccountID == viewer}
+		out[i] = stackRead{In: ins[i], Own: ins[i].TeamID == teamID}
 		if c, err := s.store.OverviewCache(ins[i].ID); err == nil {
 			out[i].Snap, out[i].ReadAt, out[i].Problem = decodeSnap(c.Body), c.ReadAt, c.Problem
 		}

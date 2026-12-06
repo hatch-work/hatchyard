@@ -126,8 +126,9 @@ func TestOverviewRefreshGapAndDetachedRead(t *testing.T) {
 	}
 }
 
-// Removing an install, or its owner leaving the team, revokes its overview
-// key on the gateway; a revoke that fails is retried every tick.
+// Removing an install revokes its overview key on the gateway; a revoke
+// that fails is retried every tick. The member who added a stack leaving
+// the team revokes nothing: the stack stays with the team.
 func TestOverviewKeysRevokedOnRemoveLeaveAndRetried(t *testing.T) {
 	e := newInstallEnv(t)
 	now := e.clock.Now()
@@ -146,17 +147,17 @@ func TestOverviewKeysRevokedOnRemoveLeaveAndRetried(t *testing.T) {
 		t.Fatal("no overview keys")
 	}
 
-	// The developer leaves: their stack's key is revoked.
+	// The developer leaves: the stack they added stays, and so does its key.
 	tok := admin.csrf("/team")
 	if rec := admin.do("POST", "/team/members/"+itoa(devID)+"/remove", url.Values{"csrf": {tok}}); rec.Code != http.StatusOK {
 		t.Fatalf("remove member: %d", rec.Code)
 	}
-	if len(dg.revoked) != 1 || dg.revoked[0] != dg.overviewKeys[0].Name {
-		t.Fatalf("the leaver's overview key was not revoked: %v", dg.revoked)
+	if len(dg.revoked) != 0 {
+		t.Fatalf("the leaver's stack lost its overview key: %v", dg.revoked)
 	}
 	e.clock.Advance(time.Minute)
-	if body := admin.do("GET", "/", nil).Body.String(); strings.Contains(body, "devbox") {
-		t.Fatal("the leaver's stack is still on the overview")
+	if body := admin.do("GET", "/", nil).Body.String(); !strings.Contains(body, "devbox") {
+		t.Fatal("the stack the leaver added left the team's overview")
 	}
 
 	// The gateway fails the revoke on removal: queued, retried, done.
@@ -217,8 +218,10 @@ func TestOverviewShownURLAndCallTarget(t *testing.T) {
 	}
 }
 
-// Two members who added the same server with the same key see it once; a
-// gateway that only claims another's install id is a stack of its own.
+// Two members who added the same server with the same key (before
+// installs belonged to the team; the migration kept both rows) see it
+// once; a gateway that only claims another's install id is a stack of its
+// own.
 func TestOverviewDedupesByStackIdentity(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
@@ -229,12 +232,15 @@ func TestOverviewDedupesByStackIdentity(t *testing.T) {
 	admin := e.browser("192.0.2.74")
 	admin.mustSignIn("lead@example.test", "the lead's long password")
 	admin.mustAddInstall("Shared", g.URL(), gwKeyA)
-	dev, _ := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.75")
-	dev.mustAddInstall("Shared again", g.URL(), gwKeyA)
-	other, _ := joinTeam(t, admin, "other@example.test", "developer", "", "192.0.2.76")
-	other.mustAddInstall("Claims the same id", spoof.URL(), gwKeyB)
+	_, devID := joinTeam(t, admin, "dev@example.test", "developer", "", "192.0.2.75")
+	team := teamOf(t, e, devID)
+	seedLegacyInstall(t, e, team, devID, "Shared again", g)
+	_, otherID := joinTeam(t, admin, "other@example.test", "developer", "", "192.0.2.76")
+	seedLegacyInstall(t, e, team, otherID, "Claims the same id", spoof)
+	// The switcher lists every row the team can open; the overview's
+	// stacks are merged.
 	body := admin.do("GET", "/", nil).Body.String()
-	if !strings.Contains(body, "<strong>Shared</strong>") || strings.Contains(body, "Shared again") || !strings.Contains(body, "Claims the same id") {
+	if !strings.Contains(body, "<strong>Shared</strong>") || strings.Contains(body, "<strong>Shared again</strong>") || !strings.Contains(body, "<strong>Claims the same id</strong>") {
 		t.Fatal("the stacks were not told apart by address and key")
 	}
 }

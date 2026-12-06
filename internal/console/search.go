@@ -94,9 +94,9 @@ func (s *Server) searchFor(r *http.Request, q string) []searchGroup {
 	people := searchGroup{ID: "people", Title: "People"}
 	spaces := searchGroup{ID: "workspaces", Title: "Workspaces"}
 
-	// Only the person's own workspaces: the same query the hubs and the
+	// Only the team's workspaces: the same query the hubs and the
 	// switcher use, so nothing from a stack they cannot open is read.
-	ins, err := s.store.ListInstalls(st.account.ID)
+	ins, err := s.store.ListInstalls(st.member.TeamID)
 	if err != nil {
 		panic(err)
 	}

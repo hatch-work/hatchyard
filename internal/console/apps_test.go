@@ -21,8 +21,9 @@ func openAIKey(c string) url.Values {
 	return url.Values{"f_key": {"sk-test" + strings.Repeat(c, 30)}}
 }
 
-// appTeam is a team of three, each signed in with an install of the same
-// fake gateway.
+// appTeam is a team of three, each signed in, with one workspace of the
+// fake gateway that the admin added. devIn and conIn are that same
+// workspace, as the developer and the contributor open it.
 type appTeam struct {
 	e                     *testEnv
 	g                     *fakeGateway
@@ -41,8 +42,7 @@ func newAppTeam(t *testing.T) *appTeam {
 	f.dev, f.devID = joinTeam(t, f.admin, "dev@example.test", "developer", "", "192.0.2.111")
 	f.con, _ = joinTeam(t, f.admin, "con@example.test", "contributor", "30", "192.0.2.112")
 	f.adminIn = f.admin.mustAddInstall("Boss box", f.g.URL(), gwKeyA)
-	f.devIn = f.dev.mustAddInstall("Dev box", f.g.URL(), gwKeyA)
-	f.conIn = f.con.mustAddInstall("Con box", f.g.URL(), gwKeyA)
+	f.devIn, f.conIn = f.adminIn, f.adminIn
 	return f
 }
 
@@ -470,10 +470,11 @@ func TestAppPagesIsolation(t *testing.T) {
 	if code != http.StatusSeeOther {
 		t.Fatalf("install: %d", code)
 	}
-	// Another account's install id is a 404, whatever the app id.
+	// Another team's install id is a 404, whatever the app id.
+	outsider, _ := f.e.signedInBrowser("outsider@example.test", "192.0.2.119")
 	for _, p := range []string{"/installs/" + f.adminIn + "/apps", "/installs/" + f.adminIn + "/apps/" + appID, "/installs/" + f.adminIn + "/apps/new?recipe=uptime-kuma"} {
-		if rec := f.dev.do("GET", p, nil); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "Boss box") {
-			t.Errorf("developer GET %s: %d", p, rec.Code)
+		if rec := outsider.do("GET", p, nil); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "Boss box") {
+			t.Errorf("another team's member GET %s: %d", p, rec.Code)
 		}
 	}
 	// Unknown and malformed app ids on one's own install are 404 too.

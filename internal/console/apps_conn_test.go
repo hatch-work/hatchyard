@@ -13,7 +13,10 @@ import (
 // N1: a gateway reports its stack id itself. A member who adds a fake
 // gateway claiming the team's real stack id, and serving the same app id,
 // gets no credential value and changes no row: the app belongs to the
-// connection (address and operator key) it was made through.
+// connection (address and operator key) it was made through. Adding it is
+// refused now (the team already has that stack id); the fake row here is
+// one added before workspaces belonged to the team, which the migration
+// kept.
 func TestFakeGatewayClaimingTheStackGetsNothing(t *testing.T) {
 	f := newAppTeam(t)
 	bossKey := openAIKey("Z")
@@ -25,8 +28,11 @@ func TestFakeGatewayClaimingTheStackGetsNothing(t *testing.T) {
 	fake := newFakeGateway(t, gwKeyB, gwInstallID) // same stack id, another server and key
 	fake.apps = []gateway.App{f.g.apps[0]}
 	fake.apps[0].State, fake.apps[0].Placed = "running", true
-	dev2, _ := joinTeam(t, f.admin, "dev2@example.test", "developer", "", "192.0.2.130")
-	fakeIn := dev2.mustAddInstall("Looks like the box", fake.URL(), gwKeyB)
+	dev2, dev2ID := joinTeam(t, f.admin, "dev2@example.test", "developer", "", "192.0.2.130")
+	if rec := dev2.addInstall("Looks like the box", fake.URL(), gwKeyB); rec.Code != http.StatusConflict {
+		t.Fatalf("adding a second connection to the team's stack: %d", rec.Code)
+	}
+	fakeIn := seedLegacyInstall(t, f.e, team, dev2ID, "Looks like the box", fake)
 
 	page := dev2.do("GET", "/installs/"+fakeIn+"/apps/"+appID, nil)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "another connection to this workspace") || strings.Contains(page.Body.String(), "Update credentials") {

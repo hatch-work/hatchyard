@@ -63,8 +63,8 @@ func domainInstallAt(t *testing.T, e *testEnv, acct int64, id, host string, g *f
 		t.Fatal(err)
 	}
 	port := g.URL()[strings.LastIndex(g.URL(), ":"):]
-	if err := e.store.CreateInstall(Install{ID: id, AccountID: acct, Name: "Domain box", URL: "http://" + host + port,
-		InstallID: gwInstallID, SealedKey: sealed, CreatedAt: e.clock.Now(), PinIP: "127.0.0.1"}); err != nil {
+	if err := e.store.CreateInstall(Install{ID: id, TeamID: teamOf(t, e, acct), AccountID: acct, Name: "Domain box", URL: "http://" + host + port,
+		InstallID: g.installID, SealedKey: sealed, CreatedAt: e.clock.Now(), PinIP: "127.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -124,9 +124,9 @@ func TestOverviewStackListsToolLinks(t *testing.T) {
 	}
 }
 
-// A teammate's overview lists the owner's stack, but its tool links only
-// work for the owner, so only the owner is given them.
-func TestOverviewToolLinksOnlyOnYourOwnStack(t *testing.T) {
+// The stack is the team's: a teammate's overview lists it with the same
+// tool links as the member who added it, and the links open.
+func TestOverviewToolLinksForEveryTeamMember(t *testing.T) {
 	e := newInstallEnv(t)
 	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
 	acct := e.addAccount("own@example.test", "a long test password", false)
@@ -143,8 +143,11 @@ func TestOverviewToolLinksOnlyOnYourOwnStack(t *testing.T) {
 	if !strings.Contains(body, "yard/alpha-web") {
 		t.Fatal("the teammate does not see the team's stack")
 	}
-	if strings.Contains(body, "/open/") {
-		t.Error("the teammate is offered tool links that would 404")
+	if !strings.Contains(body, "/installs/"+id+"/open/gitea") {
+		t.Error("the teammate is not offered the team stack's tool links")
+	}
+	if rec := dev.do("GET", "/installs/"+id+"/open/gitea", nil); rec.Code == http.StatusNotFound {
+		t.Error("the teammate's tool link is a 404")
 	}
 }
 

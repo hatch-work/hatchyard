@@ -33,7 +33,7 @@ func healthEnv(t *testing.T) (*testEnv, *browser) {
 func seedOrder(t *testing.T, e *testEnv, acct int64, id, name, state string, age time.Duration) {
 	t.Helper()
 	at := e.clock.Now().Add(-age)
-	o := Order{ID: id, AccountID: acct, Name: name, State: state, TokenHash: "hash-" + id, TokenExpiresAt: at.Add(2 * time.Hour),
+	o := Order{ID: id, TeamID: teamOf(t, e, acct), AccountID: acct, Name: name, State: state, TokenHash: "hash-" + id, TokenExpiresAt: at.Add(2 * time.Hour),
 		Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", CreatedAt: at}
 	if err := e.store.CreateOrder(o, orderLimits{99, 99, 99, 99}); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func seedInstall(t *testing.T, e *testEnv, acct int64, id, name string, g *fakeG
 	if g != nil {
 		url = g.URL()
 	}
-	if err := e.store.CreateInstall(Install{ID: id, AccountID: acct, Name: name, URL: url,
+	if err := e.store.CreateInstall(Install{ID: id, TeamID: teamOf(t, e, acct), AccountID: acct, Name: name, URL: url,
 		InstallID: id, SealedKey: sealed, CreatedAt: e.clock.Now(), PinIP: pinIP}); err != nil {
 		t.Fatal(err)
 	}
