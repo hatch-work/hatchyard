@@ -821,6 +821,9 @@ func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
 
 // page is what every template sees.
 type page struct {
+	// Teams and TeamID are the order form's team choice.
+	Teams   []Team
+	TeamID  int64
 	Title   string
 	Account *Account
 	CSRF    string

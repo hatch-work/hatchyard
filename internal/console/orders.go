@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,7 @@ type orderRow struct {
 	Size      string
 	DropletID int64
 	Email     string // admin page only
+	Team      string // the team whose workspace it is
 }
 
 func orderRowOf(o Order) orderRow {
@@ -221,24 +223,56 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
-	s.renderOrderNew(w, r, http.StatusOK, "", "")
+	s.renderOrderNew(w, r, http.StatusOK, "", "", stateOf(r).member.TeamID)
 }
 
-func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string) {
+func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string, teamID int64) {
 	st := stateOf(r)
-	p := page{Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
+	teams, err := s.store.AllTeams()
+	if err != nil {
+		panic(err)
+	}
+	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
 	s.render(w, status, "server_new", p)
 }
 
+// orderTeam is the id of the team the form chose, or 0 when the value is
+// not the id of a team that exists.
+func (s *Server) orderTeam(raw string) (int64, error) {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, nil
+	}
+	teams, err := s.store.AllTeams()
+	if err != nil {
+		return 0, err
+	}
+	for _, t := range teams {
+		if t.ID == id {
+			return id, nil
+		}
+	}
+	return 0, nil
+}
+
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	rawName := strings.TrimSpace(r.PostForm.Get("name"))
-	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName) }
+	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, st.member.TeamID) }
 	if s.provision == nil {
 		again(http.StatusServiceUnavailable, orderingOff)
+		return
+	}
+	// The team comes first: nothing is created for one that does not exist.
+	teamID, err := s.orderTeam(r.PostForm.Get("team"))
+	if err != nil {
+		panic(err)
+	}
+	if teamID == 0 {
+		s.renderOrderNew(w, r, http.StatusBadRequest, "Choose a team for this workspace", rawName, st.member.TeamID)
 		return
 	}
 	name, ok := cleanName(rawName)
@@ -271,7 +305,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	now := s.now()
-	o := Order{ID: id, TeamID: st.member.TeamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
+	o := Order{ID: id, TeamID: teamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
 		Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now}
 	var limit *errOrderLimit
 	if err := s.store.CreateOrder(o, s.orderLimits()); errors.As(err, &limit) {
@@ -344,6 +378,13 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	st := stateOf(r)
 	s.expireOrder(r.Context(), o)
 	row := orderRowOf(*o)
+	if teams, err := s.store.AllTeams(); err == nil {
+		for _, t := range teams {
+			if t.ID == o.TeamID {
+				row.Team = t.Name
+			}
+		}
+	}
 	s.render(w, http.StatusOK, "server", page{Title: o.Name, Account: st.account, CSRF: st.session.CSRF, Order: &row, Refresh: row.Waiting})
 }
 

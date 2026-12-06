@@ -161,7 +161,7 @@ var orderLink = regexp.MustCompile(`^/servers/([0-9a-f]{32})$`)
 func (b *browser) mustOrder(name string) string {
 	b.e.t.Helper()
 	tok := b.csrf("/servers/new")
-	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {name}})
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {name}})
 	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
 	if rec.Code != http.StatusSeeOther || m == nil {
 		b.e.t.Fatalf("order: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
@@ -455,7 +455,7 @@ func TestOrderingOffExplainsAndOrdersNothing(t *testing.T) {
 		}
 	}
 	tok := b.csrf("/account")
-	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"x"}}); rec.Code != http.StatusServiceUnavailable {
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {"1"}, "name": {"x"}}); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("order with ordering off: %d", rec.Code)
 	}
 	if n, _ := e.store.CountLiveOrders(acct); n != 0 || e.do.createdCount() != 0 {
@@ -483,12 +483,12 @@ func TestOrderLimitsPerAccount(t *testing.T) {
 	tok := b.csrf("/servers/new")
 	// A bad name is refused before any limit counts it.
 	for i := 0; i < 8; i++ {
-		if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {""}}); rec.Code != http.StatusBadRequest {
+		if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {""}}); rec.Code != http.StatusBadRequest {
 			t.Fatalf("empty name: %d", rec.Code)
 		}
 	}
 	ids := []string{b.mustOrder("One"), b.mustOrder("Two"), b.mustOrder("Three")}
-	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Four"}}); rec.Code != http.StatusConflict {
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {"Four"}}); rec.Code != http.StatusConflict {
 		t.Fatalf("a fourth live server: %d", rec.Code)
 	}
 	// Deleting makes room, but only 5 orders an hour.
@@ -501,7 +501,7 @@ func TestOrderLimitsPerAccount(t *testing.T) {
 	}
 	b.mustOrder("Four")
 	b.mustOrder("Five")
-	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Six"}}); rec.Code != http.StatusTooManyRequests {
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {"Six"}}); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("sixth order in an hour: %d", rec.Code)
 	}
 	// The hourly count lives in the database: a restarted console (a new
@@ -512,7 +512,7 @@ func TestOrderLimitsPerAccount(t *testing.T) {
 	}
 	srv2.params = cheapParams
 	e.h = srv2.Handler()
-	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Six"}}); rec.Code != http.StatusTooManyRequests {
+	if rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {"Six"}}); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("sixth order after a restart: %d", rec.Code)
 	}
 	e.clock.Advance(time.Hour + time.Minute)
@@ -533,14 +533,14 @@ func TestOrderLimitsAcrossAccounts(t *testing.T) {
 	a.mustOrder("A one")
 	b.mustOrder("B one")
 	tok := b.csrf("/servers/new")
-	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"B two"}})
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {"B two"}})
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "cannot take more server orders") {
 		t.Fatalf("over the global server cap: %d", rec.Code)
 	}
 	e.srv.provision.MaxServers = 100
 	e.srv.provision.MaxOrdersPerHour = 3
 	b.mustOrder("B two")
-	if rec := a.do("POST", "/servers", url.Values{"csrf": {a.csrf("/servers/new")}, "name": {"A two"}}); rec.Code != http.StatusServiceUnavailable {
+	if rec := a.do("POST", "/servers", url.Values{"csrf": {a.csrf("/servers/new")}, "team": {"1"}, "name": {"A two"}}); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("over the global hourly cap: %d", rec.Code)
 	}
 	if e.do.createdCount() != 3 {
@@ -561,6 +561,7 @@ func TestParallelOrdersStayWithinTheCaps(t *testing.T) {
 			e.srv.provision.MaxServers = tc.maxServers
 			b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.83")
 			tok := b.csrf("/servers/new")
+			team := b.ownTeamOption()
 			session := b.cookies[sessionCookie].Value
 			var wg sync.WaitGroup
 			codes := make([]int, 5)
@@ -568,7 +569,7 @@ func TestParallelOrdersStayWithinTheCaps(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					form := url.Values{"csrf": {tok}, "name": {"Parallel"}}
+					form := url.Values{"csrf": {tok}, "team": {team}, "name": {"Parallel"}}
 					req := httptest.NewRequest("POST", testPublicURL+"/servers", strings.NewReader(form.Encode()))
 					req.RemoteAddr = "192.0.2.83:40000"
 					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

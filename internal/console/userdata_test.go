@@ -237,7 +237,7 @@ func TestOrderSentryDSNIsTheCustomersOnly(t *testing.T) {
 	}
 
 	tok := b.csrf("/servers/new")
-	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Reporting"}, "sentry_dsn": {" " + testDSN + " "}})
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {"Reporting"}, "sentry_dsn": {" " + testDSN + " "}})
 	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
 	if rec.Code != http.StatusSeeOther || m == nil {
 		t.Fatalf("order with a DSN: %d", rec.Code)
@@ -249,7 +249,7 @@ func TestOrderSentryDSNIsTheCustomersOnly(t *testing.T) {
 
 	for _, bad := range []string{"http://abc123@o1.ingest.example.com/42", "https://abc123@o1.example.com/42'; rm -rf /", "not a dsn"} {
 		tok := b.csrf("/servers/new")
-		rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Bad"}, "sentry_dsn": {bad}})
+		rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "team": {b.ownTeamOption()}, "name": {"Bad"}, "sentry_dsn": {bad}})
 		if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "abc123") {
 			t.Fatalf("bad DSN %q: %d", bad, rec.Code)
 		}

@@ -151,11 +151,12 @@ func TestDeleteWhileTheDropletIsBeingCreated(t *testing.T) {
 			e := newOrderEnv(t)
 			b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.93")
 			e.do.started, e.do.release = make(chan struct{}), make(chan struct{})
+			team := b.ownTeamOption()
 			tok := b.csrf("/servers/new")
 			session := b.cookies[sessionCookie].Value
 			done := make(chan int)
 			go func() {
-				form := url.Values{"csrf": {tok}, "name": {"Hasty"}}
+				form := url.Values{"csrf": {tok}, "team": {team}, "name": {"Hasty"}}
 				req := httptest.NewRequest("POST", testPublicURL+"/servers", strings.NewReader(form.Encode()))
 				req.RemoteAddr = "192.0.2.93:40000"
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

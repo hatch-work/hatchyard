@@ -3,6 +3,7 @@
 {{define "content"}}{{with .Order}}<section class="card card-narrow">
   <dl class="meta">
     <dt>State</dt><dd><strong>{{.Status}}</strong></dd>
+    {{if .Team}}<dt>Team</dt><dd>{{.Team}}</dd>{{end}}
     <dt>Ordered</dt><dd>{{.Created}}</dd>
     <dt>Size</dt><dd>{{.Size}} in {{.Region}}</dd>
   </dl>

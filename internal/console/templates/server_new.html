@@ -12,6 +12,13 @@
     <p class="help">What your team calls this server, such as Production.</p>
   </div>
   <div class="field">
+    <label for="server-team">Workspace for team</label>
+    <select id="server-team" name="team" required>{{$sel := .TeamID}}{{range .Teams}}
+      <option value="{{.ID}}"{{if eq .ID $sel}} selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <p class="help">The team whose members will see this workspace.</p>
+  </div>
+  <div class="field">
     <label for="sentry-dsn">Your Sentry DSN (optional)</label>
     <input id="sentry-dsn" name="sentry_dsn" maxlength="512" autocomplete="off" spellcheck="false" inputmode="url">
     <p class="help">To get this server's error reports in your own Sentry project, paste its DSN. Leave it empty and the server sends error reports nowhere. Reports never include your data or secrets.</p>

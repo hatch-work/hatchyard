@@ -34,6 +34,27 @@ type Team struct {
 	CreatedAt time.Time
 }
 
+// AllTeams lists every team, ordered by name, then id. Only site admins
+// reach the pages that use it.
+func (s *Store) AllTeams() ([]Team, error) {
+	rows, err := s.db.Query(`SELECT id, name, created_at FROM teams ORDER BY name, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Team
+	for rows.Next() {
+		var t Team
+		var created string
+		if err := rows.Scan(&t.ID, &t.Name, &created); err != nil {
+			return nil, err
+		}
+		t.CreatedAt = parseTS(created)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // Membership is an account's place in a team.
 type Membership struct {
 	TeamID    int64
