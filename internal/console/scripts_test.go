@@ -3,6 +3,7 @@ package console
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -69,5 +70,106 @@ func TestCSPAllowsOnlySelfScripts(t *testing.T) {
 	}
 	if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
 		t.Error("csp allows unsafe script")
+	}
+}
+
+// jsLiterals returns the string literals of a script: "…", '…' and `…`,
+// skipping // and /* */ comments. It knows nothing of regular expression
+// literals, so the scripts do not use them.
+func jsLiterals(src string) []string {
+	var out []string
+	for i := 0; i < len(src); i++ {
+		switch c := src[i]; {
+		case c == '/' && strings.HasPrefix(src[i:], "//"):
+			j := strings.IndexByte(src[i:], '\n')
+			if j < 0 {
+				return out
+			}
+			i += j
+		case c == '/' && strings.HasPrefix(src[i:], "/*"):
+			j := strings.Index(src[i+2:], "*/")
+			if j < 0 {
+				return out
+			}
+			i += j + 3
+		case c == '"' || c == '\'' || c == '`':
+			var b strings.Builder
+			j := i + 1
+			for ; j < len(src) && src[j] != c; j++ {
+				if src[j] == '\\' && j+1 < len(src) {
+					j++
+				}
+				b.WriteByte(src[j])
+			}
+			out = append(out, b.String())
+			i = j
+		}
+	}
+	return out
+}
+
+// marketJSFault is the first rule the script src breaks, or "".
+func marketJSFault(src string) string {
+	for _, bad := range []string{"eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML",
+		"document.write", "srcdoc", "://", "javascript:", "setTimeout(\"", "setTimeout('", "setInterval("} {
+		if strings.Contains(src, bad) {
+			return "uses " + bad
+		}
+	}
+	for _, s := range jsLiterals(src) {
+		t := strings.TrimSpace(s)
+		if (strings.HasPrefix(t, "/") || strings.HasPrefix(t, "\\") || strings.Contains(strings.ToLower(t), "http")) &&
+			(t != "/marketplace" && !strings.HasPrefix(t, "/marketplace?")) {
+			return "has the address " + strconv.Quote(s)
+		}
+	}
+	return ""
+}
+
+// The scripts swap only server-rendered HTML, through DOMParser, and fetch
+// only the marketplace on this origin.
+func TestMarketJSRules(t *testing.T) {
+	for _, n := range []string{"market.js", "field.js"} {
+		b, err := scriptFS.ReadFile("static/" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := marketJSFault(string(b)); f != "" {
+			t.Errorf("%s %s", n, f)
+		}
+	}
+	for _, bad := range []string{`x.innerHTML = s`, `x.outerHTML = s`, `x.insertAdjacentHTML("beforeend", s)`, `eval(s)`,
+		`new Function(s)`, `document.write(s)`, `fetch("http://example.test/")`, `fetch("//example.test/")`,
+		`fetch('/admin')`, "fetch(`/api`)", `const u = "/marketplacex"`, `setTimeout("go()", 1)`} {
+		if marketJSFault(bad) == "" {
+			t.Errorf("accepts %s", bad)
+		}
+	}
+	for _, good := range []string{`fetch("/marketplace?" + p)`, `if (u.pathname !== "/marketplace") return`,
+		"// a comment that isn't a string\nconst a = \"x\"", `/* it's fine */ const b = 'y'`} {
+		if f := marketJSFault(good); f != "" {
+			t.Errorf("rejects %s: %s", good, f)
+		}
+	}
+}
+
+// The marketplace page loads market.js and has a polite live region for the
+// result count.
+func TestMarketPageLoadsScript(t *testing.T) {
+	e := fakeEnv(t, fakeEntries(10))
+	body := e.browser("192.0.2.81").do("GET", "/marketplace", nil).Body.String()
+	if !strings.Contains(body, `<script src="`+scriptURL("market.js")+`" defer></script>`) {
+		t.Error("the page does not load market.js")
+	}
+	if !strings.Contains(body, `<p class="sr-only" aria-live="polite" data-live></p>`) {
+		t.Error("the page has no live region")
+	}
+	for _, hook := range []string{`<form class="mkt-sbox" method="get" action="/marketplace" role="search" data-search>`, `id="mkt-q"`, "data-rail", "data-grid"} {
+		if !strings.Contains(body, hook) {
+			t.Errorf("the page has no %s", hook)
+		}
+	}
+	if !allowedScriptTag(body) {
+		t.Error("the page has a script tag other than the first-party scripts")
 	}
 }
