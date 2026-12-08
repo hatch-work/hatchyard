@@ -42,7 +42,7 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_MASTER_KEY_FILE", filepath.Join(dir, "console-master.key"))
 	t.Setenv("HATCHYARD_CONSOLE_PUBLIC_URL", "https://console.example.test")
 	t.Setenv("HATCHYARD_CONSOLE_ADMIN_EMAIL", "admin@example.test")
-	t.Setenv("HATCHYARD_CONSOLE_LISTEN", "")
+	t.Setenv("HATCHYARD_CONSOLE_LISTEN", "127.0.0.1:0") // never every interface: Windows asks to allow it
 	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY", "")
 	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("PORT", "")
