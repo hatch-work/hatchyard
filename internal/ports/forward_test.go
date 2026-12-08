@@ -65,7 +65,12 @@ func testForwarder(t *testing.T, routes map[string]string) (*Forwarder, string) 
 		TablePath: path,
 		Log:       func(s string) { t.Log(s) },
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			to, ok := routes[addr]
+			// Cluster names are dialed absolute, with a trailing dot.
+			host, port, _ := net.SplitHostPort(addr)
+			if !strings.HasSuffix(host, ".") {
+				return nil, fmt.Errorf("%s was not dialed with a trailing dot", addr)
+			}
+			to, ok := routes[net.JoinHostPort(strings.TrimSuffix(host, "."), port)]
 			if !ok {
 				return nil, fmt.Errorf("no route to %s", addr)
 			}
@@ -200,7 +205,7 @@ func TestForwarderSendsTheClientAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	pl := NewProxyListener(ln, 2*time.Second)
+	pl := NewProxyListener(ln, ProxyOptions{HeaderTimeout: 2 * time.Second})
 	defer pl.Close()
 	got := make(chan string, 1)
 	go func() {
@@ -239,10 +244,9 @@ func TestProxyListenerDropsConnectionsWithoutTheLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl := NewProxyListener(ln, 300*time.Millisecond)
-	defer pl.Close()
 	reasons := make(chan error, 4)
-	pl.OnRefused = func(err error) { reasons <- err }
+	pl := NewProxyListener(ln, ProxyOptions{HeaderTimeout: 300 * time.Millisecond, OnRefused: func(err error) { reasons <- err }})
+	defer pl.Close()
 	for _, first := range []string{"GET / HTTP/1.1\r\n", "PROXY UNKNOWN\r\n", "PROXY TCP4 1.2.3 192.0.2.2 1 2\r\n", ""} {
 		c, err := net.Dial("tcp", ln.Addr().String())
 		if err != nil {

@@ -23,6 +23,9 @@ const (
 	// DefaultMaxConns bounds the connections open at once, all doors
 	// together.
 	DefaultMaxConns = 4096
+	// DefaultMaxPerSource bounds the connections one address may hold open
+	// at once (the server itself is not limited).
+	DefaultMaxPerSource = 64
 	// dialTimeout bounds the connection to the Service behind a door.
 	dialTimeout = 10 * time.Second
 )
@@ -38,21 +41,26 @@ type Forwarder struct {
 	Poll time.Duration
 	// MaxConns bounds open connections; 0 means DefaultMaxConns.
 	MaxConns int
+	// MaxPerSource bounds open connections per source address; 0 means
+	// DefaultMaxPerSource. Loopback sources are not limited.
+	MaxPerSource int
 	// Log is told what changes and what fails; nil discards it.
 	Log func(string)
 	// Dial connects to a target; nil means a plain TCP dial. Tests point
 	// the cluster names at local servers.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
-	mu       sync.Mutex
-	doors    map[int]*door
-	lastErr  string
-	sem      chan struct{}
-	semOnce  sync.Once
-	conns    sync.WaitGroup
-	closed   bool
-	closeCtx context.Context
-	cancel   context.CancelFunc
+	mu        sync.Mutex
+	doors     map[int]*door
+	srcMu     sync.Mutex
+	perSource map[string]int
+	lastErr   string
+	sem       chan struct{}
+	semOnce   sync.Once
+	conns     sync.WaitGroup
+	closed    bool
+	closeCtx  context.Context
+	cancel    context.CancelFunc
 }
 
 // door is one open port.
@@ -210,22 +218,30 @@ func (f *Forwarder) Close() {
 
 func (f *Forwarder) serve(d *door) {
 	defer close(d.done)
+	var wait time.Duration
 	for {
 		c, err := d.ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
-			return
+			// Out of file descriptors, or any other passing trouble:
+			// wait and try again, as net/http does, so the door stays open.
+			wait = acceptBackoff(wait)
+			f.log("port %s: accepting a connection failed (%v); trying again in %s", d.ln.Addr(), err, wait)
+			time.Sleep(wait)
+			continue
+		}
+		wait = 0
+		src := sourceIP(c.RemoteAddr())
+		if !f.takeSource(src) {
+			c.Close()
+			continue
 		}
 		select {
 		case f.sem <- struct{}{}:
 		default:
+			f.dropSource(src)
 			c.Close()
 			continue
 		}
@@ -234,8 +250,65 @@ func (f *Forwarder) serve(d *door) {
 		go func() {
 			defer f.conns.Done()
 			defer func() { <-f.sem }()
+			defer f.dropSource(src)
 			f.forward(c, e)
 		}()
+	}
+}
+
+// acceptBackoff is the next wait after a failed Accept: 5 ms, doubling up
+// to a second.
+func acceptBackoff(prev time.Duration) time.Duration {
+	if prev == 0 {
+		return 5 * time.Millisecond
+	}
+	if prev *= 2; prev > time.Second {
+		return time.Second
+	}
+	return prev
+}
+
+// sourceIP is a connection's source address, or nil.
+func sourceIP(a net.Addr) net.IP {
+	if t, ok := a.(*net.TCPAddr); ok {
+		return t.IP
+	}
+	return nil
+}
+
+// takeSource counts a connection from src, refusing it when src already
+// has MaxPerSource open. Connections from the server itself (an SSH
+// tunnel, a reverse proxy) are not counted: they carry many people.
+func (f *Forwarder) takeSource(src net.IP) bool {
+	if src == nil || src.IsLoopback() {
+		return true
+	}
+	limit := f.MaxPerSource
+	if limit <= 0 {
+		limit = DefaultMaxPerSource
+	}
+	k := src.String()
+	f.srcMu.Lock()
+	defer f.srcMu.Unlock()
+	if f.perSource == nil {
+		f.perSource = map[string]int{}
+	}
+	if f.perSource[k] >= limit {
+		return false
+	}
+	f.perSource[k]++
+	return true
+}
+
+func (f *Forwarder) dropSource(src net.IP) {
+	if src == nil || src.IsLoopback() {
+		return
+	}
+	k := src.String()
+	f.srcMu.Lock()
+	defer f.srcMu.Unlock()
+	if f.perSource[k]--; f.perSource[k] <= 0 {
+		delete(f.perSource, k)
 	}
 }
 
@@ -247,7 +320,7 @@ func (f *Forwarder) forward(c net.Conn, e Entry) {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
-	up, err := dial(ctx, "tcp", e.Target)
+	up, err := dial(ctx, "tcp", DialAddress(e.Target))
 	cancel()
 	if err != nil {
 		f.log("port %d: could not reach %s: %v", e.Port, e.Target, err)

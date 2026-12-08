@@ -47,7 +47,9 @@ const (
 	gatewayAgentKey     = "agent-key-sha256"
 	gatewayPort         = 8080
 	// gatewaySetupPort is the setup proxy's own listener in IP mode.
-	gatewaySetupPort   = 8081
+	gatewaySetupPort = 8081
+	// gatewaySetupPolicy keeps pods off the setup port in IP mode.
+	gatewaySetupPolicy = "hatchyard-setup-port"
 	gatewayUser        = 65532
 	gatewayMasterBytes = 32
 	gatewayKeyBytes    = 32
@@ -255,6 +257,11 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			corev1.EnvVar{Name: "HATCHYARD_IP", Value: o.IP},
 			corev1.EnvVar{Name: "HATCHYARD_SETUP_LISTEN", Value: fmt.Sprintf(":%d", gatewaySetupPort)},
 			corev1.EnvVar{Name: "HATCHYARD_SETUP_URL", Value: ports.DoorURL(bind, ports.SetupPort)},
+			// The server's address: the setup listener takes PROXY lines
+			// only from the forwarder, which connects from the server.
+			corev1.EnvVar{Name: "HATCHYARD_NODE_IP", ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.hostIP"},
+			}},
 		)
 		container.Ports = append(container.Ports, corev1.ContainerPort{Name: "setup", ContainerPort: gatewaySetupPort, Protocol: corev1.ProtocolTCP})
 	}
@@ -312,7 +319,24 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
 			Name: "setup", Port: gatewaySetupPort, TargetPort: intstr.FromInt32(gatewaySetupPort), Protocol: corev1.ProtocolTCP,
 		})
-		objs := []any{ns, sa, role, binding, pvc, cm, dep, svc}
+		// Pods may reach the gateway's API port, and nothing else: the
+		// setup port is for the forwarder alone. It runs on the server's
+		// own network, and k3s's policy controller always lets the server
+		// reach its pods, so it needs no rule here.
+		policy := &networkingv1.NetworkPolicy{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+			ObjectMeta: objMeta(gatewaySetupPolicy, gatewayNamespace),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": gatewayName}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					Ports: []networkingv1.NetworkPolicyPort{{
+						Protocol: ptr(corev1.ProtocolTCP), Port: ptr(intstr.FromInt32(gatewayPort)),
+					}},
+				}},
+			},
+		}
+		objs := []any{ns, sa, role, binding, pvc, cm, dep, svc, policy}
 		return append(objs, portsObjects(o.Image, config.BindIP(config.ModeIP, o.IP, o.Listen))...), nil
 	}
 

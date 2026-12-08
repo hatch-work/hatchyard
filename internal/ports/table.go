@@ -123,7 +123,32 @@ func checkTarget(t string) error {
 	if len(parts) != 2 || !labelRe.MatchString(parts[0]) || !labelRe.MatchString(parts[1]) {
 		return fmt.Errorf("the target %q is not a Service inside the cluster (<service>.<namespace>%s)", t, clusterSuffix)
 	}
+	svc, ns := parts[0], parts[1]
+	if ns == "default" || strings.HasPrefix(ns, "kube-") || ns == Namespace || ns == "hatchyard-backups" {
+		return fmt.Errorf("the target %q is in namespace %s, which Hatchyard or Kubernetes keeps for itself", t, ns)
+	}
+	// In the gateway's own namespace only the gateway's Service, on its
+	// API and setup ports, may be a door.
+	if ns == gatewayNamespace && (svc != gatewayNamespace || (n != 80 && n != 8081)) {
+		return fmt.Errorf("the target %q is not one of the gateway's doors", t)
+	}
 	return nil
+}
+
+// gatewayNamespace is where the gateway and its Service (also named
+// hatchyard) run.
+const gatewayNamespace = "hatchyard"
+
+// DialAddress is the address the forwarder dials for a target: the
+// cluster name with a trailing dot, so it is never tried under the
+// server's own DNS search domains (where a wildcard record could answer
+// with an address outside the cluster).
+func DialAddress(target string) string {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || strings.HasSuffix(host, ".") {
+		return target
+	}
+	return net.JoinHostPort(host+".", port)
 }
 
 // ServiceTarget is the target for port on Service svc in namespace ns.

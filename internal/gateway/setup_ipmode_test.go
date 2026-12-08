@@ -35,7 +35,7 @@ func newIPSetup(t *testing.T) *ipSetup {
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: h.g.SetupHandler(), ReadHeaderTimeout: 5 * time.Second}
-	go srv.Serve(ports.NewProxyListener(ln, 2*time.Second))
+	go srv.Serve(ports.NewProxyListener(ln, ports.ProxyOptions{HeaderTimeout: 2 * time.Second}))
 	t.Cleanup(func() { srv.Close() })
 	return &ipSetup{setupHarness: h, addr: ln.Addr().String(), id: id}
 }

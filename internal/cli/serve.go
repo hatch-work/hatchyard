@@ -158,7 +158,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	// The server's own errors go through obs too, at Warn: they are about a
 	// connection (a bad TLS handshake, say), not a failure of ours.
 	srv := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second,
-		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
+		IdleTimeout: 60 * time.Second,
+		ErrorLog:    slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
 	fmt.Fprintf(io.Stderr, "hatchyard gateway listening on %s\n", ln.Addr())
 	errc := make(chan error, 2)
 	// IP mode: the setup proxy on a listener of its own. Every connection
@@ -171,9 +172,16 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			ln.Close()
 			return fail(io, fmt.Errorf("could not listen on %s for the setup proxy: %v", *setupListen, err))
 		}
-		pl := ports.NewProxyListener(sln, 5*time.Second)
+		// Only the forwarder may name a client: it reaches this pod from
+		// the server itself. Any other peer (another pod) is closed unread.
+		pl := ports.NewProxyListener(sln, ports.ProxyOptions{
+			HeaderTimeout: 5 * time.Second,
+			AllowPeer:     ports.NodePeers(os.Getenv("HATCHYARD_NODE_IP"), ports.ReadRoutes()),
+			OnRefused:     func(err error) { logger.Warn("setup proxy: " + err.Error()) },
+		})
 		setupSrv = &http.Server{Handler: g.SetupHandler(), ReadHeaderTimeout: 10 * time.Second,
-			ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
+			IdleTimeout: 60 * time.Second,
+			ErrorLog:    slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
 		fmt.Fprintf(io.Stderr, "hatchyard setup proxy listening on %s\n", sln.Addr())
 		go func() { errc <- setupSrv.Serve(pl) }()
 	}

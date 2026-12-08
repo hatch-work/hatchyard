@@ -24,16 +24,16 @@ const loopbackWait = 90 * time.Second
 
 // ErrNoLoopbackGuard is the plain reason up gives when the guard is missing.
 var ErrNoLoopbackGuard = errors.New("Hatchyard keeps its ports on 127.0.0.1, which is only safe while this server drops traffic for 127.0.0.0/8 that comes from other machines. " +
-	"Here that traffic is let in (net.ipv4.conf.*.route_localnet is 1) and no firewall rule drops it (kube-proxy's \"block incoming localnet connections\" rule is missing), so another machine on the same network could reach those ports. " +
+	"Here that traffic is let in (net.ipv4.conf.*.route_localnet is 1), and no firewall rule was found that surely drops it (kube-proxy's \"block incoming localnet connections\" rule is missing, narrowed, or comes after a rule that accepts everything), so another machine on the same network could reach those ports. " +
 	"Nothing was installed. Add the rule with: sudo iptables -I INPUT ! -s 127.0.0.0/8 -d 127.0.0.0/8 -j DROP, or turn route_localnet off, then run again")
 
 // loopbackProbe reads what the check needs. Tests replace each part.
 type loopbackProbe struct {
 	glob     func(pattern string) ([]string, error)
 	readFile func(path string) ([]byte, error)
-	// rules is the filter table as iptables-save writes it, from every
+	// rules is the filter table as iptables-save writes it, once for each
 	// iptables variant found (k3s may use the legacy or the nft one).
-	rules func(ctx context.Context) (string, error)
+	rules func(ctx context.Context) ([]string, error)
 }
 
 func defaultLoopbackProbe() loopbackProbe {
@@ -44,9 +44,8 @@ func defaultLoopbackProbe() loopbackProbe {
 // names, never built from input.
 var iptablesSavers = []string{"iptables-save", "iptables-legacy-save", "iptables-nft-save", "/var/lib/rancher/k3s/data/current/bin/aux/iptables-save"}
 
-func iptablesRules(ctx context.Context) (string, error) {
-	var out strings.Builder
-	found := false
+func iptablesRules(ctx context.Context) ([]string, error) {
+	var out []string
 	for _, name := range iptablesSavers {
 		path, err := exec.LookPath(name)
 		if err != nil {
@@ -56,14 +55,12 @@ func iptablesRules(ctx context.Context) (string, error) {
 		if err != nil {
 			continue
 		}
-		found = true
-		out.Write(b)
-		out.WriteByte('\n')
+		out = append(out, string(b))
 	}
-	if !found {
-		return "", errors.New("could not read the firewall rules: no iptables-save program was found or none could run (run hatchyard as root)")
+	if len(out) == 0 {
+		return nil, errors.New("could not read the firewall rules: no iptables-save program was found or none could run (run hatchyard as root)")
 	}
-	return out.String(), nil
+	return out, nil
 }
 
 // CheckLoopbackGuard checks that traffic for 127.0.0.0/8 from other
@@ -100,12 +97,15 @@ func (p loopbackProbe) check(ctx context.Context) error {
 		// The kernel drops such traffic itself.
 		return nil
 	}
-	rules, err := p.rules(ctx)
+	tables, err := p.rules(ctx)
 	if err != nil {
 		return err
 	}
-	if hasLoopbackDrop(rules) {
-		return nil
+	// Every variant's rules see every packet, so one sure DROP is enough.
+	for _, t := range tables {
+		if guarded(t) {
+			return nil
+		}
 	}
 	return ErrNoLoopbackGuard
 }
@@ -129,30 +129,114 @@ func (p loopbackProbe) routeLocalnet() (bool, error) {
 	return false, nil
 }
 
-// hasLoopbackDrop reports whether the filter table drops traffic to
-// 127.0.0.0/8 from outside it, in INPUT or in a chain INPUT jumps to.
-func hasLoopbackDrop(rules string) bool {
-	jumps := map[string]bool{"INPUT": true}
-	var dropIn []string
+// guarded reports whether one iptables variant's filter table drops
+// traffic to 127.0.0.0/8 from outside it before anything accepts it. Each
+// variant is read on its own: a jump in one never pairs with a DROP in
+// another. Only what is certain counts, so anything unusual reads as no
+// guard:
+//   - the DROP has no -i, -p or port match narrowing it;
+//   - it is in INPUT, or in a chain INPUT jumps to with no condition;
+//   - no rule accepting everything (or, in the chain jumped to, returning
+//     everything) comes before it.
+func guarded(rules string) bool {
+	chains := map[string][][]string{}
 	for _, line := range strings.Split(rules, "\n") {
-		f := strings.Fields(line)
+		f := ruleWords(line)
 		if len(f) < 2 || f[0] != "-A" {
 			continue
 		}
-		chain := f[1]
-		if j := after(f, "-j"); j != "" && chain == "INPUT" {
-			jumps[j] = true
-		}
-		if after(f, "-j") == "DROP" && after(f, "-d") == "127.0.0.0/8" && negated(f, "-s", "127.0.0.0/8") {
-			dropIn = append(dropIn, chain)
-		}
+		chains[f[1]] = append(chains[f[1]], f[2:])
 	}
-	for _, c := range dropIn {
-		if jumps[c] {
+	for _, r := range chains["INPUT"] {
+		target, cond := after(r, "-j"), conditions(r)
+		switch {
+		case loopbackDrop(r):
+			return true
+		case target == "ACCEPT" && len(cond) == 0:
+			return false
+		case len(cond) == 0 && chainDrops(chains[target]):
 			return true
 		}
 	}
 	return false
+}
+
+// chainDrops reports whether a chain jumped to from INPUT drops the
+// traffic before it lets everything go.
+func chainDrops(rules [][]string) bool {
+	for _, r := range rules {
+		target := after(r, "-j")
+		switch {
+		case loopbackDrop(r):
+			return true
+		case (target == "ACCEPT" || target == "RETURN") && len(conditions(r)) == 0:
+			return false
+		}
+	}
+	return false
+}
+
+// loopbackDrop reports whether r is "! -s 127.0.0.0/8 -d 127.0.0.0/8 -j
+// DROP" with nothing narrowing it to some interfaces, protocols or ports.
+func loopbackDrop(r []string) bool {
+	if after(r, "-j") != "DROP" || after(r, "-d") != "127.0.0.0/8" || !negated(r, "-s", "127.0.0.0/8") {
+		return false
+	}
+	for _, w := range r {
+		switch w {
+		case "-i", "--in-interface", "-p", "--protocol", "--dport", "--dports", "--destination-port", "--destination-ports":
+			return false
+		}
+	}
+	return true
+}
+
+// conditions is r without its target and comments: what a packet must
+// match for r to apply.
+func conditions(r []string) []string {
+	var out []string
+	for i := 0; i < len(r); i++ {
+		switch {
+		case r[i] == "-j" || r[i] == "--comment":
+			i++
+		case r[i] == "-m" && i+1 < len(r) && r[i+1] == "comment":
+			i++
+		default:
+			out = append(out, r[i])
+		}
+	}
+	return out
+}
+
+// ruleWords splits an iptables-save line into words, keeping a quoted
+// comment as one word.
+func ruleWords(line string) []string {
+	var out []string
+	var cur strings.Builder
+	quoted, inWord := false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == '\\' && quoted && i+1 < len(line):
+			i++
+			cur.WriteByte(line[i])
+		case c == '"':
+			quoted, inWord = !quoted, true
+		case (c == ' ' || c == '\t' || c == '\r') && !quoted:
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 // after is the word after flag in f, or "".

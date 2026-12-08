@@ -10,7 +10,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,8 +20,6 @@ import (
 const (
 	// portsName names the forwarder's Deployment and service account.
 	portsName = "hatchyard-ports"
-	// portsGatewayRole is the Role that lets the gateway update the table.
-	portsGatewayRole = "hatchyard-gateway-ports"
 	// portsTableDir is where the table is mounted in the forwarder's pod.
 	portsTableDir = "/etc/hatchyard-ports"
 	// portsBinary is hatchyard in the gateway image (deploy/gateway/Dockerfile).
@@ -67,22 +64,8 @@ func portsObjects(image, bind string) []any {
 		ObjectMeta:                   portsMeta(portsName, ports.Namespace),
 		AutomountServiceAccountToken: ptr(false),
 	}
-	// The gateway may read and update the port table, and nothing else
-	// here: one ConfigMap, by name.
-	role := &rbacv1.Role{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role"},
-		ObjectMeta: portsMeta(portsGatewayRole, ports.Namespace),
-		Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{""}, Resources: []string{"configmaps"},
-			ResourceNames: []string{ports.TableConfigMap}, Verbs: []string{"get", "update"},
-		}},
-	}
-	binding := &rbacv1.RoleBinding{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding"},
-		ObjectMeta: portsMeta(portsGatewayRole, ports.Namespace),
-		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: portsGatewayRole},
-		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: gatewayName, Namespace: gatewayNamespace}},
-	}
+	// Only the CLI writes the port table for now; the gateway is given no
+	// access to it until it has to change it itself.
 	container := corev1.Container{
 		Name:            "ports",
 		Image:           image,
@@ -139,7 +122,7 @@ func portsObjects(image, bind string) []any {
 			},
 		},
 	}
-	return []any{ns, sa, role, binding, dep}
+	return []any{ns, sa, dep}
 }
 
 // ensurePortTable writes fixed into the port table, keeping every other

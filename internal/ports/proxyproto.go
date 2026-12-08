@@ -85,31 +85,61 @@ type ProxyListener struct {
 	once    sync.Once
 	errMu   sync.Mutex
 	err     error
+	// OnRefused and AllowPeer are ProxyOptions'.
+	OnRefused func(error)
+	AllowPeer func(net.IP) bool
+}
+
+// ProxyOptions configure a ProxyListener.
+type ProxyOptions struct {
+	// HeaderTimeout bounds the wait for the PROXY line.
+	HeaderTimeout time.Duration
+	// AllowPeer says whether the real peer of a connection may send a
+	// PROXY line at all: only the forwarder may say who a client is. A
+	// refused peer is closed before anything is read. nil allows every
+	// peer (tests only).
+	AllowPeer func(net.IP) bool
 	// OnRefused is told why a connection was dropped; nil ignores it.
 	OnRefused func(error)
 }
 
 // NewProxyListener starts reading PROXY lines on ln's connections.
-func NewProxyListener(ln net.Listener, headerTimeout time.Duration) *ProxyListener {
-	p := &ProxyListener{inner: ln, timeout: headerTimeout, ready: make(chan net.Conn), done: make(chan struct{})}
+func NewProxyListener(ln net.Listener, o ProxyOptions) *ProxyListener {
+	p := &ProxyListener{inner: ln, timeout: o.HeaderTimeout, ready: make(chan net.Conn), done: make(chan struct{}),
+		OnRefused: o.OnRefused, AllowPeer: o.AllowPeer}
 	go p.acceptLoop()
 	return p
 }
 
 func (p *ProxyListener) acceptLoop() {
+	var wait time.Duration
 	for {
 		c, err := p.inner.Accept()
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(10 * time.Millisecond)
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				p.Close()
+				return
 			}
-			p.errMu.Lock()
-			p.err = err
-			p.errMu.Unlock()
-			p.Close()
-			return
+			// Out of file descriptors, or any other passing trouble: wait
+			// and try again, as net/http does, rather than stop serving.
+			wait = acceptBackoff(wait)
+			if p.OnRefused != nil {
+				p.OnRefused(fmt.Errorf("accepting a connection failed (%v); trying again in %s", err, wait))
+			}
+			select {
+			case <-time.After(wait):
+			case <-p.done:
+				return
+			}
+			continue
+		}
+		wait = 0
+		if p.AllowPeer != nil && !p.AllowPeer(sourceIP(c.RemoteAddr())) {
+			if p.OnRefused != nil {
+				p.OnRefused(fmt.Errorf("a connection from %s was refused: only the port forwarder on this server may connect here", c.RemoteAddr()))
+			}
+			c.Close()
+			continue
 		}
 		go p.handshake(c)
 	}

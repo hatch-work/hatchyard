@@ -9,7 +9,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -90,17 +89,37 @@ func TestGatewayManifestsIPMode(t *testing.T) {
 		t.Fatal("the forwarder's service account mounts a token")
 	}
 
-	// The gateway may get and update the one table, and nothing else.
-	var role rbacv1.Role
-	decodeDoc(t, docs, "Role/hatchyard-gateway-ports", &role)
-	if len(role.Rules) != 1 || strings.Join(role.Rules[0].Resources, ",") != "configmaps" ||
-		strings.Join(role.Rules[0].ResourceNames, ",") != "ports" || strings.Join(role.Rules[0].Verbs, ",") != "get,update" {
-		t.Fatalf("role %+v", role.Rules)
+	// The gateway gets no access to the port table yet: only the CLI
+	// writes it.
+	for _, k := range order {
+		if strings.HasPrefix(k, "Role/") || strings.HasPrefix(k, "RoleBinding/") {
+			var meta metav1.PartialObjectMetadata
+			decodeDoc(t, docs, k, &meta)
+			if meta.Namespace != "hatchyard" {
+				t.Fatalf("%s gives access in the forwarder's namespace", k)
+			}
+		}
 	}
-	var rb rbacv1.RoleBinding
-	decodeDoc(t, docs, "RoleBinding/hatchyard-gateway-ports", &rb)
-	if rb.Namespace != "hatchyard-ports" || len(rb.Subjects) != 1 || rb.Subjects[0].Name != "hatchyard-gateway" || rb.Subjects[0].Namespace != "hatchyard" {
-		t.Fatalf("binding %+v", rb)
+	// The setup port takes the forwarder's PROXY lines, checked against
+	// the server's address.
+	var node string
+	for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "HATCHYARD_NODE_IP" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil {
+			node = e.ValueFrom.FieldRef.FieldPath
+		}
+	}
+	if node != "status.hostIP" {
+		t.Fatal("the gateway is not told the server's address")
+	}
+	// Pods may reach the API port only; the setup port is for the
+	// forwarder, which the server always reaches.
+	var np networkingv1.NetworkPolicy
+	decodeDoc(t, docs, "NetworkPolicy/hatchyard-setup-port", &np)
+	if np.Namespace != "hatchyard" || np.Spec.PodSelector.MatchLabels["app.kubernetes.io/name"] != "hatchyard-gateway" ||
+		len(np.Spec.PolicyTypes) != 1 || np.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress ||
+		len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 0 || len(np.Spec.Ingress[0].Ports) != 1 ||
+		np.Spec.Ingress[0].Ports[0].Port.IntVal != 8080 {
+		t.Fatalf("policy %+v", np.Spec)
 	}
 	// The forwarder's namespace comes before its objects.
 	nsAt, depAt := -1, -1
@@ -202,7 +221,43 @@ func fakeProbe(routeLocalnet map[string]string, rules string, rulesErr error) lo
 			return out, nil
 		},
 		readFile: func(p string) ([]byte, error) { return []byte(routeLocalnet[p] + "\n"), nil },
-		rules:    func(context.Context) (string, error) { return rules, rulesErr },
+		// A form feed in rules starts another iptables variant's output.
+		rules: func(context.Context) ([]string, error) {
+			if rulesErr != nil {
+				return nil, rulesErr
+			}
+			return strings.Split(rules, "\f"), nil
+		},
+	}
+}
+
+// Each variant is judged alone, and only a DROP that surely applies counts.
+func TestLoopbackGuardIsStrict(t *testing.T) {
+	ctx := context.Background()
+	on := map[string]string{"/proc/sys/net/ipv4/conf/all/route_localnet": "1"}
+	drop := "-A KUBE-FIREWALL ! -s 127.0.0.0/8 -d 127.0.0.0/8 -m comment --comment \"block incoming localnet connections\" -j DROP\n"
+	for name, rules := range map[string]string{
+		"jump in one, drop in the other": "-A INPUT -j KUBE-FIREWALL\n\f" + drop,
+		"accept everything first":        "-A INPUT -m comment --comment \"let all in\" -j ACCEPT\n-A INPUT -j KUBE-FIREWALL\n" + drop,
+		"return everything first":        "-A INPUT -j KUBE-FIREWALL\n-A KUBE-FIREWALL -j RETURN\n" + drop,
+		"only one interface":             "-A INPUT -i eth0 ! -s 127.0.0.0/8 -d 127.0.0.0/8 -j DROP\n",
+		"only tcp":                       "-A INPUT -p tcp ! -s 127.0.0.0/8 -d 127.0.0.0/8 -j DROP\n",
+		"only some ports":                "-A INPUT ! -s 127.0.0.0/8 -d 127.0.0.0/8 -m multiport --dports 22,80 -j DROP\n",
+		"jump only for new connections":  "-A INPUT -m conntrack --ctstate NEW -j KUBE-FIREWALL\n" + drop,
+		"comment that looks like a rule": "-A INPUT -m comment --comment \"! -s 127.0.0.0/8 -d 127.0.0.0/8 -j DROP\" -j ACCEPT\n",
+	} {
+		if err := fakeProbe(on, rules, nil).check(ctx); !errors.Is(err, ErrNoLoopbackGuard) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, rules := range map[string]string{
+		"one variant has it":                  "*filter\nCOMMIT\n\f" + kubeProxyRules,
+		"accept that is narrowed comes first": "-A INPUT -i lo -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -j KUBE-FIREWALL\n" + drop,
+		"other chains jumped to first":        "-A INPUT -m comment --comment \"kube-router netpol\" -j KUBE-ROUTER-INPUT\n-A KUBE-ROUTER-INPUT -m mark --mark 0x20000/0x20000 -j ACCEPT\n-A INPUT -j KUBE-FIREWALL\n" + drop,
+	} {
+		if err := fakeProbe(on, rules, nil).check(ctx); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

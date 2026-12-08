@@ -179,6 +179,15 @@ mitigations Hatchyard should make anyway in IP mode:
 - Responses keep `Cache-Control: no-store`; app cookies still lose their
   Domain attribute.
 
+Open for step 3 (from the security review of step 1): browsers send no
+`Sec-Fetch-*` headers to a plain-http IP (they are sent only to secure
+origins), so the setup proxy's cross-site checks lean on Origin alone, and a
+GET carries no Origin. Once other apps' ports share the IP, a page on one
+app's port can make the browser send GETs, with the setup cookie, to the
+setup port. Decide before step 3 opens app ports: for example refuse a GET
+that is not a top-level navigation by other means, or require https (the
+self-hoster's reverse proxy) for setup when apps share the IP.
+
 ## The outside address of each door
 
 Once a self-hoster puts nginx in front with names, Gitea's `ROOT_URL`,
