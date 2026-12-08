@@ -26,6 +26,7 @@ import (
 	"github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/deploy"
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/catalog"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/recipes"
@@ -234,6 +235,11 @@ type Server struct {
 	healthDeadline  time.Duration
 	sweepDeadline   time.Duration
 	sentryIssuesURL string
+
+	// shipped holds every catalog entry in catalog order; entryIndex
+	// finds one by entryKey (entries.go).
+	shipped    []catalog.Entry
+	entryIndex map[string]int
 }
 
 // New checks the configuration and builds the server.
@@ -350,6 +356,13 @@ func New(cfg Config) (*Server, error) {
 	types, err := credtypes.Builtin()
 	if err != nil {
 		return nil, fmt.Errorf("the embedded credential types are broken: %w", err)
+	}
+	if s.shipped, err = catalog.LoadShipped(recipes.BuiltinTypes); err != nil {
+		return nil, fmt.Errorf("catalog: %w", err)
+	}
+	s.entryIndex = make(map[string]int, len(s.shipped))
+	for i, e := range s.shipped {
+		s.entryIndex[entryKey(e.Kind, e.Name)] = i
 	}
 	auth := teamAuth{store: s.store, now: s.now}
 	if s.vault, err = vault.New(vault.Config{DB: s.store.db, Sealer: s.sealer.raw(), Types: types, Auth: auth, Dir: auth, Now: s.now}); err != nil {
