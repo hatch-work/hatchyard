@@ -122,6 +122,9 @@ type Config struct {
 	// those report only to a DSN their customer gives on the order form.
 	// It is never logged or shown.
 	SentryDSN string
+	// AbuseEmail is HATCHYARD_ABUSE_EMAIL: where abuse reports go. It is
+	// published in /.well-known/security.txt and named in the suspended banner.
+	AbuseEmail string
 }
 
 // Server is the console's HTTP side.
@@ -131,6 +134,7 @@ type Server struct {
 	publicURL  string
 	origin     string
 	adminEmail string
+	abuseEmail string
 	proxyHops  int
 	now        func() time.Time
 	log        *slog.Logger
@@ -244,6 +248,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ProxyHops < 0 {
 		return nil, errors.New("the number of trusted proxies cannot be negative")
 	}
+	if cfg.AbuseEmail != "" && !validEmail(cfg.AbuseEmail) {
+		return nil, errors.New("HATCHYARD_ABUSE_EMAIL must be a plain email address, such as abuse@example.com")
+	}
 	u, err := parsePublicURL(cfg.PublicURL)
 	if err != nil {
 		return nil, err
@@ -263,6 +270,7 @@ func New(cfg Config) (*Server, error) {
 		publicURL:  strings.TrimRight(u.String(), "/"),
 		origin:     u.Scheme + "://" + u.Host,
 		adminEmail: normalizeEmail(cfg.AdminEmail),
+		abuseEmail: cfg.AbuseEmail,
 		proxyHops:  cfg.ProxyHops,
 		now:        cfg.Now,
 		log:        consoleLogger(cfg),
@@ -549,6 +557,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		handle("GET /marketplace/"+k.slug+"/{name}/import", s.marketplaceImport(k.kind))
 	}
 	handle("GET /robots.txt", s.robots)
+	handle("GET /.well-known/security.txt", s.securityTxt)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
@@ -901,7 +910,9 @@ type page struct {
 	Install  *installRow
 	// Suspended says the install's workspace is suspended: pages show a banner.
 	Suspended bool
-	Name      string
+	// AbuseEmail is the support address the suspended banner names, if set.
+	AbuseEmail string
+	Name       string
 	// Slug and Domain are the order form's workspace address; Domain is ""
 	// when names are off.
 	Slug         string
@@ -1029,6 +1040,7 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 			s.log.ErrorContext(logCtx(w), "the workspace's suspension could not be read", "err", err)
 		} else {
 			p.Suspended = sus
+			p.AbuseEmail = s.abuseEmail
 		}
 	}
 	var buf bytes.Buffer

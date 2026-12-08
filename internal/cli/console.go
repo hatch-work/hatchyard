@@ -177,6 +177,8 @@ Runs the hosted web console. It is configured by environment variables:
                                        hours a failed or orphaned server is kept before it is deleted (default 24)
   HATCHYARD_WORKSPACE_DOMAIN           the domain (in DigitalOcean) under which ordered workspaces get their own name
   HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE  file holding a DigitalOcean token with domain:read, domain:create, domain:update and domain:delete
+  HATCHYARD_ABUSE_EMAIL                optional: where abuse reports go; published at /.well-known/security.txt
+                                       and named in the suspended-workspace banner
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID
@@ -239,6 +241,7 @@ Runs the hosted web console. It is configured by environment variables:
 		Sealer:     sealer,
 		PublicURL:  publicURL,
 		AdminEmail: os.Getenv("HATCHYARD_CONSOLE_ADMIN_EMAIL"),
+		AbuseEmail: os.Getenv("HATCHYARD_ABUSE_EMAIL"),
 		ProxyHops:  hops,
 		Log:        io.Stderr,
 		Logger:     logger,
