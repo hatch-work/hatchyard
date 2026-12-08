@@ -175,6 +175,33 @@ func kinds(p *templates.Plan) []string {
 	return out
 }
 
+// A missing building block brings what it requires along, each before
+// what needs it, and an installed one gets no step.
+func TestPlanInstallsRequiresFirst(t *testing.T) {
+	tp := shipped(t)["website"]
+	requires := map[string][]string{"argocd": {"gitea", "rollouts"}, "jenkins": {"gitea", "argocd", "registry"}}
+	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "acme.example", Installed: []string{"gitea"}, Requires: requires, Catalog: catalog(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(kinds(p)[:4], " ")
+	if want := "platform:registry platform:rollouts platform:argocd platform:jenkins"; got != want {
+		t.Fatalf("steps: got %s, want %s", got, want)
+	}
+	if p.Steps[3].Title != "Install Jenkins (build and scan)" {
+		t.Errorf("title %q", p.Steps[3].Title)
+	}
+	// The order holds whatever order needs and requires list them in.
+	order := templates.PlatformOrder([]string{"jenkins", "rollouts"}, map[string][]string{"jenkins": {"registry", "argocd", "gitea"}, "argocd": {"rollouts", "gitea"}})
+	if got := strings.Join(order, " "); got != "gitea registry rollouts argocd jenkins" {
+		t.Fatalf("order %s", got)
+	}
+	// A cycle (never in a checked catalog) still lists each piece once.
+	if got := templates.PlatformOrder([]string{"gitea"}, map[string][]string{"gitea": {"argocd"}, "argocd": {"gitea"}}); len(got) != 2 {
+		t.Fatalf("cycle %v", got)
+	}
+}
+
 func TestWebsitePlan(t *testing.T) {
 	tp := shipped(t)["website"]
 	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "acme.example", Installed: []string{"gitea"}, Available: []string{"gitea", "jenkins", "argocd", "registry"}, Catalog: catalog(t)})
@@ -182,12 +209,12 @@ func TestWebsitePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(kinds(p), " ")
-	want := "platform:jenkins platform:argocd platform:rollouts namespace repo deploy hosts build"
+	want := "platform:rollouts platform:argocd platform:jenkins namespace repo deploy hosts build"
 	if got != want {
 		t.Fatalf("steps\n got %s\nwant %s", got, want)
 	}
-	if p.Steps[2].Blocked == "" {
-		t.Error("rollouts is not in the catalog, so its step must say it is blocked")
+	if p.Steps[0].Blocked == "" || p.Steps[1].Blocked != "" {
+		t.Error("rollouts is not in the catalog, so its step (and only its) must say it is blocked")
 	}
 	if p.Hosts["web"] != "www.acme.example" {
 		t.Errorf("host %q", p.Hosts["web"])

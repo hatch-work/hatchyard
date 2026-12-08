@@ -27,6 +27,7 @@
     {{end}}</ol>
     {{range .Tmpl.Notes}}<p class="hint">{{.}}</p>
     {{end}}
+    {{if .Tmpl.Blocks}}<p class="hint">This workspace does not have {{.Tmpl.Blocks}} yet, so installing them comes first. That adds {{.Tmpl.BlocksTime}}. They stay installed for your other projects.</p>{{end}}
   </fieldset>{{end}}
   {{if .Tmpl.Blocked}}<p class="callout callout-warn">{{.Tmpl.Blocked}}</p>{{end}}
   {{if .Blocked}}<p class="callout callout-warn">This template needs a credential your team does not have yet. Add one, then come back to install it.</p>{{end}}

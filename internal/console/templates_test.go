@@ -191,6 +191,7 @@ func templateSetup(t *testing.T) (*testEnv, *browser, *fakeGateway, *fakeTools, 
 		{Name: "jenkins", Revision: 1, Scopes: map[string][]string{"read": {"build_status"}, "build": {"build_start"}}},
 		{Name: "argocd", Revision: 1, Scopes: map[string][]string{"read": {"app_get"}, "deploy": {"app_create"}, "admin": {"app_delete"}}},
 		{Name: "rollouts", Revision: 1},
+		{Name: "registry", Revision: 1},
 	}
 	e.srv.stackDomain = func(*Install) string { return "example.com" }
 	f := &fakeTools{buildRes: "SUCCESS", repos: map[string]string{}, apps: map[string]map[string]any{}}
@@ -486,20 +487,21 @@ func TestTemplateInstallRefusals(t *testing.T) {
 	if rec.Code == http.StatusSeeOther || !strings.Contains(rec.Body.String(), "Nothing was installed") {
 		t.Fatalf("same name: %d", rec.Code)
 	}
-	// A missing platform piece says what to install first.
+	// A contributor cannot install, nor have the missing building blocks
+	// installed: the Platform section would not let them either.
 	g.bundles = g.bundles[:1]
-	rec = a.do("POST", path, url.Values{"csrf": {a.csrf("/installs/" + id + "/market")}, "name": {"shop"}})
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Install them from the Platform section") {
-		t.Fatalf("missing platform: %d %s", rec.Code, rec.Body.String())
-	}
-	// A contributor cannot install.
 	m, _ := e.store.MembershipOf(acctOf(t, e, "alice@example.test"))
 	if _, err := e.store.db.Exec(`UPDATE memberships SET role = ? WHERE account_id = ?`, string(RoleContributor), m.AccountID); err != nil {
 		t.Fatal(err)
 	}
 	rec = a.do("POST", path, url.Values{"csrf": {a.csrf("/installs/" + id + "/market")}, "name": {"shop"}})
-	if rec.Code != http.StatusForbidden {
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Only admins and developers") {
 		t.Fatalf("contributor: %d", rec.Code)
+	}
+	for _, q := range g.queued {
+		if q.Kind == "bundle" {
+			t.Fatalf("a building block was queued for a contributor: %+v", q)
+		}
 	}
 	if n := len(g.appInputs); n != 1 {
 		t.Fatalf("%d apps made", n)

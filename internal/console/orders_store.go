@@ -252,6 +252,19 @@ func (s *Store) AnyOrder(id string) (Order, error) {
 	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE id = ?`, id))
 }
 
+// OrderSizeOf is the size slug of the team's ready order whose server is
+// the install row installRow; ErrNotFound when the console did not order
+// that server.
+func (s *Store) OrderSizeOf(teamID int64, installRow string) (string, error) {
+	var size string
+	err := s.db.QueryRow(`SELECT size FROM orders WHERE team_id = ? AND install_row = ? AND state = ? ORDER BY created_at DESC LIMIT 1`,
+		teamID, installRow, orderReady).Scan(&size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return size, err
+}
+
 // OrderByTokenHash finds the order a registration token belongs to. It is
 // the one customer-facing order lookup without an account id: the token is
 // the caller's only credential, and every write that follows is scoped by

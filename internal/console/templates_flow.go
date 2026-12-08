@@ -40,6 +40,9 @@ type templateView struct {
 	Plan                     []string
 	Notes                    []string
 	Blocked                  string
+	// Blocks are the building blocks Deploy installs first, in plain
+	// words, and BlocksTime roughly how long that takes.
+	Blocks, BlocksTime string
 	// One install's progress.
 	ID      string
 	State   string
@@ -100,7 +103,8 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		return nil, "", err
 	}
-	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.MaxApps}
+	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.MaxApps,
+		Requires: s.blockRequires()}
 	for _, b := range bundles {
 		pin.Installed = append(pin.Installed, b.Name)
 	}
@@ -124,14 +128,14 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		return nil, sentence(err.Error()), nil
 	}
-	var missing []string
 	for _, st := range p.Steps {
-		if st.Kind == templates.StepPlatform {
-			missing = append(missing, platformTitles[st.Bundle]+orName(st.Bundle))
+		if st.Kind == templates.StepPlatform && st.Blocked != "" {
+			return p, sentence(st.Blocked), nil
 		}
 	}
-	if len(missing) > 0 {
-		return p, "This template runs on " + strings.Join(missing, ", ") + ", which this workspace does not have yet. Install them from the Platform section of the marketplace first.", nil
+	// Missing building blocks are installed first, by someone who may.
+	if msg := s.blocksProblem(r, in, planBlocks(p)); msg != "" {
+		return p, msg, nil
 	}
 	for _, st := range p.Steps {
 		if st.Blocked != "" {
@@ -198,11 +202,19 @@ func (s *Server) takenByTools(ctx context.Context, ops templateOps, bundles []ga
 	return repos, argoApps
 }
 
-func orName(bundle string) string {
-	if platformTitles[bundle] == "" {
-		return bundle
+// blockRequires is each platform bundle's requires, from the console's
+// bundle catalog, which is the release the workspaces run.
+func (s *Server) blockRequires() map[string][]string {
+	if s.catalog == nil {
+		return nil
 	}
-	return ""
+	out := map[string][]string{}
+	for _, n := range s.catalog.Names() {
+		if m, _, err := s.catalog.Get(n); err == nil && len(m.Requires) > 0 {
+			out[n] = slices.Clone(m.Requires)
+		}
+	}
+	return out
 }
 
 // planWords is the plan in plain words: what installing does.
@@ -294,6 +306,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 			v.Blocked = blocked
 			if p != nil {
 				v.Plan, v.Notes = planWords(p), p.Notes
+				v.Blocks, v.BlocksTime = blockNames(planBlocks(p)), blocksTime(planBlocks(p))
 			}
 		}
 	}
@@ -499,7 +512,8 @@ const (
 	runForget    = "forget"
 )
 
-// installSteps are the runner's steps for a plan: the cluster part first
+// installSteps are the runner's steps for a plan: the building blocks the
+// workspace lacks first (templates_blocks.go), then the cluster part
 // (namespace, project, recipe components, settings, addresses: one
 // template request), then the ArgoCD applications, then the repository
 // with its starter code, whose push starts the pipeline (audit, build,
@@ -518,7 +532,8 @@ func installSteps(p *templates.Plan) []templateStep {
 	if len(parts) > 0 {
 		title = "Prepare the install's own space in the workspace with its " + strings.Join(parts, ", ") + ", its settings and its address"
 	}
-	out := []templateStep{{Idx: 0, Kind: runCluster, Title: title, State: "waiting"}}
+	out := append(blockSteps(p), templateStep{Kind: runCluster, Title: title, State: "waiting"})
+	out[len(out)-1].Idx = len(out) - 1
 	add := func(kind, title string) {
 		out = append(out, templateStep{Idx: len(out), Kind: kind, Title: title, State: "waiting"})
 	}
@@ -637,7 +652,7 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 	for _, sp := range steps {
 		if sp.State == "failed" || sp.State == "running" {
 			ref := sp.Ref
-			if sp.Kind == runBuild || sp.Kind == runCluster || sp.Kind == runUncluster {
+			if sp.Kind == runBuild || sp.Kind == runCluster || sp.Kind == runUncluster || sp.Kind == runBlock {
 				ref = keepPurge(sp)
 			}
 			if sp.Kind == runApp || sp.Kind == runUnapp {
@@ -647,7 +662,7 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 			}
 			refs[sp.Idx] = ref
 		}
-		if sp.Kind == runUndeploy || sp.Kind == runUnapp {
+		if sp.Kind == runUndeploy || sp.Kind == runUnapp || sp.Kind == runForget {
 			state = "removing"
 		}
 	}
@@ -696,6 +711,10 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 			panic(err)
 		}
 		steps = stackRemoveSteps(&p, cur, purge)
+	} else if s.neverReachedCluster(ti.ID) {
+		// Stopped while installing building blocks: nothing of the install
+		// is in the workspace yet, only its record. The blocks stay.
+		steps = []templateStep{{Idx: 0, Kind: runForget, Title: "Forget the install's record and credentials", State: "waiting"}}
 	}
 	if err := s.store.ReplaceTemplateSteps(ti.ID, ti.State, "removing", steps, s.now()); err != nil {
 		if errors.Is(err, errTemplateMoved) {

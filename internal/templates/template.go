@@ -290,8 +290,10 @@ type Upgrade struct {
 	Notes string `yaml:"notes"`
 }
 
-// Platform pieces a template may name, in the order they are installed.
-var Platform = []string{"gitea", "registry", "jenkins", "argocd", "rollouts"}
+// Platform pieces a template may name, in an order they can be installed
+// in: each after the pieces its bundle requires (argocd requires gitea and
+// rollouts; jenkins requires gitea, argocd and registry).
+var Platform = []string{"gitea", "registry", "rollouts", "argocd", "jenkins"}
 
 // ToolGroups are the gateway tool groups a template may open for the AI.
 var ToolGroups = []string{"gitea", "jenkins", "argocd", "apps"}

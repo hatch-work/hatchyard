@@ -17,8 +17,10 @@ type StepKind string
 
 // The step kinds, in the order a plan lists them.
 const (
-	// StepPlatform installs a platform bundle: the install queue, kind
-	// bundle (POST /api/installs).
+	// StepPlatform installs a platform bundle (a building block) the
+	// stack lacks: the install queue, kind bundle, action add (POST
+	// /api/installs), exactly as the Platform section queues one. Each
+	// comes after the bundles it requires, before every other step.
 	StepPlatform StepKind = "platform"
 	// StepCredential binds a credential from the team's vault: the
 	// console's vault bindings. The plan waits for the person when a
@@ -94,6 +96,11 @@ type PlanInput struct {
 	ExtraHosts map[string][]string
 	// Installed lists the platform bundles already on the stack.
 	Installed []string
+	// Requires is, per platform bundle, the bundles it needs installed
+	// first (requires: in the bundle catalog). A needed bundle's requires
+	// that are missing get steps of their own, before it. nil reads no
+	// requires: the steps keep the order of Platform.
+	Requires map[string][]string
 	// Available lists the bundles this release can install; a needed one
 	// that is missing makes the plan say so instead of failing at install.
 	Available []string
@@ -437,18 +444,14 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		}
 	}
 
-	// 1. Platform pieces, in install order.
-	need := map[string]bool{}
-	for _, b := range append(slices.Clone(t.NeedsPlatform), t.Implied()...) {
-		need[b] = true
-	}
-	for _, b := range Platform {
-		if !need[b] || slices.Contains(in.Installed, b) {
+	// 1. Platform pieces and what they require, each after what it needs.
+	for _, b := range PlatformOrder(append(slices.Clone(t.NeedsPlatform), t.Implied()...), in.Requires) {
+		if slices.Contains(in.Installed, b) {
 			continue
 		}
-		s := Step{Kind: StepPlatform, Bundle: b, Title: "Install " + platformTitle[b]}
+		s := Step{Kind: StepPlatform, Bundle: b, Title: "Install " + PlatformTitle(b)}
 		if in.Available != nil && !slices.Contains(in.Available, b) {
-			s.Blocked = platformTitle[b] + " is not in this release's catalog yet"
+			s.Blocked = PlatformTitle(b) + " is not in this release's catalog yet"
 		}
 		p.Steps = append(p.Steps, s)
 	}
@@ -674,6 +677,80 @@ func Project(install, ns, repoURL string) map[string]any {
 var platformTitle = map[string]string{
 	"gitea": "Gitea (code hosting)", "registry": "the image registry", "jenkins": "Jenkins (build and scan)",
 	"argocd": "ArgoCD (deploys)", "rollouts": "Argo Rollouts (blue/green)",
+}
+
+// PlatformTitle is a platform piece in plain words, for a plan step.
+func PlatformTitle(b string) string {
+	if t := platformTitle[b]; t != "" {
+		return t
+	}
+	return b
+}
+
+// PlatformOrder is the platform pieces need names, with every piece they
+// require (at any depth, from requires: a piece's requires in the bundle
+// catalog), each listed once and after everything it requires: the order
+// they can be installed in, since the installer refuses a piece whose
+// requires are missing. Ties keep the order of Platform, then names.
+// A cycle cannot come from a checked catalog; a piece in one is listed
+// once all the same.
+func PlatformOrder(need []string, requires map[string][]string) []string {
+	all := map[string]bool{}
+	var add func(b string)
+	add = func(b string) {
+		if all[b] {
+			return
+		}
+		all[b] = true
+		for _, d := range requires[b] {
+			add(d)
+		}
+	}
+	for _, b := range need {
+		add(b)
+	}
+	left := make([]string, 0, len(all))
+	for b := range all {
+		left = append(left, b)
+	}
+	sortPlatform(left)
+	var out []string
+	placed := map[string]bool{}
+	for len(left) > 0 {
+		pick := 0 // in a cycle, the first left
+		for i, b := range left {
+			ready := true
+			for _, d := range requires[b] {
+				ready = ready && placed[d]
+			}
+			if ready {
+				pick = i
+				break
+			}
+		}
+		placed[left[pick]] = true
+		out = append(out, left[pick])
+		left = slices.Delete(left, pick, pick+1)
+	}
+	return out
+}
+
+// sortPlatform sorts names in the order of Platform, unknown names last by
+// name.
+func sortPlatform(names []string) {
+	rank := func(b string) int {
+		if i := slices.Index(Platform, b); i >= 0 {
+			return i
+		}
+		return len(Platform)
+	}
+	sort.SliceStable(names, func(i, j int) bool {
+		ri, rj := rank(names[i]), rank(names[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return names[i] < names[j]
+	})
 }
 
 var strategyTitle = map[string]string{"bluegreen": "blue/green", "recreate": "replace in place"}

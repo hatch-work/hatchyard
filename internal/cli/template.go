@@ -14,6 +14,7 @@ import (
 	"time"
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
@@ -208,7 +209,16 @@ func templatePlan(args []string, io IO) int {
 			avail = append(avail, e.Name())
 		}
 	}
-	p, err := t.Plan(templates.PlanInput{Name: *name, Domain: *domain, Installed: installed, Available: avail, Catalog: cat, Vault: vault,
+	// Each missing piece brings what its bundle requires, before it.
+	requires := map[string][]string{}
+	if bc, err := bundles.NewCatalog(bundlesfs.FS); err == nil {
+		for _, n := range bc.Names() {
+			if m, _, err := bc.Get(n); err == nil {
+				requires[n] = m.Requires
+			}
+		}
+	}
+	p, err := t.Plan(templates.PlanInput{Name: *name, Domain: *domain, Installed: installed, Available: avail, Requires: requires, Catalog: cat, Vault: vault,
 		Taken: templates.Taken{Apps: takenApps, Hosts: takenHosts, Repos: takenRepos}})
 	if printViolations(io, err) {
 		return 1

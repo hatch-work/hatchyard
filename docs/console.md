@@ -302,9 +302,15 @@ database or other parts, a build and scan on every change, and a public
 address. The marketplace lists them first. Admins and developers install
 one from its page: the form asks for a name, the template's settings and
 its credentials (picked from the team's vault, like an app's), and says in
-plain words what installing does. If the stack lacks a platform piece the
-template runs on (Gitea, Jenkins, ArgoCD, Argo Rollouts) or the team lacks
-a required credential, the form says which and installs nothing.
+plain words what installing does. If the team lacks a required credential,
+the form says which and installs nothing. If the workspace lacks building
+blocks the template runs on (Gitea, Jenkins, ArgoCD, Argo Rollouts, and the
+registry Jenkins needs), the form lists them with roughly how long they take,
+and installing puts them in first, one after another, the way the Platform
+section installs one. A building block that fails stops the install with
+the reason; those already in stay, and Try again carries on. On a server
+the console ordered that is too small for a building block, the form says
+the size needed and installs nothing.
 
 Installing records the install on the stack, sends its settings and
 credentials to the gateway (they never stay in the console), and lists its

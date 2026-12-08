@@ -342,6 +342,10 @@ func toolProblem(what string, err error) stepResult {
 
 func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, ops templateOps, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
 	switch sp.Kind {
+	case runBlock:
+		// The Platform section's request, with the operator key: no tool
+		// key is made before the blocks it would grant exist.
+		return s.stepBlock(ctx, ops, p, steps, sp)
 	case runCluster:
 		return s.stepCluster(ctx, ti, ops, p, sp)
 	case runUncluster:
