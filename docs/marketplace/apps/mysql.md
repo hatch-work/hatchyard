@@ -28,6 +28,7 @@ Asked at install:
 - **Size**: small (0.25 CPU, 512 MB memory, 2 GB disk); medium (1 CPU, 1 GB memory, 10 GB disk); large (2 CPU, 4 GB memory, 50 GB disk). Hard limits: it cannot use more than the size you pick.
 - **User**: The database user apps connect as. Default: `app`.
 - **Database**: The database created on first start. Default: `app`.
+- **Buffer pool**: Memory, in MiB, MySQL keeps table data and indexes in. Keep it well under the size's memory. Default: `128`.
 
 ## What it can access
 

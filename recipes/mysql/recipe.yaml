@@ -1,7 +1,7 @@
 recipe: 1
 name: mysql
 version: "8.4.13"
-revision: 2
+revision: 3
 title: MySQL
 summary: The MySQL database, long-term support line, for apps that require one. Not reachable from the internet.
 headline: A private MySQL database for your apps
@@ -19,7 +19,20 @@ run:
   tmp: [/var/run/mysqld]   # the socket and lock files
   # A subfolder of the volume: MySQL refuses to start in a folder that
   # already holds anything, such as lost+found.
-  args: [mysqld, --datadir=/var/lib/mysql/data]
+  #
+  # Sized to fit its memory limit. Out of the box mysqld takes about 450 MiB
+  # idle, most of it the performance schema, so at size small (512 MiB) a
+  # restore pushed it over and the kernel killed it (smoke run of
+  # 2026-12-08, exit code 137). With the performance schema off it idles
+  # near 200 MiB; the buffer pool grows with the size. The binary log is
+  # off: nothing replicates from this database, and its files would fill
+  # a small volume (they are kept for 30 days).
+  args:
+    - mysqld
+    - --datadir=/var/lib/mysql/data
+    - --performance-schema=OFF
+    - --disable-log-bin
+    - --innodb-buffer-pool-size=${config.buffer_pool}M
   ports:
     - { name: mysql, port: 3306 }
   volumes:
@@ -34,12 +47,14 @@ config:
   # The patterns keep these safe inside the url export.
   user:     { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,31}", describe: "The database user apps connect as." }
   database: { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,63}", describe: "The database created on first start." }
+  # A multiple of 128 MiB, InnoDB's chunk size; each size sets its own.
+  buffer_pool: { type: int, default: 128, min: 128, max: 16384, describe: "Memory, in MiB, MySQL keeps table data and indexes in. Keep it well under the size's memory." }
 secrets:
   - { name: password, length: 32, env: MYSQL_PASSWORD }
 sizes:
   small:  { cpu: 250m, memory: 512Mi, storage: 2Gi }
-  medium: { cpu: "1",  memory: 1Gi,   storage: 10Gi }
-  large:  { cpu: "2",  memory: 4Gi,   storage: 50Gi }
+  medium: { cpu: "1",  memory: 1Gi,   storage: 10Gi, config: { buffer_pool: "384" } }
+  large:  { cpu: "2",  memory: 4Gi,   storage: 50Gi, config: { buffer_pool: "2048" } }
 exports:
   host: ${app.name}.${app.namespace}.svc
   port: "3306"

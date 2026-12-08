@@ -10,6 +10,9 @@ it, such as Ghost, install their own copy; you rarely need it on its own.
   a file copy.
 - Patch releases of 8.4 apply on their own; a move to a new line never
   does.
+- It is tuned to fit its size: the performance schema and the binary log
+  are off, and the buffer pool grows with the size (128 MiB at small, 384
+  MiB at medium, 2 GiB at large).
 
 After install: nothing to do.
 
