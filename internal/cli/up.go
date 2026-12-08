@@ -191,7 +191,7 @@ func runUp(args []string, io IO) int {
 	// Before k3s goes on: is this machine big enough, and are its web
 	// ports free? With --kubeconfig the cluster is someone else's to size.
 	if onK3s {
-		p := checkHost(upDeps.host, *allowUntestedOS)
+		p := checkHost(upDeps.host, *allowUntestedOS, ipMode)
 		for _, w := range p.warnings {
 			fmt.Fprintln(io.Stderr, "Warning: "+w)
 		}

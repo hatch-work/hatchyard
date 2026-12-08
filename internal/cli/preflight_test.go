@@ -77,7 +77,7 @@ func (f *fakeHost) info() hostInfo {
 
 func TestPreflightPassesAGoodMachine(t *testing.T) {
 	h := goodHost()
-	p := checkHost(h.info(), false)
+	p := checkHost(h.info(), false, false)
 	if len(p.problems) > 0 || len(p.warnings) > 0 {
 		t.Fatalf("problems %q, warnings %q", p.problems, p.warnings)
 	}
@@ -85,7 +85,7 @@ func TestPreflightPassesAGoodMachine(t *testing.T) {
 		t.Errorf("free space checked on %q, want /var/lib", h.freeAt)
 	}
 	h.files["/etc/os-release"] = strings.ReplaceAll(ubuntu2404, "24.04", "22.04")
-	if p := checkHost(h.info(), false); len(p.problems) > 0 {
+	if p := checkHost(h.info(), false, false); len(p.problems) > 0 {
 		t.Errorf("Ubuntu 22.04: %q", p.problems)
 	}
 }
@@ -93,12 +93,12 @@ func TestPreflightPassesAGoodMachine(t *testing.T) {
 func TestPreflightOS(t *testing.T) {
 	h := goodHost()
 	h.files["/etc/os-release"] = debian12
-	p := checkHost(h.info(), false)
+	p := checkHost(h.info(), false, false)
 	if len(p.problems) != 1 || !strings.Contains(p.problems[0], "This machine runs Debian GNU/Linux 12 (bookworm), and Hatchyard is tested on Ubuntu 22.04 and 24.04 only") ||
 		!strings.Contains(p.problems[0], "--allow-untested-os") {
 		t.Errorf("problems %q", p.problems)
 	}
-	p = checkHost(h.info(), true)
+	p = checkHost(h.info(), true, false)
 	if len(p.problems) != 0 || len(p.warnings) != 1 || !strings.Contains(p.warnings[0], "going on because of --allow-untested-os") {
 		t.Errorf("allowed: problems %q, warnings %q", p.problems, p.warnings)
 	}
@@ -112,13 +112,13 @@ func TestPreflightOS(t *testing.T) {
 		} else {
 			h.files["/etc/os-release"] = release
 		}
-		if p := checkHost(h.info(), false); len(p.problems) != 1 {
+		if p := checkHost(h.info(), false, false); len(p.problems) != 1 {
 			t.Errorf("%s: problems %q", name, p.problems)
 		}
 	}
 	h = goodHost()
 	delete(h.files, "/etc/os-release")
-	if p := checkHost(h.info(), false); !strings.Contains(p.problems[0], "This machine runs an unknown system") {
+	if p := checkHost(h.info(), false, false); !strings.Contains(p.problems[0], "This machine runs an unknown system") {
 		t.Errorf("no os-release: %q", p.problems)
 	}
 }
@@ -138,7 +138,7 @@ func TestPreflightMemory(t *testing.T) {
 	for _, c := range cases {
 		h := goodHost()
 		h.files["/proc/meminfo"] = meminfo(c.gb)
-		p := checkHost(h.info(), false)
+		p := checkHost(h.info(), false, false)
 		if got := strings.Join(p.problems, "\n"); c.problem == "" && got != "" || !strings.Contains(got, c.problem) {
 			t.Errorf("%v GB: problems %q, want %q", c.gb, got, c.problem)
 		}
@@ -148,7 +148,7 @@ func TestPreflightMemory(t *testing.T) {
 	}
 	h := goodHost()
 	h.files["/proc/meminfo"] = "MemFree: 12 kB\n"
-	if p := checkHost(h.info(), false); len(p.problems) != 0 || len(p.warnings) != 1 || !strings.Contains(p.warnings[0], "Could not tell how much memory") {
+	if p := checkHost(h.info(), false, false); len(p.problems) != 0 || len(p.warnings) != 1 || !strings.Contains(p.warnings[0], "Could not tell how much memory") {
 		t.Errorf("no MemTotal: problems %q, warnings %q", p.problems, p.warnings)
 	}
 }
@@ -157,7 +157,7 @@ func TestPreflightCPU(t *testing.T) {
 	for cpus, want := range map[int]string{1: "has 1 CPU. Hatchyard needs at least 2", 2: "has 2 CPUs: enough for the gateway and apps", 3: "has 3 CPUs", 4: "", 16: ""} {
 		h := goodHost()
 		h.cpus = cpus
-		p := checkHost(h.info(), false)
+		p := checkHost(h.info(), false, false)
 		got := strings.Join(p.warnings, "\n")
 		if len(p.problems) > 0 || want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("%d CPUs: problems %q, warnings %q, want %q", cpus, p.problems, got, want)
@@ -177,7 +177,7 @@ func TestPreflightDisk(t *testing.T) {
 	for _, c := range cases {
 		h := goodHost()
 		h.free = c.free
-		p := checkHost(h.info(), false)
+		p := checkHost(h.info(), false, false)
 		if got := strings.Join(p.problems, "\n"); c.problem == "" && got != "" || !strings.Contains(got, c.problem) {
 			t.Errorf("%d free: problems %q", c.free, got)
 		}
@@ -188,13 +188,13 @@ func TestPreflightDisk(t *testing.T) {
 	// k3s's own folder when it is there.
 	h := goodHost()
 	h.have["/var/lib/rancher"] = true
-	checkHost(h.info(), false)
+	checkHost(h.info(), false, false)
 	if h.freeAt != "/var/lib/rancher" {
 		t.Errorf("checked %q, want /var/lib/rancher", h.freeAt)
 	}
 	h = goodHost()
 	h.free = 0
-	if p := checkHost(h.info(), false); len(p.problems) != 0 || !strings.Contains(strings.Join(p.warnings, "\n"), "Could not tell how much disk space is free on /var/lib") {
+	if p := checkHost(h.info(), false, false); len(p.problems) != 0 || !strings.Contains(strings.Join(p.warnings, "\n"), "Could not tell how much disk space is free on /var/lib") {
 		t.Errorf("statfs failed: problems %q, warnings %q", p.problems, p.warnings)
 	}
 }
@@ -205,7 +205,7 @@ func TestPreflightPorts(t *testing.T) {
 	// Port 443 only in IPv6; a connection from port 443 (state 01) is not
 	// a listener.
 	h.files["/proc/net/tcp6"] += "   0: 00000000000000000000000000000000:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n"
-	p := checkHost(h.info(), false)
+	p := checkHost(h.info(), false, false)
 	if len(p.problems) != 2 || !strings.Contains(p.problems[0], "Port 80 is already in use on this machine") ||
 		!strings.Contains(p.problems[0], "sudo ss -ltnp 'sport = :80'") || !strings.Contains(p.problems[1], "Port 443 is already in use") {
 		t.Errorf("problems %q", p.problems)
@@ -213,7 +213,7 @@ func TestPreflightPorts(t *testing.T) {
 
 	h = goodHost()
 	h.files["/proc/net/tcp"] += "   1: 0100007F:1F90 0100007F:0050 01 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n"
-	if p := checkHost(h.info(), false); len(p.problems) != 0 {
+	if p := checkHost(h.info(), false, false); len(p.problems) != 0 {
 		t.Errorf("a connection to port 80 counted as a listener: %q", p.problems)
 	}
 
@@ -221,14 +221,53 @@ func TestPreflightPorts(t *testing.T) {
 	h = goodHost()
 	h.files["/proc/net/tcp"] += tcpListen("0050")
 	h.have[installedK3s] = true
-	if p := checkHost(h.info(), false); len(p.problems) != 0 {
+	if p := checkHost(h.info(), false, false); len(p.problems) != 0 {
 		t.Errorf("with k3s installed: %q", p.problems)
 	}
 
 	h = goodHost()
 	delete(h.files, "/proc/net/tcp")
 	delete(h.files, "/proc/net/tcp6")
-	if p := checkHost(h.info(), false); len(p.problems) != 0 || !strings.Contains(strings.Join(p.warnings, "\n"), "Could not tell whether ports 80 and 443 are free") {
+	if p := checkHost(h.info(), false, false); len(p.problems) != 0 || !strings.Contains(strings.Join(p.warnings, "\n"), "Could not tell whether ports 80 and 443 are free") {
+		t.Errorf("no tables: problems %q, warnings %q", p.problems, p.warnings)
+	}
+}
+
+// In IP mode the doors' ports 8080 and 8081 must be free too, and 80 and
+// 443 still, which k3s's Traefik takes.
+func TestPreflightPortsIPMode(t *testing.T) {
+	h := goodHost()
+	h.files["/proc/net/tcp"] += tcpListen("1F90")
+	h.files["/proc/net/tcp6"] += "   0: 00000000000000000000000000000000:1F91 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n"
+	// With a domain, 8080 and 8081 are not Hatchyard's.
+	if p := checkHost(h.info(), false, false); len(p.problems) != 0 {
+		t.Errorf("domain mode: %q", p.problems)
+	}
+	p := checkHost(h.info(), false, true)
+	if len(p.problems) != 2 || !strings.Contains(p.problems[0], "Port 8080 is already in use") ||
+		!strings.Contains(p.problems[0], "sudo ss -ltnp 'sport = :8080'") || !strings.Contains(p.problems[1], "Port 8081 is already in use") {
+		t.Errorf("problems %q", p.problems)
+	}
+
+	h = goodHost()
+	h.files["/proc/net/tcp"] += tcpListen("01BB")
+	p = checkHost(h.info(), false, true)
+	if len(p.problems) != 1 || !strings.Contains(p.problems[0], "Port 443 is already in use") || !strings.Contains(p.problems[0], "even without a domain") {
+		t.Errorf("443 in IP mode: %q", p.problems)
+	}
+
+	// A second run: the port forwarder holds them.
+	h = goodHost()
+	h.files["/proc/net/tcp"] += tcpListen("1F90")
+	h.have[installedK3s] = true
+	if p := checkHost(h.info(), false, true); len(p.problems) != 0 {
+		t.Errorf("with k3s installed: %q", p.problems)
+	}
+
+	h = goodHost()
+	delete(h.files, "/proc/net/tcp")
+	delete(h.files, "/proc/net/tcp6")
+	if p := checkHost(h.info(), false, true); len(p.problems) != 0 || !strings.Contains(strings.Join(p.warnings, "\n"), "ports 80, 443, 8080 and 8081") {
 		t.Errorf("no tables: problems %q, warnings %q", p.problems, p.warnings)
 	}
 }
@@ -264,6 +303,21 @@ func TestUpStopsOnPreflightProblems(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("the config folder was made: %v", err)
+	}
+}
+
+// up --ip checks the ports IP mode opens.
+func TestUpIPModeStopsOnBusyDoor(t *testing.T) {
+	f := installFakeUp(t)
+	h := goodHost()
+	h.files["/proc/net/tcp"] += tcpListen("1F91")
+	upDeps.host = h.info()
+	code, _, errOut := run(t, ipUpArgs(t.TempDir(), "--ip", "203.0.113.10")...)
+	if code != 1 || !strings.Contains(errOut, "Port 8081 is already in use") || !strings.Contains(errOut, "Nothing was installed.") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if calls := f.clusterCalls(); len(calls) != 0 {
+		t.Fatalf("cluster was touched: %v", calls)
 	}
 }
 

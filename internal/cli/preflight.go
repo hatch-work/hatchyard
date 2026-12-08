@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/ports"
 )
 
 // The machine sizes up checks before it installs k3s. They come from our
@@ -45,8 +47,13 @@ const (
 var supportedOS = map[string]bool{"ubuntu 22.04": true, "ubuntu 24.04": true}
 
 // httpPorts must be free: Traefik answers on them, and Let's Encrypt
-// checks port 80 before it issues a certificate.
+// checks port 80 before it issues a certificate. k3s installs Traefik on
+// them in IP mode too, though Hatchyard does not use them there.
 var httpPorts = []int{80, 443}
+
+// ipModePorts must also be free in IP mode: the port forwarder opens the
+// gateway's and the setup pages' doors on them (internal/ports).
+var ipModePorts = []int{ports.GatewayPort, ports.SetupPort}
 
 // hostInfo is how the pre-flight check reads this machine. Tests replace
 // it with fakes.
@@ -87,15 +94,15 @@ type preflight struct {
 }
 
 // checkHost checks the operating system, memory, CPUs, free disk and that
-// ports 80 and 443 are free. allowUntestedOS lets up go on on a system it
-// is not tested on.
-func checkHost(h hostInfo, allowUntestedOS bool) preflight {
+// the ports Hatchyard needs are free: 80 and 443, and in IP mode 8080 and
+// 8081 too. allowUntestedOS lets up go on on a system it is not tested on.
+func checkHost(h hostInfo, allowUntestedOS, ipMode bool) preflight {
 	var p preflight
 	p.checkOS(h, allowUntestedOS)
 	p.checkMemory(h)
 	p.checkCPU(h)
 	p.checkDisk(h)
-	p.checkPorts(h)
+	p.checkPorts(h, ipMode)
 	return p
 }
 
@@ -212,9 +219,10 @@ func (p *preflight) checkDisk(h hostInfo) {
 }
 
 // checkPorts looks in /proc/net/tcp and tcp6 for a program listening on
-// port 80 or 443. When k3s is already installed (a second run of up), its
-// own Traefik holds them, so they are not checked.
-func (p *preflight) checkPorts(h hostInfo) {
+// port 80 or 443, or in IP mode 8080 or 8081. When k3s is already
+// installed (a second run of up), its own Traefik and Hatchyard's port
+// forwarder hold them, so they are not checked.
+func (p *preflight) checkPorts(h hostInfo, ipMode bool) {
 	if h.exists(installedK3s) {
 		return
 	}
@@ -231,12 +239,29 @@ func (p *preflight) checkPorts(h hostInfo) {
 		}
 	}
 	if !read {
+		if ipMode {
+			p.warnings = append(p.warnings, fmt.Sprintf("Could not tell whether ports 80, 443, %d and %d are free, so they were not checked. Hatchyard answers on %d and %d, and Kubernetes' web server takes 80 and 443.", ports.GatewayPort, ports.SetupPort, ports.GatewayPort, ports.SetupPort))
+			return
+		}
 		p.warnings = append(p.warnings, "Could not tell whether ports 80 and 443 are free, so they were not checked. Hatchyard needs both for HTTPS.")
 		return
 	}
 	for _, port := range httpPorts {
+		if !busy[port] {
+			continue
+		}
+		why := "Hatchyard needs ports 80 and 443 for HTTPS and its certificates"
+		if ipMode {
+			why = "the Kubernetes Hatchyard installs runs its web server on ports 80 and 443, even without a domain"
+		}
+		p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and %s. See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program (a web server such as nginx: sudo systemctl disable --now nginx), then run again.", port, why, port))
+	}
+	if !ipMode {
+		return
+	}
+	for _, port := range ipModePorts {
 		if busy[port] {
-			p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and Hatchyard needs ports 80 and 443 for HTTPS and its certificates. See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program (a web server such as nginx: sudo systemctl disable --now nginx), then run again.", port, port))
+			p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and without a domain Hatchyard answers on ports %d (the gateway) and %d (setup pages). See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program or move it to another port, then run again.", port, ports.GatewayPort, ports.SetupPort, port))
 		}
 	}
 }

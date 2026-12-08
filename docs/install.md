@@ -228,7 +228,8 @@ What is different from a domain:
 
 - No names, no certificates, no redirect to https. Hatchyard does not touch
   Traefik's certificate settings and makes no Ingress, so ports 80 and 443
-  answer nothing of Hatchyard's.
+  answer nothing of Hatchyard's. k3s still runs Traefik on them, so `up`
+  checks that nothing else on the server listens on 80, 443, 8080 or 8081.
 - Each door is a port on the server, plain http:
 
   | Door | Port |
