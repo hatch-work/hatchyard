@@ -6,9 +6,9 @@
 // size small with fake credentials, wait for it to be healthy, check its
 // first-run setup (bootstrap), check it answers at its address through
 // Traefik, upgrade it, back it up and restore it, remove it and delete its
-// data, and last install the recipe's previous revision and upgrade it to
-// this one. The dependencies it requires install with it, as they do on a
-// box.
+// data, and last install the recipe's previous released revision and
+// upgrade it to this one. The dependencies it requires install with it, as
+// they do on a box.
 //
 // An install goes the way the console's does, in this process: the app
 // record and its credentials in a gateway (with its own store), a {kind:
@@ -28,7 +28,9 @@
 //	HATCHYARD_SMOKE_RECIPE=postgres go test -tags live -timeout 28m -run '^TestLiveAppsSmoke$' ./internal/livetest/ -v
 //
 // HATCHYARD_SMOKE_BASE names the git commit whose history holds the
-// previous revision (a pull request's base); without it, HEAD's.
+// release tags the previous revision is read from (a pull request's base);
+// without it, HEAD's. The previous revision is the newest one a release (a
+// vX.Y.Z tag) shipped; with none, the last step is skipped.
 // HATCHYARD_SMOKE_HTTPS_PORT is the port on 127.0.0.1 the cluster's HTTPS
 // is published on (default 18443).
 package livetest
@@ -291,11 +293,18 @@ func TestLiveAppsSmoke(t *testing.T) {
 		return "the namespace " + app.Namespace + " is gone"
 	})
 
-	prev, from, why := previousRevision(ctx, root, rec)
-	if prev == nil {
-		s.skip("install the previous revision and upgrade it to this one", why)
+	prev, from, why, lookupErr := previousRevision(ctx, root, rec)
+	if lookupErr != nil {
+		// Not knowing is not the same as having none: a skip here would
+		// hide every upgrade from then on.
+		s.step("find the previous released revision", func() string {
+			s.fatalf("Could not find the previous released revision: %v.", lookupErr)
+			return ""
+		})
+	} else if prev == nil {
+		s.skip("install the previous released revision and upgrade it to this one", why)
 	} else {
-		s.step(fmt.Sprintf("install the previous revision (%s, from %s) and upgrade it to %s revision %d", why, shortRef(from), rec.Version, rec.Revision), func() string {
+		s.step(fmt.Sprintf("install the previous released revision (%s, released in %s) and upgrade it to %s revision %d", why, from, rec.Version, rec.Revision), func() string {
 			return upgradeFromPrevious(ctx, s, hk, kube, sb, work, rec, all, prev)
 		})
 	}
@@ -1019,70 +1028,58 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 	return fmt.Sprintf("%s revision %d to %s revision %d: running; %d backups taken first; then removed with its data", prev.Version, prev.Revision, rec.Version, rec.Revision, taken)
 }
 
-// previousRevision finds the recipe's previous revision in git: the newest
-// version of recipes/<name>/recipe.yaml in the history of
-// HATCHYARD_SMOKE_BASE (default HEAD) whose version or revision differs
-// from this one. It returns the shipped catalog with that file in its
-// place, the commit, and a few words: what it found, or why there is
-// none.
-func previousRevision(ctx context.Context, root string, rec *recipes.Recipe) (fs.FS, string, string) {
+// previousRevision finds the recipe's previous revision: the newest one a
+// release shipped (a vX.Y.Z tag in the history of HATCHYARD_SMOKE_BASE,
+// default HEAD) whose version or revision differs from this one. Revisions
+// that only ever sat on main between releases are passed over: no box ran
+// them, so no box upgrades from them. It returns the shipped catalog with
+// that file in its place, the tag, and a few words: what it found, or why
+// there is none. It returns an error when it cannot tell.
+func previousRevision(ctx context.Context, root string, rec *recipes.Recipe) (fs.FS, string, string, error) {
 	base := strings.TrimSpace(os.Getenv("HATCHYARD_SMOKE_BASE"))
 	if base == "" {
 		base = "HEAD"
 	}
 	if !smokeRefRe.MatchString(base) {
-		return nil, "", fmt.Sprintf("HATCHYARD_SMOKE_BASE=%q is not a git commit or ref", base)
+		return nil, "", "", fmt.Errorf("HATCHYARD_SMOKE_BASE=%q is not a git commit or ref", base)
 	}
 	file := path.Join("recipes", rec.Name, recipes.FileName)
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "log", "--format=%H", base, "--", file).Output()
+	rel, err := previousReleased(ctx, root, base, file, rec.Version, rec.Revision)
 	if err != nil {
-		return nil, "", fmt.Sprintf("could not read the recipe's history in git at %s: %v (a shallow clone has none; check out with fetch-depth: 0)", base, err)
+		return nil, "", "", err
 	}
-	for _, commit := range strings.Fields(string(out)) {
-		data, err := exec.CommandContext(ctx, "git", "-C", root, "show", commit+":"+file).Output()
-		if err != nil {
-			continue // the file was deleted in this commit
-		}
-		var head struct {
-			Version  string `yaml:"version"`
-			Revision int    `yaml:"revision"`
-		}
-		if yaml.Unmarshal(data, &head) != nil {
-			continue
-		}
-		if head.Version == rec.Version && head.Revision == rec.Revision {
-			continue
-		}
-		what := fmt.Sprintf("%s revision %d", head.Version, head.Revision)
-		fsys, err := withRecipe(recipesfs.FS, rec.Name, data)
-		if err != nil {
-			return nil, "", fmt.Sprintf("could not build the catalog with the previous revision: %v", err)
-		}
-		_, loadErr := recipes.LoadAll(fsys, recipes.BuiltinTypes)
-		if loadErr != nil {
-			// Checks added since often refuse an old revision for its
-			// marketplace fields alone (a headline, use_when), which
-			// change nothing on the cluster. Those fields are taken from
-			// this revision; what runs stays the previous revision's.
-			cur, err := fs.ReadFile(recipesfs.FS, path.Join(rec.Name, recipes.FileName))
-			if err != nil {
-				return nil, "", fmt.Sprintf("could not read this revision: %v", err)
-			}
-			merged, err := withListingOf(data, cur)
-			if err == nil {
-				fsys, err = withRecipe(recipesfs.FS, rec.Name, merged)
-			}
-			if err == nil {
-				_, err = recipes.LoadAll(fsys, recipes.BuiltinTypes)
-			}
-			if err != nil {
-				return nil, "", fmt.Sprintf("the previous revision (%s, commit %s) does not load with this Hatchyard: %v", what, shortRef(commit), loadErr)
-			}
-			what += ", with this revision's marketplace fields"
-		}
-		return fsys, commit, what
+	if rel == nil {
+		return nil, "", fmt.Sprintf("no released revision before this one (no release tag vX.Y.Z in the history of %s ships an earlier revision of %s)", base, rec.Name), nil
 	}
-	return nil, "", fmt.Sprintf("this is the recipe's first revision in the history of %s", base)
+	data := rel.Data
+	what := fmt.Sprintf("%s revision %d", rel.Version, rel.Revision)
+	fsys, err := withRecipe(recipesfs.FS, rec.Name, data)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("could not build the catalog with the previous revision: %v", err)
+	}
+	_, loadErr := recipes.LoadAll(fsys, recipes.BuiltinTypes)
+	if loadErr != nil {
+		// Checks added since often refuse an old revision for its
+		// marketplace fields alone (a headline, use_when), which change
+		// nothing on the cluster. Those fields are taken from this
+		// revision; what runs stays the previous revision's.
+		cur, err := fs.ReadFile(recipesfs.FS, path.Join(rec.Name, recipes.FileName))
+		if err != nil {
+			return nil, "", "", fmt.Errorf("could not read this revision: %v", err)
+		}
+		merged, err := withListingOf(data, cur)
+		if err == nil {
+			fsys, err = withRecipe(recipesfs.FS, rec.Name, merged)
+		}
+		if err == nil {
+			_, err = recipes.LoadAll(fsys, recipes.BuiltinTypes)
+		}
+		if err != nil {
+			return nil, "", fmt.Sprintf("the previous revision (%s, released in %s) does not load with this Hatchyard: %v", what, rel.Tag, loadErr), nil
+		}
+		what += ", with this revision's marketplace fields"
+	}
+	return fsys, rel.Tag, what, nil
 }
 
 // listingKeys are the recipe's top-level fields the marketplace shows and
@@ -1117,13 +1114,6 @@ func withListingOf(prev, cur []byte) ([]byte, error) {
 	}
 	pm.Content = kept
 	return yaml.Marshal(&p)
-}
-
-func shortRef(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
 }
 
 // withRecipe is a copy of fsys with <name>/recipe.yaml replaced by data.

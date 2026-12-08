@@ -5,8 +5,9 @@ name: app-smoke
 # cluster, is installed at size small with fake credentials (and the
 # recipes it requires with it), waited for until healthy, its first-run
 # setup checked, reached at its address through Traefik, upgraded, backed up
-# and restored, removed and purged, and last its previous revision installed
-# and upgraded to this one. The test is TestLiveAppsSmoke in
+# and restored, removed and purged, and last its previous released revision
+# (the newest earlier one a vX.Y.Z release tag shipped; skipped when there
+# is none) installed and upgraded to this one. The test is TestLiveAppsSmoke in
 # internal/livetest; run it by hand with the command in the "Smoke test"
 # step. A failure names the step, the reason, and then the pods that were
 # not ready, their logs and the warning events. Each job writes its result
@@ -117,13 +118,16 @@ jobs:
       K3D_VERSION: v5.9.0
       K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
       HATCHYARD_SMOKE_RECIPE: ${{ matrix.recipe }}
-      # On a pull request, the previous revision is the one on its base.
+      # On a pull request, the previous revision is the newest one released
+      # in the history of its base.
       HATCHYARD_SMOKE_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The previous revision of the recipe comes from git history.
+          # The previous revision of the recipe comes from the release tags
+          # (vX.Y.Z) in git history.
           fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
