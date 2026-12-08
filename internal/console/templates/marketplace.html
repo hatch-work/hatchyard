@@ -18,7 +18,7 @@ With no script it stays empty and takes no space. */}}
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <label class="sr-only" for="mkt-q">Search the marketplace</label>
     <input id="mkt-q" type="search" name="q" value="{{.Query}}" placeholder="Search apps and setups: photos, website, automations…" maxlength="100" autocomplete="off">
-    {{if .Section}}<input type="hidden" name="section" value="{{.Section}}">{{end}}{{if .Kind}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}{{if .Verified}}<input type="hidden" name="verified" value="1">{{end}}
+    {{if .Section}}<input type="hidden" name="section" value="{{.Section}}">{{end}}{{if .Kind}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}{{if .Verified}}<input type="hidden" name="verified" value="1">{{end}}{{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
   </form>
 </div>
 <div class="mkt-wrap">{{template "grid" .}}</div>

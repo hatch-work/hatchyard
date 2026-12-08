@@ -470,6 +470,9 @@ func (s *Server) shelfOf(sec *Section, es []*catalog.Entry, counts map[string]Ma
 			}
 		}
 		picked = rankEntries(picked, counts, nil, sectionSort(sec), now)
+		if !anyScore(sec.Rule, picked, counts, now) {
+			return shelf{}, false // nothing to rank by yet: a shelf of name order says nothing
+		}
 	}
 	if len(picked) == 0 {
 		return shelf{}, false
@@ -480,6 +483,22 @@ func (s *Server) shelfOf(sec *Section, es []*catalog.Entry, counts map[string]Ma
 		sh.Cards = append(sh.Cards, s.frontCardOf(e, nil, now))
 	}
 	return sh, true
+}
+
+// anyScore reports whether any entry scores above 0 for the shelf's own
+// measure: the weekly score for hot, the install total for used. Other
+// rules have no such measure and always count.
+func anyScore(rule string, es []*catalog.Entry, counts map[string]MarketCounts, now time.Time) bool {
+	if rule != "hot" && rule != "used" {
+		return true
+	}
+	for _, e := range es {
+		c := counts[entryKey(e.Kind, e.Name)]
+		if (rule == "hot" && hotScore(c, e, now) > 0) || (rule == "used" && c.Total > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // marketplacePage is GET /marketplace, and with ?partial=grid only the

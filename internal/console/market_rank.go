@@ -14,10 +14,9 @@ type sortBy string
 
 // Sort orders. Searching always orders by match, then hot.
 const (
-	sortHot   sortBy = "hot"
-	sortUsed  sortBy = "used"
-	sortNew   sortBy = "new"
-	sortMatch sortBy = "match"
+	sortHot  sortBy = "hot"
+	sortUsed sortBy = "used"
+	sortNew  sortBy = "new"
 )
 
 // parseDay reads a YYYY-MM-DD date; an empty or unreadable one is not a date.
@@ -101,9 +100,22 @@ func matchScore(e *catalog.Entry, publisher string, terms []string) int {
 	return total
 }
 
+// tieBreak orders two entries the counts cannot tell apart: Verified first,
+// then the newer one, then by name.
+func tieBreak(aVer, bVer bool, aAdded, bAdded time.Time, aName, bName string) bool {
+	if aVer != bVer {
+		return aVer
+	}
+	if !aAdded.Equal(bAdded) {
+		return aAdded.After(bAdded)
+	}
+	return aName < bName
+}
+
 // rankEntries returns the entries in order, without changing es. With terms
 // it keeps only the entries that match and orders them by match, then hot;
-// otherwise it follows by. Ties end by name.
+// otherwise it follows by. Hot and used ties go to Verified, then the newest,
+// then name; other ties go by name.
 func rankEntries(es []*catalog.Entry, counts map[string]MarketCounts, terms []string, by sortBy, now time.Time) []*catalog.Entry {
 	type scored struct {
 		e     *catalog.Entry
@@ -111,6 +123,7 @@ func rankEntries(es []*catalog.Entry, counts map[string]MarketCounts, terms []st
 		hot   float64
 		used  int
 		added time.Time
+		ver   bool
 	}
 	var rows []scored
 	for _, e := range es {
@@ -126,6 +139,7 @@ func rankEntries(es []*catalog.Entry, counts map[string]MarketCounts, terms []st
 			}
 		}
 		r.added, _ = addedDay(e)
+		r.ver = e.Trust == catalog.TrustVerified
 		rows = append(rows, r)
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
@@ -142,6 +156,7 @@ func rankEntries(es []*catalog.Entry, counts map[string]MarketCounts, terms []st
 			if a.used != b.used {
 				return a.used > b.used
 			}
+			return tieBreak(a.ver, b.ver, a.added, b.added, a.e.Name, b.e.Name)
 		case by == sortNew:
 			if !a.added.Equal(b.added) {
 				return a.added.After(b.added)
@@ -150,6 +165,7 @@ func rankEntries(es []*catalog.Entry, counts map[string]MarketCounts, terms []st
 			if a.hot != b.hot {
 				return a.hot > b.hot
 			}
+			return tieBreak(a.ver, b.ver, a.added, b.added, a.e.Name, b.e.Name)
 		}
 		return a.e.Name < b.e.Name
 	})

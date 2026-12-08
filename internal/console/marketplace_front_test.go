@@ -36,6 +36,21 @@ func fakeEntries(n int) []catalog.Entry {
 	return out
 }
 
+// seedMarketCount counts one install of the first catalog entry, so the hot and
+// used shelves (which stay hidden while every score is 0) have something.
+func seedMarketCount(t *testing.T, e *testEnv) {
+	t.Helper()
+	acct := e.addAccount("seed-installer@example.test", "pw-pw-pw-pw", false)
+	var team int64
+	if err := e.store.db.QueryRow(`SELECT team_id FROM memberships WHERE account_id = ?`, acct).Scan(&team); err != nil {
+		t.Fatal(err)
+	}
+	en := e.srv.entries()[0]
+	if err := e.store.CountInstall(team, string(en.Kind), en.Name, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func fakeEnv(t *testing.T, es []catalog.Entry) *testEnv {
 	t.Helper()
 	return newEnvWith(t, "", func(c *Config) { c.Entries = es })
@@ -78,6 +93,15 @@ func TestFrontShelvesDefault(t *testing.T) {
 		if s.Shelf {
 			want = append(want, strconv.FormatInt(s.ID, 10))
 		}
+	}
+	// The hot and used shelves show only once something has been installed.
+	acct := e.addAccount("dev@example.test", "pw-pw-pw-pw", false)
+	var team int64
+	if err := e.store.db.QueryRow(`SELECT team_id FROM memberships WHERE account_id = ?`, acct).Scan(&team); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.CountInstall(team, "app", "fake-000", e.clock.Now()); err != nil {
+		t.Fatal(err)
 	}
 	body := e.browser("192.0.2.120").do("GET", "/marketplace", nil).Body.String()
 	var got []string
@@ -357,6 +381,7 @@ func TestFrontNoNumbersOnCards(t *testing.T) {
 // fragment answers with the page's headers.
 func TestFrontWorksSignedInAndOut(t *testing.T) {
 	_, a, _, _ := marketSetup(t)
+	seedMarketCount(t, a.e)
 	anon := a.e.browser("192.0.2.127")
 	views := []string{"/marketplace", "/marketplace?q=ph", "/marketplace?section=all", "/marketplace?kind=template", "/marketplace?kind=app&verified=1",
 		"/marketplace?sort=new&section=all", "/marketplace?q=%22%3E%3Cscript%3E", "/marketplace?section=999999&kind=bogus"}
@@ -582,5 +607,31 @@ func TestFrontPicksKeepOrder(t *testing.T) {
 	}
 	if got := names(anon.do("GET", "/marketplace?section="+id+"&sort=new", nil).Body.String()); got == want || len(strings.Split(got, ",")) != 4 {
 		t.Errorf("a chosen sort is ignored: %s", got)
+	}
+}
+
+// With no installs, the hot and used shelves would only repeat name order,
+// so they are left out; their section grids still list everything.
+func TestFrontHidesEmptyHotAndUsedShelves(t *testing.T) {
+	e := fakeEnv(t, fakeEntries(30))
+	b := e.browser("192.0.2.121")
+	body := b.do("GET", "/marketplace", nil).Body.String()
+	for _, label := range []string{"Hot this week", "Most installed"} {
+		if strings.Contains(body, label) {
+			t.Errorf("a %q shelf shows with no installs", label)
+		}
+	}
+	secs, err := e.store.Sections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sec := range secs {
+		if sec.Rule != "hot" && sec.Rule != "used" {
+			continue
+		}
+		g := b.do("GET", "/marketplace?section="+strconv.FormatInt(sec.ID, 10), nil).Body.String()
+		if n := len(cardsOf(g)); n != 30 {
+			t.Errorf("section %s grid has %d cards, want 30", sec.Label, n)
+		}
 	}
 }

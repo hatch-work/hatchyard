@@ -63,6 +63,38 @@ func TestScriptsServed(t *testing.T) {
 	}
 }
 
+// Only a request for the hash of the bytes served is cached for a year; a
+// wrong or missing ?v= still gets the current bytes, but must revalidate, so
+// an overlapping deploy cannot pin old bytes under a new address.
+func TestVersionedFilesCacheOnlyOnCurrentHash(t *testing.T) {
+	e := newEnv(t, "")
+	b := e.browser("192.0.2.81")
+	type file struct{ path, hash string }
+	files := []file{{"/static/app.css", e.srv.cssHash}}
+	for n, h := range scriptHashes {
+		files = append(files, file{"/static/" + n, h})
+	}
+	if len(files) != 3 {
+		t.Fatalf("%d versioned files", len(files))
+	}
+	for _, f := range files {
+		for _, c := range []struct{ query, want string }{
+			{"?v=" + f.hash, "public, max-age=31536000, immutable"},
+			{"?v=000000000000", "no-cache"},
+			{"?v=", "no-cache"},
+			{"", "no-cache"},
+		} {
+			rec := b.do("GET", f.path+c.query, nil)
+			if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+				t.Errorf("%s%s: %d, %d bytes", f.path, c.query, rec.Code, rec.Body.Len())
+			}
+			if got := rec.Header().Get("Cache-Control"); got != c.want {
+				t.Errorf("%s%s: Cache-Control %q, want %q", f.path, c.query, got, c.want)
+			}
+		}
+	}
+}
+
 func TestCSPAllowsOnlySelfScripts(t *testing.T) {
 	const want = "default-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 	if csp != want {

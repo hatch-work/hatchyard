@@ -19,7 +19,7 @@
   let timer = 0;
   let searchCtl = null;
   let moreCtl = null;
-  let lastKey = keyOf(paramsOf(false));
+  let lastKey = keyOf(normalised(new URLSearchParams(location.search)));
   let observer = null;
   let sayTimer = 0;
   const RETRY_MS = 5000;
@@ -27,7 +27,11 @@
   // paramsOf is the form's fields without partial. Unless forced, a query of
   // fewer than MIN_CHARS letters is left out, which brings the shelves back.
   function paramsOf(force) {
-    const p = new URLSearchParams(new FormData(form));
+    return normalised(new URLSearchParams(new FormData(form)), force);
+  }
+
+  // normalised drops partial, and a q that is blank or too short.
+  function normalised(p, force) {
     const q = (p.get("q") || "").trim();
     if (q === "" || (!force && Array.from(q).length < MIN_CHARS)) {
       p.delete("q");
@@ -169,6 +173,12 @@
     moreCtl = null;
     const list = document.querySelector("[data-grid] .mkt-grid");
     const newList = doc && doc.querySelector("[data-grid] .mkt-grid");
+    if (doc && link.isConnected && list && !newList) {
+      // A fragment that parses but holds no grid is the end.
+      link.remove();
+      watchMore();
+      return;
+    }
     if (!link.isConnected || !list || !newList) {
       // The link stays a working link; try again in a while if it is
       // still the one on the page.
@@ -181,6 +191,11 @@
       return;
     }
     const items = Array.from(newList.children);
+    if (items.length === 0) {
+      link.remove();
+      watchMore();
+      return;
+    }
     list.append(...items);
     const next = doc.querySelector("[data-grid] .mkt-more");
     if (next) {

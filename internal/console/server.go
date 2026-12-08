@@ -64,18 +64,45 @@ var faviconSVG []byte
 //go:embed static/market.js static/field.js
 var scriptFS embed.FS
 
+// hashOf is the first 12 hex digits of the SHA-256 of body: the ?v= value
+// pages link their static files with.
+func hashOf(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:6])
+}
+
+// scriptHashes maps each first-party script's name to the hash of its
+// bytes, worked out once at start. It is the only list of scripts served.
+var scriptHashes = func() map[string]string {
+	m := map[string]string{}
+	for _, name := range []string{"market.js", "field.js"} {
+		if body, err := scriptFS.ReadFile("static/" + name); err == nil {
+			m[name] = hashOf(body)
+		}
+	}
+	return m
+}()
+
 // scriptURL is a first-party script's address with a hash of its bytes, or ""
 // for any name but market.js and field.js.
 func scriptURL(name string) string {
-	if name != "market.js" && name != "field.js" {
+	h, ok := scriptHashes[name]
+	if !ok {
 		return ""
 	}
-	body, err := scriptFS.ReadFile("static/" + name)
-	if err != nil {
-		return ""
+	return "/static/" + name + "?v=" + h
+}
+
+// setStaticCache marks a versioned file immutable only when the request asks
+// for the hash of the bytes being served. A missing or other ?v= (an old page
+// during an overlapping deploy) gets the current bytes and no-cache, so old
+// bytes are never pinned under a new address.
+func setStaticCache(w http.ResponseWriter, r *http.Request, hash string) {
+	if v := r.URL.Query().Get("v"); v != "" && v == hash {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		return
 	}
-	sum := sha256.Sum256(body)
-	return "/static/" + name + "?v=" + hex.EncodeToString(sum[:6])
+	w.Header().Set("Cache-Control", "no-cache")
 }
 
 // The console's Content-Security-Policy. No inline script or style anywhere.
@@ -165,10 +192,11 @@ type Server struct {
 	now        func() time.Time
 	log        *slog.Logger
 	// notice is where the setup token is printed, once: Config.Log.
-	notice io.Writer
-	limits *limits
-	pages  map[string]*template.Template
-	css    []byte
+	notice  io.Writer
+	limits  *limits
+	pages   map[string]*template.Template
+	css     []byte
+	cssHash string
 
 	params   argonParams
 	dummyMu  sync.Mutex
@@ -425,8 +453,8 @@ func New(cfg Config) (*Server, error) {
 	if s.css, err = templateFS.ReadFile("templates/app.css"); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(s.css)
-	cssURL.Store("/static/app.css?v=" + hex.EncodeToString(sum[:6]))
+	s.cssHash = hashOf(s.css)
+	cssURL.Store("/static/app.css?v=" + s.cssHash)
 	return s, nil
 }
 
@@ -549,22 +577,14 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		// Pages link the file as /static/app.css?v=<hash of its bytes>, so a new
 		// build gets a new address and browsers never keep an old copy.
-		if r.URL.Query().Get("v") != "" {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
+		setStaticCache(w, r, s.cssHash)
 		w.Write(s.css)
 	})
-	for _, name := range []string{"market.js", "field.js"} {
+	for name, hash := range scriptHashes {
 		body, _ := scriptFS.ReadFile("static/" + name)
 		handle("GET /static/"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-			if r.URL.Query().Get("v") != "" {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else {
-				w.Header().Set("Cache-Control", "no-cache")
-			}
+			setStaticCache(w, r, hash)
 			w.Write(body)
 		})
 	}

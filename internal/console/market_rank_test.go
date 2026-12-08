@@ -161,3 +161,19 @@ func TestRankEntriesLongQuery(t *testing.T) {
 		t.Errorf("got %d", len(got))
 	}
 }
+
+func TestRankEntriesTiesVerifiedThenNewestThenName(t *testing.T) {
+	es := []*catalog.Entry{
+		{Kind: catalog.KindApp, Name: "a", Added: "2026-11-01"},
+		{Kind: catalog.KindApp, Name: "b", Added: "2026-12-01"},
+		{Kind: catalog.KindApp, Name: "c", Released: "2026-12-03"},
+		{Kind: catalog.KindApp, Name: "d", Added: "2026-10-01", Trust: catalog.TrustVerified},
+		{Kind: catalog.KindApp, Name: "e", Added: "2026-12-01"},
+	}
+	// With no counts at all, hot and used order the same way.
+	for _, by := range []sortBy{sortHot, sortUsed} {
+		if got := rankNames(rankEntries(es, nil, nil, by, rankNow)); got != "d,c,b,e,a" {
+			t.Errorf("%s: %s, want d,c,b,e,a", by, got)
+		}
+	}
+}

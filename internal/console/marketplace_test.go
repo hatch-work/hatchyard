@@ -332,6 +332,7 @@ func TestItemPageIsShort(t *testing.T) {
 // filters are ignored.
 func TestCatalogFiltersAndSearch(t *testing.T) {
 	e := newEnv(t, "")
+	seedMarketCount(t, e)
 	anon := e.browser("192.0.2.85")
 	want := map[string]int{}
 	for _, en := range e.srv.entries() {

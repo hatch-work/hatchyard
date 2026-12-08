@@ -17,7 +17,8 @@ type stackApp struct {
 	URL       string // the gateway address the app was made through
 	KeySHA256 string // hex SHA-256 of the operator key it was made with
 	AppName   string
-	Recipe    string // the recipe it was made from; empty for template apps
+	Recipe    string // the recipe it was made from; empty only for an app made by the single-app template path;
+	// multi-app templates record it through recordApp
 	CreatedBy int64
 	CreatedAt time.Time
 }

@@ -149,6 +149,7 @@ func TestSectionsEditMoveDelete(t *testing.T) {
 
 func TestSectionChangeShowsOnMarketplace(t *testing.T) {
 	e, a := healthEnv(t)
+	seedMarketCount(t, e)
 	tok := a.csrf("/admin/sections")
 	secs, _ := e.store.Sections()
 	a.do("POST", "/admin/sections", url.Values{"csrf": {tok}, "id": {itoa(secs[0].ID)}, "label": {"Brand new name"}, "rule": {"hot"}, "shelf": {"1"}})
