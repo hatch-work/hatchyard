@@ -1,9 +1,10 @@
 // Package argocd is the gateway's composite ArgoCD operations: deploy_and_wait
 // syncs an application that exists and waits until it is healthy; app_create
 // makes one, only in a project that already allows its namespace; history,
-// rollback, auto-sync and the Rollout actions. The bundle's tools.yaml
-// declares them with upstream kind "argocd" (the installer fills in the host);
-// the single-call tools (list, get, sync, delete) are plain http upstreams.
+// rollback, auto-sync, delete and the Rollout actions. The bundle's
+// tools.yaml declares them with upstream kind "argocd" (the installer fills
+// in the host); the single-call tools (list, get, sync) are plain http
+// upstreams.
 package argocd
 
 import (
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -184,6 +186,15 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 			}
 			return c.autosync(ctx, a.Name, *a.Enabled)
 		}
+	case "app_delete":
+		var a deleteArgs
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if !namePattern.MatchString(a.Name) || len(a.Name) > 63 {
+			return nil, fmt.Errorf("name must be the application name: lower-case letters, digits and dashes")
+		}
+		return c.deleteApp(ctx, a.Name, a.Cascade != nil && *a.Cascade)
 	case "app_promote", "app_abort":
 		var a rolloutArgs
 		if err := decodeArgs(raw, &a); err != nil {
@@ -218,6 +229,39 @@ type appArgs struct {
 	Enabled *bool  `json:"enabled"`
 }
 
+type deleteArgs struct {
+	Name    string `json:"name"`
+	Cascade *bool  `json:"cascade"`
+}
+
+// deleteApp removes an application. With cascade ArgoCD deletes what it
+// deployed first, in the foreground: the application goes only once that is
+// gone, pods included. Without it only the application goes.
+//
+// ArgoCD 3.1 refuses a propagation policy when cascade is false ("cannot set
+// propagation policy when cascading is disabled"), and reads a missing
+// cascade as true, so the query is built here rather than from a fixed
+// template: cascade=false alone, or cascade=true with the foreground policy.
+func (c *client) deleteApp(ctx context.Context, name string, cascade bool) (json.RawMessage, error) {
+	q := url.Values{}
+	q.Set("cascade", strconv.FormatBool(cascade))
+	if cascade {
+		q.Set("propagationPolicy", "foreground")
+	}
+	status, _, err := c.do(ctx, "DELETE", "/api/v1/applications/"+url.PathEscape(name)+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status == 404 {
+		return nil, fmt.Errorf("there is no application %q; argocd.app_list shows the ones that exist", name)
+	}
+	note := "The application is removed from ArgoCD; what it deployed keeps running in the cluster."
+	if cascade {
+		note = "ArgoCD is deleting what the application deployed; the application itself goes once that has stopped."
+	}
+	return json.Marshal(map[string]any{"name": name, "deleted": true, "cascade": cascade, "note": note})
+}
+
 type client struct {
 	exec  *Executor
 	base  string
@@ -238,7 +282,9 @@ func (c *client) do(ctx context.Context, method, path string, body any) (int, []
 		return 0, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
+	// ArgoCD refuses a change without a JSON content type (415), even a
+	// DELETE with no body.
+	if body != nil || method != "GET" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.token != "" {

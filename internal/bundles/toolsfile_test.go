@@ -10,7 +10,8 @@ import (
 
 // ArgoCD answers 415 to a change (POST, PUT, PATCH, DELETE) that does not
 // say it is JSON, even with no body: such an argocd http tool must send the
-// header itself.
+// header itself. (None does today: app_delete moved to the Go executor,
+// whose client sends the header on every change.)
 func TestArgoCDChangesSayTheyAreJSON(t *testing.T) {
 	data, err := os.ReadFile("../../bundles/argocd/tools.yaml")
 	if err != nil {
@@ -20,7 +21,9 @@ func TestArgoCDChangesSayTheyAreJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checked := 0
+	if len(tools) == 0 {
+		t.Fatal("argocd/tools.yaml lists no tools")
+	}
 	for _, tl := range tools {
 		var up struct {
 			Kind, Method, Body string
@@ -32,13 +35,9 @@ func TestArgoCDChangesSayTheyAreJSON(t *testing.T) {
 		if up.Kind != "http" || up.Method == "GET" || up.Method == "HEAD" || up.Body != "none" {
 			continue
 		}
-		checked++
 		if up.Headers["Content-Type"] != "application/json" {
 			t.Errorf("%s: %s with no body must send Content-Type: application/json", tl.Name, up.Method)
 		}
-	}
-	if checked == 0 {
-		t.Fatal("no argocd tool was checked; app_delete is one")
 	}
 }
 

@@ -37,7 +37,7 @@ func TestArgocdFenceFailureIsRetried(t *testing.T) {
 	if code == 0 || !strings.Contains(errOut, "left open") || !strings.Contains(errOut, "hatchyard upgrade argocd") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	if got := loadBundles(t, dir)["argocd"]; got.Revision != 4 || got.Rendered != "" {
+	if got := loadBundles(t, dir)["argocd"]; got.Revision != 5 || got.Rendered != "" {
 		t.Fatalf("recorded %+v", got)
 	}
 	f.fenceErr = nil
@@ -56,7 +56,7 @@ func TestDemo(t *testing.T) {
 	if code, _, errOut := run(t, "demo", "--config-dir", dir); code == 0 || !strings.Contains(errOut, "hatchyard add argocd") {
 		t.Fatalf("without argocd: exit %d, stderr %q", code, errOut)
 	}
-	writeInstall(t, dir, map[string]config.Installed{"argocd": {Version: "3.1.0", Revision: 4}})
+	writeInstall(t, dir, map[string]config.Installed{"argocd": {Version: "3.1.0", Revision: 5}})
 	code, out, errOut := run(t, "demo", "--config-dir", dir)
 	if code != 0 || strings.Join(f.demoFor, ",") != "example.com" || !strings.Contains(out, "https://site.example.com") {
 		t.Fatalf("exit %d, out %q, stderr %q, demo %v", code, out, errOut, f.demoFor)

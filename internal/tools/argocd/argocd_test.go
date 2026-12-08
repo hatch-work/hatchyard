@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,14 @@ type fakeArgo struct {
 	actions   []string
 	rollbacks []map[string]any
 	patches   []map[string]any
+
+	actionReqs []recorded
+	deletes    []recorded
+}
+
+// recorded is one request as ArgoCD received it.
+type recorded struct {
+	Method, Path, Query, ContentType, Body string
 }
 
 func (f *fakeArgo) handler() http.Handler {
@@ -75,9 +84,29 @@ func (f *fakeArgo) handler() http.Handler {
 		case action == "resource-tree" && r.Method == "GET":
 			json.NewEncoder(w).Encode(map[string]any{"nodes": f.nodes})
 		case action == "resource/actions" && r.Method == "POST":
-			var act string
-			json.NewDecoder(r.Body).Decode(&act)
-			f.actions = append(f.actions, act+"@"+r.URL.Query().Get("namespace")+"/"+r.URL.Query().Get("resourceName")+"/"+r.URL.Query().Get("kind")+"/"+r.URL.Query().Get("group")+"/"+r.URL.Query().Get("version"))
+			// ArgoCD 3.1's deprecated endpoint loses the action name.
+			w.WriteHeader(500)
+			w.Write([]byte(`{"error":"error getting Lua resource action: built-in script does not exist","code":2}`))
+		case action == "resource/actions/v2" && r.Method == "POST":
+			raw, _ := io.ReadAll(r.Body)
+			f.actionReqs = append(f.actionReqs, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, ContentType: r.Header.Get("Content-Type"), Body: string(raw)})
+			var b map[string]string
+			json.Unmarshal(raw, &b)
+			f.actions = append(f.actions, b["action"]+"@"+b["namespace"]+"/"+b["resourceName"]+"/"+b["kind"]+"/"+b["group"]+"/"+b["version"])
+			w.Write([]byte(`{}`))
+		case action == "" && r.Method == "DELETE":
+			f.deletes = append(f.deletes, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, ContentType: r.Header.Get("Content-Type")})
+			if !ok {
+				w.WriteHeader(404)
+				w.Write([]byte(`{"error":"applications.argoproj.io \"` + name + `\" not found"}`))
+				return
+			}
+			q := r.URL.Query()
+			if q.Get("cascade") == "false" && q.Get("propagationPolicy") != "" {
+				w.WriteHeader(400)
+				w.Write([]byte(`{"error":"cannot set propagation policy when cascading is disabled","code":3}`))
+				return
+			}
 			w.Write([]byte(`{}`))
 		case action == "rollback" && r.Method == "POST":
 			var body map[string]any
@@ -279,5 +308,54 @@ func TestErrorsHideTheTokenAndMapStatuses(t *testing.T) {
 	e := &Executor{}
 	if _, err := e.Invoke(context.Background(), json.RawMessage(`{"kind":"argocd","op":"frob","url":"`+srv.URL+`"}`), "", json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "frob") {
 		t.Fatalf("unknown op = %v", err)
+	}
+}
+
+// ArgoCD 3.1's Delete refuses a propagation policy when cascade is false
+// ("cannot set propagation policy when cascading is disabled") and reads a
+// missing cascade as true, so app_delete sends cascade=false alone, or
+// cascade=true with the foreground policy, always as JSON (415 otherwise).
+func TestAppDeleteSendsTheQueryArgoCD31Accepts(t *testing.T) {
+	for _, c := range []struct {
+		args, query string
+		cascade     bool
+	}{
+		{`{"name":"site"}`, "cascade=false", false},
+		{`{"name":"site","cascade":false}`, "cascade=false", false},
+		{`{"name":"site","cascade":true}`, "cascade=true&propagationPolicy=foreground", true},
+	} {
+		f, srv := newFake(t, 1)
+		out, err := invoke(t, srv, "app_delete", c.args)
+		if err != nil || out["deleted"] != true || out["cascade"] != c.cascade || out["name"] != "site" {
+			t.Fatalf("%s: out=%v err=%v", c.args, out, err)
+		}
+		want := recorded{Method: "DELETE", Path: "/api/v1/applications/site", Query: c.query, ContentType: "application/json"}
+		if len(f.deletes) != 1 || f.deletes[0] != want {
+			t.Fatalf("%s: deletes = %+v, want %+v", c.args, f.deletes, want)
+		}
+		if f.auth[len(f.auth)-1] != "Bearer tok-secret" {
+			t.Fatalf("%s: auth = %v", c.args, f.auth)
+		}
+	}
+}
+
+func TestAppDeleteValidatesAndExplains(t *testing.T) {
+	f, srv := newFake(t, 1)
+	for _, args := range []string{`{}`, `{"name":"A b"}`, `{"name":"site","cascade":"yes"}`} {
+		if _, err := invoke(t, srv, "app_delete", args); err == nil {
+			t.Fatalf("accepted %s", args)
+		}
+	}
+	if len(f.deletes) != 0 {
+		t.Fatalf("deleted on bad arguments: %+v", f.deletes)
+	}
+	if _, err := invoke(t, srv, "app_delete", `{"name":"gone"}`); err == nil || !strings.Contains(err.Error(), "no application") {
+		t.Fatalf("missing app: %v", err)
+	}
+	f.fail = 403
+	_, err := invoke(t, srv, "app_delete", `{"name":"site"}`)
+	var ue *gateway.UpstreamError
+	if !errors.As(err, &ue) || ue.Status != 403 || strings.Contains(ue.Body, "tok-secret") {
+		t.Fatalf("403 = %v", err)
 	}
 }

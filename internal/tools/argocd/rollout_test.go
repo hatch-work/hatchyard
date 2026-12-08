@@ -2,7 +2,11 @@ package argocd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +45,52 @@ func TestPromoteAndAbortRunTheRolloutActions(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("actions = %v, missing %s", f.actions, want)
 		}
+	}
+}
+
+// ArgoCD 3.1's deprecated POST .../resource/actions drops the action name
+// (RunResourceAction builds the V2 request without Action), so the actions
+// must go to .../resource/actions/v2 with the whole request as one JSON
+// object and nothing in the query: the gateway maps that body with body: "*".
+func TestRolloutActionSendsTheV2RequestArgoCD31Expects(t *testing.T) {
+	f, srv := newFake(t, 1)
+	f.nodes = []map[string]any{rolloutNode}
+	if _, err := invoke(t, srv, "app_promote", `{"name":"site"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invoke(t, srv, "app_abort", `{"name":"site"}`); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.actionReqs) != 2 {
+		t.Fatalf("action requests = %+v", f.actionReqs)
+	}
+	for i, action := range []string{"promote-full", "abort"} {
+		got := f.actionReqs[i]
+		if got.Method != "POST" || got.Path != "/api/v1/applications/site/resource/actions/v2" || got.Query != "" || got.ContentType != "application/json" {
+			t.Fatalf("%s: request = %+v", action, got)
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(got.Body), &body); err != nil {
+			t.Fatalf("%s: body %q is not a JSON object: %v", action, got.Body, err)
+		}
+		want := map[string]any{"name": "site", "namespace": "acme-site", "resourceName": "site", "group": "argoproj.io", "version": "v1alpha1", "kind": "Rollout", "action": action}
+		if !reflect.DeepEqual(body, want) {
+			t.Fatalf("%s: body = %v, want %v", action, body, want)
+		}
+	}
+}
+
+func TestRolloutActionExplainsA404(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/resource-tree") {
+			json.NewEncoder(w).Encode(map[string]any{"nodes": []map[string]any{rolloutNode}})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := invoke(t, srv, "app_promote", `{"name":"site"}`); err == nil || !strings.Contains(err.Error(), "older than 3.1") {
+		t.Fatalf("404: %v", err)
 	}
 }
 

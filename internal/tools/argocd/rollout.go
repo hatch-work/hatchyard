@@ -88,6 +88,14 @@ func orNone(s []string) string {
 
 // rolloutAction runs one ArgoCD resource action (promote-full, abort) on the
 // application's Rollout.
+//
+// It uses the V2 endpoint, POST .../resource/actions/v2 with the whole
+// request as one JSON object. The older endpoint (.../resource/actions, the
+// action name as a JSON string body and the resource in the query) is
+// deprecated, and ArgoCD 3.1's RunResourceAction drops the action name when
+// it hands the request on to RunResourceActionV2, so every call there fails
+// with "error getting Lua resource action: built-in script does not exist"
+// (the nightly live test of 2026-12-08). ArgoCD 3.1 and later serve V2.
 func (c *client) rolloutAction(ctx context.Context, a rolloutArgs, action, message string) (json.RawMessage, error) {
 	all, err := c.rollouts(ctx, a.Name)
 	if err != nil {
@@ -97,15 +105,21 @@ func (c *client) rolloutAction(ctx context.Context, a rolloutArgs, action, messa
 	if err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	q.Set("namespace", r.Namespace)
-	q.Set("resourceName", r.Name)
-	q.Set("group", r.Group)
-	q.Set("version", r.Version)
-	q.Set("kind", r.Kind)
-	// The action name is sent as a JSON string, as ArgoCD's own UI does.
-	if _, _, err := c.do(ctx, "POST", "/api/v1/applications/"+url.PathEscape(a.Name)+"/resource/actions?"+q.Encode(), action); err != nil {
+	body := map[string]string{
+		"name":         a.Name,
+		"namespace":    r.Namespace,
+		"resourceName": r.Name,
+		"group":        r.Group,
+		"version":      r.Version,
+		"kind":         r.Kind,
+		"action":       action,
+	}
+	status, _, err := c.do(ctx, "POST", "/api/v1/applications/"+url.PathEscape(a.Name)+"/resource/actions/v2", body)
+	if err != nil {
 		return nil, err
+	}
+	if status == 404 {
+		return nil, fmt.Errorf("ArgoCD did not find application %s or its Rollout %s, or it is older than 3.1 and cannot run Rollout actions this way", a.Name, r.Name)
 	}
 	return json.Marshal(map[string]any{"name": a.Name, "rollout": r.Name, "namespace": r.Namespace, "action": action, "message": message})
 }

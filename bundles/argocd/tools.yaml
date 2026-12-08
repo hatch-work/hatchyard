@@ -67,18 +67,15 @@
       name: { type: string, description: "The application name" }
       cascade: { type: boolean, description: "Also delete what it deployed (default false)" }
     required: [name]
+  # A Go op, not a fixed http request: ArgoCD refuses a propagation policy
+  # when cascade is false and reads a missing cascade as true, so the query
+  # depends on the arguments (with cascade: foreground, so the application
+  # goes only after what it ran, its pods included, is gone).
   upstream:
-    kind: http
-    method: DELETE
-    url: "https://{{ .Host }}/api/v1/applications/{name}"
-    # foreground: with cascade, the application goes only after what it ran
-    # (its pods included) is gone, so a caller can wait for that.
-    query: { cascade: "{cascade}", propagationPolicy: foreground }
-    body: none
-    # ArgoCD refuses a change without a JSON content type (415), even with
-    # no body.
-    headers: { Content-Type: application/json }
-    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+    kind: argocd
+    op: app_delete
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
 
 - name: deploy_and_wait
   description: "Sync an application that exists and wait until it is healthy, up to timeout_seconds (default 50, at most 600); if the state is in progress, call it again with the same arguments. It never creates an application: make one first with app_create."
