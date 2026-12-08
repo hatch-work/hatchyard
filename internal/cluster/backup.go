@@ -24,6 +24,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/hatch-work/hatchyard/internal/backup/iopod"
 )
 
 // backupPodStart is how long a backup pod may take to be scheduled and
@@ -145,7 +147,7 @@ func (k *Kube) Exec(ctx context.Context, ns, pod, container string, cmd []string
 // pod that cannot start is deleted.
 func (k *Kube) StartPod(ctx context.Context, pod *corev1.Pod) (string, error) {
 	pods := k.typed.CoreV1().Pods(pod.Namespace)
-	created, err := pods.Create(ctx, pod, metav1.CreateOptions{FieldManager: fieldManager})
+	created, err := k.createBackupPod(ctx, pod)
 	if err != nil {
 		return "", fmt.Errorf("could not start a backup pod in namespace %s: %w", pod.Namespace, err)
 	}
@@ -182,6 +184,81 @@ func (k *Kube) StartPod(ctx context.Context, pod *corev1.Pod) (string, error) {
 	}
 }
 
+// quotaWait is how long a backup pod refused by the namespace's quota is
+// tried again: the quota counts a pod deleted a moment ago (the I/O pod of
+// the backup taken just before a restore) until its controller catches
+// up, which takes a second or two.
+const quotaWait = 30 * time.Second
+
+// createBackupPod creates pod. An I/O pod in an app's namespace that the
+// namespace's quota refuses gets the room every app quota keeps for one
+// (internal/backup/iopod) when the quota was written before that room was
+// kept, and is then tried again until quotaWait.
+func (k *Kube) createBackupPod(ctx context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
+	pods := k.typed.CoreV1().Pods(pod.Namespace)
+	ioPod := pod.Namespace != backupNamespace && pod.Labels[backupRoleLabel] == backupRoleValue
+	deadline := time.Now().Add(quotaWait)
+	roomChecked := false
+	for {
+		created, err := pods.Create(ctx, pod, metav1.CreateOptions{FieldManager: fieldManager})
+		if err == nil || !ioPod || !isQuotaExceeded(err) {
+			return created, err
+		}
+		if !roomChecked {
+			roomChecked = true
+			made, rerr := k.makeIORoom(ctx, pod.Namespace)
+			if rerr != nil {
+				return nil, fmt.Errorf("%w; making room for it in the namespace's quota failed too: %v", err, rerr)
+			}
+			if made {
+				continue
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(k.poll, time.Second)):
+		}
+	}
+}
+
+// isQuotaExceeded reports whether err is a ResourceQuota refusing a pod.
+func isQuotaExceeded(err error) bool {
+	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
+}
+
+// makeIORoom adds room for one backup I/O pod to every quota Hatchyard
+// wrote in ns that does not keep it yet (an app installed before quotas
+// kept it), and marks each, so the room is added once. It reports whether
+// it changed any. Quotas Hatchyard did not write are left alone.
+func (k *Kube) makeIORoom(ctx context.Context, ns string) (bool, error) {
+	quotas := k.typed.CoreV1().ResourceQuotas(ns)
+	list, err := quotas.List(ctx, metav1.ListOptions{LabelSelector: ManagedByLabel + "=hatchyard"})
+	if err != nil {
+		return false, err
+	}
+	made := false
+	for i := range list.Items {
+		q := &list.Items[i]
+		if q.Annotations[iopod.RoomAnnotation] == iopod.RoomValue {
+			continue
+		}
+		iopod.AddRoom(q.Spec.Hard, iopod.Room(iopod.Resources()))
+		if q.Annotations == nil {
+			q.Annotations = map[string]string{}
+		}
+		q.Annotations[iopod.RoomAnnotation] = iopod.RoomValue
+		if _, err := quotas.Update(ctx, q, metav1.UpdateOptions{FieldManager: fieldManager}); err != nil {
+			return made, err
+		}
+		made = true
+	}
+	return made, nil
+}
+
 // DeletePod deletes pod ns/name at once; one that is not there is fine.
 func (k *Kube) DeletePod(ctx context.Context, ns, name string) error {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -209,6 +286,9 @@ const (
 	backupRoleLabel = "hatchyard.dev/role"
 	backupRoleValue = "backup"
 	backupFence     = "hatchyard-backup-fence"
+	// backupNamespace is backup.Namespace, where restic runs; every
+	// other backup pod is an I/O pod in an app's namespace.
+	backupNamespace = "hatchyard-backups"
 )
 
 // FenceNamespace makes ns the backup namespace, or puts its fence back:

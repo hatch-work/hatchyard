@@ -11,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/hatch-work/hatchyard/internal/backup/iopod"
 )
 
 // ResticImage is the restic image every backup pod runs, pinned by digest
@@ -54,10 +56,22 @@ const (
 )
 
 // TrustedNamespaces hold the service accounts that may reach the backup
-// namespace: Kubernetes' own, the gateway's and Argo CD's (which manages
-// the cluster by design; spec section 5). Any other service account that
-// can read Secrets or start pods there stops backups.
-var TrustedNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "hatchyard", "argocd", Namespace}
+// namespace: Kubernetes' own, the gateway's, Argo CD's (which manages the
+// cluster by design; spec section 5) and Argo Rollouts' (the rollouts
+// platform bundle, on every stack). Any other service account that can
+// read Secrets or start pods there stops backups.
+//
+// Rollouts is trusted, not narrowed, because its rights cannot be cut out
+// of one namespace: Kubernetes RBAC has no deny rule, and the controller
+// needs, in every app namespace, to create ReplicaSets and Jobs, update
+// pods and read Secrets, so its chart gives it those cluster-wide (the
+// chart's namespaced install would only watch its own namespace, which
+// breaks every blue/green app). With those rights it can already read the
+// gateway's master key in namespace hatchyard and every app's Secrets, so
+// keeping it out of the backup namespace alone would protect nothing. The
+// namespace holds only the bundle's controller: bundles install into a
+// namespace named after them, apps and templates into app-<name>.
+var TrustedNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "hatchyard", "argocd", "rollouts", Namespace}
 
 // mount is a volume an I/O pod mounts at /data/<dir>.
 type mount struct {
@@ -150,6 +164,9 @@ func sessionPod(secret string, hosts []corev1.HostAlias) *corev1.Pod {
 func ioPod(ns string, user int64, mounts []mount, write bool) *corev1.Pod {
 	p := basePod(ns, "io", hardened(user))
 	ct := &p.Spec.Containers[0]
+	// Small, and the same size the app's quota keeps room for
+	// (generate.quota), so the pod fits next to the app.
+	ct.Resources = iopod.Resources()
 	ct.VolumeMounts = []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}
 	for i, m := range mounts {
 		name := "v" + string(rune('a'+i))

@@ -80,6 +80,7 @@ func TemplateGuards(ns, install string, q TemplateQuota, deps []*recipes.Resolve
 		ObjectMeta: meta(QuotaName, ns, labels),
 		Spec:       corev1.ResourceQuotaSpec{Hard: hard},
 	}
+	keepIORoom(quota, pvcs)
 
 	v4, v6, err := blockedRanges(nodeIPs)
 	if err != nil {

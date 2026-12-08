@@ -30,6 +30,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
+	"github.com/hatch-work/hatchyard/internal/backup/iopod"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -527,7 +528,22 @@ func quota(r *recipes.Resolved, deps []*recipes.Resolved, labels map[string]stri
 		ObjectMeta: meta(QuotaName, r.Namespace, labels),
 		Spec:       corev1.ResourceQuotaSpec{Hard: hard},
 	}
+	keepIORoom(q, pvcs)
 	return q, limitRange(r.Namespace, labels), nil
+}
+
+// keepIORoom adds room for one backup I/O pod (internal/backup/iopod) to
+// a namespace quota whose apps have volumes: the pod that reads or
+// restores their files runs in the namespace, beside the app, and would
+// not fit a quota sized exactly to the app. The room is one small pod,
+// so the quota still caps the namespace close to what the app needs. A
+// namespace without volumes has no files to back up and gets no room.
+func keepIORoom(q *corev1.ResourceQuota, pvcs int64) {
+	if pvcs == 0 {
+		return
+	}
+	iopod.AddRoom(q.Spec.Hard, iopod.Room(iopod.Resources()))
+	q.Annotations = map[string]string{iopod.RoomAnnotation: iopod.RoomValue}
 }
 
 // limitRange caps any one container in ns at the v1 bounds.

@@ -319,6 +319,8 @@ spec:
 apiVersion: v1
 kind: ResourceQuota
 metadata:
+  annotations:
+    hatchyard.dev/backup-room: one-io-pod
   labels:
     app.kubernetes.io/instance: links
     app.kubernetes.io/managed-by: hatchyard
@@ -330,14 +332,14 @@ metadata:
   namespace: links
 spec:
   hard:
-    limits.cpu: 250m
-    limits.ephemeral-storage: 1Gi
-    limits.memory: 256Mi
+    limits.cpu: 750m
+    limits.ephemeral-storage: 1536Mi
+    limits.memory: 512Mi
     persistentvolumeclaims: "1"
-    pods: "1"
-    requests.cpu: 250m
-    requests.ephemeral-storage: 1Gi
-    requests.memory: 256Mi
+    pods: "2"
+    requests.cpu: 300m
+    requests.ephemeral-storage: 1088Mi
+    requests.memory: 320Mi
     requests.storage: 1Gi
 ---
 apiVersion: v1

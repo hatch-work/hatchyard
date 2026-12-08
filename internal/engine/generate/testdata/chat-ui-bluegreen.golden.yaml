@@ -345,6 +345,8 @@ spec:
 apiVersion: v1
 kind: ResourceQuota
 metadata:
+  annotations:
+    hatchyard.dev/backup-room: one-io-pod
   labels:
     app.kubernetes.io/instance: team-chat
     app.kubernetes.io/managed-by: hatchyard
@@ -356,14 +358,14 @@ metadata:
   namespace: team-chat
 spec:
   hard:
-    limits.cpu: 4250m
-    limits.ephemeral-storage: 9Gi
-    limits.memory: 4352Mi
+    limits.cpu: 4750m
+    limits.ephemeral-storage: 9728Mi
+    limits.memory: 4608Mi
     persistentvolumeclaims: "1"
-    pods: "5"
-    requests.cpu: 4250m
-    requests.ephemeral-storage: 9Gi
-    requests.memory: 4352Mi
+    pods: "6"
+    requests.cpu: 4300m
+    requests.ephemeral-storage: 9280Mi
+    requests.memory: 4416Mi
     requests.storage: 2Gi
 ---
 apiVersion: v1
