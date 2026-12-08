@@ -71,6 +71,9 @@ const (
 	MaxPattern    = 200
 	MaxUseWhen    = 160
 	MaxTags       = 8
+	// MaxNote is the longest note a part may carry on the template's map:
+	// a few words that fit inside its box.
+	MaxNote = 24
 )
 
 var (
@@ -80,6 +83,8 @@ var (
 	envNameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	commitRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	labelTagRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
+	// noteRe is a map note: plain words, no markup or template syntax.
+	noteRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ,.'/+-]*$`)
 )
 
 // Parse decodes and validates one template. file is its path, such as
@@ -303,6 +308,7 @@ func (p *parser) check(t *Template) {
 		}
 	}
 	p.checkMeta(t)
+	p.checkNotes(t)
 	p.checkListing(t)
 	p.checkSource(t)
 	p.checkInputs(t)
@@ -352,6 +358,44 @@ func (p *parser) checkMeta(t *Template) {
 			p.at(RuleMeta, fmt.Sprintf("tag %s is listed twice", tag), "tags", strconv.Itoa(i))
 		}
 		seen[tag] = true
+	}
+}
+
+// checkNotes checks the short notes drawn on the template's map: each fits
+// in its box, is plain text, and belongs to a part the template has.
+func (p *parser) checkNotes(t *Template) {
+	bad := func(note string) string {
+		switch {
+		case strings.TrimSpace(note) != note || note == "":
+			return "a note is a few plain words, with no space at either end"
+		case utf8.RuneCountInString(note) > MaxNote:
+			return fmt.Sprintf("a note is at most %d characters, so it fits on the map", MaxNote)
+		case !noteRe.MatchString(note):
+			return "a note is plain text: letters, digits, spaces and , . ' / + -"
+		}
+		return ""
+	}
+	for i, c := range t.Components {
+		if c.Note == "" {
+			continue
+		}
+		if msg := bad(c.Note); msg != "" {
+			p.at(RuleMeta, msg, "components", strconv.Itoa(i), "note")
+		}
+	}
+	keys := make([]string, 0, len(t.PlatformNotes))
+	for k := range t.PlatformNotes {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if !slices.Contains(t.NeedsPlatform, k) {
+			p.at(RuleMeta, fmt.Sprintf("platform_notes has %s, which needs_platform does not list", k), "platform_notes", k)
+			continue
+		}
+		if msg := bad(t.PlatformNotes[k]); msg != "" {
+			p.at(RuleMeta, msg, "platform_notes", k)
+		}
 	}
 }
 

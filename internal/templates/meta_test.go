@@ -89,3 +89,35 @@ func TestShippedTemplatesSayWhenToUseThem(t *testing.T) {
 		}
 	}
 }
+
+// A part may carry a short plain note for the template's map.
+func TestMapNotes(t *testing.T) {
+	withNote := func(note string) string {
+		return strings.Replace(base, "    config: { database: shop }\n", "    config: { database: shop }\n    note: "+note+"\n", 1)
+	}
+	tp, vs := parse(t, withNote(`"your data"`)+"platform_notes: { gitea: your code lives here, jenkins: builds every push }\n")
+	if vs != nil {
+		t.Fatal(vs)
+	}
+	if tp.Components[0].Note != "your data" || tp.PlatformNotes["gitea"] != "your code lives here" {
+		t.Fatalf("notes: %q %v", tp.Components[0].Note, tp.PlatformNotes)
+	}
+	cases := map[string]string{
+		"too long":       withNote(`"` + strings.Repeat("a", templates.MaxNote+1) + `"`),
+		"markup":         withNote(`"<b>your data</b>"`),
+		"template":       withNote(`"${input.title}"`),
+		"space at end":   withNote(`"your data "`),
+		"not a platform": base + "platform_notes: { registry: images }\n",
+		"bad platform":   base + "platform_notes: { gitea: \"<i>x</i>\" }\n",
+	}
+	for name, src := range cases {
+		_, vs := parse(t, src)
+		if vs == nil {
+			t.Errorf("%s: passed", name)
+			continue
+		}
+		if vs[0].Rule != templates.RuleMeta {
+			t.Errorf("%s: rule %s: %v", name, vs[0].Rule, vs)
+		}
+	}
+}

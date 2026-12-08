@@ -50,10 +50,14 @@ type Template struct {
 
 	// NeedsPlatform are the platform bundles the template runs on. Missing
 	// ones are installed first.
-	NeedsPlatform []string         `yaml:"needs_platform"`
-	Source        *Source          `yaml:"source"`
-	Inputs        map[string]Input `yaml:"inputs"`
-	Components    []Component      `yaml:"components"`
+	NeedsPlatform []string `yaml:"needs_platform"`
+	// PlatformNotes are short notes drawn on the template's map beside the
+	// platform tools it needs, such as gitea: "your code lives here". A key
+	// must be in NeedsPlatform; see Component.Note for the limits.
+	PlatformNotes map[string]string `yaml:"platform_notes"`
+	Source        *Source           `yaml:"source"`
+	Inputs        map[string]Input  `yaml:"inputs"`
+	Components    []Component       `yaml:"components"`
 	// Wiring sets a component's environment or a recipe's settings:
 	// "<component>.env.<VAR>" or "<component>.config.<name>" -> a value that
 	// may use ${dep.<component>.<export>}, ${input.<name>} and
@@ -130,6 +134,10 @@ type Component struct {
 	// "recipe" runs the recipe's own bootstrap: block (the recipe-bootstrap
 	// format), "none" skips it. Empty means recipe when the recipe has one.
 	Setup string `yaml:"setup"`
+	// Note is a short plain note drawn on the template's map beside this
+	// part, such as "your data": at most MaxNote characters, letters,
+	// digits, spaces and simple punctuation.
+	Note string `yaml:"note"`
 	// Replicas of a built component; 0 means 1.
 	Replicas int `yaml:"replicas"`
 	// Run is how a built component's container runs, with a recipe's

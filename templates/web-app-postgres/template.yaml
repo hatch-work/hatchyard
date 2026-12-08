@@ -11,6 +11,11 @@ listing:
   source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/web-app-postgres/starter
 
 needs_platform: [gitea, jenkins, argocd, rollouts]
+platform_notes:           # short notes on the template's map
+  gitea: your code lives here
+  jenkins: builds every push
+  argocd: deploys what Git says
+  rollouts: releases blue/green
 
 source:
   starter: starter        # a Python guest book; edit app.py
@@ -24,8 +29,10 @@ components:
     version: ">=16 <18"
     size: small
     config: { database: app }
+    note: your data
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
+    note: your app, live on HTTPS
     expose: { port: 8080 }       # <install name>.<your domain>
     health: { path: /healthz }
     run: { user: 10001 }

@@ -11,6 +11,11 @@ listing:
   source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/website/starter
 
 needs_platform: [gitea, jenkins, argocd, rollouts]
+platform_notes:           # short notes on the template's map
+  gitea: your code lives here
+  jenkins: builds every push
+  argocd: deploys what Git says
+  rollouts: releases blue/green
 
 source:
   starter: starter        # a static page served by nginx; edit index.html
@@ -19,6 +24,7 @@ source:
 components:
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
+    note: your site, live on HTTPS
     size: small
     expose: { host: www, port: 8080 }
     health: { path: / }

@@ -36,6 +36,8 @@ listing:                         # internal/listing.Listing, as for recipes; nev
   source_url: https://...
 
 needs_platform: [gitea, jenkins, argocd, rollouts]
+platform_notes:                  # optional: a short note on the template's map beside each platform tool;
+  gitea: your code lives here    # keys must be in needs_platform; same limits as a component's note
 
 source:                          # exactly one of starter / git
   starter: starter               # a folder next to template.yaml, embedded
@@ -55,6 +57,8 @@ components:
     size: small
     config: { database: app }    # the recipe's own settings
     setup: recipe                # run the recipe's bootstrap: block; or none
+    note: your data              # optional: a short note on the template's map, <= 24 characters,
+                                 # plain text (letters, digits, spaces and , . ' / + -)
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
     size: small
@@ -81,6 +85,8 @@ ai:
 ```
 
 References are the recipes' closed `${...}` grammar with the kinds a template needs: `${dep.<component>.<export>}` (an export of a recipe component), `${input.<name>}`, `${host.<component>}`, `${url.<component>}`. `$${` is a literal `${`. Anything else is a violation.
+
+Map notes: a component's `note` and the values of `platform_notes` are drawn inside the part's box on the template's map in the marketplace, so each is at most 24 characters of plain text with no space at either end; a `platform_notes` key must be listed in `needs_platform` (rule `use-when-tags`). The page links the rest to the template's generated doc in `docs/marketplace/templates/`.
 
 Notable rules: `use_when` (when to pick this template over the others, at most 160 characters) is required for a template shipped with the binary and optional elsewhere; `tags` are at most 8 lower-case words of letters, digits and dashes, each listed once (rule `use-when-tags`). The gateway's built-in `templates.find` tool (bundle `templates`, scope `read`, granted like any other: no key gets it without `templates:read`) searches the shipped templates by these and the title and summary, and says which of a template's platform tools are installed; it never installs. The file is at most 64 KiB, with caps on title, summary, inputs, wiring and patterns; every scalar is scanned for secret-looking literals (known token shapes, URLs with a login or DSN key, long random base64, values under names like COOKIE, SALT, SIGNING, AUTH, and secrets on command lines in lists or `sh -c` strings: the value of a flag whose name says pass/pwd/secret/token/key/auth/cred/cookie, `-u user:pass`, `-p<value>`); `listing.verified` is refused (only templates shipped in the binary are verified, via `LoadShipped`), and so is a publisher named Hatch, Hatch Work or Hatchyard in any case or spacing, unless the template ships with the binary; every `FROM` in the starter's Dockerfiles is pinned by digest (or `scratch`, or a stage an earlier `FROM ... AS` made, so `FROM node AS node` is checked as the image), and the starter holds only folders and regular files, no links; a built component needs `needs_platform` to list gitea, jenkins, argocd (and rollouts for blue/green); a recipe component has no `expose`, `run`, `health` or env (the recipe owns them); a variable whose name says secret cannot hold a fixed value; values that look like real credentials (`sk_live_...`, `ghp_...`, a password in a URL) are refused; deploy needs scan and scan needs build; `www` is the one reserved host a template may take; any value holding a `TODO` marker is refused (the importer's markers). `CheckCatalog` adds: the recipe exists and matches `version`, the export read exists, the setting set exists and is not secret, and a credential for a recipe component matches one of the recipe's needs.
 
