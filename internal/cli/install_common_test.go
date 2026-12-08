@@ -141,7 +141,9 @@ type fakeInstall struct {
 	// order records the cluster steps of upgrade in the order they ran.
 	order       []string
 	traefikMail []string
-	traefikErr  error
+	// traefikIP counts IP-mode Traefik applies.
+	traefikIP  int
+	traefikErr error
 	// fenced lists the domains FenceArgoDefault ran for; fenceErr is its answer.
 	fenced   []string
 	fenceErr error
@@ -178,6 +180,11 @@ func installFakes(t *testing.T) *fakeInstall {
 	installDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error {
 		f.order = append(f.order, "traefik")
 		f.traefikMail = append(f.traefikMail, email)
+		return f.traefikErr
+	}
+	installDeps.applyTraefikIPMode = func(ctx context.Context, k *cluster.Kube, log func(string)) error {
+		f.order = append(f.order, "traefikIP")
+		f.traefikIP++
 		return f.traefikErr
 	}
 	installDeps.waitHealthy = func(ctx context.Context, url string, timeout time.Duration) error {

@@ -424,20 +424,7 @@ func TraefikACME(email string) ([]byte, error) {
 		// refuses (it needs 600).
 		PodSecurityContext: traefikPodSecurity{FSGroup: 65532, FSGroupChangePolicy: "OnRootMismatch"},
 	}
-	vc, err := sigsyaml.Marshal(values)
-	if err != nil {
-		return nil, fmt.Errorf("could not build the Traefik settings: %v", err)
-	}
-	out, err := sigsyaml.Marshal(helmChartConfig{
-		APIVersion: "helm.cattle.io/v1",
-		Kind:       "HelmChartConfig",
-		Metadata:   helmChartConfigMeta{Name: "traefik", Namespace: "kube-system"},
-		Spec:       helmChartConfigValues{ValuesContent: string(vc)},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("could not build the Traefik settings: %v", err)
-	}
-	return out, nil
+	return traefikHelmChartConfig(values)
 }
 
 // customTraefikNote is logged when someone else already set Traefik

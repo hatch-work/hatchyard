@@ -46,14 +46,9 @@ const (
 // /etc/os-release.
 var supportedOS = map[string]bool{"ubuntu 22.04": true, "ubuntu 24.04": true}
 
-// httpPorts must be free: Traefik answers on them, and Let's Encrypt
-// checks port 80 before it issues a certificate. k3s installs Traefik on
-// them in IP mode too, though Hatchyard does not use them there.
+// httpPorts must be free in domain mode: Traefik answers on them, and
+// Let's Encrypt checks port 80 before it issues a certificate.
 var httpPorts = []int{80, 443}
-
-// ipModePorts must also be free in IP mode: the port forwarder opens the
-// gateway's and the setup pages' doors on them (internal/ports).
-var ipModePorts = []int{ports.GatewayPort, ports.SetupPort}
 
 // hostInfo is how the pre-flight check reads this machine. Tests replace
 // it with fakes.
@@ -94,8 +89,8 @@ type preflight struct {
 }
 
 // checkHost checks the operating system, memory, CPUs, free disk and that
-// the ports Hatchyard needs are free: 80 and 443, and in IP mode 8080 and
-// 8081 too. allowUntestedOS lets up go on on a system it is not tested on.
+// the ports Hatchyard needs are free (80 and 443, or in IP mode 8080 and
+// 8081). allowUntestedOS lets up go on on a system it is not tested on.
 func checkHost(h hostInfo, allowUntestedOS, ipMode bool) preflight {
 	var p preflight
 	p.checkOS(h, allowUntestedOS)
@@ -218,13 +213,22 @@ func (p *preflight) checkDisk(h hostInfo) {
 	}
 }
 
+// ipModePorts must be free in IP mode: the gateway's and the setup
+// proxy's doors. Ports 80 and 443 are not needed then: Traefik is kept off
+// them, and the self-hoster's own web server may already hold them.
+var ipModePorts = []int{ports.GatewayPort, ports.SetupPort}
+
 // checkPorts looks in /proc/net/tcp and tcp6 for a program listening on
-// port 80 or 443, or in IP mode 8080 or 8081. When k3s is already
-// installed (a second run of up), its own Traefik and Hatchyard's port
-// forwarder hold them, so they are not checked.
+// a port Hatchyard needs: 80 and 443, or in IP mode 8080 and 8081. When
+// k3s is already installed (a second run of up), Hatchyard's own programs
+// may hold them, so they are not checked.
 func (p *preflight) checkPorts(h hostInfo, ipMode bool) {
 	if h.exists(installedK3s) {
 		return
+	}
+	want, why, list := httpPorts, "Hatchyard needs ports 80 and 443 for HTTPS and its certificates", "80 and 443"
+	if ipMode {
+		want, why, list = ipModePorts, "in IP mode Hatchyard's gateway and setup pages use ports 8080 and 8081", "8080 and 8081"
 	}
 	busy := map[int]bool{}
 	read := false
@@ -239,30 +243,18 @@ func (p *preflight) checkPorts(h hostInfo, ipMode bool) {
 		}
 	}
 	if !read {
-		if ipMode {
-			p.warnings = append(p.warnings, fmt.Sprintf("Could not tell whether ports 80, 443, %d and %d are free, so they were not checked. Hatchyard answers on %d and %d, and Kubernetes' web server takes 80 and 443.", ports.GatewayPort, ports.SetupPort, ports.GatewayPort, ports.SetupPort))
-			return
-		}
-		p.warnings = append(p.warnings, "Could not tell whether ports 80 and 443 are free, so they were not checked. Hatchyard needs both for HTTPS.")
+		p.warnings = append(p.warnings, fmt.Sprintf("Could not tell whether ports %s are free, so they were not checked; %s.", list, why))
 		return
 	}
-	for _, port := range httpPorts {
+	for _, port := range want {
 		if !busy[port] {
 			continue
 		}
-		why := "Hatchyard needs ports 80 and 443 for HTTPS and its certificates"
 		if ipMode {
-			why = "the Kubernetes Hatchyard installs runs its web server on ports 80 and 443, even without a domain"
+			p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and %s. See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program or move it to another port, then run again. (Ports 80 and 443 may stay in use: Hatchyard leaves them to your own web server in IP mode.)", port, why, port))
+			continue
 		}
-		p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and %s. See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program (a web server such as nginx: sudo systemctl disable --now nginx), then run again.", port, why, port))
-	}
-	if !ipMode {
-		return
-	}
-	for _, port := range ipModePorts {
-		if busy[port] {
-			p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and without a domain Hatchyard answers on ports %d (the gateway) and %d (setup pages). See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program or move it to another port, then run again.", port, ports.GatewayPort, ports.SetupPort, port))
-		}
+		p.problems = append(p.problems, fmt.Sprintf("Port %d is already in use on this machine, and %s. See what uses it with: sudo ss -ltnp 'sport = :%d'. Stop that program (a web server such as nginx: sudo systemctl disable --now nginx), then run again. With no domain, IP mode (--ip) leaves ports 80 and 443 to your own web server.", port, why, port))
 	}
 }
 

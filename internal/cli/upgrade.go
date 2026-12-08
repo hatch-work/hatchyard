@@ -335,15 +335,23 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 	}
 	log := stepLogger(io.Stderr)
-	switch {
-	case ipMode && listen == config.ListenLocal:
+	if ipMode && listen == config.ListenLocal {
 		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
 		if err := installDeps.checkLoopback(ctx); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
+	}
+	onK3s := env.cfg.Kubeconfig == cluster.K3sKubeconfig
+	switch {
+	case ipMode && onK3s:
+		// IP mode has no certificates, and ports 80 and 443 are the
+		// self-hoster's: Traefik stays inside the cluster.
+		log("Keeping k3s's Traefik off ports 80 and 443, so your own web server can use them…")
+		if err := installDeps.applyTraefikIPMode(ctx, kube, log); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
 	case ipMode:
-		// IP mode has no certificates and no redirect to https.
-	case env.cfg.Kubeconfig == cluster.K3sKubeconfig:
+	case onK3s:
 		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}

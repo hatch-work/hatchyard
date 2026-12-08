@@ -233,42 +233,35 @@ func TestPreflightPorts(t *testing.T) {
 	}
 }
 
-// In IP mode the doors' ports 8080 and 8081 must be free too, and 80 and
-// 443 still, which k3s's Traefik takes.
+// IP mode leaves 80 and 443 to the self-hoster's web server and needs
+// 8080 and 8081 instead.
 func TestPreflightPortsIPMode(t *testing.T) {
 	h := goodHost()
-	h.files["/proc/net/tcp"] += tcpListen("1F90")
-	h.files["/proc/net/tcp6"] += "   0: 00000000000000000000000000000000:1F91 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n"
-	// With a domain, 8080 and 8081 are not Hatchyard's.
+	h.files["/proc/net/tcp"] += tcpListen("0050") + tcpListen("01BB")
+	if p := checkHost(h.info(), false, true); len(p.problems) != 0 {
+		t.Errorf("nginx on 80 and 443 stopped IP mode: %q", p.problems)
+	}
+	h = goodHost()
+	h.files["/proc/net/tcp"] += tcpListen("1F90") + tcpListen("1F91")
+	p := checkHost(h.info(), false, true)
+	if len(p.problems) != 2 || !strings.Contains(p.problems[0], "Port 8080 is already in use") ||
+		!strings.Contains(p.problems[1], "Port 8081 is already in use") || !strings.Contains(p.problems[0], "sudo ss -ltnp 'sport = :8080'") {
+		t.Errorf("problems %q", p.problems)
+	}
+	// Domain mode does not care about 8080.
 	if p := checkHost(h.info(), false, false); len(p.problems) != 0 {
 		t.Errorf("domain mode: %q", p.problems)
 	}
-	p := checkHost(h.info(), false, true)
-	if len(p.problems) != 2 || !strings.Contains(p.problems[0], "Port 8080 is already in use") ||
-		!strings.Contains(p.problems[0], "sudo ss -ltnp 'sport = :8080'") || !strings.Contains(p.problems[1], "Port 8081 is already in use") {
-		t.Errorf("problems %q", p.problems)
-	}
-
-	h = goodHost()
-	h.files["/proc/net/tcp"] += tcpListen("01BB")
-	p = checkHost(h.info(), false, true)
-	if len(p.problems) != 1 || !strings.Contains(p.problems[0], "Port 443 is already in use") || !strings.Contains(p.problems[0], "even without a domain") {
-		t.Errorf("443 in IP mode: %q", p.problems)
-	}
-
 	// A second run: the port forwarder holds them.
-	h = goodHost()
-	h.files["/proc/net/tcp"] += tcpListen("1F90")
 	h.have[installedK3s] = true
 	if p := checkHost(h.info(), false, true); len(p.problems) != 0 {
 		t.Errorf("with k3s installed: %q", p.problems)
 	}
-
 	h = goodHost()
 	delete(h.files, "/proc/net/tcp")
 	delete(h.files, "/proc/net/tcp6")
-	if p := checkHost(h.info(), false, true); len(p.problems) != 0 || !strings.Contains(strings.Join(p.warnings, "\n"), "ports 80, 443, 8080 and 8081") {
-		t.Errorf("no tables: problems %q, warnings %q", p.problems, p.warnings)
+	if p := checkHost(h.info(), false, true); !strings.Contains(strings.Join(p.warnings, "\n"), "ports 8080 and 8081") {
+		t.Errorf("warnings %q", p.warnings)
 	}
 }
 

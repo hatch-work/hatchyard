@@ -27,7 +27,9 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
 - Ports 80 and 443 open to the internet, and nothing else on the server
   listening on them (`up` checks; stop any web server first). Port 80 is
   needed to get certificates, and it redirects to HTTPS afterwards. Keep 6443
-  (the Kubernetes API) closed to the internet.
+  (the Kubernetes API) closed to the internet. In IP mode (no domain) 80 and
+  443 are left to your own web server instead, and `up` checks that 8080 and
+  8081 are free.
 - A name for the box. Either:
   - **A domain you control.** This guide uses `example.com`; use yours. Point
     these records at the box's public IP address: `yard.example.com` (the
@@ -236,10 +238,16 @@ IP mode runs on the server's own k3s; it does not take `--kubeconfig`.
 
 What is different from a domain:
 
-- No names, no certificates, no redirect to https. Hatchyard does not touch
-  Traefik's certificate settings and makes no Ingress, so ports 80 and 443
-  answer nothing of Hatchyard's. k3s still runs Traefik on them, so `up`
-  checks that nothing else on the server listens on 80, 443, 8080 or 8081.
+- No names, no certificates, no redirect to https. Ports 80 and 443 are
+  left to you: `up` and `upgrade` keep k3s's Traefik inside the cluster
+  (its Service becomes a ClusterIP, so k3s stops opening 80 and 443 for it),
+  and the check before installing asks for 8080 and 8081 to be free, not
+  80 and 443. Your own nginx or Caddy can hold them, before or after the
+  install. On a first install k3s opens 80 and 443 for Traefik for the
+  minute or two before `up` moves it, so a web server already running may
+  miss requests then. Keep no
+  `traefik-config.yaml` under `/var/lib/rancher/k3s/server/manifests`: k3s
+  would put Traefik back on 80 and 443.
 - Each door is a port on the server, plain http:
 
   | Door | Port |
@@ -277,11 +285,27 @@ To let others in, put a reverse proxy with TLS on the server in front of the
 ports. Give each door its own name: the gateway at `yard.example.com`, setup
 pages at `setup.example.com`.
 
-**nginx**, with a certificate you already have (from certbot, for example):
+**nginx**, with certificates from certbot (`sudo certbot certonly --nginx
+-d yard.example.com -d setup.example.com` gets one for both names; it needs
+port 80, which IP mode leaves free). As `/etc/nginx/conf.d/hatchyard.conf`:
 
 ```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# http: only a redirect to https.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name yard.example.com setup.example.com;
+    return 301 https://$host$request_uri;
+}
+
 server {
     listen 443 ssl;
+    listen [::]:443 ssl;
     server_name yard.example.com;
     ssl_certificate     /etc/letsencrypt/live/yard.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/yard.example.com/privkey.pem;
@@ -293,7 +317,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;
         proxy_buffering off;          # MCP answers stream
         proxy_read_timeout 1h;
     }
@@ -301,9 +325,11 @@ server {
 
 server {
     listen 443 ssl;
+    listen [::]:443 ssl;
     server_name setup.example.com;
-    ssl_certificate     /etc/letsencrypt/live/setup.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/setup.example.com/privkey.pem;
+    # certbot's one certificate for both names is filed under the first.
+    ssl_certificate     /etc/letsencrypt/live/yard.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/yard.example.com/privkey.pem;
 
     location / {
         proxy_pass http://127.0.0.1:8081;
@@ -312,12 +338,16 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;
     }
 }
 ```
 
-**Caddy**, which gets the certificates itself (`/etc/caddy/Caddyfile`):
+Check it and load it with `sudo nginx -t && sudo systemctl reload nginx`.
+
+**Caddy**, which gets the certificates itself on ports 80 and 443 and
+redirects http to https (`/etc/caddy/Caddyfile`, then `sudo systemctl
+reload caddy`):
 
 ```
 yard.example.com {

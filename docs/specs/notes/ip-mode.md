@@ -3,9 +3,9 @@
 Status: investigated 2026-12-09; the owner chose to build it ("just ip",
 ports on the IP, no sslip.io, the self-hoster's own reverse proxy optional
 and documented). Step 1 below (the gateway and the setup proxy) is built and
-waits for its live run on a real server; steps 2 and 3 are not built. Step 1
-did not set Traefik's Service to ClusterIP: Traefik is left as k3s made it,
-answering 404 on 80 and 443.
+waits for its live run on a real server; steps 2 and 3 are not built. In IP
+mode up and upgrade set Traefik's Service to ClusterIP, so ports 80 and 443
+are free for the self-hoster's own nginx or Caddy.
 
 ## The ask
 
@@ -145,8 +145,8 @@ text. So:
   proxy with TLS in front, and go back to 127.0.0.1 with: hatchyard upgrade
   --listen local".
 - In IP mode up does not touch Traefik's ACME settings, and no Ingress is
-  made, so Traefik's ports 80 and 443 answer 404 to everything. Better still,
-  up sets Traefik's Service to ClusterIP so 80 and 443 are not open at all.
+  made. Built: up and upgrade set Traefik's Service to ClusterIP, so
+  servicelb opens neither 80 nor 443 and the self-hoster's proxy can take them.
 
 ## Cookies on one IP
 

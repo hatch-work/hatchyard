@@ -229,6 +229,8 @@ var installDeps = struct {
 	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
 	// applyTraefikACME refreshes Traefik's certificate settings on k3s.
 	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
+	// applyTraefikIPMode keeps k3s's Traefik off ports 80 and 443 (IP mode).
+	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
 	// checkLoopback is cluster.CheckLoopbackGuard (IP mode, listen local).
 	checkLoopback func(ctx context.Context) error
 	isTerminal    func() bool
@@ -243,18 +245,19 @@ var installDeps = struct {
 	// setUpDemo is cluster.SetUpDemo (hatchyard demo).
 	setUpDemo func(ctx context.Context, k *cluster.Kube, domain string) error
 }{
-	connect:          cluster.Connect,
-	newHelm:          func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
-	newGateway:       func(url, key string) gatewayAPI { return client.New(url, key) },
-	newInstaller:     func(in *bundles.Installer) bundleOps { return in },
-	ensureGateway:    cluster.EnsureGateway,
-	gatewaySentryDSN: func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
-	waitHealthy:      cluster.WaitHealthy,
-	applyTraefikACME: cluster.ApplyTraefikACME,
-	checkLoopback:    cluster.CheckLoopbackGuard,
-	isTerminal:       stdinIsTerminal,
-	stdin:            func() io.Reader { return os.Stdin },
-	nodeRegistry:     configureNodeRegistry,
+	connect:            cluster.Connect,
+	newHelm:            func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
+	newGateway:         func(url, key string) gatewayAPI { return client.New(url, key) },
+	newInstaller:       func(in *bundles.Installer) bundleOps { return in },
+	ensureGateway:      cluster.EnsureGateway,
+	gatewaySentryDSN:   func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
+	waitHealthy:        cluster.WaitHealthy,
+	applyTraefikACME:   cluster.ApplyTraefikACME,
+	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
+	checkLoopback:      cluster.CheckLoopbackGuard,
+	isTerminal:         stdinIsTerminal,
+	stdin:              func() io.Reader { return os.Stdin },
+	nodeRegistry:       configureNodeRegistry,
 	fenceArgo: func(ctx context.Context, k *cluster.Kube, domain string, log func(string)) error {
 		return k.FenceArgoDefault(ctx, domain, log)
 	},

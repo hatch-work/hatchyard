@@ -99,6 +99,10 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 		f.calls = append(f.calls, "applyTraefikACME")
 		return f.traefikErr
 	}
+	upDeps.applyTraefikIPMode = func(ctx context.Context, k *cluster.Kube, log func(string)) error {
+		f.calls = append(f.calls, "applyTraefikIPMode")
+		return f.traefikErr
+	}
 	upDeps.checkLoopback = func(ctx context.Context) error {
 		f.calls = append(f.calls, "checkLoopback")
 		return f.loopbackErr

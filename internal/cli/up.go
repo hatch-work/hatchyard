@@ -39,6 +39,8 @@ var upDeps = struct {
 	connect          func(kubeconfig string) (*cluster.Kube, string, error)
 	ensureK3s        func(ctx context.Context, log func(string)) (string, error)
 	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
+	// applyTraefikIPMode keeps k3s's Traefik off ports 80 and 443 (IP mode).
+	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
 	// checkLoopback checks that other machines cannot reach this
 	// server's 127.0.0.1 ports (IP mode, listen local).
 	checkLoopback func(ctx context.Context) error
@@ -62,17 +64,18 @@ var upDeps = struct {
 	agentKeyActive: func(ctx context.Context, url, opKey, hash string) (bool, error) {
 		return client.New(url, opKey).AgentKeyActive(ctx, hash)
 	},
-	ensureAgentKey:   cluster.EnsureAgentKey,
-	connect:          cluster.Connect,
-	ensureK3s:        cluster.EnsureK3s,
-	applyTraefikACME: cluster.ApplyTraefikACME,
-	checkLoopback:    cluster.CheckLoopbackGuard,
-	gatewayExists:    func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
-	ensureGateway:    cluster.EnsureGateway,
-	waitHealthy:      cluster.WaitHealthy,
-	euid:             os.Geteuid,
-	bootstrapHash:    func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },
-	goos:             func() string { return runtime.GOOS },
+	ensureAgentKey:     cluster.EnsureAgentKey,
+	connect:            cluster.Connect,
+	ensureK3s:          cluster.EnsureK3s,
+	applyTraefikACME:   cluster.ApplyTraefikACME,
+	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
+	checkLoopback:      cluster.CheckLoopbackGuard,
+	gatewayExists:      func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
+	ensureGateway:      cluster.EnsureGateway,
+	waitHealthy:        cluster.WaitHealthy,
+	euid:               os.Geteuid,
+	bootstrapHash:      func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },
+	goos:               func() string { return runtime.GOOS },
 	installID: func(ctx context.Context, url, key string) (string, error) {
 		return client.New(url, key).InstallID(ctx)
 	},
@@ -247,16 +250,23 @@ func runUp(args []string, io IO) int {
 	}
 
 	// 5. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
-	// IP mode has no names, so no certificates and no redirect to https:
-	// Traefik is left as k3s made it. Its ports on 127.0.0.1 are only
+	// IP mode has no names, so no certificates and no redirect to https,
+	// and ports 80 and 443 are left to the self-hoster's own web server:
+	// Traefik stays inside the cluster. Its ports on 127.0.0.1 are only
 	// private while the server drops outside traffic for 127.0.0.0/8.
-	switch {
-	case ipMode && *listen == config.ListenLocal:
+	if ipMode && *listen == config.ListenLocal {
 		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
 		if err := upDeps.checkLoopback(ctx); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
-	case onK3s && !ipMode:
+	}
+	switch {
+	case onK3s && ipMode:
+		log("Keeping k3s's Traefik off ports 80 and 443, so your own web server can use them…")
+		if err := upDeps.applyTraefikIPMode(ctx, kube, log); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
+		}
+	case onK3s:
 		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}

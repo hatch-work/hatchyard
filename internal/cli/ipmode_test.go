@@ -34,7 +34,7 @@ func TestUpIPModeLocal(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
-	if !f.called("checkLoopback") || f.called("applyTraefikACME") {
+	if !f.called("checkLoopback") || f.called("applyTraefikACME") || !f.called("applyTraefikIPMode") {
 		t.Fatalf("calls %v: want the loopback check and no certificate settings", f.calls)
 	}
 	o := f.gatewayOpts
@@ -87,7 +87,7 @@ func TestUpIPModePublicWarns(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
-	if f.called("checkLoopback") || f.called("applyTraefikACME") {
+	if f.called("checkLoopback") || f.called("applyTraefikACME") || !f.called("applyTraefikIPMode") {
 		t.Fatalf("calls %v", f.calls)
 	}
 	if f.waitedForURL != "http://203.0.113.10:8080" || f.gatewayOpts.Listen != config.ListenPublic {
@@ -168,7 +168,7 @@ func TestUpDomainModeUnchanged(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
-	if !f.called("applyTraefikACME") || f.called("checkLoopback") {
+	if !f.called("applyTraefikACME") || f.called("checkLoopback") || f.called("applyTraefikIPMode") {
 		t.Fatalf("calls %v", f.calls)
 	}
 	if f.gatewayOpts.IP != "" || f.gatewayOpts.Listen != "" || f.waitedForURL != "https://yard.example.com" {
@@ -262,7 +262,7 @@ func TestUpgradeIPModeKeepsAndChangesListen(t *testing.T) {
 	if f.gatewayOpts.IP != "203.0.113.10" || f.gatewayOpts.Listen != config.ListenLocal || f.gatewayOpts.Domain != "" {
 		t.Fatalf("opts %+v", f.gatewayOpts)
 	}
-	if checked != 1 || len(f.traefikMail) != 0 || f.waitedFor != "http://127.0.0.1:8080" || strings.Contains(out, "WARNING") {
+	if checked != 1 || len(f.traefikMail) != 0 || f.traefikIP != 1 || f.waitedFor != "http://127.0.0.1:8080" || strings.Contains(out, "WARNING") {
 		t.Fatalf("checked %d, traefik %v, waited %q, out %q", checked, f.traefikMail, f.waitedFor, out)
 	}
 
@@ -270,7 +270,7 @@ func TestUpgradeIPModeKeepsAndChangesListen(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d stderr %q", code, errOut)
 	}
-	if f.gatewayOpts.Listen != config.ListenPublic || f.waitedFor != "http://203.0.113.10:8080" || checked != 1 {
+	if f.gatewayOpts.Listen != config.ListenPublic || f.waitedFor != "http://203.0.113.10:8080" || checked != 1 || f.traefikIP != 2 {
 		t.Fatalf("opts %+v waited %q checked %d", f.gatewayOpts, f.waitedFor, checked)
 	}
 	if !strings.Contains(out, "WARNING: Hatchyard listens on 203.0.113.10") {
