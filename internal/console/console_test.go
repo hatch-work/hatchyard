@@ -350,7 +350,7 @@ func TestCSRFRequiredOnPost(t *testing.T) {
 	}
 }
 
-const wantCSP = "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+const wantCSP = "default-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 
 func checkHeaders(t *testing.T, name string, h http.Header, static bool) {
 	t.Helper()
@@ -416,8 +416,8 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", name, rec.Code, c.code)
 		}
 		checkHeaders(t, name, rec.Header(), c.static)
-		if strings.Contains(strings.ToLower(rec.Body.String()), "<script") {
-			t.Errorf("%s: the page has a script tag", name)
+		if !allowedScriptTag(rec.Body.String()) {
+			t.Errorf("%s: the page has a script tag other than the first-party scripts", name)
 		}
 		if strings.Contains(rec.Body.String(), " style=") {
 			t.Errorf("%s: the page has an inline style", name)

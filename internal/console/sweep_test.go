@@ -183,6 +183,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	public := map[string]int{
 		"GET /healthz":                    http.StatusOK,
 		"GET /static/app.css":             http.StatusOK,
+		"GET /static/market.js":           http.StatusOK,
+		"GET /static/field.js":            http.StatusOK,
 		"GET /static/geist.woff2":         http.StatusOK,
 		"GET /static/geist-mono.woff2":    http.StatusOK,
 		"GET /static/hatchyard-demo.webm": http.StatusOK,
@@ -221,7 +223,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// them on itself; the check is that the first account's rows stay put and
 	// nothing of the first account shows.
 	own := map[string]bool{
-		"GET /healthz": true, "GET /static/app.css": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
+		"GET /healthz": true, "GET /static/app.css": true, "GET /static/market.js": true, "GET /static/field.js": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /account": true, "POST /account/password": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true,

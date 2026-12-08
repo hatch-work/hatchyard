@@ -49,8 +49,11 @@ func TestPublicMarketplaceSignedOut(t *testing.T) {
 func checkNoSessionContent(t *testing.T, name, body string) {
 	t.Helper()
 	lower := strings.ToLower(strings.ReplaceAll(body, `xmlns="http://www.w3.org/2000/svg"`, ""))
+	if !allowedScriptTag(body) {
+		t.Errorf("%s: the public page has a script other than the first-party scripts", name)
+	}
 	for _, bad := range []string{`name="csrf"`, "/signout", "/installs/", `class="sidebar"`, "who-email", "@example.test",
-		"/credentials", "/team", "<script", " style=", "<form method=\"post\"", "<iframe", "http://"} {
+		"/credentials", "/team", " style=", "<form method=\"post\"", "<iframe", "http://"} {
 		if strings.Contains(lower, strings.ToLower(bad)) {
 			t.Errorf("%s: the public page has %q", name, bad)
 		}

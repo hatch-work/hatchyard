@@ -53,7 +53,7 @@ func TestFinishSetupPageHeadersAndNotice(t *testing.T) {
 		}
 	}
 	rec := f.admin.do("GET", path, nil)
-	want := "default-src 'self'; frame-ancestors 'none'; form-action 'self' https://hatchyard-setup.example.com; base-uri 'none'"
+	want := "default-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self' https://hatchyard-setup.example.com; base-uri 'none'"
 	if got := rec.Header().Get("Content-Security-Policy"); rec.Code != 200 || got != want {
 		t.Fatalf("app page CSP %q (%d)", got, rec.Code)
 	}

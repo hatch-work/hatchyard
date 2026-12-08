@@ -58,6 +58,26 @@ var demoModTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 //go:embed static/favicon.svg
 var faviconSVG []byte
 
+// scriptFS holds the console's two first-party scripts. Pages link them as
+// /static/<name>?v=<hash of the bytes>; no other script is ever served.
+//
+//go:embed static/market.js static/field.js
+var scriptFS embed.FS
+
+// scriptURL is a first-party script's address with a hash of its bytes, or ""
+// for any name but market.js and field.js.
+func scriptURL(name string) string {
+	if name != "market.js" && name != "field.js" {
+		return ""
+	}
+	body, err := scriptFS.ReadFile("static/" + name)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(body)
+	return "/static/" + name + "?v=" + hex.EncodeToString(sum[:6])
+}
+
 // The console's Content-Security-Policy. No inline script or style anywhere.
 var csp = cspWith()
 
@@ -67,6 +87,7 @@ func cspWith(formOrigins ...string) string {
 	form := append([]string{"'self'"}, formOrigins...)
 	return strings.Join([]string{
 		"default-src 'self'",
+		"script-src 'self'",
 		"frame-ancestors 'none'",
 		"form-action " + strings.Join(form, " "),
 		"base-uri 'none'",
@@ -530,6 +551,18 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		}
 		w.Write(s.css)
 	})
+	for _, name := range []string{"market.js", "field.js"} {
+		body, _ := scriptFS.ReadFile("static/" + name)
+		handle("GET /static/"+name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			if r.URL.Query().Get("v") != "" {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			w.Write(body)
+		})
+	}
 	for _, font := range []string{"geist.woff2", "geist-mono.woff2"} {
 		body, _ := fontFS.ReadFile("static/" + font)
 		handle("GET /static/"+font, func(w http.ResponseWriter, r *http.Request) {
