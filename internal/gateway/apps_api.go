@@ -14,6 +14,9 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
 	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
 	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
+	// Upgrade to the newer revision of the app's recipe built into the
+	// gateway (apps_upgrade.go).
+	mux.HandleFunc("POST /api/apps/{id}/upgrade", g.apiUpgradeApp)
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
@@ -101,6 +104,20 @@ func (g *Gateway) apiSetAppExtraHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a)
+}
+
+func (g *Gateway) apiUpgradeApp(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var in AppUpgradeInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u, err := g.UpgradeApp(r.Context(), key.Name, r.PathValue("id"), in)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, u)
 }
 
 func (g *Gateway) apiPutAppCredential(w http.ResponseWriter, r *http.Request) {

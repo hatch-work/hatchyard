@@ -45,6 +45,17 @@ func (c *Client) SetAppExtraHosts(ctx context.Context, id string, hosts []string
 	return out, err
 }
 
+// UpgradeApp queues the upgrade of an app to the newer revision of its
+// recipe built into the gateway. in.To and in.SHA256, when set, are what
+// the caller expects to get; the gateway refuses when its revision is not
+// that one, or is not newer than the app's. The record moves to the new
+// revision once the agent reports the upgrade done.
+func (c *Client) UpgradeApp(ctx context.Context, id string, in gateway.AppUpgradeInput) (gateway.AppUpgrade, error) {
+	var out gateway.AppUpgrade
+	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/upgrade", in, &out)
+	return out, err
+}
+
 // PutAppCredential stores one credential field ("<need>.<field>") for an
 // app. The gateway never gives it back to an operator key.
 func (c *Client) PutAppCredential(ctx context.Context, id, name string, value []byte) error {

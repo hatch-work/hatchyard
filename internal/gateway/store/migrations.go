@@ -212,4 +212,15 @@ UPDATE calls SET bundle = substr(tool, 1, instr(tool, '.') - 1)
 CREATE INDEX calls_tool_at ON calls(tool, at);
 CREATE INDEX calls_bundle_at ON calls(bundle, at);
 `,
+	`
+-- Upgrading an app to a newer revision of its recipe. upgrade_*: the
+-- revision an open upgrade moves the app to; the recipe_* columns change to
+-- it only once the agent reports the app running on it. '' and 0: none.
+-- An install request's recipe_sha256 names that revision ('' on every
+-- other request).
+ALTER TABLE apps ADD COLUMN upgrade_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE apps ADD COLUMN upgrade_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE apps ADD COLUMN upgrade_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE install_requests ADD COLUMN recipe_sha256 TEXT NOT NULL DEFAULT '';
+`,
 }

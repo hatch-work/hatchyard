@@ -95,32 +95,27 @@ func Newest(entries []Entry, kind Kind, name string, origin Origin) *Entry {
 // when they are the same, -1 when older, with the kind of change from b to
 // a. Versions that are not both dotted numbers are the same only when
 // they are equal; otherwise a counts as newer, by a major step.
+// The order is recipes.CompareRevision, which the gateway's upgrade uses
+// too.
 func compare(a string, ra int, b string, rb int) (int, UpdateKind) {
+	c := recipes.CompareRevision(a, ra, b, rb)
+	if c == 0 {
+		return 0, ""
+	}
 	va, okA := recipes.ParseVersion(a)
 	vb, okB := recipes.ParseVersion(b)
-	same := a == b
-	if okA && okB {
-		c := recipes.CompareVersions(va, vb)
-		if c != 0 {
-			kind := UpdatePatch
-			switch {
-			case va[0] != vb[0]:
-				kind = UpdateMajor
-			case va[1] != vb[1]:
-				kind = UpdateMinor
-			}
-			return c, kind
-		}
-		same = true
-	}
-	if !same {
-		return 1, UpdateMajor
-	}
 	switch {
-	case ra > rb:
-		return 1, UpdateRevision
-	case ra < rb:
-		return -1, UpdateRevision
+	case !okA || !okB:
+		if a != b {
+			return c, UpdateMajor
+		}
+		return c, UpdateRevision
+	case va[0] != vb[0]:
+		return c, UpdateMajor
+	case va[1] != vb[1]:
+		return c, UpdateMinor
+	case va[2] != vb[2]:
+		return c, UpdatePatch
 	}
-	return 0, ""
+	return c, UpdateRevision
 }

@@ -160,6 +160,32 @@ func ParseVersion(s string) (v [3]int, ok bool) { return parseVersion(s) }
 // than b.
 func CompareVersions(a, b [3]int) int { return compareVersions(a, b) }
 
+// CompareRevision is the catalog's order of recipe revisions (section 2.7
+// of docs/specs/2026-12-08-hatchyard-catalog.md): 1 when version a at
+// revision ra is newer than version b at revision rb, 0 when they are the
+// same, -1 when older. Versions are compared as up to three dotted
+// numbers, then revisions. Versions that are not both numbers are the
+// same only when equal; otherwise a counts as newer.
+func CompareRevision(a string, ra int, b string, rb int) int {
+	va, okA := parseVersion(a)
+	vb, okB := parseVersion(b)
+	switch {
+	case okA && okB:
+		if c := compareVersions(va, vb); c != 0 {
+			return c
+		}
+	case a != b:
+		return 1
+	}
+	switch {
+	case ra > rb:
+		return 1
+	case ra < rb:
+		return -1
+	}
+	return 0
+}
+
 func parseVersion(s string) ([3]int, bool) {
 	var out [3]int
 	s = strings.TrimPrefix(strings.TrimSpace(s), "v")

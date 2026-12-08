@@ -37,7 +37,7 @@ Everything is one binary, `hatchyard`:
 | `hatchyard up` | Install the stack on this machine. `--kubeconfig <path>` uses an existing cluster instead of installing k3s. |
 | `hatchyard add <tool>` | Install a tool, for example `hatchyard add gitea`. |
 | `hatchyard remove <tool>` | Uninstall a tool. Its data is kept unless you pass `--purge`. |
-| `hatchyard app install <recipe> --name <name>` | Install an app from a recipe; `app` also lists and removes them. |
+| `hatchyard app install <recipe> --name <name>` | Install an app from a recipe; `app` also lists, upgrades (`app upgrade <name>`, to the newer revision this Hatchyard carries, with a backup first) and removes them. |
 | `hatchyard template plan <name>` | Show what a stack template will create. |
 | `hatchyard connect <tool>` | Connect a tool you already run, or any tool with an OpenAPI description. |
 | `hatchyard keys create --name <client> --grant gitea:read,write` | Make a key for an AI client with only the permissions listed. |

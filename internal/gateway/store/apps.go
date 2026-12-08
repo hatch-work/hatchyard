@@ -14,7 +14,7 @@ import (
 // ErrAppTaken is a second app with the same name (or namespace).
 var ErrAppTaken = errors.New("an app with that name exists")
 
-const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template`
+const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template, upgrade_version, upgrade_revision, upgrade_sha256`
 
 // scanApp reads one app row. The hash key is returned beside the app, never
 // inside it, so an App can be written to any answer without leaking it.
@@ -22,12 +22,17 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	var a model.App
 	var cfg, hosts, extra, created, updated, hashKey string
 	var placed, kept int
+	var up model.AppRevision
 	if err := row.Scan(&a.ID, &a.Name, &a.Recipe, &a.RecipeVersion, &a.RecipeRevision, &a.RecipeSHA256, &a.Namespace, &a.Size,
-		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept, &extra, &a.Template); err != nil {
+		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept, &extra, &a.Template,
+		&up.Version, &up.Revision, &up.SHA256); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return a, "", ErrNotFound
 		}
 		return a, "", err
+	}
+	if up.SHA256 != "" {
+		a.UpgradeTo = &up
 	}
 	a.Config = map[string]string{}
 	if err := json.Unmarshal([]byte(cfg), &a.Config); err != nil {
@@ -65,9 +70,11 @@ func (s *Store) InsertApp(a model.App, hashKey string) error {
 		extra = []string{}
 	}
 	ej, _ := json.Marshal(extra)
-	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	up := upgradeOf(a)
+	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
-		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.Template)
+		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.Template,
+		up.Version, up.Revision, up.SHA256)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: apps.") {
 		return ErrAppTaken
 	}
@@ -121,10 +128,18 @@ func (s *Store) ListApps() ([]model.App, error) {
 	return out, nil
 }
 
+// upgradeOf is the app's open upgrade, or the zero revision.
+func upgradeOf(a model.App) model.AppRevision {
+	if a.UpgradeTo == nil {
+		return model.AppRevision{}
+	}
+	return *a.UpgradeTo
+}
+
 // UpdateApp reads an app, lets change edit it, and writes back what may
-// change after creation: size, config, state, message, hosts and extra
-// hosts. An error
-// from change is returned unchanged and nothing is written.
+// change after creation: size, config, state, message, hosts, extra
+// hosts, the recipe revision and the open upgrade. An error from change is
+// returned unchanged and nothing is written.
 func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -147,8 +162,11 @@ func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, 
 		a.ExtraHosts = []string{}
 	}
 	ej, _ := json.Marshal(a.ExtraHosts)
-	if _, err := tx.Exec(`UPDATE apps SET size = ?, config_json = ?, state = ?, message = ?, hosts_json = ?, updated_at = ?, placed = ?, data_kept = ?, extra_hosts_json = ? WHERE id = ?`,
-		a.Size, string(cj), a.State, a.Message, string(hj), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.ID); err != nil {
+	up := upgradeOf(a)
+	if _, err := tx.Exec(`UPDATE apps SET size = ?, config_json = ?, state = ?, message = ?, hosts_json = ?, updated_at = ?, placed = ?, data_kept = ?, extra_hosts_json = ?,
+		recipe_version = ?, recipe_revision = ?, recipe_sha256 = ?, upgrade_version = ?, upgrade_revision = ?, upgrade_sha256 = ? WHERE id = ?`,
+		a.Size, string(cj), a.State, a.Message, string(hj), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej),
+		a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, up.Version, up.Revision, up.SHA256, a.ID); err != nil {
 		return a, err
 	}
 	if err := tx.Commit(); err != nil {

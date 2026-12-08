@@ -57,6 +57,9 @@ type (
 	AppSecrets        = model.AppSecrets
 	AppStatus         = model.AppStatus
 	AppLogin          = model.AppLogin
+	AppRevision       = model.AppRevision
+	AppUpgradeInput   = model.AppUpgradeInput
+	AppUpgrade        = model.AppUpgrade
 	SetupSession      = model.SetupSession
 	SetupSessionInput = model.SetupSessionInput
 	TemplateWork      = model.TemplateWork

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -121,6 +122,9 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 	summary := fmt.Sprintf(`{"id":%q,"bundle":%q,"action":%q,"state":%q%s}`, r.ID, r.Bundle, r.Action, r.State, extra)
 	switch r.Kind {
 	case "recipe":
+		if r.RecipeSHA256 != "" {
+			extra = fmt.Sprintf(`,"recipe_sha256":%q`, r.RecipeSHA256) + extra
+		}
 		summary = fmt.Sprintf(`{"id":%q,"kind":"recipe","app":%q,"recipe":%q,"action":%q,"state":%q%s}`, r.ID, r.App, r.Recipe, r.Action, r.State, extra)
 	case "template":
 		tmpl := ""
@@ -148,6 +152,15 @@ func (g *Gateway) withInstallID(r InstallRequest) InstallRequest {
 
 // QueueInstall validates and stores a request as pending.
 func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallInput) (InstallRequest, error) {
+	return g.queueInstall(ctx, keyName, in, nil)
+}
+
+// queueInstall is QueueInstall. to, set only by UpgradeApp, is the newer
+// revision a recipe upgrade request moves the app to.
+func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallInput, to *AppRevision) (InstallRequest, error) {
+	if to != nil && (in.Kind != "recipe" || in.Action != "upgrade") {
+		return InstallRequest{}, errors.New("only a recipe upgrade request moves an app to a newer revision")
+	}
 	if in.Kind == "backup" {
 		if err := checkBackupRequest(in); err != nil {
 			return InstallRequest{}, err
@@ -222,6 +235,10 @@ func (g *Gateway) QueueInstall(ctx context.Context, keyName string, in InstallIn
 	}
 	if recipeReq.Kind == "recipe" || recipeReq.Kind == "template" {
 		r.Kind, r.App, r.Recipe, r.Template = recipeReq.Kind, recipeReq.App, recipeReq.Recipe, recipeReq.Template
+	}
+	if to != nil {
+		name, _, _ := strings.Cut(r.Recipe, "@")
+		r.Recipe, r.RecipeSHA256 = name+"@"+to.Version, to.SHA256
 	}
 	if recipeReq.Kind == "backup" {
 		r.Kind = "backup"
@@ -340,6 +357,9 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 			return InstallRequest{}, err
 		}
 		return InstallRequest{}, fmt.Errorf("the request could not be updated: %w", err)
+	}
+	if u.State != "running" && r.Kind == "recipe" && r.RecipeSHA256 != "" {
+		g.finishUpgrade(ctx, keyName, r.App, r.RecipeSHA256, u.State == "done", u.Message)
 	}
 	switch {
 	case u.State != "running":

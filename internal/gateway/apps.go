@@ -507,6 +507,9 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 	if !appStates[st.State] {
 		return App{}, refuse(http.StatusBadRequest, "state must be installing, running, needs-setup, failed, removing or removed")
 	}
+	if st.RecipeSHA256 != "" && !sha256Re.MatchString(st.RecipeSHA256) {
+		return App{}, refuse(http.StatusBadRequest, "recipe_sha256 must be 64 lower-case hex characters")
+	}
 	if len(st.Hosts) > maxAppHosts {
 		return App{}, refuse(http.StatusBadRequest, "at most %d hosts", maxAppHosts)
 	}
@@ -519,7 +522,14 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
 	}
 	now := g.now().UTC()
+	var upgrade string // "moved" or "failed": what the report did to an open upgrade
+	var from AppRevision
 	a, err := g.store.UpdateApp(id, func(a *App) error {
+		var err error
+		from = AppRevision{Version: a.RecipeVersion, Revision: a.RecipeRevision, SHA256: a.RecipeSHA256}
+		if upgrade, err = applyUpgradeReport(a, st); err != nil {
+			return err
+		}
 		a.State = st.State
 		a.Message = capText(st.Message, maxAppMessage)
 		if st.Hosts != nil || st.State == "removed" {
@@ -540,6 +550,7 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 	if err != nil {
 		return App{}, err
 	}
+	g.auditUpgradeEnd(ctx, keyName, a, from, upgrade, st.Message)
 	if st.State != "needs-setup" {
 		g.EndSetupSessions(ctx, id, "the app is "+st.State)
 	}

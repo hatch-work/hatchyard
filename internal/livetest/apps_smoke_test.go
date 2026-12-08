@@ -213,7 +213,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 	s.step(fmt.Sprintf("install %s %s (revision %d) at size small with fake credentials, and wait until it is healthy", rec.Name, rec.Version, rec.Revision), func() string {
 		app = ph.create(ctx, rec)
 		var err error
-		res, err = ph.request(ctx, app.ID, "add", false, "")
+		res, err = ph.request(ctx, app.ID, "add", false)
 		if err != nil {
 			s.fatalf("The install failed: %v", err)
 		}
@@ -244,7 +244,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 
 	s.step("upgrade it in place (render and apply again, backing it up first)", func() string {
 		before := sb.count()
-		if _, err := ph.request(ctx, app.ID, "upgrade", false, ""); err != nil {
+		if _, err := ph.request(ctx, app.ID, "upgrade", false); err != nil {
 			s.fatalf("The upgrade failed: %v", err)
 		}
 		ph.wantState(ctx, app.ID, "running")
@@ -269,7 +269,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 	}
 
 	s.step("remove it, keeping its data", func() string {
-		if _, err := ph.request(ctx, app.ID, "remove", false, ""); err != nil {
+		if _, err := ph.request(ctx, app.ID, "remove", false); err != nil {
 			s.fatalf("The removal failed: %v", err)
 		}
 		a := ph.wantState(ctx, app.ID, "removed")
@@ -283,7 +283,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 	})
 
 	s.step("delete its data (remove with purge)", func() string {
-		if _, err := ph.request(ctx, app.ID, "remove", true, ""); err != nil {
+		if _, err := ph.request(ctx, app.ID, "remove", true); err != nil {
 			s.fatalf("The purge failed: %v", err)
 		}
 		ph.wantState(ctx, app.ID, "removed")
@@ -657,6 +657,10 @@ type phase struct {
 	g   *gateway.Gateway
 	gw  *smokeGateway
 	eng *engine.Engine
+	// st and sec are the gateway's store and secret store, kept for a
+	// restart with a newer catalog (carry).
+	st  *store.Store
+	sec *gateway.Secrets
 }
 
 // newPhase opens a gateway with its own store whose recipe catalog is
@@ -689,7 +693,18 @@ func (s *smoke) newPhase(ctx context.Context, hk *cluster.Kube, gwFS, engFS fs.F
 	gw := &smokeGateway{g: g}
 	eng := &engine.Engine{Cluster: hk, Gateway: gw, Recipes: engFS, Domain: domain, Snapshots: snaps,
 		Log: func(line string) { s.t.Log(redact(line)) }}
-	return &phase{s: s, g: g, gw: gw, eng: eng}
+	return &phase{s: s, g: g, gw: gw, eng: eng, st: st, sec: sec}
+}
+
+// carry restarts the gateway over its own store, and points the engine,
+// at fsys as the catalog built into both: what updating Hatchyard on a
+// box does.
+func (p *phase) carry(fsys fs.FS) {
+	g, err := gateway.New(p.st, gateway.Options{Secrets: p.sec, RecipeFS: fsys, Domain: domain})
+	if err != nil {
+		p.s.fatalf("could not start the gateway again with the newer catalog: %v", err)
+	}
+	p.g, p.gw.g, p.eng.Recipes = g, g, fsys
 }
 
 // create records the app as the console does, with a fake value for
@@ -737,22 +752,34 @@ func (p *phase) logApp(id string) {
 	p.s.t.Logf("---- app %s (%s %s): state %s: %s", a.Name, a.Recipe, a.RecipeVersion, a.State, redact(a.Message))
 }
 
-// request queues a recipe request as the console does, takes it as the
-// agent does, runs it with the engine and reports how it went. recipeAt,
-// when set, is the recipe@version the request is for, as a gateway that
-// moved the record to a newer revision would queue it.
-func (p *phase) request(ctx context.Context, appID, action string, purge bool, recipeAt string) (engine.Result, error) {
-	s := p.s
+// request queues a recipe request as the console does, then runs it
+// (runQueued).
+func (p *phase) request(ctx context.Context, appID, action string, purge bool) (engine.Result, error) {
 	queued, err := p.g.QueueInstall(ctx, smokeOperator, gateway.InstallInput{Kind: "recipe", Action: action, App: appID, Purge: purge, RequestedBy: "smoke"})
 	if err != nil {
-		s.fatalf("The gateway refused the %s request: %v", action, err)
+		p.s.fatalf("The gateway refused the %s request: %v", action, err)
 	}
+	return p.runQueued(ctx, queued)
+}
+
+// upgradeApp asks for the upgrade to the newer revision the gateway
+// carries, as the console's Upgrade does, then runs it (runQueued).
+func (p *phase) upgradeApp(ctx context.Context, appID string) (gateway.AppUpgrade, error) {
+	u, err := p.g.UpgradeApp(ctx, smokeOperator, appID, gateway.AppUpgradeInput{RequestedBy: "smoke"})
+	if err != nil {
+		p.s.fatalf("The gateway refused the upgrade: %v", err)
+	}
+	_, err = p.runQueued(ctx, u.Request)
+	return u, err
+}
+
+// runQueued takes the queued request as the agent does, runs it with the
+// engine and reports how it went.
+func (p *phase) runQueued(ctx context.Context, queued gateway.InstallRequest) (engine.Result, error) {
+	s, action := p.s, queued.Action
 	req, ok, err := p.g.NextInstall(ctx, smokeAgent, 10*time.Second)
 	if err != nil || !ok || req.ID != queued.ID {
 		s.fatalf("The agent's side did not get the %s request from the gateway's queue (got %q, %v, %v).", action, req.ID, ok, err)
-	}
-	if recipeAt != "" {
-		req.Recipe = recipeAt
 	}
 	res, runErr := p.eng.Run(ctx, req)
 	u := gateway.InstallUpdate{State: "done"}
@@ -833,7 +860,7 @@ func (p *phase) publishManual(ctx context.Context, rec *recipes.Recipe, app gate
 	if err := p.g.PutAppGenerated(ctx, smokeAgent, app.ID, app.Name+"."+recipes.SetupConfirmed, []byte("smoke test")); err != nil {
 		p.s.fatalf("could not record the setup as done: %v", err)
 	}
-	res, err := p.request(ctx, app.ID, "upgrade", false, "")
+	res, err := p.request(ctx, app.ID, "upgrade", false)
 	if err != nil {
 		p.s.fatalf("The upgrade after the setup failed: %v", err)
 	}
@@ -946,8 +973,9 @@ func backupAndRestore(ctx context.Context, s *smoke, runner *backup.Runner, item
 }
 
 // upgradeFromPrevious installs the previous revision with a gateway and
-// engine that carry it, then moves the record to this revision and
-// upgrades, as a box does once its hatchyard carries the new recipe.
+// engine that carry it, then restarts both with this revision built in and
+// upgrades the app to it through the gateway's upgrade, as a box does once
+// its hatchyard carries the new recipe.
 func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube kubernetes.Interface, sb *smokeSnapshots, work string, rec *recipes.Recipe, all map[string]*recipes.Recipe, prevFS fs.FS) string {
 	prevAll, err := recipes.LoadAll(prevFS, recipes.BuiltinTypes)
 	if err != nil {
@@ -956,7 +984,7 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 	prev := prevAll[rec.Name]
 	ph := s.newPhase(ctx, hk, prevFS, nil, sb, work, "previous")
 	app := ph.create(ctx, prev)
-	res, err := ph.request(ctx, app.ID, "add", false, "")
+	res, err := ph.request(ctx, app.ID, "add", false)
 	if err != nil {
 		s.fatalf("The install of the previous revision failed: %v", err)
 	}
@@ -964,18 +992,27 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 	if prev.Bootstrap != nil && prev.Bootstrap.Manual {
 		ph.publishManual(ctx, prev, app)
 	}
-	// The box now carries this revision: the record and the engine move to
-	// it.
-	ph.gw.current = recipesfs.FS
-	ph.eng.Recipes = recipesfs.FS
+	// The box now carries this revision.
+	ph.carry(recipesfs.FS)
+	digest, err := recipes.Digest(recipesfs.FS, rec.Name)
+	if err != nil {
+		s.fatalf("could not read this revision's digest: %v", err)
+	}
 	before := sb.count()
-	if _, err := ph.request(ctx, app.ID, "upgrade", false, rec.Name+"@"+rec.Version); err != nil {
+	u, err := ph.upgradeApp(ctx, app.ID)
+	if err != nil {
 		s.fatalf("The upgrade from the previous revision failed: %v", err)
 	}
-	ph.wantState(ctx, app.ID, "running")
+	if u.To.SHA256 != digest {
+		s.fatalf("The gateway upgraded to %s revision %d, not this revision.", u.To.Version, u.To.Revision)
+	}
+	a := ph.wantState(ctx, app.ID, "running")
+	if a.RecipeSHA256 != digest || a.RecipeRevision != rec.Revision || a.UpgradeTo != nil {
+		s.fatalf("The upgrade ran, but the record says %s revision %d, not %s revision %d.", a.RecipeVersion, a.RecipeRevision, rec.Version, rec.Revision)
+	}
 	taken := sb.count() - before
 	waitWorkloads(ctx, s, hk, app.Namespace, workloads(all, rec, app.Name))
-	if _, err := ph.request(ctx, app.ID, "remove", true, ""); err != nil {
+	if _, err := ph.request(ctx, app.ID, "remove", true); err != nil {
 		s.fatalf("The purge after the upgrade failed: %v", err)
 	}
 	waitNamespaceGone(ctx, s, kube, app.Namespace)
@@ -1111,33 +1148,13 @@ func withRecipe(fsys fs.FS, name string, data []byte) (fs.FS, error) {
 }
 
 // smokeGateway is the engine's gateway over the in-process gateway, with
-// the agent's key name. current, when set, is the recipe catalog the app
-// record is read as having moved to (its version, revision and digest):
-// what a box's record says once its hatchyard carries a newer revision.
+// the agent's key name.
 type smokeGateway struct {
-	g       *gateway.Gateway
-	current fs.FS
+	g *gateway.Gateway
 }
 
 func (p *smokeGateway) App(ctx context.Context, id string) (gateway.App, error) {
-	a, err := p.g.GetApp(ctx, id)
-	if err != nil || p.current == nil {
-		return a, err
-	}
-	all, err := recipes.LoadAll(p.current, recipes.BuiltinTypes)
-	if err != nil {
-		return a, err
-	}
-	rec, ok := all[a.Recipe]
-	if !ok {
-		return a, fmt.Errorf("there is no recipe %s in the newer catalog", a.Recipe)
-	}
-	digest, err := recipes.Digest(p.current, a.Recipe)
-	if err != nil {
-		return a, err
-	}
-	a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256 = rec.Version, rec.Revision, digest
-	return a, nil
+	return p.g.GetApp(ctx, id)
 }
 
 func (p *smokeGateway) AppSecrets(ctx context.Context, id string) (gateway.AppSecrets, error) {

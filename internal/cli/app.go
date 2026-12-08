@@ -19,7 +19,7 @@ import (
 )
 
 func init() {
-	Register(Command{Name: "app", Summary: "Install, list and remove recipe apps (app install uptime-kuma --name status)", Run: runApp})
+	Register(Command{Name: "app", Summary: "Install, list, upgrade and remove recipe apps (app install uptime-kuma --name status)", Run: runApp})
 }
 
 // appAPI is what hatchyard app needs from the gateway.
@@ -27,6 +27,8 @@ type appAPI interface {
 	CreateApp(ctx context.Context, in gateway.AppInput) (gateway.App, error)
 	ListApps(ctx context.Context) ([]gateway.App, error)
 	QueueInstall(ctx context.Context, in gateway.InstallInput) (gateway.InstallRequest, error)
+	UpgradeApp(ctx context.Context, id string, in gateway.AppUpgradeInput) (gateway.AppUpgrade, error)
+	ListInstalls(ctx context.Context, limit int) ([]gateway.InstallRequest, error)
 }
 
 // newAppAPI makes the gateway client; tests replace it.
@@ -36,17 +38,19 @@ const appTimeout = 60 * time.Second
 
 func runApp(args []string, io IO) int {
 	if len(args) == 0 {
-		return fail2(io, "app needs a subcommand: install, list or remove")
+		return fail2(io, "app needs a subcommand: install, list, upgrade or remove")
 	}
 	switch args[0] {
 	case "install":
 		return appInstall(args[1:], io)
 	case "list":
 		return appList(args[1:], io)
+	case "upgrade":
+		return appUpgrade(args[1:], io)
 	case "remove":
 		return appRemove(args[1:], io)
 	}
-	return fail2(io, fmt.Sprintf("%q is not an app subcommand; use install, list or remove", args[0]))
+	return fail2(io, fmt.Sprintf("%q is not an app subcommand; use install, list, upgrade or remove", args[0]))
 }
 
 // openAppAPI loads the install and the operator key from dir.
@@ -129,10 +133,127 @@ func appList(args []string, io IO) int {
 		if addr == "" {
 			addr = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s %s\t%s\t%s\t%s\n", a.Name, a.Recipe, a.RecipeVersion, a.Size, a.State, addr)
+		recipe := fmt.Sprintf("%s %s r%d", a.Recipe, a.RecipeVersion, a.RecipeRevision)
+		if a.Template != "" {
+			recipe = "template " + a.Template
+		}
+		if a.UpgradeTo != nil {
+			recipe += fmt.Sprintf(" (upgrading to %s r%d)", a.UpgradeTo.Version, a.UpgradeTo.Revision)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, recipe, a.Size, a.State, addr)
 	}
 	w.Flush()
 	return 0
+}
+
+// appWaitPoll is how often app upgrade --wait asks how the request stands.
+var appWaitPoll = 2 * time.Second
+
+// appUpgrade upgrades an app to the newer revision of its recipe that the
+// gateway carries (Gateway.UpgradeApp).
+func appUpgrade(args []string, io IO) int {
+	fs := newFlagSet("app upgrade", io)
+	var f installFlags
+	f.bind(fs)
+	to := fs.String("to", "", "the version you expect to upgrade to; the upgrade is refused if the gateway carries another")
+	wait := fs.Duration("wait", 0, "wait up to this long for the agent to finish (for example 15m), and say how it went")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(pos) != 1 {
+		return fail2(io, "app upgrade needs the name of one app, for example: hatchyard app upgrade status")
+	}
+	if *wait < 0 {
+		return fail2(io, "--wait must be a positive time, such as 15m")
+	}
+	api, err := openAppAPI(f.dir)
+	if err != nil {
+		return fail(io, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), appTimeout)
+	defer cancel()
+	found, err := findApp(ctx, api, pos[0])
+	if err != nil {
+		return fail(io, err)
+	}
+	u, err := api.UpgradeApp(ctx, found.ID, gateway.AppUpgradeInput{To: *to, RequestedBy: "cli"})
+	if err != nil {
+		return fail(io, err)
+	}
+	w := io.Stdout
+	fmt.Fprintf(w, "Queued the upgrade of %s (%s) from version %s revision %d to version %s revision %d as request %s.\n",
+		u.App.Name, u.App.Recipe, u.From.Version, u.From.Revision, u.To.Version, u.To.Revision, u.Request.ID)
+	if u.Strategy == "bluegreen" {
+		fmt.Fprintln(w, "How it rolls out: blue/green. The running version keeps serving until the new one is ready.")
+	} else {
+		fmt.Fprintln(w, "How it rolls out: the app stops, then starts on the new version, so it is down for a short while.")
+	}
+	if u.BackupRequired {
+		fmt.Fprintf(w, "Backup first: the agent backs up %s, with the apps it requires, before it changes anything. If that backup fails, the upgrade stops and nothing changes.\n", u.App.Name)
+	} else {
+		fmt.Fprintf(w, "Backup first: if backups are set up, the agent backs up %s, with the apps it requires, before it changes anything. If that backup fails, the upgrade still goes on, since the data stays on the box.\n", u.App.Name)
+	}
+	if u.Notes != "" {
+		fmt.Fprintf(w, "Upgrade notes: %s\n", strings.TrimSpace(u.Notes))
+	}
+	fmt.Fprintf(w, "%s stays recorded on version %s revision %d until the agent reports the upgrade done, and stays there if it fails.\n", u.App.Name, u.From.Version, u.From.Revision)
+	if *wait == 0 {
+		fmt.Fprintln(w, "See where it stands with: hatchyard app list")
+		return 0
+	}
+	return waitAppUpgrade(io, api, u, *wait)
+}
+
+// waitAppUpgrade waits for the upgrade's request to end and says how it
+// went, with what the agent wrote (the backups it took, for one).
+func waitAppUpgrade(io IO, api appAPI, u gateway.AppUpgrade, wait time.Duration) int {
+	fmt.Fprintf(io.Stdout, "Waiting up to %s for the agent…\n", wait)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	for {
+		reqs, err := api.ListInstalls(ctx, 100)
+		if err != nil && ctx.Err() == nil {
+			return fail(io, err)
+		}
+		for _, r := range reqs {
+			if r.ID != u.Request.ID {
+				continue
+			}
+			said := strings.TrimSpace(r.Message)
+			switch r.State {
+			case "done":
+				fmt.Fprintf(io.Stdout, "The upgrade is done: %s runs version %s revision %d.\n", u.App.Name, u.To.Version, u.To.Revision)
+				if said != "" {
+					fmt.Fprintf(io.Stdout, "What the agent wrote:\n%s\n", said)
+				}
+				return 0
+			case "failed":
+				return fail(io, fmt.Errorf("the upgrade failed, so %s stays recorded on version %s revision %d. What the agent wrote:\n%s", u.App.Name, u.From.Version, u.From.Revision, said))
+			}
+		}
+		t := time.NewTimer(appWaitPoll)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return fail(io, fmt.Errorf("the upgrade did not finish within %s; it goes on without you. See where it stands with: hatchyard app list", wait))
+		case <-t.C:
+		}
+	}
+}
+
+// findApp finds the app called name.
+func findApp(ctx context.Context, api appAPI, name string) (gateway.App, error) {
+	apps, err := api.ListApps(ctx)
+	if err != nil {
+		return gateway.App{}, err
+	}
+	for _, a := range apps {
+		if a.Name == name {
+			return a, nil
+		}
+	}
+	return gateway.App{}, errors.New("there is no app named " + name + "; see the apps with: hatchyard app list")
 }
 
 func appRemove(args []string, io IO) int {

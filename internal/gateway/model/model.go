@@ -237,6 +237,10 @@ type InstallRequest struct {
 	Bundle    string `json:"bundle"`
 	App       string `json:"app,omitempty"`    // a recipe request's app id
 	Recipe    string `json:"recipe,omitempty"` // a recipe request's recipe@version, from the app record
+	// RecipeSHA256, on an upgrade to a newer revision (Gateway.UpgradeApp),
+	// is the digest of the recipe to deploy: the app record's UpgradeTo.
+	// Empty on every other request, which deploys the recorded revision.
+	RecipeSHA256 string `json:"recipe_sha256,omitempty"`
 	// Template is a template add request's cluster work.
 	Template    *TemplateWork     `json:"template,omitempty"`
 	Set         map[string]string `json:"set"`
@@ -271,13 +275,18 @@ type App struct {
 	// Template, for a template install, names the template built into the
 	// binary; Recipe is then empty. Its values are "input.<name>" for the
 	// template's inputs and "<type>.<field>" for its credentials.
-	Template       string            `json:"template,omitempty"`
-	RecipeVersion  string            `json:"recipe_version"`
-	RecipeRevision int               `json:"recipe_revision"`
-	RecipeSHA256   string            `json:"recipe_sha256"`
-	Namespace      string            `json:"namespace"`
-	Size           string            `json:"size"`
-	Config         map[string]string `json:"config"`
+	Template       string `json:"template,omitempty"`
+	RecipeVersion  string `json:"recipe_version"`
+	RecipeRevision int    `json:"recipe_revision"`
+	RecipeSHA256   string `json:"recipe_sha256"`
+	// UpgradeTo is the newer revision an upgrade request is moving the app
+	// to (Gateway.UpgradeApp). The record's Recipe* fields change to it
+	// only once the agent reports the upgraded app running; a failure
+	// clears it and the record stays on the revision that runs.
+	UpgradeTo *AppRevision      `json:"upgrade_to,omitempty"`
+	Namespace string            `json:"namespace"`
+	Size      string            `json:"size"`
+	Config    map[string]string `json:"config"`
 	// State is new (recorded, never deployed), installing, running,
 	// needs-setup (deployed but private: its first-run setup is not done),
 	// failed, removing or removed.
@@ -315,6 +324,47 @@ type App struct {
 	// (SetupSessionInput). Like RevealToken, only the create answer
 	// carries it.
 	SetupToken string `json:"setup_token,omitempty"`
+}
+
+// AppRevision is one revision of a recipe: its version, revision and the
+// digest of its bytes (recipes.Digest).
+type AppRevision struct {
+	Version  string `json:"version"`
+	Revision int    `json:"revision"`
+	SHA256   string `json:"sha256"`
+}
+
+// AppUpgradeInput asks for an app to be upgraded to the newer revision of
+// its recipe that this gateway carries. Nothing in it is a recipe: the
+// bytes always come from the catalog built into the gateway. To and
+// SHA256 are what the caller expects to upgrade to (the console's catalog
+// entry, or hatchyard app upgrade --to); either one that does not match
+// the gateway's own revision refuses the upgrade.
+type AppUpgradeInput struct {
+	To          string `json:"to,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	RequestedBy string `json:"requested_by,omitempty"`
+}
+
+// AppUpgrade is the answer to an upgrade: the app (with UpgradeTo set),
+// the queued request, and what the person should know before it runs.
+type AppUpgrade struct {
+	App     App            `json:"app"`
+	Request InstallRequest `json:"request"`
+	From    AppRevision    `json:"from"`
+	To      AppRevision    `json:"to"`
+	// Notes is the new revision's upgrade.notes: what to do or know
+	// before upgrading to it.
+	Notes string `json:"notes,omitempty"`
+	// Strategy is how the new revision rolls out: bluegreen (the old
+	// version serves until the new one is ready) or recreate (the app
+	// stops, then starts on the new version).
+	Strategy string `json:"strategy"`
+	// BackupRequired says the agent backs the app up first and stops the
+	// upgrade if that backup fails (upgrade.backup). Otherwise a backup is
+	// still taken first when backups are set up, and a failed one is only
+	// logged.
+	BackupRequired bool `json:"backup_required"`
 }
 
 // AppLogin is an app's admin login, given once to the console (RevealAppLogin).
@@ -399,4 +449,10 @@ type AppStatus struct {
 	Placed bool `json:"placed,omitempty"`
 	// DataKept, with state removed, says volumes were kept for 7 days.
 	DataKept bool `json:"data_kept,omitempty"`
+	// RecipeSHA256 is the digest of the recipe the agent deployed, sent
+	// with running, needs-setup or failed at the end of an upgrade to a
+	// newer revision. With running or needs-setup and the record's
+	// UpgradeTo digest, the record moves to that revision; with failed, it
+	// stays where it was.
+	RecipeSHA256 string `json:"recipe_sha256,omitempty"`
 }

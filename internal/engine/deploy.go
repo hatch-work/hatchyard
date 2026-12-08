@@ -187,6 +187,16 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 	if err != nil {
 		return Result{}, fmt.Errorf("could not read app %s from the gateway: %w", req.App, err)
 	}
+	// running is the app as it runs now; app becomes the newer revision
+	// when this request upgrades to one.
+	running := app
+	upgradeTo := ""
+	if req.RecipeSHA256 != "" && req.RecipeSHA256 != app.RecipeSHA256 {
+		if app, err = upgradeTarget(req, app); err != nil {
+			return Result{}, err
+		}
+		upgradeTo = app.RecipeSHA256
+	}
 	if want := app.Recipe + "@" + app.RecipeVersion; req.Recipe != "" && req.Recipe != want {
 		return Result{}, fmt.Errorf("the request is for %s, but app %s is now %s; queue it again", req.Recipe, app.Name, want)
 	}
@@ -205,20 +215,38 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 	if req.Action != "add" && req.Action != "upgrade" && req.Action != "publish" {
 		return Result{}, fmt.Errorf("the action %q is not add, upgrade, publish or remove", req.Action)
 	}
-	if req.Action == "upgrade" && app.Placed {
+	if req.Action == "upgrade" && (app.Placed || upgradeTo != "") {
+		// The new revision's recipe decides whether the backup must
+		// succeed; the backup is of the app as it runs now.
 		_, rec, err := e.loadRecipe(app)
 		if err != nil {
 			return Result{}, errors.New(r.scrub(err.Error()))
 		}
-		if err := e.snapshotFirst(ctx, r, app, "pre-upgrade", rec.Upgrade.Backup); err != nil {
-			return Result{}, errors.New(r.scrub(err.Error()))
+		if upgradeTo != "" {
+			r.logf("Upgrading %s from %s version %s revision %d to version %s revision %d (%s).", app.Name, app.Recipe,
+				running.RecipeVersion, running.RecipeRevision, app.RecipeVersion, app.RecipeRevision, strategyWords(rec))
+			if rec.Upgrade.Notes != "" {
+				r.logf("Upgrade notes: %s", rec.Upgrade.Notes)
+			}
+		}
+		if running.Placed {
+			if err := e.snapshotFirst(ctx, r, running, "pre-upgrade", rec.Upgrade.Backup); err != nil {
+				return Result{}, errors.New(r.scrub(err.Error()))
+			}
 		}
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: req.Action + " started"})
 	res, err := e.deploy(ctx, r, app, req.Action == "publish")
 	if se, ok := isSetup(err); ok {
 		msg := r.scrub(se.Msg)
-		e.report(ctx, r, app.ID, gateway.AppStatus{State: "needs-setup", Message: msg, Hosts: []string{}})
+		st := gateway.AppStatus{State: "needs-setup", Message: msg, Hosts: []string{}, RecipeSHA256: upgradeTo}
+		if se.Failed {
+			// The new revision's setup failed: the record stays on the
+			// old one (the gateway drops the open upgrade when the
+			// request fails).
+			st.RecipeSHA256 = ""
+		}
+		e.report(ctx, r, app.ID, st)
 		r.logf("%s", msg)
 		if se.Failed {
 			return Result{}, errors.New(msg)
@@ -227,11 +255,44 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 	}
 	if err != nil {
 		msg := r.scrub(err.Error())
-		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
+		if upgradeTo != "" {
+			msg += fmt.Sprintf(" The app stays recorded on version %s revision %d.", running.RecipeVersion, running.RecipeRevision)
+		}
+		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg, RecipeSHA256: upgradeTo})
 		return Result{}, errors.New(msg)
 	}
-	e.report(ctx, r, app.ID, gateway.AppStatus{State: "running", Message: "ready", Hosts: res.Hosts})
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "running", Message: "ready", Hosts: res.Hosts, RecipeSHA256: upgradeTo})
+	if upgradeTo != "" {
+		r.logf("%s now runs version %s revision %d.", app.Name, app.RecipeVersion, app.RecipeRevision)
+	}
 	return res, nil
+}
+
+// upgradeTarget is app as the newer revision req upgrades it to: the
+// record's open upgrade (UpgradeTo), which must carry req's digest and be
+// newer than what the app runs. The recipe itself is checked against that
+// digest when it is loaded (loadRecipe).
+func upgradeTarget(req gateway.InstallRequest, app gateway.App) (gateway.App, error) {
+	if req.Action != "upgrade" {
+		return app, fmt.Errorf("the %s request names another revision of %s than the one app %s is recorded with; only an upgrade may, so nothing was run", req.Action, app.Recipe, app.Name)
+	}
+	to := app.UpgradeTo
+	if to == nil || to.SHA256 != req.RecipeSHA256 {
+		return app, fmt.Errorf("the request upgrades app %s to a revision it is no longer being upgraded to, so nothing was run; queue the upgrade again", app.Name)
+	}
+	if recipes.CompareRevision(to.Version, to.Revision, app.RecipeVersion, app.RecipeRevision) <= 0 {
+		return app, fmt.Errorf("version %s revision %d of %s is not newer than the version %s revision %d app %s runs, so nothing was run", to.Version, to.Revision, app.Recipe, app.RecipeVersion, app.RecipeRevision, app.Name)
+	}
+	app.RecipeVersion, app.RecipeRevision, app.RecipeSHA256, app.UpgradeTo = to.Version, to.Revision, to.SHA256, nil
+	return app, nil
+}
+
+// strategyWords says how a revision rolls out.
+func strategyWords(rec *recipes.Recipe) string {
+	if rec.Strategy() == "bluegreen" {
+		return "blue/green: the running version serves until the new one is ready"
+	}
+	return "recreate: the app stops, then starts on the new version"
 }
 
 // ReportTries is how often a state report is tried before giving up.
@@ -314,6 +375,9 @@ func (e *Engine) loadRecipe(app gateway.App) (map[string]*recipes.Recipe, *recip
 		return nil, nil, err
 	}
 	if digest != app.RecipeSHA256 {
+		if recipes.CompareRevision(rec.Version, rec.Revision, app.RecipeVersion, app.RecipeRevision) > 0 {
+			return nil, nil, fmt.Errorf("the recipe %s on this box is not the one app %s was recorded with: this box has the newer version %s revision %d, the app runs version %s revision %d. Upgrade the app to it first (Upgrade in the console, or hatchyard app upgrade %s)", app.Recipe, app.Name, rec.Version, rec.Revision, app.RecipeVersion, app.RecipeRevision, app.Name)
+		}
 		return nil, nil, fmt.Errorf("the recipe %s on this box is not the one app %s was recorded with (version %s here, %s there); run the same hatchyard version on the box and the gateway", app.Recipe, app.Name, rec.Version, app.RecipeVersion)
 	}
 	return all, rec, nil
