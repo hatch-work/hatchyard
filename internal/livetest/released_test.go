@@ -100,6 +100,45 @@ func previousReleased(ctx context.Context, root, base, file, version string, rev
 	return nil, nil
 }
 
+// previousInstall decides what the install of the previous released
+// revision means for the upgrade step. installErr is what the install
+// returned, state the app's state in the gateway after it, and ctxErr the
+// test's own context. It returns broken when that revision is known not to
+// install: the install failed and the gateway recorded the failure, the
+// state a box running that release is left in, which the gateway lets an
+// upgrade fix. The engine records a failure two ways: failed, or
+// needs-setup when the app runs but its automatic first-run setup failed
+// (internal/engine/deploy.go; a manual setup returns no error, so an error
+// with needs-setup is always a failed setup). Anything else that went wrong
+// (the test ran out of time, or the install failed without the gateway
+// recording it) is returned as an error, and fails the step.
+func previousInstall(installErr error, state string, ctxErr error) (broken bool, fail error) {
+	if installErr == nil {
+		return false, nil
+	}
+	if ctxErr != nil || errors.Is(installErr, context.DeadlineExceeded) || errors.Is(installErr, context.Canceled) {
+		return false, fmt.Errorf("it ran out of time: %w", installErr)
+	}
+	if state != "failed" && state != "needs-setup" {
+		if state == "" {
+			state = "unknown"
+		}
+		return false, fmt.Errorf("%w (the gateway records the app as %s, not failed)", installErr, state)
+	}
+	return true, nil
+}
+
+// statesAfterUpgrade are the states the app may be in once upgraded from
+// the previous revision. Normally running: a manual setup was recorded as
+// done before the upgrade. When the previous revision never installed, an
+// app whose setup is done by hand waits for that setup (needs-setup).
+func statesAfterUpgrade(broken, manual bool) []string {
+	if broken && manual {
+		return []string{"running", "needs-setup"}
+	}
+	return []string{"running"}
+}
+
 // gitErr adds what git wrote on stderr to its error.
 func gitErr(err error) error {
 	var ee *exec.ExitError
@@ -283,5 +322,52 @@ func TestPreviousReleasedBadBase(t *testing.T) {
 	r.commit("1.0.0", 1)
 	if _, err := previousReleased(context.Background(), r.dir, "no-such-ref", testRecipeFile, "1.0.0", 1); err == nil {
 		t.Fatal("want an error for a base that is not in the repository")
+	}
+}
+
+func TestPreviousInstall(t *testing.T) {
+	failed := errors.New("open-webui runs, but its first-run setup failed")
+	for _, c := range []struct {
+		name       string
+		err        error
+		state      string
+		ctxErr     error
+		broken     bool
+		wantFailed bool
+	}{
+		{"installed", nil, "running", nil, false, false},
+		{"installed, waiting for its setup", nil, "needs-setup", nil, false, false},
+		{"recorded as failed", failed, "failed", nil, true, false},
+		{"its first-run setup failed", failed, "needs-setup", nil, true, false},
+		{"failed but still installing", failed, "installing", nil, false, true},
+		{"failed but recorded running", failed, "running", nil, false, true},
+		{"failed and no record", failed, "", nil, false, true},
+		{"the engine timed out", fmt.Errorf("waiting: %w", context.DeadlineExceeded), "failed", nil, false, true},
+		{"the test ran out of time", failed, "failed", context.DeadlineExceeded, false, true},
+		{"cancelled", context.Canceled, "failed", nil, false, true},
+	} {
+		broken, fail := previousInstall(c.err, c.state, c.ctxErr)
+		if broken != c.broken || (fail != nil) != c.wantFailed {
+			t.Errorf("%s: broken=%v fail=%v; want broken=%v, fail=%v", c.name, broken, fail, c.broken, c.wantFailed)
+		}
+		if fail != nil && c.err != nil && !errors.Is(fail, c.err) && !strings.Contains(fail.Error(), c.err.Error()) {
+			t.Errorf("%s: the reason %q does not carry the install's error", c.name, fail)
+		}
+	}
+}
+
+func TestStatesAfterUpgrade(t *testing.T) {
+	for _, c := range []struct {
+		broken, manual bool
+		want           string
+	}{
+		{false, false, "running"},
+		{false, true, "running"},
+		{true, false, "running"},
+		{true, true, "running needs-setup"},
+	} {
+		if got := strings.Join(statesAfterUpgrade(c.broken, c.manual), " "); got != c.want {
+			t.Errorf("broken=%v manual=%v: %q, want %q", c.broken, c.manual, got, c.want)
+		}
 	}
 }

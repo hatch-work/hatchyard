@@ -53,6 +53,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -984,7 +985,9 @@ func backupAndRestore(ctx context.Context, s *smoke, runner *backup.Runner, item
 // upgradeFromPrevious installs the previous revision with a gateway and
 // engine that carry it, then restarts both with this revision built in and
 // upgrades the app to it through the gateway's upgrade, as a box does once
-// its hatchyard carries the new recipe.
+// its hatchyard carries the new recipe. A released revision that does not
+// install is a fact of the past: when its install ends in the gateway's
+// failed state, the upgrade must fix it (previousInstall).
 func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube kubernetes.Interface, sb *smokeSnapshots, work string, rec *recipes.Recipe, all map[string]*recipes.Recipe, prevFS fs.FS) string {
 	prevAll, err := recipes.LoadAll(prevFS, recipes.BuiltinTypes)
 	if err != nil {
@@ -994,12 +997,24 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 	ph := s.newPhase(ctx, hk, prevFS, nil, sb, work, "previous")
 	app := ph.create(ctx, prev)
 	res, err := ph.request(ctx, app.ID, "add", false)
+	state := ""
 	if err != nil {
-		s.fatalf("The install of the previous revision failed: %v", err)
+		if a, gerr := ph.g.GetApp(ctx, app.ID); gerr == nil {
+			state = a.State
+		}
 	}
-	ph.checkInstalled(ctx, prev, app, res)
-	if prev.Bootstrap != nil && prev.Bootstrap.Manual {
-		ph.publishManual(ctx, prev, app)
+	broken, why := previousInstall(err, state, ctx.Err())
+	if why != nil {
+		s.fatalf("The install of the previous revision failed: %v", why)
+	}
+	manual := rec.Bootstrap != nil && rec.Bootstrap.Manual
+	if broken {
+		s.t.Logf("the released revision %s revision %d does not install (known); checking that upgrading fixes it. Its install said: %v", prev.Version, prev.Revision, redact(err.Error()))
+	} else {
+		ph.checkInstalled(ctx, prev, app, res)
+		if prev.Bootstrap != nil && prev.Bootstrap.Manual {
+			ph.publishManual(ctx, prev, app)
+		}
 	}
 	// The box now carries this revision.
 	ph.carry(recipesfs.FS)
@@ -1015,7 +1030,13 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 	if u.To.SHA256 != digest {
 		s.fatalf("The gateway upgraded to %s revision %d, not this revision.", u.To.Version, u.To.Revision)
 	}
-	a := ph.wantState(ctx, app.ID, "running")
+	a, err := ph.g.GetApp(ctx, app.ID)
+	if err != nil {
+		s.fatalf("could not read the app record: %v", err)
+	}
+	if !slices.Contains(statesAfterUpgrade(broken, manual), a.State) {
+		s.fatalf("%s is %s after the upgrade, not %s: %s", a.Name, a.State, strings.Join(statesAfterUpgrade(broken, manual), " or "), a.Message)
+	}
 	if a.RecipeSHA256 != digest || a.RecipeRevision != rec.Revision || a.UpgradeTo != nil {
 		s.fatalf("The upgrade ran, but the record says %s revision %d, not %s revision %d.", a.RecipeVersion, a.RecipeRevision, rec.Version, rec.Revision)
 	}
@@ -1025,7 +1046,11 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 		s.fatalf("The purge after the upgrade failed: %v", err)
 	}
 	waitNamespaceGone(ctx, s, kube, app.Namespace)
-	return fmt.Sprintf("%s revision %d to %s revision %d: running; %d backups taken first; then removed with its data", prev.Version, prev.Revision, rec.Version, rec.Revision, taken)
+	from := fmt.Sprintf("%s revision %d", prev.Version, prev.Revision)
+	if broken {
+		from += " (released, and it does not install: the upgrade fixed it)"
+	}
+	return fmt.Sprintf("%s to %s revision %d: %s; %d backups taken first; then removed with its data", from, rec.Version, rec.Revision, a.State, taken)
 }
 
 // previousRevision finds the recipe's previous revision: the newest one a
