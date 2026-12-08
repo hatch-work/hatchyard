@@ -120,12 +120,15 @@ type orderRow struct {
 	Team      string // the team whose workspace it is
 	Elsewhere bool   // the workspace is in a team the viewer is not in
 	Address   string // <slug>.<domain>, when the workspace has one
+	Suspended bool
+	// SuspendReason is shown to site admins only.
+	SuspendReason string
 }
 
 func orderRowOf(o Order) orderRow {
 	r := orderRow{ID: o.ID, Name: o.Name, State: o.State, Reason: o.Reason, Created: day(o.CreatedAt), Install: o.InstallRow,
 		Waiting: o.waiting() || o.State == orderDeleting, Deleted: o.State == orderDeleted || o.State == orderDeleting,
-		Region: o.Region, Size: o.Size, DropletID: o.DropletID}
+		Region: o.Region, Size: o.Size, DropletID: o.DropletID, Suspended: o.SuspendedAt != nil, SuspendReason: o.SuspendReason}
 	switch o.State {
 	case orderCreating:
 		r.Status = "Creating the server at DigitalOcean"

@@ -89,7 +89,8 @@
   </div>
   <div class="page-actions">{{block "actions" .}}{{end}}</div>
 </header>{{end}}
-{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Suspended}}<p class="callout callout-warn" role="status">This workspace is suspended. Contact support.</p>
+{{end}}{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{template "content" .}}
 </div>

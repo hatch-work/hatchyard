@@ -63,3 +63,38 @@ func (s *Store) OrphanDNSOrders() ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// SuspendOrder marks a ready workspace with an address as suspended. Any
+// other order is ErrNotFound, so a workspace is never suspended twice.
+func (s *Store) SuspendOrder(id, reason string, at time.Time) error {
+	res, err := s.db.Exec(`UPDATE orders SET suspended_at = ?, suspend_reason = ?, updated_at = ?
+		WHERE id = ? AND state = ? AND slug != '' AND suspended_at IS NULL`, at.Unix(), reason, ts(at), id, orderReady)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RestoreOrder clears a suspension. An order that is not suspended is
+// ErrNotFound.
+func (s *Store) RestoreOrder(id string) error {
+	res, err := s.db.Exec(`UPDATE orders SET suspended_at = NULL, suspend_reason = '' WHERE id = ? AND suspended_at IS NOT NULL`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// InstallSuspended reports whether the install row belongs to a suspended
+// workspace.
+func (s *Store) InstallSuspended(installRowID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM orders WHERE install_row = ? AND suspended_at IS NOT NULL AND state != ?`, installRowID, orderDeleted).Scan(&n)
+	return n > 0, err
+}

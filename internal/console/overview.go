@@ -517,6 +517,8 @@ var peopleActions = map[string]string{
 	"key_revoked":                  "revoked an AI key",
 	"order_created":                "set up a workspace",
 	"order_deleted":                "removed a workspace",
+	"workspace_suspended":          "suspended a workspace",
+	"workspace_restored":           "restored a workspace",
 	"team_invite_created":          "invited someone to the team",
 	"member_role_changed":          "changed someone's role",
 	"member_removed":               "removed someone from the team",

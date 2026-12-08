@@ -65,11 +65,15 @@ type Order struct {
 	InstallRow     string // the console install row, once registered
 	// Slug is the workspace's address under the workspace domain; "" when
 	// names were off for the order.
-	Slug      string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	FailedAt  time.Time
-	DeletedAt time.Time
+	Slug string
+	// SuspendedAt is when a site admin suspended the workspace (its address
+	// is removed; the server runs on), nil when it is not suspended.
+	SuspendedAt   *time.Time
+	SuspendReason string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	FailedAt      time.Time
+	DeletedAt     time.Time
 }
 
 // waiting reports whether the order still waits for its server to register.
@@ -78,13 +82,14 @@ func (o Order) waiting() bool {
 }
 
 const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
-	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug`
+	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason`
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
 	var expires, created, updated, failed, deleted string
+	var suspended sql.NullInt64
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
-		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug}
+		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -97,6 +102,10 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	}
 	if deleted != "" {
 		o.DeletedAt = parseTS(deleted)
+	}
+	if suspended.Valid {
+		at := time.Unix(suspended.Int64, 0).UTC()
+		o.SuspendedAt = &at
 	}
 	return o, nil
 }

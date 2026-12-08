@@ -155,6 +155,10 @@ type orphanRow struct {
 }
 
 func (s *Server) adminServersPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAdminServers(w, r, http.StatusOK, "")
+}
+
+func (s *Server) renderAdminServers(w http.ResponseWriter, r *http.Request, status int, errMsg string) {
 	st := stateOf(r)
 	all, err := s.store.AllOrders()
 	if err != nil {
@@ -164,7 +168,7 @@ func (s *Server) adminServersPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "All servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil}
+	p := page{Title: "All servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil, Error: errMsg}
 	for _, ao := range all {
 		row := orderRowOf(ao.Order)
 		row.Email = ao.Email
@@ -173,7 +177,7 @@ func (s *Server) adminServersPage(w http.ResponseWriter, r *http.Request) {
 	for _, o := range orphans {
 		p.Orphans = append(p.Orphans, orphanRow{DropletID: o.DropletID, Tag: o.Tag, FirstSeen: day(o.FirstSeen)})
 	}
-	s.render(w, http.StatusOK, "admin_servers", p)
+	s.render(w, status, "admin_servers", p)
 }
 
 // withAdminOrder loads any account's order for an admin.
@@ -202,4 +206,101 @@ func (s *Server) adminOrderDeletePage(w http.ResponseWriter, r *http.Request, o 
 
 func (s *Server) adminOrderDelete(w http.ResponseWriter, r *http.Request, o *Order) {
 	s.deleteOrderForm(w, r, o, "/admin/servers/"+o.ID, "/admin/servers")
+}
+
+// --- suspend and restore ---
+
+// maxSuspendReason is the longest reason a suspend or restore takes.
+const maxSuspendReason = 200
+
+const (
+	suspendNeedsReason = "Give a reason; it goes in the audit log."
+	suspendNotRunning  = "Only a running workspace with its own name can be suspended."
+	suspendNamesOff    = "Workspace names are off, so this workspace's address can't be removed right now. Check Health."
+)
+
+// withSiteAdminOrder loads any account's order for a site admin. Everyone
+// else, and a signed-out browser, gets a plain 404.
+func (s *Server) withSiteAdminOrder(h orderHandler) http.HandlerFunc {
+	return s.requireSiteAdmin(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !isInstallID(id) {
+			s.orderNotFound(w)
+			return
+		}
+		o, err := s.store.AnyOrder(id)
+		if errors.Is(err, ErrNotFound) {
+			s.orderNotFound(w)
+			return
+		}
+		if err != nil {
+			panic(err)
+		}
+		h(w, r, &o)
+	})
+}
+
+// adminOrderSuspend removes a workspace's address records, so its sites stop
+// resolving, and marks it suspended. The server itself is not touched.
+func (s *Server) adminOrderSuspend(w http.ResponseWriter, r *http.Request, o *Order) {
+	st := stateOf(r)
+	reason, ok := cleanText(r.PostForm.Get("reason"), maxSuspendReason)
+	if !ok {
+		s.renderAdminServers(w, r, http.StatusBadRequest, suspendNeedsReason)
+		return
+	}
+	if o.State != orderReady || o.Slug == "" || o.SuspendedAt != nil || s.provision == nil {
+		s.renderAdminServers(w, r, http.StatusConflict, suspendNotRunning)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
+	defer cancel()
+	if err := s.dropRecords(ctx, o.ID); errors.Is(err, errNamesOff) {
+		s.renderAdminServers(w, r, http.StatusServiceUnavailable, suspendNamesOff)
+		return
+	} else if err != nil {
+		s.log.ErrorContext(r.Context(), "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+		s.renderAdminServers(w, r, http.StatusBadGateway, "DigitalOcean did not remove the workspace's address just now, so it is not suspended. Try again in a moment.")
+		return
+	}
+	if err := s.store.SuspendOrder(o.ID, reason, s.now()); errors.Is(err, ErrNotFound) {
+		s.renderAdminServers(w, r, http.StatusConflict, suspendNotRunning)
+		return
+	} else if err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "workspace_suspended", "order "+o.ID+": "+reason)
+	http.Redirect(w, r, "/admin/servers", http.StatusSeeOther)
+}
+
+// adminOrderRestore makes a suspended workspace's address records again.
+func (s *Server) adminOrderRestore(w http.ResponseWriter, r *http.Request, o *Order) {
+	st := stateOf(r)
+	reason, ok := cleanText(r.PostForm.Get("reason"), maxSuspendReason)
+	if !ok {
+		s.renderAdminServers(w, r, http.StatusBadRequest, suspendNeedsReason)
+		return
+	}
+	if o.SuspendedAt == nil || o.State != orderReady || s.provision == nil {
+		s.renderAdminServers(w, r, http.StatusConflict, "That workspace is not suspended.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
+	defer cancel()
+	if err := s.ensureRecords(ctx, o); errors.Is(err, errNamesOff) {
+		s.renderAdminServers(w, r, http.StatusServiceUnavailable, "Workspace names are off, so this workspace's address can't be made right now. Check Health.")
+		return
+	} else if err != nil {
+		s.log.ErrorContext(r.Context(), "order: the workspace's DNS records were not made again", "order_id", o.ID, "err", err)
+		s.renderAdminServers(w, r, http.StatusBadGateway, "The workspace's address could not be made just now, so it is still suspended. Try again in a moment.")
+		return
+	}
+	if err := s.store.RestoreOrder(o.ID); errors.Is(err, ErrNotFound) {
+		s.renderAdminServers(w, r, http.StatusConflict, "That workspace is not suspended.")
+		return
+	} else if err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "workspace_restored", "order "+o.ID+": "+reason)
+	http.Redirect(w, r, "/admin/servers", http.StatusSeeOther)
 }

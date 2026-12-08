@@ -219,9 +219,13 @@ func (s *Server) renderInstallNew(w http.ResponseWriter, r *http.Request, status
 
 // cleanName checks an install name: 1 to 100 characters, no control
 // characters (Cc) and no format characters (Cf, such as bidi overrides).
-func cleanName(raw string) (string, bool) {
+func cleanName(raw string) (string, bool) { return cleanText(raw, maxInstallName) }
+
+// cleanText is cleanName with its own length limit: 1 to max characters
+// once trimmed, and no control or invisible formatting characters.
+func cleanText(raw string, max int) (string, bool) {
 	name := strings.TrimSpace(raw)
-	if name == "" || len([]rune(name)) > maxInstallName {
+	if name == "" || len([]rune(name)) > max {
 		return "", false
 	}
 	for _, c := range name {

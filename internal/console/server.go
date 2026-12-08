@@ -574,6 +574,8 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
+	handle("POST /admin/servers/{id}/suspend", s.withSiteAdminOrder(s.adminOrderSuspend))
+	handle("POST /admin/servers/{id}/restore", s.withSiteAdminOrder(s.adminOrderRestore))
 	handle("GET /admin/health", s.requireSiteAdmin(s.healthPage))
 	handle("POST /signout", s.requireSignedIn(s.signOut))
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
@@ -897,7 +899,9 @@ type page struct {
 	// Installs.
 	Installs []installRow
 	Install  *installRow
-	Name     string
+	// Suspended says the install's workspace is suspended: pages show a banner.
+	Suspended bool
+	Name      string
 	// Slug and Domain are the order form's workspace address; Domain is ""
 	// when names are off.
 	Slug         string
@@ -1020,6 +1024,13 @@ type page struct {
 // 500 rather than half a page.
 func (s *Server) render(w http.ResponseWriter, status int, name string, p page) {
 	p.Nav = s.navFor(name, &p)
+	if p.Install != nil {
+		if sus, err := s.store.InstallSuspended(p.Install.ID); err != nil {
+			s.log.ErrorContext(logCtx(w), "the workspace's suspension could not be read", "err", err)
+		} else {
+			p.Suspended = sus
+		}
+	}
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base", p); err != nil {
 		s.log.ErrorContext(logCtx(w), fmt.Sprintf("the %s page could not be drawn", name), "err", err)
