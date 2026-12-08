@@ -1,7 +1,7 @@
 recipe: 1
 name: mysql
 version: "8.4.13"
-revision: 1
+revision: 2
 title: MySQL
 summary: The MySQL database, long-term support line, for apps that require one. Not reachable from the internet.
 headline: A private MySQL database for your apps
@@ -58,10 +58,13 @@ upgrade:
   backup: true
 backup:
   # Run inside the container with the app user's own login; the variables
-  # are the container's own.
+  # are the container's own. They connect over TCP to 127.0.0.1, as the
+  # app user may from anywhere: the client's default socket was not found
+  # when the hook ran (smoke run of 2026-12-08), and the port is open
+  # whenever the health check passes.
   hook:
-    command: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --single-transaction --no-tablespaces --user="$MYSQL_USER" "$MYSQL_DATABASE"']
-    restore: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --user="$MYSQL_USER" "$MYSQL_DATABASE"']
+    command: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --protocol=TCP --host=127.0.0.1 --port=3306 --single-transaction --no-tablespaces --user="$MYSQL_USER" "$MYSQL_DATABASE"']
+    restore: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --protocol=TCP --host=127.0.0.1 --port=3306 --user="$MYSQL_USER" "$MYSQL_DATABASE"']
     name: mysql.sql
 tools: none
 update:
