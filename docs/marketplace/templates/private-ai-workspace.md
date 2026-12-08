@@ -17,7 +17,7 @@ A team AI chat with its history kept in your own workspace, and a document assis
 
 Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
 
-- [Open WebUI](../apps/open-webui.md): A chat interface for OpenAI-compatible models, with history kept in Postgres.
+- [Open WebUI](../apps/open-webui.md): A chat interface for AI models, with the history kept in Postgres.
 - [AnythingLLM](../apps/anythingllm.md): A private AI workspace that answers questions from your own documents and websites, with chat, agents and per-workspace document sets, using the AI model you choose.
 
 ## Setup

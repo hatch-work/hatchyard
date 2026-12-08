@@ -201,6 +201,7 @@ func TestAppStackBlocksOnRequiredCredential(t *testing.T) {
 func TestShippedAppStacks(t *testing.T) {
 	all := shipped(t)
 	want := map[string][]string{
+		"ad-studio":            {"postiz", "umami", "listmonk"},
 		"automation-hub":       {"activepieces"},
 		"marketing-kit":        {"listmonk", "umami", "ghost"},
 		"private-ai-workspace": {"open-webui", "anythingllm"},

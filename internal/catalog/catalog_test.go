@@ -390,4 +390,30 @@ func TestAppStackEntry(t *testing.T) {
 	if len(mk.Components) != 6 || len(mk.Credentials) != 1 || mk.Credentials[0].Type != "smtp" || mk.Credentials[0].Required {
 		t.Errorf("marketing kit: %d components, credentials %+v", len(mk.Components), mk.Credentials)
 	}
+	// Ad studio: the scheduler with its database, queue and workflow
+	// engine, the stats app and the mailing list with a database each
+	// (the entry lists what each app requires directly). Every credential is optional: the
+	// AI model key and one app key per social network.
+	as, ok := shipped(t)["template/ad-studio"]
+	if !ok {
+		t.Fatal("ad-studio is not in the catalog")
+	}
+	if as.Trust != catalog.TrustCommunity || as.Category != "automation" || len(as.NeedsPlatform) != 0 || len(as.Components) != 8 {
+		t.Errorf("ad studio: trust %s category %s platform %v, %d components", as.Trust, as.Category, as.NeedsPlatform, len(as.Components))
+	}
+	var social []string
+	for _, c := range as.Credentials {
+		if c.Required {
+			t.Errorf("ad studio: credential %s is required", c.Type)
+		}
+		if strings.HasPrefix(c.Type, "social.") {
+			social = append(social, c.Type)
+		}
+	}
+	if len(social) != 10 || !slices.Contains(social, "social.linkedin") || !slices.Contains(social, "social.mastodon") {
+		t.Errorf("ad studio: social credentials %v", social)
+	}
+	if !slices.Equal(as.AITools.Groups, []string{"apps"}) || !as.Facts.PublicWeb {
+		t.Errorf("ad studio: ai %+v facts %+v", as.AITools, as.Facts)
+	}
 }

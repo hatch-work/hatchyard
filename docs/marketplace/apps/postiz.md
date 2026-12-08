@@ -34,13 +34,23 @@ Asked at install:
 - **Size**: small (1 CPU, 2560 MB memory, 5 GB disk); medium (2 CPU, 4 GB memory, 20 GB disk); large (4 CPU, 8 GB memory, 50 GB disk). Hard limits: it cannot use more than the size you pick.
 - **Keep signup closed**: Keep sign-up closed after the first account. Turn it off only while a teammate makes their account, since anyone who can open the app can then sign up. Default: `true`.
 - **OpenAI API key** (`openai.api_key`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **X app keys** (`social.x`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **LinkedIn app keys** (`social.linkedin`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Facebook app keys** (`social.facebook`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Instagram app keys** (`social.instagram`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Threads app keys** (`social.threads`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **YouTube app keys** (`social.youtube`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **TikTok app keys** (`social.tiktok`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Pinterest app keys** (`social.pinterest`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Reddit app keys** (`social.reddit`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Mastodon app keys** (`social.mastodon`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
 
 ## What it can access
 
 Worked out from the recipe, not taken from the publisher's word.
 
 - **Installs**: Postiz (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it; Valkey (database): Its own copy, not shared with other apps, removed with it; Temporal (automation): Its own copy, not shared with other apps, removed with it.
-- **Your credentials**: OpenAI API key `openai.api_key` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
+- **Your credentials**: OpenAI API key `openai.api_key` (optional); X app keys `social.x` (optional); LinkedIn app keys `social.linkedin` (optional); Facebook app keys `social.facebook` (optional); Instagram app keys `social.instagram` (optional); Threads app keys `social.threads` (optional); YouTube app keys `social.youtube` (optional); TikTok app keys `social.tiktok` (optional); Pinterest app keys `social.pinterest` (optional); Reddit app keys `social.reddit` (optional); Mastodon app keys `social.mastodon` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Internet-facing**: Postiz: yes, over HTTPS at `social.<your domain>`; PostgreSQL: no, only reachable inside the workspace; Valkey: no, only reachable inside the workspace; Temporal: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Resources**: small: 1 CPU, 2560 MB memory, 5 GB disk; medium: 2 CPU, 4 GB memory, 20 GB disk; large: 4 CPU, 8 GB memory, 50 GB disk. Hard limits: it cannot use more than the size you pick.

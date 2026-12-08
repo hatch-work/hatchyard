@@ -27,15 +27,31 @@ The large commercial networks are different: Postiz can only post to them
 through a developer app that **you** register with each network, once.
 Each one gives you an app ID (or client ID) and a secret, and asks for the
 address Postiz sends you back to after you sign in, which is
-`https://social.<your domain>/integrations/social/<network>`. The list of
-networks and the exact settings for each are in Postiz's docs under
-"Providers": https://docs.postiz.com/providers
+`https://social.<your domain>/integrations/social/<name>`. The exact
+settings for each network are in Postiz's docs under "Providers":
+https://docs.postiz.com/providers
 
-**This revision cannot pass those keys to Postiz yet.** Postiz reads them
-from its environment, and Hatchyard has no credential type for a social
-network's app keys. A later revision adds one (a generic "app ID and
-secret" type, bound once per network); until then only the networks that
-need no server keys can be connected.
+Hatchyard passes those keys to Postiz as credentials. Add one under
+Credentials in the console (its form says where to make the app and which
+address to give it), then pick it for this app at install or later from
+the app's page; the app restarts with it. Each is optional:
+
+| Credential type | Binds as | `<name>` in the address |
+|---|---|---|
+| `social.x` | `x` | `x` |
+| `social.linkedin` | `linkedin` | `linkedin`, and `linkedin-page` for company pages |
+| `social.facebook` | `facebook` | `facebook`, and `instagram` for business accounts linked to a page |
+| `social.instagram` | `instagram` | `instagram-standalone`, for accounts without a page |
+| `social.threads` | `threads` | `threads` |
+| `social.youtube` | `youtube` | `youtube`, and `gmb` for business profiles, which use the same keys |
+| `social.tiktok` | `tiktok` | `tiktok` |
+| `social.pinterest` | `pinterest` | `pinterest` |
+| `social.reddit` | `reddit` | `reddit` |
+| `social.mastodon` | `mastodon` | `mastodon`, for the one server in the credential; any other server needs no keys |
+
+A few networks Postiz 2.26.2 also reads keys for are not offered yet
+(the second short-video login for business accounts, chat servers that
+post through a bot, and some smaller networks); ask if you need one.
 
 ## Sizes
 

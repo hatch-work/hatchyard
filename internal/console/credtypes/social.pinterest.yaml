@@ -1,0 +1,11 @@
+name: social.pinterest
+title: Pinterest app keys
+help: https://developers.pinterest.com/apps/
+note: "Make an app in the developer portal and give it the address the app you use it with shows you: for Postiz, https://social.<your domain>/integrations/social/pinterest"
+fields:
+  - name: client_id
+    title: App ID
+    pattern: '^[A-Za-z0-9._-]{4,200}$'
+  - name: client_secret
+    title: App secret key
+    secret: true

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,6 +26,9 @@ var builtin embed.FS
 
 // MaxValueLen is the longest value any field takes, in bytes.
 const MaxValueLen = 4096
+
+// MaxNoteLen is the longest note a type may have, in characters.
+const MaxNoteLen = 400
 
 // Field is one value a credential holds.
 type Field struct {
@@ -38,9 +42,13 @@ type Field struct {
 
 // Type is one kind of credential, such as github.token.
 type Type struct {
-	Name   string  `yaml:"name"`
-	Title  string  `yaml:"title"`
-	Help   string  `yaml:"help"`
+	Name  string `yaml:"name"`
+	Title string `yaml:"title"`
+	Help  string `yaml:"help"`
+	// Note is one optional line the form shows under the fields: where
+	// the person makes the key and what to give the other side, such as
+	// the address a network sends them back to after they sign in.
+	Note   string  `yaml:"note"`
 	Fields []Field `yaml:"fields"`
 }
 
@@ -107,6 +115,9 @@ func parse(raw []byte) (*Type, error) {
 	u, err := url.Parse(t.Help)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, errors.New("help must be an https address")
+	}
+	if utf8.RuneCountInString(t.Note) > MaxNoteLen || strings.ContainsAny(t.Note, "\r\n\t") || strings.TrimSpace(t.Note) != t.Note {
+		return nil, fmt.Errorf("note must be one line of at most %d characters, with no space at either end", MaxNoteLen)
 	}
 	if len(t.Fields) == 0 {
 		return nil, errors.New("a type needs at least one field")

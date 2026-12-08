@@ -1,7 +1,7 @@
 recipe: 1
 name: postiz
 version: "2.26.2"
-revision: 1
+revision: 2
 title: Postiz
 summary: A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
 headline: Plan and schedule your social media posts
@@ -64,6 +64,51 @@ needs:
     as: ai
     optional: true
     env: { OPENAI_API_KEY: key }
+  # Optional, one per network: the developer app you register with that
+  # network, so Postiz can post there. The names are the ones Postiz
+  # 2.26.2 reads (.env.example and libraries/nestjs-libraries/src/
+  # integrations/social/*.provider.ts upstream). Networks that need no
+  # server keys are connected from inside Postiz; see README.md.
+  - type: social.x
+    as: x
+    optional: true
+    env: { X_API_KEY: api_key, X_API_SECRET: api_secret }
+  - type: social.linkedin
+    as: linkedin        # personal profiles and company pages
+    optional: true
+    env: { LINKEDIN_CLIENT_ID: client_id, LINKEDIN_CLIENT_SECRET: client_secret }
+  - type: social.facebook
+    as: facebook        # pages, and business accounts linked to a page
+    optional: true
+    env: { FACEBOOK_APP_ID: app_id, FACEBOOK_APP_SECRET: app_secret }
+  - type: social.instagram
+    as: instagram       # accounts that sign in without a page
+    optional: true
+    env: { INSTAGRAM_APP_ID: app_id, INSTAGRAM_APP_SECRET: app_secret }
+  - type: social.threads
+    as: threads
+    optional: true
+    env: { THREADS_APP_ID: app_id, THREADS_APP_SECRET: app_secret }
+  - type: social.youtube
+    as: youtube         # Postiz uses the same keys for business profiles (gmb)
+    optional: true
+    env: { YOUTUBE_CLIENT_ID: client_id, YOUTUBE_CLIENT_SECRET: client_secret }
+  - type: social.tiktok
+    as: tiktok
+    optional: true
+    env: { TIKTOK_CLIENT_ID: client_id, TIKTOK_CLIENT_SECRET: client_secret }
+  - type: social.pinterest
+    as: pinterest
+    optional: true
+    env: { PINTEREST_CLIENT_ID: client_id, PINTEREST_CLIENT_SECRET: client_secret }
+  - type: social.reddit
+    as: reddit
+    optional: true
+    env: { REDDIT_CLIENT_ID: client_id, REDDIT_CLIENT_SECRET: client_secret }
+  - type: social.mastodon
+    as: mastodon        # one server; other servers need no keys
+    optional: true
+    env: { MASTODON_URL: url, MASTODON_CLIENT_ID: client_id, MASTODON_CLIENT_SECRET: client_secret }
 requires:
   - recipe: postgres
     as: db

@@ -11,7 +11,9 @@ func TestBuiltinTypesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"anthropic.api_key", "app.login", "aws.access_key", "generic.api_key", "github.token", "gitlab.token", "openai.api_key", "smtp", "stripe.secret_key"}
+	want := []string{"anthropic.api_key", "app.login", "aws.access_key", "generic.api_key", "github.token", "gitlab.token", "openai.api_key", "smtp",
+		"social.facebook", "social.instagram", "social.linkedin", "social.mastodon", "social.pinterest", "social.reddit",
+		"social.threads", "social.tiktok", "social.x", "social.youtube", "stripe.secret_key"}
 	var got []string
 	for _, ty := range r.All() {
 		got = append(got, ty.Name)
@@ -52,6 +54,16 @@ func TestBuiltinPatterns(t *testing.T) {
 		{"aws.access_key", map[string]string{"id": "AKIA" + strings.Repeat("A", 16), "secret": strings.Repeat("s", 40), "region": "eu-west-1", "extra": "x"}, false},
 		{"generic.api_key", map[string]string{"name": "Mail service", "value": "anything"}, true},
 		{"generic.api_key", map[string]string{"name": "Mail service", "value": "two\nlines"}, false},
+		{"social.linkedin", map[string]string{"client_id": "86abcdefgh1234", "client_secret": "WPL_AP1.secret"}, true},
+		{"social.linkedin", map[string]string{"client_id": "has space", "client_secret": "s"}, false},
+		{"social.linkedin", map[string]string{"client_id": "86abcdefgh1234"}, false},
+		{"social.youtube", map[string]string{"client_id": "1234-abc.apps.example.test", "client_secret": "secret-value"}, true},
+		{"social.facebook", map[string]string{"app_id": "1234567890123", "app_secret": "0123abcd"}, true},
+		{"social.facebook", map[string]string{"app_id": "not-digits", "app_secret": "0123abcd"}, false},
+		{"social.x", map[string]string{"api_key": "abcDEF123", "api_secret": "s3cret"}, true},
+		{"social.mastodon", map[string]string{"url": "https://social.example.test", "client_id": "abc_DEF-123", "client_secret": "s"}, true},
+		{"social.mastodon", map[string]string{"url": "http://social.example.test", "client_id": "abc_DEF-123", "client_secret": "s"}, false},
+		{"social.mastodon", map[string]string{"url": "https://social.example.test/path", "client_id": "abc_DEF-123", "client_secret": "s"}, false},
 	}
 	for _, c := range cases {
 		ty, ok := r.Get(c.typ)
@@ -85,6 +97,9 @@ func TestLoadRefusesBadTypes(t *testing.T) {
 		"unknown key":      good + "extra: 1\n",
 		"duplicate fields": good + "  - name: v\n    title: V\n",
 		"no fields":        "name: x.key\ntitle: X\nhelp: https://example.test/\n",
+		"note two lines":   strings.Replace(good, "fields:", "note: \"one\\ntwo\"\nfields:", 1),
+		"note too long":    strings.Replace(good, "fields:", "note: "+strings.Repeat("a", MaxNoteLen+1)+"\nfields:", 1),
+		"note space":       strings.Replace(good, "fields:", "note: \" one\"\nfields:", 1),
 	}
 	for name, body := range cases {
 		file := "x.key.yaml"

@@ -3,7 +3,7 @@
 <!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
      HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
 
-A chat interface for OpenAI-compatible models, with history kept in Postgres.
+A chat interface for AI models, with the history kept in Postgres.
 
 - Kind: App
 - Publisher: [Hatch Work](https://github.com/hatch-work/hatchyard/tree/main/recipes/open-webui)

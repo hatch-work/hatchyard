@@ -1,0 +1,45 @@
+template: 1
+name: ad-studio
+kind: app-stack           # ready-made apps only, each installed as an app of its own
+version: "1.0.0"          # the template's own version
+revision: 1
+title: Ad studio
+summary: A social media scheduler, cookie-free visitor stats for your landing pages and a mailing list for the people your campaigns bring in, each as its own app with its own database and backups.
+headline: Plan your social posts and see what they bring in
+search_terms: [Hootsuite, Buffer, Sprout Social]
+category: automation
+use_when: You run campaigns on social networks and want to plan the posts, see which ones bring visitors and keep the sign-ups on your own list.
+tags: [social-media, scheduling, campaigns, analytics, newsletter, marketing]
+listing:
+  icon: icon.svg          # drawn by Hatch Work for this stack; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/ad-studio
+
+components:
+  # Each app brings its own database (and Postiz its own queue and
+  # workflow engine), not shared, as a single install does. No app here
+  # takes a value another one makes, so there are no wires: Postiz's
+  # mailing list channel is set up from inside Postiz with the list's
+  # public address and an API user made in the list app, and the stats
+  # app's tracking code goes into your landing pages, not into an app.
+  - name: social
+    recipe: postiz
+    version: ">=2.26 <3"
+    size: small
+    note: your social posts
+  - name: stats
+    recipe: umami
+    version: ">=3 <4"
+    size: small
+    note: who visits your pages
+  - name: mail
+    recipe: listmonk
+    version: ">=6 <7"
+    size: small
+    note: your mailing list
+
+ai:
+  tools: [apps]
+  first_prompt_suggestions:
+    - Are the scheduler, the stats app and the mailing list all running?
+    - What are the addresses of my social scheduler, stats app and mailing list?

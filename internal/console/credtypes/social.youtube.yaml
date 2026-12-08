@@ -1,0 +1,11 @@
+name: social.youtube
+title: YouTube app keys
+help: https://console.cloud.google.com/apis/credentials
+note: "In a cloud project, turn on the YouTube Data API, make an OAuth client of the web application kind, and give it the address the app you use it with shows you: for Postiz, https://social.<your domain>/integrations/social/youtube"
+fields:
+  - name: client_id
+    title: Client ID
+    pattern: '^[A-Za-z0-9._-]{4,200}$'
+  - name: client_secret
+    title: Client secret
+    secret: true

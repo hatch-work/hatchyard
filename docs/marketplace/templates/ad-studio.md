@@ -1,0 +1,182 @@
+# Ad studio
+
+<!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
+     HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
+
+A social media scheduler, cookie-free visitor stats for your landing pages and a mailing list for the people your campaigns bring in, each as its own app with its own database and backups.
+
+**Use this when** you run campaigns on social networks and want to plan the posts, see which ones bring visitors and keep the sign-ups on your own list.
+
+- Kind: Template
+- Publisher: [Hatch Work](https://github.com/hatch-work)
+- Verified: no
+- Category: Automation
+- Tags: social-media, scheduling, campaigns, analytics, newsletter, marketing
+
+## What you get
+
+Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
+
+- [Postiz](../apps/postiz.md): A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
+- [Umami](../apps/umami.md): Simple, privacy-friendly website analytics without cookies, with its data in Postgres.
+- [listmonk](../apps/listmonk.md): A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
+
+## Setup
+
+Automatic: Hatchyard does the first-run setup.
+
+- **Apps**: Installs each app in your workspace: Postiz (social), Umami (stats), listmonk (mail). One after the other, each as an app of its own, with its own space, first-run setup, admin login, address and backups.
+- **Postiz**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+- **Umami**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+- **listmonk**: No first-run setup: it is ready when it starts.
+
+Asked at install:
+
+- **Name**: lower-case letters, digits and dashes, starting with a letter. Each app is called by it and its part, such as ad-studio-social.
+- **OpenAI API key** (`openai.api_key`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **X app keys** (`social.x`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **LinkedIn app keys** (`social.linkedin`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Facebook app keys** (`social.facebook`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Instagram app keys** (`social.instagram`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Threads app keys** (`social.threads`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **YouTube app keys** (`social.youtube`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **TikTok app keys** (`social.tiktok`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Pinterest app keys** (`social.pinterest`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Reddit app keys** (`social.reddit`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+- **Mastodon app keys** (`social.mastodon`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+
+## What it can access
+
+Worked out from the template, not taken from the publisher's word.
+
+- **Installs**: Postiz (app): Installed as an app of its own, with its own space, first-run setup, login and backups; Umami (app): Installed as an app of its own, with its own space, first-run setup, login and backups; listmonk (app): Installed as an app of its own, with its own space, first-run setup, login and backups.
+- **Your credentials**: OpenAI API key `openai.api_key` (optional); X app keys `social.x` (optional); LinkedIn app keys `social.linkedin` (optional); Facebook app keys `social.facebook` (optional); Instagram app keys `social.instagram` (optional); Threads app keys `social.threads` (optional); YouTube app keys `social.youtube` (optional); TikTok app keys `social.tiktok` (optional); Pinterest app keys `social.pinterest` (optional); Reddit app keys `social.reddit` (optional); Mastodon app keys `social.mastodon` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
+- **Secrets you choose**: `admin_password`, sent write-only and never shown again.
+- **Internet-facing**: Postiz: yes, over HTTPS at `social.<your domain>`; Umami: yes, over HTTPS at `stats.<your domain>`; listmonk: yes, over HTTPS at `lists.<your domain>`.
+- **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
+- **Resources**: small: 1 CPU, 2560 MB memory, 5 GB disk; medium: 2 CPU, 4 GB memory, 20 GB disk; large: 4 CPU, 8 GB memory, 50 GB disk. Hard limits: it cannot use more than the size you pick.
+- **Data it keeps**: Postiz: `/uploads`, 5 GB on small, 20 GB on medium, 50 GB on large; `/www/.cache`, 1 GB (makes its own jwt secret, kept in the secret store); Umami: nothing between restarts (makes its own app secret, kept in the secret store); listmonk: `/listmonk/uploads`, 2 GB on small, 10 GB on medium, 30 GB on large.
+- **AI tools**: 4 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+
+## Security
+
+Not verified. It has not been through the verified review yet. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+
+- **Postiz**: `ghcr.io/gitroomhq/postiz-app:v2.26.2`, pinned by digest `sha256:0f9082b0f6f2d64baa779b625b844b35a3a7bd31b3453f1a30db41284f091087`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 100; writable filesystem.
+- **Umami**: `ghcr.io/umami-software/umami:3.5.1`, pinned by digest `sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1001; writable filesystem.
+- **listmonk**: `docker.io/listmonk/listmonk:v6.2.0`, pinned by digest `sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; read-only filesystem.
+- **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
+
+## Tools your AI gets
+
+4 tools: 2 read, 2 write.
+
+Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
+
+### Apps read (read)
+
+Needs the right `apps:read`. 2 tools.
+
+#### `apps.list`
+
+List the apps on this stack: name, recipe, version, size, state and addresses.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.list",
+    "arguments": {}
+  }
+}
+```
+
+#### `apps.get`
+
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.get",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+### Apps deploy (write)
+
+Needs the right `apps:deploy`. 1 tool.
+
+#### `apps.install`
+
+Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name: lower-case letters, digits and dashes |
+| `recipe` | string | required | The recipe to install, such as uptime-kuma |
+| `config` | object | optional | The recipe's settings, by name |
+| `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.install",
+    "arguments": {
+      "name": "<name>",
+      "recipe": "<recipe>",
+      "config": {},
+      "size": "small"
+    }
+  }
+}
+```
+
+### Apps admin (write)
+
+Needs the right `apps:admin`. 1 tool.
+
+#### `apps.remove`
+
+Remove an app. Its data is kept 7 days unless purge is true.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `purge` | boolean | optional | Delete the app's data at once instead of keeping it 7 days |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.remove",
+    "arguments": {
+      "name": "<name>",
+      "purge": false
+    }
+  }
+}
+```
+
+## Links
+
+- Source code: [https://github.com/hatch-work/hatchyard/tree/main/templates/ad-studio](https://github.com/hatch-work/hatchyard/tree/main/templates/ad-studio)

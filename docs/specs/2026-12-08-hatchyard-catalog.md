@@ -68,6 +68,10 @@ Sources:
 | `homepage` | https URL | manifest | optional | exists for recipes |
 | `license` | SPDX id; the listing's text wins when set | manifest | required for Verified and Community | exists (`license`, `listing.license`) |
 
+**Other companies' names: the one exception (owner, 2026-12-09).** The no-brand rule above stands for listings, headlines, summaries, use_when, READMEs and anything else shown, and search_terms keep their rule (names allowed, never shown). The one place another company's name is shown is where a person connects their own account on that company's service: a **credential type** (`internal/console/credtypes`) may carry the name in its title, its field labels and its note on the form, such as "LinkedIn app keys". Pages that list a credential type by its title (an app's "asked at install" and "your credentials" lines) show that title as it is.
+
+Enforced by `listing.CheckWords` (exists): `listing.Brands` is the list of names the credential types carry, and a headline, summary or use_when of a recipe or template that holds one as a whole word, in the case written there, is refused (rule `words` for recipes, `meta` for templates). Names that are also everyday words (the one-letter name of one network, "Threads", "Meta") are not matched, since that would refuse ordinary sentences; review catches those. A credential type that names a new company adds the name to `listing.Brands`; `TestBrandNamesOnlyInCredentialTypes` checks that the shipped types' titles carry names the list knows and that the same words are refused as an entry's text.
+
 ### 2.2 Listing (the existing `listing:` block)
 
 All of these exist today in `internal/listing.Listing`, with the checks in `listing.Check` and `CheckFiles`.

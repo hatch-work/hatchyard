@@ -49,6 +49,9 @@ func TestCheckWordsRules(t *testing.T) {
 		{"tag starts with digit", Words{Tags: []string{"1photos"}}, "tags.0", "lower-case"},
 		{"tag too long", Words{Tags: []string{strings.Repeat("a", 25)}}, "tags.0", "lower-case"},
 		{"tag twice", Words{Tags: []string{"photos", "photos"}}, "tags.1", "twice"},
+		{"brand in headline", Words{Headline: "Post to LinkedIn on time"}, "headline", "names LinkedIn"},
+		{"brand in summary", Words{Summary: "A chat front end for OpenAI-compatible models."}, "summary", "names OpenAI"},
+		{"brand in use_when", Words{UseWhen: "You want your YouTube videos to go out on time."}, "use_when", "names YouTube"},
 		{"upgrade notes too long", Words{UpgradeNotes: strings.Repeat("a", MaxUpgradeNotes+1)}, "upgrade.notes", "at most 300"},
 	}
 	for _, c := range cases {
@@ -64,6 +67,22 @@ func TestCheckWordsRules(t *testing.T) {
 				t.Errorf("message %q does not say %q", ps[0].Msg, c.want)
 			}
 		})
+	}
+}
+
+func TestBrandIn(t *testing.T) {
+	for text, want := range map[string]string{
+		"Plan and schedule your social media posts":        "",
+		"Post to LinkedIn, then to YouTube":                "LinkedIn",
+		"(TikTok)":                                         "TikTok",
+		"A Googleplex of posts":                            "", // whole words only
+		"linkedin in lower case is a tag, not a brand":     "",
+		"Pinterest-style boards":                           "Pinterest",
+		"Threads of comments and an X on the map are fine": "",
+	} {
+		if got := BrandIn(text); got != want {
+			t.Errorf("BrandIn(%q) = %q, want %q", text, got, want)
+		}
 	}
 }
 

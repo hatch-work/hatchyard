@@ -29,6 +29,7 @@ type credTypeRow struct {
 	Name   string
 	Title  string
 	Help   string
+	Note   string
 	Fields []credFieldRow
 }
 
@@ -41,7 +42,7 @@ type credFieldRow struct {
 }
 
 func typeRow(t *credtypes.Type) *credTypeRow {
-	row := &credTypeRow{Name: t.Name, Title: t.Title, Help: t.Help}
+	row := &credTypeRow{Name: t.Name, Title: t.Title, Help: t.Help, Note: t.Note}
 	for _, f := range t.Fields {
 		row.Fields = append(row.Fields, credFieldRow{Input: "f_" + f.Name, Title: f.Title, Secret: f.Secret})
 	}
@@ -263,7 +264,7 @@ func (s *Server) renderCredentialEdit(w http.ResponseWriter, r *http.Request, st
 	row := s.credRowOf(r, c, map[int64]string{})
 	tr := &credTypeRow{Name: c.Type, Title: row.TypeTitle}
 	if t, ok := s.vault.Types().Get(c.Type); ok {
-		tr.Help = t.Help
+		tr.Help, tr.Note = t.Help, t.Note
 	}
 	for _, h := range hints {
 		tr.Fields = append(tr.Fields, credFieldRow{Input: "f_" + h.Name, Title: h.Title, Secret: h.Secret, Set: h.Set, Last4: h.Last4})

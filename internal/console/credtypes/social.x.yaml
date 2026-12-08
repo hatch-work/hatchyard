@@ -1,0 +1,11 @@
+name: social.x
+title: X app keys
+help: https://developer.x.com/en/portal/dashboard
+note: "Make an app in the developer portal with read and write access, turn on user sign-in (OAuth 1.0a) and give it the address the app you use it with shows you: for Postiz, https://social.<your domain>/integrations/social/x"
+fields:
+  - name: api_key
+    title: API key
+    pattern: '^[A-Za-z0-9._-]{4,200}$'
+  - name: api_secret
+    title: API key secret
+    secret: true

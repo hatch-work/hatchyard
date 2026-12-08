@@ -1,0 +1,11 @@
+name: social.facebook
+title: Facebook app keys
+help: https://developers.facebook.com/apps
+note: "Make a business app in the developer dashboard, add Facebook Login, and give it the address the app you use it with shows you: for Postiz, https://social.<your domain>/integrations/social/facebook and, for Instagram business accounts linked to a page, .../instagram"
+fields:
+  - name: app_id
+    title: App ID
+    pattern: '^[0-9]{5,25}$'
+  - name: app_secret
+    title: App secret
+    secret: true

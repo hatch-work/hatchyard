@@ -492,7 +492,7 @@ func (p *parser) todo(n *yaml.Node, loc []string) {
 // search_terms, use_when, tags, upgrade.notes and the category; and the
 // template's own version and revision.
 func (p *parser) checkMeta(t *Template) {
-	for _, pr := range listing.CheckWords(listing.Words{Headline: t.Headline, SearchTerms: t.SearchTerms, UseWhen: t.UseWhen, Tags: t.Tags, UpgradeNotes: t.Upgrade.Notes}) {
+	for _, pr := range listing.CheckWords(listing.Words{Headline: t.Headline, Summary: t.Summary, SearchTerms: t.SearchTerms, UseWhen: t.UseWhen, Tags: t.Tags, UpgradeNotes: t.Upgrade.Notes}) {
 		p.at(RuleMeta, pr.Msg, pr.Loc...)
 	}
 	if msg := listing.CheckCategory(t.Category); msg != "" {

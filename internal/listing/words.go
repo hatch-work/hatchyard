@@ -6,15 +6,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
 // The words a catalog entry is chosen by: a headline, search terms (names
 // people may search for, matched by search only and never shown: no other
-// company's brand names appear on a page), when to use it, its tags and its category. Recipes and
-// templates check them with CheckWords and CheckCategory, each under its
-// own rule ids. The contract is section 2 of
+// company's brand names appear on a page), when to use it, its tags and
+// its category. Recipes and templates check them with CheckWords and
+// CheckCategory, each under its own rule ids. The contract is section 2 of
 // docs/specs/2026-12-08-hatchyard-catalog.md.
+//
+// The one place another company's name is shown is where a person
+// connects their own account on it: a credential type's title, field
+// labels and note (internal/console/credtypes). Brands lists the names
+// those carry, and CheckWords refuses them in the shown words of an entry.
 
 // Caps on the words.
 const (
@@ -52,6 +58,34 @@ var Categories = []string{
 	"security", "web-app", "website",
 }
 
+// Brands are other companies' names that Hatchyard's own text carries,
+// and only in a credential type, where a person connects their own
+// account (section 2.1 of the catalog spec). CheckWords refuses them in
+// an entry's headline, summary and use_when, matched as whole words with
+// the case written here. Names that are also everyday words (the
+// one-letter name of one network, and "Threads" and "Meta") are left out,
+// since matching them would refuse ordinary sentences; review catches
+// those. A credential type that names a new company adds it here.
+var Brands = []string{
+	"Amazon", "Anthropic", "AWS", "Facebook", "GitHub", "GitLab", "Google",
+	"Instagram", "LinkedIn", "Mastodon", "OpenAI", "Pinterest", "Reddit",
+	"Stripe", "TikTok", "Twitter", "YouTube",
+}
+
+// BrandIn returns the first name from Brands that text holds as a whole
+// word, or "".
+func BrandIn(text string) string {
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, w := range words {
+		if slices.Contains(Brands, w) {
+			return w
+		}
+	}
+	return ""
+}
+
 // IsCategory reports whether c is in Categories.
 func IsCategory(c string) bool { return slices.Contains(Categories, c) }
 
@@ -72,7 +106,10 @@ func CheckCategory(c string) string {
 // optional here; which are required (a headline for a verified entry, say)
 // is the caller's rule.
 type Words struct {
-	Headline     string
+	Headline string
+	// Summary is checked here only for brand names; its length is the
+	// caller's rule.
+	Summary      string
 	SearchTerms  []string
 	UseWhen      string
 	Tags         []string
@@ -81,10 +118,17 @@ type Words struct {
 
 // CheckWords checks the words' lengths and shapes. Each Problem's Loc is
 // the field in the manifest: ["headline"], ["search_terms", "1"], ["use_when"],
-// ["tags", "0"] or ["upgrade", "notes"].
+// ["tags", "0"] or ["upgrade", "notes"]. Search terms may name other
+// companies (no page shows them); the headline, summary and use_when may
+// not (Brands).
 func CheckWords(w Words) []Problem {
 	var ps []Problem
 	add := func(msg string, loc ...string) { ps = append(ps, Problem{Loc: loc, Msg: msg}) }
+	for _, f := range []struct{ name, v string }{{"headline", w.Headline}, {"summary", w.Summary}, {"use_when", w.UseWhen}} {
+		if b := BrandIn(f.v); b != "" {
+			add(fmt.Sprintf("%s names %s: another company's name is shown only where a person connects their own account, so say what it does in plain words (search_terms may hold the name, for search)", f.name, b), f.name)
+		}
+	}
 	if msg := lineProblem("headline", w.Headline, MaxHeadline); msg != "" {
 		add(msg+": a short plain phrase that says what someone gets, such as \"Your own photo library\"", "headline")
 	}

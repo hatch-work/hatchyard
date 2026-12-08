@@ -1,0 +1,11 @@
+name: social.linkedin
+title: LinkedIn app keys
+help: https://www.linkedin.com/developers/apps
+note: "Make an app in the developer portal, add the sign-in and share products, and give it the address the app you use it with shows you: for Postiz, https://social.<your domain>/integrations/social/linkedin and, for company pages, .../linkedin-page"
+fields:
+  - name: client_id
+    title: Client ID
+    pattern: '^[A-Za-z0-9._-]{4,200}$'
+  - name: client_secret
+    title: Client secret
+    secret: true

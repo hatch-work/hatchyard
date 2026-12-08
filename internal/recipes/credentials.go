@@ -25,4 +25,16 @@ var BuiltinTypes = StaticTypes{
 	"openai.api_key": {"key", "org"},
 	"github.token":   {"token", "user"},
 	"smtp":           {"host", "port", "username", "password", "from"},
+	// A social network's developer app, which the person registers with
+	// the network once so an app such as a scheduler can post for them.
+	"social.x":         {"api_key", "api_secret"},
+	"social.linkedin":  {"client_id", "client_secret"},
+	"social.facebook":  {"app_id", "app_secret"},
+	"social.instagram": {"app_id", "app_secret"},
+	"social.threads":   {"app_id", "app_secret"},
+	"social.youtube":   {"client_id", "client_secret"},
+	"social.tiktok":    {"client_id", "client_secret"},
+	"social.pinterest": {"client_id", "client_secret"},
+	"social.reddit":    {"client_id", "client_secret"},
+	"social.mastodon":  {"url", "client_id", "client_secret"},
 }
