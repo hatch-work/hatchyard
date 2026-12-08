@@ -11,7 +11,7 @@ It is free to self-host. You can also order a ready server from the hosted conso
 On a fresh Ubuntu 22.04 or 24.04 server with ports 80 and 443 open: 2 CPUs and 4 GB of memory at least for the gateway and apps, and 4 CPUs and 8 GB to run every building block with builds. Leave 10 GB of disk free, or 25 GB with builds. `up` checks all of this before it installs anything.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
 
 That downloads the latest release, checks it, and runs `hatchyard up`. `up` installs Kubernetes (k3s) on the box, or uses your cluster if you pass `--kubeconfig`, then puts in the gateway and the tools you choose. No domain? Pass the server's IP address, `--ip 203.0.113.10`: Hatchyard then answers on ports of the server (127.0.0.1 by default), and the reverse proxy and TLS in front are yours to set up; see [IP address only](docs/install.md#ip-address-only).

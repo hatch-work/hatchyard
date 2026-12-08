@@ -206,8 +206,12 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          # The install script goes with every release, so
+          # releases/latest/download/install.sh is the newest one. It is in
+          # SHA256SUMS, so the signature covers it too.
+          cp "$GITHUB_WORKSPACE/deploy/install.sh" install.sh
           sh "$GITHUB_WORKSPACE/deploy/release/checksums.sh" \
-            "hatchyard_${TAG}_linux_amd64" "hatchyard_${TAG}_linux_arm64" > SHA256SUMS
+            "hatchyard_${TAG}_linux_amd64" "hatchyard_${TAG}_linux_arm64" install.sh > SHA256SUMS
           cat SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - name: Create the release
@@ -235,7 +239,7 @@ jobs:
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
                 SHA256SUMS
 
-          The first command checks each file against SHA256SUMS. The second checks that SHA256SUMS was signed by this repository's release workflow.
+          The first command checks each file against SHA256SUMS, the install script (install.sh) included. The second checks that SHA256SUMS was signed by this repository's release workflow.
 
           To check the gateway image:
 
@@ -251,5 +255,5 @@ jobs:
           EOT
           )
           gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" \
-            "hatchyard_${TAG}_linux_amd64" "hatchyard_${TAG}_linux_arm64" \
+            "hatchyard_${TAG}_linux_amd64" "hatchyard_${TAG}_linux_arm64" install.sh \
             SHA256SUMS SHA256SUMS.sigstore.json

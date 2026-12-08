@@ -1,8 +1,12 @@
 #!/bin/sh
 # Install hatchyard: download a release, check it, put it on the machine.
 #
-#   curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+#   curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh -s -- --domain example.com --email you@example.com
+#
+# For an exact version, take this script from the release's tag
+# (https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh)
+# and set HATCHYARD_VERSION to the same tag; see docs/install.md.
 #
 # With arguments, they are passed to `hatchyard up` once the install is done.
 #

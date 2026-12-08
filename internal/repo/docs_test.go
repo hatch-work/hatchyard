@@ -10,9 +10,13 @@ import (
 	"testing"
 )
 
-// installLine takes install.sh from a release tag on GitHub, never from a
-// console address.
-const installLine = "curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com"
+// installLine takes install.sh from the newest GitHub release, never from
+// a console address; pinnedLine takes it from a release tag, for an exact
+// version.
+const (
+	installLine = "curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh -s -- --domain example.com --email you@example.com"
+	pinnedLine  = "https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh"
+)
 
 func readRepoFile(t *testing.T, rel string) string {
 	t.Helper()
@@ -28,6 +32,9 @@ func TestDocsInstallLine(t *testing.T) {
 		if !strings.Contains(readRepoFile(t, f), installLine) {
 			t.Errorf("%s does not contain the one-line install: %s", f, installLine)
 		}
+	}
+	if !strings.Contains(readRepoFile(t, "docs/install.md"), pinnedLine) {
+		t.Errorf("docs/install.md does not give the install script of an exact version: %s", pinnedLine)
 	}
 }
 

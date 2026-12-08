@@ -19,10 +19,10 @@ about ten minutes once the box is up.
 ## 1. Install on a fresh box
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
 
-Any release tag works in place of `v0.1.0`; see [Install](install.md#get-the-program).
+For an exact version, see [Install](install.md#get-the-program).
 Keep the operator key it prints off screen (see the recording checklist).
 Then, as root, set the address the next commands need:
 

@@ -54,25 +54,34 @@ Installing Kubernetes needs Linux. On another system, `up` stops with:
 
 ## Get the program
 
-One line, on the box. It takes the install script from this repository on
-GitHub, at a release tag, so you run the script as it was released. The script
+One line, on the box. It takes the install script from the newest release on
+GitHub, where it is published with the program, listed in `SHA256SUMS` and
+covered by its signature (see [Check a release](#check-a-release)). The script
 downloads the newest release, checks it, installs `hatchyard`, and, because of
 the arguments after `--`, runs `hatchyard up` for you (as root, through
 `sudo`):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
 
-`v0.1.0` is the newest release as this is written; any release tag from the
-[release page](https://github.com/hatch-work/hatchyard/releases) works in its
-place. To read the script before you run it, download it first:
+To read the script before you run it, download it first:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh
+curl -fsSLO https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh
 less install.sh
 sh install.sh --domain example.com --email you@example.com
 ```
+
+For an exact version, take the script from that release's tag and set
+`HATCHYARD_VERSION` to the same tag, so the script and the program match:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | HATCHYARD_VERSION=v0.1.0 sh -s -- --domain example.com --email you@example.com
+```
+
+`v0.1.0` is an example; any tag from the
+[release page](https://github.com/hatch-work/hatchyard/releases) works.
 
 With no arguments, the script only installs the program and prints what to run
 next. Settings, as environment variables:
@@ -88,10 +97,11 @@ If the download says there is no release yet, build from source (below).
 ## Check a release
 
 The installer checks the download against `SHA256SUMS`. If `cosign` is
-installed it also checks the signature on that file. You can do both by hand.
-Download `SHA256SUMS`, `SHA256SUMS.sigstore.json` and the binary from the
-[release page](https://github.com/hatch-work/hatchyard/releases), then in that
-folder:
+installed it also checks the signature on that file. You can do both by hand,
+for the binary and for `install.sh`, which is listed in `SHA256SUMS` too.
+Download `SHA256SUMS`, `SHA256SUMS.sigstore.json` and the files you want to
+check from the [release page](https://github.com/hatch-work/hatchyard/releases),
+then in that folder:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing

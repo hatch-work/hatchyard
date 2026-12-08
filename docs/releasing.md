@@ -17,7 +17,8 @@ images, and `hatchyard up` cannot pull the gateway.
    "Change visibility" then Public. Do the same for `hatchyard-console` and
    `hatchyard-jenkins`.
 3. Check from a machine that is not signed in to GitHub:
-   `curl -fsSI https://github.com/hatch-work/hatchyard/releases/latest/download/SHA256SUMS`
+   `curl -fsSIL https://github.com/hatch-work/hatchyard/releases/latest/download/SHA256SUMS`,
+   `curl -fsSIL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh`
    and `docker pull ghcr.io/hatch-work/hatchyard:vX.Y.Z`.
 
 ## Cut a release
@@ -78,8 +79,13 @@ not covered: they need an S3 endpoint over HTTPS that the backup pods trust.
 3. It builds the `hatchyard` program for Linux amd64 and arm64. Each binary has
    its version and the gateway image, by digest, built in. That is how
    `hatchyard up` knows which gateway to install.
-4. It writes `SHA256SUMS`, signs it (`SHA256SUMS.sigstore.json`), and creates a
-   GitHub release with the two binaries, `SHA256SUMS` and the signature. The
+4. It copies `deploy/install.sh` from the tag, writes `SHA256SUMS` for the two
+   binaries and `install.sh`, signs it (`SHA256SUMS.sigstore.json`), and
+   creates a GitHub release with the two binaries, `install.sh`, `SHA256SUMS`
+   and the signature. So the install line in the docs,
+   `https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh`,
+   always gives the newest release's script; a tag's raw
+   `deploy/install.sh` stays the way to get an exact version. The
    release notes carry the gateway image and the console image, each by digest,
    and the four checks (`sha256sum`, `cosign verify-blob`, and `cosign verify`
    for each of the two images). They are also in this page and in
