@@ -17,6 +17,7 @@ type stackApp struct {
 	URL       string // the gateway address the app was made through
 	KeySHA256 string // hex SHA-256 of the operator key it was made with
 	AppName   string
+	Recipe    string // the recipe it was made from; empty for template apps
 	CreatedBy int64
 	CreatedAt time.Time
 }
@@ -70,8 +71,8 @@ func (s *Store) StackApps(teamID int64, stackID string) ([]stackApp, error) {
 
 // InsertStackApp records an app the team installed.
 func (s *Store) InsertStackApp(a stackApp) error {
-	_, err := s.db.Exec(`INSERT INTO stack_apps (team_id, stack_id, app_id, gateway_url, key_sha256, app_name, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.TeamID, a.StackID, a.AppID, a.URL, a.KeySHA256, a.AppName, a.CreatedBy, ts(a.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO stack_apps (team_id, stack_id, app_id, gateway_url, key_sha256, app_name, recipe, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.TeamID, a.StackID, a.AppID, a.URL, a.KeySHA256, a.AppName, a.Recipe, a.CreatedBy, ts(a.CreatedAt))
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return errAppTaken
 	}

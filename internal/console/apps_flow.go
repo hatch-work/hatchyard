@@ -401,7 +401,7 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 		return fail(http.StatusInternalServerError, keyUnreadable)
 	}
 	err = s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
-		AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()})
+		AppName: a.Name, Recipe: o.rec.Name, CreatedBy: m.AccountID, CreatedAt: s.now()})
 	if err == nil && a.RevealToken != "" {
 		var sealed []byte
 		if sealed, err = s.sealer.raw().Seal([]byte(a.RevealToken), revealAAD(in.InstallID, a.ID)); err == nil {

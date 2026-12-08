@@ -268,6 +268,7 @@ func (s *Server) SweepHealth(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.sweepHealthOnce(ctx, s.now())
+		s.countInstallsOnce(s.now())
 		select {
 		case <-ctx.Done():
 			return

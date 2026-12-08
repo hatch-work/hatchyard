@@ -583,6 +583,26 @@ DROP TABLE IF EXISTS ask_settings;
 DROP TABLE IF EXISTS ask_bundles;
 DROP TABLE IF EXISTS ask_agents;
 `,
+	`
+-- Marketplace: one like per account per entry, and one count per team per
+-- entry once its install has stood for a day. The counts carry no account.
+CREATE TABLE market_likes (
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('app','template','tool')),
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (account_id, kind, name)
+);
+CREATE TABLE market_installs (
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('app','template','tool')),
+  name TEXT NOT NULL,
+  counted_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, kind, name)
+);
+CREATE INDEX market_installs_when ON market_installs(counted_at);
+ALTER TABLE stack_apps ADD COLUMN recipe TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
