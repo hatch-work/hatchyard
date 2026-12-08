@@ -1,0 +1,75 @@
+recipe: 1
+name: mysql
+version: "8.4.13"
+revision: 1
+title: MySQL
+summary: The MySQL database, long-term support line, for apps that require one. Not reachable from the internet.
+headline: A private MySQL database for your apps
+use_when: An app you run needs its own MySQL database that only it can reach, such as Ghost.
+tags: [database, sql, mysql]
+category: database
+homepage: https://dev.mysql.com/downloads/mysql/
+license: GPL-2.0-only
+maintainers: [hatch-work]
+source:
+  image: docker.io/library/mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+run:
+  user: 999          # the image's mysql user
+  readOnlyRoot: true
+  tmp: [/var/run/mysqld]   # the socket and lock files
+  # A subfolder of the volume: MySQL refuses to start in a folder that
+  # already holds anything, such as lost+found.
+  args: [mysqld, --datadir=/var/lib/mysql/data]
+  ports:
+    - { name: mysql, port: 3306 }
+  volumes:
+    - { name: data, path: /var/lib/mysql, size: "${size.storage}" }
+  env:
+    MYSQL_USER: ${config.user}
+    MYSQL_DATABASE: ${config.database}
+    # The root account gets a random password nobody keeps; apps use the
+    # user above.
+    MYSQL_RANDOM_ROOT_PASSWORD: "true"
+config:
+  # The patterns keep these safe inside the url export.
+  user:     { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,31}", describe: "The database user apps connect as." }
+  database: { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,63}", describe: "The database created on first start." }
+secrets:
+  - { name: password, length: 32, env: MYSQL_PASSWORD }
+sizes:
+  small:  { cpu: 250m, memory: 512Mi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 1Gi,   storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi,   storage: 50Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "3306"
+  user: ${config.user}
+  password: ${secret.password}
+  database: ${config.database}
+  url: mysql://${config.user}:${secret.password}@${app.name}.${app.namespace}.svc:3306/${config.database}
+health:
+  # The first start sets up the data folder with networking off, so the
+  # port opens only once the database is ready.
+  tcp: { port: mysql }
+  start: 180s
+upgrade:
+  strategy: recreate
+  auto: patch        # patch releases of one LTS line keep the data format
+  backup: true
+backup:
+  # Run inside the container with the app user's own login; the variables
+  # are the container's own.
+  hook:
+    command: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --single-transaction --no-tablespaces --user="$MYSQL_USER" "$MYSQL_DATABASE"']
+    restore: [sh, -c, 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --user="$MYSQL_USER" "$MYSQL_DATABASE"']
+    name: mysql.sql
+tools: none
+update:
+  watch: registry-tags
+  tag: '^(8\.4\.\d+)$'
+listing:
+  icon: icon.svg     # a plain database glyph, not the MySQL dolphin; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/mysql" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/mysql/mysql-server
+  docs_url: https://dev.mysql.com/doc/refman/8.4/en/

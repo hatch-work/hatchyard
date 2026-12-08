@@ -1,0 +1,93 @@
+recipe: 1
+name: umami
+version: "3.5.1"
+revision: 1
+title: Umami
+summary: Simple, privacy-friendly website analytics without cookies, with its data in Postgres.
+headline: See who visits your website, without tracking them
+search_terms: [Google Analytics, Plausible, web analytics]
+use_when: You want visitor counts, top pages and referrers for your sites, kept in your own workspace and without cookie banners.
+tags: [analytics, privacy, website, statistics]
+category: analytics
+homepage: https://umami.is
+license: MIT
+maintainers: [hatch-work]
+source:
+  image: ghcr.io/umami-software/umami:3.5.1@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0
+run:
+  user: 1001         # the image's nextjs user
+  ports:
+    - { name: http, port: 3000, public: true }
+  env:
+    PORT: "3000"
+    DISABLE_TELEMETRY: "1"
+    DISABLE_UPDATES: "1"
+secrets:
+  - { name: app_secret, length: 48, env: APP_SECRET }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env: { DATABASE_URL: "${dep.db.url}" }
+sizes:
+  small:  { cpu: 250m, memory: 512Mi }
+  medium: { cpu: 500m, memory: 1Gi }
+  large:  { cpu: "1",  memory: 2Gi }
+health:
+  http: { port: http, path: /api/heartbeat }
+  start: 180s        # the first start runs the database migrations
+hosts:
+  - { port: http, prefix: stats }
+upgrade:
+  # No volume: everything is in Postgres, so a new version starts next to
+  # the old one and takes over once healthy.
+  strategy: bluegreen
+  auto: patch
+# Umami starts with the account admin / umami, which everyone knows. Before
+# the app gets its public address, sign in with it and change the password
+# to a generated one.
+bootstrap:
+  port: http
+  generate:
+    admin_password: { length: 24 }
+    first_password: { value: umami }   # the upstream default, public knowledge
+  steps:
+    - name: sign in with the first-run password
+      method: POST
+      path: /api/auth/login
+      json: { username: admin, password: "${boot.first_password}" }
+      expect: 200
+      capture: { session: token }
+    - name: change the admin password
+      method: POST
+      path: /api/me/password
+      headers: { Authorization: "Bearer ${boot.session}" }
+      json: { currentPassword: "${boot.first_password}", newPassword: "${boot.admin_password}" }
+      expect: 200
+      capture: { admin_id: id }
+  # A retry after the password was changed (the first sign-in answers 401):
+  # sign in with the generated password.
+  on_conflict:
+    steps:
+      - name: sign in as the admin
+        method: POST
+        path: /api/auth/login
+        json: { username: admin, password: "${boot.admin_password}" }
+        expect: 200
+        capture: { admin_id: user.id }
+  outputs:
+    admin_username: admin
+    admin_password: ${boot.admin_password}
+tools: none
+update:
+  watch: github-releases
+  repo: umami-software/umami
+  tag: '^v(3\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Umami logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/umami" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/umami-software/umami
+  docs_url: https://umami.is/docs

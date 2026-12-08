@@ -24,7 +24,7 @@ You never write Kubernetes YAML, Helm charts or templates. Hatchyard builds ever
 
    `check` prints each problem as `file:line: rule: message`. `render` prints the Kubernetes objects; generated secrets, credentials and dependency values show as `<placeholders>`.
 
-The recipes Hatchyard ships with are in [`recipes/`](../recipes): `uptime-kuma` (one container with a volume), `open-webui` (an API key and a Postgres dependency) and `postgres` (internal only, exports a connection URL). Start from the closest one.
+The recipes Hatchyard ships with are in [`recipes/`](../recipes): `uptime-kuma` (one container with a volume), `open-webui` (an API key and a Postgres dependency) and `postgres` (internal only, exports a connection URL). Others show one pattern each: `immich` (two dependencies, a bootstrap that makes the admin), `umami` (a bootstrap that replaces a well-known first-run password), `paperless-ngx` (a bootstrap that makes an API token for `tools.openapi`), `vaultwarden` (a secret setting the user chooses, an optional credential, no bootstrap), `n8n` (a fixed prefix on a generated password to meet the app's password rules), `valkey` and `mysql` (more internal dependencies, with read-only filesystems). Start from the closest one.
 
 ## A complete example
 

@@ -1,0 +1,112 @@
+recipe: 1
+name: n8n
+version: "3.4.5"
+revision: 1
+title: n8n
+summary: A visual workflow builder that connects your apps and services, runs on a schedule or on a webhook, and keeps its data in Postgres.
+headline: Automate work between your apps, without code
+search_terms: [Zapier, Make, workflow automation]
+use_when: You want tasks that span several apps, such as copying form answers into a sheet and sending a message, to run on their own.
+tags: [automation, workflows, webhooks, integrations]
+category: automation
+homepage: https://n8n.io
+# n8n's own licence: source available, free to self-host for your own use,
+# not an OSI open-source licence. See README.md.
+license: Sustainable Use License
+maintainers: [hatch-work]
+source:
+  image: docker.io/n8nio/n8n:3.4.5@sha256:099941b764c43f6f3acd2683714fe32abb3a7eb3a2f3cb9ace1c7ad9bd0d668d
+run:
+  user: 1000         # the image's node user
+  ports:
+    - { name: http, port: 5678, public: true }
+  volumes:
+    # n8n's settings file and binary data of executions.
+    - { name: data, path: /home/node/.n8n, size: "${size.storage}" }
+  env:
+    N8N_PORT: "5678"
+    N8N_HOST: ${app.host}
+    N8N_PROTOCOL: https
+    N8N_EDITOR_BASE_URL: ${app.url}
+    N8N_WEBHOOK_URL: ${app.url}
+    N8N_PROXY_HOPS: "1"          # Traefik is in front
+    N8N_DIAGNOSTICS_ENABLED: "false"
+    N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+    N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+    GENERIC_TIMEZONE: ${config.timezone}
+    TZ: ${config.timezone}
+    DB_TYPE: postgresdb
+config:
+  timezone: { type: string, default: "Etc/UTC", pattern: "[A-Za-z0-9_+/-]{1,64}", describe: "The time zone schedules run in, such as Europe/Berlin." }
+secrets:
+  # Encrypts the credentials your workflows use. Keep backups with it.
+  - { name: encryption_key, length: 48, env: N8N_ENCRYPTION_KEY }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env:
+      DB_POSTGRESDB_HOST: ${dep.db.host}
+      DB_POSTGRESDB_PORT: ${dep.db.port}
+      DB_POSTGRESDB_DATABASE: ${dep.db.database}
+      DB_POSTGRESDB_USER: ${dep.db.user}
+      DB_POSTGRESDB_PASSWORD: ${dep.db.password}
+sizes:
+  small:  { cpu: 500m, memory: 1Gi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
+health:
+  http: { port: http, path: /healthz/readiness }   # ready only once the database answers
+  start: 180s        # the first start runs the database migrations
+hosts:
+  - { port: http, prefix: flows }
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# First run: claim the owner account before the app gets its public
+# address. The owner setup only works while no owner exists. n8n wants a
+# password with a capital letter and a digit, so the generated letters and
+# digits get a fixed "Hy7" in front (pw_prefix), the same in every step and
+# in the output.
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+    pw_prefix: { value: Hy7 }
+  steps:
+    - name: create the owner
+      method: POST
+      path: /rest/owner/setup
+      json: { email: "${boot.admin_email}", firstName: Admin, lastName: Owner, password: "${boot.pw_prefix}${boot.admin_password}" }
+      expect: 200
+      capture: { owner_id: data.id }
+  # A retry after the owner was made (setup answers 400): sign in with the
+  # same password.
+  on_conflict:
+    steps:
+      - name: sign in as the owner
+        method: POST
+        path: /rest/login
+        json: { emailOrLdapLoginId: "${boot.admin_email}", password: "${boot.pw_prefix}${boot.admin_password}" }
+        expect: 200
+        capture: { owner_id: data.id }
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.pw_prefix}${boot.admin_password}
+tools: none
+update:
+  watch: github-releases
+  repo: n8n-io/n8n
+  # n8n tags releases n8n@<version>; the next minor line is marked pre-release
+  tag: '^n8n@(3\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the n8n logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/n8n" }
+  verified: false    # not yet run on a test stack by us, and its licence is not open source; see README.md
+  source_url: https://github.com/n8n-io/n8n
+  license: Sustainable Use License (source available, free for your own use; not open source)
+  docs_url: https://docs.n8n.io/hosting/

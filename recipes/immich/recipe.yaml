@@ -1,0 +1,103 @@
+recipe: 1
+name: immich
+version: "3.4.2"
+revision: 1
+title: Immich
+summary: A photo and video library with phone backup, albums, sharing, a map and a timeline, with its database and job queue alongside it.
+headline: Your own photo library, backed up from your phone
+search_terms: [Google Photos, iCloud Photos, photo backup]
+use_when: You want the photos and videos from your phones kept in your own workspace, with albums and sharing, instead of a paid cloud library.
+tags: [photos, videos, backup, albums, mobile]
+category: photos
+homepage: https://immich.app
+license: AGPL-3.0-only
+maintainers: [hatch-work]
+source:
+  image: ghcr.io/immich-app/immich-server:v3.4.2@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd
+run:
+  user: 1000         # upstream's docker-compose.rootless.yml runs the server as 1000:1000
+  ports:
+    - { name: http, port: 2283, public: true }
+  volumes:
+    # Uploads, thumbnails, encoded videos and Immich's own database dumps.
+    - { name: library, path: /data, size: "${size.storage}" }
+  env:
+    IMMICH_PORT: "2283"
+    TZ: ${config.timezone}
+config:
+  timezone: { type: string, default: "Etc/UTC", pattern: "[A-Za-z0-9_+/-]{1,64}", describe: "The time zone for photos whose own data has none, and for scheduled jobs, such as Europe/Berlin." }
+requires:
+  - recipe: immich-postgres
+    as: db
+    version: ">=14 <15"
+    size: inherit
+    env:
+      DB_HOSTNAME: ${dep.db.host}
+      DB_PORT: ${dep.db.port}
+      DB_USERNAME: ${dep.db.user}
+      DB_PASSWORD: ${dep.db.password}
+      DB_DATABASE_NAME: ${dep.db.database}
+  - recipe: valkey
+    as: queue
+    version: ">=8 <10"
+    size: inherit
+    env:
+      REDIS_HOSTNAME: ${dep.queue.host}
+      REDIS_PORT: ${dep.queue.port}
+      REDIS_PASSWORD: ${dep.queue.password}
+sizes:
+  # Thumbnails and video encoding run in this container. Storage is the
+  # photo library itself; 100 GB is the most a Hatchyard app volume holds.
+  small:  { cpu: "1", memory: 2Gi, storage: 20Gi }
+  medium: { cpu: "2", memory: 4Gi, storage: 50Gi }
+  large:  { cpu: "4", memory: 8Gi, storage: 100Gi }
+health:
+  http: { port: http, path: /api/server/ping }
+  start: 300s        # the first start runs the database migrations
+hosts:
+  - { port: http, prefix: photos }
+upgrade:
+  strategy: recreate
+  auto: none         # Immich asks you to read its release notes before every upgrade
+  backup: true
+# The library is files; the database has its own consistent dump (the
+# immich-postgres recipe's hook), so a file copy of /data is enough here.
+# First run: make the admin before the app gets its public address. The
+# admin-sign-up request only works while no admin exists.
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+  steps:
+    - name: create the admin
+      method: POST
+      path: /api/auth/admin-sign-up
+      json: { name: Admin, email: "${boot.admin_email}", password: "${boot.admin_password}" }
+      expect: [200, 201]
+      capture: { admin_id: id }
+  # A retry after the admin was made: sign in with the same generated
+  # password, which proves the login works.
+  on_conflict:
+    steps:
+      - name: sign in as the admin
+        method: POST
+        path: /api/auth/login
+        json: { email: "${boot.admin_email}", password: "${boot.admin_password}" }
+        expect: [200, 201]
+        capture: { admin_id: userId }
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.admin_password}
+tools: none
+update:
+  watch: github-releases
+  repo: immich-app/immich
+  tag: '^v(3\.\d+\.\d+)$'
+  image_tag: 'v{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Immich logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/immich" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/immich-app/immich
+  docs_url: https://docs.immich.app

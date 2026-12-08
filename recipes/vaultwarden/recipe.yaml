@@ -1,0 +1,78 @@
+recipe: 1
+name: vaultwarden
+version: "1.37.5"
+revision: 1
+title: Vaultwarden
+summary: A light password manager that works with the common open-source password manager apps and browser extensions, with its data in Postgres.
+headline: Passwords your team keeps to itself
+search_terms: [1Password, Bitwarden, LastPass]
+use_when: You want shared and personal password vaults kept in your own workspace, used from the usual phone apps and browser extensions.
+tags: [passwords, vault, security, teams]
+category: security
+homepage: https://github.com/dani-garcia/vaultwarden
+license: AGPL-3.0-only
+maintainers: [hatch-work]
+source:
+  image: docker.io/vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f
+run:
+  user: 1000         # any uid works, as upstream documents for running without root
+  readOnlyRoot: true # it writes only to its data folder
+  ports:
+    # Above 1024, so a plain user may listen on it (upstream's own advice).
+    - { name: http, port: 8080, public: true }
+  volumes:
+    # Attachments, sends, icons cache and the server's keys.
+    - { name: data, path: /data, size: "${size.storage}" }
+  env:
+    ROCKET_PORT: "8080"
+    DATA_FOLDER: /data
+    DOMAIN: ${app.url}
+    SIGNUPS_ALLOWED: ${config.enable_signup}
+    INVITATIONS_ALLOWED: "true"
+    SHOW_PASSWORD_HINT: "false"
+config:
+  enable_signup: { type: bool, default: false, describe: "Let anyone who reaches the page make an account. Leave it off and invite people from the admin page instead." }
+  smtp_security: { type: enum, values: [starttls, force_tls, "off"], default: starttls, env: SMTP_SECURITY, describe: "How it connects to your mail provider: starttls (usually port 587), force_tls (usually port 465) or off." }
+  admin_token:   { type: string, secret: true, env: ADMIN_TOKEN, describe: "The password for the admin page at /admin, where you invite people. A long random phrase, or an Argon2 hash made with: vaultwarden hash." }
+needs:
+  # Optional: without it no email is sent; an invited person opens the
+  # vault's page and makes their account with the invited address.
+  - type: smtp
+    as: mail
+    optional: true
+    env: { SMTP_HOST: host, SMTP_PORT: port, SMTP_USERNAME: username, SMTP_PASSWORD: password, SMTP_FROM: from }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env:
+      DATABASE_URL: postgresql://${dep.db.user}:${dep.db.password}@${dep.db.host}:${dep.db.port}/${dep.db.database}
+sizes:
+  small:  { cpu: 250m, memory: 256Mi, storage: 1Gi }
+  medium: { cpu: 500m, memory: 512Mi, storage: 5Gi }
+  large:  { cpu: "1",  memory: 1Gi,   storage: 20Gi }
+health:
+  http: { port: http, path: /alive }
+  start: 90s
+hosts:
+  - { port: http, prefix: vault }
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# No bootstrap: with sign-up off nobody can make an account until you invite
+# them from /admin, which needs the admin token you chose at install. There
+# is no open setup page to protect.
+tools: none
+update:
+  watch: github-releases
+  repo: dani-garcia/vaultwarden
+  tag: '^(1\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Vaultwarden logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/vaultwarden" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/dani-garcia/vaultwarden
+  docs_url: https://github.com/dani-garcia/vaultwarden/wiki

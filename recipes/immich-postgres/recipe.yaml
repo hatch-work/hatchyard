@@ -1,0 +1,72 @@
+recipe: 1
+name: immich-postgres
+version: "14"
+revision: 1
+title: PostgreSQL for Immich
+summary: The PostgreSQL database Immich publishes for itself, with the VectorChord and pgvecto.rs vector search extensions. Not reachable from the internet.
+headline: The private database behind your photo library
+use_when: Immich requires it; install Immich and this comes with it. It also suits other apps that need PostgreSQL 14 with vector search.
+tags: [database, sql, postgresql, vector-search]
+category: database
+homepage: https://github.com/immich-app/base-images
+license: PostgreSQL
+maintainers: [hatch-work]
+source:
+  # Immich's own image and tag, the one its docker-compose.yml for v3.4.2
+  # pins; the digest is the same one that file names.
+  image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+run:
+  user: 999          # the image's postgres user; upstream's rootless compose runs it as a plain user too
+  ports:
+    - { name: postgres, port: 5432 }
+  volumes:
+    # The entrypoint makes its cluster in a folder named after the major
+    # version below this one, so lost+found at the volume root is fine.
+    - { name: data, path: /var/lib/postgresql/data, size: "${size.storage}" }
+  env:
+    POSTGRES_USER: ${config.user}
+    POSTGRES_DB: ${config.database}
+    POSTGRES_INITDB_ARGS: "--data-checksums"
+config:
+  # The patterns keep these safe inside the url export.
+  user:     { type: string, default: immich, pattern: "[a-z_][a-z0-9_]{0,62}", describe: "The database user apps connect as." }
+  database: { type: string, default: immich, pattern: "[a-z_][a-z0-9_]{0,62}", describe: "The database created on first start." }
+secrets:
+  # Letters and digits only, as Immich asks for its database password.
+  - { name: password, length: 32, env: POSTGRES_PASSWORD }
+sizes:
+  # The image's own settings reserve 512 MB of shared buffers.
+  small:  { cpu: 500m, memory: 1Gi, storage: 5Gi }
+  medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "5432"
+  user: ${config.user}
+  password: ${secret.password}
+  database: ${config.database}
+  url: postgres://${config.user}:${secret.password}@${app.name}.${app.namespace}.svc:5432/${config.database}?sslmode=disable
+health:
+  tcp: { port: postgres }
+  start: 120s
+upgrade:
+  strategy: recreate
+  auto: none         # a new major version or extension version needs Immich's own upgrade steps
+  backup: true
+backup:
+  # Run inside the container over its local socket, as for the postgres
+  # recipe; the variables are the container's own.
+  hook:
+    command: [sh, -c, 'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"']
+    restore: [sh, -c, 'exec pg_restore --clean --if-exists --no-owner --single-transaction --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"']
+    name: postgres.dump
+tools: none
+# No update block: the tag names PostgreSQL and extension versions, not a
+# release, and it moves only when Immich's own docker-compose.yml moves it.
+# Bump it by hand with the immich recipe.
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/immich-postgres" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/immich-app/base-images/tree/main/postgres
+  docs_url: https://docs.immich.app/administration/postgres-standalone

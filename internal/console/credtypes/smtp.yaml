@@ -1,5 +1,5 @@
 name: smtp
-title: Mail server (SMTP)
+title: Outgoing mail (SMTP)
 help: https://en.wikipedia.org/wiki/Simple_Mail_Transfer_Protocol
 fields:
   - name: host

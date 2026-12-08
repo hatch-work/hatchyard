@@ -1,0 +1,128 @@
+recipe: 1
+name: paperless-ngx
+version: "3.5.1"
+revision: 1
+title: Paperless-ngx
+summary: A document archive that reads your scans and PDFs, makes their text searchable, and files them by tags, correspondents and types.
+headline: Scan your paperwork once and find it in seconds
+search_terms: [document scanner, Evernote, paperless office]
+use_when: You want letters, bills and receipts scanned into one searchable archive in your own workspace, sorted for you.
+tags: [documents, ocr, scanning, archive, pdf]
+category: documents
+homepage: https://docs.paperless-ngx.com
+license: GPL-3.0-only
+maintainers: [hatch-work]
+source:
+  image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1@sha256:8508853b8a0f8394074260957d0be186c8c64f346973b24a7583de4580f306b9
+run:
+  # Upstream supports starting the container directly as any uid and gid
+  # ("Rootless" in its setup guide), as long as no extra OCR languages are
+  # installed at start.
+  user: 1000
+  ports:
+    - { name: http, port: 8000, public: true }
+  volumes:
+    # Your documents, thumbnails and archived PDFs.
+    - { name: media, path: /usr/src/paperless/media, size: "${size.storage}" }
+    # The search index and the trained classifier.
+    - { name: data, path: /usr/src/paperless/data, size: 2Gi }
+    # Files dropped here are read in and then removed.
+    - { name: consume, path: /usr/src/paperless/consume, size: 2Gi }
+  env:
+    PAPERLESS_URL: ${app.url}
+    PAPERLESS_PORT: "8000"
+    PAPERLESS_DBENGINE: postgresql
+    PAPERLESS_TIME_ZONE: ${config.timezone}
+    PAPERLESS_OCR_LANGUAGE: ${config.ocr_language}
+    # Made at first start with a generated password, which the bootstrap
+    # below replaces with the one you are shown.
+    PAPERLESS_ADMIN_USER: admin
+config:
+  timezone:     { type: string, default: "UTC", pattern: "[A-Za-z0-9_+/-]{1,64}", describe: "Your time zone, such as Europe/Berlin." }
+  ocr_language: { type: enum, values: [eng, deu, fra, ita, spa, deu+eng], default: eng, describe: "The language most of your documents are in. The image carries these five; others need root at start, which this recipe does not allow." }
+secrets:
+  - { name: secret_key, length: 64, env: PAPERLESS_SECRET_KEY }
+  - { name: first_password, length: 32, env: PAPERLESS_ADMIN_PASSWORD }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env:
+      PAPERLESS_DBHOST: ${dep.db.host}
+      PAPERLESS_DBPORT: ${dep.db.port}
+      PAPERLESS_DBNAME: ${dep.db.database}
+      PAPERLESS_DBUSER: ${dep.db.user}
+      PAPERLESS_DBPASS: ${dep.db.password}
+  - recipe: valkey
+    as: queue
+    version: ">=8 <10"
+    size: inherit
+    env: { PAPERLESS_REDIS: "${dep.queue.url}" }
+sizes:
+  # Reading text from scans (OCR) is the heavy part.
+  small:  { cpu: "1", memory: 2Gi, storage: 10Gi }
+  medium: { cpu: "2", memory: 4Gi, storage: 30Gi }
+  large:  { cpu: "4", memory: 8Gi, storage: 100Gi }
+health:
+  http: { port: http, path: / }   # answers with the sign-in page once the web server is up
+  start: 300s        # the first start runs migrations and builds the search index
+hosts:
+  - { port: http, prefix: docs }
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# First run, before the app gets its public address: sign in as the admin
+# made from the generated first password, make an API token, and change the
+# password to the one you are shown. Paperless never changes an existing
+# admin's password from PAPERLESS_ADMIN_PASSWORD again.
+bootstrap:
+  port: http
+  generate:
+    admin_password: { length: 24 }
+  steps:
+    - name: get the admin's API token
+      method: POST
+      path: /api/token/
+      json: { username: admin, password: "${secret.first_password}" }
+      expect: 200
+      capture: { token: token }
+    - name: change the admin password
+      method: PATCH
+      path: /api/profile/
+      headers: { Authorization: "Token ${boot.token}" }
+      json: { password: "${boot.admin_password}" }
+      expect: 200
+  # A retry after the password was changed (the first sign-in answers 400):
+  # get the token with the new password.
+  on_conflict:
+    steps:
+      - name: get the admin's API token
+        method: POST
+        path: /api/token/
+        json: { username: admin, password: "${boot.admin_password}" }
+        expect: 200
+        capture: { token: token }
+  outputs:
+    admin_username: admin
+    admin_password: ${boot.admin_password}
+    api_token: ${boot.token}
+tools:
+  openapi:
+    path: /api/schema/?format=json
+    port: http
+    auth: { header: Authorization, prefix: "Token ", from: output.api_token }
+    # What a person asks their AI to do; see the Tools section of README.md.
+    include: [documents_list, documents_retrieve, tags_list, correspondents_list, document_types_list, documents_partial_update, tags_create]
+update:
+  watch: github-releases
+  repo: paperless-ngx/paperless-ngx
+  tag: '^v(3\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Paperless-ngx logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/paperless-ngx" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/paperless-ngx/paperless-ngx
+  docs_url: https://docs.paperless-ngx.com

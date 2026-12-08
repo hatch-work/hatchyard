@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Documents</title>
+  <rect x="40" y="40" width="432" height="432" rx="96" fill="#262626"/>
+  <g fill="none" stroke="#ffffff" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 96h136l80 80v220c0 11-9 20-20 20H160c-11 0-20-9-20-20V116c0-11 9-20 20-20z"/>
+    <path d="M296 96v80h80"/>
+    <path d="M192 248h128M192 304h128M192 360h80"/>
+  </g>
+</svg>

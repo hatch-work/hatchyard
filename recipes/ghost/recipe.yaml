@@ -1,0 +1,110 @@
+recipe: 1
+name: ghost
+version: "6.81.2"
+revision: 1
+title: Ghost
+summary: A publishing platform for a blog or newsletter, with members, email newsletters and paid subscriptions, and its data in MySQL.
+headline: Your own blog and newsletter, on your own address
+search_terms: [Substack, Medium, WordPress]
+use_when: You want to publish articles and send them to subscribers as a newsletter, on your own domain and with your own list.
+tags: [blog, newsletter, publishing, members]
+category: cms
+homepage: https://ghost.org
+license: MIT
+maintainers: [hatch-work]
+source:
+  image: docker.io/library/ghost:6.81.2@sha256:887997f410d2faed15c941ce4d6bea3c44567aedd705b3b71bd8d39f9070c4ae
+run:
+  user: 1000         # the image's node user; its entrypoint supports starting as it directly
+  ports:
+    - { name: http, port: 2368, public: true }
+  volumes:
+    # Images, themes, files and logs.
+    - { name: content, path: /var/lib/ghost/content, size: "${size.storage}" }
+  env:
+    url: ${app.url}
+    database__client: mysql
+    # An emailed code for staff signing in from a new device. It needs mail,
+    # so it follows the setting below.
+    security__staffDeviceVerification: ${config.device_verification}
+    # No update checks or Gravatar lookups from your workspace.
+    privacy__useUpdateCheck: "false"
+    privacy__useGravatar: "false"
+    logging__transports: '["stdout"]'
+    mail__transport: SMTP
+    mail__options__secure: ${config.smtp_tls}
+config:
+  device_verification: { type: bool, default: false, describe: "Email staff a code when they sign in from a new device. Turn it on only once mail works, or staff cannot sign in." }
+  smtp_tls:            { type: bool, default: false, describe: "Connect to your mail provider over TLS from the start (usually port 465). Off uses STARTTLS (usually port 587)." }
+needs:
+  # Optional, but Ghost needs mail for newsletters, staff invites and
+  # member sign-in links.
+  - type: smtp
+    as: mail
+    optional: true
+    env: { mail__options__host: host, mail__options__port: port, mail__options__auth__user: username, mail__options__auth__pass: password, mail__from: from }
+requires:
+  - recipe: mysql
+    as: db
+    version: ">=8 <9"
+    size: inherit
+    env:
+      database__connection__host: ${dep.db.host}
+      database__connection__port: ${dep.db.port}
+      database__connection__user: ${dep.db.user}
+      database__connection__password: ${dep.db.password}
+      database__connection__database: ${dep.db.database}
+sizes:
+  small:  { cpu: 500m, memory: 1Gi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
+health:
+  http: { port: http, path: /ghost/api/admin/site/ }   # public; answers once Ghost has booted
+  start: 300s        # the first start creates the database tables
+hosts:
+  - { port: http, prefix: blog }
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# First run: make the owner before the app gets its public address. The
+# setup request only works while no owner exists.
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+  steps:
+    - name: create the owner
+      method: POST
+      path: /ghost/api/admin/authentication/setup/
+      json:
+        setup:
+          - { name: Admin, email: "${boot.admin_email}", password: "${boot.admin_password}", blogTitle: "${app.name}" }
+      expect: 201
+      capture: { owner_id: users.0.id }
+  # A retry after the owner was made (setup answers 403): sign in with the
+  # same password. Ghost accepts a sign-in only from its own address.
+  on_conflict:
+    steps:
+      - name: sign in as the owner
+        method: POST
+        path: /ghost/api/admin/session/
+        headers: { Origin: "${app.url}" }
+        json: { username: "${boot.admin_email}", password: "${boot.admin_password}" }
+        expect: 201
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.admin_password}
+tools: none
+update:
+  watch: github-releases
+  repo: TryGhost/Ghost
+  tag: '^v(6\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Ghost logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/ghost" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/TryGhost/Ghost
+  docs_url: https://docs.ghost.org

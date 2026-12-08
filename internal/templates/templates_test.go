@@ -145,7 +145,7 @@ func TestRules(t *testing.T) {
 
 func TestCatalogRules(t *testing.T) {
 	cases := map[string][2]string{
-		"unknown recipe": {"recipe: postgres", "recipe: mysql"},
+		"unknown recipe": {"recipe: postgres", "recipe: nosuchdb"},
 		"version":        {"recipe: postgres\n", "recipe: postgres\n    version: \">=18\"\n"},
 		"export":         {"${dep.db.url}", "${dep.db.uri}"},
 		"setting":        {"{ database: shop }", "{ databse: shop }"},

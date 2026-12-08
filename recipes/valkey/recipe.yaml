@@ -1,0 +1,61 @@
+recipe: 1
+name: valkey
+version: "9.2.1"
+revision: 1
+title: Valkey
+summary: An in-memory key-value store and job queue, for apps that require one. Not reachable from the internet.
+headline: A fast private cache and queue for your apps
+search_terms: [redis, cache, queue]
+use_when: An app you run needs its own cache or job queue that only it can reach.
+tags: [cache, queue, key-value]
+category: database
+homepage: https://valkey.io
+license: BSD-3-Clause
+maintainers: [hatch-work]
+source:
+  image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+run:
+  user: 999          # the image's valkey user
+  readOnlyRoot: true # it writes only its snapshot, in /data
+  ports:
+    - { name: valkey, port: 6379 }
+  volumes:
+    - { name: data, path: /data, size: "${size.storage}" }
+  env:
+    # The image's entrypoint adds these flags to valkey-server. The password
+    # is generated, so only the app that requires this one can use it.
+    VALKEY_EXTRA_FLAGS: "--requirepass ${secret.password}"
+    # valkey-cli reads the password from here, for the health check.
+    REDISCLI_AUTH: ${secret.password}
+secrets:
+  - { name: password, length: 32 }
+sizes:
+  small:  { cpu: 100m, memory: 128Mi, storage: 1Gi }
+  medium: { cpu: 250m, memory: 512Mi, storage: 2Gi }
+  large:  { cpu: 500m, memory: 1Gi,   storage: 5Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "6379"
+  password: ${secret.password}
+  url: redis://:${secret.password}@${app.name}.${app.namespace}.svc:6379
+health:
+  # A ping with the password: it fails when the server is up but broken.
+  exec: [sh, -c, "valkey-cli ping | grep -q PONG"]
+  start: 30s
+upgrade:
+  strategy: recreate
+  auto: patch
+# The snapshot is written to a new file and renamed into place, so a file
+# copy of /data is consistent.
+tools: none
+update:
+  watch: github-releases
+  repo: valkey-io/valkey
+  tag: '^(9\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/valkey" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/valkey-io/valkey
+  docs_url: https://valkey.io/docs/
