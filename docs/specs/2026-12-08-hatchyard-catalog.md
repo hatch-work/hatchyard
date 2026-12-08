@@ -2,7 +2,7 @@
 
 **Status:** design draft, 2026-12-08, written before the code. Nothing in this spec is built unless it says "exists". Anything marked **new** is proposed. Choices are rulings with what they cost if wrong.
 
-This spec covers what goes **into** the marketplace: the fields every entry carries, where entries come from, how they are checked, signed and updated. It is the contract the browsing pages build on. The browsing pages themselves (front page, collections, cards, item pages, install-based ranking, "hot this week", the update badge's look) belong to another session and are not designed here.
+This spec covers what goes **into** the marketplace: the fields every entry carries, where entries come from, how they are checked, signed and updated. It is the contract the browsing pages build on. The browsing pages themselves (front page, collections, cards, item pages, likes and installs, "hot this week", the update badge's look) belong to another session and are not designed here.
 
 It builds on the engine spec ([2026-12-04-hatchyard-engine.md](2026-12-04-hatchyard-engine.md), sections 4.1 and 5, which first planned a signed index) and the templates spec ([2026-12-04-hatchyard-templates.md](2026-12-04-hatchyard-templates.md)). Where they differ, this spec wins.
 
@@ -38,7 +38,7 @@ Hatchyard never calls an AI model. When an import has gaps, the person's own AI 
 - Why: the binary is signed with Sigstore at release (exists, `docs/releasing.md`). The badge then has exactly one root of trust.
 - Cost if wrong: a fix to a Verified entry waits for a Hatchyard release. Open question 4.
 
-**C3. Install counts and trending are not catalog fields.** There are no votes (owner, 2026-12-08): ranking comes from installs, counted once per workspace per entry after the app has kept running for 24 hours. They live in the console database and are owned by the browsing work. The catalog never reads or signs them, and the index never carries them.
+**C3. Likes, install counts and trending are not catalog fields.** Ranking (owner, 2026-12-08) combines installs, counted once per workspace per entry after the app has kept running for 24 hours, and likes, one per account with a real workspace; "hot this week" weighs installs about three times likes. Both live in the console database and are owned by the browsing work. They live in the console database and are owned by the browsing work. The catalog never reads or signs them, and the index never carries them.
 - Why: they change by the minute and are per console. Signing them would be meaningless; putting them in the index would leak usage.
 
 ## 2. The listing fields contract
