@@ -110,8 +110,9 @@ func jsLiterals(src string) []string {
 
 // marketJSFault is the first rule the script src breaks, or "".
 func marketJSFault(src string) string {
-	for _, bad := range []string{"eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML",
-		"document.write", "srcdoc", "://", "javascript:", "setTimeout(\"", "setTimeout('", "setInterval("} {
+	for _, bad := range []string{"eval(", "Function(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML",
+		"createContextualFragment", "setHTMLUnsafe", "parseHTMLUnsafe", "document.write", "srcdoc", "://", "javascript:",
+		"setTimeout(\"", "setTimeout('", "setTimeout(`", "setInterval(\"", "setInterval('", "setInterval(`"} {
 		if strings.Contains(src, bad) {
 			return "uses " + bad
 		}
@@ -140,13 +141,16 @@ func TestMarketJSRules(t *testing.T) {
 	}
 	for _, bad := range []string{`x.innerHTML = s`, `x.outerHTML = s`, `x.insertAdjacentHTML("beforeend", s)`, `eval(s)`,
 		`new Function(s)`, `document.write(s)`, `fetch("http://example.test/")`, `fetch("//example.test/")`,
-		`fetch('/admin')`, "fetch(`/api`)", `const u = "/marketplacex"`, `setTimeout("go()", 1)`} {
+		`fetch('/admin')`, "fetch(`/api`)", `const u = "/marketplacex"`, `setTimeout("go()", 1)`,
+		"setInterval(`go()`, 1)", `Function("return 1")()`, `r.createContextualFragment(s)`, `el.setHTMLUnsafe(s)`,
+		`Document.parseHTMLUnsafe(s)`} {
 		if marketJSFault(bad) == "" {
 			t.Errorf("accepts %s", bad)
 		}
 	}
 	for _, good := range []string{`fetch("/marketplace?" + p)`, `if (u.pathname !== "/marketplace") return`,
-		"// a comment that isn't a string\nconst a = \"x\"", `/* it's fine */ const b = 'y'`} {
+		"// a comment that isn't a string\nconst a = \"x\"", `/* it's fine */ const b = 'y'`,
+		`setTimeout(function () { go(); }, 60)`, `setInterval(tick, 1000)`} {
 		if f := marketJSFault(good); f != "" {
 			t.Errorf("rejects %s: %s", good, f)
 		}

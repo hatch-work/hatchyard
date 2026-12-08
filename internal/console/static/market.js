@@ -21,6 +21,8 @@
   let moreCtl = null;
   let lastKey = keyOf(paramsOf(false));
   let observer = null;
+  let sayTimer = 0;
+  const RETRY_MS = 5000;
 
   // paramsOf is the form's fields without partial. Unless forced, a query of
   // fewer than MIN_CHARS letters is left out, which brings the shelves back.
@@ -79,11 +81,17 @@
     }
   }
 
+  // say announces text in the live region. It empties the region first
+  // and fills it a moment later, so the same text twice is read twice.
   function say(text) {
-    if (live) {
-      live.textContent = "";
-      live.textContent = text;
+    if (!live) {
+      return;
     }
+    clearTimeout(sayTimer);
+    live.textContent = "";
+    sayTimer = setTimeout(function () {
+      live.textContent = text;
+    }, 60);
   }
 
   // countText is what the fragment says about its results, for the live
@@ -105,11 +113,14 @@
   async function search(force) {
     clearTimeout(timer);
     const key = keyOf(paramsOf(force));
-    if (key === lastKey) {
-      return true;
-    }
+    // Any search still on its way is out of date now, even when the box is
+    // back to what is on screen ("phx", then backspace to "ph").
     if (searchCtl) {
       searchCtl.abort();
+      searchCtl = null;
+    }
+    if (key === lastKey) {
+      return true;
     }
     if (moreCtl) {
       moreCtl.abort();
@@ -159,7 +170,15 @@
     const list = document.querySelector("[data-grid] .mkt-grid");
     const newList = doc && doc.querySelector("[data-grid] .mkt-grid");
     if (!link.isConnected || !list || !newList) {
-      return; // the link stays a working link
+      // The link stays a working link; try again in a while if it is
+      // still the one on the page.
+      setTimeout(function () {
+        if (observer && link === document.querySelector("[data-grid] .mkt-more")) {
+          observer.unobserve(link);
+          observer.observe(link);
+        }
+      }, RETRY_MS);
+      return;
     }
     const items = Array.from(newList.children);
     list.append(...items);
