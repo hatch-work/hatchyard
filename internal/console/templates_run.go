@@ -348,6 +348,14 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 		return s.stepUncluster(ctx, ti, ops, sp)
 	case runForget:
 		return s.stepForget(ctx, ti, ops, steps)
+	// An app stack's steps use the stack's install queue and apps with the
+	// operator key, as the app pages do: no tool key is made for them.
+	case runApp:
+		return s.stepApp(ctx, ops, p, steps, sp)
+	case runUnapp:
+		return s.stepUnapp(ctx, ops, sp)
+	case runForgetApps:
+		return s.stepForgetApps(ctx, ti, ops, steps)
 	}
 	key, err := s.installKey(ctx, ti, ops)
 	if err != nil {

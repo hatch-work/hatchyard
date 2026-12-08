@@ -185,3 +185,32 @@ Not yet:
 - A missing platform bundle is not installed by the template; the form says which to install first.
 - The console's Domains page and AI tool do not take a template install's built components yet.
 - `listing:` is a copy of the recipe listing type; it becomes an alias of `internal/listing.Listing` once the marketplace trust work is merged. `setup: recipe` reads the recipe `bootstrap:` block once recipe bootstrap is merged.
+
+## 8. App stacks
+
+An **app stack** is a template of ready-made apps only, installed in one go (the design note is `docs/specs/notes/stack-bundles.md`). It is marked with `kind: app-stack`; leaving `kind` out means a project, as above. An explicit marker was chosen over "no source and no build" so a project that forgot its `source` is refused instead of quietly becoming a stack.
+
+```yaml
+template: 1
+name: marketing-kit
+kind: app-stack
+version: "1.0.0"
+revision: 1
+title: Marketing kit
+components:
+  - { name: mail,  recipe: listmonk, version: ">=6 <7", size: small }
+  - { name: stats, recipe: umami,    version: ">=3 <4", size: small }
+  - { name: blog,  recipe: ghost,    version: ">=6 <7", size: small }
+ai:
+  tools: [apps]
+```
+
+Rules (rule `app-stack`, `kind` for an unknown kind): every component is a recipe; `source`, `needs_platform`, `platform_notes`, `inputs`, `wiring`, `credentials`, `pipeline` and `update` are refused, and so is `setup` on a component (each app runs its recipe's own first-run setup, as a single install does). The AI may get only the `apps` tools. `CheckCatalog` also checks that every recipe a component requires, at any depth, is in the catalog at a version that fits. A component's plain `config` is fixed by the stack; its secret settings and credentials are asked at install.
+
+Each app brings its own copy of what its recipe requires (one postgres per app, not shared), exactly as a single install does, so the apps do not depend on each other and are installed in the order written.
+
+**Plan.** `Plan` gives a `credential` step per need of each app's recipe (blocked when a required type is not in the vault), then one `app` step (`StepApp`) per component: `{component, app: <install>-<component>, recipe, version, size, config, brings, setup}`. An app name longer than 30 characters, reserved, or taken is refused, and so is a stack that would take the workspace past its app limit. No namespace, repository, deploy, host or build step, and `PlanWork` refuses an app stack's plan.
+
+**Console.** The form asks for each app's secret settings and credentials (one picker per app and need; asking an owner is not offered). Installing records every app the way the app order page does (`recordApp`: the app record, the sealed reveal and setup tokens, the bindings, the values); if one cannot be recorded, the ones before it are taken back. The runner then queues each app's install (`kind: recipe`, the same request the app page makes) in turn and waits for it to run or wait for its setup (`runApp`). An app that fails stops the run with which app and why; the apps before it stay installed, and Try again queues the failed one again. Remove queues each app's removal, newest first (data kept for 7 days unless purged), then forgets the records. No tool key is made, and no ArgoCD or engine change is needed.
+
+An app stack is never verified yet: it is a community entry until the catalog's smoke job installs stacks too.

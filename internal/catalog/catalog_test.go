@@ -362,3 +362,32 @@ func TestJSONNames(t *testing.T) {
 		}
 	}
 }
+
+// An app stack's entry lists each app and its own copies of what it
+// requires, sums their resources, and is never verified yet.
+func TestAppStackEntry(t *testing.T) {
+	e, ok := shipped(t)["template/automation-hub"]
+	if !ok {
+		t.Fatal("automation-hub is not in the catalog")
+	}
+	if e.Trust != catalog.TrustCommunity || e.Origin != catalog.OriginShipped || len(e.NeedsPlatform) != 0 {
+		t.Errorf("trust %s origin %s platform %v", e.Trust, e.Origin, e.NeedsPlatform)
+	}
+	var names []string
+	for _, c := range e.Components {
+		names = append(names, c.Name+":"+c.Role)
+	}
+	if want := []string{"automate:app", "automate-db:database", "automate-queue:database"}; !slices.Equal(names, want) {
+		t.Errorf("components %v, want %v", names, want)
+	}
+	if e.Resources.CPU == "" || e.Resources.Memory == "" || e.Resources.Size != "small" || len(e.Images) != 3 {
+		t.Errorf("resources %+v images %d", e.Resources, len(e.Images))
+	}
+	if !slices.Equal(e.AITools.Groups, []string{"apps"}) || e.AITools.Count == 0 || !e.Facts.KeepsData || !e.Facts.PublicWeb {
+		t.Errorf("ai %+v facts %+v", e.AITools, e.Facts)
+	}
+	mk := shipped(t)["template/marketing-kit"]
+	if len(mk.Components) != 6 || len(mk.Credentials) != 1 || mk.Credentials[0].Type != "smtp" || mk.Credentials[0].Required {
+		t.Errorf("marketing kit: %d components, credentials %+v", len(mk.Components), mk.Credentials)
+	}
+}

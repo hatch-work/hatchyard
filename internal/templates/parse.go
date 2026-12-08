@@ -58,6 +58,8 @@ const (
 	RuleCategory    = "category"
 	RuleVersion     = "version"
 	RuleUpdate      = "update"
+	RuleKind        = "kind"
+	RuleAppStack    = "app-stack"
 )
 
 // Limits of v1.
@@ -330,6 +332,48 @@ func (p *parser) check(t *Template) {
 	p.checkPipeline(t)
 	p.checkAI(t)
 	p.checkUpdate(t)
+	p.checkAppStack(t)
+}
+
+// checkAppStack checks the kind, and that an app stack is only a list of
+// ready-made apps: each component a recipe, installed as an app of its
+// own the way the app order page installs one. Everything that belongs to
+// a project (starter code, builds, platform tools, wiring between parts)
+// is refused, and so is anything that would change how a single app is
+// set up.
+func (p *parser) checkAppStack(t *Template) {
+	switch t.Kind {
+	case "", KindAppStack:
+	default:
+		p.at(RuleKind, fmt.Sprintf("kind %q is not one Hatchyard knows; leave it out for a project, or write kind: %s for a set of ready-made apps", t.Kind, KindAppStack), "kind")
+		return
+	}
+	if !t.AppStack() {
+		return
+	}
+	no := func(what, why string, loc ...string) {
+		if _, _, ok := find(p.root, loc...); ok {
+			p.at(RuleAppStack, what+" is not for an app stack: "+why, loc...)
+		}
+	}
+	const each = "each app is installed on its own, the way the app order page installs one"
+	no("source", "an app stack has no starter code; "+each, "source")
+	no("needs_platform", "an app stack runs on no platform tools; "+each, "needs_platform")
+	no("platform_notes", "an app stack runs on no platform tools", "platform_notes")
+	no("inputs", "there is no code to read them; each app asks for its own settings at install", "inputs")
+	no("wiring", "apps in a stack do not reach each other; each brings what it requires, as a single install does", "wiring")
+	no("credentials", "each app asks for the credentials its recipe needs at install, as a single install does", "credentials")
+	no("pipeline", "an app stack builds nothing", "pipeline")
+	no("update", "an app stack has no starter images; each app's recipe is updated on its own", "update")
+	for i, c := range t.Components {
+		loc := []string{"components", strconv.Itoa(i)}
+		if c.Build != nil {
+			p.at(RuleAppStack, fmt.Sprintf("component %s is built from starter code; an app stack holds ready-made apps only, each from a recipe", c.Name), append(loc, "build")...)
+		}
+		if c.Setup != "" {
+			p.at(RuleAppStack, fmt.Sprintf("leave setup out of %s: each app runs its recipe's own first-run setup before it gets its address, as a single install does", c.Name), append(loc, "setup")...)
+		}
+	}
 }
 
 // checkUpdate checks the update: block the update bot reads.
@@ -806,6 +850,8 @@ func (p *parser) checkAI(t *Template) {
 		seenTool[g] = true
 		if !slices.Contains(ToolGroups, g) {
 			p.at(RuleAI, fmt.Sprintf("%s is not a tool group; use %s", g, strings.Join(ToolGroups, ", ")), "ai", "tools", strconv.Itoa(i))
+		} else if g != "apps" && t.AppStack() {
+			p.at(RuleAppStack, fmt.Sprintf("an app stack opens only the apps tools to the AI, not %s: it runs on no platform tools", g), "ai", "tools", strconv.Itoa(i))
 		} else if g != "apps" && !slices.Contains(t.NeedsPlatform, g) {
 			p.at(RuleAI, fmt.Sprintf("the AI gets %s tools, so needs_platform must list %s", g, g), "ai", "tools", strconv.Itoa(i))
 		}
@@ -841,6 +887,11 @@ func CheckCatalog(t *Template, catalog map[string]*recipes.Recipe) Violations {
 		}
 		if c.Version != "" && !recipes.Satisfies(r.Version, c.Version) {
 			add(RuleRecipeVer, fmt.Sprintf("component %s wants %s %s, but the catalog has %s", c.Name, c.Recipe, c.Version, r.Version), append(loc, "version")...)
+		}
+		if t.AppStack() {
+			if msg := unresolved(r, catalog, 0); msg != "" {
+				add(RuleRecipe, fmt.Sprintf("component %s cannot be installed: %s", c.Name, msg), append(loc, "recipe")...)
+			}
 		}
 		for _, k := range sortedKeys(c.Config) {
 			if err := checkSetting(r, k); err != nil {
@@ -894,6 +945,32 @@ func CheckCatalog(t *Template, catalog map[string]*recipes.Recipe) Violations {
 	}
 	return vs
 }
+
+// unresolved says why a recipe's requires cannot all be installed from
+// catalog, or "": each app of a stack brings its own copy of what it
+// requires, as a single install does, so each must be in the catalog at a
+// version that fits.
+func unresolved(r *recipes.Recipe, catalog map[string]*recipes.Recipe, depth int) string {
+	if depth > maxRequiresDepth {
+		return fmt.Sprintf("%s requires a chain of recipes deeper than %d", r.Name, maxRequiresDepth)
+	}
+	for _, q := range r.Requires {
+		dep, ok := catalog[q.Recipe]
+		if !ok {
+			return fmt.Sprintf("%s requires %s, which is not in the catalog", r.Name, q.Recipe)
+		}
+		if q.Version != "" && !recipes.Satisfies(dep.Version, q.Version) {
+			return fmt.Sprintf("%s requires %s %s, but the catalog has %s", r.Name, q.Recipe, q.Version, dep.Version)
+		}
+		if msg := unresolved(dep, catalog, depth+1); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// maxRequiresDepth stops a requires chain, as recipes.Digest does.
+const maxRequiresDepth = 8
 
 func checkSetting(r *recipes.Recipe, name string) error {
 	item, ok := r.Config[name]

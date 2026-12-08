@@ -232,7 +232,6 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		return
 	}
 	st := stateOf(r)
-	m := member(r)
 	rec, ok := s.recipes[r.PostForm.Get("recipe")]
 	if !ok {
 		s.message(w, http.StatusBadRequest, "App not in the marketplace", "There is no app by that name in the marketplace. Nothing was installed.")
@@ -263,25 +262,6 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		again(http.StatusBadRequest, bad+" Nothing was installed.")
 		return
 	}
-	// The name under the stack's base domain: only one the team proved it
-	// owns, and within the stack's limits on new domains.
-	extra, bad := baseDomainHosts(in, rec, name)
-	if bad != "" {
-		again(http.StatusBadRequest, bad+" Nothing was installed.")
-		return
-	}
-	for _, h := range extra {
-		if ok, err := s.store.DomainVerified(m.TeamID, h); err != nil {
-			panic(err)
-		} else if !ok {
-			again(http.StatusConflict, "Your team has not proved it owns "+in.BaseDomain+". Check its records in the workspace settings, or clear the base domain. Nothing was installed.")
-			return
-		}
-		if msg := s.domainLimit(in, h, true); msg != "" {
-			again(http.StatusTooManyRequests, "The app would also answer at "+h+", but: "+msg+" Or clear the workspace's base domain for now.")
-			return
-		}
-	}
 	c, ok := s.installClient(in)
 	if !ok {
 		again(http.StatusInternalServerError, keyUnreadable)
@@ -291,13 +271,80 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 	defer cancel()
 
 	// Then write: the app record on the stack, the team's record, the
-	// bindings, the values, the console's rows, the queue.
-	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: rec.Name, Size: size, Config: cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
+	// bindings, the values, the console's rows (recordApp), the queue.
+	rc, status, msg := s.recordApp(ctx, r, in, c, appOrder{rec: rec, name: name, size: size, cfg: cfg, settings: settings, picks: picks})
+	if status != 0 {
+		again(status, msg)
+		return
+	}
+	a := rc.app
+	if len(rc.missing) == 0 {
+		if _, err := c.QueueInstall(ctx, appInput("add", a.ID, false, st.account.Email)); err != nil {
+			// The app and its values are on the stack; only the request is
+			// missing. Keep them and say so.
+			_, msg := appGatewayProblem(err)
+			s.renderApp(w, r, in, c, a, http.StatusBadGateway, "The app is recorded and its credentials are in the workspace, but the install was not queued. "+msg+" Use Install again below.", "")
+			return
+		}
+		s.audit(st.account.ID, "app_request_queued", "stack "+in.InstallID+" app "+a.ID+" add")
+	}
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
+}
+
+// appOrder is one app to install, checked: what the app order page posts.
+// Template app stacks make one per app (templates_stack.go).
+type appOrder struct {
+	rec  *recipes.Recipe
+	name string
+	size string
+	cfg  map[string]string
+	// settings are the secret settings; recordApp wipes them.
+	settings map[string]string
+	picks    []choice
+}
+
+// recorded is an app recordApp wrote: the stack's answer (its tokens
+// already sealed away and cleared), the credentials bound to it, and the
+// required needs still waiting for an owner's approval.
+type recorded struct {
+	app     gateway.App
+	bound   []string
+	missing []string
+}
+
+// recordApp writes one checked app order, the way the app order page
+// does: the app's domain under the stack's base domain (when the team
+// proved it owns it, within the limits on new domains), the app record on
+// the stack, the team's record with the sealed reveal and setup tokens,
+// the credential bindings (or requests to their owners), the values, and
+// the console's rows. It queues nothing. On a failure it takes back what it
+// wrote (undoCreate) and returns a status and the whole sentence for the
+// person, which says what is left.
+func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c *client.Client, o appOrder) (recorded, int, string) {
+	st := stateOf(r)
+	m := member(r)
+	defer clear(o.settings)
+	// The name under the stack's base domain: only one the team proved it
+	// owns, and within the stack's limits on new domains.
+	extra, bad := baseDomainHosts(in, o.rec, o.name)
+	if bad != "" {
+		return recorded{}, http.StatusBadRequest, bad + " Nothing was installed."
+	}
+	for _, h := range extra {
+		if ok, err := s.store.DomainVerified(m.TeamID, h); err != nil {
+			panic(err)
+		} else if !ok {
+			return recorded{}, http.StatusConflict, "Your team has not proved it owns " + in.BaseDomain + ". Check its records in the workspace settings, or clear the base domain. Nothing was installed."
+		}
+		if msg := s.domainLimit(in, h, true); msg != "" {
+			return recorded{}, http.StatusTooManyRequests, "The app would also answer at " + h + ", but: " + msg + " Or clear the workspace's base domain for now."
+		}
+	}
+	a, err := c.CreateApp(ctx, gateway.AppInput{Name: o.name, Recipe: o.rec.Name, Size: o.size, Config: o.cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
 		ExtraHosts: extra})
 	if err != nil {
 		status, msg := appGatewayProblem(err)
-		again(status, msg+" Nothing was installed.")
-		return
+		return recorded{}, status, msg + " Nothing was installed."
 	}
 	for _, h := range extra {
 		if err := s.store.RecordDomainChange(in.InstallID, h, "add", s.now()); err != nil {
@@ -305,18 +352,16 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		}
 	}
 	if !isInstallID(a.ID) {
-		again(http.StatusBadGateway, "The gateway recorded the app but answered in a way this console does not understand. Look at the workspace's apps.")
-		return
+		return recorded{}, http.StatusBadGateway, "The gateway recorded the app but answered in a way this console does not understand. Look at the workspace's apps."
 	}
 	ref := appRef(in.InstallID, a.ID)
 	var bound []string
-	fail := func(status int, msg string) {
-		again(status, msg+" "+s.undoCreate(r, in, c, a, bound))
+	fail := func(status int, msg string) (recorded, int, string) {
+		return recorded{}, status, msg + " " + s.undoCreate(r, in, c, a, bound)
 	}
 	fp, ok := s.keyFingerprint(in)
 	if !ok {
-		fail(http.StatusInternalServerError, keyUnreadable)
-		return
+		return fail(http.StatusInternalServerError, keyUnreadable)
 	}
 	err = s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
 		AppName: a.Name, CreatedBy: m.AccountID, CreatedAt: s.now()})
@@ -337,15 +382,14 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		// The id is one the team already has a record of: this console
 		// touches neither that record nor the app behind it.
 		s.audit(m.AccountID, "app_create_id_reused", "stack "+in.InstallID+" app "+a.ID)
-		again(http.StatusConflict, "The workspace answered with an app id this console already has for another app, so nothing more was done. Check the workspace's apps.")
-		return
+		return recorded{}, http.StatusConflict, "The workspace answered with an app id this console already has for another app, so nothing more was done. Check the workspace's apps."
 	}
 	if err != nil {
 		panic(err)
 	}
 	chosen := map[string]string{}
 	asked := map[string]bool{}
-	for _, p := range picks {
+	for _, p := range o.picks {
 		switch {
 		case p.none:
 			continue
@@ -357,13 +401,12 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 			chosen[p.need.As] = p.credID
 		}
 		if err != nil {
-			fail(http.StatusForbidden, "A credential you picked cannot be used for this app.")
-			return
+			return fail(http.StatusForbidden, "A credential you picked cannot be used for this app.")
 		}
 		bound = append(bound, p.credID)
 	}
-	plan, missing, err := s.planPush(ctx, m.TeamID, ref, rec, a, chosen, settings)
-	clear(settings)
+	plan, missing, err := s.planPush(ctx, m.TeamID, ref, o.rec, a, chosen, o.settings)
+	clear(o.settings)
 	if err == nil {
 		for _, n := range missing {
 			if !asked[n] {
@@ -373,29 +416,17 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	if err != nil {
 		status, msg := pushProblem(err, missing)
-		fail(status, msg)
-		return
+		return fail(status, msg)
 	}
 	if _, err := execPush(ctx, c, a.ID, &plan); err != nil {
 		status, msg := appGatewayProblem(err)
-		fail(status, msg)
-		return
+		return fail(status, msg)
 	}
 	if err := s.store.SetAppCreds(m.TeamID, in.InstallID, a.ID, credRows(chosen, m.AccountID, s.now())); err != nil {
 		panic(err)
 	}
-	s.audit(st.account.ID, "app_created", "stack "+in.InstallID+" app "+a.ID+" recipe "+rec.Name)
-	if len(missing) == 0 {
-		if _, err := c.QueueInstall(ctx, appInput("add", a.ID, false, st.account.Email)); err != nil {
-			// The app and its values are on the stack; only the request is
-			// missing. Keep them and say so.
-			_, msg := appGatewayProblem(err)
-			s.renderApp(w, r, in, c, a, http.StatusBadGateway, "The app is recorded and its credentials are in the workspace, but the install was not queued. "+msg+" Use Install again below.", "")
-			return
-		}
-		s.audit(st.account.ID, "app_request_queued", "stack "+in.InstallID+" app "+a.ID+" add")
-	}
-	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
+	s.audit(st.account.ID, "app_created", "stack "+in.InstallID+" app "+a.ID+" recipe "+o.rec.Name)
+	return recorded{app: a, bound: bound, missing: missing}, 0, ""
 }
 
 func credRows(chosen map[string]string, by int64, at time.Time) []appCred {

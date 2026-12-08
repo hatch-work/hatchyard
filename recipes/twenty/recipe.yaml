@@ -8,7 +8,7 @@ headline: Keep track of customers, contacts and deals
 search_terms: [Salesforce, HubSpot, crm]
 use_when: Your team wants one shared list of customers, contacts and sales deals, with notes and tasks, kept in your own workspace.
 tags: [crm, sales, contacts, customers, pipeline]
-category: project-management
+category: crm
 homepage: https://twenty.com
 # AGPL-3.0 for most of it; files marked as enterprise are under a
 # commercial licence and need a paid key. See README.md.

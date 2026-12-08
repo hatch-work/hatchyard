@@ -80,6 +80,9 @@ func PlanWork(p *Plan) (*model.TemplateWork, error) {
 			w.Hosts = append(w.Hosts, model.TemplateHosts{Component: s.Hosts.Component, Service: s.Hosts.Service, Hosts: slices.Clone(s.Hosts.Hosts)})
 		}
 	}
+	if !found && len(p.StackApps()) > 0 {
+		return nil, errors.New("an app stack has no cluster work of its own: each of its apps is installed as an app")
+	}
 	if !found {
 		return nil, errors.New("the plan has no namespace step")
 	}

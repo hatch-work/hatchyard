@@ -49,6 +49,11 @@ type templateView struct {
 	Running bool
 	Failed  bool
 	Removed bool
+	// AppStack: the template is a set of ready-made apps, each installed
+	// as an app of its own (templates_stack.go).
+	AppStack bool
+	// Parts are an app stack's component names, in install order.
+	Parts []string
 }
 
 type templateInput struct {
@@ -58,6 +63,8 @@ type templateInput struct {
 
 type templateStepRow struct {
 	Title, State, Detail string
+	// Href is the page of the app an app stack's step installs.
+	Href string
 }
 
 // templateRow is one install in the stack's list.
@@ -93,7 +100,7 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		return nil, "", err
 	}
-	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform}
+	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.MaxApps}
 	for _, b := range bundles {
 		pin.Installed = append(pin.Installed, b.Name)
 	}
@@ -245,6 +252,14 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		v.Inputs = append(v.Inputs, f)
 	}
 	rec := templateNeeds(t)
+	if t.AppStack() {
+		// Each app's secret settings and credentials, as the app order
+		// page asks for them.
+		v.AppStack, v.Inputs, rec = true, s.stackInputs(t), s.stackNeeds(t)
+		for _, c := range t.Components {
+			v.Parts = append(v.Parts, c.Name)
+		}
+	}
 	var picked map[string]string
 	if form != nil {
 		picked = map[string]string{}
@@ -252,7 +267,13 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 			picked[n.As] = form.Get("cred." + n.As)
 		}
 	}
-	needs, err := s.needFields(r, rec, "", nil, picked)
+	var needs []needField
+	var err error
+	if t.AppStack() {
+		needs, err = s.stackNeedFields(r, t, picked)
+	} else {
+		needs, err = s.needFields(r, rec, "", nil, picked)
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -338,6 +359,10 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	name := strings.TrimSpace(r.PostForm.Get("name"))
 	if err := templates.CheckInstallName(name); err != nil {
 		again(http.StatusBadRequest, sentence(err.Error())+" Nothing was installed.")
+		return
+	}
+	if t.AppStack() {
+		s.stackCreate(w, r, in, t, name)
 		return
 	}
 	inputs, bad := readTemplateInputs(t, r.PostForm)
@@ -571,14 +596,18 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	if t, ok := s.shippedTemplate(ti.Template); ok {
 		v.Title = templateItem{t: t}.Title()
 	}
+	var p templates.Plan
+	planOK := json.Unmarshal([]byte(ti.PlanJSON), &p) == nil
+	v.AppStack = planOK && len(p.StackApps()) > 0
 	for _, sp := range steps {
-		v.Steps = append(v.Steps, templateStepRow{Title: sp.Title, State: sp.State, Detail: sp.Detail})
-	}
-	if ti.State == "done" {
-		var p templates.Plan
-		if json.Unmarshal([]byte(ti.PlanJSON), &p) == nil {
-			v.Done = p.Done
+		row := templateStepRow{Title: sp.Title, State: sp.State, Detail: sp.Detail}
+		if id := parseStackRef(sp.Ref).app; sp.Kind == runApp && isInstallID(id) {
+			row.Href = "/installs/" + in.ID + "/apps/" + id
 		}
+		v.Steps = append(v.Steps, row)
+	}
+	if ti.State == "done" && planOK {
+		v.Done = p.Done
 	}
 	s.render(w, status, "template_run", page{Title: ti.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
 		Tmpl: &v, Refresh: v.Running, CanDeploy: s.canDeploy(r)})
@@ -611,9 +640,14 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 			if sp.Kind == runBuild || sp.Kind == runCluster || sp.Kind == runUncluster {
 				ref = keepPurge(sp)
 			}
+			if sp.Kind == runApp || sp.Kind == runUnapp {
+				// The app's request starts over; the app stays the same.
+				sr := parseStackRef(sp.Ref)
+				ref = stackRef{app: sr.app, purge: sr.purge}.String()
+			}
 			refs[sp.Idx] = ref
 		}
-		if sp.Kind == runUndeploy {
+		if sp.Kind == runUndeploy || sp.Kind == runUnapp {
 			state = "removing"
 		}
 	}
@@ -653,7 +687,17 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 		s.renderTemplateRun(w, r, in, ti, http.StatusBadRequest, "Nothing was removed. To remove "+ti.Name+", type its name, "+ti.Name+", exactly.")
 		return
 	}
-	if err := s.store.ReplaceTemplateSteps(ti.ID, ti.State, "removing", removeSteps(purge), s.now()); err != nil {
+	steps := removeSteps(purge)
+	var p templates.Plan
+	if json.Unmarshal([]byte(ti.PlanJSON), &p) == nil && len(p.StackApps()) > 0 {
+		// An app stack: each of its apps is removed as an app.
+		cur, err := s.store.TemplateSteps(ti.ID)
+		if err != nil {
+			panic(err)
+		}
+		steps = stackRemoveSteps(&p, cur, purge)
+	}
+	if err := s.store.ReplaceTemplateSteps(ti.ID, ti.State, "removing", steps, s.now()); err != nil {
 		if errors.Is(err, errTemplateMoved) {
 			s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "The install changed while you asked, so nothing was removed; look at it again.")
 			return

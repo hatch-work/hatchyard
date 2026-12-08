@@ -4,7 +4,7 @@
   <h2>{{if .Tmpl.Title}}{{.Tmpl.Title}}: {{end}}{{.Tmpl.InstallName}}</h2>
   {{if .Tmpl.Done}}<p class="callout">{{.Tmpl.Done}}</p>{{end}}
   {{if .Tmpl.Reason}}<p class="callout callout-warn">{{.Tmpl.Reason}}</p>{{end}}
-  <ol class="steps">{{range .Tmpl.Steps}}<li><span class="pill pill-{{tone .State}}">{{.State}}</span> <strong>{{.Title}}</strong>{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}</li>
+  <ol class="steps">{{range .Tmpl.Steps}}<li><span class="pill pill-{{tone .State}}">{{.State}}</span> <strong>{{.Title}}</strong>{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}{{if .Href}}<span class="sub"><a href="{{.Href}}">Open the app's page</a></span>{{end}}</li>
   {{end}}</ol>
   {{if .Tmpl.Running}}<p class="hint">This page refreshes every 5 seconds. You can leave it: the steps go on without it.</p>{{end}}
   {{if .CanDeploy}}{{if .Tmpl.Failed}}<form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/retry" class="btn-row">
@@ -15,7 +15,7 @@
     <summary>Remove this install</summary>
     <form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/remove" class="form">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <p class="help">ArgoCD stops deploying it and its space in the workspace is removed. The repository stays in Gitea: it is your code.</p>
+      <p class="help">{{if .Tmpl.AppStack}}Each of its apps is removed, newest first, as removing an app does: its data is kept for a week.{{else}}ArgoCD stops deploying it and its space in the workspace is removed. The repository stays in Gitea: it is your code.{{end}}</p>
       <label class="check"><input type="checkbox" name="purge" value="1"> Also delete its data now, instead of keeping it for a week</label>
       <div class="field"><label for="confirm">Type {{.Tmpl.InstallName}} to confirm</label><input id="confirm" type="text" name="confirm" required></div>
       <div class="btn-row"><button type="submit" class="btn-danger">Remove {{.Tmpl.InstallName}}</button></div>

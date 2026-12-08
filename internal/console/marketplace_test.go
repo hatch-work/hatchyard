@@ -600,6 +600,9 @@ func TestTemplateMapAndPartsAgree(t *testing.T) {
 	catalog := anon.do("GET", "/marketplace", nil).Body.String()
 	for _, it := range e.srv.templates {
 		ti := it.(templateItem)
+		if ti.t.AppStack() {
+			continue // ready-made apps only: no platform tools on its map
+		}
 		body := anon.do("GET", publicHref(it), nil).Body.String()
 		svg := between(body, `<svg class="map"`, `</svg>`)
 		blocks := between(body, `data-group="blocks"`, `</ul>`)

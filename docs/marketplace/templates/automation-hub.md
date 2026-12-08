@@ -1,0 +1,164 @@
+# Automation hub
+
+<!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
+     HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
+
+A no-code automation builder that runs routine work between your apps on its own, with its own database and job queue, set up and signed in for you.
+
+**Use this when** you want flows such as form answer to sheet to message to run by themselves, built by clicking, in your own workspace.
+
+- Kind: Template
+- Publisher: [Hatch Work](https://github.com/hatch-work)
+- Verified: no
+- Category: Automation
+- Tags: automation, workflows, no-code, webhooks
+
+## What you get
+
+Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
+
+- [Activepieces](../apps/activepieces.md): A no-code automation builder with hundreds of ready-made connectors, AI steps and webhooks, with its data in Postgres and its job queue in Valkey.
+
+## Setup
+
+Automatic: Hatchyard does the first-run setup.
+
+- **Apps**: Installs each app in your workspace: Activepieces (automate). One after the other, each as an app of its own, with its own space, first-run setup, admin login, address and backups.
+- **Activepieces**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+
+Asked at install:
+
+- **Name**: lower-case letters, digits and dashes, starting with a letter. Each app is called by it and its part, such as automation-hub-automate.
+
+## What it can access
+
+Worked out from the template, not taken from the publisher's word.
+
+- **Installs**: Activepieces (app): Installed as an app of its own, with its own space, first-run setup, login and backups.
+- **Your credentials**: none. It asks for no keys or passwords of yours.
+- **Internet-facing**: Activepieces: yes, over HTTPS at `automate.<your domain>`.
+- **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
+- **Resources**: small: 1 CPU, 2 GB memory; medium: 2 CPU, 4 GB memory; large: 4 CPU, 8 GB memory. Hard limits: it cannot use more than the size you pick.
+- **Data it keeps**: Activepieces: `/usr/src/app/cache`, 5 GB (makes its own encryption key, jwt secret, kept in the secret store).
+- **AI tools**: 4 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+
+## Security
+
+Not verified. It has not been through the verified review yet. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+
+- **Activepieces**: `ghcr.io/activepieces/activepieces:0.94.0-hotfix.1`, pinned by digest `sha256:a5c27a6de7f3de4ba0192f43a0e6860f83254fb43b2bf5ab83965c44cc97d132`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
+- **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
+
+## Tools your AI gets
+
+4 tools: 2 read, 2 write.
+
+Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
+
+### Apps read (read)
+
+Needs the right `apps:read`. 2 tools.
+
+#### `apps.list`
+
+List the apps on this stack: name, recipe, version, size, state and addresses.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.list",
+    "arguments": {}
+  }
+}
+```
+
+#### `apps.get`
+
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.get",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+### Apps deploy (write)
+
+Needs the right `apps:deploy`. 1 tool.
+
+#### `apps.install`
+
+Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name: lower-case letters, digits and dashes |
+| `recipe` | string | required | The recipe to install, such as uptime-kuma |
+| `config` | object | optional | The recipe's settings, by name |
+| `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.install",
+    "arguments": {
+      "name": "<name>",
+      "recipe": "<recipe>",
+      "config": {},
+      "size": "small"
+    }
+  }
+}
+```
+
+### Apps admin (write)
+
+Needs the right `apps:admin`. 1 tool.
+
+#### `apps.remove`
+
+Remove an app. Its data is kept 7 days unless purge is true.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `purge` | boolean | optional | Delete the app's data at once instead of keeping it 7 days |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.remove",
+    "arguments": {
+      "name": "<name>",
+      "purge": false
+    }
+  }
+}
+```
+
+## Links
+
+- Source code: [https://github.com/hatch-work/hatchyard/tree/main/templates/automation-hub](https://github.com/hatch-work/hatchyard/tree/main/templates/automation-hub)

@@ -82,7 +82,7 @@ func TestCheckCategory(t *testing.T) {
 	if slices.Contains(Categories, PlatformCategory) {
 		t.Error("platform is in the list apps and templates choose from")
 	}
-	if len(Categories) != 21 {
-		t.Errorf("%d categories; section 2.6 of the catalog spec lists 21 besides platform", len(Categories))
+	if len(Categories) != 22 {
+		t.Errorf("%d categories; section 2.6 of the catalog spec lists 22 besides platform", len(Categories))
 	}
 }

@@ -1,6 +1,6 @@
 # Stack bundles: one-click sets of apps
 
-Status: a note, not built. Written with catalog wave 2 (2026-12-07).
+Status: built (kind: app-stack; section 8 of docs/specs/2026-12-04-hatchyard-templates.md). Written with catalog wave 2 (2026-12-07).
 
 The owner wants one-click "proven stacks": a few apps that work well together,
 installed in one go. Examples:

@@ -135,8 +135,8 @@ func (s *Server) docSetup(w func(string, ...any), it marketItem, v *itemView) {
 		w("\n")
 	}
 	var asks []string
-	if _, ok := it.(templateItem); ok {
-		asks = append(asks, "**Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.")
+	if tw := m.Words; tw != nil {
+		asks = append(asks, tw.NameAsk)
 	}
 	for _, in := range m.Inputs {
 		a := "**" + mdText(in.Name) + "**"
@@ -281,8 +281,8 @@ func docAccess(w func(string, ...any), v *itemView) {
 			w("- **Secrets you choose**: %s, sent write-only and never shown again.\n", codeList(v.SecretSettings))
 		}
 		var net []string
-		if v.Kind == kindTemplate {
-			net = append(net, "your code: built and deployed only into this workspace's own space, at the address the template names")
+		if tw := m.Words; tw != nil && tw.Net != "" {
+			net = append(net, tw.Net)
 		}
 		for _, c := range v.Components {
 			if !c.Runs {
@@ -308,8 +308,8 @@ func docAccess(w func(string, ...any), v *itemView) {
 			w("- **Resources**: %s. Hard limits: it cannot use more than the size you pick.\n", strings.Join(zs, "; "))
 		}
 		var data []string
-		if v.Kind == kindTemplate {
-			data = append(data, "your code: in its own repository in your Gitea")
+		if tw := m.Words; tw != nil && tw.Data != "" {
+			data = append(data, tw.Data)
 		}
 		for _, c := range v.Components {
 			if !c.Runs {
@@ -405,8 +405,8 @@ func docSecurity(w func(string, ...any), v *itemView) {
 		}
 		w("- **%s**: %s.\n", mdText(c.Title), strings.Join(parts, "; "))
 	}
-	if v.Kind == kindTemplate {
-		w("- **Your code**: every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.\n")
+	if tw := m.Words; tw != nil && tw.Security != "" {
+		w("%s", tw.Security)
 	}
 	if v.Kind != kindTool {
 		w("- **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.\n")

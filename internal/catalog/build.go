@@ -152,6 +152,10 @@ func FromTemplate(t *templates.Template, all map[string]*recipes.Recipe, fsys fs
 		NeedsPlatform: slices.Clone(t.NeedsPlatform),
 	}
 
+	if t.AppStack() {
+		return fromAppStack(e, t, all, tools), nil
+	}
+
 	// A shipped template is verified only when every recipe it runs is.
 	verified := t.Verified()
 	var p parts
@@ -199,6 +203,50 @@ func FromTemplate(t *templates.Template, all map[string]*recipes.Recipe, fsys fs
 	}
 	e.AITools.Count = e.AITools.Read + e.AITools.Write
 	return e, nil
+}
+
+// fromAppStack fills the entry of an app stack: each component is an app
+// of its own, followed by its own copy of each recipe it requires, as an
+// app's entry lists them. Resources, images, credentials and facts are
+// summed over the apps at the sizes the stack gives them; the AI tools are
+// the groups the stack opens (apps), and whether any app's own API
+// becomes tools. Trust is never verified yet (Template.Verified).
+func fromAppStack(e Entry, t *templates.Template, all map[string]*recipes.Recipe, tools *bundles.Catalog) Entry {
+	var p parts
+	e.Components = []Component{}
+	for _, c := range t.Components {
+		rec := all[c.Recipe]
+		if rec == nil {
+			continue // CheckCatalog refuses this before an entry is built
+		}
+		title := orName(rec.Title, c.Recipe)
+		e.Components = append(e.Components, Component{Name: c.Name, Title: title, Role: string(KindApp), Recipe: c.Recipe,
+			Note: "Installed as an app of its own, with its own space, first-run setup, login and backups."})
+		for _, q := range rec.Requires {
+			dep, ok := all[q.Recipe]
+			if !ok {
+				continue
+			}
+			e.Components = append(e.Components, Component{Name: c.Name + "-" + q.As, Title: orName(dep.Title, dep.Name), Role: orName(dep.Category, "dependency"),
+				Recipe: dep.Name, Note: "Its own copy for " + title + ", not shared with the other apps, removed with it."})
+		}
+		p.addRecipe(rec, all, orName(c.Size, "small"), 0)
+	}
+	e.Trust, e.Origin = trustOf(t.Shipped(), t.Verified() && !p.unverified)
+	p.finish(&e)
+	e.AITools = AITools{Groups: []string{}, FromAppAPI: p.fromAppAPI}
+	for _, g := range t.AI.Tools {
+		scopes, ok := toolScopes(tools, g)
+		if !ok {
+			continue
+		}
+		read, write := toolCounts(scopes)
+		e.AITools.Groups = append(e.AITools.Groups, g)
+		e.AITools.Read += read
+		e.AITools.Write += write
+	}
+	e.AITools.Count = e.AITools.Read + e.AITools.Write
+	return e
 }
 
 // FromBundle is the entry of the platform tool name in c.

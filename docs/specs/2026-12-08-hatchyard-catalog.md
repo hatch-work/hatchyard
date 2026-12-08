@@ -124,7 +124,7 @@ GPU needs are not a field. Hatchyard stacks have no GPU nodes. A Whisper entry r
 
 ### 2.6 Categories (new closed list)
 
-`ai`, `analytics`, `automation`, `backup`, `chat`, `cms`, `database`, `dev-tools`, `documents`, `email`, `files`, `finance`, `media`, `monitoring`, `notes`, `photos`, `project-management`, `search`, `security`, `web-app`, `website`, and `platform` (tools only). A category outside the list is a validator violation. Adding one is a one-line change reviewed like any other. Tags are free within their pattern.
+`ai`, `analytics`, `automation`, `backup`, `chat`, `cms`, `crm`, `database`, `dev-tools`, `documents`, `email`, `files`, `finance`, `media`, `monitoring`, `notes`, `photos`, `project-management`, `search`, `security`, `web-app`, `website`, and `platform` (tools only). A category outside the list is a validator violation. Adding one is a one-line change reviewed like any other. Tags are free within their pattern.
 
 ### 2.7 What "update available" compares
 

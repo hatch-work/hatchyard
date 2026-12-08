@@ -10,7 +10,7 @@ A customer relationship manager for contacts, companies and deals, with custom f
 - Verified: no
 - Version: 2.67.0
 - Licence: AGPL-3.0 (some features are paid, under a commercial licence)
-- Category: Project-management
+- Category: CRM
 
 ## What you get
 

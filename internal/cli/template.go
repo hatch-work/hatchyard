@@ -216,7 +216,11 @@ func templatePlan(args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	fmt.Fprintf(io.Stdout, "Installing template %s as %s in namespace %s:\n\n", t.Name, p.Name, p.Namespace)
+	if t.AppStack() {
+		fmt.Fprintf(io.Stdout, "Installing app stack %s as %s, each app on its own:\n\n", t.Name, p.Name)
+	} else {
+		fmt.Fprintf(io.Stdout, "Installing template %s as %s in namespace %s:\n\n", t.Name, p.Name, p.Namespace)
+	}
 	for i, s := range p.Steps {
 		fmt.Fprintf(io.Stdout, "%2d. %s\n", i+1, s.Title)
 		if s.Blocked != "" {
@@ -229,6 +233,9 @@ func templatePlan(args []string, io IO) int {
 			}
 			sort.Strings(files)
 			fmt.Fprintf(io.Stdout, "    adds %s\n", strings.Join(files, ", "))
+		}
+		if a := s.App; a != nil {
+			fmt.Fprintf(io.Stdout, "    %s: recipe %s, size %s, as the app %s\n", a.Component, a.Recipe, a.Size, a.App)
 		}
 		if c := s.Components; c != nil {
 			for _, a := range c.Apps {

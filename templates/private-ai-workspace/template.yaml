@@ -1,0 +1,36 @@
+template: 1
+name: private-ai-workspace
+kind: app-stack           # ready-made apps only, each installed as an app of its own
+version: "1.0.0"          # the template's own version
+revision: 1
+title: Private AI workspace
+summary: A team AI chat with its history kept in your own workspace, and a document assistant that answers from your own files, each as its own app with its own login.
+headline: Private AI chat and answers from your own files
+search_terms: [ChatGPT, chat with pdf, private ai]
+category: ai
+use_when: Your team wants AI chat and answers from its own documents, with the conversations and files kept in your own workspace.
+tags: [ai, chat, documents, llm, knowledge-base]
+listing:
+  icon: icon.svg          # drawn by Hatch Work for this stack; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/private-ai-workspace
+
+components:
+  # The chat app brings its own postgres; the document app keeps its data
+  # in its own volume. Nothing is shared between them.
+  - name: chat
+    recipe: open-webui
+    version: ">=0.13 <1"
+    size: small
+    note: team AI chat
+  - name: docs
+    recipe: anythingllm
+    version: ">=1 <2"
+    size: small
+    note: answers from your files
+
+ai:
+  tools: [apps]
+  first_prompt_suggestions:
+    - Are the AI chat and the document assistant running?
+    - What are the addresses of my AI chat and document assistant?

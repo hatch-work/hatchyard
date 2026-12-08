@@ -53,7 +53,20 @@ const (
 	// application); the console follows the commit's statuses in Gitea and
 	// then argocd.app_get until that commit runs.
 	StepBuild StepKind = "build"
+	// StepApp installs one component of an app stack as an app of its own,
+	// exactly the way the app order page installs one: the app record (the
+	// console's apps path, gateway CreateApp), its credentials and secret
+	// settings, then a recipe request in the install queue (kind recipe).
+	// The app gets its own space, its own copy of what its recipe requires,
+	// its first-run setup before its address, its admin login, its
+	// backups and its upgrades, as any app does.
+	StepApp StepKind = "app"
 )
+
+// MaxAppName is the longest app name the gateway takes
+// (gateway.MaxAppName): an app stack's apps are named
+// <install>-<component>.
+const MaxAppName = 30
 
 // Taken is what already exists on the stack, so an install cannot take it
 // over (Ruling I4).
@@ -90,6 +103,10 @@ type PlanInput struct {
 	Vault []string
 	// Taken is what exists already.
 	Taken Taken
+	// MaxApps is how many apps the stack may hold (gateway.MaxApps); 0
+	// means no limit is checked. Only an app stack reads it: it adds an
+	// app per component.
+	MaxApps int
 }
 
 // DefaultOrg is the Gitea organisation template repositories live in; the
@@ -131,6 +148,29 @@ type Step struct {
 	Deploy     *DeployStep     `json:",omitempty"`
 	Hosts      *HostsStep      `json:",omitempty"`
 	Build      *BuildStep      `json:",omitempty"`
+	App        *AppStep        `json:",omitempty"`
+}
+
+// AppStep is one app of an app stack: what the app order page would post
+// for it.
+type AppStep struct {
+	Component string
+	// App is the app's name on the stack: <install>-<component>.
+	App     string
+	Recipe  string
+	Version string
+	Size    string
+	// Config is the recipe's plain settings the stack fixes; the rest are
+	// the recipe's defaults. Secret settings are asked at install.
+	Config map[string]string
+	// Brings is what the app's recipe requires, deepest first: each is
+	// the app's own copy in its own space, installed before it, not
+	// shared with the other apps (as for a single install).
+	Brings []string
+	// Setup says how the app's first run is set up: "automatic" when its
+	// recipe has a bootstrap (an admin is made before it gets its
+	// address), "manual" when the person finishes it on the app's page.
+	Setup string
 }
 
 // HostsStep is the public hosts of one built component.
@@ -260,6 +300,9 @@ func CheckInstallName(name string) error {
 func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	if err := CheckInstallName(in.Name); err != nil {
 		return nil, err
+	}
+	if t.AppStack() {
+		return t.planAppStack(in)
 	}
 	if slices.Contains(in.Taken.Apps, in.Name) {
 		return nil, fmt.Errorf("there is already an app or install named %s on this stack; choose another name", in.Name)

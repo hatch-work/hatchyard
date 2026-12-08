@@ -14,6 +14,12 @@
 // writes the deploy/ folder of a built component in Go; Import drafts a
 // template from a docker-compose file.
 //
+// A template with kind: app-stack is an app stack instead: a few ready-made
+// apps installed in one go, each as an ordinary app of its own (its own
+// space, first-run setup, admin login, credentials, address and backups).
+// It has recipe components only: no starter code, no build and no platform
+// tools. Its plan is one StepApp per component.
+//
 // The format is docs/specs/2026-12-04-hatchyard-templates.md.
 package templates
 
@@ -37,6 +43,10 @@ const FileName = "template.yaml"
 type Template struct {
 	Format int    `yaml:"template"`
 	Name   string `yaml:"name"`
+	// Kind is empty for a project (starter code, build, deploy) or
+	// KindAppStack for an app stack: recipe components only, each
+	// installed as an app of its own.
+	Kind string `yaml:"kind"`
 	// Version is the template's own version, up to three dotted numbers
 	// such as 1.0.0, and Revision counts changes at one version. They only
 	// change what new installs get: the team owns its repository after
@@ -110,8 +120,17 @@ func (t *Template) line(loc ...string) int {
 
 // Verified reports whether the marketplace may show the verified badge:
 // only templates shipped in the Hatchyard binary (LoadShipped) are. A
-// template cannot say it is verified (Ruling I7).
-func (t *Template) Verified() bool { return t.shipped }
+// template cannot say it is verified (Ruling I7). An app stack is never
+// verified yet: it is a community entry until the catalog's smoke job
+// installs stacks too.
+func (t *Template) Verified() bool { return t.shipped && !t.AppStack() }
+
+// KindAppStack is the kind of a template that is an app stack.
+const KindAppStack = "app-stack"
+
+// AppStack reports whether the template is an app stack: a few ready-made
+// apps, each installed as an app of its own.
+func (t *Template) AppStack() bool { return t.Kind == KindAppStack }
 
 // Shipped reports whether the template came with the binary.
 func (t *Template) Shipped() bool { return t.shipped }

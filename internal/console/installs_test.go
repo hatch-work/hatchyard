@@ -57,12 +57,14 @@ type fakeGateway struct {
 	scans        []gateway.Scan
 	callsLimit   string
 	// apps
-	apps       []gateway.App
-	appInputs  []gateway.AppInput
-	appRefuse  int // when set, POST /api/apps answers this status
-	secretPuts []secretPut
-	secretDels []string // <app>/<name>
-	appDeletes []string
+	apps      []gateway.App
+	appInputs []gateway.AppInput
+	appRefuse int // when set, POST /api/apps answers this status
+	// appRefuseName, when set, refuses POST /api/apps for that name only.
+	appRefuseName string
+	secretPuts    []secretPut
+	secretDels    []string // <app>/<name>
+	appDeletes    []string
 	// putFailAfter, when set to n, lets n-1 more secret PUTs through and
 	// fails the next ones; appDeleteRefuse fails DELETE /api/apps/{id}.
 	putFailAfter    int
@@ -258,8 +260,8 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		json.NewDecoder(r.Body).Decode(&in)
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		if g.appRefuse != 0 {
-			w.WriteHeader(g.appRefuse)
+		if g.appRefuse != 0 || (g.appRefuseName != "" && in.Name == g.appRefuseName) {
+			w.WriteHeader(max(g.appRefuse, http.StatusConflict))
 			json.NewEncoder(w).Encode(map[string]string{"error": "refused by the fake"})
 			return
 		}

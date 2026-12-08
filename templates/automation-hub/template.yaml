@@ -1,0 +1,31 @@
+template: 1
+name: automation-hub
+kind: app-stack           # ready-made apps only, each installed as an app of its own
+version: "1.0.0"          # the template's own version
+revision: 1
+title: Automation hub
+summary: A no-code automation builder that runs routine work between your apps on its own, with its own database and job queue, set up and signed in for you.
+headline: Routine work between your apps runs on its own
+search_terms: [Zapier, Make, workflow automation]
+category: automation
+use_when: You want flows such as form answer to sheet to message to run by themselves, built by clicking, in your own workspace.
+tags: [automation, workflows, no-code, webhooks]
+listing:
+  icon: icon.svg          # drawn by Hatch Work for this stack; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/automation-hub
+
+components:
+  # Activepieces brings its own database (pgvector) and job queue (valkey),
+  # in its own space, as a single install of it does.
+  - name: automate
+    recipe: activepieces
+    version: ">=0.94 <1"
+    size: small
+    note: your flows run here
+
+ai:
+  tools: [apps]
+  first_prompt_suggestions:
+    - Is the automation app running, and at which address?
+    - Which apps run in this workspace, and which recipe is each from?

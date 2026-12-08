@@ -1,0 +1,41 @@
+template: 1
+name: marketing-kit
+kind: app-stack           # ready-made apps only, each installed as an app of its own
+version: "1.0.0"          # the template's own version
+revision: 1
+title: Marketing kit
+summary: A blog with members, a newsletter and mailing list manager, and cookie-free visitor stats, each as its own app with its own database and backups.
+headline: Newsletter, blog and visitor stats in one go
+search_terms: [Mailchimp, Substack, Google Analytics]
+category: email
+use_when: You want to publish, send newsletters and see what readers do, all on your own domain and with your own list.
+tags: [newsletter, blog, analytics, marketing, email]
+listing:
+  icon: icon.svg          # drawn by Hatch Work for this stack; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/marketing-kit
+
+components:
+  # Each app brings its own database (listmonk and umami their own
+  # postgres, ghost its own mysql), not shared, as a single install does.
+  - name: mail
+    recipe: listmonk
+    version: ">=6 <7"
+    size: small
+    note: your mailing list
+  - name: stats
+    recipe: umami
+    version: ">=3 <4"
+    size: small
+    note: who reads what
+  - name: blog
+    recipe: ghost
+    version: ">=6 <7"
+    size: small
+    note: your articles
+
+ai:
+  tools: [apps]
+  first_prompt_suggestions:
+    - Are the blog, the mailing list and the stats app all running?
+    - What are the addresses of my blog, mailing list and stats app?

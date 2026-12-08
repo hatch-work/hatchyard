@@ -46,7 +46,7 @@ const PlatformCategory = "platform"
 // Categories is the closed list of categories an app or a template may
 // name, in order. Adding one is a one-line change reviewed like any other.
 var Categories = []string{
-	"ai", "analytics", "automation", "backup", "chat", "cms", "database",
+	"ai", "analytics", "automation", "backup", "chat", "cms", "crm", "database",
 	"dev-tools", "documents", "email", "files", "finance", "media",
 	"monitoring", "notes", "photos", "project-management", "search",
 	"security", "web-app", "website",

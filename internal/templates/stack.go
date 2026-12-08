@@ -1,0 +1,153 @@
+package templates
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/recipes"
+)
+
+// planAppStack plans an app stack: the credentials each app's recipe asks
+// for, then one StepApp per component in the order written. Apps in a
+// stack do not depend on each other: each brings its own copy of what its
+// recipe requires, installed before it in its own space, as a single
+// install does (Brings), so nothing is shared and the written order is the
+// install order. No namespace, repository, deploy, host or build step:
+// each app gets its own space and address from the ordinary app path.
+func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
+	if vs := CheckCatalog(t, in.Catalog); len(vs) > 0 {
+		return nil, vs
+	}
+	if in.MaxApps > 0 && len(in.Taken.Apps)+len(t.Components) > in.MaxApps {
+		return nil, fmt.Errorf("this workspace holds %d apps and %s adds %d, but a workspace holds at most %d; remove an app and delete its record first",
+			len(in.Taken.Apps), t.titleOrName(), len(t.Components), in.MaxApps)
+	}
+	p := &Plan{Template: t.Name, Name: in.Name, Hosts: map[string]string{}, Tools: slices.Clone(t.AI.Tools), Prompts: slices.Clone(t.AI.Prompts)}
+	var apps []Step
+	for _, c := range t.Components {
+		app := StackApp(in.Name, c.Name)
+		if len(app) > MaxAppName {
+			return nil, fmt.Errorf("the app for %s would be called %s, which is longer than %d characters; choose an install name of at most %d characters",
+				c.Name, app, MaxAppName, MaxAppName-len(c.Name)-1)
+		}
+		if recipes.IsReservedHost(app) {
+			return nil, fmt.Errorf("%s is a name Hatchyard keeps for itself; choose another install name", app)
+		}
+		if slices.Contains(in.Taken.Apps, app) {
+			return nil, fmt.Errorf("there is already an app named %s on this workspace; choose another install name", app)
+		}
+		r := in.Catalog[c.Recipe]
+		for _, n := range r.Needs {
+			have := slices.Contains(in.Vault, n.Type)
+			s := Step{Kind: StepCredential, Title: fmt.Sprintf("Bind the team's %s to %s", n.Type, c.Name),
+				Credential: &CredentialStep{Type: n.Type, Component: c.Name, Required: !n.Optional, InVault: have}}
+			if !have && !n.Optional {
+				s.Blocked = fmt.Sprintf("add a %s credential to the team's vault first: %s needs one", n.Type, c.Name)
+			}
+			p.Steps = append(p.Steps, s)
+		}
+		size := c.Size
+		if size == "" {
+			size = "small"
+		}
+		cfg := map[string]string{}
+		for k, v := range c.Config {
+			cfg[k] = v
+		}
+		setup := "manual"
+		if r.Bootstrap != nil {
+			setup = "automatic"
+		}
+		a := &AppStep{Component: c.Name, App: app, Recipe: c.Recipe, Version: c.Version, Size: size, Config: cfg, Brings: brings(r, in.Catalog, 0), Setup: setup}
+		apps = append(apps, Step{Kind: StepApp, Title: appTitle(a, in.Catalog), App: a})
+	}
+	p.Steps = append(p.Steps, apps...)
+	p.Done = t.stackDone(apps)
+	return p, nil
+}
+
+// StackApp is the name of an app stack's app for one component.
+func StackApp(install, component string) string { return install + "-" + component }
+
+// brings is what r requires, deepest first, one entry per copy.
+func brings(r *recipes.Recipe, catalog map[string]*recipes.Recipe, depth int) []string {
+	var out []string
+	if depth > maxRequiresDepth {
+		return out
+	}
+	for _, q := range r.Requires {
+		if dep, ok := catalog[q.Recipe]; ok {
+			out = append(out, brings(dep, catalog, depth+1)...)
+		}
+		out = append(out, q.Recipe)
+	}
+	return out
+}
+
+func recipeTitle(name string, catalog map[string]*recipes.Recipe) string {
+	if r, ok := catalog[name]; ok && r.Title != "" {
+		return r.Title
+	}
+	return name
+}
+
+// appTitle is a StepApp in plain words, such as "Install Activepieces as
+// team-automate, with its own pgvector and Valkey".
+func appTitle(a *AppStep, catalog map[string]*recipes.Recipe) string {
+	s := "Install " + recipeTitle(a.Recipe, catalog) + " as " + a.App
+	if len(a.Brings) > 0 {
+		var ts []string
+		for _, b := range a.Brings {
+			ts = append(ts, recipeTitle(b, catalog))
+		}
+		s += ", with its own " + joinAnd(ts)
+	}
+	if a.Setup == "automatic" {
+		s += "; its admin is made before it gets its address"
+	}
+	return s
+}
+
+func joinAnd(ws []string) string {
+	switch len(ws) {
+	case 0:
+		return ""
+	case 1:
+		return ws[0]
+	}
+	return strings.Join(ws[:len(ws)-1], ", ") + " and " + ws[len(ws)-1]
+}
+
+func (t *Template) titleOrName() string {
+	if t.Title != "" {
+		return t.Title
+	}
+	return t.Name
+}
+
+// stackDone is what the person reads when every app of the stack runs.
+func (t *Template) stackDone(apps []Step) string {
+	var names []string
+	for _, s := range apps {
+		names = append(names, s.App.App)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Your %s is installed: %s. ", strings.ToLower(t.titleOrName()), joinAnd(names))
+	b.WriteString("Each app has its own page under Apps, with its address, its admin login (shown once, to you) and its backups.")
+	if len(t.AI.Prompts) > 0 {
+		fmt.Fprintf(&b, " Ask your AI: %q", t.AI.Prompts[0])
+	}
+	return b.String()
+}
+
+// StackApps are the app steps of a plan, in install order.
+func (p *Plan) StackApps() []*AppStep {
+	var out []*AppStep
+	for _, s := range p.Steps {
+		if s.Kind == StepApp && s.App != nil {
+			out = append(out, s.App)
+		}
+	}
+	return out
+}

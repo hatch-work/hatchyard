@@ -1,0 +1,170 @@
+# Private AI workspace
+
+<!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
+     HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
+
+A team AI chat with its history kept in your own workspace, and a document assistant that answers from your own files, each as its own app with its own login.
+
+**Use this when** your team wants AI chat and answers from its own documents, with the conversations and files kept in your own workspace.
+
+- Kind: Template
+- Publisher: [Hatch Work](https://github.com/hatch-work)
+- Verified: no
+- Category: AI
+- Tags: ai, chat, documents, llm, knowledge-base
+
+## What you get
+
+Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
+
+- [Open WebUI](../apps/open-webui.md): A chat interface for OpenAI-compatible models, with history kept in Postgres.
+- [AnythingLLM](../apps/anythingllm.md): A private AI workspace that answers questions from your own documents and websites, with chat, agents and per-workspace document sets, using the AI model you choose.
+
+## Setup
+
+Automatic: Hatchyard does the first-run setup.
+
+- **Apps**: Installs each app in your workspace: Open WebUI (chat), AnythingLLM (docs). One after the other, each as an app of its own, with its own space, first-run setup, admin login, address and backups.
+- **Open WebUI**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+- **AnythingLLM**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+
+Asked at install:
+
+- **Name**: lower-case letters, digits and dashes, starting with a letter. Each app is called by it and its part, such as private-ai-workspace-chat.
+- **OpenAI API key** (`openai.api_key`): you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+
+## What it can access
+
+Worked out from the template, not taken from the publisher's word.
+
+- **Installs**: Open WebUI (app): Installed as an app of its own, with its own space, first-run setup, login and backups; AnythingLLM (app): Installed as an app of its own, with its own space, first-run setup, login and backups.
+- **Your credentials**: OpenAI API key `openai.api_key`. You pick which of your team's credentials at install; it goes into the secret store, never into settings.
+- **Internet-facing**: Open WebUI: yes, over HTTPS at `<app name>.<your domain>`; AnythingLLM: yes, over HTTPS at `<app name>.<your domain>`.
+- **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
+- **Resources**: small: 0.5 CPU, 1 GB memory, 2 GB disk; medium: 1 CPU, 2 GB memory, 10 GB disk; large: 2 CPU, 4 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
+- **Data it keeps**: Open WebUI: `/app/backend/data`, 2 GB on small, 10 GB on medium, 30 GB on large (makes its own session key, kept in the secret store); AnythingLLM: `/app/server/storage`, 10 GB on small, 30 GB on medium, 100 GB on large (makes its own jwt secret, sig key, sig salt, kept in the secret store).
+- **AI tools**: 4 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+
+## Security
+
+Not verified. Part of it runs as root, and only listings whose every part runs as its own user can be verified. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+
+- **Open WebUI**: `ghcr.io/open-webui/open-webui:v0.13.5`, pinned by digest `sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as root; writable filesystem.
+- **AnythingLLM**: `docker.io/mintplexlabs/anythingllm:1.20.0`, pinned by digest `sha256:3e2b7bc8eb0f73a130fc575f1372bd4e7189e399a63c037497fc183c141fc0ae`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
+- **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
+
+Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.
+
+## Tools your AI gets
+
+4 tools: 2 read, 2 write.
+
+Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
+
+### Apps read (read)
+
+Needs the right `apps:read`. 2 tools.
+
+#### `apps.list`
+
+List the apps on this stack: name, recipe, version, size, state and addresses.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.list",
+    "arguments": {}
+  }
+}
+```
+
+#### `apps.get`
+
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.get",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+### Apps deploy (write)
+
+Needs the right `apps:deploy`. 1 tool.
+
+#### `apps.install`
+
+Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name: lower-case letters, digits and dashes |
+| `recipe` | string | required | The recipe to install, such as uptime-kuma |
+| `config` | object | optional | The recipe's settings, by name |
+| `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.install",
+    "arguments": {
+      "name": "<name>",
+      "recipe": "<recipe>",
+      "config": {},
+      "size": "small"
+    }
+  }
+}
+```
+
+### Apps admin (write)
+
+Needs the right `apps:admin`. 1 tool.
+
+#### `apps.remove`
+
+Remove an app. Its data is kept 7 days unless purge is true.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `purge` | boolean | optional | Delete the app's data at once instead of keeping it 7 days |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.remove",
+    "arguments": {
+      "name": "<name>",
+      "purge": false
+    }
+  }
+}
+```
+
+## Links
+
+- Source code: [https://github.com/hatch-work/hatchyard/tree/main/templates/private-ai-workspace](https://github.com/hatch-work/hatchyard/tree/main/templates/private-ai-workspace)

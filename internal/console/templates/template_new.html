@@ -6,7 +6,7 @@
   <div class="field">
     <label for="tmpl-name">Name</label>
     <input id="tmpl-name" type="text" name="name" value="{{.Tmpl.InstallName}}" maxlength="{{.MaxAppName}}" required aria-describedby="tmpl-name-help">
-    <p class="help" id="tmpl-name-help">Lower-case letters, digits and dashes, starting with a letter. It names the repository and becomes the site's address.</p>
+    <p class="help" id="tmpl-name-help">Lower-case letters, digits and dashes, starting with a letter. {{if .Tmpl.AppStack}}Each app is called by this name and its part, such as {{.Tmpl.InstallName}}-{{index .Tmpl.Parts 0}}, and gets its own page under Apps.{{else}}It names the repository and becomes the site's address.{{end}}</p>
   </div>
   {{if .Tmpl.Inputs}}<fieldset>
     <legend>Settings</legend>

@@ -1,0 +1,172 @@
+# Marketing kit
+
+<!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
+     HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
+
+A blog with members, a newsletter and mailing list manager, and cookie-free visitor stats, each as its own app with its own database and backups.
+
+**Use this when** you want to publish, send newsletters and see what readers do, all on your own domain and with your own list.
+
+- Kind: Template
+- Publisher: [Hatch Work](https://github.com/hatch-work)
+- Verified: no
+- Category: Email
+- Tags: newsletter, blog, analytics, marketing, email
+
+## What you get
+
+Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
+
+- [listmonk](../apps/listmonk.md): A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
+- [Umami](../apps/umami.md): Simple, privacy-friendly website analytics without cookies, with its data in Postgres.
+- [Ghost](../apps/ghost.md): A publishing platform for a blog or newsletter, with members, email newsletters and paid subscriptions, and its data in MySQL.
+
+## Setup
+
+Automatic: Hatchyard does the first-run setup.
+
+- **Apps**: Installs each app in your workspace: listmonk (mail), Umami (stats), Ghost (blog). One after the other, each as an app of its own, with its own space, first-run setup, admin login, address and backups.
+- **listmonk**: No first-run setup: it is ready when it starts.
+- **Umami**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+- **Ghost**: Automatic first-run setup: Hatchyard runs it inside the workspace before the app gets a public address. It makes the admin login, which the console shows you once.
+
+Asked at install:
+
+- **Name**: lower-case letters, digits and dashes, starting with a letter. Each app is called by it and its part, such as marketing-kit-mail.
+- **Outgoing mail (SMTP)** (`smtp`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
+
+## What it can access
+
+Worked out from the template, not taken from the publisher's word.
+
+- **Installs**: listmonk (app): Installed as an app of its own, with its own space, first-run setup, login and backups; Umami (app): Installed as an app of its own, with its own space, first-run setup, login and backups; Ghost (app): Installed as an app of its own, with its own space, first-run setup, login and backups.
+- **Your credentials**: Outgoing mail (SMTP) `smtp` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
+- **Secrets you choose**: `admin_password`, sent write-only and never shown again.
+- **Internet-facing**: listmonk: yes, over HTTPS at `lists.<your domain>`; Umami: yes, over HTTPS at `stats.<your domain>`; Ghost: yes, over HTTPS at `blog.<your domain>`.
+- **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
+- **Resources**: small: 0.25 CPU, 256 MB memory, 2 GB disk; medium: 0.5 CPU, 512 MB memory, 10 GB disk; large: 1 CPU, 1 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
+- **Data it keeps**: listmonk: `/listmonk/uploads`, 2 GB on small, 10 GB on medium, 30 GB on large; Umami: nothing between restarts (makes its own app secret, kept in the secret store); Ghost: `/var/lib/ghost/content`, 2 GB on small, 10 GB on medium, 30 GB on large.
+- **AI tools**: 4 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+
+## Security
+
+Not verified. It has not been through the verified review yet. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+
+- **listmonk**: `docker.io/listmonk/listmonk:v6.2.0`, pinned by digest `sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; read-only filesystem.
+- **Umami**: `ghcr.io/umami-software/umami:3.5.1`, pinned by digest `sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1001; writable filesystem.
+- **Ghost**: `docker.io/library/ghost:6.81.2`, pinned by digest `sha256:887997f410d2faed15c941ce4d6bea3c44567aedd705b3b71bd8d39f9070c4ae`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
+- **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
+
+## Tools your AI gets
+
+4 tools: 2 read, 2 write.
+
+Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
+
+### Apps read (read)
+
+Needs the right `apps:read`. 2 tools.
+
+#### `apps.list`
+
+List the apps on this stack: name, recipe, version, size, state and addresses.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.list",
+    "arguments": {}
+  }
+}
+```
+
+#### `apps.get`
+
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.get",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+### Apps deploy (write)
+
+Needs the right `apps:deploy`. 1 tool.
+
+#### `apps.install`
+
+Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name: lower-case letters, digits and dashes |
+| `recipe` | string | required | The recipe to install, such as uptime-kuma |
+| `config` | object | optional | The recipe's settings, by name |
+| `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.install",
+    "arguments": {
+      "name": "<name>",
+      "recipe": "<recipe>",
+      "config": {},
+      "size": "small"
+    }
+  }
+}
+```
+
+### Apps admin (write)
+
+Needs the right `apps:admin`. 1 tool.
+
+#### `apps.remove`
+
+Remove an app. Its data is kept 7 days unless purge is true.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `purge` | boolean | optional | Delete the app's data at once instead of keeping it 7 days |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.remove",
+    "arguments": {
+      "name": "<name>",
+      "purge": false
+    }
+  }
+}
+```
+
+## Links
+
+- Source code: [https://github.com/hatch-work/hatchyard/tree/main/templates/marketing-kit](https://github.com/hatch-work/hatchyard/tree/main/templates/marketing-kit)

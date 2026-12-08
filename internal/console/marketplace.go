@@ -176,7 +176,9 @@ func (s *Server) itemTools(it marketItem) toolsView {
 			groups = append(groups, gs...)
 		}
 		tv := toolsViewOf(groups)
-		tv.ForTemplate, tv.KeyGrants = true, templateInstallGrants
+		if !v.t.AppStack() { // an app stack makes no key of its own
+			tv.ForTemplate, tv.KeyGrants = true, templateInstallGrants
+		}
 		return tv
 	case recipeItem:
 		for _, c := range v.Components() {
@@ -443,6 +445,8 @@ func categoryLabel(c string) string {
 		return "Web app"
 	case "ai":
 		return "AI"
+	case "crm":
+		return "CRM"
 	}
 	return inputLabel(c)
 }
@@ -509,6 +513,46 @@ type mktItemView struct {
 	Bundle    *bundleFacts
 	Scan      *imageScan
 	ScanOf    string
+	// Words is a template's own wording (templateWordsOf); nil for apps
+	// and tools.
+	Words *templateWords
+}
+
+// templateWords is everything a template's item page and doc say that
+// depends on what kind of template it is: a project (starter code, build,
+// deploy) or an app stack (ready-made apps, each installed as an app of
+// its own). An empty field adds no line.
+type templateWords struct {
+	SetupTitle, SetupText string // the Setup fact
+	SetupLine             string // the page's first Setup line
+	NameAsk               string // the doc's Name line
+	Net, Data, Security   string // the doc's access and security lines
+}
+
+// templateWordsOf is a template's wording, in one place.
+func (s *Server) templateWordsOf(ti templateItem) *templateWords {
+	if !ti.t.AppStack() {
+		return &templateWords{
+			SetupTitle: "Starter code",
+			SetupText:  "Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed.",
+			SetupLine:  "Automatic: Hatchyard pushes the starter code to your Gitea, builds it and deploys it.",
+			NameAsk:    "**Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.",
+			Net:        "your code: built and deployed only into this workspace's own space, at the address the template names",
+			Data:       "your code: in its own repository in your Gitea",
+			Security:   "- **Your code**: every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.\n",
+		}
+	}
+	var apps, parts []string
+	for _, c := range ti.t.Components {
+		apps = append(apps, s.recipeTitle(c.Recipe)+" ("+c.Name+")")
+		parts = append(parts, c.Name)
+	}
+	return &templateWords{
+		SetupTitle: "Apps",
+		SetupText:  "Installs each app in your workspace: " + strings.Join(apps, ", ") + ". One after the other, each as an app of its own, with its own space, first-run setup, admin login, address and backups.",
+		SetupLine:  "Automatic: Hatchyard installs each app in your workspace, one after the other, and does each one's first-run setup.",
+		NameAsk:    "**Name**: lower-case letters, digits and dashes, starting with a letter. Each app is called by it and its part, such as " + ti.t.Name + "-" + parts[0] + ".",
+	}
 }
 
 // getRow is one part of what an item gives you.
@@ -562,7 +606,8 @@ func (s *Server) mktItemOf(it marketItem, v *itemView) {
 	switch x := it.(type) {
 	case templateItem:
 		mv.SetupMode = "Automatic"
-		mv.Setup = append(mv.Setup, setupFact{"Starter code", "Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed."})
+		mv.Words = s.templateWordsOf(x)
+		mv.Setup = append(mv.Setup, setupFact{mv.Words.SetupTitle, mv.Words.SetupText})
 		if len(x.t.NeedsPlatform) > 0 {
 			mv.Setup = append(mv.Setup, setupFact{"Platform tools", strings.Join(s.templatePlatformTitles(x), ", ") + " are installed first if the workspace does not have them yet."})
 		}
@@ -712,7 +757,7 @@ func setupLinesOf(it marketItem, v *itemView, mv *mktItemView) []string {
 	var lines, asks []string
 	switch x := it.(type) {
 	case templateItem:
-		lines = append(lines, "Automatic: Hatchyard pushes the starter code to your Gitea, builds it and deploys it.")
+		lines = append(lines, mv.Words.SetupLine)
 		asks = append(asks, "a name")
 		for _, in := range mv.Inputs {
 			asks = append(asks, askText(in.Name, in.Default))

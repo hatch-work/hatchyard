@@ -67,8 +67,8 @@ func TestFindTemplatesRanksByQueryAndFiltersByTags(t *testing.T) {
 		{query: "guest book that stores entries in postgres", first: "web-app-postgres"},
 		{tags: []string{"database"}, only: "web-app-postgres"},
 		{tags: []string{"WEBSITE", "static"}, only: "simple-site"},
-		{only: "simple-site,web-app-postgres,website"},
-		{query: "the and with", only: "simple-site,web-app-postgres,website"},
+		{only: "automation-hub,marketing-kit,private-ai-workspace,simple-site,web-app-postgres,website"},
+		{query: "the and with", only: "automation-hub,marketing-kit,private-ai-workspace,simple-site,web-app-postgres,website"},
 		{query: "kubernetes operator", only: ""},
 	}
 	for _, c := range cases {

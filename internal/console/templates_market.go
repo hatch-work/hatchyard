@@ -84,6 +84,20 @@ func (i templateItem) Tools() []string {
 }
 
 func (i templateItem) Components() []component {
+	if i.t.AppStack() {
+		// Each part is an app of its own, as on the app order page.
+		var out []component
+		for _, c := range i.t.Components {
+			rec := i.all[c.Recipe]
+			title := c.Recipe
+			if rec != nil && rec.Title != "" {
+				title = rec.Title
+			}
+			out = append(out, component{Name: c.Name, Title: title, Role: kindApp, Recipe: rec,
+				Note: "Installed as an app of its own, with its own space, first-run setup, login and backups."})
+		}
+		return out
+	}
 	out := []component{{Name: "repository", Title: "Starter repository", Role: "repository",
 		Note: "The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed."}}
 	for _, c := range i.t.Components {
