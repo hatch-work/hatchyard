@@ -1,0 +1,163 @@
+recipe: 1
+name: twenty
+version: "2.67.0"
+revision: 1
+title: Twenty
+summary: A customer relationship manager for contacts, companies and deals, with custom fields, views, tasks, notes and workflows, with its data in Postgres and its job queue in Valkey.
+headline: Keep track of customers, contacts and deals
+search_terms: [Salesforce, HubSpot, crm]
+use_when: Your team wants one shared list of customers, contacts and sales deals, with notes and tasks, kept in your own workspace.
+tags: [crm, sales, contacts, customers, pipeline]
+category: project-management
+homepage: https://twenty.com
+# AGPL-3.0 for most of it; files marked as enterprise are under a
+# commercial licence and need a paid key. See README.md.
+license: AGPL-3.0-only
+maintainers: [hatch-work]
+source:
+  image: docker.io/twentycrm/twenty:v2.67.0@sha256:7e65ad8af74b3ede622595d68c180519ad3152054854a47bcefd2bfb7ce0fb29
+run:
+  user: 1000         # the image's own user
+  ports:
+    - { name: http, port: 3000, public: true }
+  volumes:
+    # Files attached to records, and pictures.
+    - { name: files, path: /app/packages/twenty-server/.local-storage, size: "${size.storage}" }
+  # Upstream runs the server and a background worker as two containers of
+  # the same image. Here they share one: the worker (emails, workflows,
+  # imports, the timeline) runs beside the server and is started again if
+  # it stops. The image's entrypoint runs migrations first, then this.
+  args: [sh, -c, "(while true; do node dist/queue-worker/queue-worker; echo 'worker stopped; starting it again in 5s'; sleep 5; done) & exec node dist/main"]
+  env:
+    NODE_PORT: "3000"
+    SERVER_URL: ${app.url}
+    STORAGE_TYPE: local
+    TELEMETRY_ENABLED: "false"
+    EMAIL_DRIVER: ${config.email_driver}
+config:
+  email_driver: { type: enum, values: [logger, smtp], default: logger, describe: "smtp sends email (invites, password resets) through the outgoing mail credential you bind; logger only writes them to the log." }
+secrets:
+  # Encrypts the secrets Twenty keeps, such as connected accounts' tokens.
+  - { name: encryption_key, length: 48, env: ENCRYPTION_KEY }
+  # Signs sessions (Twenty still reads it next to the key above).
+  - { name: app_secret, length: 48, env: APP_SECRET }
+needs:
+  - type: smtp
+    as: mail
+    optional: true
+    env: { EMAIL_SMTP_HOST: host, EMAIL_SMTP_PORT: port, EMAIL_SMTP_USER: username, EMAIL_SMTP_PASSWORD: password, EMAIL_FROM_ADDRESS: from }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env: { PG_DATABASE_URL: "${dep.db.url}" }
+  - recipe: valkey
+    as: queue
+    version: ">=8 <10"
+    size: inherit
+    env: { REDIS_URL: "${dep.queue.url}" }
+sizes:
+  # Server and worker together; upstream asks at least 2 GB.
+  small:  { cpu: "1", memory: 2Gi, storage: 5Gi }
+  medium: { cpu: "2", memory: 4Gi, storage: 20Gi }
+  large:  { cpu: "4", memory: 8Gi, storage: 50Gi }
+health:
+  http: { port: http, path: /healthz }
+  start: 600s        # the first start creates the database and runs every migration
+hosts:
+  - { port: http, prefix: crm }
+upgrade:
+  strategy: recreate
+  auto: none         # releases come several times a week and run migrations; read the notes
+  backup: true
+# First run, before the app gets its public address: Twenty lets anyone
+# sign up and make a workspace until the first one exists, then closes
+# sign-up. Make the admin and the workspace, then activate it. All requests
+# go to Twenty's GraphQL endpoint for accounts (/metadata). An error comes
+# back as 200 with no data, so each step captures a field that only a
+# success has; a missing field runs on_conflict.
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+  steps:
+    - name: create the admin
+      method: POST
+      path: /metadata
+      json:
+        query: "mutation($email: String!, $password: String!) { signUp(email: $email, password: $password) { tokens { accessOrWorkspaceAgnosticToken { token } } } }"
+        variables: { email: "${boot.admin_email}", password: "${boot.admin_password}" }
+      expect: 200
+      capture: { agnostic: data.signUp.tokens.accessOrWorkspaceAgnosticToken.token }
+    - name: create the workspace
+      method: POST
+      path: /metadata
+      headers: { Authorization: "Bearer ${boot.agnostic}" }
+      json:
+        query: "mutation($input: SignUpInNewWorkspaceInput) { signUpInNewWorkspace(input: $input) { loginToken { token } } }"
+        variables: { input: { displayName: "${app.name}" } }
+      expect: 200
+      capture: { login: data.signUpInNewWorkspace.loginToken.token }
+    - name: sign in to the workspace
+      method: POST
+      path: /metadata
+      json:
+        query: "mutation($loginToken: String!, $origin: String!) { getAuthTokensFromLoginToken(loginToken: $loginToken, origin: $origin) { tokens { accessOrWorkspaceAgnosticToken { token } } } }"
+        variables: { loginToken: "${boot.login}", origin: "${app.url}" }
+      expect: 200
+      capture: { access: data.getAuthTokensFromLoginToken.tokens.accessOrWorkspaceAgnosticToken.token }
+    - name: activate the workspace
+      method: POST
+      path: /metadata
+      headers: { Authorization: "Bearer ${boot.access}" }
+      json: { query: "mutation { activateWorkspace(data: {}) { id } }" }
+      expect: 200
+      capture: { workspace_id: data.activateWorkspace.id }
+  # A retry after the admin was made (sign-up answers "User already exists"):
+  # sign in with the same password and activate the workspace, which does
+  # nothing when it is active already.
+  on_conflict:
+    steps:
+      - name: sign in as the admin
+        method: POST
+        path: /metadata
+        json:
+          query: "mutation($email: String!, $password: String!, $origin: String!) { getLoginTokenFromCredentials(email: $email, password: $password, origin: $origin) { loginToken { token } } }"
+          variables: { email: "${boot.admin_email}", password: "${boot.admin_password}", origin: "${app.url}" }
+        expect: 200
+        capture: { login: data.getLoginTokenFromCredentials.loginToken.token }
+      - name: sign in to the workspace
+        method: POST
+        path: /metadata
+        json:
+          query: "mutation($loginToken: String!, $origin: String!) { getAuthTokensFromLoginToken(loginToken: $loginToken, origin: $origin) { tokens { accessOrWorkspaceAgnosticToken { token } } } }"
+          variables: { loginToken: "${boot.login}", origin: "${app.url}" }
+        expect: 200
+        capture: { access: data.getAuthTokensFromLoginToken.tokens.accessOrWorkspaceAgnosticToken.token }
+      - name: activate the workspace
+        method: POST
+        path: /metadata
+        headers: { Authorization: "Bearer ${boot.access}" }
+        json: { query: "mutation { activateWorkspace(data: {}) { id } }" }
+        expect: 200
+        capture: { workspace_id: data.activateWorkspace.id }
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.admin_password}
+# No token for the gateway yet; see the Tools section of README.md.
+tools: none
+update:
+  watch: github-releases
+  repo: twentyhq/twenty
+  # Releases are tagged twenty/v<version>; the SDK has its own tags.
+  tag: '^twenty/v(2\.\d+\.\d+)$'
+  image_tag: 'v{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Twenty logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/twenty" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/twentyhq/twenty
+  license: AGPL-3.0 (some features are paid, under a commercial licence)
+  docs_url: https://docs.twenty.com

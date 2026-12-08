@@ -1,0 +1,90 @@
+recipe: 1
+name: listmonk
+version: "6.2.0"
+revision: 1
+title: listmonk
+summary: A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
+headline: Send newsletters to your own mailing list
+search_terms: [Mailchimp, newsletter, mailing list]
+use_when: You want to collect subscribers and send them newsletters and announcements, keeping the list in your own workspace.
+tags: [newsletter, email, mailing-list, campaigns, marketing]
+category: email
+homepage: https://listmonk.app
+license: AGPL-3.0-only
+maintainers: [hatch-work]
+source:
+  image: docker.io/listmonk/listmonk:v6.2.0@sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286
+run:
+  # The image has no user of its own. Its entrypoint switches user only
+  # when started as root; started as any other uid it runs the program
+  # directly (its chown of /listmonk fails with a warning, which is fine).
+  user: 1000
+  readOnlyRoot: true # it writes only uploads and, during imports, /tmp
+  ports:
+    - { name: http, port: 9000, public: true }
+  volumes:
+    # Images and files you upload for campaigns.
+    - { name: uploads, path: /listmonk/uploads, size: "${size.storage}" }
+  # Upstream's own docker-compose.yml command: create the tables on the
+  # first start (and the admin, from the settings below), apply upgrades,
+  # then serve. --idempotent skips the install once the tables exist.
+  args: [sh, -c, "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && exec ./listmonk --config ''"]
+  env:
+    LISTMONK_app__address: "0.0.0.0:9000"
+    LISTMONK_db__ssl_mode: disable
+    LISTMONK_db__max_open: "25"
+    LISTMONK_db__max_idle: "25"
+    LISTMONK_db__max_lifetime: "300s"
+    TZ: ${config.timezone}
+config:
+  timezone:       { type: string, default: "Etc/UTC", pattern: "[A-Za-z0-9_+/-]{1,64}", describe: "Your time zone, such as Europe/Berlin." }
+  admin_user:     { type: string, default: admin, pattern: "[a-zA-Z0-9_.@-]{3,64}", env: LISTMONK_ADMIN_USER, describe: "The admin's user name, made at the first start." }
+  # listmonk makes the admin from these before it first serves a page, so
+  # its open first-run setup page never appears. It reads them only on
+  # that first start.
+  admin_password: { type: string, secret: true, pattern: ".{12,128}", env: LISTMONK_ADMIN_PASSWORD, describe: "The admin's password, at least 12 characters. Used only at the first start; change it later in listmonk." }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env:
+      LISTMONK_db__host: ${dep.db.host}
+      LISTMONK_db__port: ${dep.db.port}
+      LISTMONK_db__user: ${dep.db.user}
+      LISTMONK_db__password: ${dep.db.password}
+      LISTMONK_db__database: ${dep.db.database}
+sizes:
+  # listmonk itself is small; sending to a big list uses more.
+  small:  { cpu: 250m, memory: 256Mi, storage: 2Gi }
+  medium: { cpu: 500m, memory: 512Mi, storage: 10Gi }
+  large:  { cpu: "1",  memory: 1Gi,   storage: 30Gi }
+health:
+  http: { port: http, path: /health }   # public; answers once the database is reachable
+  start: 120s        # the first start creates the tables
+hosts:
+  - { port: http, prefix: lists }
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# No bootstrap: the admin is made at the first start from the user name and
+# password you chose at install, before the program serves anything, so
+# there is no open setup page to protect. listmonk's API accepts only API
+# users' tokens, which it shows nowhere a request could read, so the
+# gateway gets no token. Mail settings and the public address live in
+# listmonk's database and are set on its Settings page (see README.md);
+# listmonk ignores variables for them.
+tools: none
+update:
+  watch: github-releases
+  repo: knadh/listmonk
+  # The 6 line only; 7 is in beta.
+  tag: '^v(6\.\d+\.\d+)$'
+  image_tag: 'v{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the listmonk logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/listmonk" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/knadh/listmonk
+  docs_url: https://listmonk.app/docs/

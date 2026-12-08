@@ -1,0 +1,81 @@
+recipe: 1
+name: langflow
+version: "1.13.5"
+revision: 1
+title: Langflow
+summary: A visual builder for AI agents and flows, where you connect models, prompts, tools and your data as blocks, then run them from its API, with its data in Postgres.
+headline: Build AI agents and chatbots by connecting blocks
+search_terms: [ai agent builder, rag, llm workflow]
+use_when: You want to design an AI assistant or agent that uses your own data and tools, try it in a playground, then call it from your apps.
+tags: [ai, agents, llm, rag, workflows, low-code]
+category: ai
+homepage: https://www.langflow.org
+license: MIT
+maintainers: [hatch-work]
+source:
+  image: docker.io/langflowai/langflow:1.13.5@sha256:9d27b8a0020b9220185abf1d521213616d0aef8fae6cc79dafbcd0fa93fead9e
+run:
+  user: 1000         # the image's own user ("user", uid 1000)
+  ports:
+    - { name: http, port: 7860, public: true }
+  volumes:
+    # HOME: Langflow's config folder (its key files), uploaded files and
+    # knowledge bases.
+    - { name: data, path: /app/data, size: "${size.storage}" }
+  env:
+    LANGFLOW_HOST: 0.0.0.0
+    LANGFLOW_PORT: "7860"
+    LANGFLOW_WORKERS: "1"          # more than one needs a separate job queue
+    LANGFLOW_AUTO_LOGIN: "false"
+    # Only the superuser below; no one may sign up, and no command-line
+    # superuser creation inside the pod.
+    LANGFLOW_SUPERUSER: ${config.admin_user}
+    LANGFLOW_ENABLE_SIGNUP: "false"
+    LANGFLOW_NEW_USER_IS_ACTIVE: "false"
+    LANGFLOW_ENABLE_SUPERUSER_CLI: "false"
+    LANGFLOW_CORS_ORIGINS: ${app.url}
+    LANGFLOW_DO_NOT_TRACK: "true"
+    LANGFLOW_DATABASE_URL: postgresql://${dep.db.user}:${dep.db.password}@${dep.db.host}:${dep.db.port}/${dep.db.database}
+config:
+  admin_user:     { type: string, default: admin, pattern: "[a-z][a-z0-9_.-]{2,63}", describe: "The superuser's name, made at the first start." }
+  # Langflow makes the superuser from these at its first start, before it
+  # serves anything, and never changes an existing user's password from it.
+  admin_password: { type: string, secret: true, pattern: ".{12,128}", env: LANGFLOW_SUPERUSER_PASSWORD, describe: "The superuser's password, at least 12 characters. Used only at the first start; change it later in Langflow." }
+secrets:
+  # Encrypts the keys you save in Langflow, and signs sessions.
+  - { name: secret_key, length: 48, env: LANGFLOW_SECRET_KEY }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"     # Langflow needs 15 or later
+    size: inherit
+sizes:
+  # Flows run in this container; upstream asks at least 1 CPU and 2 GB.
+  small:  { cpu: "1", memory: 2Gi, storage: 5Gi }
+  medium: { cpu: "2", memory: 4Gi, storage: 20Gi }
+  large:  { cpu: "4", memory: 8Gi, storage: 50Gi }
+health:
+  # Checks the database too; /health can answer before Langflow is up.
+  http: { port: http, path: /health_check }
+  start: 300s        # the first start runs migrations and loads the starter projects
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# No bootstrap: Langflow makes the superuser at its first start from the
+# name and password you chose at install, and sign-up is off, so there is no
+# open page to protect.
+# No tools yet: Langflow's sign-in takes a form, not JSON, so the bootstrap
+# cannot make an API key for the gateway; see README.md.
+tools: none
+update:
+  watch: github-releases
+  repo: langflow-ai/langflow
+  tag: '^v(1\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Langflow logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/langflow" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/langflow-ai/langflow
+  docs_url: https://docs.langflow.org

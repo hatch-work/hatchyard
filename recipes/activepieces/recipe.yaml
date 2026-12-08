@@ -1,0 +1,132 @@
+recipe: 1
+name: activepieces
+version: "0.94.0-hotfix.1"
+revision: 1
+title: Activepieces
+summary: A no-code automation builder with hundreds of ready-made connectors, AI steps and webhooks, with its data in Postgres and its job queue in Valkey.
+headline: Automate tasks across your apps, no code needed
+search_terms: [Zapier, workflow automation, no-code automation]
+use_when: You want routine work between your apps, such as saving form answers to a sheet and posting a message, to run on its own, built by clicking.
+tags: [automation, workflows, no-code, webhooks, integrations, ai]
+category: automation
+homepage: https://www.activepieces.com
+# MIT for the community edition this recipe runs; the enterprise features
+# in the same repository are under a commercial licence. See README.md.
+license: MIT
+maintainers: [hatch-work]
+source:
+  # The release's hotfix build. The update bot follows plain releases
+  # (0.95.0 and later); a later hotfix of this release is pinned by hand.
+  image: ghcr.io/activepieces/activepieces:0.94.0-hotfix.1@sha256:a5c27a6de7f3de4ba0192f43a0e6860f83254fb43b2bf5ab83965c44cc97d132
+run:
+  # The image sets no user. Upstream's own OpenShift setup runs it as a
+  # non-root user with every capability dropped, on port 8080.
+  user: 1000
+  ports:
+    - { name: http, port: 8080, public: true }
+  volumes:
+    # Downloaded connectors and built code steps; it fills again if lost.
+    - { name: cache, path: /usr/src/app/cache, size: 5Gi }
+  tmp: [/home/activepieces]
+  env:
+    AP_PORT: "8080"
+    AP_FRONTEND_URL: ${app.url}
+    AP_EDITION: ce               # the MIT community edition
+    AP_ENVIRONMENT: prod
+    AP_CONTAINER_TYPE: WORKER_AND_APP
+    AP_CACHE_BASE_PATH: /usr/src/app/cache
+    HOME: /home/activepieces
+    # Code steps run in V8 isolates: no privileges needed, no npm packages
+    # and no network from inside a code step. See README.md.
+    AP_EXECUTION_MODE: SANDBOX_CODE_ONLY
+    AP_WORKER_CONCURRENCY: ${config.concurrency}
+    AP_REUSE_SANDBOX: "true"
+    AP_PREWARM_CACHE_ON_STARTUP: "false"
+    AP_TELEMETRY_ENABLED: "false"
+    AP_DB_TYPE: POSTGRES
+    AP_REDIS_TYPE: STANDALONE
+config:
+  concurrency: { type: int, default: 1, min: 1, max: 8, describe: "How many flow runs it works on at once. Each one can use up to 1 GB of memory, so raise it only with a bigger size." }
+secrets:
+  # Exactly 32 letters and digits, as Activepieces asks.
+  - { name: encryption_key, length: 32, env: AP_ENCRYPTION_KEY }
+  - { name: jwt_secret, length: 64, env: AP_JWT_SECRET }
+requires:
+  - recipe: pgvector
+    as: db
+    version: ">=0.8 <1"
+    size: inherit
+    env:
+      AP_POSTGRES_HOST: ${dep.db.host}
+      AP_POSTGRES_PORT: ${dep.db.port}
+      AP_POSTGRES_DATABASE: ${dep.db.database}
+      AP_POSTGRES_USERNAME: ${dep.db.user}
+      AP_POSTGRES_PASSWORD: ${dep.db.password}
+  - recipe: valkey
+    as: queue
+    version: ">=8 <10"
+    size: inherit
+    env:
+      AP_REDIS_HOST: ${dep.queue.host}
+      AP_REDIS_PORT: ${dep.queue.port}
+      AP_REDIS_PASSWORD: ${dep.queue.password}
+sizes:
+  # The app and one worker share this container. Upstream asks 1 CPU and
+  # 1 GB for the app and 0.5 CPU and 1 GB per running flow.
+  small:  { cpu: "1", memory: 2Gi }
+  medium: { cpu: "2", memory: 4Gi, config: { concurrency: "2" } }
+  large:  { cpu: "4", memory: 8Gi, config: { concurrency: "4" } }
+health:
+  http: { port: http, path: /api/v1/health }   # public; checks the database
+  start: 300s        # the first start runs the database migrations
+hosts:
+  - { port: http, prefix: automate }
+upgrade:
+  strategy: recreate
+  auto: none         # 0.x releases can change flows; read the release notes
+  backup: true
+# First run: make the first user before the app gets its public address.
+# On an empty install the first sign-up becomes the platform owner; after
+# that, sign-up needs an invitation (403). The web page asks for a capital
+# letter, a digit and a symbol, so the generated letters and digits get a
+# fixed "Ap7!" in front (pw_prefix).
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+    pw_prefix: { value: "Ap7!" }
+  steps:
+    - name: create the owner
+      method: POST
+      path: /api/v1/authentication/sign-up
+      json: { email: "${boot.admin_email}", password: "${boot.pw_prefix}${boot.admin_password}", firstName: Admin, lastName: Owner, trackEvents: false, newsLetter: false }
+      expect: 200
+      capture: { owner_id: id, platform_id: platformId }
+  # A retry after the owner was made (sign-up answers 403 or 409): sign in
+  # with the same password.
+  on_conflict:
+    steps:
+      - name: sign in as the owner
+        method: POST
+        path: /api/v1/authentication/sign-in
+        json: { email: "${boot.admin_email}", password: "${boot.pw_prefix}${boot.admin_password}" }
+        expect: 200
+        capture: { owner_id: id, platform_id: platformId }
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.pw_prefix}${boot.admin_password}
+# API keys are a paid feature, so the gateway gets no token; see README.md.
+tools: none
+update:
+  watch: github-releases
+  repo: activepieces/activepieces
+  tag: '^(0\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Activepieces logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/activepieces" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/activepieces/activepieces
+  license: MIT (community edition; some features are paid, under a commercial licence)
+  docs_url: https://www.activepieces.com/docs

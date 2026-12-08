@@ -1,0 +1,74 @@
+recipe: 1
+name: pgvector
+version: "0.8.7"
+revision: 1
+title: PostgreSQL with vector search
+summary: The PostgreSQL 17 database with the pgvector extension for similarity search, for apps that require one. Not reachable from the internet.
+headline: A private database with vector search for your apps
+search_terms: [pgvector, vector database]
+use_when: An app you run needs its own PostgreSQL database with vector search, such as for AI features that find similar text.
+tags: [database, sql, postgresql, vector-search]
+category: database
+homepage: https://github.com/pgvector/pgvector
+license: PostgreSQL
+maintainers: [hatch-work]
+source:
+  # The pgvector project's own image: the official postgres:17 image with
+  # the extension built in. Version is pgvector's; PostgreSQL is 17.
+  image: docker.io/pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+run:
+  user: 999          # the image's postgres user
+  readOnlyRoot: true
+  tmp: [/var/run/postgresql]
+  ports:
+    - { name: postgres, port: 5432 }
+  volumes:
+    - { name: data, path: /var/lib/postgresql/data, size: "${size.storage}" }
+  env:
+    POSTGRES_USER: ${config.user}
+    POSTGRES_DB: ${config.database}
+    PGDATA: /var/lib/postgresql/data/pgdata   # a subfolder: the volume root may hold lost+found
+config:
+  # The patterns keep these safe inside the url export.
+  user:     { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,62}", describe: "The database user apps connect as. It owns the database, so the app can turn on the vector extension itself." }
+  database: { type: string, default: app, pattern: "[a-z_][a-z0-9_]{0,62}", describe: "The database created on first start." }
+secrets:
+  - { name: password, length: 32, env: POSTGRES_PASSWORD }
+sizes:
+  small:  { cpu: 250m, memory: 512Mi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 1Gi,   storage: 10Gi }
+  large:  { cpu: "2",  memory: 4Gi,   storage: 50Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "5432"
+  user: ${config.user}
+  password: ${secret.password}
+  database: ${config.database}
+  url: postgres://${config.user}:${secret.password}@${app.name}.${app.namespace}.svc:5432/${config.database}?sslmode=disable
+health:
+  tcp: { port: postgres }
+  start: 60s
+upgrade:
+  strategy: recreate
+  auto: none         # a new PostgreSQL major version needs a dump and restore
+  backup: true
+backup:
+  # As the postgres recipe: a dump over the local socket, where the image
+  # trusts local connections; the variables are the container's own.
+  hook:
+    command: [sh, -c, 'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"']
+    restore: [sh, -c, 'exec pg_restore --clean --if-exists --no-owner --single-transaction --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"']
+    name: postgres.dump
+tools: none
+# pgvector publishes git tags, not GitHub releases, so the image's tags are
+# the releases. PostgreSQL 17 only.
+update:
+  watch: registry-tags
+  tag: '^(0\.\d+\.\d+)-pg17$'
+  image_tag: '{version}-pg17'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/pgvector" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/pgvector/pgvector
+  docs_url: https://github.com/pgvector/pgvector#getting-started

@@ -1,0 +1,120 @@
+recipe: 1
+name: anythingllm
+version: "1.20.0"
+revision: 1
+title: AnythingLLM
+summary: A private AI workspace that answers questions from your own documents and websites, with chat, agents and per-workspace document sets, using the AI model you choose.
+headline: Ask questions about your own documents
+search_terms: [chat with pdf, private ai, rag]
+use_when: You want an AI chat that reads your files and notes and answers from them, with the documents kept in your own workspace.
+tags: [ai, documents, chat, knowledge-base, llm]
+category: ai
+homepage: https://anythingllm.com
+license: MIT
+maintainers: [hatch-work]
+source:
+  image: docker.io/mintplexlabs/anythingllm:1.20.0@sha256:3e2b7bc8eb0f73a130fc575f1372bd4e7189e399a63c037497fc183c141fc0ae
+run:
+  user: 1000         # the image's anythingllm user
+  ports:
+    - { name: http, port: 3001, public: true }
+  volumes:
+    # Its database (SQLite), your documents, their vectors and the local
+    # embedding model it downloads.
+    - { name: storage, path: /app/server/storage, size: "${size.storage}" }
+  # AnythingLLM saves the settings you change in the app (model provider,
+  # keys) to /app/server/.env, outside its storage. Link that file into the
+  # volume first, so the settings survive a restart, then start the image's
+  # own entrypoint.
+  command: [/bin/bash, -c, "ln -sf /app/server/storage/.env /app/server/.env && exec /bin/bash /usr/local/bin/docker-entrypoint.sh"]
+  env:
+    SERVER_PORT: "3001"
+    STORAGE_DIR: /app/server/storage
+    DISABLE_TELEMETRY: "true"
+secrets:
+  # Signs sessions; set here so the app does not make and lose its own.
+  - { name: jwt_secret, length: 48, env: JWT_SECRET }
+  # Encrypt the keys you save in the app.
+  - { name: sig_key, length: 48, env: SIG_KEY }
+  - { name: sig_salt, length: 48, env: SIG_SALT }
+needs:
+  # Optional: bind a key, or choose any provider and enter its key in the
+  # app's settings after install. A bound key wins over one typed in the app.
+  - type: openai.api_key
+    as: openai
+    optional: true
+    env: { OPEN_AI_KEY: key }
+sizes:
+  # The local embedding model runs in this container.
+  small:  { cpu: "1", memory: 2Gi, storage: 10Gi }
+  medium: { cpu: "2", memory: 4Gi, storage: 30Gi }
+  large:  { cpu: "4", memory: 8Gi, storage: 100Gi }
+health:
+  http: { port: http, path: /api/ping }
+  start: 300s        # the first start runs the database migrations
+upgrade:
+  strategy: recreate
+  auto: patch
+  backup: true
+# First run: AnythingLLM starts in single-user mode with no password, open
+# to whoever reaches it. Before the app gets its public address, switch it
+# to multi-user mode with a generated admin, sign in and make an API key.
+# Once multi-user mode is on, the switch answers 401 without a session, so a
+# retry signs in instead. A failed sign-in answers 200 with a null token,
+# which the capture refuses.
+bootstrap:
+  port: http
+  generate:
+    admin_password: { length: 24 }
+  steps:
+    - name: turn on multi-user mode with the admin
+      method: POST
+      path: /api/system/enable-multi-user
+      json: { username: admin, password: "${boot.admin_password}" }
+      expect: 200
+    - name: sign in as the admin
+      method: POST
+      path: /api/request-token
+      json: { username: admin, password: "${boot.admin_password}" }
+      expect: 200
+      capture: { session: token, admin_id: user.id }
+    - name: create an API key
+      method: POST
+      path: /api/admin/generate-api-key
+      headers: { Authorization: "Bearer ${boot.session}" }
+      json: { name: hatchyard }
+      expect: 200
+      capture: { key: apiKey.secret }
+  on_conflict:
+    steps:
+      - name: sign in as the admin
+        method: POST
+        path: /api/request-token
+        json: { username: admin, password: "${boot.admin_password}" }
+        expect: 200
+        capture: { session: token, admin_id: user.id }
+      - name: create an API key
+        method: POST
+        path: /api/admin/generate-api-key
+        headers: { Authorization: "Bearer ${boot.session}" }
+        json: { name: hatchyard }
+        expect: 200
+        capture: { key: apiKey.secret }
+  outputs:
+    admin_username: admin
+    admin_password: ${boot.admin_password}
+    api_token: ${boot.key}
+# Its API description is only embedded in its docs page, without operation
+# names, so there is nothing to import yet; see README.md.
+tools: none
+update:
+  watch: github-releases
+  repo: Mintplex-Labs/anything-llm
+  tag: '^v(1\.\d+\.\d+)$'
+  image_tag: '{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the AnythingLLM logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/anythingllm" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/Mintplex-Labs/anything-llm
+  docs_url: https://docs.anythingllm.com
