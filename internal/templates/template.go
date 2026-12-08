@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/upstream"
 )
 
 // Format is the template format version this package reads.
@@ -80,6 +81,11 @@ type Template struct {
 	AI          AI                `yaml:"ai"`
 	// Upgrade is what to know before moving to this revision.
 	Upgrade Upgrade `yaml:"upgrade"`
+	// Update is where the update bot watches for new releases of the
+	// starter's base images (docs/catalog-updates.md). The bot moves the
+	// images and raises the template's revision; the template's own
+	// version stays.
+	Update *upstream.Update `yaml:"update"`
 
 	// WiringOrder is the wiring keys in file order.
 	WiringOrder []string `yaml:"-"`

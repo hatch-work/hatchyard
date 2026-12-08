@@ -217,62 +217,87 @@ func allowedHost(host, registry string) bool {
 	return false
 }
 
-// Resolve returns image pinned by digest: host/repo:tag@sha256:....
-func (r Registry) Resolve(ctx context.Context, image string) (string, error) {
+// repoPath checks image's registry, repository and tag, and returns the
+// registry's API host, the repository and tag, and the repository's API
+// base URL (https://<api>/v2/<repo>).
+func (r Registry) repoPath(image string) (api, repo, tag, base string, err error) {
 	host, repo, tag := SplitImage(image)
 	api, ok := PublicRegistries[host]
 	if !ok {
-		return "", fmt.Errorf("%s is not a public registry the importer asks; pin the image by hand", host)
-	}
-	for _, part := range strings.Split(repo, "/") {
-		if !repoPartRe.MatchString(part) {
-			return "", fmt.Errorf("%q is not a repository name", repo)
-		}
-	}
-	if !tagRe.MatchString(tag) {
-		return "", fmt.Errorf("%q is not a tag", tag)
-	}
-	base := "https://" + api
-	if r.Base != nil {
-		base = r.Base(host)
+		return "", "", "", "", fmt.Errorf("%s is not a public registry the importer asks; pin the image by hand", host)
 	}
 	escaped := make([]string, 0, 4)
 	for _, part := range strings.Split(repo, "/") {
+		if !repoPartRe.MatchString(part) {
+			return "", "", "", "", fmt.Errorf("%q is not a repository name", repo)
+		}
 		escaped = append(escaped, url.PathEscape(part))
 	}
-	u := fmt.Sprintf("%s/v2/%s/manifests/%s", base, strings.Join(escaped, "/"), url.PathEscape(tag))
-	client := r.client()
-	ctx, cancel := context.WithTimeout(ctx, 2*registryTimeout)
-	defer cancel()
-	head := func(token string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+	if !tagRe.MatchString(tag) {
+		return "", "", "", "", fmt.Errorf("%q is not a tag", tag)
+	}
+	root := "https://" + api
+	if r.Base != nil {
+		root = r.Base(host)
+	}
+	return api, repo, tag, root + "/v2/" + strings.Join(escaped, "/"), nil
+}
+
+// ask sends one request to the registry, with an anonymous pull token when
+// the registry answers 401, and reads at most limit bytes of the answer.
+// A body longer than limit is an error, never cut short silently.
+func (r Registry) ask(ctx context.Context, client *http.Client, method, u, accept, api, repo string, limit int64) (*http.Response, []byte, error) {
+	send := func(token string) (*http.Response, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, method, u, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		req.Header.Set("Accept", manifestTypes)
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		resp.Body.Close()
-		return resp, nil
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		if int64(len(body)) > limit {
+			return nil, nil, fmt.Errorf("the registry's answer is larger than %d bytes; refusing to read it", limit)
+		}
+		return resp, body, nil
 	}
-	resp, err := head("")
+	resp, body, err := send("")
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		token, err := r.token(ctx, client, resp.Header.Get("Www-Authenticate"), api, repo)
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
-		if resp, err = head(token); err != nil {
-			return "", err
-		}
+		return send(token)
+	}
+	return resp, body, nil
+}
+
+// Resolve returns image pinned by digest: host/repo:tag@sha256:....
+func (r Registry) Resolve(ctx context.Context, image string) (string, error) {
+	host, _, _ := SplitImage(image)
+	api, repo, tag, base, err := r.repoPath(image)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*registryTimeout)
+	defer cancel()
+	resp, _, err := r.ask(ctx, r.client(), http.MethodHead, base+"/manifests/"+url.PathEscape(tag), manifestTypes, api, repo, 4<<10)
+	if err != nil {
+		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("the registry answered %s for %s", resp.Status, image)
@@ -282,6 +307,135 @@ func (r Registry) Resolve(ctx context.Context, image string) (string, error) {
 		return "", fmt.Errorf("the registry gave no digest for %s", image)
 	}
 	return fmt.Sprintf("%s/%s:%s@%s", host, repo, tag, d), nil
+}
+
+// Caps on the update bot's registry reads.
+const (
+	maxTagsPage     = 2 << 20 // bytes in one page of tags
+	maxTagsPages    = 20
+	maxTags         = 50000
+	maxManifestBody = 1 << 20
+)
+
+// Tags lists the tags of image's repository (any tag in image is
+// ignored), following the registry's next-page links on the same host, at
+// most 20 pages and 50000 tags.
+func (r Registry) Tags(ctx context.Context, image string) ([]string, error) {
+	api, repo, _, base, err := r.repoPath(image)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*registryTimeout)
+	defer cancel()
+	client := r.client()
+	next, err := url.Parse(base + "/tags/list?n=1000")
+	if err != nil {
+		return nil, err
+	}
+	var tags []string
+	for page := 0; next != nil; page++ {
+		if page == maxTagsPages {
+			return nil, fmt.Errorf("%s has more than %d pages of tags; refusing to read more", image, maxTagsPages)
+		}
+		resp, body, err := r.ask(ctx, client, http.MethodGet, next.String(), "application/json", api, repo, maxTagsPage)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("the registry answered %s for the tags of %s", resp.Status, image)
+		}
+		var list struct {
+			Tags []string `json:"tags"`
+		}
+		if err := json.Unmarshal(body, &list); err != nil {
+			return nil, fmt.Errorf("the registry's list of tags for %s is not readable: %w", image, err)
+		}
+		tags = append(tags, list.Tags...)
+		if len(tags) > maxTags {
+			return nil, fmt.Errorf("%s has more than %d tags; refusing to read more", image, maxTags)
+		}
+		next, err = nextPage(next, resp.Header.Get("Link"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return tags, nil
+}
+
+var linkRe = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="?next"?`)
+
+// nextPage is the next-page link of a tags answer, or nil. It must stay on
+// the same scheme and host as the page it came from.
+func nextPage(cur *url.URL, link string) (*url.URL, error) {
+	m := linkRe.FindStringSubmatch(link)
+	if m == nil {
+		return nil, nil
+	}
+	u, err := cur.Parse(m[1])
+	if err != nil || u.Scheme != cur.Scheme || u.Host != cur.Host || u.User != nil {
+		return nil, fmt.Errorf("the registry's next page of tags is on another host; refusing to follow it")
+	}
+	return u, nil
+}
+
+// createdKey is the OCI annotation for when an image was built.
+const createdKey = "org.opencontainers.image.created"
+
+// Created is when the image at image's tag was built, from the
+// org.opencontainers.image.created annotation of its manifest or, for a
+// multi-platform image, of the newest platform manifest its index names.
+// ok is false when the registry gives no such date.
+func (r Registry) Created(ctx context.Context, image string) (created time.Time, ok bool, err error) {
+	api, repo, tag, base, err := r.repoPath(image)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*registryTimeout)
+	defer cancel()
+	resp, body, err := r.ask(ctx, r.client(), http.MethodGet, base+"/manifests/"+url.PathEscape(tag), manifestTypes, api, repo, maxManifestBody)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return time.Time{}, false, fmt.Errorf("the registry answered %s for %s", resp.Status, image)
+	}
+	var m struct {
+		Annotations map[string]string `json:"annotations"`
+		Manifests   []struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"manifests"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return time.Time{}, false, fmt.Errorf("the registry's manifest for %s is not readable: %w", image, err)
+	}
+	dates := []string{m.Annotations[createdKey]}
+	for _, d := range m.Manifests {
+		dates = append(dates, d.Annotations[createdKey])
+	}
+	for _, d := range dates {
+		t, err := time.Parse(time.RFC3339, d)
+		if err == nil && t.After(created) {
+			created, ok = t, true
+		}
+	}
+	return created, ok, nil
+}
+
+// PublicClient is an HTTP client for lookups outside the registries, such
+// as GitHub's release API: every connection is checked at dial time by
+// publicDial (public addresses only, no proxy), and a redirect is followed
+// only over https to a host allow accepts, at most 3 times.
+func PublicClient(timeout time.Duration, allow func(host string) bool) *http.Client {
+	return &http.Client{
+		Transport: publicTransport(timeout),
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL.Scheme != "https" || req.URL.User != nil || !allow(req.URL.Hostname()) {
+				return errors.New("the server redirected off https or to a host hatchyard does not ask")
+			}
+			return nil
+		},
+	}
 }
 
 var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)

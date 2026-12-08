@@ -178,6 +178,9 @@ Some hosts belong to Hatchyard and no recipe or app may take them: `yard` (the g
 ### `upgrade`
 `strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own. `notes` (optional, at most 300 characters) says in plain words what to do before upgrading to this revision, such as taking a backup; the console shows an update with notes as "read before you upgrade".
 
+### `update`
+Optional: where the update bot watches for upstream releases, so it can open a pull request with the new version and digest. For example `update: { watch: github-releases, repo: louislam/uptime-kuma, tag: '^v?(2\.\d+\.\d+)$' }`; the bot then moves `source.image`. See [Catalog updates](catalog-updates.md) for every field.
+
 ### `tools`
 `none`, or `openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.<name> }, include: [] }` to offer the app's API to AI agents through the Hatchyard gateway. `from` may also be `output.<name>`, a token the app's bootstrap made (below); the gateway keeps it for the app's tools. Recorded now; imported in a later release.
 
@@ -303,6 +306,7 @@ So the format has no field for privileged mode, host paths, host networking, cap
 - [ ] You ran it: `hatchyard recipe render` looks right, and the app comes up on a test stack.
 - [ ] `listing` has an icon that passes `recipe check`, a publisher, links, and an `ASSETS.md` with each file's source and licence.
 - [ ] `headline`, `use_when`, `category` and `tags` help someone who does not know the project; no other company's brand name appears in any shown text.
+- [ ] `update:` is filled in, so the update bot can watch for new releases ([Catalog updates](catalog-updates.md)).
 - [ ] `README.md` says what the app is, what the user must do after install (first admin account, for example) and anything surprising.
 
 ## How recipes are reviewed

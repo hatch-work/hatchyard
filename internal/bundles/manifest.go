@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/upstream"
 	"gopkg.in/yaml.v3"
 )
 
@@ -55,6 +56,9 @@ type Manifest struct {
 	// Backup is how the tool's data is backed up; nil means it keeps
 	// nothing worth a backup.
 	Backup *BackupSpec `yaml:"backup"`
+	// Update is where the update bot watches for upstream releases
+	// (docs/catalog-updates.md); nil when nobody watches.
+	Update *upstream.Update `yaml:"update"`
 }
 
 // BackupSpec says how a platform tool's data is backed up: a dump from a

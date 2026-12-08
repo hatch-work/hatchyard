@@ -259,6 +259,37 @@
       }
     },
     "bootstrap": { "$ref": "#/$defs/bootstrap" },
+    "update": {
+      "description": "Where the update bot watches for upstream releases, and which pinned images it moves. See docs/catalog-updates.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["watch", "tag"],
+      "properties": {
+        "watch": { "enum": ["github-releases", "registry-tags"] },
+        "repo": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "minLength": 1 },
+        "image_tag": { "type": "string", "minLength": 1 },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "image"],
+            "properties": {
+              "file": { "type": "string", "minLength": 1 },
+              "image": { "type": "string", "minLength": 1 },
+              "tag": { "type": "string", "minLength": 1 },
+              "digest_tag": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "chart": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "app_version": { "type": "string", "minLength": 1 } }
+        }
+      }
+    },
     "tools": {
       "oneOf": [
         { "const": "none" },

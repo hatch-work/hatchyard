@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/upstream"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -57,6 +58,7 @@ const (
 	RuleBackup            = "backup"
 	RuleWords             = "words"
 	RuleCategory          = "category"
+	RuleUpdate            = "update"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -151,6 +153,24 @@ func (p *parser) checkRules(r *Recipe) {
 	p.checkTools(r)
 	p.checkListing(r)
 	p.checkBootstrap(r)
+	p.checkUpdate(r)
+}
+
+// checkUpdate checks the update: block the update bot reads.
+func (p *parser) checkUpdate(r *Recipe) {
+	u := r.Update
+	if u == nil {
+		return
+	}
+	for _, pr := range upstream.Check(u) {
+		p.at(RuleUpdate, pr.Msg, append([]string{"update"}, pr.Loc...)...)
+	}
+	if u.Chart != nil {
+		p.at(RuleUpdate, "chart is for bundles installed with Helm; a recipe moves its image", "update", "chart")
+	}
+	if len(u.Images) == 0 && r.Source.Image == "" {
+		p.at(RuleUpdate, "this recipe builds its own image, so update needs images: the base images to move, such as the FROM line of its Dockerfile", "update")
+	}
 }
 
 func (p *parser) checkListing(r *Recipe) {

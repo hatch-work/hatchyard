@@ -122,6 +122,12 @@ cosign verify ghcr.io/hatch-work/hatchyard-console@<digest> \
 
 Each `<digest>` looks like `sha256:` followed by 64 hex characters.
 
+## Catalog updates
+
+The `catalog-bump` workflow opens a pull request each week for every shipped
+recipe and bundle with a new upstream release. Review and merge them before a
+release; see [Catalog updates](catalog-updates.md) for what to check.
+
 ## The Jenkins image
 
 The Jenkins bundle runs its own image, `ghcr.io/hatch-work/hatchyard-jenkins`,

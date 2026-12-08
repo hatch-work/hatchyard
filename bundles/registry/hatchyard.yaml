@@ -48,3 +48,14 @@ backup:
   files:
     claim: data-registry-0
     user: 1000
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. The 3.x line: version 3 changed the settings
+# file, so a new major version is moved by hand.
+update:
+  watch: github-releases
+  repo: distribution/distribution
+  tag: '^v(3\.\d+\.\d+)$'
+  images:
+    - file: registry.yaml
+      image: docker.io/library/registry

@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/upstream"
 	"gopkg.in/yaml.v3"
 )
 
@@ -77,6 +78,9 @@ type Recipe struct {
 	// Bootstrap is the app's first-run setup (bootstrap.go); nil when the
 	// app has none.
 	Bootstrap *Bootstrap `yaml:"bootstrap"`
+	// Update is where the update bot watches for upstream releases
+	// (docs/catalog-updates.md); nil when nobody watches.
+	Update *upstream.Update `yaml:"update"`
 
 	// file and root are where the recipe was read from, for violations
 	// found after Parse (CheckCatalog).

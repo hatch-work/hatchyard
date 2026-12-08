@@ -63,3 +63,11 @@ listing:
   verified: true     # the official image, its own non-root user, a read-only root
   source_url: https://github.com/postgres/postgres
   docs_url: https://www.postgresql.org/docs/17/
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. Postgres publishes no GitHub releases, so the
+# official image's tags are the releases. The 17 line only: a new major
+# version needs a dump and restore (upgrade.auto: none), done by hand.
+update:
+  watch: registry-tags
+  tag: '^(17\.\d+)$'

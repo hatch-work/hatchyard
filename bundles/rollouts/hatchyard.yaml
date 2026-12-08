@@ -26,3 +26,17 @@ secrets: []
 
 # A controller with no web address: Helm waits for it to be ready.
 internal: true
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. It moves the controller image in values.yaml
+# and the chart, to the newest chart that ships the release.
+update:
+  watch: github-releases
+  repo: argoproj/argo-rollouts
+  tag: '^v(\d+\.\d+\.\d+)$'
+  image_tag: 'v{version}'
+  images:
+    - file: values.yaml
+      image: quay.io/argoproj/argo-rollouts
+  chart:
+    app_version: 'v{version}'

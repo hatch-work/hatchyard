@@ -57,3 +57,10 @@ listing:
   verified: false    # runs as root, so it cannot be verified
   source_url: https://github.com/louislam/uptime-kuma
   docs_url: https://github.com/louislam/uptime-kuma/wiki
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. The 2.x line; it moves source.image above.
+update:
+  watch: github-releases
+  repo: louislam/uptime-kuma
+  tag: '^v?(2\.\d+\.\d+)$'

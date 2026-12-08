@@ -104,3 +104,11 @@ listing:
   # Upstream's licence since 0.6.6 is BSD-3-Clause plus a branding clause.
   license: Open WebUI License (BSD-3-Clause with a branding clause)
   docs_url: https://docs.openwebui.com
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. It moves source.image above.
+update:
+  watch: github-releases
+  repo: open-webui/open-webui
+  tag: '^v(\d+\.\d+\.\d+)$'
+  image_tag: 'v{version}'

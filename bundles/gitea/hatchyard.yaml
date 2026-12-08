@@ -140,3 +140,17 @@ backup:
   hook:
     command: [gitea, dump, --type, tar, --skip-log, --file, "-"]
     name: gitea-dump.tar
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. The 1.22 line only: the chart (10.6.0) and the
+# tools' API list are checked against it, so a new minor version is moved
+# by hand. The chart adds -rootless to the tag, so the digest pinned in
+# values.yaml is the rootless image's.
+update:
+  watch: github-releases
+  repo: go-gitea/gitea
+  tag: '^v(1\.22\.\d+)$'
+  images:
+    - file: values.yaml
+      image: docker.io/gitea/gitea
+      digest_tag: '{version}-rootless'

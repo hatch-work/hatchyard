@@ -1,0 +1,132 @@
+name: catalog-bump
+
+# The update bot (docs/catalog-updates.md). Once a week, and when started
+# from the Actions tab, it runs `hatchyard catalog bump`: for every recipe,
+# template and bundle with an update: block it looks for an upstream release
+# at least 3 days old, and opens one pull request per entry that moved, on a
+# branch named catalog-bump/<name>-<version>. A possible image swap (same tag,
+# new digest) is never put in a pull request: it fails this run, so a person
+# looks at it. Nothing here ever merges a pull request; a maintainer reviews
+# and merges each one by hand.
+#
+# Branches: the repository rules let people and Claude sessions push only main
+# and vX.Y.Z tags (CLAUDE.md, .githooks/pre-push). Those rules are about
+# pushing from a local checkout that may still hold old history. This job
+# pushes from a fresh checkout of main, and only catalog-bump/* branches that
+# hold one bump commit on top of it, so they are allowed.
+on:
+  schedule:
+    - cron: "41 5 * * 1" # Mondays, 05:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # push the catalog-bump/<name>-<version> branches
+      pull-requests: write # open the pull requests
+      # Pull requests opened with GITHUB_TOKEN do not start other workflows,
+      # so the job starts CI (and, for a bundle, the live test) on each new
+      # branch itself. Their results show on the pull request.
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Only raises GitHub's rate limit for the release lookups; hatchyard
+      # sends it to api.github.com and nowhere else.
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build hatchyard
+        run: go build -o "$RUNNER_TEMP/hatchyard" ./cmd/hatchyard
+      - name: Look for new upstream releases
+        id: plan
+        run: |
+          set +e
+          "$RUNNER_TEMP/hatchyard" catalog bump --dry-run > "$RUNNER_TEMP/plan.txt"
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/hatchyard" catalog bump --dry-run --json > "$RUNNER_TEMP/plan.json"
+          set -e
+          cat "$RUNNER_TEMP/plan.txt"
+          {
+            echo '## Catalog bump'
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/plan.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Open one pull request per entry that moved
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          base="$(git rev-parse HEAD)"
+          open="$(gh pr list --state open --limit 200 --json headRefName --jq '.[].headRefName')"
+          jq -r '.[] | select(.status == "updated") | "\(.kind) \(.name) \(.to_version)"' "$RUNNER_TEMP/plan.json" |
+          while read -r kind name version; do
+            # The names come from our manifests and the versions from
+            # upstream tags (dotted numbers only); check both before they
+            # go into a branch name.
+            if ! [[ "$name" =~ ^[a-z][a-z0-9-]{0,62}$ && "$version" =~ ^v?[0-9]+(\.[0-9]+){0,2}$ ]]; then
+              echo "Skipping an entry with an unexpected name or version: $name $version"
+              continue
+            fi
+            branch="catalog-bump/$name-$version"
+            # One pull request per entry at a time: merge or close the open
+            # one first.
+            if grep -q "^catalog-bump/$name-" <<< "$open"; then
+              echo "$name: a catalog-bump pull request is already open; skipping."
+              continue
+            fi
+            if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+              echo "$name: branch $branch already exists; delete it to have the bot try again."
+              continue
+            fi
+            git checkout -q -B "$branch" "$base"
+            "$RUNNER_TEMP/hatchyard" catalog bump --only "$name" > "$RUNNER_TEMP/bump.txt" || true
+            if [ -z "$(git status --porcelain)" ]; then
+              echo "$name: nothing changed on the second look; skipping."
+              cat "$RUNNER_TEMP/bump.txt"
+              git checkout -q "$base"
+              continue
+            fi
+            git add -A
+            git commit -q -m "catalog: bump $name to $version" -m "Opened by the catalog-bump workflow (docs/catalog-updates.md)."
+            git push -q origin "HEAD:refs/heads/$branch"
+            {
+              echo "The update bot found a new upstream release of **$name** ($kind)."
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/bump.txt"
+              echo '```'
+              echo
+              echo '## Before you merge'
+              echo
+              echo '- [ ] Read the upstream release notes (the link above): breaking changes, migrations, security fixes.'
+              echo '- [ ] Check the image scan: `trivy image --severity CRITICAL,HIGH <new image@digest>`, and that the digest is from the project'"'"'s own publisher.'
+              echo '- [ ] Check smoke: CI is green, and for a bundle the live test started on this branch passed.'
+              echo '- [ ] Check the upgrade notes: if people must do something before upgrading, say so in `upgrade.notes`; fix any comment the summary says still names the old version.'
+              echo
+              echo 'See docs/catalog-updates.md. This pull request is never merged automatically.'
+            } > "$RUNNER_TEMP/body.md"
+            gh pr create --base main --head "$branch" --title "catalog: bump $name to $version" --body-file "$RUNNER_TEMP/body.md"
+            gh workflow run ci.yml --ref "$branch"
+            if [ "$kind" = "tool" ]; then
+              gh workflow run live.yml --ref "$branch"
+            fi
+            git checkout -q "$base"
+          done
+      - name: Fail when an entry needs a person
+        if: steps.plan.outputs.status != '0'
+        run: |
+          echo "An entry could not be checked, or its image may have been swapped. See the summary above and docs/catalog-updates.md."
+          exit 1

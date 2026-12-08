@@ -45,3 +45,13 @@ scopes:
   read: [app_list, app_get, app_history]
   deploy: [app_create, app_sync, deploy_and_wait, app_rollback, app_autosync, app_promote, app_abort]
   admin: [app_delete]
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. The chart pins ArgoCD's images, so the bot
+# moves install.helm.version to the newest chart that ships the release.
+update:
+  watch: github-releases
+  repo: argoproj/argo-cd
+  tag: '^v(\d+\.\d+\.\d+)$'
+  chart:
+    app_version: 'v{version}'

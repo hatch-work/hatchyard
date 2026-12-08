@@ -21,6 +21,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/upstream"
 )
 
 // Rule ids. They are stable: tests and callers match on them.
@@ -56,6 +57,7 @@ const (
 	RuleMeta        = "use-when-tags"
 	RuleCategory    = "category"
 	RuleVersion     = "version"
+	RuleUpdate      = "update"
 )
 
 // Limits of v1.
@@ -327,6 +329,24 @@ func (p *parser) check(t *Template) {
 	p.checkCredentials(t)
 	p.checkPipeline(t)
 	p.checkAI(t)
+	p.checkUpdate(t)
+}
+
+// checkUpdate checks the update: block the update bot reads.
+func (p *parser) checkUpdate(t *Template) {
+	u := t.Update
+	if u == nil {
+		return
+	}
+	for _, pr := range upstream.Check(u) {
+		p.at(RuleUpdate, pr.Msg, append([]string{"update"}, pr.Loc...)...)
+	}
+	if u.Chart != nil {
+		p.at(RuleUpdate, "chart is for bundles installed with Helm; a template moves its starter's base images", "update", "chart")
+	}
+	if len(u.Images) == 0 {
+		p.at(RuleUpdate, "update needs images: the starter's base images to move, such as starter/Dockerfile", "update")
+	}
 }
 
 // todo refuses the TODO markers the importer leaves where it could not

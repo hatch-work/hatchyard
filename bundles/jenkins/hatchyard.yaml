@@ -64,3 +64,17 @@ backup:
     claim: jenkins
     user: 1000
     exclude: [workspace, caches, war, plugins, logs, .cache, "jobs/*/builds"]
+
+# Where the update bot (hatchyard catalog bump) watches for new releases;
+# see docs/catalog-updates.md. LTS releases only (three numbers; weekly
+# releases have two, and release candidates end in -rc). The bot moves the
+# base image of our own Jenkins image; a maintainer then publishes that
+# image and pins it in values.yaml (docs/releasing.md, "The Jenkins image").
+update:
+  watch: github-releases
+  repo: jenkinsci/jenkins
+  tag: '^jenkins-(\d+\.\d+\.\d+)$'
+  images:
+    - file: image/Dockerfile
+      image: docker.io/jenkins/jenkins
+      tag: '{version}-lts-jdk21'

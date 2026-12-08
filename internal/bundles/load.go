@@ -25,6 +25,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/tools/openapi"
+	"github.com/hatch-work/hatchyard/internal/upstream"
 )
 
 // Rule ids. They are stable: tests and callers match on them.
@@ -50,6 +51,7 @@ const (
 	RuleSecretName        = "secret-name"
 	RuleInternalShape     = "internal-shape"
 	RuleListing           = "listing"
+	RuleUpdate            = "update"
 	// NewCatalog checks RuleListingFile: the icon a listing names.
 	RuleListingFile = "listing-file"
 	// NewCatalog checks these two, because they need other files.
@@ -128,6 +130,7 @@ func Parse(file string, data []byte) (*Manifest, error) {
 	}
 
 	p.checkRules(&m)
+	p.checkUpdate(&m)
 	if m.Listing != nil {
 		for _, pr := range listing.Check(m.Listing) {
 			p.add(lineAt(p.root, append([]string{"listing"}, pr.Loc...)), RuleListing, pr.Msg)
@@ -201,6 +204,26 @@ func (p *parser) addOnce(seen map[string]bool, line int, msg string) {
 	}
 	seen[key] = true
 	p.add(line, RuleSchema, msg)
+}
+
+// checkUpdate checks the update: block the update bot reads.
+func (p *parser) checkUpdate(m *Manifest) {
+	u := m.Update
+	if u == nil {
+		return
+	}
+	for _, pr := range upstream.Check(u) {
+		p.add(lineAt(p.root, append([]string{"update"}, pr.Loc...)), RuleUpdate, pr.Msg)
+	}
+	if u.Chart != nil && m.Install.Helm == nil {
+		p.add(lineAt(p.root, []string{"update", "chart"}), RuleUpdate, "chart is for bundles installed with Helm; this bundle has no install.helm")
+	}
+	if len(u.Images) == 0 && u.Chart == nil {
+		p.add(lineAt(p.root, []string{"update"}), RuleUpdate, "update needs images (the pinned images to move), chart (to move the Helm chart), or both")
+	}
+	if u.Watch == upstream.WatchRegistry && len(u.Images) == 0 {
+		p.add(lineAt(p.root, []string{"update"}), RuleUpdate, "watch: registry-tags reads the tags of the first image, so update needs images")
+	}
 }
 
 func (p *parser) checkRules(m *Manifest) {
