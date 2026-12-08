@@ -101,23 +101,88 @@ func (s *sweep) argoReads(ctx context.Context) string {
 		t.Fatalf("argocd.app_list does not list %s: %v", siteApp, itemNames(list))
 	}
 	app := s.mustCall(ctx, "argocd.app_get", map[string]any{"name": siteApp})
-	status, _ := app["status"].(map[string]any)
-	summary, _ := status["summary"].(map[string]any)
-	images, _ := summary["images"].([]any)
-	image := ""
-	for _, im := range images {
-		if s, _ := im.(string); strings.Contains(s, "/yard/"+siteRepo) {
-			image = s
-		}
-	}
-	if image == "" {
-		t.Fatalf("argocd.app_get does not say which image %s runs (status.summary.images: %v)", siteApp, images)
+	image, err := siteImage(app)
+	if err != nil {
+		t.Fatalf("argocd.app_get does not say which image %s runs: %v", siteApp, err)
 	}
 	hist := s.mustCall(ctx, "argocd.app_history", map[string]any{"name": siteApp})
 	if h, _ := hist["history"].([]any); len(h) == 0 {
 		t.Fatalf("argocd.app_history lists no deployment of %s: %v", siteApp, hist)
 	}
 	return image
+}
+
+// siteImage is the demo site's image, from the application argocd.app_get
+// returned. ArgoCD lists the images it saw in status.summary.images, but
+// only from the pods in its resource tree, and that list is empty for an
+// application whose pods a Rollout runs (the nightly run of 2026-12-08).
+// So the image is also read where the Jenkins build put it: the kustomize
+// override "<registry>/yard/<repo>=<ref by digest>" on the application's
+// source (bundles/jenkins/image/build/build.sh, deploy). That override is
+// what runs only once ArgoCD has synced it, so the application must say
+// Synced and Healthy.
+func siteImage(app map[string]any) (string, error) {
+	want := "/yard/" + siteRepo
+	status, _ := app["status"].(map[string]any)
+	summary, _ := status["summary"].(map[string]any)
+	images, _ := summary["images"].([]any)
+	for _, im := range images {
+		if s, _ := im.(string); strings.Contains(s, want) {
+			return s, nil
+		}
+	}
+	spec, _ := app["spec"].(map[string]any)
+	source, _ := spec["source"].(map[string]any)
+	kz, _ := source["kustomize"].(map[string]any)
+	overrides, _ := kz["images"].([]any)
+	ref := ""
+	for _, o := range overrides {
+		s, _ := o.(string)
+		name, r, ok := strings.Cut(s, "=")
+		if ok && strings.HasSuffix(name, want) && strings.Contains(r, "@sha256:") {
+			ref = r
+		}
+	}
+	if ref == "" {
+		return "", fmt.Errorf("status.summary.images is %v and spec.source.kustomize.images has no %s image by digest: %v", images, want, overrides)
+	}
+	sync, _ := status["sync"].(map[string]any)
+	health, _ := status["health"].(map[string]any)
+	if sync["status"] != "Synced" || health["status"] != "Healthy" {
+		return "", fmt.Errorf("the build set %s, but the application is %v and %v, so that may not be what runs", ref, sync["status"], health["status"])
+	}
+	return ref, nil
+}
+
+// siteImage reads the image from the pods ArgoCD saw, and otherwise from
+// the build's kustomize override, but only once that is synced and healthy.
+func TestSiteImage(t *testing.T) {
+	ref := "registry.example.test/yard/site:abc@sha256:" + strings.Repeat("a", 64)
+	app := func(images []any, overrides []any, sync, health string) map[string]any {
+		return map[string]any{
+			"spec":   map[string]any{"source": map[string]any{"kustomize": map[string]any{"images": overrides}}},
+			"status": map[string]any{"summary": map[string]any{"images": images}, "sync": map[string]any{"status": sync}, "health": map[string]any{"status": health}},
+		}
+	}
+	override := []any{"registry.example.test/yard/site=" + ref}
+	for _, c := range []struct {
+		name string
+		app  map[string]any
+		want string
+	}{
+		{"from the pods", app([]any{"docker.io/library/busybox:1", ref}, nil, "OutOfSync", "Progressing"), ref},
+		{"from the override", app([]any{}, override, "Synced", "Healthy"), ref},
+		{"override not synced", app([]any{}, override, "OutOfSync", "Healthy"), ""},
+		{"override not healthy", app([]any{}, override, "Synced", "Degraded"), ""},
+		{"override by tag only", app([]any{}, []any{"registry.example.test/yard/site=registry.example.test/yard/site:abc"}, "Synced", "Healthy"), ""},
+		{"another image", app([]any{}, []any{"registry.example.test/yard/other=" + ref}, "Synced", "Healthy"), ""},
+		{"nothing", map[string]any{}, ""},
+	} {
+		got, err := siteImage(c.app)
+		if got != c.want || (c.want == "") != (err != nil) {
+			t.Errorf("%s: siteImage = %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
 }
 
 // itemNames are the metadata.name of an ArgoCD list's items.
