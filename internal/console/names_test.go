@@ -226,8 +226,9 @@ func TestNamingRefusesAddressThatIsNotPublic(t *testing.T) {
 			e.do.ip = tc.ip
 			e.srv.allowPrivateGateways = tc.allowPrivate
 			_, id, tok := e.orderAcme()
-			if rec := e.progress(tok, "naming", false); rec.Code == http.StatusOK {
-				t.Fatalf("naming %s: %d", tc.ip, rec.Code)
+			if rec := e.progress(tok, "naming", false); rec.Code != http.StatusForbidden ||
+				!strings.Contains(rec.Body.String(), `"this server's address cannot be given a name"`) {
+				t.Fatalf("naming %s: %d %s", tc.ip, rec.Code, rec.Body.String())
 			}
 			if n := dns.createCount(); n != 0 || len(e.storedRecords(id)) != 0 {
 				t.Fatalf("%d creates", n)
@@ -266,7 +267,9 @@ func TestUserDataUsesWorkspaceDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`DOMAIN="acme.example.com"`, `"step":"naming"`} {
+	// Every 20 seconds, at most 30 tries: within the API's 60 calls per 10
+	// minutes. A 403 ends the loop at once.
+	for _, want := range []string{`DOMAIN="acme.example.com"`, `"step":"naming"`, `-lt 30 ]`, "sleep 20", "403) break ;;"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the script lacks %s", want)
 		}
@@ -488,5 +491,77 @@ func TestSweepDropsOrphanRecords(t *testing.T) {
 	e2.sweep()
 	if len(dns2.deleted()) != 0 || len(e2.storedRecords(id2)) != 2 {
 		t.Fatal("a live order's records were swept")
+	}
+}
+
+// A delete that comes in while naming waits for the lock wins: nothing makes
+// the records again.
+func TestNamingAfterDeleteCreatesNothing(t *testing.T) {
+	for _, state := range []string{orderDeleting, orderDeleted} {
+		t.Run(state, func(t *testing.T) {
+			e, dns := newNamedEnv(t)
+			acct, id, _ := e.orderAcme()
+			stale := e.order(acct, id)
+			if _, err := e.store.db.Exec(`UPDATE orders SET state = ? WHERE id = ?`, state, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.srv.ensureRecords(context.Background(), &stale); !errors.Is(err, errOrderNotNamable) {
+				t.Fatalf("ensureRecords: %v", err)
+			}
+			if n := dns.createCount(); n != 0 || len(e.storedRecords(id)) != 0 {
+				t.Fatalf("%d creates", n)
+			}
+		})
+	}
+}
+
+// namedWithRecordsNamesOff is a named workspace with its records, on a
+// console whose names have since gone off.
+func namedWithRecordsNamesOff(t *testing.T) (*orderEnv, int64, string) {
+	e, _ := newNamedEnv(t)
+	acct, id, tok := e.orderAcme()
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+		t.Fatalf("naming: %d", rec.Code)
+	}
+	e.srv.provision.Names = nil
+	return e, acct, id
+}
+
+func TestDeleteFormKeepsServerWhileNamesOff(t *testing.T) {
+	e, acct, id := namedWithRecordsNamesOff(t)
+	b := e.adminBrowser()
+	rec := b.do("POST", "/admin/servers/"+id+"/delete", url.Values{"csrf": {b.csrf("/admin/servers/" + id + "/delete")}, "confirm": {"Acme"}})
+	body := strings.ReplaceAll(rec.Body.String(), "&#39;", "'")
+	if rec.Code == http.StatusSeeOther || !strings.Contains(body, "This workspace's address can't be removed while workspace names are off, so the server is kept until it can be.") {
+		t.Fatalf("delete with names off: %d %s", rec.Code, body)
+	}
+	if e.do.dropletCount() != 1 || len(e.do.deletedTags) != 0 || len(e.storedRecords(id)) != 2 || e.order(acct, id).State == orderDeleted {
+		t.Fatal("the server or its records changed")
+	}
+}
+
+func TestSweepKeepsDeletingWhileNamesOff(t *testing.T) {
+	e, acct, id := namedWithRecordsNamesOff(t)
+	e.markDeleting(id)
+	e.sweep()
+	if o := e.order(acct, id); o.State != orderDeleting || e.do.dropletCount() != 1 || len(e.storedRecords(id)) != 2 {
+		t.Fatalf("after the sweep: %s, %d droplets", o.State, e.do.dropletCount())
+	}
+	if l := e.log.String(); !strings.Contains(l, "WARN") || !strings.Contains(l, "workspace names are off") || !strings.Contains(l, id) {
+		t.Fatalf("no warning with the order id: %s", l)
+	}
+}
+
+func TestOrphanDropletKeptWhileItsOrderHasRecords(t *testing.T) {
+	e, acct, id := namedWithRecordsNamesOff(t)
+	// The order is deleted but its records remain (a crash, or names off).
+	if err := e.store.DeleteOrder(acct, id, "", e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep() // noted as an orphan
+	e.clock.Advance(defaultFailedRetention + time.Hour)
+	e.sweep() // past the retention time
+	if e.do.dropletCount() != 1 || len(e.do.deletedTags) != 0 {
+		t.Fatal("an orphan droplet was deleted while its order still has DNS records")
 	}
 }

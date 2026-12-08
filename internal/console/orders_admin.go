@@ -48,7 +48,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			err := s.dropRecords(dctx, o.ID)
 			if err != nil {
 				cancel()
-				failed("order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+				s.logRecordsKept(ctx, o.ID, err)
 				continue
 			}
 			err = s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID))
@@ -94,7 +94,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		if err == nil && o.State == orderDeleting {
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
 			if err := s.dropRecords(dctx, o.ID); err != nil {
-				failed("order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+				s.logRecordsKept(ctx, o.ID, err)
 			} else if err := s.provision.DO.DeleteDropletsByTag(dctx, tag); err != nil {
 				failed("order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 			} else {
@@ -116,6 +116,17 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		if now.Sub(rec.FirstSeen) < retention {
 			if rec.FirstSeen.Equal(now) {
 				did(fmt.Sprintf("droplet %d carries %s but no live order; it is deleted after %d hours unless it is claimed", d.ID, tag, int(retention.Hours())))
+			}
+			continue
+		}
+		// A droplet whose order still has DNS records stays until they are
+		// gone, so they never point at an address someone else may get.
+		orderID := strings.TrimPrefix(tag, orderTagPrefix)
+		if recs, err := s.store.DNSRecords(orderID); err != nil || len(recs) > 0 {
+			if err != nil {
+				failed("droplet: its order's DNS records could not be read", "droplet", d.ID, "err", err)
+			} else {
+				s.log.WarnContext(ctx, fmt.Sprintf("sweep: droplet %d is kept until its order's DNS records are deleted", d.ID), "order_id", orderID)
 			}
 			continue
 		}

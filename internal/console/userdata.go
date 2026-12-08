@@ -142,19 +142,19 @@ esac
 {{if .Domain}}DOMAIN="{{.Domain}}"
 
 # The console makes this workspace's DNS records. Ask until it says they are
-# there (HTTP 200), every 10 seconds for up to 10 minutes.
+# there (HTTP 200), every 20 seconds for up to 10 minutes; a 403 is final.
 STEP=naming
 echo "hatchyard order: naming"
 named=""
 tries=0
-while [ "$tries" -lt 60 ]; do
+while [ "$tries" -lt 30 ]; do
   tries=$((tries + 1))
   code=$(printf '{"token":"%s","step":"naming","failed":false}' "$TOKEN" | post /api/register/progress) || code=000
-  if [ "$code" = 200 ]; then
-    named=1
-    break
-  fi
-  sleep 10
+  case "$code" in
+    200) named=1; break ;;
+    403) break ;;
+  esac
+  sleep 20
 done
 [ -n "$named" ] || fail
 {{else}}DOMAIN="$IP.sslip.io"

@@ -485,7 +485,11 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	defer cancel()
 	// The records go first, so they never point at an address DigitalOcean
 	// may give someone else.
-	if err := s.dropRecords(ctx, o.ID); err != nil {
+	if err := s.dropRecords(ctx, o.ID); errors.Is(err, errNamesOff) {
+		s.log.WarnContext(r.Context(), "order: the server is kept, because its DNS records cannot be deleted while workspace names are off", "order_id", o.ID)
+		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "This workspace's address can't be removed while workspace names are off, so the server is kept until it can be.", base, done)
+		return
+	} else if err != nil {
 		s.log.ErrorContext(r.Context(), "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
 		s.renderOrderDelete(w, r, http.StatusBadGateway, o, "DigitalOcean did not delete the workspace's address just now, so the server was not deleted. Try again in a moment.", base, done)
 		return
@@ -501,6 +505,12 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	} else if err != nil {
 		panic(err)
 	}
+	// The order was not deleting while its records were dropped, so a
+	// naming call may have made them again since; the orphan sweep is the
+	// backstop if this fails.
+	if err := s.dropRecords(ctx, o.ID); err != nil {
+		s.log.WarnContext(r.Context(), "order: DNS records made during the delete are left for the sweep", "order_id", o.ID, "err", err)
+	}
 	s.releaseSlug(r.Context(), o.ID)
 	s.audit(st.account.ID, "order_deleted", "order "+o.ID)
 	http.Redirect(w, r, done, http.StatusSeeOther)
@@ -513,7 +523,7 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	ctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
 	if err := s.dropRecords(ctx, o.ID); err != nil {
-		s.log.ErrorContext(ctx, "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+		s.logRecordsKept(ctx, o.ID, err)
 		return false
 	}
 	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
@@ -527,6 +537,16 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	s.releaseSlug(ctx, o.ID)
 	s.audit(o.AccountID, "order_deleted", "order "+o.ID)
 	return true
+}
+
+// logRecordsKept logs why a server is kept: its DNS records were not
+// deleted. While names are off that is a Warn; the server waits for them.
+func (s *Server) logRecordsKept(ctx context.Context, orderID string, err error) {
+	if errors.Is(err, errNamesOff) {
+		s.log.WarnContext(ctx, "order: the server is kept, because its DNS records cannot be deleted while workspace names are off", "order_id", orderID)
+		return
+	}
+	s.log.ErrorContext(ctx, "order: the workspace's DNS records were not deleted", "order_id", orderID, "err", err)
 }
 
 // releaseSlug gives up a deleted order's address, which then stays unused

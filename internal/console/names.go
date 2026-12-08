@@ -18,6 +18,9 @@ func workspaceGatewayURL(slug, domain string) string { return "https://yard." + 
 
 var (
 	errNamesOff = errors.New("workspace names are off on this console")
+	// errOrderNotNamable is an order that is no longer waiting for or
+	// running a server: its records must not be made (again).
+	errOrderNotNamable = errors.New("the order is not one whose address can be made")
 	// errAddressRefused is a droplet address the console will not name: one
 	// it would not connect to either.
 	errAddressRefused = errors.New("the server's address is not one the console gives a name")
@@ -63,6 +66,18 @@ func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
 	}
 	s.namesMu.Lock()
 	defer s.namesMu.Unlock()
+	// Read the order again under the lock: a delete that came in meanwhile
+	// has dropped the records already, and nothing may make them again.
+	cur, err := s.store.AnyOrder(o.ID)
+	if errors.Is(err, ErrNotFound) {
+		return errOrderNotNamable
+	}
+	if err != nil {
+		return err
+	}
+	if cur.State != orderBooting && cur.State != orderInstalling && cur.State != orderReady {
+		return errOrderNotNamable
+	}
 	have, err := s.store.DNSRecords(o.ID)
 	if err != nil {
 		return err
@@ -78,6 +93,7 @@ func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
 		r := DNSRecord{Type: "A", Name: name, Data: ip.String(), TTL: workspaceTTL}
 		id, err := n.DNS.CreateRecord(ctx, n.Domain, r)
 		if err != nil {
+			s.log.WarnContext(ctx, fmt.Sprintf("names: a DNS record may have been created without its ID being stored; check %s in the zone by hand", name), "order_id", o.ID, "record", name)
 			return err
 		}
 		r.ID = id
@@ -95,8 +111,9 @@ func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
 
 // dropRecords deletes every stored record of the order, by its stored id
 // only, and forgets each one once DigitalOcean has deleted it (or says it is
-// already gone). It never lists the zone. While names are off it leaves the
-// rows for the orphan sweep, once names are back on.
+// already gone). It never lists the zone. While names are off and the order
+// still has records it returns errNamesOff, so the caller keeps the server:
+// records must never outlive the address they point at.
 func (s *Server) dropRecords(ctx context.Context, orderID string) error {
 	s.namesMu.Lock()
 	defer s.namesMu.Unlock()
@@ -106,8 +123,7 @@ func (s *Server) dropRecords(ctx context.Context, orderID string) error {
 	}
 	n := s.provision.Names
 	if n == nil {
-		s.log.ErrorContext(ctx, fmt.Sprintf("names: %d DNS records of the order are left, because workspace names are off; they are deleted once names are on again", len(recs)), "order_id", orderID)
-		return nil
+		return fmt.Errorf("%d DNS records of the order remain: %w", len(recs), errNamesOff)
 	}
 	for _, r := range recs {
 		if err := n.DNS.DeleteRecord(ctx, n.Domain, r.ID); err != nil {
@@ -130,6 +146,9 @@ func (s *Server) nameOrder(w http.ResponseWriter, r *http.Request, o *Order) {
 	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
 	defer cancel()
 	switch err := s.ensureRecords(ctx, o); {
+	case errors.Is(err, errOrderNotNamable):
+		apiError(w, http.StatusConflict, "that order is not waiting for a server")
+		return
 	case errors.Is(err, errAddressRefused):
 		s.log.ErrorContext(r.Context(), "names: the server's address cannot be named", "order_id", o.ID)
 		apiError(w, http.StatusForbidden, "this server's address cannot be given a name")
