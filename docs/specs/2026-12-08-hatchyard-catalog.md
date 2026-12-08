@@ -569,6 +569,9 @@ Answered 2026-12-08:
 - Signing keys: none to hold. Keyless Sigstore from the publish workflow (3.3).
 - Private repositories: yes, in slice 2, with a token from the team's vault.
 
+Catalog decisions:
+- n8n: not shipped; Sustainable Use licence forbids offering it as a paid service (owner, 2026-12-09)
+
 Still open (the spec's defaults apply until answered):
 1. **Repository name.** `hatch-work/catalog` (default) or `hatch-work/recipes`?
 2. **Where the index is served.** Default: GitHub Pages of `hatch-work/catalog`, plus the release assets as a mirror. Any static https host works, because the signature, not the host, carries trust.
