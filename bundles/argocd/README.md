@@ -12,12 +12,27 @@ through the gateway.
 |---|---|---|
 | `argocd.app_list` | read | every application with its sync and health state |
 | `argocd.app_get` | read | one application in detail |
+| `argocd.app_history` | read | an application's past deployments, newest first |
 | `argocd.app_create` | deploy | create an application for a repository folder and a namespace, in a project that already allows that namespace; `source_repo` marks it as a repository's for the pipeline |
 | `argocd.app_sync` | deploy | apply the repository's state now |
 | `argocd.deploy_and_wait` | deploy | sync an application that exists and wait until healthy (one call); it never creates one |
+| `argocd.app_rollback` | deploy | redeploy an earlier deployment from `app_history` (switches auto-sync off) |
+| `argocd.app_autosync` | deploy | turn automatic sync on or off |
 | `argocd.app_promote` | deploy | switch traffic to the new version now (Rollout action `promote-full`) |
 | `argocd.app_abort` | deploy | stop a rollout in progress; traffic stays on the live version |
 | `argocd.app_delete` | admin | remove an application |
+
+Left out, and why (the rule is in the catalog spec,
+[section 8](../../docs/specs/2026-12-08-hatchyard-catalog.md)): projects,
+roles, accounts and tokens are the access the stack relies on; repository and
+cluster credentials are secrets; the pod terminal and patching or deleting
+single resources reach past what the repository says. The AI changes what runs
+by pushing to the repository.
+
+Tested: the nightly live test (`internal/livetest`) calls every tool on the real
+stack. It reads the demo application, then makes an application of its own
+(`live-tools`, a blue/green Rollout on a branch of the demo repository) and
+syncs, promotes, aborts, rolls back and finally deletes it.
 
 ## Blue/green deploys
 

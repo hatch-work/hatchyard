@@ -79,6 +79,25 @@ type Call struct {
 	Status      Status    `json:"status"`
 	Error       string    `json:"error,omitempty"`
 	DurationMS  int64     `json:"duration_ms"`
+	// Bundle is the tool's bundle, the part of Tool before the first dot.
+	// It is empty for a request refused before it named a tool (Tool is
+	// then the request's path, such as /mcp).
+	Bundle string `json:"bundle,omitempty"`
+	// Result is Status in one of four words: ok, error, denied or running
+	// (ResultOf). Filled in when the row is read.
+	Result string `json:"result,omitempty"`
+	// Allowed is false when the gateway refused the call itself: no grant,
+	// no such tool, a bad or revoked key, or over the rate limit. Filled in
+	// when the row is read.
+	Allowed bool `json:"allowed"`
+	// UpstreamStatus is the HTTP status the tool's API failed with, or 0.
+	UpstreamStatus int `json:"upstream_status,omitempty"`
+	// TraceID matches the gateway's log lines for the request.
+	TraceID string `json:"trace_id,omitempty"`
+	// InstallID is the stack the gateway serves. One gateway serves one
+	// stack, so all its rows have the same one; it is filled in when rows
+	// are read through the API, so a row can be understood on its own.
+	InstallID string `json:"install_id,omitempty"`
 }
 
 // CallFilter narrows ListCalls. Zero values mean "any". Results are newest first.
@@ -86,6 +105,16 @@ type CallFilter struct {
 	KeyName string
 	Since   time.Time
 	Limit   int
+	// Tool and Bundle match exactly.
+	Tool   string
+	Bundle string
+	// Result is ok, error, denied or running, or one exact Status.
+	Result string
+	// Until keeps rows before this time: Since is inclusive, Until is not.
+	Until time.Time
+	// Before is the Next cursor of an earlier CallPage: only rows older
+	// than that page's last row.
+	Before string
 }
 
 // Executor runs tools whose Upstream has its Kind. The gateway resolves the

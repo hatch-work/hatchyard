@@ -200,4 +200,16 @@ ALTER TABLE bundles ADD COLUMN grant_only_json TEXT NOT NULL DEFAULT '[]';
 	// An install request keeps the trace ID of the request that queued it.
 	// Rows from before this read as ''.
 	`ALTER TABLE install_requests ADD COLUMN trace_id TEXT NOT NULL DEFAULT '';`,
+	`
+-- The audit log, for the activity dashboard: the tool's bundle (to filter
+-- by), the HTTP status a tool's API failed with, and the request's trace ID.
+-- Old rows get their bundle from the tool's name; the other two stay empty.
+ALTER TABLE calls ADD COLUMN bundle TEXT NOT NULL DEFAULT '';
+ALTER TABLE calls ADD COLUMN upstream_status INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calls ADD COLUMN trace_id TEXT NOT NULL DEFAULT '';
+UPDATE calls SET bundle = substr(tool, 1, instr(tool, '.') - 1)
+  WHERE instr(tool, '.') > 1 AND substr(tool, 1, 1) <> '/';
+CREATE INDEX calls_tool_at ON calls(tool, at);
+CREATE INDEX calls_bundle_at ON calls(bundle, at);
+`,
 }

@@ -17,6 +17,11 @@ type (
 	Status         = model.Status
 	Call           = model.Call
 	CallFilter     = model.CallFilter
+	CallPage       = model.CallPage
+	CallStats      = model.CallStats
+	CallCounts     = model.CallCounts
+	ToolCounts     = model.ToolCounts
+	DayCounts      = model.DayCounts
 	Executor       = model.Executor
 	UpstreamError  = model.UpstreamError
 	Scan           = model.Scan
@@ -35,6 +40,11 @@ const (
 	StatusHandlerError    = model.StatusHandlerError
 	StatusNotFound        = model.StatusNotFound
 	StatusStarted         = model.StatusStarted
+
+	ResultOK      = model.ResultOK
+	ResultError   = model.ResultError
+	ResultDenied  = model.ResultDenied
+	ResultRunning = model.ResultRunning
 )
 
 type (

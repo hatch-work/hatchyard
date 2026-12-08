@@ -63,6 +63,22 @@ scopes it is granted:
 Grant example: `hatchyard keys create --name claude --grant gitea:read,write`.
 Give `admin` only to a key you trust to delete repositories.
 
+The full list of tools is the `openapi` include list in `hatchyard.yaml`, and
+each tool's group is in its `scopes`.
+
+Left out, and why (the rule is in the catalog spec,
+[section 8](../../docs/specs/2026-12-08-hatchyard-catalog.md)): webhooks, Git
+hooks and Actions run code; access tokens, deploy keys, SSH keys and secret
+variables are secrets; team rights and the settings of the accounts Hatchyard
+made are access the stack relies on. Other operations are added to the include
+list when someone needs them, each in its group and with a live test.
+
+Tested: the nightly live test (`internal/livetest`) calls every tool on the real
+stack. Read tools run on the demo repository `yard/site`; write tools on a
+branch, files, an issue, pull requests, a fork and repositories the test makes
+for the purpose; admin tools only on those, plus a throwaway organisation and
+user.
+
 ## How it is wired
 
 - `values.yaml`: the Helm values (chart 10.6.0 running Gitea 1.22.6, SQLite,

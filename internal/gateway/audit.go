@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -131,6 +133,9 @@ func (g *Gateway) Record(ctx context.Context, c Call) error {
 	if c.At.IsZero() {
 		c.At = time.Now()
 	}
+	if c.TraceID == "" {
+		c.TraceID = obs.TraceID(ctx)
+	}
 	c.Error = scrubError(c.Error)
 	if g.auditBroken.Load() {
 		return ErrAuditUnavailable
@@ -150,6 +155,9 @@ func (g *Gateway) begin(ctx context.Context, c Call) (int64, error) {
 	if c.At.IsZero() {
 		c.At = time.Now()
 	}
+	if c.TraceID == "" {
+		c.TraceID = obs.TraceID(ctx)
+	}
 	c.Status = StatusStarted
 	if g.auditBroken.Load() {
 		return 0, ErrAuditUnavailable
@@ -164,21 +172,68 @@ func (g *Gateway) begin(ctx context.Context, c Call) (int64, error) {
 	return id, nil
 }
 
-func (g *Gateway) finish(ctx context.Context, id int64, status Status, errText string, took time.Duration) {
-	if err := g.store.UpdateCall(id, status, scrubError(errText), took.Milliseconds()); err != nil && g.opts.OnAuditError != nil {
+// finish fills in a call's outcome. upstreamStatus is the HTTP status the
+// tool's API failed with, or 0.
+func (g *Gateway) finish(ctx context.Context, id int64, status Status, errText string, took time.Duration, upstreamStatus int) {
+	if err := g.store.UpdateCall(id, status, scrubError(errText), took.Milliseconds(), upstreamStatus); err != nil && g.opts.OnAuditError != nil {
 		g.opts.OnAuditError(err)
 	}
 }
 
 // Calls reads the audit log, newest first.
 func (g *Gateway) Calls(ctx context.Context, f CallFilter) ([]Call, error) {
-	return g.store.ListCalls(f)
+	calls, err := g.store.ListCalls(f)
+	for i := range calls {
+		calls[i].InstallID = g.installID
+	}
+	return calls, err
+}
+
+// MaxCallPage is the most rows one CallPage holds; DefaultCallPage is the
+// size when the filter sets none.
+const (
+	MaxCallPage     = 1000
+	DefaultCallPage = 100
+)
+
+// CallPage reads one page of the audit log, newest first, for the
+// activity dashboard. Pass the page's Next as the filter's Before for the
+// following one.
+func (g *Gateway) CallPage(ctx context.Context, f CallFilter) (CallPage, error) {
+	if f.Limit <= 0 {
+		f.Limit = DefaultCallPage
+	}
+	f.Limit = min(f.Limit, MaxCallPage)
+	calls, next, err := g.store.ListCallsPage(f)
+	if err != nil {
+		return CallPage{}, err
+	}
+	for i := range calls {
+		calls[i].InstallID = g.installID
+	}
+	if calls == nil {
+		calls = []Call{}
+	}
+	return CallPage{InstallID: g.installID, Calls: calls, Next: next}, nil
+}
+
+// DefaultRetainDays is how long the audit log is kept when nothing else is
+// set (policy.yaml's audit.retain_days, or hatchyard serve --retain-days).
+const DefaultRetainDays = 90
+
+// RetainDays is how many days of audit log the gateway keeps.
+func (g *Gateway) RetainDays() int {
+	if g.opts.AuditRetainDays > 0 {
+		return g.opts.AuditRetainDays
+	}
+	return DefaultRetainDays
 }
 
 // Prune deletes audit rows older than retainDays and returns how many went.
+// 0 means the gateway's own setting (RetainDays).
 func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 	if retainDays <= 0 {
-		retainDays = 90
+		retainDays = g.RetainDays()
 	}
 	return g.store.DeleteCallsBefore(time.Now().Add(-time.Duration(retainDays) * 24 * time.Hour))
 }

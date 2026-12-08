@@ -119,3 +119,67 @@ The next call with that key is refused. Make a new key when you want it back.
 The tool passwords and tokens stay inside the gateway. The AI holds a Hatchyard
 key, not a Gitea token, so revoking the key cuts every tool at once and nothing
 needs rotating in Gitea, Jenkins or ArgoCD.
+
+## Every call is recorded
+
+The gateway writes one row for every call before it runs, and fills in the
+outcome after: a call that cannot be recorded is not made. A row holds:
+
+| Field | What it is |
+|---|---|
+| `at` | when the call started |
+| `key_name` | the key that made it |
+| `install_id` | the stack the gateway serves (one gateway, one stack) |
+| `tool`, `bundle` | the tool, such as `gitea.repo_get`, and its bundle; a request refused before it named a tool has its path here and no bundle |
+| `allowed` | false when the gateway refused the call itself: no grant, no such tool, a bad or revoked key, over the rate limit |
+| `status`, `result` | the exact outcome (`ok`, `refused`, `upstream_error`, `upstream_timeout`, ...) and the same in four words: `ok`, `error`, `denied`, `running` |
+| `upstream_status` | the HTTP status the tool's own API failed with, when it failed |
+| `duration_ms` | how long the tool took |
+| `args_summary` | the arguments, with anything that looks like a secret replaced by `[redacted]`, long text cut, at most 4 KiB |
+| `error` | why it failed, with tokens removed, at most 500 characters |
+| `trace_id` | matches the gateway's own log lines for the request |
+
+`hatchyard logs` shows them. Rows are kept 90 days, then deleted (checked every
+hour). Change that with `audit.retain_days` in `policy.yaml` or
+`hatchyard serve --retain-days`.
+
+### The activity API
+
+For a dashboard, such as the console's. Both routes take an operator key or an
+observer key (`--grant observer`, which reads and changes nothing), as
+`GET /api/calls` does, and the same filter in the query string, all optional:
+
+| Parameter | Meaning |
+|---|---|
+| `key` | one key's calls |
+| `tool`, `bundle` | one tool, or one bundle's tools |
+| `result` | `ok`, `error`, `denied` or `running`, or one exact `status` |
+| `since`, `until` | a time range, such as `2026-12-01T00:00:00Z`; `since` is included, `until` is not |
+
+**`GET /api/calls/page`** lists the rows newest first, `limit` at a time (1 to
+1000, default 100). To read on, send the answer's `next` back as `before` with
+the same filter; the last page has no `next`.
+
+```json
+{ "install_id": "…", "next": "…",
+  "calls": [ { "at": "…", "key_name": "claude", "tool": "gitea.repo_get", "bundle": "gitea", "result": "ok", "allowed": true, "status": "ok",
+               "duration_ms": 41, "args_summary": "{\"owner\":\"yard\",\"repo\":\"site\"}", "trace_id": "…", "install_id": "…" } ] }
+```
+
+**`GET /api/calls/stats`** adds the rows up: for the whole range, for each tool,
+and for each tool on each day (UTC). The range defaults to the last 7 days and
+covers at most 366. Each set of numbers has `calls`, `ok`, `errors`, `denied`,
+`running`, `error_rate` (errors over the calls that reached the tool) and
+`p50_ms` and `p95_ms` (the median and 95th percentile duration of those calls).
+`retain_days` says how far back rows go.
+
+```json
+{ "install_id": "…", "since": "…", "until": "…", "retain_days": 90,
+  "totals": { "calls": 120, "ok": 110, "errors": 4, "denied": 6, "running": 0, "error_rate": 0.035, "p50_ms": 38, "p95_ms": 900 },
+  "tools": [ { "tool": "gitea.repo_get", "bundle": "gitea", "calls": 40, "ok": 40, "errors": 0, "denied": 0, "running": 0, "error_rate": 0, "p50_ms": 30, "p95_ms": 80 } ],
+  "days":  [ { "day": "2026-12-07", "tool": "gitea.repo_get", "bundle": "gitea", "calls": 12, "ok": 12, "errors": 0, "denied": 0, "running": 0, "error_rate": 0, "p50_ms": 29, "p95_ms": 75 } ] }
+```
+
+A bad parameter is answered 400 with the reason. In Go, the gateway client
+(`internal/gateway/client`) has both, `CallPage` and `CallStats`, each taking a
+`gateway.CallFilter`.

@@ -7,8 +7,12 @@
 // demo site's repository and ArgoCD application over MCP, pushes the site,
 // waits for Jenkins to audit, build and scan it (jenkins.build_wait), and
 // for ArgoCD to deploy it (argocd.deploy_and_wait), and the site must answer
-// over HTTPS. Last, one bundle is upgraded (hatchyard upgrade gitea) and the
-// stack must still answer. It needs Linux, docker, k3d and the internet
+// over HTTPS. Then a key holding every group calls every tool of every
+// installed bundle (tools_test.go): reads on the demo's real data, changes
+// and deletes on throwaway resources; coverage_test.go, which runs without
+// the build tag, fails when a shipped tool has no call here. Last, one
+// bundle is upgraded (hatchyard upgrade gitea), the stack must still
+// answer, and the gateway's activity API must show every call. It needs Linux, docker, k3d and the internet
 // (images, Helm charts and sslip.io's DNS), and takes about 35 minutes. The
 // build tag is the opt-in:
 //
@@ -237,12 +241,23 @@ func TestLiveFullStack(t *testing.T) {
 	})
 
 	l.step("ArgoCD deploys the new image (argocd.deploy_and_wait)", func() {
-		l.onFailure(func() { logApp(t, ai) })
+		l.onFailure(func() { logApp(t, ai, siteApp) })
 		waitDeploy(ctx, t, ai, sha)
 	})
 
 	l.step("the site answers at https://"+cluster.DemoHost(domain)+" with the pushed page", func() {
 		checkSite(ctx, t, caFile, marker)
+	})
+
+	var tools *sweep
+	l.step("call every tool of every installed bundle with a key holding every group: reads on real data, changes and deletes on throwaway resources", func() {
+		keyOut := run(ctx, t, work, env, bin, "keys", "create", "--name", toolsName,
+			"--grant", toolsGrants[0], "--grant", toolsGrants[1], "--grant", toolsGrants[2])
+		key := secretPattern.FindString(keyOut)
+		if key == "" {
+			t.Fatal("keys create did not print a key")
+		}
+		tools = callEveryTool(ctx, t, l, newAI(t, caFile, key), sha)
 	})
 
 	l.step("upgrade Gitea (hatchyard upgrade gitea, from the bundle's previous revision)", func() {
@@ -272,6 +287,10 @@ func TestLiveFullStack(t *testing.T) {
 	l.step("hatchyard logs shows every call, allowed and successful", func() {
 		checkLogged(ctx, t, work, env, bin, clientName, toolName)
 		checkLogged(ctx, t, work, env, bin, aiName, "gitea.create_org_repo", "argocd.app_create", "gitea.repo_change_files", "jenkins.build_wait", "argocd.deploy_and_wait")
+	})
+
+	l.step("the gateway's activity API (the console dashboard's) has a successful row and numbers for every tool the sweep called", func() {
+		checkTracked(ctx, t, tools, caFile, cfgDir)
 	})
 }
 

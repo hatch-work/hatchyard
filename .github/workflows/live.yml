@@ -5,8 +5,10 @@ name: live
 # ArgoCD and Jenkins from their bundles. An AI's client key creates the demo
 # site's repository and ArgoCD application over MCP, pushes the site, follows
 # Jenkins's audit, build and scan (jenkins.build_wait) and ArgoCD's deploy
-# (argocd.deploy_and_wait), and the site must answer over HTTPS. Last, Gitea
-# is upgraded and must still answer. The test is internal/livetest; run it by
+# (argocd.deploy_and_wait), and the site must answer over HTTPS. Then every
+# tool of every installed bundle is called: reads on real data, changes and
+# deletes on throwaway resources. Last, Gitea is upgraded and must still
+# answer, and the gateway's activity API must show every call. The test is internal/livetest; run it by
 # hand with the same command. A failure names the step that failed, and the
 # log shows the pods that were not ready, their logs and the warning events.
 on:

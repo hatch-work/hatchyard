@@ -19,7 +19,7 @@ func TestObserverKeyReadsOnly(t *testing.T) {
 	if !k.IsObserver() || k.IsOperator() {
 		t.Fatalf("grants %v", k.Grants)
 	}
-	for _, path := range []string{"/api/calls", "/api/scans/latest", "/api/apps", "/api/bundles", "/api/install"} {
+	for _, path := range []string{"/api/calls", "/api/calls/page", "/api/calls/stats", "/api/scans/latest", "/api/apps", "/api/bundles", "/api/install"} {
 		if code, _, raw := h.do(t, observer, "GET", path, nil); code != http.StatusOK {
 			t.Errorf("observer GET %s: %d %s", path, code, raw)
 		}

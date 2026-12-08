@@ -426,6 +426,7 @@ Review checklist, in the PR template:
 - [ ] Telemetry is off by default, or the README says how to turn it off.
 - [ ] The README says what to do after install (first admin, for example).
 - [ ] `update:` is filled in, so the bot can watch it.
+- [ ] Every tool sits in a scope group, has a live call, and the README has a Tools section (section 8).
 - [ ] For Verified only: we ran it ourselves, and we will maintain it.
 
 ## 7. Security
@@ -453,7 +454,64 @@ Every entry, Private included, is untrusted input that runs on someone's server.
 
 Residual risk, named: a reviewed image can still turn bad between scans and do what any baseline container can. Revocation, the nightly rescan and Private egress rules limit how long and how far.
 
-## 8. Phasing
+## 8. Tools an entry exposes
+
+An entry can give a person's own AI tools through the gateway. They come from three places, and the same rules hold for all three:
+
+- `tools.yaml` next to a bundle's manifest (`tools.custom`): written by hand, either an HTTP call (`upstream.kind: http`) or one of the gateway's executors (`argocd`, `jenkins`). Exists.
+- The `openapi` include list in a bundle's `hatchyard.yaml`: one tool per listed `operationId` of the upstream's own OpenAPI document. Exists (Gitea).
+- A recipe's `tools.openapi`: the same, for an app. Exists in the format; no shipped recipe uses it yet.
+
+The gateway names each tool `<bundle>.<snake_case>` (`repoCreatePullRequest` becomes `gitea.repo_create_pull_request`).
+
+### 8.1 The scope rule
+
+**Start from the jobs a person asks an AI to do, not from the API surface.** "Open a pull request with this fix", "why did last night's build fail", "roll back the deploy from an hour ago". Each job needs a few operations; those are the tools. An operation nobody would ask an AI to do is not a tool just because the API has it.
+
+**Every tool sits in a scope group**, and a key is granted groups, never single tools:
+
+| Group | What it holds |
+|---|---|
+| `read` | operations that change nothing |
+| one named write group per kind of work | `gitea` `write`, `argocd` `deploy`, `jenkins` `build`: the changes that job needs |
+| `admin` | deleting things, making accounts or organisations, anything that reaches past one project |
+
+`admin` is always apart from the write group, so a person can let an AI change things without letting it delete them.
+
+**There is no blanket "advanced", "all" or raw passthrough group**, and no tool that sends a path or method the AI chooses. Breadth comes from adding operations to the `openapi` include list (or to `tools.yaml`), each placed in its group and tested like the others (8.4). A tool outside every group is refused by the coverage check.
+
+### 8.2 What is never exposed
+
+Whatever group it would sit in, nothing that is equal to **running code on the cluster** or **reading secrets**:
+
+- running code: script consoles, job or pipeline definitions the server runs, plugin or extension installs, server-side Git hooks, "run a command" actions, exec into a pod;
+- reading secrets: credential stores, access tokens (making or listing them), secret variables, deploy and SSH keys, ArgoCD repository and cluster credentials, Kubernetes Secrets;
+- changing the access the stack itself relies on: ArgoCD projects and roles, the tokens and team rights of the accounts Hatchyard set up.
+
+If a job someone asks for needs one of these, the answer is a narrower tool or a person doing it in the console, never the raw feature.
+
+### 8.3 Jenkins: why it has six tools
+
+Jenkins is Hatchyard's pipeline engine. It holds the Gitea credential that can write every repository in `yard` and the token that deploys through ArgoCD, and its jobs run on the build node. Its script console, its job configuration (`config.xml`) and its plugin manager are each root on that node, and through those credentials, on the stack's code and deploys. None of them is a tool, and neither is creating, changing or deleting jobs, credentials or nodes.
+
+The AI changes builds the way a person does: it pushes code through Gitea. The repository's `Dockerfile` and `.hatchyard/pipeline.yaml` say what is built, and every push is audited before it is built. The six tools read jobs, runs and logs (`read`) and start and follow a build of a commit (`build`).
+
+### 8.4 A tool that isn't tested isn't shipped
+
+- **Every tool has a live call.** The nightly live test (`internal/livetest`, `.github/workflows/live.yml`, exists) installs the stack on a real cluster and calls each tool through the gateway over MCP, with a client key, the way an AI does. Read tools are called on real data. Write tools are called on a throwaway resource the test makes and removes: a branch, file, issue, pull request, fork or repository in Gitea; an application of its own in ArgoCD. Admin tools run only on those throwaway resources.
+- **The coverage check** (`TestEveryShippedToolHasALiveCall` in `internal/livetest/coverage_test.go`) runs with `go test ./...`, without the live build tag. It reads every shipped bundle's `tools.yaml` and `openapi` include list, turns them into gateway names, and fails for a tool that is not called in the live test's source, or that sits in no scope group. A tool that truly cannot run in the nightly goes on the check's allowlist with a written reason; the list is empty today.
+- A unit test against a fake upstream is still expected, but it does not count as the test: only a real instance shows that the operation, its arguments and the token's rights fit.
+- For Community entries, the smoke install (section 5) calls the entry's tools in the same way (new).
+
+### 8.5 The README "Tools" checklist
+
+Every entry with tools has a "Tools" section in its README:
+
+- [ ] **Groups covered.** Each group, the jobs it serves, and its tools.
+- [ ] **What's left out, and why.** The upstream features that are not tools: running code, secrets, access the stack relies on, or not asked for yet.
+- [ ] **How each tool is tested.** Which live-test step calls it and on what (real data or which throwaway resource), and any allowlist exception with its reason.
+
+## 9. Phasing
 
 **Slice 1: the contract and more Verified stacks.** The smallest slice that people feel.
 - `internal/catalog.Entry` over the shipped recipes, templates and bundles, with every field marked exists or computed above; `use_when` and `tags` on recipes; `version` and `revision` on templates; the closed category list.
@@ -467,7 +525,7 @@ Residual risk, named: a reviewed image can still turn bad between scans and do w
 
 **Slice 4: the rest.** `rescan` and `resmoke`; the wave targeting the catalog repository; "Share with everyone" from Private; hostname egress allowlists; other git hosts; previews in microVMs before installing (owner's direction, not designed here).
 
-## 9. Open questions for the owner
+## 10. Open questions for the owner
 
 Answered 2026-12-08:
 - Other git hosts: GitHub first; GitLab, Codeberg and public Gitea later.

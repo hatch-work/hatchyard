@@ -86,7 +86,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, AuditRetainDays: *retain, OnAuditError: func(err error) {
 		fmt.Fprintln(io.Stderr, "hatchyard: the audit log could not be written: "+err.Error())
 	}})
 	if err != nil {

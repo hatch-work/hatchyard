@@ -43,6 +43,9 @@ type Options struct {
 	// host:port of the app's Service. nil means the Service's cluster DNS
 	// name (tests point it at a fake app).
 	SetupTarget func(namespace, service string, port int) string
+	// AuditRetainDays is how many days of audit log Prune keeps; 0 means
+	// DefaultRetainDays (90).
+	AuditRetainDays int
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,

@@ -279,21 +279,21 @@ func waitDeploy(ctx context.Context, t *testing.T, ai *aiClient, sha string) {
 	})
 }
 
-// logApp logs why ArgoCD's application is not well: its conditions, the
+// logApp logs why an ArgoCD application is not well: its conditions, the
 // last operation and each resource that is not Healthy. It never fails the
 // test.
-func logApp(t *testing.T, ai *aiClient) {
+func logApp(t *testing.T, ai *aiClient, name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_, out, err := ai.call(ctx, "argocd.app_get", map[string]any{"name": siteApp})
+	_, out, err := ai.call(ctx, "argocd.app_get", map[string]any{"name": name})
 	if err != nil {
-		t.Logf("---- could not read the application %s: %v", siteApp, err)
+		t.Logf("---- could not read the application %s: %v", name, err)
 		return
 	}
 	status, _ := out["status"].(map[string]any)
 	health, _ := status["health"].(map[string]any)
 	syncSt, _ := status["sync"].(map[string]any)
-	t.Logf("---- application %s: health %v, sync %v", siteApp, health["status"], syncSt["status"])
+	t.Logf("---- application %s: health %v, sync %v", name, health["status"], syncSt["status"])
 	if conds, _ := status["conditions"].([]any); len(conds) > 0 {
 		for _, c := range conds {
 			m, _ := c.(map[string]any)

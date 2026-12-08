@@ -285,17 +285,17 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			var ue *UpstreamError
 			switch {
 			case errors.Is(err, context.DeadlineExceeded):
-				g.finish(ctx, id, StatusUpstreamTimeout, "the tool did not answer in time", time.Since(start))
+				g.finish(ctx, id, StatusUpstreamTimeout, "the tool did not answer in time", time.Since(start), 0)
 				return toolError("the tool did not answer in time"), nil
 			case errors.As(err, &ue):
-				g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start))
+				g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start), ue.Status)
 				return toolError(scrubError(ue.Error())), nil
 			default:
-				g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start))
+				g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start), 0)
 				return toolError(scrubError(err.Error())), nil
 			}
 		}
-		g.finish(ctx, id, StatusOK, "", time.Since(start))
+		g.finish(ctx, id, StatusOK, "", time.Since(start), 0)
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil
 	}
 }

@@ -107,17 +107,40 @@ variable `AUTO_BUILD_BRANCHES` (default `main,master`).
 Changing the pipelines or this behaviour changes the image: rebuild it with the
 `jenkins-image` workflow and pin the new digest in `values.yaml`.
 
-## What the AI can do
+## Tools
 
-| Tool | Scope | What it does |
+Six tools, on purpose. Jenkins is Hatchyard's pipeline engine: it holds the
+Gitea credential that writes every `yard` repository and the token that deploys
+through ArgoCD, and its jobs run on the build node. So its script console, job
+configuration (`config.xml`) and plugin manager are root on that node, and
+through those credentials on your code and deploys. Your AI changes builds the
+way a person does, by pushing code through Gitea (the `Dockerfile` and
+`.hatchyard/pipeline.yaml` in the repository), and every push is audited before
+it is built. The rule behind this is in the catalog spec,
+[section 8](../../docs/specs/2026-12-08-hatchyard-catalog.md).
+
+| Tool | Group | What it does |
 |---|---|---|
 | `jenkins.jobs_list` | read | the jobs and whether their last run passed |
 | `jenkins.builds_list` | read | recent runs of a job |
 | `jenkins.build_status` | read | one run: result, duration, what it built |
 | `jenkins.build_log` | read | the console output of one run |
 | `jenkins.build_start` | build | start the build job for a commit |
+| `jenkins.build_wait` | build | wait for a started build and return its result and the end of its log |
 
 Grant example: `hatchyard keys create --name claude --grant jenkins:read,build`.
+
+Left out, and why:
+
+- the script console, job create, change or delete, and plugin installs:
+  each runs code on the build node;
+- credentials and nodes: they hold or reach the stack's secrets;
+- stopping a build: not asked for yet; it would go in `build`, with a live test.
+
+Tested: the nightly live test (`internal/livetest`) calls all six on the real
+stack. It follows the demo site's push with `builds_list` and `build_wait`,
+then starts a build of the same commit by hand with `build_start`, waits for it,
+and reads it back with `jobs_list`, `build_status` and `build_log`.
 
 ## How it is wired
 

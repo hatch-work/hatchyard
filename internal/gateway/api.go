@@ -34,6 +34,8 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("POST /api/registry/tokens", g.apiRegistryToken)
 	mux.HandleFunc("GET /api/registry/cert", g.apiRegistryCert)
 	mux.HandleFunc("GET /api/calls", g.apiCalls)
+	mux.HandleFunc("GET /api/calls/page", g.apiCallPage)
+	mux.HandleFunc("GET /api/calls/stats", g.apiCallStats)
 	mux.HandleFunc("GET /api/scans/latest", g.apiLatestScans)
 	mux.HandleFunc("GET /api/install", g.apiInstallID)
 	mux.HandleFunc("POST /api/installs", g.apiQueueInstall)
@@ -65,6 +67,8 @@ func (g *Gateway) newAPI() http.Handler {
 // with an id or a name in it (an app's secrets, a bundle secret) can match.
 var observerRoutes = map[string]bool{
 	"GET /api/calls":        true,
+	"GET /api/calls/page":   true,
+	"GET /api/calls/stats":  true,
 	"GET /api/scans/latest": true,
 	"GET /api/apps":         true,
 	"GET /api/bundles":      true,
