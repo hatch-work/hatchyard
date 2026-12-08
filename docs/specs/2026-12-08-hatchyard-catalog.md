@@ -60,6 +60,8 @@ Sources:
 | `name` | DNS label, unique within its kind and trust | manifest | always | exists in all three |
 | `title` | string, at most 80 chars | manifest; tools computed (`platformTitle`) | always | exists for recipes and templates |
 | `summary` | string, at most 300 chars | manifest | always | exists in all three |
+| `headline` | plain outcome phrase, at most 60 chars, such as "Your own photo library" | manifest | required for Verified; optional otherwise (cards fall back to `title`) | **new** |
+| `replaces` | up to 3 product names, each at most 40 chars, `^[A-Za-z0-9][A-Za-z0-9 .&+'-]*$`, such as `["Google Photos"]` | manifest | optional | **new** |
 | `use_when` | one sentence, at most 160 chars | manifest | required for Verified and Community; optional for Private | exists for templates; **new** for recipes and bundles |
 | `category` | one of the closed list in 2.6 | manifest; tools computed (`platform`) | always | exists as a free `^[a-z][a-z0-9-]*$` string; the closed list is **new** |
 | `tags` | at most 8 of `^[a-z][a-z0-9-]{0,23}$` | manifest | optional | exists for templates; **new** for recipes and bundles |
@@ -99,6 +101,8 @@ All of these exist today in `internal/listing.Listing`, with the checks in `list
 | `sha256` | SHA-256 of the entry's manifest bytes | computed | always | exists for recipes (`recipes.Digest`, recorded by the gateway as `RecipeSHA256`) |
 | `images` | list of `{ref, digest}`, every image the entry runs | computed | always (empty for a pure build) | `Recipe.ImageName`/`ImageDigest` exist; the list over a template's components is **new** |
 | `released` | date this `(version, revision)` was published | CI (index `published`); shipped: the Hatchyard release date | always | **new** |
+| `added` | date the entry first appeared, unchanged by later versions | CI (index first `published`); shipped: the Hatchyard release that first carried it | always | **new** |
+| `security_fix` | bool: true when this revision fixes a known vulnerability, i.e. the previous revision's scan had CRITICAL or HIGH findings this one does not | CI | always (false for a first revision) | **new** |
 | `upstream.latest` | newest upstream release the bot saw | CI | optional | **new** |
 | `upstream.checked` | date of that check | CI | with `upstream.latest` | **new** |
 | `scan` | worst-of `listing.Scan` over `images`, plus starter base images for templates | CI; computed for templates | absent means not scanned | exists per recipe as `listing.scan`; worst-of is **new** |
@@ -112,8 +116,8 @@ All of these exist today in `internal/listing.Listing`, with the checks in `list
 | `components` | parts it creates, item first for an app | computed | always | exists (`marketItem.Components()`) |
 | `needs_platform` | bundle names | manifest (templates) | templates only | exists |
 | `credentials` | credential types it asks for, with required or optional | computed from `needs` / `credentials` | always (may be empty) | exists in the manifests; the list is computed in the console today |
-| `ai_tools` | `{groups: [name], from_app_api: bool}` | computed: a recipe's `tools.openapi`, a template's `ai.tools`, a bundle's tools | always (may be empty) | exists as `marketItem.Tools()` and `itemTools`; the struct is **new** |
-| `resources` | `{size, cpu, memory, storage}` at the smallest size, summed over components; templates add their built components | computed from `sizes` | always | **new** (sizes exist) |
+| `ai_tools` | `{groups: [name], count, read, write, from_app_api: bool}` | computed: a recipe's `tools.openapi`, a template's `ai.tools`, a bundle's tools | always (may be empty) | exists as `marketItem.Tools()` and `itemTools`; the struct is **new** |
+| `resources` | `{size, cpu, memory, storage}`; `size` uses the order form's size names, the smallest that fits, summed over components; templates add their built components | computed from `sizes` | always | **new** (sizes exist) |
 | `facts` | `runs_as_root`, `builds_from_source`, `keeps_data` (has volumes), `public_web` (has a public port) | computed | always | partly exists (`RunsAsRoot`); the set is **new** |
 
 GPU needs are not a field. Hatchyard stacks have no GPU nodes. A Whisper entry runs on CPU and its `resources` say so (open question 11).
@@ -132,7 +136,7 @@ An installed app is matched to catalog entries by `(kind, name, origin)`. The ga
 4. The same `(version, revision)` with a different `sha256` is never an update. It means tampering or a broken index. The console shows a warning and offers nothing.
 5. A revoked installed revision shows its `revoked.reason`, even when no newer entry exists.
 
-`Entry` gives the UX `update: {to_version, to_revision, kind, notes, scan}` per installed app. It never decides to upgrade. Upgrading uses the existing path: queue `upgrade`, take a pre-upgrade snapshot (exists, backups spec; refused on failure when `upgrade.backup: true`), then blue/green, or recreate for apps with a volume (exists, Ruling E3).
+`Entry` gives the UX `update: {to_version, to_revision, kind, security, notes, scan}` (`security` is the newer entry's `security_fix`) per installed app. It never decides to upgrade. Upgrading uses the existing path: queue `upgrade`, take a pre-upgrade snapshot (exists, backups spec; refused on failure when `upgrade.backup: true`), then blue/green, or recreate for apps with a volume (exists, Ruling E3).
 
 For a template install, updates are shown per recipe component. The template's own `version` only changes what new installs get: the team owns its repository after install (templates Ruling T5).
 
@@ -146,7 +150,6 @@ A public repository, `hatch-work/catalog` (new; the engine spec called it `hatch
 recipes/<name>/recipe.yaml, README.md, ASSETS.md, icon.svg, screenshots
 templates/<name>/template.yaml, README.md, ASSETS.md, icon.svg, starter/...
 types/<type>.yaml            # credential types
-keys/keys.json, keys.json.minisig
 wave/decisions.yaml          # catalog wave: accepted and rejected projects (section 6)
 CODEOWNERS                   # each entry's maintainers
 ```
@@ -154,10 +157,8 @@ CODEOWNERS                   # each entry's maintainers
 The published index is built by CI on merge, never by hand, and is served as plain static files:
 
 ```
-v1/keys.json                 # signing keys, signed by the root key
-v1/keys.json.minisig
-v1/index.json                # every entry, signed by a signing key
-v1/index.json.minisig
+v1/index.json                # every entry
+v1/index.json.sigstore.json  # Sigstore bundle: signed by the catalog repository's publish workflow
 v1/blobs/sha256/<hex>        # content-addressed: one archive per entry revision, one icon per entry
 ```
 
@@ -171,7 +172,6 @@ Static files mean anyone can host a copy on any https server or a folder. Nothin
   "serial": 1042,
   "issued": "2026-12-08T10:00:00Z",
   "expires": "2026-12-22T10:00:00Z",
-  "keys_serial": 3,
   "entries": [
     {
       "kind": "app",
@@ -207,34 +207,22 @@ Static files mean anyone can host a copy on any https server or a folder. Nothin
 
 ### 3.3 Signing
 
-**C4. Plain ed25519 keys, signatures in minisign format, verified with Go's standard library.** Not Sigstore, for the index.
-- Why: Sigstore's keyless signing (used today for `SHA256SUMS`) ties trust to a CI identity provider and public transparency services run by others. The index must verify offline, on an air-gapped stack, against keys we hold, and a self-hoster must be able to run their own catalog the same way. ed25519 is in `crypto/ed25519`; minisign's prehashed form needs BLAKE2b, which is in `golang.org/x/crypto` (already a direct dependency). The minisign format means anyone can check a signature by hand with the `minisign` tool.
-- Cost if wrong: we keep keys safe ourselves, with no transparency log. Mitigated by the two-level keys below, `serial` and `expires`.
+**C4. Keyless Sigstore signing from the catalog repository's GitHub Actions publish workflow, the same way release `SHA256SUMS` are signed today.** There are no keys for anyone to hold, store or rotate. (Owner, 2026-12-08: no master keys, no key-management service.)
+- How it works: when `publish` runs, GitHub Actions proves to Sigstore which workflow is running (`hatch-work/catalog`, `.github/workflows/publish.yml`, on `main`). Sigstore issues a certificate for that identity that lasts ten minutes. The workflow signs `index.json` with it and records the signature in Sigstore's public transparency log. The result is one file, `index.json.sigstore.json`, a Sigstore bundle.
+- What the console checks: the bundle is valid, the certificate's identity is exactly that workflow on `main` of `hatch-work/catalog`, and the transparency log entry is included. That identity is pinned in the Hatchyard binary (new). Nothing else can produce a valid signature: not a copy of the files, not a fork, not a different workflow.
+- Why this is enough: the only way to publish a signed index is to merge to `main` of the catalog repository, which needs review (section 5) and is protected like this repository. Compared with plain keys, nothing secret exists that could leak. And every signature is in a public log, so a bad publish cannot be hidden.
+- Offline and air-gapped: a Sigstore bundle carries its certificate, signature and log inclusion proof, so it verifies with no network access against the Sigstore trusted root. That root is embedded in the binary and refreshed with each Hatchyard release (new). The library is `sigstore-go`, a new dependency.
+- How n8n compares: n8n's template gallery is served from n8n's own API over HTTPS, with no signature; trust is "the server and HTTPS". We sign because a Hatchyard install runs the catalog's images on the customer's own server, and because the index is mirrored to folders and other hosts, where HTTPS to us no longer covers it.
+- Cost if wrong: verification depends on Sigstore's public trusted root, which changes rarely and comes with a Hatchyard release. If Sigstore were ever unusable, the fallback is plain ed25519 keys held by the owner, with no format change except the signature file.
 
-Sigstore stays where it is: on release artifacts. The release binary is what carries the pinned root keys, so Sigstore still anchors the whole chain.
-
-Keys, two levels:
-- **Root keys** (two: primary and backup). Their public halves are pinned in the Hatchyard binary (new). The private halves are offline, never on a networked machine, held as the owner decides (open question 3). They sign only `keys.json`.
-- **Signing key**. Lives in the catalog repository's CI secrets. Signs `index.json`. Listed in `keys.json` with a `not_after` at most 90 days ahead, so a stolen signing key dies on its own.
-
-`keys.json`:
-
-```json
-{ "format": 1, "serial": 3, "issued": "2026-12-08T00:00:00Z",
-  "keys": [ { "id": "<16 hex>", "public": "<base64 ed25519>", "not_after": "2027-03-01T00:00:00Z" } ],
-  "revoked": [ "<16 hex>" ] }
-```
-
-The minisign trusted comment of each signature holds `file=index.json serial=1042` (or `file=keys.json serial=3`), so a signature for one file can never be replayed for the other.
-
-Rotating the signing key: sign a new `keys.json` with a root key. Rotating a root key: a Hatchyard release, and a `keys.json` signed by both the old and new root during the change.
+`serial` and `expires` (3.2) still guard against rollback and freezing.
 
 ### 3.4 How the console fetches and verifies
 
 New, in `internal/catalog`:
 
-1. Fetch `keys.json` and its signature (at most 64 KiB and 1 KiB). Verify with a pinned root key. Its `serial` must not be lower than the last one seen.
-2. Fetch `index.json` and its signature (at most 8 MiB). Verify with a key from `keys.json` that is listed, not revoked and not past `not_after` at `issued`. Check `serial` (never lower) and `expires`.
+1. Fetch `index.json` (at most 8 MiB) and `index.json.sigstore.json` (at most 64 KiB).
+2. Verify the bundle against the embedded Sigstore trusted root and the pinned workflow identity (3.3), and that it signs exactly these bytes. Check `serial` (never lower than the last seen) and `expires`.
 3. Only then parse `index.json`, with caps: at most 5000 entries, every string within the manifest's own caps.
 4. Fetch icons for the cards (each at most 64 KiB, checked by SHA-256 and `CheckSVG`).
 5. Fetch an archive only when someone opens the item page or installs. Check size, SHA-256 and the tar rules; run the same validator CI ran (`recipes.Parse`, `templates.Parse`, `listing.Check`, `CheckFiles`); check `card`.
@@ -242,17 +230,17 @@ New, in `internal/catalog`:
 
 Every hour, with `If-None-Match`, a 30 second timeout, and the public-address-only dialer (exists, `templates.GitClient` / `publicTransport`). The last seen serials are a new console table. Archives are cached by SHA-256 in the console's data folder, at most 2 GiB, oldest first out.
 
-The stack checks again. Installing a Community entry sends the archive, `index.json`, `keys.json` and both signatures to the stack. The agent verifies the whole chain against the root keys in its own binary before the engine runs (engine Ruling E6, new code). A compromised console therefore cannot install an unsigned entry.
+The stack checks again. Installing a Community entry sends the archive, `index.json` and its bundle to the stack. The agent verifies them against the identity and trusted root in its own binary before the engine runs (engine Ruling E6, new code). A compromised console therefore cannot install an unsigned entry.
 
 **Sources.** The console reads a list of sources (new setting, default our https URL, open question 2). A source is an https base URL or a local folder.
 
-**Offline and air-gapped.** `hatchyard catalog mirror --out <folder>` (new) downloads keys, index, signatures, icons and every archive into a folder. Copy it across, then point the console at the folder. Verification is exactly the same. One difference: a folder source an admin imported is accepted past `expires`, with a visible "this catalog copy is N days old". A lower serial is still refused.
+**Offline and air-gapped.** `hatchyard catalog mirror --out <folder>` (new) downloads the index, its bundle, icons and every archive into a folder. Copy it across, then point the console at the folder. Verification is exactly the same. One difference: a folder source an admin imported is accepted past `expires`, with a visible "this catalog copy is N days old". A lower serial is still refused.
 
 ### 3.5 Size limits
 
 | Thing | Limit |
 |---|---|
-| `keys.json` / a signature | 64 KiB / 1 KiB |
+| The Sigstore bundle | 64 KiB |
 | `index.json` | 8 MiB, 5000 entries, 10 revisions per entry |
 | An archive | 8 MiB compressed, 16 MiB unpacked, 2000 files |
 | A template's starter (new rule) | 8 MiB, 1000 files |
@@ -265,7 +253,7 @@ A maintainer adds a line to `revoked` (by `sha256`, so one revision or all of th
 - `warn`: the entry leaves the marketplace. Installed apps show the reason and "remove or replace this app".
 - `stop`: the same, and the agent refuses any new install or upgrade to it. Running apps are not stopped by us; the admin is told at once and offered Remove.
 
-A revocation reaches every online console within the hour. A console that cannot fetch warns after 48 hours, and an online index expires after 14 days, so blocking the fetch cannot hide a revocation for long. Revoking a signing key is the same, in `keys.json`.
+A revocation reaches every online console within the hour. A console that cannot fetch warns after 48 hours, and an online index expires after 14 days, so blocking the fetch cannot hide a revocation for long.
 
 ## 4. Import from a GitHub link
 
@@ -383,7 +371,10 @@ The same jobs run in this repository (for Verified, shipped entries) and in the 
 | `rescan` | nightly | rescans every published digest with a fresh trivy database and republishes (new serial, new `checks.scan`). A new CRITICAL opens an issue for the maintainers, who decide on revoking |
 | `resmoke` | weekly | reruns `smoke` on every entry's newest revision; a failure opens an issue |
 
-A maintainer can accept one named CRITICAL with a written reason that expires after 30 days; the item page shows it (open question 5).
+**CVE policy (owner, 2026-12-08).** Many good projects ship fast and leave known CVEs unfixed; a hard block would hide a large share of them. So:
+1. **Patch automatically first (new job `patch`, between `scan` and `smoke`).** Most CRITICAL and HIGH findings are in the image's operating-system packages, not the app. Copacetic (`copa`, an open-source CNCF project, no AI) takes trivy's report and adds a patched layer with the fixed packages. CI pushes the result to our registry as a new image, pinned by digest and recorded as `patched_from` the upstream digest, and `scan` runs again on it. Entries built from source are rebuilt on a fresh pinned base instead.
+2. **Accept what is left for 30 days.** A maintainer may accept a remaining CRITICAL with a written reason. The acceptance expires after 30 days, and the item page shows it.
+3. **Later, a maintainer-side fix bot (open question 15).** For CVEs in the app's own dependencies, which `copa` cannot patch, a bot in the catalog repository's CI could open a PR that bumps the dependency and rebuilds. It may use an AI model as a maintainer tool, separate from Hatchyard: Hatchyard itself and every install still never call a model. Every such PR goes through the same jobs and a human review.
 
 ## 6. The update bot and the catalog wave
 
@@ -478,17 +469,21 @@ Residual risk, named: a reviewed image can still turn bad between scans and do w
 
 ## 9. Open questions for the owner
 
-1. **Repository name.** `hatch-work/catalog` (holds templates too) or `hatch-work/recipes` (the engine spec's name)?
-2. **Where the index is served.** Which of our domains serves the static files? Is a GitHub release acceptable as a second mirror?
-3. **Root keys.** Who holds the two offline root keys, and where? Is the signing key in the catalog repository's CI secrets acceptable?
-4. **Verified in the index.** Verified fixes wait for a Hatchyard release. Should a later version let the index carry Verified revisions under a separate key, for faster security fixes? This spec says no for now.
-5. **Accepted CRITICALs.** Block every CRITICAL with no exception, or allow a maintainer to accept one with a reason for 30 days?
-6. **Auto-merge.** Should bot PRs for patch releases merge on their own when every check passes and the image publisher is unchanged? This spec says no for v1.
-7. **Cooling-off.** Is 3 days right before the bot proposes a new upstream release?
-8. **Private egress.** Is "none, or the whole internet" enough, or do you want hostname allowlists (they need an egress proxy on the stack)?
-9. **Other git hosts.** Import from GitLab, Codeberg or any public Gitea, or GitHub only?
-10. **Private repositories.** Should import read private GitHub repositories with a token from the team's vault?
-11. **GPU.** Whisper and similar AI stacks run much better on a GPU. Are CPU-only entries fine for now, or should GPU nodes be planned?
-12. **awesome-selfhosted.** Are you happy to use its data (CC BY-SA) with credit to rank the wave?
-13. **Shared plan.** On a shared stack, is a `catalog` repository in each team's organisation the right home for its drafts?
-14. **Categories.** Is the closed list in 2.6 the right one?
+Answered 2026-12-08:
+- Other git hosts: GitHub first; GitLab, Codeberg and public Gitea later.
+- Accepted CRITICALs: a 30-day exception for now, after automatic patching (section 5). The owner wants more projects to qualify, not fewer.
+- Signing keys: none to hold. Keyless Sigstore from the publish workflow (3.3).
+- Private repositories: yes, in slice 2, with a token from the team's vault.
+
+Still open (the spec's defaults apply until answered):
+1. **Repository name.** `hatch-work/catalog` (default) or `hatch-work/recipes`?
+2. **Where the index is served.** Default: GitHub Pages of `hatch-work/catalog`, plus the release assets as a mirror. Any static https host works, because the signature, not the host, carries trust.
+4. **Verified in the index.** Default: no; Verified fixes ride a Hatchyard release.
+6. **Auto-merge.** Default: no for v1.
+7. **Cooling-off.** Default: 3 days.
+8. **Private egress.** Default: none, or the whole internet; hostname allowlists later.
+11. **GPU.** Default: CPU-only entries for now.
+12. **awesome-selfhosted.** Default: use its data with credit.
+13. **Shared plan.** Default: a `catalog` repository in each team's organisation.
+14. **Categories.** Default: the list in 2.6.
+15. **Maintainer-side CVE fix bot.** Default: not in v1; revisit after `copa` patching shows what is left.
