@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -108,13 +109,20 @@ const (
 	appContainer   = "app"
 )
 
+// ErrNotInCatalog is an app whose recipe is no longer in the catalog.
+var ErrNotInCatalog = errors.New("this app is no longer in the catalog")
+
 // AppItems are the items of one app: the app itself when it keeps data,
 // and each dependency (requires) that does, in the app's namespace. all is
 // the recipe catalog the app was deployed from.
+//
+// An app whose recipe was taken out of the catalog has no items: which of
+// its volumes hold data, and as which user, is in the recipe. AppItems
+// says so with an error that wraps ErrNotInCatalog.
 func AppItems(app model.App, all map[string]*recipes.Recipe) ([]Item, error) {
 	rec, ok := all[app.Recipe]
 	if !ok {
-		return nil, fmt.Errorf("the recipe %s of app %s is not built into hatchyard on this box", app.Recipe, app.Name)
+		return nil, fmt.Errorf("%w: app %s (recipe %s) is not backed up, because Hatchyard no longer knows which of its volumes hold its data. It keeps running; you can remove it or keep it", ErrNotInCatalog, app.Name, app.Recipe)
 	}
 	var out []Item
 	var walk func(r *recipes.Recipe, name, id, title string, depth int) error

@@ -112,6 +112,25 @@ func (g *Gateway) recipe(name string) (*recipes.Recipe, error) {
 	return r, nil
 }
 
+// NotInCatalogNote tells a person what an app whose recipe was taken out
+// of the catalog still does.
+const NotInCatalogNote = "This app is no longer in the catalog. It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again."
+
+// notInCatalog refuses a change to app a that needs its recipe.
+func notInCatalog(a App) error {
+	return refuse(http.StatusConflict, "%s (recipe %s): %s", a.Name, a.Recipe, NotInCatalogNote)
+}
+
+// appRecipe is the recipe of an existing app, or a plain refusal when it
+// is no longer in the catalog.
+func (g *Gateway) appRecipe(a App) (*recipes.Recipe, error) {
+	r, ok := g.recipes[a.Recipe]
+	if !ok {
+		return nil, notInCatalog(a)
+	}
+	return r, nil
+}
+
 func (g *Gateway) audit(ctx context.Context, keyName, tool, summary string, status Status, errText string) {
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: status, Error: errText})
 }
@@ -364,7 +383,7 @@ func (g *Gateway) checkCredentialName(a App, name string) error {
 	if a.Template != "" {
 		return g.checkTemplateValueName(a, name)
 	}
-	r, err := g.recipe(a.Recipe)
+	r, err := g.appRecipe(a)
 	if err != nil {
 		return err
 	}
@@ -451,7 +470,7 @@ func (g *Gateway) missingCredentials(a App) ([]string, error) {
 	if a.Template != "" {
 		return nil, refuse(http.StatusBadRequest, "%s is a template install; the console runs it", a.Name)
 	}
-	r, err := g.recipe(a.Recipe)
+	r, err := g.appRecipe(a)
 	if err != nil {
 		return nil, err
 	}
@@ -716,7 +735,7 @@ func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 		return refuse(http.StatusBadRequest, "%s is a template install, which is run with kind template from the console", a.Name)
 	}
 	if in.Action == "publish" {
-		r, err := g.recipe(a.Recipe)
+		r, err := g.appRecipe(a)
 		if err != nil {
 			return err
 		}

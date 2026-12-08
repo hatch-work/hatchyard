@@ -39,6 +39,7 @@
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" name="action" value="upgrade">Try the setup again</button>
     </form>{{end}}{{end}}
+    {{if .NotInCatalog}}<p class="callout">This app is no longer in the catalog. It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again.</p>{{end}}
     {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}
     {{if .OtherConnection}}<p class="callout">This app was added through another connection to this workspace, so you can look at it here but not change it or send it values.</p>{{else if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
@@ -97,7 +98,7 @@
       {{range .Settings}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
       {{end}}
     </dl>
-    {{if $.CanDeploy}}<div class="card-foot">
+    {{if and $.CanDeploy (not .NotInCatalog)}}<div class="card-foot">
       <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         {{if or (eq .State "removed") (eq .State "new")}}<button type="submit" name="action" value="add" class="btn-secondary">Install again</button>{{else}}<button type="submit" name="action" value="upgrade" class="btn-secondary">Upgrade</button>{{end}}

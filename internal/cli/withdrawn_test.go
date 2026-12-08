@@ -145,3 +145,17 @@ func TestBundleNewerComparesVersionThenRevision(t *testing.T) {
 		t.Errorf("warning %q", got)
 	}
 }
+
+// An app whose recipe was taken out of the catalog is listed with a note.
+func TestAppListNotesAnAppNotInCatalog(t *testing.T) {
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	f := useFakeAppAPI(t)
+	f.apps = []gateway.App{{ID: testAppID, Name: "flows", Recipe: "gone-recipe", RecipeVersion: "1.0.0", RecipeRevision: 1, Size: "small", State: "running", NotInCatalog: true}}
+	code, out, _ := run(t, "app", "list", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "flows") || !strings.Contains(out, "gone-recipe 1.0.0 r1") ||
+		!strings.Contains(out, "Note: flows (gone-recipe): This app is no longer in the catalog. It keeps running; you can remove it or keep it") ||
+		!strings.Contains(out, "hatchyard app remove flows") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}

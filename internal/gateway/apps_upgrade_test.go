@@ -283,10 +283,42 @@ func TestUpgradeAppRefusals(t *testing.T) {
 	// A recipe no longer built in.
 	a, _ := h.g.GetApp(ctx, fresh)
 	delete(h.g.recipes, "uptime-kuma")
-	if _, err := h.g.UpgradeApp(ctx, "ops", a.ID, AppUpgradeInput{}); err == nil || !strings.Contains(err.Error(), "not built into this Hatchyard") {
+	if _, err := h.g.UpgradeApp(ctx, "ops", a.ID, AppUpgradeInput{}); err == nil || !strings.Contains(err.Error(), "no longer in the catalog") {
 		t.Fatalf("recipe gone: %v", err)
 	}
 	if c := h.audited(t, "apps.upgrade"); len(c) == 0 || c[0].Status != StatusRefused {
 		t.Fatalf("a refusal is not audited: %+v", c)
+	}
+}
+
+// An app whose recipe was taken out of the catalog stays listed, with a
+// note, and removable; changes that need its recipe are refused plainly.
+func TestAppNotInCatalog(t *testing.T) {
+	h := newAppsHarness(t)
+	ctx := context.Background()
+	id := h.createApp(t, "flows", "uptime-kuma")
+	delete(h.g.recipes, "uptime-kuma")
+
+	code, _, raw := h.do(t, h.operator, "GET", "/api/apps", nil)
+	if code != 200 || !strings.Contains(raw, `"flows"`) || !strings.Contains(raw, `"not_in_catalog":true`) {
+		t.Fatalf("list: %d %s", code, raw)
+	}
+	a, err := h.g.GetApp(ctx, id)
+	if err != nil || !a.NotInCatalog {
+		t.Fatalf("get: %+v %v", a, err)
+	}
+	if a, err := h.g.AppByName(ctx, "flows"); err != nil || !a.NotInCatalog {
+		t.Fatalf("by name: %+v %v", a, err)
+	}
+	// Install again, upgrade and publish need the recipe.
+	for _, action := range []string{"add", "upgrade", "publish"} {
+		code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": action, "app": id})
+		if code == http.StatusCreated || !strings.Contains(raw, "no longer in the catalog") || !strings.Contains(raw, "remove it or keep it") {
+			t.Fatalf("%s: %d %s", action, code, raw)
+		}
+	}
+	// Removing it is queued.
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "remove", "app": id}); code != http.StatusCreated {
+		t.Fatalf("remove: %d %s", code, raw)
 	}
 }

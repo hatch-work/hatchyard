@@ -155,6 +155,9 @@ type appRow struct {
 	Legacy bool
 	// CanPublish: the member installed the app or is a team admin.
 	CanPublish bool
+	// NotInCatalog: its recipe was taken out of the catalog. It keeps
+	// running and can be removed, but not upgraded or installed again.
+	NotInCatalog bool
 }
 
 type settingRow struct {
@@ -362,6 +365,8 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token"), Legacy: a.Setup == "legacy"}
 	if a.Template != "" {
 		row.RecipeTitle = "Template: " + shorten(a.Template)
+	} else if _, known := s.recipes[a.Recipe]; a.NotInCatalog || !known {
+		row.NotInCatalog = true
 	}
 	if a.State == "needs-setup" {
 		// Its address is not public yet.

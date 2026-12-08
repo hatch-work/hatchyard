@@ -129,6 +129,14 @@ func (e *backupEnv) plan(ctx context.Context) ([]backup.Item, error) {
 			continue
 		}
 		its, err := backup.AppItems(a, all)
+		if errors.Is(err, backup.ErrNotInCatalog) {
+			// One app taken out of the catalog does not stop the
+			// backups of everything else; it is said, not hidden.
+			if e.runner != nil && e.runner.Log != nil {
+				e.runner.Log(sentence(err))
+			}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

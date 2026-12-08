@@ -555,7 +555,7 @@ func (s *Server) pushCurrent(ctx context.Context, r *http.Request, in *Install, 
 	st := stateOf(r)
 	rec, ok := s.recipes[a.Recipe]
 	if !ok {
-		return http.StatusConflict, "This console does not know the recipe " + shorten(a.Recipe) + ", so it cannot send its credentials. Nothing was queued."
+		return http.StatusConflict, shorten(a.Name) + " is no longer in the catalog (recipe " + shorten(a.Recipe) + "). It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again. Nothing was queued."
 	}
 	rows, err := s.store.AppCreds(st.member.TeamID, in.InstallID, a.ID)
 	if err != nil {

@@ -288,10 +288,15 @@ type App struct {
 	// (catalog spec 2.8): why, what to do, and the revision to upgrade
 	// to. The gateway fills it from the recipes built into it each time it
 	// answers; it is never stored.
-	Withdrawn *AppWithdrawn     `json:"withdrawn,omitempty"`
-	Namespace string            `json:"namespace"`
-	Size      string            `json:"size"`
-	Config    map[string]string `json:"config"`
+	Withdrawn *AppWithdrawn `json:"withdrawn,omitempty"`
+	// NotInCatalog is set when the app's recipe is no longer built into
+	// this gateway (it was taken out of the catalog). The app keeps
+	// running and can be removed, but not upgraded or installed again.
+	// Filled like Withdrawn; never stored.
+	NotInCatalog bool              `json:"not_in_catalog,omitempty"`
+	Namespace    string            `json:"namespace"`
+	Size         string            `json:"size"`
+	Config       map[string]string `json:"config"`
 	// State is new (recorded, never deployed), installing, running,
 	// needs-setup (deployed but private: its first-run setup is not done),
 	// failed, removing or removed.

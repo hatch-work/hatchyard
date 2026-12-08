@@ -386,3 +386,34 @@ func TestEngineSnapshotsNotConfigured(t *testing.T) {
 		t.Fatalf("set up: %v %v", taken, err)
 	}
 }
+
+// An app whose recipe was taken out of the catalog does not stop the
+// backups of the rest of the stack, and the output says it is not backed up.
+func TestBackupSkipsAppNotInCatalog(t *testing.T) {
+	dir, _, g := withFakeBackups(t)
+	g.apps = append(g.apps, gateway.App{ID: "fedcba9876543210fedcba9876543210", Name: "flows", Recipe: "gone-recipe", Namespace: "app-flows", Placed: true, State: "running"})
+	if code, out, errOut := run(t, "backup", "setup", "--config-dir", dir, "--target", writeTarget(t, dir)); code != 0 {
+		t.Fatalf("setup: %d %s %s", code, out, errOut)
+	}
+	code, out, errOut := run(t, "backup", "now", "--config-dir", dir)
+	if code != 0 || strings.Count(out, "Backed up") != 3 {
+		t.Fatalf("now: %d\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out+errOut, "flows (recipe gone-recipe) is not backed up") || !strings.Contains(out+errOut, "you can remove it or keep it") {
+		t.Fatalf("no note about the app:\n%s\n%s", out, errOut)
+	}
+}
+
+// The backup before removing an app not in the catalog fails plainly,
+// saying how to delete its data anyway.
+func TestEngineSnapshotAppNotInCatalog(t *testing.T) {
+	dir, _, _ := withFakeBackups(t)
+	if code, _, errOut := run(t, "backup", "setup", "--config-dir", dir, "--target", writeTarget(t, dir)); code != 0 {
+		t.Fatal(errOut)
+	}
+	s := engineSnapshots{dir: dir, log: func(string) {}}
+	app := gateway.App{ID: "fedcba9876543210fedcba9876543210", Name: "flows", Recipe: "gone-recipe", Namespace: "app-flows"}
+	if _, err := s.Snapshot(context.Background(), app, "pre-remove"); err == nil || !strings.Contains(err.Error(), "no longer in the catalog") || !strings.Contains(err.Error(), "remove it without deleting the data first") {
+		t.Fatalf("%v", err)
+	}
+}

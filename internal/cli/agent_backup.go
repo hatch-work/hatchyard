@@ -146,6 +146,9 @@ func (s engineSnapshots) Snapshot(ctx context.Context, app gateway.App, reason s
 		return false, err
 	}
 	items, err := backup.AppItems(app, all)
+	if errors.Is(err, backup.ErrNotInCatalog) {
+		return false, fmt.Errorf("%s is no longer in the catalog, so Hatchyard cannot tell which of its volumes to back up. To delete its data, remove it without deleting the data first (it is kept), then delete the data from its page", app.Name)
+	}
 	if err != nil {
 		return false, err
 	}

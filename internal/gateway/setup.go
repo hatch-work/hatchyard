@@ -279,7 +279,7 @@ func (g *Gateway) setupPort(ctx context.Context, a App) (int, error) {
 	if a.State != "needs-setup" {
 		return 0, refuse(http.StatusConflict, "app %s is %s; only an app waiting for its setup has a setup page to open", a.Name, a.State)
 	}
-	rec, err := g.recipe(a.Recipe)
+	rec, err := g.appRecipe(a)
 	if err != nil {
 		return 0, err
 	}

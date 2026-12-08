@@ -81,11 +81,16 @@ func checkUpgrade(a App, to AppRevision, in AppUpgradeInput) error {
 // revision of the recipes that shipped it too.
 func (g *Gateway) markWithdrawn(a *App) {
 	a.Withdrawn = nil
-	if a.Template != "" || a.RecipeVersion == "" {
+	a.NotInCatalog = false
+	if a.Template != "" {
 		return
 	}
 	r, ok := g.recipes[a.Recipe]
 	if !ok {
+		a.NotInCatalog = true
+		return
+	}
+	if a.RecipeVersion == "" {
 		return
 	}
 	w := recipes.FindWithdrawal(r.Withdrawn, a.RecipeVersion, a.RecipeRevision)
@@ -134,7 +139,7 @@ func (g *Gateway) UpgradeApp(ctx context.Context, keyName, id string, in AppUpgr
 	}
 	r, ok := g.recipes[a.Recipe]
 	if !ok {
-		return refused(refuse(http.StatusConflict, "the recipe %s is not built into this Hatchyard any more, so app %s cannot be upgraded", a.Recipe, a.Name))
+		return refused(notInCatalog(a))
 	}
 	digest, err := recipes.Digest(g.recipeFS, r.Name)
 	if err != nil {

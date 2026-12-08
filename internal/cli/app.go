@@ -148,6 +148,10 @@ func appList(args []string, io IO) int {
 			fmt.Fprintln(io.Stdout)
 			fmt.Fprintln(io.Stdout, withdrawnWarning(a))
 		}
+		if a.NotInCatalog {
+			fmt.Fprintln(io.Stdout)
+			fmt.Fprintf(io.Stdout, "Note: %s (%s): %s Remove it with: hatchyard app remove %s\n", a.Name, a.Recipe, gateway.NotInCatalogNote, a.Name)
+		}
 	}
 	return 0
 }

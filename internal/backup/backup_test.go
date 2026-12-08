@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -210,5 +211,12 @@ func TestPlan(t *testing.T) {
 		if ValidItemID(id) {
 			t.Errorf("%s accepted", id)
 		}
+	}
+}
+
+func TestPlanAppNotInCatalog(t *testing.T) {
+	_, err := AppItems(model.App{ID: appID, Name: "flows", Recipe: "gone-recipe", Namespace: "app-flows"}, shipped(t))
+	if !errors.Is(err, ErrNotInCatalog) || !strings.Contains(err.Error(), "remove it or keep it") {
+		t.Fatalf("%v", err)
 	}
 }
