@@ -1,7 +1,7 @@
 recipe: 1
 name: uptime-kuma
 version: "2.5.13"
-revision: 2
+revision: 3
 title: Uptime Kuma
 summary: Self-hosted status pages and uptime checks.
 headline: Know when your websites go down
@@ -43,17 +43,26 @@ upgrade:
 # Uptime Kuma makes its first admin only through its web page (over
 # socket.io); there is no HTTP request that does it. So it stays private,
 # with no public address, until a person finished the setup privately and
-# published it in the console. Publishing asks the app first. Its entry
-# page answers {"type":"setup-database"} before a database is chosen, and
-# {"type":"entryPage","entryPage":"setup"} while no admin exists.
+# published it in the console. Publishing asks the app first, and refuses
+# unless the app says its admin exists.
+#
+# Only socket.io tells. At 2.5.13 no plain HTTP answer differs before and
+# after the admin is made: /api/entry-page answers
+# {"type":"entryPage","entryPage":null} both times (entryPage is the
+# start-page setting, not the setup state), and /, /setup, /dashboard,
+# /metrics and /setup-database-info answer the same. Over socket.io the
+# event needSetup is answered true until the admin exists, then false. The
+# app sends info to every new connection just before it listens for
+# needSetup, so the check waits for info first. Before a database is chosen
+# the app serves no socket.io at all, which also counts as not done.
 bootstrap:
   manual: true
   port: http
   setup_check:
-    path: /api/entry-page
-    all:
-      - { field: type, not: [setup, setup-database] }
-      - { field: entryPage, not: [setup] }
+    socketio:
+      after: info
+      ask: needSetup
+      done: "false"
 tools: none
 listing:
   icon: icon.svg     # from louislam/uptime-kuma (MIT); see ASSETS.md

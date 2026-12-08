@@ -324,33 +324,38 @@ func TestManualSetupStaysPrivateUntilPublished(t *testing.T) {
 	if _, err := h.e.Run(context.Background(), request("upgrade", app)); err != nil || hasKind(kinds(h, 0), "Ingress") {
 		t.Fatalf("upgrade: %v", err)
 	}
-	// Publish while the app still shows its setup page is refused.
-	// Both of Uptime Kuma 2's states before its setup is done, as it
-	// answers them: no database chosen yet, then no admin yet.
-	var entry string
-	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer {
-		if call.Method+" "+call.Path != "GET /api/entry-page" {
-			return cluster.AppAnswer{Status: 404}
-		}
-		return cluster.AppAnswer{Status: 200, Body: []byte(entry)}
-	}
-	for _, entry = range []string{`{"type":"setup-database"}`, `{"type":"entryPage","entryPage":"setup"}`} {
+	// Publish while no admin exists is refused, in each of Uptime Kuma
+	// 2's states before its setup is done, as it answers them: no
+	// database chosen yet, then no admin yet. Its /api/entry-page answers
+	// the same before and after, so an answer there must not publish it.
+	stage := kumaNoDatabase
+	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer { return kumaAnswer(stage, call) }
+	for _, stage = range []int{kumaNoDatabase, kumaNoAdmin} {
 		h.c.applies = nil
 		_, err = h.e.Run(context.Background(), request("publish", app))
-		if err == nil || !strings.Contains(err.Error(), "no admin was made") {
-			t.Fatalf("publish at %s: %v", entry, err)
+		if err == nil || !strings.Contains(err.Error(), "stays private") {
+			t.Fatalf("publish at stage %d: %v", stage, err)
+		}
+		if stage == kumaNoAdmin && !strings.Contains(err.Error(), "no admin was made") {
+			t.Fatalf("publish with no admin: %v", err)
 		}
 		for i := range h.c.applies {
 			if hasKind(kinds(h, i), "Ingress") {
-				t.Fatalf("published at %s", entry)
+				t.Fatalf("published at stage %d", stage)
 			}
 		}
 		if h.g.generated["status."+recipes.SetupConfirmed] != "" {
-			t.Fatalf("confirmed at %s", entry)
+			t.Fatalf("confirmed at stage %d", stage)
+		}
+	}
+	// It asked over socket.io, never the entry page.
+	for _, call := range h.c.requests {
+		if strings.HasPrefix(call.Path, "/api/") {
+			t.Fatalf("asked %s", call.Path)
 		}
 	}
 	// Publish: the check passes, the confirmation is kept and the Ingress applied.
-	entry = `{"type":"entryPage","entryPage":"dashboard"}`
+	stage = kumaAdminMade
 	h.c.applies = nil
 	res, err = h.e.Run(context.Background(), request("publish", app))
 	if err != nil {
@@ -413,9 +418,7 @@ func TestFailedRunClosesTheSetupPort(t *testing.T) {
 	if !policyOpensGateway(t, h, len(h.c.applies)-1) {
 		t.Fatal("the waiting app is closed to the gateway")
 	}
-	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer {
-		return cluster.AppAnswer{Status: 200, Body: []byte(`{"type":"entryPage","entryPage":"dashboard"}`)}
-	}
+	h.c.app = func(call cluster.HTTPCall) cluster.AppAnswer { return kumaAnswer(kumaAdminMade, call) }
 	h.c.failKind = "Ingress"
 	if _, err := h.e.Run(context.Background(), request("publish", app)); err == nil {
 		t.Fatal("the publish did not fail")
@@ -427,4 +430,41 @@ func TestFailedRunClosesTheSetupPort(t *testing.T) {
 	if k := kinds(h, last); len(k) != 1 || k[0] != "NetworkPolicy" || policyOpensGateway(t, h, last) {
 		t.Fatalf("last apply %v is not the closed policy", k)
 	}
+}
+
+// Stages of Uptime Kuma 2.5.13's setup.
+const (
+	kumaNoDatabase = iota
+	kumaNoAdmin
+	kumaAdminMade
+)
+
+// kumaAnswer answers as Uptime Kuma 2.5.13 does at a stage of its setup
+// (recorded from its pinned image in Docker): every plain HTTP answer is
+// the same once a database is chosen, whether or not the admin exists;
+// only socket.io's answer to needSetup differs.
+func kumaAnswer(stage int, call cluster.HTTPCall) cluster.AppAnswer {
+	const sio = "/socket.io/?EIO=4&transport=polling"
+	switch {
+	case stage == kumaNoDatabase && call.Path == "/api/entry-page":
+		return cluster.AppAnswer{Status: 200, Body: []byte(`{"type":"setup-database"}`)}
+	case stage == kumaNoDatabase:
+		return cluster.AppAnswer{Status: 200, Body: []byte("<!DOCTYPE html>\n<html lang=\"en\">")}
+	case call.Path == "/api/entry-page":
+		return cluster.AppAnswer{Status: 200, Body: []byte(`{"type":"entryPage","entryPage":null}`)}
+	case call.Path == sio:
+		return cluster.AppAnswer{Status: 200, Body: []byte(`0{"sid":"hKFn3DEorhzhOIZeAAAA","upgrades":["websocket"],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}`)}
+	case call.Path != sio+"&sid=hKFn3DEorhzhOIZeAAAA":
+		return cluster.AppAnswer{Status: 404}
+	case call.Method == "POST":
+		return cluster.AppAnswer{Status: 200, Body: []byte("ok")}
+	}
+	// A poll. The fake keeps no session, so every poll gets the hello
+	// and the answer: the check reads up to info, asks, then finds the
+	// answer in the next poll.
+	hello := "40{\"sid\":\"EHgodHw_TgixlaXGAAAA\"}\x1e42[\"info\",{\"primaryBaseURL\":null}]\x1e"
+	if stage == kumaNoAdmin {
+		return cluster.AppAnswer{Status: 200, Body: []byte(hello + "42[\"setup\"]\x1e42[\"loginRequired\"]\x1e431[true]")}
+	}
+	return cluster.AppAnswer{Status: 200, Body: []byte(hello + "42[\"loginRequired\"]\x1e431[false]")}
 }

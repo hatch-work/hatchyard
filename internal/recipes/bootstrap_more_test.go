@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	recipesfs "github.com/hatch-work/hatchyard/recipes"
-
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -79,28 +77,6 @@ func TestManualWithSetupCheck(t *testing.T) {
 	} {
 		if _, vs := parse(t, bad); vs == nil {
 			t.Fatalf("passed:\n%s", bad)
-		}
-	}
-}
-
-// Uptime Kuma 2's answers to GET /api/entry-page. 2.5.13 answers
-// {"type":"entryPage","entryPage":null} once its database is chosen until
-// someone saves its settings, so that answer must not stop publishing.
-func TestUptimeKumaSetupCheck(t *testing.T) {
-	all, err := recipes.LoadAll(recipesfs.FS, recipes.BuiltinTypes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := all["uptime-kuma"].Bootstrap.SetupCheck
-	for answer, want := range map[string]bool{
-		`{"type":"setup-database"}`:                               false, // no database chosen yet
-		`{"type":"entryPage","entryPage":"setup"}`:                false, // no admin yet
-		`{"type":"entryPage","entryPage":"dashboard"}`:            true,  // set up
-		`{"type":"entryPage","entryPage":null}`:                   true,  // 2.5.13, database chosen
-		`{"type":"statusPageMatchedDomain","statusPageSlug":"x"}`: true,
-	} {
-		if done, err := c.SetupDone(200, []byte(answer)); err != nil || done != want {
-			t.Errorf("%s: done %v (%v), want %v", answer, done, err, want)
 		}
 	}
 }

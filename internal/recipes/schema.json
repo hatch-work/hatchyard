@@ -335,27 +335,49 @@
             "manual": { "const": true },
             "port": { "type": "string" },
             "setup_check": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["path", "all"],
-              "properties": {
-                "path": { "type": "string", "pattern": "^/" },
-                "expect": { "$ref": "#/$defs/expect" },
-                "all": {
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["field"],
-                    "properties": {
-                      "field": { "type": "string" },
-                      "not": { "type": "array", "minItems": 1, "items": { "type": "string" } },
-                      "equals": { "type": "string", "minLength": 1 }
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["path", "all"],
+                  "properties": {
+                    "path": { "type": "string", "pattern": "^/" },
+                    "expect": { "$ref": "#/$defs/expect" },
+                    "all": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["field"],
+                        "properties": {
+                          "field": { "type": "string" },
+                          "not": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                          "equals": { "type": "string", "minLength": 1 }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["socketio"],
+                  "properties": {
+                    "socketio": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["ask", "done"],
+                      "properties": {
+                        "path": { "type": "string", "pattern": "^/" },
+                        "after": { "type": "string", "minLength": 1 },
+                        "ask": { "type": "string", "minLength": 1 },
+                        "done": { "type": "string", "minLength": 1 }
+                      }
                     }
                   }
                 }
-              }
+              ]
             }
           }
         },

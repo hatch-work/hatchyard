@@ -458,6 +458,8 @@ admin chooses **Finish setup**: the stack's gateway opens the app's own
 setup page for them alone, for at most 30 minutes, at
 `https://hatchyard-setup.<domain>/`. They make the admin there, come back
 and choose publish, which ends the session and gives the app its address.
+Publish asks the app first whether its admin exists, and refuses while it
+does not: the app stays private until then.
 
 A stack opens one setup page at a time; opening another ends the one
 before, and the app page says which app's setup page is open. Entering

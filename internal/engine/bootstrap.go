@@ -15,9 +15,10 @@ package engine
 // bootstrap leaves the app private, in state needs-setup, with the reason.
 //
 // A recipe with bootstrap: manual stays private until a person published
-// it. Publishing first asks the app, through the recipe's setup_check,
-// whether its setup is done; the confirmation is kept as the generated
-// value recipes.SetupConfirmed.
+// it. Publishing first asks the app, through the recipe's setup_check (a
+// JSON GET, or a question over socket.io), whether its setup is done, and
+// refuses unless the app says so; the confirmation is kept as the
+// generated value recipes.SetupConfirmed.
 //
 // An app that was running before this engine existed was set up by hand
 // then: it is marked recipes.SetupLegacy and keeps its address.
@@ -105,11 +106,23 @@ func (e *Engine) setupCheck(ctx context.Context, r *run, app gateway.App, n *nod
 	if port == 0 {
 		return fmt.Errorf("the setup check's port %s is not one of the app's ports", b.Port)
 	}
-	ans, err := e.request(ctx, r, app, n.resolved.App, port, cluster.HTTPCall{Method: "GET", Path: c.Path})
-	if err != nil {
-		return fmt.Errorf("could not ask %s whether its setup is done: %w", app.Name, err)
+	var done bool
+	var err error
+	if c.SocketIO != nil {
+		// Several requests in one socket.io session; any error is
+		// "could not tell", so the app stays private.
+		done, err = c.SocketIO.SetupDone(func(call recipes.SocketCall) (int, []byte, error) {
+			ans, err := e.request(ctx, r, app, n.resolved.App, port, cluster.HTTPCall{Method: call.Method, Path: call.Path, Body: call.Body})
+			return ans.Status, ans.Body, err
+		})
+	} else {
+		var ans cluster.AppAnswer
+		ans, err = e.request(ctx, r, app, n.resolved.App, port, cluster.HTTPCall{Method: "GET", Path: c.Path})
+		if err != nil {
+			return fmt.Errorf("could not ask %s whether its setup is done: %w", app.Name, err)
+		}
+		done, err = c.SetupDone(ans.Status, ans.Body)
 	}
-	done, err := c.SetupDone(ans.Status, ans.Body)
 	if err != nil {
 		return fmt.Errorf("could not tell from %s whether its setup is done: %w", app.Name, err)
 	}

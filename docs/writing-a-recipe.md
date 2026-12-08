@@ -221,20 +221,39 @@ Generated values are kept before the first request, so every try uses the same o
 
 Outputs with a meaning: `admin_username` with `admin_password` is the admin login, shown once in the console to the person who installed the app and saved in their vault as an `app.login` credential; `api_token` is the token MCP tools use for the app. If a step fails the app stays private, in state `needs-setup`, with the reason; Upgrade tries again.
 
-An app with no way to do its setup over HTTP says `bootstrap: manual`, or, better, a mapping with a check the agent can ask:
+An app with no way to do its setup over HTTP says `bootstrap: manual`, or, better, a mapping with a check the agent can ask whether the setup is done. The check is a GET whose JSON answer tells:
 
 ```yaml
 bootstrap:
   manual: true
   port: http
   setup_check:
-    path: /api/entry-page
+    path: /api/setup-state
     all:                                       # every condition must hold
-      - { field: type, not: [setup, setup-database] }
-      - { field: entryPage, not: [setup] }     # or { field: x, equals: done }
+      - { field: state, not: [new, database] }
+      - { field: admin, equals: "true" }       # or { field: x, not: [a, b] }
 ```
 
-It stays private, in state `needs-setup`. The installer or a team admin chooses Finish setup in the console: the gateway opens the app's own setup page for them alone, for at most 30 minutes, at `https://hatchyard-setup.<domain>/` (the app at the root of its own host, WebSockets included), reaching only the `bootstrap.port` of the app's Service; while the app waits, its NetworkPolicy lets the gateway's pod reach that one port. A stack opens one setup page at a time. Once they made the admin, publish in the console gives it its address and ends the session. Before that the agent GETs `setup_check.path` and refuses unless every condition in `all` holds: a `not` condition holds when the field's value is none of the list (or the field is missing), an `equals` condition only when the field is there with that value. List every state the app can be in before its setup is done: Uptime Kuma answers `{"type":"setup-database"}` before a database is chosen and `{"type":"entryPage","entryPage":"setup"}` before its admin exists. Uptime Kuma makes its first admin only over socket.io.
+or, for an app that tells only over socket.io, one question asked there:
+
+```yaml
+bootstrap:
+  manual: true
+  port: http
+  setup_check:
+    socketio:
+      after: info          # wait for this event before asking (optional)
+      ask: needSetup       # the event sent; the app answers it
+      done: "false"        # the answer, as JSON, that means the setup is done
+```
+
+It stays private, in state `needs-setup`. The installer or a team admin chooses Finish setup in the console: the gateway opens the app's own setup page for them alone, for at most 30 minutes, at `https://hatchyard-setup.<domain>/` (the app at the root of its own host, WebSockets included), reaching only the `bootstrap.port` of the app's Service; while the app waits, its NetworkPolicy lets the gateway's pod reach that one port. A stack opens one setup page at a time. Once they made the admin, publish in the console gives it its address and ends the session. Before that the agent asks the app, and refuses unless it says the setup is done.
+
+With `path` and `all`, the agent GETs `path` and every condition must hold: a `not` condition holds when the field's value is none of the list (or the field is missing or null), an `equals` condition only when the field is there with that value. Pick a field that really changes when the admin is made, and list every state the app can be in before: check it against the pinned image, once before and once after making the admin. A field that answers the same both times lets the app be published while anyone who reaches it first can become its admin.
+
+With `socketio`, the agent speaks socket.io over HTTP long-polling (Engine.IO 4) at `path` (default `/socket.io/`): it connects, waits for the event `after` if set, sends `ask` and reads the app's answer. The setup is done only when the answer's first value is exactly `done`; any other answer, no answer, or a page that is not socket.io counts as not done. Uptime Kuma is the example: at 2.5.13 no plain HTTP answer differs before and after its admin exists (its `/api/entry-page` answers `{"type":"entryPage","entryPage":null}` both times), but `needSetup` is answered `true` until then and `false` after. It sends `info` to each new connection just before it listens for `needSetup`, so the check waits for `info`.
+
+A recipe whose app can tell neither way leaves `setup_check` out. Then publish takes the word of the person who did the setup; say so in the recipe, and prefer a check.
 
 An app that ran with an address before automatic setup existed is not set up again: its first upgrade marks it `setup_legacy` and it keeps its address.
 

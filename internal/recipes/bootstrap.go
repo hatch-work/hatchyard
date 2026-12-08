@@ -102,12 +102,15 @@ type BootRecover struct {
 	Steps []BootStep `yaml:"steps"`
 }
 
-// SetupCheck is a GET whose JSON answer says whether a manual setup is
-// done: it is done only when every condition in All holds.
+// SetupCheck asks the app whether a manual setup is done. It is either a
+// GET whose JSON answer says so, done only when every condition in All
+// holds, or, for an app that tells only over socket.io, SocketIO
+// (socketio.go).
 type SetupCheck struct {
-	Path   string      `yaml:"path"`
-	Expect StatusList  `yaml:"expect"`
-	All    []Condition `yaml:"all"`
+	Path     string         `yaml:"path"`
+	Expect   StatusList     `yaml:"expect"`
+	All      []Condition    `yaml:"all"`
+	SocketIO *SocketIOCheck `yaml:"socketio"`
 }
 
 // Condition is one field of the answer: it holds when the field's value
@@ -458,6 +461,19 @@ func (p *parser) checkManual(r *Recipe, b *Bootstrap) {
 		p.at(RulePortRef, fmt.Sprintf("bootstrap port %q is not in run.ports; the setup check is sent to it", b.Port), "bootstrap", "port")
 	}
 	loc := []string{"bootstrap", "setup_check"}
+	if sc := c.SocketIO; sc != nil {
+		sloc := append(slices.Clone(loc), "socketio")
+		if c.Path != "" || len(c.All) > 0 || len(c.Expect) > 0 {
+			p.at(RuleBootstrap, "bootstrap.setup_check: a socketio check has no path, expect or all of its own", loc...)
+		}
+		if sc.Path != "" && p.checkBootPath(append(sloc, "path"), "bootstrap.setup_check.socketio", sc.Path) && strings.Contains(sc.Path, "${") {
+			p.at(RuleRefPlace, "bootstrap.setup_check.socketio.path: the setup check takes no references", append(sloc, "path")...)
+		}
+		for _, bad := range sc.validate() {
+			p.at(RuleBootstrap, "bootstrap.setup_check.socketio: "+bad, sloc...)
+		}
+		return
+	}
 	if p.checkBootPath(append(loc, "path"), "bootstrap.setup_check", c.Path) && strings.Contains(c.Path, "${") {
 		p.at(RuleRefPlace, "bootstrap.setup_check.path: the setup check takes no references", append(loc, "path")...)
 	}
@@ -706,7 +722,11 @@ func isNull(answer []byte, path string) bool {
 }
 
 // SetupDone reads a setup check's answer: whether the setup is done.
+// A socket.io check, or one with no condition, is never read this way.
 func (c *SetupCheck) SetupDone(status int, answer []byte) (bool, error) {
+	if c.SocketIO != nil || len(c.All) == 0 {
+		return false, fmt.Errorf("the setup check is not one JSON answer")
+	}
 	if !c.Expect.OK(status) {
 		return false, fmt.Errorf("the setup check answered with status %d", status)
 	}
