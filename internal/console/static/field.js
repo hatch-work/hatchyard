@@ -447,8 +447,10 @@
       if (waves.length > MAX_WAVES) {
         waves.shift();
       }
+      // Capped like the pulses that start on their own, with room for a
+      // ripple's three on top, so fast typing cannot pile them up.
       const t = { c: Math.round(x / S), r: Math.round(y / S) };
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 3 && pulses.length < nodes.length + 3; i++) {
         spawn(t);
       }
     },
