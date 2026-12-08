@@ -223,4 +223,10 @@ ALTER TABLE apps ADD COLUMN upgrade_revision INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE apps ADD COLUMN upgrade_sha256 TEXT NOT NULL DEFAULT '';
 ALTER TABLE install_requests ADD COLUMN recipe_sha256 TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Values an app takes from other apps of its app stack (model.AppWire):
+-- where each goes and which app and value it comes from, never a value.
+-- Set when the app is recorded and never changed.
+ALTER TABLE apps ADD COLUMN wires_json TEXT NOT NULL DEFAULT '[]';
+`,
 }

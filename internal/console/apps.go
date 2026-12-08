@@ -971,7 +971,7 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		}
 		p.SetupNotice = s.setupNotice(r, c, a)
 	}
-	rec := s.recipes[a.Recipe]
+	rec := unwired(s.recipes[a.Recipe], a)
 	ref := appRef(in.InstallID, a.ID)
 	current := map[string]string{}
 	if ar.Ours {

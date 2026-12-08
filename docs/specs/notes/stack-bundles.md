@@ -47,7 +47,7 @@ once, credential binding, upgrades and backups.
 **In `internal/templates` (this repository, templates owner):**
 
 - A template with no `source` and no built component is an *app stack*.
-  Refuse `needs_platform`, `wiring`, `pipeline` and `expose` in one, and
+  Refuse `needs_platform`, `wiring` (but see wires, below), `pipeline` and `expose` in one, and
   refuse `setup: none` on a component whose recipe has a bootstrap.
 - `Plan` gives an app stack one new step kind, `StepApp`, per component, in
   the order written: `{component, recipe, version, size, config, app name}`,
@@ -93,3 +93,38 @@ components:
 Sharing one database between the apps of a stack. Each app keeps its own,
 as today: simpler upgrades, backups and removal, at the cost of a little
 memory.
+
+## Later: apps that take values from each other (built, 2026-12-08)
+
+The owner asked to drop "make an account in one app to get an API key for
+another" wherever possible: apps in one stack should get each other's keys
+by themselves. Each app still brings its own database; what is shared is
+a value and one port.
+
+A component says `wire: { <need>.<field> | <setting>: <component>.<value> }`
+(section 8.1 of the templates spec), only from a component written before
+it, where the value is a bootstrap output of the giving app or its address
+inside the cluster. The rules of what may go where live in
+`internal/recipes/wire.go`, so the template checker and the gateway apply
+the same ones; deny by default, and an admin password goes only into an
+`app.login` a recipe explicitly needs.
+
+Chosen over the alternatives:
+
+- **The console reads the token and pushes it as a credential.** Refused:
+  the console's operator key may never read an app's values back, and the
+  only read it has (the admin login, once) is the person's. The gateway
+  keeps a reference instead and opens it for the agent only, inside the
+  read that already hands the agent a bound credential's value.
+- **A recipe field saying what credential type an output is.** More
+  general, but a recipe format change for no app in the catalog yet; the
+  closed table in `wire.go` covers today's cases and can grow.
+- **Opening the apps' namespaces to each other.** Refused: a wire opens one
+  TCP port, one way, between two namespaces named by their app id label.
+
+The three shipped stacks are unchanged: no app in them gives what another
+needs (listmonk sends newsletters but is no mail server for Ghost;
+Open WebUI needs a model provider's key, and AnythingLLM needs one too, so
+wiring one to the other would only move that question). Wiring would
+not make any of them simpler yet. A mail server recipe would
+let a stack fill its blog's `smtp` credential itself.

@@ -9,11 +9,11 @@ import (
 )
 
 // planAppStack plans an app stack: the credentials each app's recipe asks
-// for, then one StepApp per component in the order written. Apps in a
-// stack do not depend on each other: each brings its own copy of what its
-// recipe requires, installed before it in its own space, as a single
-// install does (Brings), so nothing is shared and the written order is the
-// install order. No namespace, repository, deploy, host or build step:
+// for and the stack does not wire, then one StepApp per component in the
+// order written, which is the install order. Each app brings its own copy
+// of what its recipe requires, installed before it in its own space, as a
+// single install does (Brings); what an app takes from another (its
+// wires) only ever comes from an app written before it. No namespace, repository, deploy, host or build step:
 // each app gets its own space and address from the ordinary app path.
 func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 	if vs := CheckCatalog(t, in.Catalog); len(vs) > 0 {
@@ -38,7 +38,18 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 			return nil, fmt.Errorf("there is already an app named %s on this workspace; choose another install name", app)
 		}
 		r := in.Catalog[c.Recipe]
+		wires, err := t.planWires(c, r, in)
+		if err != nil {
+			return nil, err
+		}
+		var wired []string
+		for _, w := range wires {
+			wired = append(wired, w.To)
+		}
 		for _, n := range r.Needs {
+			if recipes.WiredNeed(wired, n.As) {
+				continue // the stack fills it from another of its apps
+			}
 			have := slices.Contains(in.Vault, n.Type)
 			s := Step{Kind: StepCredential, Title: fmt.Sprintf("Bind the team's %s to %s", n.Type, c.Name),
 				Credential: &CredentialStep{Type: n.Type, Component: c.Name, Required: !n.Optional, InVault: have}}
@@ -55,16 +66,90 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 		for k, v := range c.Config {
 			cfg[k] = v
 		}
+		for _, w := range wires {
+			if w.Address != "" {
+				cfg[strings.TrimPrefix(w.To, recipes.WireConfig+".")] = w.Address
+			}
+		}
 		setup := "manual"
 		if r.Bootstrap != nil {
 			setup = "automatic"
 		}
-		a := &AppStep{Component: c.Name, App: app, Recipe: c.Recipe, Version: c.Version, Size: size, Config: cfg, Brings: brings(r, in.Catalog, 0), Setup: setup}
+		a := &AppStep{Component: c.Name, App: app, Recipe: c.Recipe, Version: c.Version, Size: size, Config: cfg, Brings: brings(r, in.Catalog, 0), Setup: setup, Wires: wires}
 		apps = append(apps, Step{Kind: StepApp, Title: appTitle(a, in.Catalog), App: a})
 	}
 	p.Steps = append(p.Steps, apps...)
 	p.Done = t.stackDone(apps)
 	return p, nil
+}
+
+// AppWire is one value an app of a stack takes from an app installed
+// before it: never the value itself, which the gateway opens for the
+// agent only.
+type AppWire struct {
+	// To is where the value goes, as the gateway names it:
+	// "<need>.<field>", "settings.<name>" or "config.<name>".
+	To string
+	// From is the giving component, and FromApp its app's name.
+	From, FromApp string
+	// Value is the giving app's bootstrap output, or url, host or port.
+	Value string
+	// Address is the value of a plain setting (config.<name>): the giving
+	// app's address inside the cluster, which is no secret. Empty for
+	// every other wire.
+	Address string
+}
+
+// planWires are component c's wires, checked against the catalog, in key
+// order.
+func (t *Template) planWires(c Component, r *recipes.Recipe, in PlanInput) ([]AppWire, error) {
+	var out []AppWire
+	for _, k := range sortedKeys(c.Wire) {
+		comp, value := wireSource(c.Wire[k])
+		src, ok := t.component(comp)
+		if !ok {
+			return nil, fmt.Errorf("%s takes %s from %s, which is not in the stack", c.Name, k, comp)
+		}
+		tg, err := WireTarget(r, k)
+		if err != nil {
+			return nil, err
+		}
+		w := AppWire{To: tg.String(), From: comp, FromApp: StackApp(in.Name, comp), Value: value}
+		if tg.Setting != "" {
+			if w.Address, err = recipes.WireAddress(w.FromApp, in.Catalog[src.Recipe], value); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+// wireWords says what an app takes from the others, such as "takes the
+// API token of team-docs".
+func wireWords(ws []AppWire) string {
+	by := map[string][]string{}
+	var order []string
+	for _, w := range ws {
+		if _, ok := by[w.FromApp]; !ok {
+			order = append(order, w.FromApp)
+		}
+		what := strings.ReplaceAll(w.Value, "_", " ")
+		switch w.Value {
+		case recipes.OutputAPIToken:
+			what = "API token"
+		case recipes.WireURL, recipes.WireHost, recipes.WirePort:
+			what = "address"
+		}
+		if !slices.Contains(by[w.FromApp], what) {
+			by[w.FromApp] = append(by[w.FromApp], what)
+		}
+	}
+	var parts []string
+	for _, app := range order {
+		parts = append(parts, "the "+joinAnd(by[app])+" of "+app)
+	}
+	return "takes " + joinAnd(parts)
 }
 
 // StackApp is the name of an app stack's app for one component.
@@ -105,6 +190,9 @@ func appTitle(a *AppStep, catalog map[string]*recipes.Recipe) string {
 	}
 	if a.Setup == "automatic" {
 		s += "; its admin is made before it gets its address"
+	}
+	if len(a.Wires) > 0 {
+		s += "; it " + wireWords(a.Wires) + ", so you are not asked for them"
 	}
 	return s
 }

@@ -11,6 +11,12 @@ package console
 // first-run setup, admin login, address, backups and upgrades from the
 // ordinary app path, and has its own page under Apps.
 //
+// A component's wire: fills values of its app from an app installed
+// before it (section 8.1 of the templates spec). The form does not ask
+// for them; the console sends the gateway only where each comes from
+// (AppInput.Wires), never a value, and the runner queues an app only once
+// every app it takes from runs and has the value (wiresReady).
+//
 // When an app fails, the run stops there and says which app and why; the
 // apps before it stay installed (nothing is rolled back). Try again queues
 // the failed app again. Removing a stack removes its apps newest first and
@@ -24,6 +30,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -92,7 +99,8 @@ func stackNeed(as string) (component, need string) {
 
 // stackNeeds is every need of every app of the stack as one recipe's
 // needs, each As "<component>.<as>", so the app pages' credential pickers
-// serve the stack's form: one picker per app and need.
+// serve the stack's form: one picker per app and need. A need the stack
+// wires from another of its apps is not asked for.
 func (s *Server) stackNeeds(t *templates.Template) *recipes.Recipe {
 	rec := &recipes.Recipe{Name: t.Name}
 	for _, c := range t.Components {
@@ -101,6 +109,9 @@ func (s *Server) stackNeeds(t *templates.Template) *recipes.Recipe {
 			continue
 		}
 		for _, n := range r.Needs {
+			if recipes.WiredNeed(slices.Collect(maps.Keys(c.Wire)), n.As) {
+				continue
+			}
 			n.As = c.Name + "." + n.As
 			rec.Needs = append(rec.Needs, n)
 		}
@@ -144,6 +155,9 @@ func (s *Server) stackInputs(t *templates.Template) []templateInput {
 			continue
 		}
 		for _, k := range r.ConfigOrder {
+			if _, wired := c.Wire[k]; wired {
+				continue // the stack fills it from another of its apps
+			}
 			if it := r.Config[k]; it.Secret {
 				out = append(out, templateInput{Input: "secret." + c.Name + "." + k, Label: s.stackPartTitle(t, c.Name) + ": " + inputLabel(k),
 					Describe: it.Describe, Secret: true, Required: true})
@@ -176,6 +190,9 @@ func (s *Server) readStackOrders(r *http.Request, t *templates.Template, p *temp
 		}
 		settings := map[string]string{}
 		for _, k := range rec.SecretSettings() {
+			if a.WiredSetting(k) {
+				continue
+			}
 			label := s.stackPartTitle(t, a.Component) + ": " + inputLabel(k)
 			v := r.PostForm.Get("secret." + a.Component + "." + k)
 			if v == "" {
@@ -187,6 +204,11 @@ func (s *Server) readStackOrders(r *http.Request, t *templates.Template, p *temp
 			settings[k] = v
 		}
 		o := appOrder{rec: rec, name: a.App, size: a.Size, cfg: cfg, settings: settings}
+		for _, w := range a.Wires {
+			// From names the giving component until stackCreate knows its
+			// app's id.
+			o.wires = append(o.wires, gateway.AppWire{To: w.To, From: w.From, Value: w.Value})
+		}
 		for _, pk := range picks {
 			comp, as := stackNeed(pk.need.As)
 			if comp != a.Component {
@@ -256,7 +278,18 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 		}
 		return "Nothing was installed, but: " + strings.Join(left, " ")
 	}
-	for _, o := range orders {
+	appIDs := map[string]string{} // component -> its app's id
+	parts := plan.StackApps()
+	for i, o := range orders {
+		for j := range o.wires {
+			// The giving app comes before this one, so it is recorded.
+			id, ok := appIDs[o.wires[j].From]
+			if !ok {
+				again(http.StatusInternalServerError, o.name+" takes a value from "+o.wires[j].From+", which was not recorded before it; this is a bug in hatchyard. "+undoAll())
+				return
+			}
+			o.wires[j].From = id
+		}
 		rc, status, msg := s.recordApp(ctx, r, in, c, o)
 		if status != 0 {
 			msg = o.name + ": " + msg
@@ -267,6 +300,7 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 			return
 		}
 		made = append(made, rc)
+		appIDs[parts[i].Component] = rc.app.ID
 		if len(rc.missing) > 0 {
 			again(http.StatusConflict, o.name+" has nothing usable for "+strings.Join(rc.missing, ", ")+". "+undoAll())
 			return
@@ -419,6 +453,9 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 		if a.State == "running" || a.State == "needs-setup" {
 			return appRunning(ref, a) // installed by an earlier turn, or by hand
 		}
+		if res, wait := wiresReady(ref, a, apps); wait {
+			return res
+		}
 		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "recipe", Action: installAction(a), App: a.ID, RequestedBy: "console:template"})
 		if client.StatusCode(err) == http.StatusConflict {
 			return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for another change to " + a.Name + " to finish."}
@@ -459,6 +496,29 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 		return appFailed(ref, a.Name, a.Message)
 	}
 	return stepResult{state: "running", ref: sp.Ref, detail: a.Name + " is starting; waiting for it to answer."}
+}
+
+// wiresReady holds an app back until every app it takes a value from runs
+// and, for an output, has it: the giving app's first-run setup made it. It
+// says so (wait true) or fails the step when a giving app cannot give it.
+func wiresReady(ref stackRef, a gateway.App, apps []gateway.App) (stepResult, bool) {
+	for _, w := range a.Wires {
+		src, ok := appByID(apps, w.From)
+		if !ok {
+			return appFailed(ref, a.Name, "an app it takes a value from is not in the workspace any more; remove this install, then install the stack again"), true
+		}
+		switch src.State {
+		case "running":
+		case "failed", "removed", "removing", "needs-setup":
+			return appFailed(ref, a.Name, "it takes a value from "+src.Name+", which is "+src.State+"; fix "+src.Name+" first"), true
+		default:
+			return stepResult{state: "running", ref: ref.String(), detail: "Waiting for " + src.Name + " to run: " + a.Name + " takes a value from it."}, true
+		}
+		if !recipes.IsAddress(w.Value) && !slices.Contains(src.Outputs, w.Value) {
+			return appFailed(ref, a.Name, "it takes a value from "+src.Name+", whose first-run setup did not make it; open "+src.Name+"'s page to see its log"), true
+		}
+	}
+	return stepResult{}, false
 }
 
 // stepUnapp queues one app's removal, as its page does, and waits for it.

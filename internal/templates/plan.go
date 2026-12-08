@@ -171,6 +171,24 @@ type AppStep struct {
 	// recipe has a bootstrap (an admin is made before it gets its
 	// address), "manual" when the person finishes it on the app's page.
 	Setup string
+	// Wires are the values the app takes from apps installed before it
+	// (the component's wire:); the form does not ask for them.
+	Wires []AppWire `json:",omitempty"`
+}
+
+// WiredNeed reports whether the app's need as is filled by its wires.
+func (a *AppStep) WiredNeed(as string) bool {
+	var to []string
+	for _, w := range a.Wires {
+		to = append(to, w.To)
+	}
+	return recipes.WiredNeed(to, as)
+}
+
+// WiredSetting reports whether the app's secret setting name is filled by
+// its wires.
+func (a *AppStep) WiredSetting(name string) bool {
+	return slices.ContainsFunc(a.Wires, func(w AppWire) bool { return w.To == recipes.SettingsNeed+"."+name })
 }
 
 // HostsStep is the public hosts of one built component.

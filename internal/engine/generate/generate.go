@@ -60,7 +60,24 @@ type App struct {
 	// the app: the port of a manual setup, while the app waits for it, so
 	// the gateway's private setup page can show it (gateway/setup.go).
 	SetupPort int
+	// Reach are the other apps this app may call inside the cluster, one
+	// port each: the apps of its app stack it takes a value from (its
+	// wires). ReachedBy are the apps that may call this app, each on one
+	// of its ports. Each side's NetworkPolicy opens only its half, and a
+	// peer is named by its namespace's app id label, which only the engine
+	// sets, so a later app of the same name is not let in.
+	Reach, ReachedBy []Peer
 }
+
+// Peer is another app, by id, and the port the traffic goes to.
+type Peer struct {
+	AppID string
+	Port  int
+}
+
+// LabelAppID is the label of an app's namespace that holds the app's id
+// (cluster.AppIDLabel), set only by the engine.
+const LabelAppID = "hatchyard.dev/app-id"
 
 // Label keys.
 const (
@@ -204,7 +221,7 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 	for _, i := range ingresses(r, labels, class) {
 		add(i)
 	}
-	np, err := networkPolicy(r, labels, selector, app.NodeIPs, app.SetupPort)
+	np, err := networkPolicy(r, labels, selector, app)
 	if err != nil {
 		return nil, err
 	}

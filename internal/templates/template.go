@@ -182,6 +182,14 @@ type Component struct {
 	// Run is how a built component's container runs, with a recipe's
 	// run fields of the same names.
 	Run *ComponentRun `yaml:"run"`
+	// Wire, in an app stack only, fills values of this app from an app
+	// written before it, so the person installing is not asked for them:
+	// "<need>.<field>" (a field of a credential the recipe needs) or
+	// "<setting>" (one of the recipe's settings) -> "<component>.<value>",
+	// where value is one of that app's bootstrap outputs (api_token…) or
+	// url, host or port: its address inside the cluster. The rules of what
+	// may go where are recipes.CheckWire's.
+	Wire map[string]string `yaml:"wire"`
 }
 
 // ComponentRun is the run settings of a built component.

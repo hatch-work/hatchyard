@@ -324,6 +324,38 @@ type App struct {
 	// (SetupSessionInput). Like RevealToken, only the create answer
 	// carries it.
 	SetupToken string `json:"setup_token,omitempty"`
+	// Wires are the values this app takes from other apps on the stack
+	// (an app stack's wire:, section 8 of the templates spec): where each
+	// goes and where it comes from, never the value. The gateway resolves
+	// them for the agent only, and this app may reach each giving app's
+	// main port inside the cluster.
+	Wires []AppWire `json:"wires,omitempty"`
+	// ReachedBy are the apps that take a value from this one, and so may
+	// reach its main port inside the cluster. The gateway works them out
+	// from the other apps' wires; nobody sets them.
+	ReachedBy []AppPeer `json:"reached_by,omitempty"`
+}
+
+// AppWire is one value an app takes from another app on the same stack.
+type AppWire struct {
+	// To is where the value goes in this app: "<need>.<field>" of a
+	// credential its recipe needs, "settings.<name>" of a secret setting,
+	// or "config.<name>" of a plain setting (recipes.ParseWireTarget).
+	To string `json:"to"`
+	// From is the id of the app the value comes from.
+	From string `json:"from"`
+	// Value is one of that app's bootstrap outputs (api_token…), or url,
+	// host or port: its address inside the cluster.
+	Value string `json:"value"`
+	// Port is the giving app's main port, which this app may reach; the
+	// gateway fills it in on every answer.
+	Port int `json:"port,omitempty"`
+}
+
+// AppPeer is another app allowed to reach this app's Port.
+type AppPeer struct {
+	App  string `json:"app"`
+	Port int    `json:"port"`
 }
 
 // AppRevision is one revision of a recipe: its version, revision and the
@@ -418,6 +450,9 @@ type AppInput struct {
 	CreatedBy string            `json:"created_by,omitempty"`
 	// ExtraHosts are domains of the app's own; see App.ExtraHosts.
 	ExtraHosts []string `json:"extra_hosts,omitempty"`
+	// Wires are values the app takes from other apps on the stack; see
+	// App.Wires. Port is ignored: the gateway sets it.
+	Wires []AppWire `json:"wires,omitempty"`
 }
 
 // AppHostsInput sets an app's domains of its own (App.ExtraHosts), the

@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -168,12 +169,22 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if err != nil {
 		return App{}, err
 	}
+	wires, err := g.checkWires(r, in.Wires, existing, cfg)
+	if err != nil {
+		return App{}, err
+	}
+	if len(wires) > 0 {
+		// A wire may have set a plain setting: check them all again.
+		if err := recipes.CheckInputs(r, in.Size, cfg); err != nil {
+			return App{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+		}
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
-		ExtraHosts: extra,
+		ExtraHosts: extra, Wires: wires,
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
@@ -192,8 +203,14 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if a.SetupToken, err = g.mintSetupToken(ctx, a.ID); err != nil {
 		return App{}, err
 	}
-	g.audit(ctx, keyName, "apps.create", fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size), StatusOK, "")
-	return a, nil
+	summary := fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size)
+	if len(wires) > 0 {
+		summary = fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q,"wires":%q}`, a.ID, a.Name, a.Recipe, a.Size, describeWires(wires))
+	}
+	g.audit(ctx, keyName, "apps.create", summary, StatusOK, "")
+	one := []App{a}
+	g.withPeers(one, append(existing, a))
+	return one[0], nil
 }
 
 // checkExtraHosts checks the domains of an app's own: each a public name
@@ -266,7 +283,11 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 	if apps == nil {
 		apps = []App{}
 	}
-	return apps, err
+	if err != nil {
+		return apps, err
+	}
+	g.withPeers(apps, slices.Clone(apps))
+	return apps, nil
 }
 
 // GetApp reads one app by id.
@@ -278,7 +299,10 @@ func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
 	if errors.Is(err, store.ErrNotFound) {
 		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
 	}
-	return a, err
+	if err != nil {
+		return a, err
+	}
+	return g.peered(a)
 }
 
 // AppByName reads one app by name.
@@ -287,7 +311,10 @@ func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
 	if errors.Is(err, store.ErrNotFound) {
 		return App{}, refuse(http.StatusNotFound, "there is no app named %s", name)
 	}
-	return a, err
+	if err != nil {
+		return a, err
+	}
+	return g.peered(a)
 }
 
 // DeleteApp forgets an app and every value kept for it. Only an app with
@@ -371,6 +398,9 @@ func (g *Gateway) PutAppCredential(ctx context.Context, keyName, id, name string
 	if err := g.checkCredentialName(a, name); err != nil {
 		return err
 	}
+	if err := g.refuseWired(a, name); err != nil {
+		return err
+	}
 	if len(value) == 0 || len(value) > maxAppValue {
 		return refuse(http.StatusBadRequest, "a credential value must be 1 to %d bytes", maxAppValue)
 	}
@@ -415,9 +445,10 @@ func (g *Gateway) missingCredentials(a App) ([]string, error) {
 		return nil, err
 	}
 	var out []string
+	wired := wiredNames(a)
 	for need, fields := range r.RequiredCredentialFields() {
 		for _, f := range fields {
-			if !contains(a.Credentials, need+"."+f) {
+			if !contains(a.Credentials, need+"."+f) && !contains(wired, need+"."+f) {
 				out = append(out, need+"."+f)
 			}
 		}
@@ -435,7 +466,7 @@ func (g *Gateway) AppSecretsFor(ctx context.Context, keyName, id string) (AppSec
 	if !appIDRe.MatchString(id) {
 		return AppSecrets{}, refuse(http.StatusNotFound, "there is no app %s", id)
 	}
-	_, hashKey, err := g.store.GetApp(id)
+	a, hashKey, err := g.store.GetApp(id)
 	if errors.Is(err, store.ErrNotFound) {
 		return AppSecrets{}, refuse(http.StatusNotFound, "there is no app %s", id)
 	}
@@ -464,6 +495,15 @@ func (g *Gateway) AppSecretsFor(ctx context.Context, keyName, id string) (AppSec
 		} else if rest, ok := strings.CutPrefix(n, store.AppOutputPrefix); ok {
 			out.Outputs[rest] = string(v)
 		}
+	}
+	// Values taken from other apps of the stack: opened here, for the
+	// agent only, and they win over anything kept under the same name.
+	if err := g.resolveWires(ctx, a, out.Creds); err != nil {
+		g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q}`, id), StatusRefused, sentenceOf(err))
+		return AppSecrets{}, err
+	}
+	for _, w := range wiredNames(a) {
+		names = append(names, "wire."+w)
 	}
 	g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q,"names":%q}`, id, strings.Join(names, ",")), StatusOK, "")
 	return out, nil

@@ -53,6 +53,8 @@ type (
 	InstallRequest    = model.InstallRequest
 	App               = model.App
 	AppInput          = model.AppInput
+	AppWire           = model.AppWire
+	AppPeer           = model.AppPeer
 	AppHostsInput     = model.AppHostsInput
 	AppSecrets        = model.AppSecrets
 	AppStatus         = model.AppStatus

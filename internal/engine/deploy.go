@@ -479,6 +479,7 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		place := generate.App{IngressClass: e.IngressClass, NodeIPs: ips, Dependency: n.resolved != top}
 		if n.resolved == top {
 			place.Deps = deps
+			place.Reach, place.ReachedBy = wirePeers(app)
 			if manualWait {
 				closed, err := generate.Generate(n.resolved, place)
 				if err != nil {
@@ -830,4 +831,27 @@ func (e *Engine) closeSetupPort(ctx context.Context, r *run, app gateway.App, po
 		return
 	}
 	r.logf("Closed %s's setup page to the gateway.", app.Name)
+}
+
+// wirePeers are the other apps the app may call (the apps of its stack it
+// takes a value from, each on its main port) and the apps that may call
+// it, from the gateway's record. Each peer is named once per port.
+func wirePeers(app gateway.App) (reach, reachedBy []generate.Peer) {
+	seen := map[generate.Peer]bool{}
+	for _, w := range app.Wires {
+		p := generate.Peer{AppID: w.From, Port: w.Port}
+		if w.Port > 0 && !seen[p] {
+			seen[p] = true
+			reach = append(reach, p)
+		}
+	}
+	clear(seen)
+	for _, b := range app.ReachedBy {
+		p := generate.Peer{AppID: b.App, Port: b.Port}
+		if !seen[p] {
+			seen[p] = true
+			reachedBy = append(reachedBy, p)
+		}
+	}
+	return reach, reachedBy
 }

@@ -205,12 +205,54 @@ ai:
   tools: [apps]
 ```
 
-Rules (rule `app-stack`, `kind` for an unknown kind): every component is a recipe; `source`, `needs_platform`, `platform_notes`, `inputs`, `wiring`, `credentials`, `pipeline` and `update` are refused, and so is `setup` on a component (each app runs its recipe's own first-run setup, as a single install does). The AI may get only the `apps` tools. `CheckCatalog` also checks that every recipe a component requires, at any depth, is in the catalog at a version that fits. A component's plain `config` is fixed by the stack; its secret settings and credentials are asked at install.
+Rules (rule `app-stack`, `kind` for an unknown kind): every component is a recipe; `source`, `needs_platform`, `platform_notes`, `inputs`, `wiring` (an app stack uses `wire:` per component, section 8.1), `credentials`, `pipeline` and `update` are refused, and so is `setup` on a component (each app runs its recipe's own first-run setup, as a single install does). The AI may get only the `apps` tools. `CheckCatalog` also checks that every recipe a component requires, at any depth, is in the catalog at a version that fits. A component's plain `config` is fixed by the stack; its secret settings and credentials are asked at install, unless the stack wires them (below).
 
-Each app brings its own copy of what its recipe requires (one postgres per app, not shared), exactly as a single install does, so the apps do not depend on each other and are installed in the order written.
+Each app brings its own copy of what its recipe requires (one postgres per app, not shared), exactly as a single install does, and the apps are installed in the order written.
 
-**Plan.** `Plan` gives a `credential` step per need of each app's recipe (blocked when a required type is not in the vault), then one `app` step (`StepApp`) per component: `{component, app: <install>-<component>, recipe, version, size, config, brings, setup}`. An app name longer than 30 characters, reserved, or taken is refused, and so is a stack that would take the workspace past its app limit. No namespace, repository, deploy, host or build step, and `PlanWork` refuses an app stack's plan.
+### 8.1 Wires: apps that take values from each other
 
-**Console.** The form asks for each app's secret settings and credentials (one picker per app and need; asking an owner is not offered). Installing records every app the way the app order page does (`recordApp`: the app record, the sealed reveal and setup tokens, the bindings, the values); if one cannot be recorded, the ones before it are taken back. The runner then queues each app's install (`kind: recipe`, the same request the app page makes) in turn and waits for it to run or wait for its setup (`runApp`). An app that fails stops the run with which app and why; the apps before it stay installed, and Try again queues the failed one again. Remove queues each app's removal, newest first (data kept for 7 days unless purged), then forgets the records. No tool key is made, and no ArgoCD or engine change is needed.
+The person installing a stack should not have to make an account in one app to get a key for another. A component may take values from an app written before it with `wire:`:
+
+```yaml
+components:
+  - name: docs
+    recipe: anythingllm          # its first-run setup makes an API token
+  - name: news
+    recipe: listmonk
+    wire:
+      admin_password: docs.api_token      # a secret setting
+  - name: hub
+    recipe: some-app
+    wire:
+      docs.value: docs.api_token          # <need>.<field> of a credential it needs
+      api_base: docs.url                  # a plain setting
+```
+
+A key is `<need>.<field>` (a field of a credential the recipe needs) or a setting's name. A value is `<component>.<value>`, where `<value>` is one of that app's bootstrap outputs (`api_token`, ...) or `url`, `host` or `port`: its address inside the cluster, `http://<app>.app-<app>.svc:<port>` on its main port (its first public port, else its first port; `recipes.MainPort`).
+
+Rules (rule `wire`; the catalog rules are `recipes.CheckWire` and `recipes.CheckWireSet`, which the gateway applies again):
+
+- Only in an app stack (a project wires its parts with `wiring`). At most 20 per component.
+- Only from a component written **before** this one, never from itself. The order written is the install order, so there are no cycles and an app never waits for one installed after it. The gateway also takes a wire only from an app that was never installed (state `new`), as every app of a stack is when the stack is recorded: no new app can be pointed at the token of an app that already runs.
+- An output must be one the giving recipe's automatic first-run setup declares. A giving recipe whose setup is done by hand (`bootstrap: manual`) cannot be wired at all: until a person finishes it its setup page is open, and the taking app could reach it.
+- What may go where, deny by default:
+  - a plain setting (a `string` one, shown on the app's page) takes only an address, never an output; it may not also be set in `config`;
+  - a secret setting takes any output except the admin login, or an address;
+  - a credential field takes an address only when the field has the same name (`host`, `port`, `url`), never into an `app.login`; and an output only where the closed table in `recipes/wire.go` allows: `api_token` into `generic.api_key.value`, `admin_username` and `admin_password` only into an `app.login` credential that a recipe explicitly needs. A component's admin password goes nowhere else.
+- A credential is wired whole or not at all, from one app: every field the recipe reads of that need.
+
+**What the person sees.** The form does not ask for a wired credential or secret setting; the app's step says what it takes, such as "takes the API token of team-docs, so you are not asked for them". Neither does the app's page later: its credential pickers and secret settings leave out what is wired, and Update credentials neither sends nor deletes it.
+
+**How the value travels.** The console sends the gateway, with the taking app's record (`AppInput.Wires`), only where each value goes and which app and value it comes from (`{to, from: <app id>, value}`); the console never has the value. The gateway checks each wire against both recipes and the apps on the stack, sets a wired plain setting itself, and keeps the wires with the app (`apps.wires_json`). It opens a wired value only inside `AppSecretsFor`, the agent's read of the app's values, straight from the giving app's sealed bootstrap output: so it reaches only the taking app's Secret on the box, as a bound credential does, and is scrubbed from the engine's log. No operator or AI answer holds it, the audit names it only (`wire.<to>`), and no key may overwrite it (`PUT .../secrets/<name>` answers 409). Before the giving app's setup made the value, the agent is told to wait for it.
+
+**The network.** Apps are walled off from each other (each app's NetworkPolicy lets in only its own namespace and Traefik). A wire opens exactly one way: the gateway's answer for the taking app gives each wire's port (the giving app's main port), and the answer for the giving app lists the apps that take from it (`reached_by`). The engine turns them into one egress rule on the taking app and one ingress rule on the giving app, each naming the other's namespace by its `hatchyard.dev/app-id` label (set only by the engine, so a later app of the same name is not let in) and that one TCP port. The giving app is installed first and its record already lists the taking app, so its rule is there before the taking app starts. Dependencies get no such rule.
+
+**The run.** Before it queues an app, the runner checks every app it takes from: it waits while one is still installing, and stops with which app and why when one failed, waits for its own setup, was removed, or runs without the output.
+
+Not yet: a mail server recipe, so a stack cannot yet give its blog an `smtp` credential from an app of its own; and wiring an address with a path (an API under `/api/v1`). Removing or deleting a giving app does not refuse while another app takes from it; the taking app's next deploy then stops and says which value is missing.
+
+**Plan.** `Plan` gives a `credential` step per need of each app's recipe that is not wired (blocked when a required type is not in the vault), then one `app` step (`StepApp`) per component: `{component, app: <install>-<component>, recipe, version, size, config, brings, setup, wires}`, where a wired plain setting is already in `config`. An app name longer than 30 characters, reserved, or taken is refused, and so is a stack that would take the workspace past its app limit. No namespace, repository, deploy, host or build step, and `PlanWork` refuses an app stack's plan.
+
+**Console.** The form asks for each app's secret settings and credentials (one picker per app and need; asking an owner is not offered). Installing records every app the way the app order page does (`recordApp`: the app record, the sealed reveal and setup tokens, the bindings, the values); if one cannot be recorded, the ones before it are taken back. The runner then queues each app's install (`kind: recipe`, the same request the app page makes) in turn and waits for it to run or wait for its setup (`runApp`). An app that fails stops the run with which app and why; the apps before it stay installed, and Try again queues the failed one again. Remove queues each app's removal, newest first (data kept for 7 days unless purged), then forgets the records. No tool key is made, and no ArgoCD is needed.
 
 An app stack is never verified yet: it is a community entry until the catalog's smoke job installs stacks too.

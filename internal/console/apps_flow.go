@@ -117,6 +117,7 @@ func (e errUnusable) Error() string { return "the credential for " + e.need + " 
 // returns the required needs (and secret settings) that would have
 // nothing. It writes nothing.
 func (s *Server) planPush(ctx context.Context, teamID int64, ref string, rec *recipes.Recipe, a gateway.App, chosen, settings map[string]string) (pushPlan, []string, error) {
+	rec = unwired(rec, a)
 	var plan pushPlan
 	var missing []string
 	fields := rec.CredentialFields()
@@ -174,6 +175,38 @@ func (s *Server) planPush(ctx context.Context, teamID int64, ref string, rec *re
 		}
 	}
 	return plan, missing, nil
+}
+
+// unwired is rec as the console sees it for app a: without the needs and
+// secret settings a's wires fill (values a takes from another app of its
+// stack, which the gateway opens for the agent only). The console never
+// asks for, binds, sends or deletes those. rec itself is not changed.
+func unwired(rec *recipes.Recipe, a gateway.App) *recipes.Recipe {
+	if rec == nil || len(a.Wires) == 0 {
+		return rec
+	}
+	var to []string
+	for _, w := range a.Wires {
+		to = append(to, w.To)
+	}
+	out := *rec
+	out.Needs = nil
+	for _, n := range rec.Needs {
+		if !recipes.WiredNeed(to, n.As) {
+			out.Needs = append(out.Needs, n)
+		}
+	}
+	wiredSecret := func(k string) bool {
+		return rec.Config[k].Secret && slices.Contains(to, recipes.SettingsNeed+"."+k)
+	}
+	out.Config = map[string]recipes.ConfigItem{}
+	for k, it := range rec.Config {
+		if !wiredSecret(k) {
+			out.Config[k] = it
+		}
+	}
+	out.ConfigOrder = slices.DeleteFunc(slices.Clone(rec.ConfigOrder), wiredSecret)
+	return &out
 }
 
 // execPush sends a plan to the stack. It returns the names the stack took
@@ -301,6 +334,10 @@ type appOrder struct {
 	// settings are the secret settings; recordApp wipes them.
 	settings map[string]string
 	picks    []choice
+	// wires are the values the app takes from apps of its stack recorded
+	// before it (by id); the gateway checks them and opens them for the
+	// agent only.
+	wires []gateway.AppWire
 }
 
 // recorded is an app recordApp wrote: the stack's answer (its tokens
@@ -341,7 +378,7 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 		}
 	}
 	a, err := c.CreateApp(ctx, gateway.AppInput{Name: o.name, Recipe: o.rec.Name, Size: o.size, Config: o.cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
-		ExtraHosts: extra})
+		ExtraHosts: extra, Wires: o.wires})
 	if err != nil {
 		status, msg := appGatewayProblem(err)
 		return recorded{}, status, msg + " Nothing was installed."
@@ -586,6 +623,9 @@ func (s *Server) appCredentials(w http.ResponseWriter, r *http.Request, in *Inst
 		again(http.StatusConflict, "This console does not know the recipe "+shorten(a.Recipe)+", so it cannot change its credentials. Nothing was changed.")
 		return
 	}
+	// What the app takes from another app of its stack is not the
+	// person's to change here.
+	rec = unwired(rec, a)
 	if a.State == "removing" {
 		again(http.StatusConflict, "This app is being removed. Nothing was changed.")
 		return

@@ -280,7 +280,8 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.appInputs = append(g.appInputs, in)
 		id := fmt.Sprintf("%032x", len(g.appInputs)+0xa000)
 		a := gateway.App{ID: id, Name: in.Name, Recipe: in.Recipe, Template: in.Template, RecipeVersion: "1.0", Size: in.Size, Config: in.Config, State: "new",
-			Namespace: "app-" + in.Name, Hosts: []string{}, Credentials: []string{}, CreatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
+			Namespace: "app-" + in.Name, Hosts: []string{}, Credentials: []string{}, CreatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC),
+			Wires: in.Wires}
 		g.apps = append(g.apps, a)
 		w.WriteHeader(http.StatusCreated)
 		a.RevealToken = "reveal-token-of-" + id

@@ -3,6 +3,7 @@ package generate
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -37,6 +38,19 @@ var (
 	BlockedV4 = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "240.0.0.0/4"}
 	BlockedV6 = []string{"::1/128", "fc00::/7", "fe80::/10"}
 )
+
+// appIDRe is an app's id, as the gateway makes them.
+var appIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// hasPort reports whether the app listens on port.
+func hasPort(r *recipes.Resolved, port int) bool {
+	for _, p := range r.Ports {
+		if p.Port == port {
+			return true
+		}
+	}
+	return false
+}
 
 // services is the app's Service, plus the -preview Service blue/green
 // needs. Both select the app's pods; Argo Rollouts narrows each to its
@@ -108,9 +122,42 @@ func blockedRanges(nodeIPs []string) (v4, v6 []string, err error) {
 // port while a manual setup waits. Egress may reach those pods, cluster DNS and the internet,
 // but none of the blocked ranges or the node's own addresses: so not the
 // gateway, other namespaces, the Kubernetes API, the kubelet or the
-// metadata address.
-func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, nodeIPs []string, setupPort int) (*networkingv1.NetworkPolicy, error) {
+// metadata address. The one way between two apps is a wire of an app
+// stack: app.Reach opens egress to each giving app's namespace on its one
+// port, and app.ReachedBy opens ingress from each taking app's namespace
+// on one port of this app's own.
+func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, app App) (*networkingv1.NetworkPolicy, error) {
+	nodeIPs, setupPort := app.NodeIPs, app.SetupPort
 	v4, v6, err := blockedRanges(nodeIPs)
+	if err != nil {
+		return nil, err
+	}
+	peerRules := func(peers []Peer, own bool) ([]networkingv1.NetworkPolicyPeer, [][]networkingv1.NetworkPolicyPort, error) {
+		var from []networkingv1.NetworkPolicyPeer
+		var ports [][]networkingv1.NetworkPolicyPort
+		for _, p := range peers {
+			if !appIDRe.MatchString(p.AppID) {
+				return nil, nil, fmt.Errorf("%q is not an app id", p.AppID)
+			}
+			if p.Port < 1 || p.Port > 65535 {
+				return nil, nil, fmt.Errorf("the port %d of a wire is not a port", p.Port)
+			}
+			if own && !hasPort(r, p.Port) {
+				return nil, nil, fmt.Errorf("the port %d other apps may reach is not one of %s's ports", p.Port, r.App)
+			}
+			from = append(from, networkingv1.NetworkPolicyPeer{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{LabelAppID: p.AppID}},
+				PodSelector:       &metav1.LabelSelector{},
+			})
+			ports = append(ports, []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(int32(p.Port)))}})
+		}
+		return from, ports, nil
+	}
+	reachedFrom, reachedPorts, err := peerRules(app.ReachedBy, true)
+	if err != nil {
+		return nil, err
+	}
+	reachTo, reachPorts, err := peerRules(app.Reach, false)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +196,9 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, node
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(int32(setupPort)))}},
 		})
 	}
+	for i := range reachedFrom {
+		in = append(in, networkingv1.NetworkPolicyIngressRule{From: reachedFrom[i : i+1], Ports: reachedPorts[i]})
+	}
 	dns := intstr.FromInt32(53)
 	egress := []networkingv1.NetworkPolicyEgressRule{
 		{To: []networkingv1.NetworkPolicyPeer{sameNamespace}},
@@ -163,6 +213,9 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, node
 			{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: v4}},
 			{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: v6}},
 		}},
+	}
+	for i := range reachTo {
+		egress = append(egress, networkingv1.NetworkPolicyEgressRule{To: reachTo[i : i+1], Ports: reachPorts[i]})
 	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},

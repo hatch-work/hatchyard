@@ -60,6 +60,7 @@ const (
 	RuleUpdate      = "update"
 	RuleKind        = "kind"
 	RuleAppStack    = "app-stack"
+	RuleWire        = "wire"
 )
 
 // Limits of v1.
@@ -349,6 +350,11 @@ func (p *parser) checkAppStack(t *Template) {
 		return
 	}
 	if !t.AppStack() {
+		for i, c := range t.Components {
+			if c.Wire != nil {
+				p.at(RuleWire, fmt.Sprintf("wire is for the apps of an app stack; a project sets %s's values in wiring", c.Name), "components", strconv.Itoa(i), "wire")
+			}
+		}
 		return
 	}
 	no := func(what, why string, loc ...string) {
@@ -361,7 +367,7 @@ func (p *parser) checkAppStack(t *Template) {
 	no("needs_platform", "an app stack runs on no platform tools; "+each, "needs_platform")
 	no("platform_notes", "an app stack runs on no platform tools", "platform_notes")
 	no("inputs", "there is no code to read them; each app asks for its own settings at install", "inputs")
-	no("wiring", "apps in a stack do not reach each other; each brings what it requires, as a single install does", "wiring")
+	no("wiring", "an app takes values from another app of the stack with wire: on its own component", "wiring")
 	no("credentials", "each app asks for the credentials its recipe needs at install, as a single install does", "credentials")
 	no("pipeline", "an app stack builds nothing", "pipeline")
 	no("update", "an app stack has no starter images; each app's recipe is updated on its own", "update")
@@ -373,7 +379,76 @@ func (p *parser) checkAppStack(t *Template) {
 		if c.Setup != "" {
 			p.at(RuleAppStack, fmt.Sprintf("leave setup out of %s: each app runs its recipe's own first-run setup before it gets its address, as a single install does", c.Name), append(loc, "setup")...)
 		}
+		p.checkWire(t, i, loc)
 	}
+}
+
+// Limits of an app stack's wires.
+const MaxWires = 20
+
+var (
+	wireKeyRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}(\.[a-z][a-z0-9_]{0,62})?$`)
+	wireValueRe = regexp.MustCompile(`^([a-z][a-z0-9-]{0,15})\.([a-z][a-z0-9_]{0,62})$`)
+)
+
+// checkWire checks the form of component i's wires: each key a credential
+// field or a setting, each value "<component>.<value>" of a component
+// written before this one, so the order the apps are written in is the
+// order they install in and no two apps wait for each other. What each
+// recipe gives and takes is CheckCatalog's.
+func (p *parser) checkWire(t *Template, i int, loc []string) {
+	c := t.Components[i]
+	if len(c.Wire) > MaxWires {
+		p.at(RuleWire, fmt.Sprintf("%s takes at most %d values from other apps", c.Name, MaxWires), append(loc, "wire")...)
+	}
+	for _, k := range sortedKeys(c.Wire) {
+		at := func(msg string) { p.at(RuleWire, msg, append(slices.Clone(loc), "wire", k)...) }
+		if !wireKeyRe.MatchString(k) {
+			at(fmt.Sprintf("%q is not a place a value can go in %s: write <need>.<field> for a field of a credential its recipe needs, or a setting's name", k, c.Name))
+			continue
+		}
+		if need, _, ok := strings.Cut(k, "."); ok && need == recipes.SettingsNeed {
+			at(fmt.Sprintf("write the setting's name alone, without %s.", recipes.SettingsNeed))
+			continue
+		}
+		m := wireValueRe.FindStringSubmatch(c.Wire[k])
+		if m == nil {
+			at(fmt.Sprintf("%s's %s comes from %q, which is not <component>.<value>, such as docs.api_token or docs.url", c.Name, k, c.Wire[k]))
+			continue
+		}
+		j := slices.IndexFunc(t.Components, func(o Component) bool { return o.Name == m[1] })
+		switch {
+		case m[1] == c.Name:
+			at(fmt.Sprintf("%s cannot take a value from itself", c.Name))
+		case j < 0:
+			at(fmt.Sprintf("%s takes %s from %s, but the stack has no component %s", c.Name, k, m[1], m[1]))
+		case j > i:
+			at(fmt.Sprintf("%s takes %s from %s, which is written after it; write %s first: apps install in the order written, and an app waits for the apps it takes values from", c.Name, k, m[1], m[1]))
+		}
+	}
+}
+
+// WireTarget is the place a wire key of a component with recipe r names,
+// as the gateway names it: a credential field, a secret setting
+// (settings.<name>) or a plain setting (config.<name>).
+func WireTarget(r *recipes.Recipe, key string) (recipes.WireTarget, error) {
+	if strings.Contains(key, ".") {
+		return recipes.ParseWireTarget(r, key)
+	}
+	item, ok := r.Config[key]
+	switch {
+	case !ok:
+		return recipes.WireTarget{}, fmt.Errorf("%s has no setting %s; write <need>.<field> for a field of a credential it needs", r.Name, key)
+	case item.Secret:
+		return recipes.WireTarget{Need: recipes.SettingsNeed, Field: key}, nil
+	}
+	return recipes.WireTarget{Setting: key}, nil
+}
+
+// wireSource splits a wire's value into its component and value.
+func wireSource(v string) (component, value string) {
+	component, value, _ = strings.Cut(v, ".")
+	return component, value
 }
 
 // checkUpdate checks the update: block the update bot reads.
@@ -898,6 +973,11 @@ func CheckCatalog(t *Template, catalog map[string]*recipes.Recipe) Violations {
 				add(RuleRecipeField, fmt.Sprintf("component %s: %v", c.Name, err), append(loc, "config", k)...)
 			}
 		}
+		if t.AppStack() {
+			for _, v := range checkWires(t, c, r, catalog) {
+				add(RuleWire, v.msg, append(slices.Clone(loc), v.loc...)...)
+			}
+		}
 	}
 	for _, key := range t.WiringOrder {
 		parts := strings.SplitN(key, ".", 3)
@@ -944,6 +1024,53 @@ func CheckCatalog(t *Template, catalog map[string]*recipes.Recipe) Violations {
 		}
 	}
 	return vs
+}
+
+type wireProblem struct {
+	msg string
+	loc []string
+}
+
+// checkWires checks app stack component c's wires (recipe r) against the
+// catalog: each value is one the giving app gives (an automatic setup's
+// output, or its address), it fits where it goes (recipes.CheckWire: a
+// token only into a field of a credential type that takes one, an admin
+// login only into an app login, a plain setting only an address), and a
+// credential is wired whole, from one app.
+func checkWires(t *Template, c Component, r *recipes.Recipe, catalog map[string]*recipes.Recipe) []wireProblem {
+	var out []wireProblem
+	targets := map[string]string{}
+	for _, k := range sortedKeys(c.Wire) {
+		loc := []string{"wire", k}
+		bad := func(err error) { out = append(out, wireProblem{fmt.Sprintf("%s's %s: %v", c.Name, k, err), loc}) }
+		comp, value := wireSource(c.Wire[k])
+		src, ok := t.component(comp)
+		if !ok || src.Built() {
+			continue // the parser said so
+		}
+		sr, ok := catalog[src.Recipe]
+		if !ok {
+			continue // the recipe check says so
+		}
+		tg, err := WireTarget(r, k)
+		if err != nil {
+			bad(err)
+			continue
+		}
+		if err := recipes.CheckWire(sr, value, r, tg); err != nil {
+			bad(err)
+			continue
+		}
+		if _, set := c.Config[tg.Setting]; tg.Setting != "" && set {
+			bad(fmt.Errorf("%s is set in config too; keep one", tg.Setting))
+			continue
+		}
+		targets[tg.String()] = comp
+	}
+	if err := recipes.CheckWireSet(r, targets); err != nil {
+		out = append(out, wireProblem{fmt.Sprintf("%s: %v", c.Name, err), []string{"wire"}})
+	}
+	return out
 }
 
 // unresolved says why a recipe's requires cannot all be installed from
