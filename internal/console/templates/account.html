@@ -21,7 +21,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label for="avatar-photo">{{if .Account.AvatarPhoto}}Replace your photo{{else}}Or use a photo{{end}}</label>
     <input id="avatar-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif" required aria-describedby="avatar-photo-help">
-    <p id="avatar-photo-help" class="hint">JPEG, PNG, WebP or GIF, under 5 MB. It is cropped to a square from the middle. Only you, your teammates and site admins see it.</p>
+    <p id="avatar-photo-help" class="hint">A .jpg, .png, .webp or .gif file under 5 MB. It is cropped to a square from the middle. Only you, your teammates and site admins see it.</p>
     <button type="submit" class="btn-secondary">Upload photo</button>
   </form>
   {{if .Account.AvatarPhoto}}<form method="post" action="/account/avatar/photo/remove" class="form">

@@ -10,12 +10,13 @@ import (
 	"image"
 	"image/draw"
 	_ "image/gif" // decoders the upload may use
-	_ "image/jpeg"
-	"image/png"
+	"image/jpeg"
 	"io"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -24,10 +25,16 @@ import (
 
 // Avatar photos. A person may upload a photo on their account page. The
 // console never keeps or serves the uploaded file: it decodes it, crops the
-// middle square, scales it to avatarPhotoSide pixels and encodes a new PNG.
+// middle square, scales it to avatarPhotoSide pixels and encodes a new JPEG
+// of at most maxStoredPhotoBytes.
 // Whatever else the file carried (EXIF location, comments, a second image,
 // bytes made to look like HTML) is not in what it stores. The photo is
 // served only to the person and their teammates (and site admins).
+//
+// Every endpoint needs a session. The two that change something need the
+// form's CSRF field and the console's own origin, and all three are rate
+// limited per account (photoLimits). Each account has at most one photo,
+// replaced on upload, so storage cannot grow past one small JPEG a person.
 
 const (
 	avatarPhotoPath = "/account/avatar/photo"
@@ -39,7 +46,51 @@ const (
 	maxAvatarSide   = 6000
 	maxAvatarPixels = 24_000_000
 	avatarPhotoSide = 256
+	// maxStoredPhotoBytes caps what is kept. A 256 px JPEG is usually
+	// 10 to 30 KB; the quality steps down until it fits.
+	maxStoredPhotoBytes = 64 << 10
 )
+
+// photoExtensions are the file name endings taken, and the format each must
+// actually be. The name alone proves nothing, so the content is checked
+// too, and the two must agree.
+var photoExtensions = map[string]string{
+	".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".webp": "webp", ".gif": "gif",
+}
+
+// Per-account limits, counting every attempt, refused or not.
+const (
+	photoUploadsPerHour = 10
+	photoRemovesPerHour = 20
+	photoViewsPerHour   = 3000 // pages show teammates' photos; browsers cache them
+)
+
+// photoLimits counts each account's photo uploads, removals and views.
+type photoLimits struct {
+	mu                     sync.Mutex
+	uploads, removes, gets *window
+}
+
+func newPhotoLimits() *photoLimits {
+	return &photoLimits{
+		uploads: newWindow(photoUploadsPerHour, time.Hour),
+		removes: newWindow(photoRemovesPerHour, time.Hour),
+		gets:    newWindow(photoViewsPerHour, time.Hour),
+	}
+}
+
+// take counts one attempt in w for the account and reports whether it may
+// go ahead.
+func (l *photoLimits) take(w *window, accountID int64, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := strconv.FormatInt(accountID, 10)
+	if w.full(key, now) {
+		return false
+	}
+	w.add(key, now)
+	return true
+}
 
 // errAvatarPhoto is a refusal the person can act on; its text is shown.
 type errAvatarPhoto string
@@ -50,9 +101,27 @@ const (
 	errPhotoFormat = errAvatarPhoto("That file is not a photo the console can read. Upload a JPEG, PNG, WebP or GIF.")
 	errPhotoBig    = errAvatarPhoto("That photo is too large. Upload one under 5 MB and at most 6000 pixels on a side.")
 	errPhotoSmall  = errAvatarPhoto("That photo is too small. Upload one at least 64 pixels on a side.")
+	errPhotoName   = errAvatarPhoto("The file's name must end in .jpg, .jpeg, .png, .webp or .gif, and match what the file really is.")
 )
 
-// processAvatarPhoto turns an uploaded file into the PNG the console keeps.
+// checkPhotoName refuses a file whose name does not end in an allowed
+// extension, or whose extension disagrees with its content.
+func checkPhotoName(name string, data []byte) error {
+	want, ok := photoExtensions[strings.ToLower(path.Ext(name))]
+	if !ok {
+		return errPhotoName
+	}
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return errPhotoFormat
+	}
+	if format != want {
+		return errPhotoName
+	}
+	return nil
+}
+
+// processAvatarPhoto turns an uploaded file into the JPEG the console keeps.
 func processAvatarPhoto(data []byte) ([]byte, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -85,11 +154,16 @@ func processAvatarPhoto(data []byte) ([]byte, error) {
 	// themes.
 	draw.Draw(out, out.Bounds(), image.White, image.Point{}, draw.Src)
 	xdraw.CatmullRom.Scale(out, out.Bounds(), src, crop, draw.Over, nil)
-	var buf bytes.Buffer
-	if err := (&png.Encoder{CompressionLevel: png.BestCompression}).Encode(&buf, out); err != nil {
-		return nil, err
+	for q := 85; q >= 40; q -= 15 {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: q}); err != nil {
+			return nil, err
+		}
+		if buf.Len() <= maxStoredPhotoBytes {
+			return buf.Bytes(), nil
+		}
 	}
-	return buf.Bytes(), nil
+	return nil, errPhotoBig
 }
 
 // jpegOrientation reads the EXIF orientation (1 to 8) of a JPEG, so a phone
@@ -198,7 +272,11 @@ func (s *Server) uploadAvatarPhoto(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
 	}
-	f, _, err := r.FormFile("photo")
+	if !s.photoLimits.take(s.photoLimits.uploads, st.account.ID, s.now()) {
+		s.renderAccount(w, r, http.StatusTooManyRequests, "You have uploaded a lot of photos in the last hour. Please wait a while and try again. Nothing was changed.", "")
+		return
+	}
+	f, hdr, err := r.FormFile("photo")
 	if err != nil {
 		s.renderAccount(w, r, http.StatusBadRequest, "Choose a photo to upload. Nothing was changed.", "")
 		return
@@ -209,7 +287,11 @@ func (s *Server) uploadAvatarPhoto(w http.ResponseWriter, r *http.Request) {
 		s.renderAccount(w, r, http.StatusBadRequest, string(errPhotoBig)+" Nothing was changed.", "")
 		return
 	}
-	out, err := processAvatarPhoto(data)
+	err = checkPhotoName(hdr.Filename, data)
+	var out []byte
+	if err == nil {
+		out, err = processAvatarPhoto(data)
+	}
 	if err != nil {
 		var msg errAvatarPhoto
 		if !errors.As(err, &msg) {
@@ -234,6 +316,10 @@ func (s *Server) uploadAvatarPhoto(w http.ResponseWriter, r *http.Request) {
 // their initials in their colour.
 func (s *Server) removeAvatarPhoto(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
+	if !s.photoLimits.take(s.photoLimits.removes, st.account.ID, s.now()) {
+		s.renderAccount(w, r, http.StatusTooManyRequests, "Too many changes to your photo in the last hour. Please wait a while and try again. Nothing was changed.", "")
+		return
+	}
 	if err := s.store.RemoveAvatarPhoto(st.account.ID); err != nil {
 		panic(err)
 	}
@@ -247,14 +333,19 @@ func (s *Server) removeAvatarPhoto(w http.ResponseWriter, r *http.Request) {
 	s.renderAccount(w, r, http.StatusOK, "", "Your photo is removed.")
 }
 
-// avatarPhoto serves a person's photo, as the PNG the console made, to that
+// avatarPhoto serves a person's photo, as the JPEG the console made, to that
 // person, to members of their team and to site admins. Anyone else gets the
 // same 404 as for an account with no photo, so the address says nothing
 // about who has one.
 func (s *Server) avatarPhoto(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
+	if !s.photoLimits.take(s.photoLimits.gets, st.account.ID, s.now()) {
+		w.Header().Set("Retry-After", "600")
+		http.Error(w, "Too many requests. Please wait a few minutes.", http.StatusTooManyRequests)
+		return
+	}
 	name := r.PathValue("file")
-	idText, ok := strings.CutSuffix(name, ".png")
+	idText, ok := strings.CutSuffix(name, ".jpg")
 	id, err := strconv.ParseInt(idText, 10, 64)
 	if !ok || err != nil || id <= 0 || strconv.FormatInt(id, 10) != idText {
 		http.NotFound(w, r)
@@ -273,7 +364,13 @@ func (s *Server) avatarPhoto(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	h := w.Header()
-	h.Set("Content-Type", "image/png")
+	// Photos stored before the console kept JPEGs are PNGs; both are only
+	// ever the console's own re-drawn image.
+	ct := "image/jpeg"
+	if bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}) {
+		ct = "image/png"
+	}
+	h.Set("Content-Type", ct)
 	h.Set("Content-Disposition", "inline")
 	if r.URL.Query().Get("v") == version {
 		h.Set("Cache-Control", "private, max-age=31536000, immutable")
@@ -301,7 +398,7 @@ func (s *Server) maySeeAvatar(viewer *Account, id int64) bool {
 }
 
 // SetAvatarPhoto stores the account's photo and makes it the avatar.
-func (s *Store) SetAvatarPhoto(accountID int64, png []byte, version string, now time.Time) error {
+func (s *Store) SetAvatarPhoto(accountID int64, photo []byte, version string, now time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -315,7 +412,7 @@ func (s *Store) SetAvatarPhoto(accountID int64, png []byte, version string, now 
 		return ErrNotFound
 	}
 	if _, err := tx.Exec(`INSERT INTO avatar_photos (account_id, png, created_at) VALUES (?, ?, ?)
-		ON CONFLICT(account_id) DO UPDATE SET png = excluded.png, created_at = excluded.created_at`, accountID, png, ts(now)); err != nil {
+		ON CONFLICT(account_id) DO UPDATE SET png = excluded.png, created_at = excluded.created_at`, accountID, photo, ts(now)); err != nil {
 		return err
 	}
 	return tx.Commit()

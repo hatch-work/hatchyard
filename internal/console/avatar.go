@@ -111,7 +111,7 @@ func accountAvatar(a *Account) Avatar {
 // with every upload, so the address does too and a cached copy is never
 // shown in place of a new photo.
 func avatarPhotoURL(id int64, version string) string {
-	return "/avatars/" + strconv.FormatInt(id, 10) + ".png?v=" + version
+	return "/avatars/" + strconv.FormatInt(id, 10) + ".jpg?v=" + version
 }
 
 // aiAvatar stands for a call an AI key made.

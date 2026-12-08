@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testPhoto is a w x h PNG: left half red, right half blue.
@@ -65,11 +66,11 @@ func jpegWithExif(t *testing.T, w, h, orientation int, marker string) []byte {
 	return append(out, d[2:]...)
 }
 
-func decodePNG(t *testing.T, b []byte) image.Image {
+func decodeJPEG(t *testing.T, b []byte) image.Image {
 	t.Helper()
-	img, err := png.Decode(bytes.NewReader(b))
+	img, err := jpeg.Decode(bytes.NewReader(b))
 	if err != nil {
-		t.Fatalf("the stored photo is not a PNG: %v", err)
+		t.Fatalf("the stored photo is not a JPEG: %v", err)
 	}
 	return img
 }
@@ -79,14 +80,14 @@ func isRed(c color.Color) bool {
 	return r > 0xC000 && g < 0x4000 && b < 0x4000
 }
 
-// The stored photo is the console's own 256x256 PNG: the middle square of
+// The stored photo is the console's own 256x256 JPEG: the middle square of
 // the upload, upright, with nothing else from the file.
 func TestProcessAvatarPhoto(t *testing.T) {
 	out, err := processAvatarPhoto(testPhoto(t, 400, 200))
 	if err != nil {
 		t.Fatal(err)
 	}
-	img := decodePNG(t, out)
+	img := decodeJPEG(t, out)
 	if b := img.Bounds(); b.Dx() != avatarPhotoSide || b.Dy() != avatarPhotoSide {
 		t.Fatalf("stored photo is %v, want %dx%d", b, avatarPhotoSide, avatarPhotoSide)
 	}
@@ -106,9 +107,22 @@ func TestProcessAvatarPhoto(t *testing.T) {
 	if bytes.Contains(out, []byte(marker)) || bytes.Contains(out, []byte("Exif")) {
 		t.Error("the stored photo still carries the upload's EXIF")
 	}
-	img = decodePNG(t, out)
+	img = decodeJPEG(t, out)
 	if !isRed(img.At(128, 20)) || isRed(img.At(128, 235)) {
 		t.Error("an EXIF orientation 6 photo was not turned upright")
+	}
+
+	// A photo full of fine detail still fits the stored cap.
+	noisy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
+	seed := uint32(1)
+	for i := range noisy.Pix {
+		seed = seed*1664525 + 1013904223
+		noisy.Pix[i] = byte(seed >> 24)
+	}
+	var nb bytes.Buffer
+	png.Encode(&nb, noisy)
+	if out, err := processAvatarPhoto(nb.Bytes()); err != nil || len(out) > maxStoredPhotoBytes {
+		t.Errorf("noisy photo: %d bytes, err %v; want at most %d", len(out), err, maxStoredPhotoBytes)
 	}
 
 	// Refusals, each with words the person can act on.
@@ -132,14 +146,41 @@ func TestProcessAvatarPhoto(t *testing.T) {
 	}
 }
 
+// The file's name must end in an allowed extension that matches what the
+// file really is.
+func TestCheckPhotoName(t *testing.T) {
+	pngData := testPhoto(t, 100, 100)
+	for name, want := range map[string]error{
+		"me.png":       nil,
+		"ME.PNG":       nil,
+		"me.jpg":       errPhotoName, // a PNG named as a JPEG
+		"me.exe":       errPhotoName,
+		"me.svg":       errPhotoName,
+		"me.png.html":  errPhotoName,
+		"me":           errPhotoName,
+		"../../me.png": nil, // only the extension is read; the name is never used as a path
+	} {
+		if err := checkPhotoName(name, pngData); err != want {
+			t.Errorf("%q: got %v, want %v", name, err, want)
+		}
+	}
+	if err := checkPhotoName("me.png", []byte("not an image")); err != errPhotoFormat {
+		t.Errorf("garbage named .png: got %v", err)
+	}
+}
+
 // postPhoto sends the account page's upload form, as a browser would.
 func (b *browser) postPhoto(path, csrf string, photo []byte) *httptest.ResponseRecorder {
+	return b.postPhotoNamed(path, csrf, "me.png", photo)
+}
+
+func (b *browser) postPhotoNamed(path, csrf, filename string, photo []byte) *httptest.ResponseRecorder {
 	b.e.t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	mw.WriteField("csrf", csrf)
 	if photo != nil {
-		fw, err := mw.CreateFormFile("photo", "me.png")
+		fw, err := mw.CreateFormFile("photo", filename)
 		if err != nil {
 			b.e.t.Fatal(err)
 		}
@@ -177,6 +218,11 @@ func TestAvatarPhoto(t *testing.T) {
 	if rec := a.postPhoto("/account/avatar", a.csrf("/account"), testPhoto(t, 300, 300)); rec.Code != http.StatusForbidden {
 		t.Fatalf("multipart post to /account/avatar: %d, want 403", rec.Code)
 	}
+	// A photo whose name lies about it is refused.
+	rec0 := a.postPhotoNamed(avatarPhotoPath, a.csrf("/account"), "me.exe", testPhoto(t, 300, 300))
+	if rec0.Code != http.StatusBadRequest || !strings.Contains(rec0.Body.String(), "must end in .jpg") {
+		t.Fatalf("upload named .exe: %d", rec0.Code)
+	}
 	// Not a photo: refused with a reason.
 	rec := a.postPhoto(avatarPhotoPath, a.csrf("/account"), []byte("<html>hi</html>"))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not a photo the console can read") {
@@ -203,7 +249,7 @@ func TestAvatarPhoto(t *testing.T) {
 	// photo; a signed-out browser is sent to sign in.
 	for who, b := range map[string]*browser{"owner": a, "teammate": mate} {
 		rec := b.do("GET", url, nil)
-		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
 			t.Fatalf("%s GET photo: %d %q", who, rec.Code, rec.Header().Get("Content-Type"))
 		}
 		if !strings.HasPrefix(rec.Header().Get("Cache-Control"), "private") {
@@ -212,7 +258,7 @@ func TestAvatarPhoto(t *testing.T) {
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("%s: photo lacks nosniff", who)
 		}
-		decodePNG(t, rec.Body.Bytes())
+		decodeJPEG(t, rec.Body.Bytes())
 	}
 	if rec := mate.do("GET", "/team", nil); rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), url) {
 		t.Error("the team list does not show Ana's photo to her teammate")
@@ -223,7 +269,7 @@ func TestAvatarPhoto(t *testing.T) {
 	if rec := e.browser("192.0.2.93").do("GET", url, nil); rec.Code != http.StatusSeeOther {
 		t.Fatalf("signed out GET photo: %d, want 303", rec.Code)
 	}
-	for _, bad := range []string{"/avatars/0.png", "/avatars/01.png", "/avatars/x.png", "/avatars/1.svg"} {
+	for _, bad := range []string{"/avatars/0.jpg", "/avatars/01.jpg", "/avatars/x.jpg", "/avatars/1.svg", "/avatars/1.png"} {
 		if rec := a.do("GET", bad, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s: %d, want 404", bad, rec.Code)
 		}
@@ -251,5 +297,34 @@ func TestAvatarPhoto(t *testing.T) {
 	form = map[string][]string{"csrf": {a.csrf("/account")}, "style": {photoStyle}, "colour": {"teal"}}
 	if rec := a.do("POST", "/account/avatar", form); rec.Code != http.StatusBadRequest {
 		t.Fatalf("choosing the photo style with no photo: %d, want 400", rec.Code)
+	}
+}
+
+// Each account may upload only so many photos an hour; the next attempt is
+// refused with 429 and changes nothing. Another account is not affected.
+func TestAvatarPhotoRateLimit(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	a, idA := e.signedInBrowser("ana@example.test", "192.0.2.94")
+	b, _ := e.signedInBrowser("bo@example.test", "192.0.2.95")
+	photo := testPhoto(t, 100, 100)
+	for i := 0; i < photoUploadsPerHour; i++ {
+		if rec := a.postPhoto(avatarPhotoPath, a.csrf("/account"), photo); rec.Code != http.StatusOK {
+			t.Fatalf("upload %d: %d", i+1, rec.Code)
+		}
+	}
+	before, _ := e.store.AccountByID(idA)
+	if rec := a.postPhoto(avatarPhotoPath, a.csrf("/account"), testPhoto(t, 120, 120)); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("upload past the limit: %d, want 429", rec.Code)
+	}
+	if after, _ := e.store.AccountByID(idA); after.AvatarPhoto != before.AvatarPhoto {
+		t.Fatal("a refused upload changed the photo")
+	}
+	if rec := b.postPhoto(avatarPhotoPath, b.csrf("/account"), photo); rec.Code != http.StatusOK {
+		t.Fatalf("another account's upload: %d", rec.Code)
+	}
+	// An hour later the limit has lifted.
+	e.clock.Advance(time.Hour + time.Minute)
+	if rec := a.postPhoto(avatarPhotoPath, a.csrf("/account"), photo); rec.Code != http.StatusOK {
+		t.Fatalf("upload an hour later: %d", rec.Code)
 	}
 }

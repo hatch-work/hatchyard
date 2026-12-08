@@ -149,6 +149,7 @@ type Server struct {
 	allowPrivateGateways bool
 	installAdds          *installAddLimit
 	keyCreates           *keyLimit
+	photoLimits          *photoLimits
 	catalog              *hb.Catalog
 	// recipes is the embedded recipe catalog (community apps), by name;
 	// recipeNames lists it sorted.
@@ -263,6 +264,7 @@ func New(cfg Config) (*Server, error) {
 		allowPrivateGateways: cfg.AllowPrivateGateways,
 		installAdds:          newInstallAddLimit(),
 		keyCreates:           newKeyLimit(),
+		photoLimits:          newPhotoLimits(),
 		catalog:              cat,
 
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
