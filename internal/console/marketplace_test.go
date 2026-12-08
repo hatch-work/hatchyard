@@ -1,6 +1,7 @@
 package console
 
 import (
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -422,7 +423,7 @@ func TestCatalogCardsAreShort(t *testing.T) {
 	}
 	b := anon.do("GET", "/marketplace", nil).Body.String()
 	card := between(b, `data-name="web-app-postgres"`, `</article>`)
-	for _, want := range []string{"by Hatch Work", "badge-verified", `class="mkt-card-sum"`, `<p class="mkt-card-foot">Template · sets up 7 parts</p>`} {
+	for _, want := range []string{"by Hatch Work", "badge-verified", `class="mkt-card-sum"`, `<p class="mkt-card-foot">Template · sets up 8 parts</p>`} {
 		if !strings.Contains(card, want) {
 			t.Errorf("the web-app-postgres card lacks %q: %s", want, card)
 		}
@@ -586,5 +587,97 @@ func TestTemplateMapNotesAndReadme(t *testing.T) {
 	body := a.do("GET", "/installs/"+id+"/map", nil).Body.String()
 	if strings.Contains(body, "map-readme") || strings.Contains(body, "map-alt") {
 		t.Error("the Map page draws a template's notes")
+	}
+}
+
+// Every platform tool drawn on a template's map is one of its building
+// blocks, is counted on its card and is in its doc; every box reads the
+// same, with no leftover kind label.
+func TestTemplateMapAndPartsAgree(t *testing.T) {
+	e := newEnv(t, "")
+	anon := e.browser("192.0.2.97")
+	boxRe := regexp.MustCompile(`<g class="map-node map-node-platform">\s*<title>[^<]*</title>\s*<rect[^>]*/>\s*<text class="map-name"[^>]*>([^<]+)</text>`)
+	catalog := anon.do("GET", "/marketplace", nil).Body.String()
+	for _, it := range e.srv.templates {
+		ti := it.(templateItem)
+		body := anon.do("GET", publicHref(it), nil).Body.String()
+		svg := between(body, `<svg class="map"`, `</svg>`)
+		blocks := between(body, `data-group="blocks"`, `</ul>`)
+		doc := e.srv.marketDoc(it)
+		boxes := boxRe.FindAllStringSubmatch(svg, -1)
+		if len(boxes) == 0 {
+			t.Fatalf("%s: no platform boxes found on the map", it.Name())
+		}
+		for _, b := range boxes {
+			name := html.UnescapeString(b[1])
+			if !strings.Contains(blocks, ">"+name+"</a>") {
+				t.Errorf("%s: %s is on the map but not in Building blocks", it.Name(), name)
+			}
+			if !strings.Contains(doc, "["+name+"](../tools/") {
+				t.Errorf("%s: %s is on the map but not in the doc", it.Name(), name)
+			}
+		}
+		parts := len(ti.Components()) + len(boxes)
+		card := between(catalog, `data-name="`+it.Name()+`"`, `</article>`)
+		if !strings.Contains(card, fmt.Sprintf("Template · sets up %d parts", parts)) {
+			t.Errorf("%s: the card does not count %d parts: %s", it.Name(), parts, card)
+		}
+		if strings.Contains(svg, "PLATFORM ·") || strings.Contains(svg, "SERVICE ·") || strings.Contains(svg, "APP ·") {
+			t.Errorf("%s: a box still has a kind label", it.Name())
+		}
+		if !strings.Contains(svg, ">stores your built images</text>") {
+			t.Errorf("%s: the registry has no note", it.Name())
+		}
+	}
+}
+
+// One part is "1 part".
+func TestCardSaysOnePart(t *testing.T) {
+	e := newEnv(t, "")
+	e.srv.templates = []marketItem{testTemplate{e.srv}}
+	b := e.browser("192.0.2.98").do("GET", "/marketplace", nil).Body.String()
+	if strings.Contains(b, "sets up 1 parts") {
+		t.Error("the card says 1 parts")
+	}
+	if got := plainCount(1, "part", "parts"); got != "1 part" {
+		t.Errorf("plainCount(1) = %q", got)
+	}
+}
+
+// The template's map is not one image: its README note is a link a screen
+// reader and the keyboard can reach, and the lines are hidden from readers.
+// The workspace Map page keeps its single labelled image.
+func TestTemplateMapReadmeIsReachable(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	body := a.e.browser("192.0.2.99").do("GET", "/marketplace/templates/website", nil).Body.String()
+	svg := between(body, `<svg class="map"`, `>`)
+	if strings.Contains(svg, `role="img"`) || !strings.Contains(svg, `aria-label="What the`) {
+		t.Errorf("the template map is still one image, or lost its label: %s", svg)
+	}
+	if !strings.Contains(body, `<g class="map-edges" aria-hidden="true">`) || !strings.Contains(body, `<g class="map-tags" aria-hidden="true">`) {
+		t.Error("the map's lines are read out")
+	}
+	readme := between(body, `<a class="map-readme"`, `>`)
+	if strings.Contains(readme, "aria-hidden") || strings.Contains(readme, "tabindex") {
+		t.Errorf("the README link cannot be reached: %s", readme)
+	}
+	m := a.do("GET", "/installs/"+id+"/map", nil).Body.String()
+	if !strings.Contains(between(m, `<svg class="map"`, `>`), `role="img"`) {
+		t.Error("the Map page's diagram is no longer one labelled image")
+	}
+}
+
+// An empty search with no section clears the search; inside a section it
+// shows the whole section.
+func TestEmptySearchWayOut(t *testing.T) {
+	e := newEnv(t, "")
+	anon := e.browser("192.0.2.100")
+	b := anon.do("GET", "/marketplace?q=zzzz", nil).Body.String()
+	if !strings.Contains(b, `href="/marketplace">Clear the search</a>`) || strings.Contains(b, "Show everything here") {
+		t.Error("an empty search with no section does not offer to clear it")
+	}
+	b = anon.do("GET", "/marketplace?q=zzzz&kind=tools", nil).Body.String()
+	if !strings.Contains(b, `href="/marketplace?kind=tools">Show everything here</a>`) {
+		t.Error("an empty search in a section does not offer the whole section")
 	}
 }

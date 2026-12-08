@@ -1,4 +1,6 @@
-{{/* The Stack map's diagram, shared by the Stack map and a template's page (the stack it will set up). It takes a *stackMap. */}}
+{{/* The Stack map's diagram, shared by the Stack map and a template's page (the stack it will set up). It takes a *stackMap.
+On the Stack map the SVG is one image with a label. On a template's page (Bare) it is not: its names, states and notes are read as
+text, the lines and their tags are hidden from screen readers, and the README note is an ordinary link that can be reached. */}}
 {{define "mapsvg"}}<section class="map-board{{if .Bare}} map-board-bare{{end}}"{{if .Bare}} aria-label="Diagram"{{else}} aria-labelledby="map-heading"{{end}}>
   {{if not .Bare}}<div class="map-board-head">
     <h2 id="map-heading">Diagram</h2>
@@ -9,12 +11,12 @@
     </ul>
   </div>{{end}}
   <div class="map-canvas">
-  <svg class="map" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <svg class="map" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}"{{if not .Bare}} role="img"{{end}} aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <marker id="map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead" d="M 0 1 L 9 5 L 0 9 z"/></marker>
       <marker id="map-arrow-strong" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead-strong" d="M 0 1 L 9 5 L 0 9 z"/></marker>
     </defs>
-    <g class="map-edges">{{range .Edges}}
+    <g class="map-edges"{{if .Bare}} aria-hidden="true"{{end}}>{{range .Edges}}
       <path class="map-edge map-edge-{{.Kind}}" d="{{.Path}}" marker-end="{{if or (eq .Kind "tools") (eq .Kind "manage")}}url(#map-arrow-strong){{else}}url(#map-arrow){{end}}"/>{{end}}
     </g>
     <g class="map-nodes">{{range .Nodes}}{{if .Drawn}}
@@ -25,7 +27,7 @@
         <text class="map-count" x="{{.ToolsX}}" y="{{.ToolsY}}">{{.ToolsLabel}}</text>{{end}}
         <circle class="map-dot map-dot-{{.Tone}}" cx="{{.DotX}}" cy="{{.DotY}}" r="3.5"/>
         <text class="map-state" x="{{.StateX}}" y="{{.StateY}}">{{.State}}</text>
-        {{if .Note}}<text class="map-memo" x="{{.KindX}}" y="{{.KindY}}">{{.Note}}</text>{{else}}<text class="map-kind" x="{{.KindX}}" y="{{.KindY}}">{{.Kind2}}</text>{{end}}
+        {{if .Note}}<text class="map-memo" x="{{.KindX}}" y="{{.KindY}}">{{.Note}}</text>{{else if or (not $.Bare) (eq .Kind "gateway")}}<text class="map-kind" x="{{.KindX}}" y="{{.KindY}}">{{.Kind2}}</text>{{end}}
       </g>{{end}}{{end}}
     </g>
     {{with .Readme}}<a class="map-readme" href="{{.Href}}" aria-label="README: the full guide, on GitHub">
@@ -33,7 +35,7 @@
       <text class="map-name" x="{{.NameX}}" y="{{.NameY}}">README</text>
       <text class="map-memo" x="{{.NameX}}" y="{{.MemoY}}">the full guide</text>
     </a>{{end}}
-    <g class="map-tags">{{range .Edges}}{{if .Label}}
+    <g class="map-tags"{{if .Bare}} aria-hidden="true"{{end}}>{{range .Edges}}{{if .Label}}
       <g class="map-tag map-tag-{{.Kind}}"><rect x="{{.TagX}}" y="{{.TagY}}" width="{{.TagW}}" height="16" rx="8"/><text x="{{.TextX}}" y="{{.TextY}}">{{.Label}}</text></g>{{end}}{{end}}
     </g>
   </svg>

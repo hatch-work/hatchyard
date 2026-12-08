@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // marketDocPath is an item's doc, relative to docs/marketplace.
@@ -35,7 +37,7 @@ func (s *Server) marketDoc(it marketItem) string {
 	w("     HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->\n\n")
 	w("%s\n\n", mdText(v.Summary))
 	if m.UseWhen != "" {
-		w("**Use this when** %s\n\n", mdText(m.UseWhen))
+		w("**Use this when** %s\n\n", mdText(lowerFirst(m.UseWhen)))
 	}
 	w("- Kind: %s\n", m.KindOne)
 	pub := "Community"
@@ -133,6 +135,9 @@ func (s *Server) docSetup(w func(string, ...any), it marketItem, v *itemView) {
 		w("\n")
 	}
 	var asks []string
+	if _, ok := it.(templateItem); ok {
+		asks = append(asks, "**Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.")
+	}
 	for _, in := range m.Inputs {
 		a := "**" + mdText(in.Name) + "**"
 		if in.Describe != "" {
@@ -254,11 +259,11 @@ func docAccess(w func(string, ...any), v *itemView) {
 		for _, c := range v.Components {
 			p := mdText(c.Title) + " (" + mdText(c.Role) + ")"
 			if c.Note != "" {
-				p += ": " + mdText(c.Note)
+				p += ": " + mdText(strings.TrimRight(c.Note, "."))
 			}
 			parts = append(parts, p)
 		}
-		w("- **Installs**: %s\n", strings.Join(parts, "; "))
+		w("- **Installs**: %s.\n", strings.Join(parts, "; "))
 		if len(v.CredNeeds) > 0 {
 			var cs []string
 			for _, c := range v.CredNeeds {
@@ -525,4 +530,17 @@ func mdLink(text, href string) string {
 		return mdText(text)
 	}
 	return "[" + mdText(text) + "](" + href + ")"
+}
+
+// lowerFirst lowers a sentence's first letter, to follow words such as
+// "Use this when". A word in capitals, such as an acronym, stays as it is.
+func lowerFirst(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	if n == 0 || !unicode.IsUpper(r) {
+		return s
+	}
+	if r2, _ := utf8.DecodeRuneInString(s[n:]); unicode.IsUpper(r2) {
+		return s
+	}
+	return string(unicode.ToLower(r)) + s[n:]
 }

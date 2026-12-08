@@ -177,3 +177,20 @@ func TestMarketplaceDocEscapesManifestText(t *testing.T) {
 		t.Errorf("manifest text is not escaped: %s", doc[:300])
 	}
 }
+
+// Doc copy: use_when reads on from "Use this when", notes are not doubled
+// up with full stops, and a template asks for its name.
+func TestMarketplaceDocCopy(t *testing.T) {
+	e := newEnv(t, "")
+	it, _ := e.srv.marketItemAny(kindTemplate, "website")
+	doc := e.srv.marketDoc(it)
+	if !strings.Contains(doc, "**Use this when** "+lowerFirst(e.srv.tmpls["website"].UseWhen)) || lowerFirst("Your site") != "your site" || lowerFirst("AI chat") != "AI chat" {
+		t.Error("use_when does not start lower-case after Use this when")
+	}
+	if strings.Contains(doc, ".;") || strings.Contains(strings.ReplaceAll(doc, "../", ""), "..") {
+		t.Error("a note keeps its full stop before the next one")
+	}
+	if !strings.Contains(between(doc, "Asked at install:", "\n\n#"), "- **Name**: lower-case letters") {
+		t.Error("the template doc does not say it asks for a name")
+	}
+}

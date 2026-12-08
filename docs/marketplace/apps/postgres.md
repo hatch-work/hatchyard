@@ -33,7 +33,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: PostgreSQL (app)
+- **Installs**: PostgreSQL (app).
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

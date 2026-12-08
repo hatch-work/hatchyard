@@ -29,10 +29,7 @@ const appsToolCount = 4
 // it is not in the catalog (the registry is drawn only when it is).
 func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have map[string]bool, read bool, toolCounts map[string]int) *stackMap {
 	in := mapInput{Stack: t.Name, Reached: true, BundlesRead: true, Platform: map[string]platformInfo{}}
-	need := append([]string(nil), t.NeedsPlatform...)
-	if _, inCatalog := toolCounts["registry"]; inCatalog && slices.Contains(need, "jenkins") && !slices.Contains(need, "registry") {
-		need = append(need, "registry")
-	}
+	need := templatePlatform(t, func(n string) bool { _, ok := toolCounts[n]; return ok })
 	for _, n := range need {
 		b := gateway.Bundle{Name: n}
 		if slices.Contains(t.AI.Tools, n) {
@@ -146,11 +143,32 @@ func (s *Server) catalogToolCounts() map[string]int {
 	return counts
 }
 
+// templatePlatform is every platform tool a template's workspace runs:
+// those it names, and the registry its builds push to when it builds with
+// Jenkins and the catalog has a registry. The map, the page's building
+// blocks, the card's count and the doc all read this one list.
+func templatePlatform(t *templates.Template, inCatalog func(string) bool) []string {
+	need := append([]string(nil), t.NeedsPlatform...)
+	if inCatalog("registry") && slices.Contains(need, "jenkins") && !slices.Contains(need, "registry") {
+		need = append(need, "registry")
+	}
+	return need
+}
+
+// defaultPlatformNotes are the map notes of platform tools a template does
+// not name itself, such as the registry its builds push to.
+var defaultPlatformNotes = map[string]string{
+	"registry": "stores your built images",
+}
+
 // templateNote is the short note a template gives the part drawn under key:
 // a platform tool's from platform_notes, a component's own note.
 func templateNote(t *templates.Template, key string) string {
 	if name, ok := strings.CutPrefix(key, "platform:"); ok {
-		return t.PlatformNotes[name]
+		if note := t.PlatformNotes[name]; note != "" {
+			return note
+		}
+		return defaultPlatformNotes[name]
 	}
 	if _, as, ok := strings.Cut(key, ":dep:"); ok {
 		for _, c := range t.Components {

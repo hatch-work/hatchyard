@@ -50,10 +50,16 @@ func builtTitle(t *templates.Template) string {
 	return "Your app"
 }
 
-// Platform is the platform tools the template runs on, as people read them.
-func (i templateItem) Platform() []string {
+// templatePlatform is the platform tools ti's workspace runs, by name: see
+// templatePlatform in templates_preview.go.
+func (s *Server) templatePlatform(ti templateItem) []string {
+	return templatePlatform(ti.t, func(n string) bool { _, _, err := s.catalog.Get(n); return err == nil })
+}
+
+// templatePlatformTitles is the same list as people read it.
+func (s *Server) templatePlatformTitles(ti templateItem) []string {
 	var out []string
-	for _, n := range i.t.NeedsPlatform {
+	for _, n := range s.templatePlatform(ti) {
 		out = append(out, platformTitle(n))
 	}
 	return out

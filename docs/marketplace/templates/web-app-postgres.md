@@ -5,7 +5,7 @@
 
 A small web app backed by its own PostgreSQL database, with its code in Git, a build and scan on every change, and blue/green releases to a public address.
 
-**Use this when** A web app that keeps its data in its own PostgreSQL database.
+**Use this when** a web app that keeps its data in its own PostgreSQL database.
 
 - Kind: Template
 - Publisher: [Hatch Work](https://github.com/hatch-work)
@@ -27,24 +27,26 @@ Building blocks it uses (platform tools are installed first when the workspace d
 - [Jenkins](../tools/jenkins.md): Builds and checks the code in your Gitea.
 - [ArgoCD](../tools/argocd.md): Deploys your applications to the cluster from Git.
 - [Argo Rollouts](../tools/rollouts.md): Blue/green releases for your applications.
+- [Registry](../tools/registry.md): A private container registry inside the cluster, for the images Hatchyard builds from source.
 
 ## Setup
 
 Automatic: Hatchyard does the first-run setup.
 
 - **Starter code**: Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed.
-- **Platform tools**: Gitea, Jenkins, ArgoCD, Argo Rollouts are installed first if the workspace does not have them yet.
+- **Platform tools**: Gitea, Jenkins, ArgoCD, Argo Rollouts, Registry are installed first if the workspace does not have them yet.
 - **PostgreSQL**: No first-run setup: it is ready when it starts.
 
 Asked at install:
 
+- **Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.
 - **Site title**: The title on the page. Default: `Guest book`.
 
 ## What it can access
 
 Worked out from the template, not taken from the publisher's word.
 
-- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed.; PostgreSQL (database): Its own copy for this install, not shared, removed with it.; Your app (app): Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space. It gets a public address.
+- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed; PostgreSQL (database): Its own copy for this install, not shared, removed with it; Your app (app): Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space. It gets a public address.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

@@ -564,7 +564,7 @@ func (s *Server) mktItemOf(it marketItem, v *itemView) {
 		mv.SetupMode = "Automatic"
 		mv.Setup = append(mv.Setup, setupFact{"Starter code", "Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed."})
 		if len(x.t.NeedsPlatform) > 0 {
-			mv.Setup = append(mv.Setup, setupFact{"Platform tools", strings.Join(x.Platform(), ", ") + " are installed first if the workspace does not have them yet."})
+			mv.Setup = append(mv.Setup, setupFact{"Platform tools", strings.Join(s.templatePlatformTitles(x), ", ") + " are installed first if the workspace does not have them yet."})
 		}
 		for _, n := range x.t.InputOrder {
 			in := x.t.Inputs[n]
@@ -694,7 +694,7 @@ func (s *Server) templateRowsOf(ti templateItem, v *itemView) (parts, blocks []g
 		r.Text, r.Href = firstSentence(c.Note), ""
 		parts = append(parts, r)
 	}
-	for _, n := range ti.t.NeedsPlatform {
+	for _, n := range s.templatePlatform(ti) {
 		r := getRow{Title: platformTitle(n), Tool: n, Href: "/marketplace/tools/" + url.PathEscape(n)}
 		if m, _, err := s.catalog.Get(n); err == nil {
 			r.Text = firstSentence(m.Summary)

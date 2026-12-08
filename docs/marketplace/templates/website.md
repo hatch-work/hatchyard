@@ -5,7 +5,7 @@
 
 A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
 
-**Use this when** A site that needs a build step, such as React, Astro or Hugo, released blue/green.
+**Use this when** a site that needs a build step, such as React, Astro or Hugo, released blue/green.
 
 - Kind: Template
 - Publisher: [Hatch Work](https://github.com/hatch-work)
@@ -26,19 +26,24 @@ Building blocks it uses (platform tools are installed first when the workspace d
 - [Jenkins](../tools/jenkins.md): Builds and checks the code in your Gitea.
 - [ArgoCD](../tools/argocd.md): Deploys your applications to the cluster from Git.
 - [Argo Rollouts](../tools/rollouts.md): Blue/green releases for your applications.
+- [Registry](../tools/registry.md): A private container registry inside the cluster, for the images Hatchyard builds from source.
 
 ## Setup
 
 Automatic: Hatchyard does the first-run setup.
 
 - **Starter code**: Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed.
-- **Platform tools**: Gitea, Jenkins, ArgoCD, Argo Rollouts are installed first if the workspace does not have them yet.
+- **Platform tools**: Gitea, Jenkins, ArgoCD, Argo Rollouts, Registry are installed first if the workspace does not have them yet.
+
+Asked at install:
+
+- **Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.
 
 ## What it can access
 
 Worked out from the template, not taken from the publisher's word.
 
-- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed.; Your website (app): Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space. It gets a public address.
+- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed; Your website (app): Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space. It gets a public address.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

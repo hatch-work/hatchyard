@@ -31,7 +31,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Uptime Kuma (app)
+- **Installs**: Uptime Kuma (app).
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: Uptime Kuma: yes, over HTTPS at `status.<your domain>`.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

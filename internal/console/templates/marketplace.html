@@ -6,7 +6,7 @@ are plain GET links and one GET form; there is no script. */}}
   <div class="mkt-head-text">
     <p class="mkt-eyebrow">Marketplace</p>
     <h1>Templates and building blocks for your workspace</h1>
-    <p class="mkt-lead">Start from a template, a ready-made workspace. Or add building blocks, apps and platform tools, one at a time.</p>
+    <p class="mkt-lead">Start from a template, a ready-made workspace. Or add building blocks (apps and platform tools) one at a time.</p>
   </div>
   <form class="mkt-search" method="get" action="/marketplace" role="search">
     <label class="sr-only" for="mkt-q">Search the marketplace</label>
@@ -59,12 +59,12 @@ are plain GET links and one GET form; there is no script. */}}
           </div>
         </div>
         <p class="mkt-card-sum">{{.Summary}}</p>
-        <p class="mkt-card-foot">{{if eq .Kind "templates"}}Template · sets up {{len .Parts}} parts{{else}}{{.KindOne}}{{end}}</p>
+        <p class="mkt-card-foot">{{if eq .Kind "templates"}}Template · sets up {{partCount (len .Parts)}}{{else}}{{.KindOne}}{{end}}</p>
       </article></li>
       {{end}}</ul>{{else}}<div class="empty">
       <h2>Nothing matches</h2>
       <p>Try fewer words, or take a filter off.</p>
-      <div class="btn-row"><a class="btn btn-secondary" href="{{.AllHref}}">Show everything here</a></div>
+      <div class="btn-row"><a class="btn btn-secondary" href="{{.AllHref}}">{{if .Kind}}Show everything here{{else}}Clear the search{{end}}</a></div>
     </div>{{end}}
   </section>
 </div>
