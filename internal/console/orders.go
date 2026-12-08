@@ -39,6 +39,9 @@ type ProvisionConfig struct {
 	// reading its log before the sweeper deletes it
 	// (HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS); 0 means defaultFailedRetention.
 	FailedRetention time.Duration
+	// Names gives each ordered workspace its own DNS name under a domain in
+	// DigitalOcean (HATCHYARD_WORKSPACE_DOMAIN). nil means off.
+	Names *WorkspaceNames
 }
 
 const (

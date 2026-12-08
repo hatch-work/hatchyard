@@ -98,7 +98,12 @@ func consoleProvision() (*console.ProvisionConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	names, err := consoleNames()
+	if err != nil {
+		return nil, err
+	}
 	return &console.ProvisionConfig{
+		Names:            names,
 		DO:               console.NewDigitalOcean(tok),
 		Region:           envOr("HATCHYARD_CONSOLE_DO_REGION", "nyc3"),
 		Size:             envOr("HATCHYARD_CONSOLE_DO_SIZE", "s-4vcpu-8gb"),
@@ -108,6 +113,22 @@ func consoleProvision() (*console.ProvisionConfig, error) {
 		MaxOrdersPerHour: maxOrders,
 		FailedRetention:  time.Duration(retention) * time.Hour,
 	}, nil
+}
+
+// consoleNames reads the workspace-name settings. Names are on only when both
+// HATCHYARD_WORKSPACE_DOMAIN and HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE are set;
+// otherwise nil. The token is read from the file and never printed.
+func consoleNames() (*console.WorkspaceNames, error) {
+	domain := os.Getenv("HATCHYARD_WORKSPACE_DOMAIN")
+	path := os.Getenv("HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE")
+	if domain == "" || path == "" {
+		return nil, nil
+	}
+	tok, err := console.LoadDOToken(path)
+	if err != nil {
+		return nil, err
+	}
+	return &console.WorkspaceNames{DNS: console.NewDigitalOceanDNS(tok), Domain: domain}, nil
 }
 
 // envCount reads a whole number from 1 to max, or def when unset.
@@ -154,6 +175,8 @@ Runs the hosted web console. It is configured by environment variables:
                                        at most this many orders an hour, all accounts together (default 10)
   HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS
                                        hours a failed or orphaned server is kept before it is deleted (default 24)
+  HATCHYARD_WORKSPACE_DOMAIN           the domain (in DigitalOcean) under which ordered workspaces get their own name
+  HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE  file holding a DigitalOcean token with domain:read, domain:create, domain:update and domain:delete
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID

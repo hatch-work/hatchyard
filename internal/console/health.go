@@ -53,6 +53,10 @@ type healthReport struct {
 	// IssuesURL is HATCHYARD_SENTRY_ISSUES_URL: when set, each error links
 	// to the Sentry issues with its trace ID.
 	IssuesURL string
+	// NamesOff is why workspace names are off though they were set up;
+	// NamesDomain is the domain when they are on. Both empty: not set up.
+	NamesOff    string
+	NamesDomain string
 }
 
 // gatewayRow is an install whose gateway the console could not read.
@@ -126,7 +130,7 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.Duration) healthReport {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	rep := healthReport{IssuesURL: s.sentryIssuesURL}
+	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOff, NamesDomain: s.workspaceDomain()}
 	orders, err := s.store.AllOrders()
 	if err != nil {
 		s.log.ErrorContext(ctx, "health: the orders could not be read", "err", err)

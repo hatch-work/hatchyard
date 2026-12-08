@@ -173,7 +173,10 @@ type Server struct {
 	allowLoopbackHTTP bool
 
 	provision *ProvisionConfig
-	apiCalls  *rateLimit
+	// namesOff is why workspace names are off although they were set up: the
+	// Health page shows it. Empty when they are on or were never configured.
+	namesOff string
+	apiCalls *rateLimit
 	// orderGatewayURL is the only gateway address an ordered server at a
 	// public IP may register. Tests point it at their httptest gateways.
 	orderGatewayURL func(ip string) string
@@ -332,6 +335,18 @@ func New(cfg Config) (*Server, error) {
 		}
 		s.log.InfoContext(context.Background(), fmt.Sprintf("ordering servers is on (%s in %s, at most %d servers and %d orders an hour); ordered servers install %s.",
 			s.provision.Size, s.provision.Region, s.provision.MaxServers, s.provision.MaxOrdersPerHour, release))
+		if n := s.provision.Names; n != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), namesCheckTimeout)
+			err := n.DNS.CheckDomain(ctx, n.Domain)
+			cancel()
+			if err != nil {
+				s.provision.Names = nil
+				s.namesOff = fmt.Sprintf("Workspace names are off: the DigitalOcean token can't read %s. Make a new token with the scopes domain:read, domain:create, domain:update and domain:delete, and point HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE at it.", n.Domain)
+				s.log.WarnContext(context.Background(), s.namesOff, "err", err)
+			} else {
+				s.log.InfoContext(context.Background(), fmt.Sprintf("workspace names are on (%s)", n.Domain))
+			}
+		}
 	}
 	if s.allowPrivateGateways {
 		s.log.WarnContext(context.Background(), "gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
@@ -355,6 +370,19 @@ func New(cfg Config) (*Server, error) {
 	sum := sha256.Sum256(s.css)
 	cssURL.Store("/static/app.css?v=" + hex.EncodeToString(sum[:6]))
 	return s, nil
+}
+
+// namesCheckTimeout bounds the startup check that the DNS token can read the
+// workspace domain.
+const namesCheckTimeout = 15 * time.Second
+
+// workspaceDomain is the domain ordered workspaces are named under, or "" when
+// names are off.
+func (s *Server) workspaceDomain() string {
+	if s.provision == nil || s.provision.Names == nil {
+		return ""
+	}
+	return s.provision.Names.Domain
 }
 
 // consoleLogger is cfg.Logger, or a text logger on cfg.Log that hides

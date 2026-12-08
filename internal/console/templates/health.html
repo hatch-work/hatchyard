@@ -40,6 +40,10 @@
   </table></div>{{else}}<p class="hint">The console reached every server.</p>{{end}}
 </section>
 <section class="card">
+  <div class="card-head"><div><h2>Workspace names</h2><p class="card-sub">Whether each ordered workspace gets its own name under your domain.</p></div></div>
+  {{if .NamesOff}}<p class="hint">{{.NamesOff}}</p>{{else if .NamesDomain}}<p class="hint">On: <code>{{.NamesDomain}}</code></p>{{else}}<p class="hint">Not set up</p>{{end}}
+</section>
+<section class="card">
   <div class="card-head"><div><h2>Recent errors</h2><p class="card-sub">The last errors this console logged, newest first. Email and IP addresses are hidden.</p></div>
     {{template "health-state" (healthStat (len .Errors) "errors")}}</div>
   {{if .Errors}}<div class="table-wrap"><table>
