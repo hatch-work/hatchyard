@@ -1856,9 +1856,23 @@ div.stack-item { color: var(--foreground); }
   .mkt-top { top: 56px; padding-bottom: 20px; }
   .mkt-top h1 { font-size: 24px; }
 }
+/* The living background (field.js): one canvas fixed behind the page. It
+   paints under every box that has a background, so cards and the rail keep
+   their own. field.js puts mkt-field-on on <body> when it runs, and
+   mkt-scrolled once the page has moved: until then the headers are clear
+   over the field, as in the prototype, and after it they are solid again.
+   With no script neither class is set and nothing changes. */
+.mkt-field { position: fixed; inset: 0; z-index: -1; display: block; width: 100%; height: 100%; pointer-events: none; }
+.mkt-field-on .site-head, .mkt-field-on .topbar { transition: background-color 0.2s, border-color 0.2s; }
+.mkt-field-on .mkt-top { transition: padding 0.25s ease, background-color 0.2s, border-color 0.2s; }
+.mkt-field-on:not(.mkt-scrolled) .site-head,
+.mkt-field-on:not(.mkt-scrolled) .topbar,
+.mkt-field-on:not(.mkt-scrolled) .mkt-top { background: transparent; border-bottom-color: transparent; backdrop-filter: none; }
+
 @media (prefers-reduced-motion: reduce) {
   .mkt-card { animation: none; }
   .mkt-top, .mkt-top h1 { transition: none; }
+  .mkt-field-on .site-head, .mkt-field-on .topbar, .mkt-field-on .mkt-top { transition: none; }
 }
 
 /* one item: a way back, the hero, then the page beside a sticky action

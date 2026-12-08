@@ -5,8 +5,13 @@ form and every filter is a link, so it works with no script.
 "grid" is the rail and the results together: the landing shelves when
 nothing is asked for, otherwise the cards and the link to the next 50.
 ?partial=grid answers with it alone. Text from entries is always escaped by the
-template; search matches come as textPart pieces, never as markup. */}}
-{{define "content"}}{{with .Market}}<div class="mkt mkt-front">
+template; search matches come as textPart pieces, never as markup.
+
+The canvas is the living background that field.js draws. It sits outside
+.mkt because .mkt is a size container, which would pin a fixed child to it.
+With no script it stays empty and takes no space. */}}
+{{define "content"}}{{with .Market}}<canvas class="mkt-field" aria-hidden="true"></canvas>
+<div class="mkt mkt-front">
 <div class="mkt-top{{if .Grid}} is-compact{{end}}">
   <h1>Marketplace</h1>
   <form class="mkt-sbox" method="get" action="/marketplace" role="search" data-search>
@@ -19,7 +24,8 @@ template; search matches come as textPart pieces, never as markup. */}}
 <div class="mkt-wrap">{{template "grid" .}}</div>
 <p class="sr-only" aria-live="polite" data-live></p>
 </div>
-<script src="{{script "market.js"}}" defer></script>{{end}}{{end}}
+<script src="{{script "market.js"}}" defer></script>
+<script src="{{script "field.js"}}" defer></script>{{end}}{{end}}
 
 {{define "grid"}}<nav class="mkt-rail" aria-label="Filters" data-rail>{{template "rail" .}}</nav>
 <div class="mkt-view" data-grid data-view="{{if .Grid}}grid{{else}}shelves{{end}}">

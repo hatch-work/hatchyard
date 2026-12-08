@@ -97,11 +97,22 @@ var sweepToken = "ghp_sweep" + strings.Repeat("Q", 36)
 // as their confirmation, so only the guards stand in the way.
 const firstCred = "First's token"
 
-// Review Focus 1, over every registered route: signed out, a route sends the
-// browser to sign in (or answers 404); signed in as a second account with
-// the first account's ids, it answers 404 or 403, never reaches the first
-// account's gateway and changes no row in any table.
-func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
+// sweepWorld is a console with one account that has one of everything: a
+// workspace, a queued request, an app, a template install, a key, invites,
+// a credential and an ordered server. fill turns a route pattern into a
+// concrete path with that account's ids.
+type sweepWorld struct {
+	e                   *testEnv
+	g                   *fakeGateway
+	do                  *fakeDO
+	a                   *browser
+	acctA               int64
+	id, orderID, credID string
+	fill                func(pattern string) (method, path string)
+}
+
+func newSweepWorld(t *testing.T) *sweepWorld {
+	w := &sweepWorld{}
 	e := newInstallEnv(t)
 	e.srv.abuseEmail = "abuse@example.com" // so security.txt answers 200
 	e.srv.templates = []marketItem{stubTemplate(e.srv)}
@@ -143,7 +154,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	orderID := a.mustOrder("First's server")
 
 	// Each pattern's concrete path, with the first account's ids.
-	fill := func(pattern string) (method, path string) {
+	w.fill = func(pattern string) (method, path string) {
 		var found bool
 		method, path, found = strings.Cut(pattern, " ")
 		if !found { // a pattern without a method matches any
@@ -177,6 +188,17 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		}
 		return method, path
 	}
+	w.e, w.g, w.do, w.a, w.acctA, w.id, w.orderID, w.credID = e, g, do, a, acctA, id, orderID, credID
+	return w
+}
+
+// Review Focus 1, over every registered route: signed out, a route sends the
+// browser to sign in (or answers 404); signed in as a second account with
+// the first account's ids, it answers 404 or 403, never reaches the first
+// account's gateway and changes no row in any table.
+func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
+	w := newSweepWorld(t)
+	e, g, do, a, acctA, id, orderID, credID, fill := w.e, w.g, w.do, w.a, w.acctA, w.id, w.orderID, w.credID, w.fill
 
 	// Routes anyone may use, and what they answer to a stranger. Every other
 	// route must send a signed-out browser to sign in.

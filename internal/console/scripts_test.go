@@ -177,3 +177,45 @@ func TestMarketPageLoadsScript(t *testing.T) {
 		t.Error("the page has a script tag other than the first-party scripts")
 	}
 }
+
+// The living background is the marketplace front page's alone: field.js and
+// its canvas appear on /marketplace, signed in and signed out, and on no
+// other page the console serves.
+func TestFieldOnlyOnFront(t *testing.T) {
+	w := newSweepWorld(t)
+	tag := `<script src="` + scriptURL("field.js") + `" defer></script>`
+	const canvas = `<canvas class="mkt-field" aria-hidden="true"></canvas>`
+	anon := w.e.browser("192.0.2.82")
+	pages := 0
+	for _, p := range registeredRoutes(w.e.srv) {
+		method, path := w.fill(p)
+		if method != "GET" {
+			continue
+		}
+		for who, b := range map[string]*browser{"signed in": w.a, "signed out": anon} {
+			body := b.do("GET", path, nil).Body.String()
+			front := p == "GET /marketplace"
+			if got := strings.Contains(body, tag); got != front {
+				t.Errorf("%s %s: loads field.js = %v, want %v", who, p, got, front)
+			}
+			if got := strings.Contains(body, canvas); got != front {
+				t.Errorf("%s %s: has the field's canvas = %v, want %v", who, p, got, front)
+			}
+			if strings.Contains(body, "<canvas") && !front {
+				t.Errorf("%s %s: has a canvas", who, p)
+			}
+			pages++
+		}
+	}
+	if pages < 60 {
+		t.Fatalf("only %d pages checked", pages)
+	}
+	for _, q := range []string{"/marketplace?q=photos", "/marketplace?section=everything"} {
+		if body := anon.do("GET", q, nil).Body.String(); !strings.Contains(body, tag) || !strings.Contains(body, canvas) {
+			t.Errorf("%s has no field", q)
+		}
+	}
+	if body := anon.do("GET", "/marketplace?partial=grid", nil).Body.String(); strings.Contains(body, "<canvas") || strings.Contains(body, "field.js") {
+		t.Error("the grid partial carries the field")
+	}
+}
