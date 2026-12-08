@@ -14,6 +14,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 func init() {
@@ -65,8 +66,7 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 	if err != nil {
 		return err
 	}
-	rec, ok := env.cfg.Bundles[name]
-	if !ok {
+	if _, ok := env.cfg.Bundles[name]; !ok {
 		return fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name)
 	}
 	m, _, err := env.catalog.Get(name)
@@ -84,11 +84,12 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 	if err := env.reload(); err != nil {
 		return err
 	}
-	rec, ok = env.cfg.Bundles[name]
+	rec, ok := env.cfg.Bundles[name]
 	if !ok {
 		return fmt.Errorf("%s is not installed. Install it with: hatchyard add %s", name, name)
 	}
-	newer := m.Revision > rec.Revision
+	newer := bundleNewer(m, rec)
+	withdrawn := recipes.FindWithdrawal(m.Withdrawn, rec.Version, rec.Revision)
 	if newer {
 		ctx, stop := start()
 		err := snapshotTool(ctx, dir, name, "pre-upgrade", false, func(s string) { fmt.Fprintln(io.Stdout, s) })
@@ -129,7 +130,29 @@ func upgradeOne(start ctxFunc, io IO, dir, name string) error {
 	} else {
 		fmt.Fprintf(io.Stdout, "%s is running with its new settings\n", name)
 	}
+	if withdrawn != nil {
+		fmt.Fprintf(io.Stdout, "%s no longer runs version %s revision %d, which was withdrawn: %s The upgrade alone may not be enough. What to do: %s\n",
+			name, withdrawn.Version, withdrawn.Revision, sentenceEnd(withdrawn.Reason), sentenceEnd(withdrawn.Action))
+	}
 	return nil
+}
+
+// bundleNewer reports whether the catalog's manifest m is newer than the
+// installed rec, in the catalog's order: version, then revision (the
+// update bot starts a new version at revision 1). A record saved without
+// its version compares by revision alone.
+func bundleNewer(m *bundles.Manifest, rec config.Installed) bool {
+	if rec.Version == "" {
+		return m.Revision > rec.Revision
+	}
+	return recipes.CompareRevision(m.Version, m.Revision, rec.Version, rec.Revision) > 0
+}
+
+// bundleWithdrawnWarning tells the person that tool name runs a withdrawn
+// revision: why, what to do, and the upgrade to take.
+func bundleWithdrawnWarning(name string, w *recipes.Withdrawal, m *bundles.Manifest) string {
+	return fmt.Sprintf("WARNING: %s runs version %s revision %d, which was withdrawn on %s. Why: %s\nWhat to do: %s\nUpgrade it to version %s revision %d with: hatchyard upgrade %s",
+		name, w.Version, w.Revision, w.Date, sentenceEnd(w.Reason), sentenceEnd(w.Action), m.Version, m.Revision, name)
 }
 
 // rotateBundle issues every setup output of an installed bundle again (the
@@ -318,7 +341,16 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 	newer := 0
 	for _, n := range env.installed() {
 		m, _, err := env.catalog.Get(n)
-		if err != nil || m.Revision <= env.cfg.Bundles[n].Revision {
+		if err != nil {
+			continue
+		}
+		rec := env.cfg.Bundles[n]
+		if w := recipes.FindWithdrawal(m.Withdrawn, rec.Version, rec.Revision); w != nil {
+			newer++
+			fmt.Fprintln(io.Stdout, bundleWithdrawnWarning(n, w, m))
+			continue
+		}
+		if !bundleNewer(m, rec) {
 			continue
 		}
 		newer++

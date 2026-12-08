@@ -60,6 +60,7 @@ type (
 	AppStatus         = model.AppStatus
 	AppLogin          = model.AppLogin
 	AppRevision       = model.AppRevision
+	AppWithdrawn      = model.AppWithdrawn
 	AppUpgradeInput   = model.AppUpgradeInput
 	AppUpgrade        = model.AppUpgrade
 	SetupSession      = model.SetupSession

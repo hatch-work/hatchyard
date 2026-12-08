@@ -159,6 +159,9 @@ func LoadWith(fsys fs.FS, p string, types CredentialTypes) (*Recipe, error) {
 	if vs := r.checkListingFiles(fsys, path.Dir(file)); len(vs) > 0 {
 		return nil, vs
 	}
+	if r.Withdrawn, err = ReadWithdrawn(fsys, path.Dir(file), r.Version, r.Revision); err != nil {
+		return nil, err
+	}
 	return r, nil
 }
 

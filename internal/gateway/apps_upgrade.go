@@ -74,6 +74,29 @@ func checkUpgrade(a App, to AppRevision, in AppUpgradeInput) error {
 	return refuse(http.StatusConflict, "app %s runs %s version %s revision %d, which is newer than the version %s revision %d this Hatchyard carries; Hatchyard does not move an app back to an older revision. Update Hatchyard on the box", a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, to.Version, to.Revision)
 }
 
+// markWithdrawn sets a.Withdrawn when the revision a runs is marked
+// withdrawn in the recipes built into this gateway (catalog spec 2.8),
+// with the built-in revision to upgrade to. It reads the marks of the
+// app's own recipe: a dependency's revision is withdrawn by marking each
+// revision of the recipes that shipped it too.
+func (g *Gateway) markWithdrawn(a *App) {
+	a.Withdrawn = nil
+	if a.Template != "" || a.RecipeVersion == "" {
+		return
+	}
+	r, ok := g.recipes[a.Recipe]
+	if !ok {
+		return
+	}
+	w := recipes.FindWithdrawal(r.Withdrawn, a.RecipeVersion, a.RecipeRevision)
+	if w == nil {
+		return
+	}
+	to := AppRevision{Version: r.Version, Revision: r.Revision}
+	to.SHA256, _ = recipes.Digest(g.recipeFS, r.Name) // empty if it cannot be read; the upgrade says why
+	a.Withdrawn = &AppWithdrawn{Version: a.RecipeVersion, Revision: a.RecipeRevision, Date: w.Date, Reason: w.Reason, Action: w.Action, UpgradeTo: to}
+}
+
 // sameVersion reports whether two versions are the same: equal, or equal
 // as dotted numbers ("1.2" and "1.2.0").
 func sameVersion(a, b string) bool {

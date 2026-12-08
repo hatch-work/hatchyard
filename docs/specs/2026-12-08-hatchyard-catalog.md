@@ -108,6 +108,7 @@ All of these exist today in `internal/listing.Listing`, with the checks in `list
 | `scan` | worst-of `listing.Scan` over `images`, plus starter base images for templates | CI; computed for templates | absent means not scanned | exists per recipe as `listing.scan`; worst-of is **new** |
 | `smoke` | `{date, passed, k3s, seconds, peak_memory}` | CI | Verified and Community; absent for Private | **new** |
 | `upgrade_notes` | plain words on what to do before upgrading to this revision, at most 300 chars | manifest (`upgrade.notes`) | optional | **new** |
+| `withdrawn` | list of `{version, revision, date, reason, action}`: older revisions of this entry that must not run any more (2.8) | `withdrawn.yaml` next to the manifest (shipped); the entry's `withdrawn` in `index.json` (index) | absent unless a revision was withdrawn; apps and tools only | **new** |
 
 ### 2.5 What it installs and needs
 
@@ -135,12 +136,40 @@ An installed app is matched to catalog entries by `(kind, name, origin)`. The ga
 3. The kind of update is computed: `revision` (same upstream, recipe fix), `patch`, `minor` or `major`. A major update, or one with `upgrade_notes`, is shown as "read before you upgrade".
 4. The same `(version, revision)` with a different `sha256` is never an update. It means tampering or a broken index. The console shows a warning and offers nothing.
 5. A revoked installed revision shows its `revoked.reason`, even when no newer entry exists.
+6. A withdrawn installed revision (2.8) shows its `reason` and `action` as a warning, with the update to take. Withdrawing never touches rule 4: the marks are outside every digest.
 
-`Entry` gives the UX `update: {to_version, to_revision, kind, security, notes, scan}` (`security` is the newer entry's `security_fix`) per installed app. It never decides to upgrade. Upgrading uses the existing path: queue `upgrade`, take a pre-upgrade snapshot (exists, backups spec; refused on failure when `upgrade.backup: true`), then blue/green, or recreate for apps with a volume (exists, Ruling E3).
+`Entry` gives the UX `update: {to_version, to_revision, kind, security, notes, scan, withdrawn}` (`security` is the newer entry's `security_fix`; `withdrawn` is the installed revision's mark, when it has one) per installed app. It never decides to upgrade. Upgrading uses the existing path: queue `upgrade`, take a pre-upgrade snapshot (exists, backups spec; refused on failure when `upgrade.backup: true`), then blue/green, or recreate for apps with a volume (exists, Ruling E3).
 
 Moving an app to a newer revision goes through `POST /api/apps/{id}/upgrade` (`client.UpgradeApp`, `hatchyard app upgrade <name> [--to <version>]`). The body is `{to, sha256, requested_by}`: the version and digest the caller expects (the entry's `version` and `sha256`), never recipe bytes. The gateway upgrades only to the revision built into it, and refuses when that revision is not strictly newer than the record by the order above (`recipes.CompareRevision`), when `to` or `sha256` name anything else, and when the version and revision match with another digest (tampering). It records the target as the app's `upgrade_to` and queues an `upgrade` request that carries the target's digest. The record's `recipe_version`, `recipe_revision` and `recipe_sha256` change only when the agent reports the upgraded app running (or waiting for its setup) with the target's digest; a failure, or a request that ends without that report, clears `upgrade_to` and leaves the record on the old revision. Each step is in the audit log (`apps.upgrade`, `apps.upgrade.done`, `apps.upgrade.failed`).
 
 For a template install, updates are shown per recipe component. The template's own `version` only changes what new installs get: the team owns its repository after install (templates Ruling T5).
+
+### 2.8 Withdrawn revisions
+
+A shipped revision that must not run any more, such as one whose upstream release turned out to be compromised, is **withdrawn**. Revoking (3.6) takes an index entry off the marketplace; withdrawing marks one older revision of an app or tool as bad and points the people running it at the revision that fixes it.
+
+A maintainer ships the fixed revision first, then lists the bad one in `withdrawn.yaml` next to the manifest (`recipes/<name>/withdrawn.yaml`, `bundles/<name>/withdrawn.yaml`):
+
+```yaml
+withdrawn:
+  - version: 2.5.12
+    revision: 1
+    date: 2026-12-08
+    reason: The upstream release was compromised.
+    action: Upgrade now, then rotate the keys this app could read.
+```
+
+- Every field is required. `reason` and `action` are plain words, at most 300 characters each, without `<` or `>`. At most 50 marks; unknown fields are refused.
+- A mark must name a revision **older** than the manifest's own `version` and `revision` (the order of 2.7). So nothing new is installed from a withdrawn revision, and anyone on one always has an update to take. When no fixed upstream version exists yet, ship a new revision that stops the harm first (pin the last good image, say), then withdraw.
+- **Why a separate file.** An app records the `sha256` of its revision, and for an app that is `recipes.Digest`, which covers its `recipe.yaml` *and those of every recipe it requires*. A mark written into a manifest would change that digest with no new revision. Installs of it would then look tampered with (2.7 rule 4), and a mark on a dependency such as `postgres` would do the same to every recipe that requires it. `withdrawn.yaml` is in no digest, so adding a mark changes no recorded install.
+- **Dependencies.** An app's record names only its own recipe's revision, so a mark on a dependency's revision reaches nobody by itself. Withdraw each revision of the recipes that shipped it too.
+- **Trust.** For shipped entries the file ships in the Hatchyard binary like the manifests, so the signed release covers it, and it reaches people with the next Hatchyard release. In the Community index the entry carries the same `withdrawn` list inside `index.json`, which the signature covers (3.3); a console never takes marks from anywhere else.
+
+Where it shows:
+- `catalog.Entry.withdrawn` lists the marks; `Entry.Update` (the update feed) sets `update.withdrawn` when the installed revision has one.
+- The gateway's app records (`GET /api/apps`, `GET /api/apps/{id}`) carry `withdrawn: {version, revision, date, reason, action, upgrade_to: {version, revision, sha256}}` for an app on a withdrawn revision. It is worked out on each answer from the recipes built into the gateway and never stored. `upgrade_to` is what `POST /api/apps/{id}/upgrade` takes.
+- `hatchyard app list` prints a warning under the table for each such app, with the reason, what to do and the upgrade command; `hatchyard app upgrade` repeats what to do, since the upgrade alone may not be enough (keys the bad revision could read stay leaked).
+- `hatchyard upgrade` (the gateway) warns about each installed tool on a withdrawn revision, and `hatchyard upgrade <tool>` says what to do once it has moved off one.
 
 ## 3. The Community index
 
@@ -192,6 +221,7 @@ Static files mean anyone can host a copy on any https server or a folder. Nothin
         "smoke": { "date": "2026-12-08", "passed": true, "k3s": "v1.31.4+k3s1", "seconds": 84, "peak_memory": "612Mi" }
       },
       "upstream": { "latest": "1.5.0", "checked": "2026-12-08" },
+      "withdrawn": [ { "version": "1.4.0", "revision": 1, "date": "2026-12-08", "reason": "The upstream release was compromised.", "action": "Upgrade now, then rotate the keys this app could read." } ],
       "maintainers": ["example-maintainer"]
     }
   ],
@@ -441,7 +471,7 @@ Every entry, Private included, is untrusted input that runs on someone's server.
 | **Compose or repository bombs**: YAML alias expansion, huge files, deep trees, path tricks | Caps before parsing (256 KiB compose, 50 MiB clone, 5000 files); symlinks as plain files; archives refuse links, absolute paths and `..`; 60 second timeout. |
 | **Import used to reach internal addresses** | github.com only; every dial goes through the public-address check (exists in `GitClient` and the registry client); no redirects off the host. |
 | **Image swap**: a tag moved, a registry compromised | Every image pinned by digest (exists); the agent refuses tags without a digest (exists); the bot flags "same version, new image" for a human; the nightly rescan reads the digest, not the tag. |
-| **Malicious upstream release** | 7-day cooling-off (2 days for a security fix, never zero); scan and smoke on every bump; human merge; revoke with `stop`. Private apps have egress denied by default. |
+| **Malicious upstream release** | 7-day cooling-off (2 days for a security fix, never zero); scan and smoke on every bump; human merge; a shipped revision that got through is withdrawn (2.8), an index entry revoked with `stop`. Private apps have egress denied by default. |
 | **Malicious starter code** in a template | It runs only inside a kaniko build (exists), is scanned before deploy (exists), and Community starters are read by a reviewer. |
 | **Typosquats**: `postgress`, `uptime-kuma2`, a publisher named like us | CI compares each new name with every entry and wave project (edit distance 2 or less, and the same name with digits or dashes added) and blocks without a maintainer's sign-off; reserved publisher names (exists for templates, extended to recipes); a Private draft that takes a catalog name is renamed `-local`; Private entries always show the Private badge and the team. |
 | **Index tampering**: a hostile mirror, a man in the middle, an old index replayed, updates withheld | a Sigstore signature over the exact bytes, from the one publish workflow whose identity is pinned in the binary; SHA-256 per archive and icon; `serial` never goes down; `expires` after 14 days; the stack verifies again before installing. |

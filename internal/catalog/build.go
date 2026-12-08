@@ -111,6 +111,7 @@ func FromRecipe(r *recipes.Recipe, all map[string]*recipes.Recipe, fsys fs.FS) (
 		Headline: r.Headline, SearchTerms: slices.Clone(r.SearchTerms), UseWhen: r.UseWhen, Category: r.Category, Tags: slices.Clone(r.Tags),
 		Homepage: r.Homepage, License: licenseOf(r.Listing, r.License), Listing: copyListing(r.Listing),
 		Version: r.Version, Revision: r.Revision, SHA256: digest, UpgradeNotes: r.Upgrade.Notes,
+		Withdrawn: slices.Clone(r.Withdrawn),
 	}
 	e.Trust, e.Origin = trustOf(r.Shipped(), r.Verified())
 
@@ -264,7 +265,8 @@ func FromBundle(c *bundles.Catalog, name string) (Entry, error) {
 		UseWhen: m.UseWhen, Category: listing.PlatformCategory, Tags: slices.Clone(m.Tags),
 		License: licenseOf(m.Listing, ""), Listing: copyListing(m.Listing),
 		Version: m.Version, Revision: m.Revision, SHA256: sha256Hex(data),
-		Images: []Image{}, Credentials: []Credential{},
+		Withdrawn: slices.Clone(m.Withdrawn),
+		Images:    []Image{}, Credentials: []Credential{},
 		Components: []Component{{Name: m.Name, Title: platformTitle(m.Name), Role: "platform tool",
 			Note: "Installed once per workspace and shared by every app."}},
 		Facts: Facts{KeepsData: m.Backup != nil, PublicWeb: !m.Internal() && len(m.Hosts) > 0},

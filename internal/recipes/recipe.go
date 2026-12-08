@@ -82,6 +82,11 @@ type Recipe struct {
 	// (docs/catalog-updates.md); nil when nobody watches.
 	Update *upstream.Update `yaml:"update"`
 
+	// Withdrawn are the older revisions marked withdrawn in the
+	// withdrawn.yaml next to the recipe (withdrawn.go). Load and LoadWith
+	// read it; Parse, which has only the recipe's bytes, leaves it empty.
+	Withdrawn []Withdrawal `yaml:"-"`
+
 	// file and root are where the recipe was read from, for violations
 	// found after Parse (CheckCatalog).
 	file string

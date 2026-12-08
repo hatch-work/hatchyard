@@ -143,7 +143,34 @@ func appList(args []string, io IO) int {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, recipe, a.Size, a.State, addr)
 	}
 	w.Flush()
+	for _, a := range apps {
+		if a.Withdrawn != nil {
+			fmt.Fprintln(io.Stdout)
+			fmt.Fprintln(io.Stdout, withdrawnWarning(a))
+		}
+	}
 	return 0
+}
+
+// withdrawnWarning tells the person that app a runs a withdrawn revision:
+// why, what to do, and the upgrade to take.
+func withdrawnWarning(a gateway.App) string {
+	w := a.Withdrawn
+	s := fmt.Sprintf("WARNING: %s runs %s version %s revision %d, which was withdrawn on %s. Why: %s\nWhat to do: %s",
+		a.Name, a.Recipe, w.Version, w.Revision, w.Date, sentenceEnd(w.Reason), sentenceEnd(w.Action))
+	if a.UpgradeTo != nil {
+		return s + fmt.Sprintf("\nThe upgrade to version %s revision %d is under way; see it with: hatchyard app list", a.UpgradeTo.Version, a.UpgradeTo.Revision)
+	}
+	return s + fmt.Sprintf("\nUpgrade it to version %s revision %d with: hatchyard app upgrade %s", w.UpgradeTo.Version, w.UpgradeTo.Revision, a.Name)
+}
+
+// sentenceEnd is s trimmed, ending with a full stop.
+func sentenceEnd(s string) string {
+	s = strings.TrimSpace(s)
+	if s != "" && !strings.ContainsAny(s[len(s)-1:], ".!?") {
+		s += "."
+	}
+	return s
 }
 
 // appWaitPoll is how often app upgrade --wait asks how the request stands.
@@ -196,6 +223,10 @@ func appUpgrade(args []string, io IO) int {
 	}
 	if u.Notes != "" {
 		fmt.Fprintf(w, "Upgrade notes: %s\n", strings.TrimSpace(u.Notes))
+	}
+	if wd := found.Withdrawn; wd != nil {
+		fmt.Fprintf(w, "This moves %s off version %s revision %d, which was withdrawn: %s The upgrade alone may not be enough. What to do: %s\n",
+			u.App.Name, wd.Version, wd.Revision, sentenceEnd(wd.Reason), sentenceEnd(wd.Action))
 	}
 	fmt.Fprintf(w, "%s stays recorded on version %s revision %d until the agent reports the upgrade done, and stays there if it fails.\n", u.App.Name, u.From.Version, u.From.Revision)
 	if *wait == 0 {

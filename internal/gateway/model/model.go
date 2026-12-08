@@ -283,7 +283,12 @@ type App struct {
 	// to (Gateway.UpgradeApp). The record's Recipe* fields change to it
 	// only once the agent reports the upgraded app running; a failure
 	// clears it and the record stays on the revision that runs.
-	UpgradeTo *AppRevision      `json:"upgrade_to,omitempty"`
+	UpgradeTo *AppRevision `json:"upgrade_to,omitempty"`
+	// Withdrawn is set when the revision the app runs was withdrawn
+	// (catalog spec 2.8): why, what to do, and the revision to upgrade
+	// to. The gateway fills it from the recipes built into it each time it
+	// answers; it is never stored.
+	Withdrawn *AppWithdrawn     `json:"withdrawn,omitempty"`
 	Namespace string            `json:"namespace"`
 	Size      string            `json:"size"`
 	Config    map[string]string `json:"config"`
@@ -364,6 +369,26 @@ type AppRevision struct {
 	Version  string `json:"version"`
 	Revision int    `json:"revision"`
 	SHA256   string `json:"sha256"`
+}
+
+// AppWithdrawn says the revision an app runs was withdrawn: a shipped
+// revision that must not run any more, such as one whose upstream release
+// was compromised.
+type AppWithdrawn struct {
+	// Version and Revision are the withdrawn revision: the one the app runs.
+	Version  string `json:"version"`
+	Revision int    `json:"revision"`
+	// Date is when it was withdrawn, YYYY-MM-DD.
+	Date string `json:"date"`
+	// Reason is why, in plain words.
+	Reason string `json:"reason"`
+	// Action is what to do besides upgrading, such as rotating the keys
+	// the app could read.
+	Action string `json:"action"`
+	// UpgradeTo is the revision built into this gateway to upgrade to
+	// (POST /api/apps/{id}/upgrade). It is always newer: only older
+	// revisions can be withdrawn.
+	UpgradeTo AppRevision `json:"upgrade_to"`
 }
 
 // AppUpgradeInput asks for an app to be upgraded to the newer revision of

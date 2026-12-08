@@ -129,3 +129,40 @@ Some entries need one more step:
   chart's own changes too: a new major chart version can rename values.
 
 Shipped entries reach people with the next Hatchyard release.
+
+## Withdrawing a shipped revision
+
+When a revision that already shipped must not run any more (its upstream
+release was compromised, say), withdraw it. The design is section 2.8 of the
+catalog spec.
+
+1. Ship the fix first: a new revision (or version) that no longer runs the
+   bad release. Only an older revision can be withdrawn, so the people on it
+   always have an upgrade to take.
+2. Add the bad revision to `withdrawn.yaml` next to the manifest
+   (`recipes/<name>/withdrawn.yaml` or `bundles/<name>/withdrawn.yaml`):
+
+   ```yaml
+   withdrawn:
+     - version: 2.5.12
+       revision: 1
+       date: 2026-12-08
+       reason: The upstream release was compromised.
+       action: Upgrade now, then rotate the keys this app could read.
+   ```
+
+   `reason` says why, and `action` what people must do besides upgrading,
+   both in plain words, at most 300 characters.
+3. If the bad revision is of a recipe other recipes require (such as
+   `postgres`), withdraw the revisions of those recipes that shipped it too:
+   an installed app knows only its own recipe's revision.
+
+Do not write the mark into `recipe.yaml` or `hatchyard.yaml`. An install
+records the digest of its manifest (for an app, with the manifests of the
+recipes it requires), and changing one without a new revision makes every
+install of it look tampered with. `withdrawn.yaml` is in no digest.
+
+People see the mark once they run a Hatchyard release that carries it:
+`hatchyard app list` and `hatchyard upgrade` print a warning with the reason,
+what to do and the upgrade to run, and the gateway's app records carry it for
+the console.

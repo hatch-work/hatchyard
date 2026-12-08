@@ -34,6 +34,18 @@ type Update struct {
 	// Notes is the newer entry's upgrade notes.
 	Notes string        `json:"notes,omitempty"`
 	Scan  *listing.Scan `json:"scan,omitempty"`
+	// Withdrawn is set when the installed revision is withdrawn (section
+	// 2.8): its reason and what to do. The page shows it as a warning
+	// before anything else, and this update is the way off it.
+	Withdrawn *Withdrawal `json:"withdrawn,omitempty"`
+}
+
+// WithdrawnAt is the mark withdrawing version at revision of this entry,
+// or nil. Versions compare as the catalog orders them, so 1.2 is 1.2.0.
+// The mark says nothing about the installed contents: Update still
+// refuses the same version and revision with another SHA-256.
+func (e *Entry) WithdrawnAt(version string, revision int) *Withdrawal {
+	return recipes.FindWithdrawal(e.Withdrawn, version, revision)
 }
 
 // ReadFirst reports whether the page should say "read before you
@@ -50,7 +62,8 @@ var ErrTampered = errors.New("the installed app has the same version and revisio
 // and origin (see Newest). It returns the update when e is newer, nil when
 // the app is up to date, newer, or e is revoked, and ErrTampered when the
 // version and revision match but the SHA-256 does not. An empty installed
-// SHA-256 (an app recorded before it was kept) skips that check.
+// SHA-256 (an app recorded before it was kept) skips that check. When the
+// installed revision is withdrawn, the update carries the mark.
 func (e *Entry) Update(version string, revision int, sha256 string) (*Update, error) {
 	if e.Revoked != nil {
 		return nil, nil
@@ -65,7 +78,8 @@ func (e *Entry) Update(version string, revision int, sha256 string) (*Update, er
 		}
 		return nil, nil
 	}
-	return &Update{ToVersion: e.Version, ToRevision: e.Revision, Kind: kind, Security: e.SecurityFix, Notes: e.UpgradeNotes, Scan: e.Scan}, nil
+	return &Update{ToVersion: e.Version, ToRevision: e.Revision, Kind: kind, Security: e.SecurityFix, Notes: e.UpgradeNotes, Scan: e.Scan,
+		Withdrawn: e.WithdrawnAt(version, revision)}, nil
 }
 
 // Newest is the newest entry in entries with the given kind, name and

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/upstream"
 	"gopkg.in/yaml.v3"
 )
@@ -59,6 +60,11 @@ type Manifest struct {
 	// Update is where the update bot watches for upstream releases
 	// (docs/catalog-updates.md); nil when nobody watches.
 	Update *upstream.Update `yaml:"update"`
+	// Withdrawn are the older revisions marked withdrawn in the
+	// withdrawn.yaml next to hatchyard.yaml (recipes.WithdrawnFile, the
+	// same format as a recipe's). NewCatalog reads it; Parse leaves it
+	// empty.
+	Withdrawn []recipes.Withdrawal `yaml:"-"`
 }
 
 // BackupSpec says how a platform tool's data is backed up: a dump from a

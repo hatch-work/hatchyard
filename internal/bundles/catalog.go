@@ -15,6 +15,7 @@ import (
 	"text/template/parse"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"gopkg.in/yaml.v3"
 )
 
@@ -80,6 +81,18 @@ func NewCatalog(fsys fs.FS) (*Catalog, error) {
 			}
 			return nil, err
 		}
+		ws, err := recipes.ReadWithdrawn(fsys, d.Name(), m.Version, m.Revision)
+		var wvs recipes.Violations
+		switch {
+		case errors.As(err, &wvs):
+			for _, v := range wvs {
+				vs = append(vs, Violation{File: v.File, Line: v.Line, Rule: v.Rule, Msg: v.Msg})
+			}
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("bundles: %w", err)
+		}
+		m.Withdrawn = ws
 		c.manifests[m.Name] = m
 		files[m.Name] = file
 		lines[m.Name] = requiresLines(data)

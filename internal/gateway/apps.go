@@ -286,6 +286,9 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 	if err != nil {
 		return apps, err
 	}
+	for i := range apps {
+		g.markWithdrawn(&apps[i])
+	}
 	g.withPeers(apps, slices.Clone(apps))
 	return apps, nil
 }
@@ -302,6 +305,7 @@ func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
 	if err != nil {
 		return a, err
 	}
+	g.markWithdrawn(&a)
 	return g.peered(a)
 }
 
@@ -314,6 +318,7 @@ func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
 	if err != nil {
 		return a, err
 	}
+	g.markWithdrawn(&a)
 	return g.peered(a)
 }
 

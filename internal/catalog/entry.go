@@ -11,7 +11,10 @@
 // The contract is section 2 of docs/specs/2026-12-08-hatchyard-catalog.md.
 package catalog
 
-import "github.com/hatch-work/hatchyard/internal/listing"
+import (
+	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+)
 
 // Kind is what an entry is.
 type Kind string
@@ -118,6 +121,11 @@ type Entry struct {
 	// UpgradeNotes is what to do before upgrading to this revision, from
 	// the manifest's upgrade.notes.
 	UpgradeNotes string `json:"upgrade_notes,omitempty"`
+	// Withdrawn are older revisions of this entry that must not run any
+	// more (section 2.8), from the withdrawn.yaml next to the manifest:
+	// each with the date, the reason and what people running it must do.
+	// Every one is older than Version and Revision. Apps and tools only.
+	Withdrawn []Withdrawal `json:"withdrawn,omitempty"`
 
 	// What it installs and needs (2.5).
 	Components []Component `json:"components"`
@@ -129,6 +137,10 @@ type Entry struct {
 	Resources     Resources    `json:"resources"`
 	Facts         Facts        `json:"facts"`
 }
+
+// Withdrawal marks one older revision of an entry as withdrawn (section
+// 2.8): {version, revision, date, reason, action}.
+type Withdrawal = recipes.Withdrawal
 
 // Revoked is a revocation from the index.
 type Revoked struct {
