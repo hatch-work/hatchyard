@@ -65,3 +65,8 @@ GitHub counts as public: it must be revoked and replaced, not only deleted.
 - Two Claude sessions may work in this folder at once. Do feature work in
   your own git worktree, rebase on `main` before merging, and tell the other
   session before you touch files or servers it is working on.
+- Sessions share one notes file, `.superpowers/board.md` in the main
+  checkout. It is git-ignored, so never commit it or copy it into a tracked
+  file. It records who is on what (worktree, branch, files), the merge order,
+  and the owner's decisions. Read it when you start, and update your own rows
+  when you claim, finish or merge work.
