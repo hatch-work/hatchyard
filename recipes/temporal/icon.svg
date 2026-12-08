@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Scheduled jobs</title>
+  <rect x="40" y="40" width="432" height="432" rx="96" fill="#262626"/>
+  <g fill="none" stroke="#ffffff" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M384 256a128 128 0 1 1-37.5-90.5"/>
+    <path d="M352 112v56h-56"/>
+    <path d="M256 184v76l48 32"/>
+  </g>
+</svg>

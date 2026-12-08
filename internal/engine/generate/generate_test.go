@@ -81,6 +81,13 @@ func cases(t *testing.T) []struct {
 	pg := resolve(t, s["postgres"], recipes.Inputs{App: recipes.DependencyApp("chat", "db"), Namespace: "chat"})
 	pgExports := map[string]map[string]recipes.Export{"db": pg.Exports}
 	examplePG := resolve(t, e["postgres"], recipes.Inputs{App: recipes.DependencyApp("team-chat", "db"), Namespace: "team-chat"})
+	// Postiz: three dependencies, one of which (temporal) has its own.
+	socialDB := resolve(t, s["postgres"], recipes.Inputs{App: recipes.DependencyApp("social", "db"), Namespace: "social"})
+	socialQueue := resolve(t, s["valkey"], recipes.Inputs{App: recipes.DependencyApp("social", "queue"), Namespace: "social"})
+	flowApp := recipes.DependencyApp("social", "flow")
+	flowDB := resolve(t, s["postgres"], recipes.Inputs{App: recipes.DependencyApp(flowApp, "db"), Namespace: "social"})
+	flow := resolve(t, s["temporal"], recipes.Inputs{App: flowApp, Namespace: "social",
+		Deps: map[string]map[string]recipes.Export{"db": flowDB.Exports}})
 	return []struct {
 		name string
 		res  *recipes.Resolved
@@ -98,6 +105,13 @@ func cases(t *testing.T) []struct {
 			Creds: map[string]map[string]string{"openai": {"key": "sk-test-placeholder"}},
 			Deps:  map[string]map[string]recipes.Export{"db": examplePG.Exports},
 		}), generate.App{Deps: []*recipes.Resolved{examplePG}}},
+		{"temporal-dependency", flow, generate.App{Dependency: true}},
+		{"postiz", resolve(t, s["postiz"], recipes.Inputs{
+			App: "social",
+			Deps: map[string]map[string]recipes.Export{
+				"db": socialDB.Exports, "queue": socialQueue.Exports, "flow": flow.Exports,
+			},
+		}), generate.App{Deps: []*recipes.Resolved{socialDB, socialQueue, flowDB, flow}}},
 		{"linkding-build", resolve(t, e["linkding"], recipes.Inputs{
 			App: "links", Image: "registry.yard.example.com/links@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 		}), generate.App{}},
@@ -226,8 +240,9 @@ func TestSecurityProperties(t *testing.T) {
 			if c.app.Dependency && kinds["ResourceQuota"] != 0 {
 				t.Error("a dependency must not bring its own quota")
 			}
-			// Ruling E3: volumes mean recreate, so no Rollout.
-			wantRollout := len(c.res.Volumes) == 0
+			// Ruling E3: volumes mean recreate, so no Rollout. A recipe
+			// without volumes may still ask for recreate (temporal).
+			wantRollout := len(c.res.Volumes) == 0 && c.res.Recipe.Strategy() != "recreate"
 			if (kinds["Rollout"] == 1) != wantRollout || (kinds["Deployment"] == 1) == wantRollout {
 				t.Errorf("volumes=%d: got kinds %v", len(c.res.Volumes), kinds)
 			}

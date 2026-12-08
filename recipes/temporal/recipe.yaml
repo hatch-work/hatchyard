@@ -1,0 +1,86 @@
+recipe: 1
+name: temporal
+version: "1.29.7"
+revision: 1
+title: Temporal
+summary: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in its own PostgreSQL. Not reachable from the internet.
+headline: Reliable scheduled jobs for your apps
+use_when: An app you run needs its own workflow engine to run scheduled and background jobs that survive restarts.
+tags: [workflows, scheduler, jobs, queue]
+category: automation
+homepage: https://temporal.io
+license: MIT
+maintainers: [hatch-work]
+source:
+  # The auto-setup build: the server plus the tools that create its
+  # database tables and its default namespace on first start, in one
+  # container. Temporal stopped publishing this build after 1.29, so the
+  # update bot cannot move it on its own; see README.md.
+  image: docker.io/temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f
+run:
+  user: 1000         # the image's own temporal user
+  ports:
+    - { name: grpc, port: 7233 }
+  env:
+    DB: postgres12
+    # The image writes its settings file from these at every start, and
+    # makes the two databases it needs (temporal and temporal_visibility)
+    # on the server, as the database's own user, if they are not there.
+    POSTGRES_SEEDS: ${dep.db.host}
+    DB_PORT: ${dep.db.port}
+    POSTGRES_USER: ${dep.db.user}
+    POSTGRES_PWD: ${dep.db.password}
+    # Search and lists are kept in PostgreSQL too, not in a search server.
+    ENABLE_ES: "false"
+    # Listen on every address of the pod, so the health check and the
+    # setup script can use 127.0.0.1 and apps the pod's Service.
+    BIND_ON_IP: "0.0.0.0"
+    TEMPORAL_ADDRESS: "127.0.0.1:7233"
+    DEFAULT_NAMESPACE: default
+    DEFAULT_NAMESPACE_RETENTION: ${config.retention}
+    # The image would add seven test fields to the namespace. In PostgreSQL
+    # a namespace holds at most three text fields, and apps need theirs.
+    SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES: "true"
+    NUM_HISTORY_SHARDS: "4"
+    LOG_LEVEL: warn
+config:
+  retention: { type: string, default: "72h", pattern: "[1-9][0-9]{0,3}h", describe: "How long finished jobs stay in the history before they are deleted, in hours, such as 72h. Applies when the namespace is first made." }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+sizes:
+  # Every Temporal service (frontend, history, matching and its own
+  # worker) runs in this one process. It used 60 to 140 MB on a test run and grows
+  # with the number of running jobs.
+  small:  { cpu: 500m, memory: 512Mi }
+  medium: { cpu: "1",  memory: 1Gi }
+  large:  { cpu: "2",  memory: 2Gi }
+exports:
+  host: ${app.name}.${app.namespace}.svc
+  port: "7233"
+  address: ${app.name}.${app.namespace}.svc:7233
+  namespace: default
+health:
+  # Asks the server itself, so it fails when the process is up but cannot
+  # reach its database.
+  exec: [sh, -c, "temporal operator cluster health --address 127.0.0.1:7233 | grep -q SERVING"]
+  start: 300s        # the first start creates the database tables
+upgrade:
+  strategy: recreate
+  auto: none         # a new Temporal version may change its tables
+# Everything Temporal keeps is in its PostgreSQL, which has its own
+# consistent dump; this app has no volume of its own.
+tools: none
+update:
+  # Temporal publishes no new auto-setup builds after 1.29, so this finds
+  # at most a rebuilt 1.29 tag. Moving to 1.30 or later is a change by hand.
+  watch: registry-tags
+  tag: '^(1\.29\.\d+)$'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Temporal logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/temporal" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/temporalio/temporal
+  docs_url: https://docs.temporal.io/self-hosted-guide

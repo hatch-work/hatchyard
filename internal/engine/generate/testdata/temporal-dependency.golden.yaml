@@ -1,0 +1,307 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: social-d-flow
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/version: 1.29.7
+    hatchyard.dev/app: social-d-flow
+    hatchyard.dev/recipe: temporal
+  name: social-d-flow
+  namespace: social
+---
+apiVersion: v1
+data:
+  BIND_ON_IP: 0.0.0.0
+  DB: postgres12
+  DB_PORT: "5432"
+  DEFAULT_NAMESPACE: default
+  DEFAULT_NAMESPACE_RETENTION: 72h
+  ENABLE_ES: "false"
+  LOG_LEVEL: warn
+  NUM_HISTORY_SHARDS: "4"
+  POSTGRES_SEEDS: social-d-flow-d-db.social.svc
+  POSTGRES_USER: app
+  SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES: "true"
+  TEMPORAL_ADDRESS: 127.0.0.1:7233
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: social-d-flow
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/version: 1.29.7
+    hatchyard.dev/app: social-d-flow
+    hatchyard.dev/recipe: temporal
+  name: social-d-flow-env
+  namespace: social
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: social-d-flow
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/version: 1.29.7
+    hatchyard.dev/app: social-d-flow
+    hatchyard.dev/recipe: temporal
+  name: social-d-flow
+  namespace: social
+stringData:
+  POSTGRES_PWD: generated-password
+type: Opaque
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: social-d-flow
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/version: 1.29.7
+    hatchyard.dev/app: social-d-flow
+    hatchyard.dev/recipe: temporal
+  name: social-d-flow
+  namespace: social
+spec:
+  ports:
+  - name: grpc
+    port: 7233
+    protocol: TCP
+    targetPort: grpc
+  selector:
+    hatchyard.dev/app: social-d-flow
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: social-d-flow
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/version: 1.29.7
+    hatchyard.dev/app: social-d-flow
+    hatchyard.dev/recipe: temporal
+  name: social-d-flow
+  namespace: social
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: social-d-flow
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 9b276b497b29224c5bdd91603a592bcaa5f54bb4de00efb33a17d774775f125c
+      labels:
+        app.kubernetes.io/instance: social-d-flow
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: temporal
+        app.kubernetes.io/version: 1.29.7
+        hatchyard.dev/app: social-d-flow
+        hatchyard.dev/recipe: temporal
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: BIND_ON_IP
+          valueFrom:
+            configMapKeyRef:
+              key: BIND_ON_IP
+              name: social-d-flow-env
+        - name: DB
+          valueFrom:
+            configMapKeyRef:
+              key: DB
+              name: social-d-flow-env
+        - name: DB_PORT
+          valueFrom:
+            configMapKeyRef:
+              key: DB_PORT
+              name: social-d-flow-env
+        - name: DEFAULT_NAMESPACE
+          valueFrom:
+            configMapKeyRef:
+              key: DEFAULT_NAMESPACE
+              name: social-d-flow-env
+        - name: DEFAULT_NAMESPACE_RETENTION
+          valueFrom:
+            configMapKeyRef:
+              key: DEFAULT_NAMESPACE_RETENTION
+              name: social-d-flow-env
+        - name: ENABLE_ES
+          valueFrom:
+            configMapKeyRef:
+              key: ENABLE_ES
+              name: social-d-flow-env
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              key: LOG_LEVEL
+              name: social-d-flow-env
+        - name: NUM_HISTORY_SHARDS
+          valueFrom:
+            configMapKeyRef:
+              key: NUM_HISTORY_SHARDS
+              name: social-d-flow-env
+        - name: POSTGRES_PWD
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_PWD
+              name: social-d-flow
+        - name: POSTGRES_SEEDS
+          valueFrom:
+            configMapKeyRef:
+              key: POSTGRES_SEEDS
+              name: social-d-flow-env
+        - name: POSTGRES_USER
+          valueFrom:
+            configMapKeyRef:
+              key: POSTGRES_USER
+              name: social-d-flow-env
+        - name: SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES
+          valueFrom:
+            configMapKeyRef:
+              key: SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES
+              name: social-d-flow-env
+        - name: TEMPORAL_ADDRESS
+          valueFrom:
+            configMapKeyRef:
+              key: TEMPORAL_ADDRESS
+              name: social-d-flow-env
+        image: docker.io/temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - temporal operator cluster health --address 127.0.0.1:7233 | grep -q
+              SERVING
+          failureThreshold: 3
+          periodSeconds: 10
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 7233
+          name: grpc
+          protocol: TCP
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - temporal operator cluster health --address 127.0.0.1:7233 | grep -q
+              SERVING
+          failureThreshold: 3
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            ephemeral-storage: 1Gi
+            memory: 512Mi
+          requests:
+            cpu: 500m
+            ephemeral-storage: 1Gi
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - temporal operator cluster health --address 127.0.0.1:7233 | grep -q
+              SERVING
+          failureThreshold: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp-0
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: social-d-flow
+      volumes:
+      - emptyDir:
+          sizeLimit: 1Gi
+        name: tmp-0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: social-d-flow
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/version: 1.29.7
+    hatchyard.dev/app: social-d-flow
+    hatchyard.dev/recipe: temporal
+  name: social-d-flow
+  namespace: social
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: social-d-flow
+  policyTypes:
+  - Ingress
+  - Egress

@@ -1,0 +1,514 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: hatchyard
+    hatchyard.dev/app: social
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  name: social
+spec: {}
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social
+  namespace: social
+---
+apiVersion: v1
+data:
+  API_LIMIT: "30"
+  BACKEND_INTERNAL_URL: http://localhost:3000
+  DISABLE_REGISTRATION: "true"
+  FRONTEND_URL: https://social.yard.example.com
+  HOME: /www
+  IS_GENERAL: "true"
+  MAIN_URL: https://social.yard.example.com
+  NEXT_PUBLIC_BACKEND_URL: https://social.yard.example.com/api
+  NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+  NEXT_TELEMETRY_DISABLED: "1"
+  NX_ADD_PLUGINS: "false"
+  RUN_CRON: "true"
+  STORAGE_PROVIDER: local
+  TEMPORAL_ADDRESS: social-d-flow.social.svc:7233
+  TEMPORAL_NAMESPACE: default
+  UPLOAD_DIRECTORY: /uploads
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social-env
+  namespace: social
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social
+  namespace: social
+stringData:
+  DATABASE_URL: postgres://app:generated-password@social-d-db.social.svc:5432/app?sslmode=disable
+  JWT_SECRET: generated-jwt_secret
+  REDIS_URL: redis://:generated-password@social-d-queue.social.svc:6379
+  secret.jwt_secret: generated-jwt_secret
+type: Opaque
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social-v-uploads
+  namespace: social
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social-v-tools
+  namespace: social
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social
+  namespace: social
+spec:
+  ports:
+  - name: http
+    port: 5000
+    protocol: TCP
+    targetPort: http
+  selector:
+    hatchyard.dev/app: social
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social
+  namespace: social
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: social
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: bca160f58f77f0afc0861d2ccf0210035ac6dd1f9e6909c15c4defe77ddad216
+      labels:
+        app.kubernetes.io/instance: social
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: postiz
+        app.kubernetes.io/version: 2.26.2
+        hatchyard.dev/app: social
+        hatchyard.dev/recipe: postiz
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - sh
+        - -c
+        - nginx -g 'pid /tmp/nginx.pid;' && exec pnpm run pm2
+        env:
+        - name: API_LIMIT
+          valueFrom:
+            configMapKeyRef:
+              key: API_LIMIT
+              name: social-env
+        - name: BACKEND_INTERNAL_URL
+          valueFrom:
+            configMapKeyRef:
+              key: BACKEND_INTERNAL_URL
+              name: social-env
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: DATABASE_URL
+              name: social
+        - name: DISABLE_REGISTRATION
+          valueFrom:
+            configMapKeyRef:
+              key: DISABLE_REGISTRATION
+              name: social-env
+        - name: FRONTEND_URL
+          valueFrom:
+            configMapKeyRef:
+              key: FRONTEND_URL
+              name: social-env
+        - name: HOME
+          valueFrom:
+            configMapKeyRef:
+              key: HOME
+              name: social-env
+        - name: IS_GENERAL
+          valueFrom:
+            configMapKeyRef:
+              key: IS_GENERAL
+              name: social-env
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: JWT_SECRET
+              name: social
+        - name: MAIN_URL
+          valueFrom:
+            configMapKeyRef:
+              key: MAIN_URL
+              name: social-env
+        - name: NEXT_PUBLIC_BACKEND_URL
+          valueFrom:
+            configMapKeyRef:
+              key: NEXT_PUBLIC_BACKEND_URL
+              name: social-env
+        - name: NEXT_PUBLIC_UPLOAD_DIRECTORY
+          valueFrom:
+            configMapKeyRef:
+              key: NEXT_PUBLIC_UPLOAD_DIRECTORY
+              name: social-env
+        - name: NEXT_TELEMETRY_DISABLED
+          valueFrom:
+            configMapKeyRef:
+              key: NEXT_TELEMETRY_DISABLED
+              name: social-env
+        - name: NX_ADD_PLUGINS
+          valueFrom:
+            configMapKeyRef:
+              key: NX_ADD_PLUGINS
+              name: social-env
+        - name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              key: REDIS_URL
+              name: social
+        - name: RUN_CRON
+          valueFrom:
+            configMapKeyRef:
+              key: RUN_CRON
+              name: social-env
+        - name: STORAGE_PROVIDER
+          valueFrom:
+            configMapKeyRef:
+              key: STORAGE_PROVIDER
+              name: social-env
+        - name: TEMPORAL_ADDRESS
+          valueFrom:
+            configMapKeyRef:
+              key: TEMPORAL_ADDRESS
+              name: social-env
+        - name: TEMPORAL_NAMESPACE
+          valueFrom:
+            configMapKeyRef:
+              key: TEMPORAL_NAMESPACE
+              name: social-env
+        - name: UPLOAD_DIRECTORY
+          valueFrom:
+            configMapKeyRef:
+              key: UPLOAD_DIRECTORY
+              name: social-env
+        image: ghcr.io/gitroomhq/postiz-app:v2.26.2@sha256:0f9082b0f6f2d64baa779b625b844b35a3a7bd31b3453f1a30db41284f091087
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            httpHeaders:
+            - name: Host
+              value: social
+            path: /api/auth/can-register
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 5000
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            httpHeaders:
+            - name: Host
+              value: social
+            path: /api/auth/can-register
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "1"
+            ephemeral-storage: 2Gi
+            memory: 2560Mi
+          requests:
+            cpu: "1"
+            ephemeral-storage: 2Gi
+            memory: 2560Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            httpHeaders:
+            - name: Host
+              value: social
+            path: /api/auth/can-register
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /uploads
+          name: data-uploads
+        - mountPath: /www/.cache
+          name: data-tools
+        - mountPath: /tmp
+          name: tmp-0
+        - mountPath: /var/log/nginx
+          name: tmp-1
+        - mountPath: /app/apps/frontend/.next/cache
+          name: tmp-2
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 100
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 100
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: social
+      volumes:
+      - name: data-uploads
+        persistentVolumeClaim:
+          claimName: social-v-uploads
+      - name: data-tools
+        persistentVolumeClaim:
+          claimName: social-v-tools
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-0
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-1
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-2
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social-h-http
+  namespace: social
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: social.yard.example.com
+    http:
+      paths:
+      - backend:
+          service:
+            name: social
+            port:
+              number: 5000
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - social.yard.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: social
+  namespace: social
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    ports:
+    - port: 5000
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: social
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  annotations:
+    hatchyard.dev/backup-room: one-io-pod
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: hatchyard
+  namespace: social
+spec:
+  hard:
+    limits.cpu: 2600m
+    limits.ephemeral-storage: 6656Mi
+    limits.memory: 3968Mi
+    persistentvolumeclaims: "5"
+    pods: "6"
+    requests.cpu: 2150m
+    requests.ephemeral-storage: 6208Mi
+    requests.memory: 3776Mi
+    requests.storage: 11Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    app.kubernetes.io/instance: social
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postiz
+    app.kubernetes.io/version: 2.26.2
+    hatchyard.dev/app: social
+    hatchyard.dev/recipe: postiz
+  name: hatchyard
+  namespace: social
+spec:
+  limits:
+  - default:
+      cpu: 100m
+      ephemeral-storage: 1Gi
+      memory: 128Mi
+    defaultRequest:
+      cpu: 100m
+      ephemeral-storage: 1Gi
+      memory: 128Mi
+    max:
+      cpu: "4"
+      ephemeral-storage: 8Gi
+      memory: 16Gi
+    type: Container

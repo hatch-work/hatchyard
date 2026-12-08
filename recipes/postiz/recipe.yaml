@@ -1,0 +1,146 @@
+recipe: 1
+name: postiz
+version: "2.26.2"
+revision: 1
+title: Postiz
+summary: A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
+headline: Plan and schedule your social media posts
+search_terms: [Buffer, Hootsuite, social media scheduler]
+use_when: You want to write posts once, plan them on a calendar and have them go out to your social accounts on time, from your own workspace.
+tags: [social-media, scheduling, marketing, calendar, content]
+category: web-app
+homepage: https://postiz.com
+license: AGPL-3.0-only
+maintainers: [hatch-work]
+source:
+  image: ghcr.io/gitroomhq/postiz-app:v2.26.2@sha256:0f9082b0f6f2d64baa779b625b844b35a3a7bd31b3453f1a30db41284f091087
+run:
+  # The image's www user, which owns nginx's own folders and /www. Upstream
+  # runs the image as root, but root without capabilities (as every app
+  # runs here) cannot start nginx, which then tries to switch to www.
+  user: 100
+  ports:
+    # nginx inside the image: the web app at /, the API at /api and
+    # uploaded files at /uploads.
+    - { name: http, port: 5000, public: true }
+  volumes:
+    # Pictures and videos you attach to posts.
+    - { name: uploads, path: /uploads, size: "${size.storage}" }
+    # At every start Postiz runs its database tool with `pnpm dlx`, which
+    # the image caches only for root. Keeping www's copy here means it is
+    # downloaded once, not at every start.
+    - { name: tools, path: /www/.cache, size: 1Gi }
+  # nginx's logs (its access log; errors go to the container log) and the
+  # web app's image cache.
+  tmp: [/var/log/nginx, /app/apps/frontend/.next/cache]
+  # The image's own start command, with nginx's pid file moved to /tmp:
+  # its default place, /run, belongs to root. The rest is upstream's: update
+  # the database, then start the web app, the API and the worker.
+  args: [sh, -c, "nginx -g 'pid /tmp/nginx.pid;' && exec pnpm run pm2"]
+  env:
+    HOME: /www       # the process manager keeps its state in /www/.pm2
+    MAIN_URL: ${app.url}
+    FRONTEND_URL: ${app.url}
+    NEXT_PUBLIC_BACKEND_URL: ${app.url}/api
+    BACKEND_INTERNAL_URL: http://localhost:3000
+    IS_GENERAL: "true"
+    # Only one sign-up: the admin Hatchyard makes. See README.md.
+    DISABLE_REGISTRATION: ${config.keep_signup_closed}
+    RUN_CRON: "true"
+    STORAGE_PROVIDER: local
+    UPLOAD_DIRECTORY: /uploads
+    NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+    API_LIMIT: "30"
+    NX_ADD_PLUGINS: "false"
+    NEXT_TELEMETRY_DISABLED: "1"
+config:
+  keep_signup_closed: { type: bool, default: true, describe: "Keep sign-up closed after the first account. Turn it off only while a teammate makes their account, since anyone who can open the app can then sign up." }
+secrets:
+  # Signs sessions; changing it signs everyone out.
+  - { name: jwt_secret, length: 64, env: JWT_SECRET }
+needs:
+  # Optional: writing posts and pictures with AI.
+  - type: openai.api_key
+    as: ai
+    optional: true
+    env: { OPENAI_API_KEY: key }
+requires:
+  - recipe: postgres
+    as: db
+    version: ">=16 <18"
+    size: inherit
+    env: { DATABASE_URL: "${dep.db.url}" }
+  - recipe: valkey
+    as: queue
+    version: ">=8 <10"
+    size: inherit
+    env: { REDIS_URL: "${dep.queue.url}" }
+  - recipe: temporal
+    as: flow
+    version: ">=1.29 <2"
+    size: inherit
+    env:
+      TEMPORAL_ADDRESS: ${dep.flow.address}
+      TEMPORAL_NAMESPACE: ${dep.flow.namespace}
+sizes:
+  # The web app, the API and the worker that posts run side by side in
+  # this one container (three Node processes and nginx). Measured on
+  # 2.26.2: 1.4 GB once started, 1.8 GB at its peak while starting.
+  # Upstream says only that it was tested on a 2 GB machine. The process
+  # manager also keeps a copy of every log line in /www/.pm2, which counts
+  # against the scratch space (ephemeral) until the app restarts.
+  small:  { cpu: "1", memory: 2560Mi, storage: 5Gi, ephemeral: 2Gi }
+  medium: { cpu: "2", memory: 4Gi, storage: 20Gi, ephemeral: 4Gi }
+  large:  { cpu: "4", memory: 8Gi, storage: 50Gi, ephemeral: 4Gi }
+health:
+  # Through nginx to the API, which reads the database to answer.
+  http: { port: http, path: /api/auth/can-register }
+  start: 600s        # the first start creates every database table
+hosts:
+  - { port: http, prefix: social }
+upgrade:
+  strategy: recreate
+  auto: none         # releases come every week or two and change the database; read the notes
+  backup: true
+# First run, before the app gets its public address: make the admin
+# account and its organisation. With sign-up closed, Postiz takes exactly
+# one sign-up, while no organisation exists yet; this is it.
+bootstrap:
+  port: http
+  generate:
+    admin_email: { value: "admin@${app.name}.local" }
+    admin_password: { length: 24 }
+  steps:
+    - name: create the admin
+      method: POST
+      path: /api/auth/register
+      json: { email: "${boot.admin_email}", password: "${boot.admin_password}", company: "${app.name}", provider: LOCAL }
+      expect: 200
+      capture: { registered: register }
+  # A retry after the admin was made (sign-up answers 400 "Email already
+  # exists"): sign in with the same password, which proves the login works.
+  on_conflict:
+    steps:
+      - name: sign in as the admin
+        method: POST
+        path: /api/auth/login
+        json: { email: "${boot.admin_email}", password: "${boot.admin_password}", provider: LOCAL }
+        expect: 200
+        capture: { signed_in: login }
+  outputs:
+    admin_username: ${boot.admin_email}
+    admin_password: ${boot.admin_password}
+# Postiz has a public API with keys made in its settings; see the Tools
+# section of README.md.
+tools: none
+update:
+  watch: github-releases
+  repo: gitroomhq/postiz-app
+  tag: '^v(2\.\d+\.\d+)$'
+  image_tag: 'v{version}'
+listing:
+  icon: icon.svg     # a plain glyph drawn by Hatch Work, not the Postiz logo; see ASSETS.md
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/postiz" }
+  verified: false    # not yet run on a test stack by us; see README.md
+  source_url: https://github.com/gitroomhq/postiz-app
+  docs_url: https://docs.postiz.com
