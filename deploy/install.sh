@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install hatchyard: download a release, check it, put it on the machine.
 #
-#   curl -fsSL https://hatchyard.dev/install.sh | sh
-#   curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
+#   curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
 #
 # With arguments, they are passed to `hatchyard up` once the install is done.
 #

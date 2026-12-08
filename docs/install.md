@@ -5,13 +5,29 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
 
 ## What you need
 
-- A fresh Ubuntu 24.04 box with a public IP address, and root (or `sudo`).
-  2 vCPU and 8 GB of memory is enough for the gateway with Gitea, Jenkins and
-  ArgoCD all installed; that size was tested. A DigitalOcean droplet is one
-  example; any host works.
-- Ports 80 and 443 open to the internet. Port 80 is needed to get
-  certificates, and it redirects to HTTPS afterwards. Keep 6443 (the
-  Kubernetes API) closed to the internet.
+- A fresh Ubuntu 22.04 or 24.04 server with a public IP address, and root (or
+  `sudo`). Any host works. On another system `up` stops, because Hatchyard is
+  not tested there; `--allow-untested-os` lets it go on anyway.
+- A server big enough for what you will run:
+
+  | You run | CPUs | Memory | Free disk |
+  |---|---|---|---|
+  | The gateway and apps (the minimum) | 2 | 4 GB | 10 GB |
+  | Every building block (Gitea, Jenkins, Argo CD), with builds (recommended) | 4 | 8 GB | 25 GB or more |
+
+  These come from our own server with every building block installed and
+  idle: k3s and Linux take about 1.9 GB, Jenkins about 605 MB (1 to 2 GB
+  while it builds), Argo CD about 350 MB, Traefik 148 MB, Gitea 90 MB, Argo
+  Rollouts 90 MB, the gateway 76 MB and the registry 43 MB. That is about
+  3.5 GB in use. A build also uses up to 14 GB of disk while it runs.
+
+  `up` checks the server before it installs anything. It stops when there is
+  less than 2 GB of memory or 10 GB free on `/var/lib`, and warns when the
+  server is under the sizes above.
+- Ports 80 and 443 open to the internet, and nothing else on the server
+  listening on them (`up` checks; stop any web server first). Port 80 is
+  needed to get certificates, and it redirects to HTTPS afterwards. Keep 6443
+  (the Kubernetes API) closed to the internet.
 - A name for the box. Either:
   - **A domain you control.** This guide uses `example.com`; use yours. Point
     these records at the box's public IP address: `yard.example.com` (the
@@ -38,19 +54,24 @@ Installing Kubernetes needs Linux. On another system, `up` stops with:
 
 ## Get the program
 
-One line, on the box. It downloads a release, checks it, installs `hatchyard`,
-and, because of the arguments after `--`, runs `hatchyard up` for you (as root,
-through `sudo`):
+One line, on the box. It takes the install script from this repository on
+GitHub, at a release tag, so you run the script as it was released. The script
+downloads the newest release, checks it, installs `hatchyard`, and, because of
+the arguments after `--`, runs `hatchyard up` for you (as root, through
+`sudo`):
 
 ```sh
-curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
+curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
 
-The site hatchyard.dev is not live yet. Until it is, take the same script from
-GitHub; it is the same file:
+`v0.1.0` is the newest release as this is written; any release tag from the
+[release page](https://github.com/hatch-work/hatchyard/releases) works in its
+place. To read the script before you run it, download it first:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/main/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
+curl -fsSLO https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh
+less install.sh
+sh install.sh --domain example.com --email you@example.com
 ```
 
 With no arguments, the script only installs the program and prints what to run

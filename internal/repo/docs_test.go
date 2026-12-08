@@ -10,7 +10,9 @@ import (
 	"testing"
 )
 
-const installLine = "curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com"
+// installLine takes install.sh from a release tag on GitHub, never from a
+// console address.
+const installLine = "curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com"
 
 func readRepoFile(t *testing.T, rel string) string {
 	t.Helper()

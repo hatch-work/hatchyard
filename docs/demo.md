@@ -6,8 +6,8 @@ about ten minutes once the box is up.
 
 ## Before you start
 
-- A fresh Ubuntu 24.04 box with 2 vCPU and 8 GB, ports 80 and 443 open.
-  A DigitalOcean droplet works; so does any host.
+- A fresh Ubuntu 22.04 or 24.04 server with 4 CPUs, 8 GB of memory and 25 GB
+  of free disk, ports 80 and 443 open. Any host works.
 - A name: your own domain with the DNS records from [Install](install.md), or
   no domain, using `<ip>.sslip.io`. The sample site in step 7 is served at
   `site.example.com`, so add one more record for `site.<your domain>` pointing
@@ -19,11 +19,10 @@ about ten minutes once the box is up.
 ## 1. Install on a fresh box
 
 ```sh
-curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
+curl -fsSL https://raw.githubusercontent.com/hatch-work/hatchyard/v0.1.0/deploy/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
 
-Until hatchyard.dev is live, use the same script from GitHub:
-`https://raw.githubusercontent.com/hatch-work/hatchyard/main/deploy/install.sh`.
+Any release tag works in place of `v0.1.0`; see [Install](install.md#get-the-program).
 Keep the operator key it prints off screen (see the recording checklist).
 Then, as root, set the address the next commands need:
 
