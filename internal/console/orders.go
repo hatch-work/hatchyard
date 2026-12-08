@@ -119,6 +119,7 @@ type orderRow struct {
 	Email     string // admin page only
 	Team      string // the team whose workspace it is
 	Elsewhere bool   // the workspace is in a team the viewer is not in
+	Address   string // <slug>.<domain>, when the workspace has one
 }
 
 func orderRowOf(o Order) orderRow {
@@ -227,7 +228,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
-	s.renderOrderNew(w, r, http.StatusOK, "", "", ownTeamID(stateOf(r)))
+	s.renderOrderNew(w, r, http.StatusOK, "", "", "", ownTeamID(stateOf(r)))
 }
 
 // ownTeamID is the signed-in account's team, or 0 when it is in no team
@@ -239,13 +240,13 @@ func ownTeamID(st *reqState) int64 {
 	return st.member.TeamID
 }
 
-func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string, teamID int64) {
+func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name, slug string, teamID int64) {
 	st := stateOf(r)
 	teams, err := s.store.AllTeams()
 	if err != nil {
 		panic(err)
 	}
-	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
+	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, Slug: slug, Domain: s.workspaceDomain(), OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
@@ -271,6 +272,12 @@ func (s *Server) orderTeam(raw string) (int64, error) {
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	rawName := strings.TrimSpace(r.PostForm.Get("name"))
+	// The address is asked for only while workspace names are on.
+	domain := s.workspaceDomain()
+	rawSlug := ""
+	if domain != "" {
+		rawSlug = strings.TrimSpace(r.PostForm.Get("slug"))
+	}
 	// The team comes first: nothing is created for one that does not exist.
 	// Every later refusal draws the form with the team that was chosen.
 	teamID, err := s.orderTeam(r.PostForm.Get("team"))
@@ -281,7 +288,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if shown == 0 {
 		shown = ownTeamID(st)
 	}
-	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, shown) }
+	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, rawSlug, shown) }
 	if s.provision == nil {
 		again(http.StatusServiceUnavailable, orderingOff)
 		return
@@ -303,6 +310,16 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "That Sentry DSN can't be used, so nothing was ordered. Copy it from your Sentry project's settings (Client Keys): it starts with https:// and has no spaces or quotes. Or leave the field empty.")
 		return
 	}
+	slug := ""
+	if domain != "" {
+		if rawSlug == "" {
+			rawSlug = slugFromName(name)
+		}
+		if slug, err = checkSlug(rawSlug); err != nil {
+			again(http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	id, err := newRowID()
 	if err != nil {
 		panic(err)
@@ -321,9 +338,12 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	o := Order{ID: id, TeamID: teamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
-		Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now}
+		Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now, Slug: slug}
 	var limit *errOrderLimit
-	if err := s.store.CreateOrder(o, s.orderLimits()); errors.As(err, &limit) {
+	if err := s.store.CreateOrder(o, s.orderLimits()); errors.Is(err, errSlugTaken) || errors.Is(err, errSlugHeld) {
+		again(http.StatusBadRequest, err.Error())
+		return
+	} else if errors.As(err, &limit) {
 		s.audit(st.account.ID, "order_limited", limit.which)
 		s.log.WarnContext(r.Context(), "an order was refused: the limit on "+limit.which+" is reached")
 		switch limit.which {
@@ -393,6 +413,9 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	st := stateOf(r)
 	s.expireOrder(r.Context(), o)
 	row := orderRowOf(*o)
+	if d := s.workspaceDomain(); d != "" && o.Slug != "" {
+		row.Address = o.Slug + "." + d
+	}
 	if t, err := s.store.Team(o.TeamID); err == nil {
 		row.Team = t.Name
 	}

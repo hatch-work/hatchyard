@@ -63,10 +63,13 @@ type Order struct {
 	Size           string
 	Image          string
 	InstallRow     string // the console install row, once registered
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	FailedAt       time.Time
-	DeletedAt      time.Time
+	// Slug is the workspace's address under the workspace domain; "" when
+	// names were off for the order.
+	Slug      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	FailedAt  time.Time
+	DeletedAt time.Time
 }
 
 // waiting reports whether the order still waits for its server to register.
@@ -75,13 +78,13 @@ func (o Order) waiting() bool {
 }
 
 const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
-	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, '')`
+	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug`
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
 	var expires, created, updated, failed, deleted string
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
-		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted}
+		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -107,13 +110,39 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 		return errors.New("an order must belong to a team")
 	}
 	hourAgo := ts(o.CreatedAt.Add(-time.Hour))
-	res, err := s.db.Exec(`INSERT INTO orders (id, team_id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The address is claimed in the same transaction, so two orders cannot
+	// both get it. A released one can be taken again after its hold.
+	if o.Slug != "" {
+		res, err := tx.Exec(`INSERT INTO workspace_slugs (slug, order_id) VALUES (?, ?)
+			ON CONFLICT(slug) DO UPDATE SET order_id = excluded.order_id, released_at = NULL
+			WHERE released_at IS NOT NULL AND released_at <= ?`,
+			o.Slug, o.ID, o.CreatedAt.Add(-slugHold).Unix())
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			var released *int64
+			if err := tx.QueryRow(`SELECT released_at FROM workspace_slugs WHERE slug = ?`, o.Slug).Scan(&released); err != nil {
+				return err
+			}
+			if released == nil {
+				return errSlugTaken
+			}
+			return errSlugHeld
+		}
+	}
+	res, err := tx.Exec(`INSERT INTO orders (id, team_id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at, slug)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE (SELECT count(*) FROM orders WHERE account_id = ? AND state != 'deleted') < ?
 		  AND (SELECT count(*) FROM orders WHERE account_id = ? AND created_at > ?) < ?
 		  AND (SELECT count(*) FROM orders WHERE state != 'deleted') < ?
 		  AND (SELECT count(*) FROM orders WHERE created_at > ?) < ?`,
-		o.ID, o.TeamID, o.AccountID, o.Name, o.State, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image, ts(o.CreatedAt), ts(o.CreatedAt),
+		o.ID, o.TeamID, o.AccountID, o.Name, o.State, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image, ts(o.CreatedAt), ts(o.CreatedAt), o.Slug,
 		o.AccountID, l.perAccountLive,
 		o.AccountID, hourAgo, l.perAccountPerHour,
 		l.globalLive,
@@ -122,8 +151,10 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
-		return nil
+		return tx.Commit()
 	}
+	// Refused: nothing was kept, not even the address.
+	tx.Rollback()
 	// Refused: find which cap, for the message. These reads may race with
 	// other orders, which only changes the wording.
 	var accLive, accHour, allLive, allHour int

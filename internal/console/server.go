@@ -885,9 +885,13 @@ type page struct {
 	Invites  []inviteRow
 	NewLink  string
 	// Installs.
-	Installs     []installRow
-	Install      *installRow
-	Name         string
+	Installs []installRow
+	Install  *installRow
+	Name     string
+	// Slug and Domain are the order form's workspace address; Domain is ""
+	// when names are off.
+	Slug         string
+	Domain       string
 	GatewayURL   string
 	Bundles      []bundleRow
 	BundlesRead  bool
