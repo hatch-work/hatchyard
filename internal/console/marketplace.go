@@ -69,9 +69,18 @@ func kindOne(kind string) string {
 	return ""
 }
 
-// selfHostURL is where the instructions for running Hatchyard on your own
-// server live.
-const selfHostURL = "https://github.com/hatch-work/hatchyard#readme"
+// marketDocsBase is where each item's generated doc lives on GitHub:
+// marketDocsBase + kind slug + "/" + name + ".md" (see marketdocs.go).
+const marketDocsBase = "https://github.com/hatch-work/hatchyard/blob/main/docs/marketplace/"
+
+// kindWord is one item's kind as a word in a sentence: template, app,
+// platform tool.
+func kindWord(kind string) string { return strings.ToLower(kindOne(kind)) }
+
+// docsHref is an item's generated doc on GitHub.
+func docsHref(it marketItem) string {
+	return marketDocsBase + kindSlug(it.Kind()) + "/" + url.PathEscape(it.Name()) + ".md"
+}
 
 // publicHref is an item's public page.
 func publicHref(it marketItem) string {
@@ -218,31 +227,38 @@ type mktCard struct {
 	listingInfo
 }
 
-// catalogView is the public catalog page.
+// catalogView is the public catalog page. It has two sections: Templates
+// (ready-made workspaces), where it opens, and Building blocks (apps and
+// platform tools, with those two as a filter inside the section). A
+// search with no section asks everything.
 type catalogView struct {
-	Query      string
-	Kind       string
-	Category   string
-	Verified   bool
+	Query    string
+	Kind     string // the kind in the address: templates, blocks, apps, tools or ""
+	Section  string // templates, blocks, or "" for a search of everything
+	Category string
+	Verified bool
+	// Kinds are the two sections; Sub is the filter inside Building blocks.
 	Kinds      []facet
+	Sub        []facet
 	Categories []facet
-	Tags       []facet
-	Tag        string
 	VerifiedF  facet
 	AllHref    string
 	Cards      []mktCard
 	Total      int
 	Filtered   bool
-	SelfHost   string
 }
+
+// kindBlocks is the Building blocks section in an address: apps and
+// platform tools together.
+const kindBlocks = "blocks"
 
 // maxQuery bounds the search text the catalog reads.
 const maxQuery = 100
 
 // catalogFilter is what the query string asks for.
 type catalogFilter struct {
-	q, kind, category, tag string
-	verified               bool
+	q, kind, category string
+	verified          bool
 }
 
 func (f catalogFilter) values() url.Values {
@@ -255,9 +271,6 @@ func (f catalogFilter) values() url.Values {
 	}
 	if f.category != "" {
 		v.Set("category", f.category)
-	}
-	if f.tag != "" {
-		v.Set("tag", f.tag)
 	}
 	if f.verified {
 		v.Set("verified", "1")
@@ -272,16 +285,43 @@ func (f catalogFilter) href() string {
 	return "/marketplace"
 }
 
+// section is the part of the catalog the filter shows: the kind's section,
+// Templates when nothing is asked, and everything for a search alone.
+func (f catalogFilter) section() string {
+	switch f.kind {
+	case "templates":
+		return "templates"
+	case kindBlocks, "apps", "tools":
+		return kindBlocks
+	}
+	if f.q != "" {
+		return ""
+	}
+	return "templates"
+}
+
+// kindMatches reports whether a card is in the kind the filter asks for.
+func (f catalogFilter) kindMatches(c mktCard) bool {
+	switch f.kind {
+	case "apps", "tools":
+		return c.Kind == f.kind
+	}
+	switch f.section() {
+	case "templates":
+		return c.Kind == "templates"
+	case kindBlocks:
+		return c.Kind == "apps" || c.Kind == "tools"
+	}
+	return true
+}
+
 // matches reports whether a card passes the filter, leaving out the parts
 // named in skip ("kind", "category").
 func (f catalogFilter) matches(c mktCard, skip string) bool {
-	if skip != "kind" && f.kind != "" && c.Kind != f.kind {
+	if skip != "kind" && !f.kindMatches(c) {
 		return false
 	}
 	if skip != "category" && f.category != "" && c.Category != f.category {
-		return false
-	}
-	if skip != "tag" && f.tag != "" && !slices.Contains(c.Tags, f.tag) {
 		return false
 	}
 	if f.verified && !c.Verified {
@@ -324,51 +364,56 @@ func (s *Server) mktCardOf(it marketItem) mktCard {
 
 func (s *Server) catalogOf(r *http.Request) *catalogView {
 	q := r.URL.Query()
-	f := catalogFilter{q: cleanQuery(q.Get("q")), category: q.Get("category"), tag: q.Get("tag"), verified: q.Get("verified") == "1"}
-	if _, ok := kindOfSlug(q.Get("kind")); ok {
-		f.kind = q.Get("kind")
+	f := catalogFilter{q: cleanQuery(q.Get("q")), category: q.Get("category"), verified: q.Get("verified") == "1"}
+	switch k := q.Get("kind"); k {
+	case "templates", kindBlocks, "apps", "tools":
+		f.kind = k
 	}
 	var all []mktCard
-	cats, tags := map[string]bool{}, map[string]bool{}
+	cats := map[string]bool{}
 	for _, it := range s.allItems() {
 		c := s.mktCardOf(it)
 		all = append(all, c)
 		if c.Category != "" {
 			cats[c.Category] = true
 		}
-		for _, t := range c.Tags {
-			tags[t] = true
-		}
 	}
 	if !cats[f.category] {
 		f.category = ""
 	}
-	if !tags[f.tag] {
-		f.tag = ""
-	}
-	v := &catalogView{Query: f.q, Kind: f.kind, Category: f.category, Tag: f.tag, Verified: f.verified, Total: len(all), SelfHost: selfHostURL,
-		AllHref: "/marketplace"}
-	v.Filtered = f.kind != "" || f.category != "" || f.tag != "" || f.verified || f.q != ""
+	v := &catalogView{Query: f.q, Kind: f.kind, Section: f.section(), Category: f.category, Verified: f.verified, Total: len(all),
+		AllHref: catalogFilter{kind: f.kind}.href()}
+	v.Filtered = f.category != "" || f.verified || f.q != ""
 	for _, c := range all {
 		if f.matches(c, "") {
 			v.Cards = append(v.Cards, c)
 		}
 	}
 	// Each facet counts what the other filters leave.
-	allKinds := f
-	allKinds.kind = ""
-	v.Kinds = append(v.Kinds, facet{Label: "Everything", Href: allKinds.href(), Active: f.kind == ""})
-	for _, k := range mktKinds {
+	count := func(g catalogFilter) int {
 		n := 0
 		for _, c := range all {
-			if c.Kind == k.slug && f.matches(c, "kind") {
+			if g.matches(c, "") {
 				n++
 			}
 		}
+		return n
+	}
+	for _, k := range []struct{ kind, label string }{{"templates", "Templates"}, {kindBlocks, "Building blocks"}} {
 		g := f
-		g.kind = k.slug
-		v.Kinds = append(v.Kinds, facet{Label: k.label, Value: k.slug, Count: n, Href: g.href(), Active: f.kind == k.slug})
-		v.Kinds[0].Count += n
+		g.kind = k.kind
+		v.Kinds = append(v.Kinds, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: v.Section == k.kind})
+	}
+	if v.Section == kindBlocks {
+		for _, k := range []struct{ kind, label string }{{kindBlocks, "All building blocks"}, {"apps", "Apps"}, {"tools", "Platform tools"}} {
+			g := f
+			g.kind = k.kind
+			active := f.kind == k.kind
+			if k.kind == kindBlocks && f.kind != "apps" && f.kind != "tools" {
+				active = true
+			}
+			v.Sub = append(v.Sub, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: active})
+		}
 	}
 	names := make([]string, 0, len(cats))
 	for c := range cats {
@@ -382,6 +427,9 @@ func (s *Server) catalogOf(r *http.Request) *catalogView {
 				n++
 			}
 		}
+		if n == 0 && f.category != cat {
+			continue // nothing of this category in this section
+		}
 		g := f
 		if f.category == cat {
 			g.category = "" // a second click takes the filter off
@@ -390,37 +438,11 @@ func (s *Server) catalogOf(r *http.Request) *catalogView {
 		}
 		v.Categories = append(v.Categories, facet{Label: categoryLabel(cat), Value: cat, Count: n, Href: g.href(), Active: f.category == cat})
 	}
-	tagNames := make([]string, 0, len(tags))
-	for t := range tags {
-		tagNames = append(tagNames, t)
-	}
-	sort.Strings(tagNames)
-	for _, tag := range tagNames {
-		n := 0
-		for _, c := range all {
-			if slices.Contains(c.Tags, tag) && f.matches(c, "tag") {
-				n++
-			}
-		}
-		g := f
-		if f.tag == tag {
-			g.tag = ""
-		} else {
-			g.tag = tag
-		}
-		v.Tags = append(v.Tags, facet{Label: tag, Value: tag, Count: n, Href: g.href(), Active: f.tag == tag})
-	}
 	g := f
 	g.verified = !f.verified
 	vf := f
 	vf.verified = true
-	n := 0
-	for _, c := range all {
-		if vf.matches(c, "") {
-			n++
-		}
-	}
-	v.VerifiedF = facet{Label: "Verified only", Count: n, Href: g.href(), Active: f.verified}
+	v.VerifiedF = facet{Label: "Verified only", Count: count(vf), Href: g.href(), Active: f.verified}
 	return v
 }
 
@@ -439,7 +461,7 @@ func categoryLabel(c string) string {
 func (s *Server) marketplacePage(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	p := page{Title: "Marketplace", Market: s.catalogOf(r), Wide: true, OwnHead: true, Next: "/marketplace",
-		Description: "Templates, apps and platform tools for Hatchyard, with what each can reach and the AI tools it adds. Browse them all; import one onto your own server.",
+		Description: "Templates and building blocks for Hatchyard: ready-made workspaces, and the apps and platform tools they are made from. Import one into a workspace.",
 		Canonical:   s.publicURL + "/marketplace"}
 	s.publicRender(w, r, st, "marketplace", p)
 }
@@ -468,22 +490,45 @@ type mktItemView struct {
 	KindSlug  string
 	KindLabel string
 	KindOne   string
+	KindWord  string
 	// Mode is "public" (signed out), "member" (signed in, no stack yet
 	// picked) or "stack" (an install's own marketplace).
 	Mode       string
 	PublicHref string
 	ImportHref string
 	BackHref   string
-	SelfHost   string
-	Tools      toolsView
-	UseWhen    string
-	Tags       []string
-	Setup      []setupFact
-	SetupMode  string // Automatic, Manual or None
-	Inputs     []inputFact
-	Bundle     *bundleFacts
-	Scan       *imageScan
-	ScanOf     string
+	// DocsHref is the item's generated doc on GitHub: everything the page
+	// leaves out.
+	DocsHref string
+	Tools    toolsView
+	// Get is "What you get" for an app or a platform tool: one row per
+	// part, in one plain sentence. A template's is split: Parts are its
+	// own (the starter repository, the app built from it), Blocks are the
+	// building blocks it uses, each with its own page.
+	Get    []getRow
+	Parts  []getRow
+	Blocks []getRow
+	// SetupLines are the page's Setup section: at most three short lines.
+	SetupLines []string
+	// The rest is for the doc only (marketdocs.go).
+	UseWhen   string
+	Tags      []string
+	Setup     []setupFact
+	SetupMode string // Automatic, Manual or None
+	Inputs    []inputFact
+	Bundle    *bundleFacts
+	Scan      *imageScan
+	ScanOf    string
+}
+
+// getRow is one part of what an item gives you.
+type getRow struct {
+	Icon  string
+	Title string
+	Href  string
+	Text  string
+	// Tool is set for a platform tool: its bundle name.
+	Tool string
 }
 
 type setupFact struct {
@@ -521,8 +566,8 @@ type linkRow struct {
 
 // mktItemOf fills the public parts of an item's page.
 func (s *Server) mktItemOf(it marketItem, v *itemView) {
-	mv := &mktItemView{KindSlug: kindSlug(it.Kind()), KindLabel: kindLabel(it.Kind()), KindOne: kindOne(it.Kind()), PublicHref: publicHref(it), SelfHost: selfHostURL,
-		Tools: s.itemTools(it)}
+	mv := &mktItemView{KindSlug: kindSlug(it.Kind()), KindLabel: kindLabel(it.Kind()), KindOne: kindOne(it.Kind()), KindWord: kindWord(it.Kind()),
+		PublicHref: publicHref(it), DocsHref: docsHref(it), Tools: s.itemTools(it)}
 	mv.UseWhen, mv.Tags = guideOf(it)
 	switch x := it.(type) {
 	case templateItem:
@@ -609,7 +654,176 @@ func (s *Server) mktItemOf(it marketItem, v *itemView) {
 			}
 		}
 	}
+	if ti, ok := it.(templateItem); ok {
+		mv.Parts, mv.Blocks = s.templateRowsOf(ti, v)
+	} else {
+		mv.Get = getRowsOf(it, v)
+	}
+	mv.SetupLines = setupLinesOf(it, v, mv)
 	v.Mkt = mv
+}
+
+// getRowsOf is "What you get": each part with one plain sentence. A part
+// that runs from a recipe says what the recipe is; the item itself and the
+// other parts say what they are in their note.
+func getRowsOf(it marketItem, v *itemView) []getRow {
+	var out []getRow
+	for i, c := range it.Components() {
+		r := getRow{Title: c.Title}
+		if i < len(v.Components) {
+			r.Icon, r.Href = v.Components[i].Icon, v.Components[i].Href
+		}
+		self := i == 0 && it.Kind() != kindTemplate
+		switch {
+		case c.Recipe != nil && !self:
+			r.Text = firstSentence(c.Recipe.Summary)
+		case c.Note != "":
+			r.Text = firstSentence(c.Note)
+		default:
+			r.Text = "The app itself, in its own space in your workspace."
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// templateRowsOf is a template's "What you get": its own parts, then the
+// building blocks it uses (its recipes and the platform tools it needs),
+// each linking to its own page.
+func (s *Server) templateRowsOf(ti templateItem, v *itemView) (parts, blocks []getRow) {
+	for i, c := range ti.Components() {
+		r := getRow{Title: c.Title}
+		if i < len(v.Components) {
+			r.Icon, r.Href = v.Components[i].Icon, v.Components[i].Href
+		}
+		if c.Recipe != nil {
+			r.Text = firstSentence(c.Recipe.Summary)
+			blocks = append(blocks, r)
+			continue
+		}
+		r.Text, r.Href = firstSentence(c.Note), ""
+		parts = append(parts, r)
+	}
+	for _, n := range ti.t.NeedsPlatform {
+		r := getRow{Title: platformTitle(n), Tool: n, Href: "/marketplace/tools/" + url.PathEscape(n)}
+		if m, _, err := s.catalog.Get(n); err == nil {
+			r.Text = firstSentence(m.Summary)
+			r.Icon = s.listingInfoOf(m.Listing, "tools/"+n+"/", false).Icon
+		}
+		blocks = append(blocks, r)
+	}
+	return parts, blocks
+}
+
+// setupLinesOf is the page's Setup section: how first-run setup happens,
+// what installing asks for, and for a template that missing platform tools
+// come first. Nothing else.
+func setupLinesOf(it marketItem, v *itemView, mv *mktItemView) []string {
+	var lines, asks []string
+	switch x := it.(type) {
+	case templateItem:
+		lines = append(lines, "Automatic: Hatchyard pushes the starter code to your Gitea, builds it and deploys it.")
+		asks = append(asks, "a name")
+		for _, in := range mv.Inputs {
+			asks = append(asks, askText(in.Name, in.Default))
+		}
+		if len(x.t.Credentials) > 0 {
+			asks = append(asks, "which of your team's credentials to use")
+		}
+	case recipeItem:
+		switch mv.SetupMode {
+		case "Automatic":
+			l := "Automatic: Hatchyard does the first-run setup."
+			if x.rec.Bootstrap.HasLogin() {
+				l = "Automatic: Hatchyard does the first-run setup and shows you the admin login once."
+			}
+			lines = append(lines, l)
+		case "Manual":
+			lines = append(lines, "Manual: you finish the app's own setup page, then publish it from the console.")
+		default:
+			lines = append(lines, "Nothing to set up: it is ready when it starts.")
+		}
+		asks = append(asks, "a name", "a size")
+		for _, k := range x.rec.ConfigOrder {
+			c := x.rec.Config[k]
+			def := ""
+			if c.Default != nil && !c.Secret {
+				def = *c.Default
+			}
+			asks = append(asks, askText(inputLabel(k), def))
+		}
+		for _, c := range v.CredNeeds {
+			a := "which " + c.Title + " to use"
+			if c.Optional {
+				a += " (optional)"
+			}
+			asks = append(asks, a)
+		}
+	case bundleItem:
+		if mv.SetupMode == "Automatic" {
+			lines = append(lines, "Automatic: a setup job makes the accounts and keys the gateway needs.")
+		} else {
+			lines = append(lines, "Nothing to set up: it is ready when it starts.")
+		}
+		if mv.Bundle != nil {
+			for _, k := range mv.Bundle.SetKeys {
+				asks = append(asks, askText(inputLabel(k), ""))
+			}
+		}
+	default:
+		switch mv.SetupMode {
+		case "Automatic":
+			lines = append(lines, "Automatic: Hatchyard does the first-run setup.")
+		case "Manual":
+			lines = append(lines, "Manual: you finish the first-run setup yourself.")
+		default:
+			lines = append(lines, "Nothing to set up by hand.")
+		}
+	}
+	if len(asks) > 0 {
+		lines = append(lines, "At install it asks for "+joinWords(asks)+".")
+	}
+	if ti, ok := it.(templateItem); ok && len(ti.t.NeedsPlatform) > 0 {
+		lines = append(lines, "Missing platform tools are installed first.")
+	}
+	return lines
+}
+
+// askText is one thing the install form asks for, in lower case, with its
+// default when it has one.
+func askText(label, def string) string {
+	a := strings.ToLower(label)
+	if def != "" {
+		a += " (default " + def + ")"
+	}
+	return a
+}
+
+// joinWords is "a", "a and b" or "a, b and c".
+func joinWords(w []string) string {
+	switch len(w) {
+	case 0:
+		return ""
+	case 1:
+		return w[0]
+	}
+	return strings.Join(w[:len(w)-1], ", ") + " and " + w[len(w)-1]
+}
+
+// firstSentence is the first sentence of a text, on one line, cut at its
+// first full stop, colon or semicolon when what comes before says enough.
+func firstSentence(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	end := len(text)
+	for _, sep := range []string{". ", ": ", "; "} {
+		if i := strings.Index(text, sep); i >= 12 && i < end {
+			end = i
+		}
+	}
+	if end == len(text) {
+		return text
+	}
+	return strings.TrimRight(text[:end], ".") + "."
 }
 
 func setupModeOf(rec *recipes.Recipe) string {
@@ -655,6 +869,7 @@ func (s *Server) marketplaceItem(w http.ResponseWriter, r *http.Request, it mark
 	s.mktItemOf(it, &v)
 	if ti, ok := it.(templateItem); ok {
 		v.Preview = s.publicTemplatePreview(ti)
+		v.Preview.addReadme(v.Mkt.DocsHref)
 	}
 	v.Mkt.Mode = "public"
 	v.Mkt.ImportHref = "/signin?next=" + url.QueryEscape(v.Mkt.PublicHref)

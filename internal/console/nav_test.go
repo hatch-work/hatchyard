@@ -190,24 +190,24 @@ func TestCustomerPagesOfferNoServers(t *testing.T) {
 	}
 }
 
-// A marketplace item has a trail back up and a Back link, inside a stack
-// and on the catalog.
+// A marketplace item has a trail back up and one link back to the
+// marketplace it came from, inside a stack and on the catalog.
 func TestMarketplaceItemHasAWayBack(t *testing.T) {
 	_, a, _, id := marketSetup(t)
-	for _, tc := range []struct{ path, back string }{
-		{"/installs/" + id + "/market/uptime-kuma", "/installs/" + id + "/market"},
-		{"/marketplace/apps/uptime-kuma", "/marketplace"},
+	for _, tc := range []struct{ path, back, label string }{
+		{"/installs/" + id + "/market/uptime-kuma", "/installs/" + id + "/market", "Home box marketplace"},
+		{"/marketplace/apps/uptime-kuma", "/marketplace", "Marketplace"},
 	} {
 		body := a.do("GET", tc.path, nil).Body.String()
 		crumbs := between(body, `<nav class="crumbs" aria-label="Breadcrumb">`, `</nav>`)
 		if crumbs == "" || !strings.Contains(crumbs, `href="`+tc.back+`"`) || !strings.Contains(crumbs, `aria-current="page"`) {
 			t.Errorf("%s: no breadcrumb trail: %q", tc.path, crumbs)
 		}
-		if !strings.Contains(body, `<a class="back" href="`+tc.back+`">`) || !strings.Contains(body, "Back to Marketplace</a>") {
-			t.Errorf("%s: no Back to Marketplace link", tc.path)
+		if !strings.Contains(body, `<a class="back mkt-back" href="`+tc.back+`"><span aria-hidden="true">&larr;</span> `+tc.label+`</a>`) {
+			t.Errorf("%s: no link back to %s", tc.path, tc.label)
 		}
-		if strings.Count(body, `aria-label="Breadcrumb"`) != 1 {
-			t.Errorf("%s: more than one breadcrumb trail", tc.path)
+		if strings.Count(body, `aria-label="Breadcrumb"`) != 1 || strings.Count(body, `class="back`) != 1 {
+			t.Errorf("%s: more than one breadcrumb trail or back link", tc.path)
 		}
 	}
 	// Deeper pages go back to their parent.

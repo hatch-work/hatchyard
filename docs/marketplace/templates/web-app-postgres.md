@@ -1,0 +1,1958 @@
+# Web app with a database
+
+<!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
+     HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
+
+A small web app backed by its own PostgreSQL database, with its code in Git, a build and scan on every change, and blue/green releases to a public address.
+
+**Use this when** A web app that keeps its data in its own PostgreSQL database.
+
+- Kind: Template
+- Publisher: [Hatch Work](https://github.com/hatch-work)
+- Verified: yes
+- Category: Web app
+- Tags: web-app, database, build-step, blue-green
+
+## What you get
+
+Parts of this template:
+
+- **Starter repository**: The starter code, pushed to your Gitea.
+- **Your app**: Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space.
+
+Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
+
+- [PostgreSQL](../apps/postgres.md): The PostgreSQL database, for apps that require one.
+- [Gitea](../tools/gitea.md): Git hosting with pull requests, issues and a package registry.
+- [Jenkins](../tools/jenkins.md): Builds and checks the code in your Gitea.
+- [ArgoCD](../tools/argocd.md): Deploys your applications to the cluster from Git.
+- [Argo Rollouts](../tools/rollouts.md): Blue/green releases for your applications.
+
+## Setup
+
+Automatic: Hatchyard does the first-run setup.
+
+- **Starter code**: Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed.
+- **Platform tools**: Gitea, Jenkins, ArgoCD, Argo Rollouts are installed first if the workspace does not have them yet.
+- **PostgreSQL**: No first-run setup: it is ready when it starts.
+
+Asked at install:
+
+- **Site title**: The title on the page. Default: `Guest book`.
+
+## What it can access
+
+Worked out from the template, not taken from the publisher's word.
+
+- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed.; PostgreSQL (database): Its own copy for this install, not shared, removed with it.; Your app (app): Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space. It gets a public address.
+- **Your credentials**: none. It asks for no keys or passwords of yours.
+- **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
+- **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
+- **Data it keeps**: your code: in its own repository in your Gitea; PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store).
+- **AI tools**: 57 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+
+## Security
+
+Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It runs the project's own image, pinned by digest, as its own non-root user.
+
+- **PostgreSQL**: `docker.io/library/postgres:17.12`, pinned by digest `sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 999; read-only filesystem.
+- **Your code**: every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.
+- **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
+
+## Tools your AI gets
+
+57 tools: 28 read, 29 write.
+
+Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
+
+Least privilege: the key Hatchyard makes to set Web app with a database up may only `argocd:deploy`, `argocd:read`, `gitea:read`, `gitea:write`, and it stops working within 2 hours. Each group below says whether that key holds its right.
+
+### Gitea read (read)
+
+Needs the right `gitea:read`. 19 tools. The template's own key holds this right.
+
+#### `gitea.repo_get`
+
+Get a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_search`
+
+Search for repositories
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `archived` | boolean | optional | show only archived, non-archived or all repositories (defaults to all) |
+| `exclusive` | boolean | optional | if \`uid\` is given, search only for repos that the user owns |
+| `includeDesc` | boolean | optional | include search of keyword within repository description |
+| `is_private` | boolean | optional | show only pubic, private or all repositories (defaults to all) |
+| `limit` | integer | optional | page size of results |
+| `mode` | string | optional | type of repository to search for. Supported values are "fork", "source", "mirror" and "collaborative" |
+| `order` | string | optional | sort order, either "asc" (ascending) or "desc" (descending). Default is "asc", ignored if "sort" is not specified. |
+| `page` | integer | optional | page number of results to return (1-based) |
+| `priority_owner_id` | integer (int64) | optional | repo owner to prioritize in the results |
+| `private` | boolean | optional | include private repositories this user has access to (defaults to true) |
+| `q` | string | optional | keyword |
+| `sort` | string | optional | sort repos by attribute. Supported values are "alpha", "created", "updated", "size", and "id". Default is "alpha" |
+| `starredBy` | integer (int64) | optional | search only for repos that the user with the given id has starred |
+| `team_id` | integer (int64) | optional | search only for repos that belong to the given team id |
+| `template` | boolean | optional | include template repositories this user has access to (defaults to true) |
+| `topic` | boolean | optional | Limit search to repositories with keyword as topic |
+| `uid` | integer (int64) | optional | search only for repos that the user with the given id owns or contributes to |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_search",
+    "arguments": {
+      "archived": false,
+      "exclusive": false,
+      "includeDesc": false,
+      "is_private": false,
+      "limit": 1,
+      "mode": "<mode>",
+      "order": "<order>",
+      "page": 1,
+      "priority_owner_id": 1,
+      "private": false,
+      "q": "<q>",
+      "sort": "<sort>",
+      "starredBy": 1,
+      "team_id": 1,
+      "template": false,
+      "topic": false,
+      "uid": 1
+    }
+  }
+}
+```
+
+#### `gitea.org_list_repos`
+
+List an organization's repos
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `org` | string | required | name of the organization |
+| `limit` | integer | optional | page size of results |
+| `page` | integer | optional | page number of results to return (1-based) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.org_list_repos",
+    "arguments": {
+      "org": "<org>",
+      "limit": 1,
+      "page": 1
+    }
+  }
+}
+```
+
+#### `gitea.repo_list_branches`
+
+List a repository's branches
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `limit` | integer | optional | page size of results |
+| `page` | integer | optional | page number of results to return (1-based) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_list_branches",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "limit": 1,
+      "page": 1
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_contents`
+
+Gets the metadata and contents (if a file) of an entry in a repository, or a list of entries if a dir
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `filepath` | string | required | path of the dir, file, symlink or submodule in the repo |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `ref` | string | optional | The name of the commit/branch/tag. Default the repository’s default branch (usually master) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_contents",
+    "arguments": {
+      "filepath": "<filepath>",
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "ref": "<ref>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_list_pull_requests`
+
+List a repo's pull requests
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `labels` | array of integer (int64) | optional | Label IDs |
+| `limit` | integer | optional | page size of results |
+| `milestone` | integer (int64) | optional | ID of the milestone |
+| `page` | integer | optional | page number of results to return (1-based) |
+| `sort` | one of oldest, recentupdate, leastupdate, mostcomment, leastcomment, priority | optional | Type of sort |
+| `state` | one of closed, open, all | optional | State of pull request: open or closed (optional) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_list_pull_requests",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "labels": [1],
+      "limit": 1,
+      "milestone": 1,
+      "page": 1,
+      "sort": "oldest",
+      "state": "closed"
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_pull_request`
+
+Get a pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request to get |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_pull_request",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.issue_list_issues`
+
+List a repository's issues
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `assigned_by` | string | optional | Only show items for which the given user is assigned |
+| `before` | string (date-time) | optional | Only show items updated before the given time. This is a timestamp in RFC 3339 format |
+| `created_by` | string | optional | Only show items which were created by the given user |
+| `labels` | string | optional | comma separated list of labels. Fetch only issues that have any of this labels. Non existent labels are discarded |
+| `limit` | integer | optional | page size of results |
+| `mentioned_by` | string | optional | Only show items in which the given user was mentioned |
+| `milestones` | string | optional | comma separated list of milestone names or ids. It uses names and fall back to ids. Fetch only issues that have any of this milestones. Non existent milestones are discarded |
+| `page` | integer | optional | page number of results to return (1-based) |
+| `q` | string | optional | search string |
+| `since` | string (date-time) | optional | Only show items updated after the given time. This is a timestamp in RFC 3339 format |
+| `state` | one of closed, open, all | optional | whether issue is open or closed |
+| `type` | one of issues, pulls | optional | filter by type (issues / pulls) if set |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.issue_list_issues",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "assigned_by": "<assigned_by>",
+      "before": "<before>",
+      "created_by": "<created_by>",
+      "labels": "<labels>",
+      "limit": 1,
+      "mentioned_by": "<mentioned_by>",
+      "milestones": "<milestones>",
+      "page": 1,
+      "q": "<q>",
+      "since": "<since>",
+      "state": "closed",
+      "type": "issues"
+    }
+  }
+}
+```
+
+#### `gitea.issue_get_issue`
+
+Get an issue
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the issue to get |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.issue_get_issue",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_contents_list`
+
+Gets the metadata of all the entries of the root dir
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `ref` | string | optional | The name of the commit/branch/tag. Default the repository’s default branch (usually master) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_contents_list",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "ref": "<ref>"
+    }
+  }
+}
+```
+
+#### `gitea.get_tree`
+
+Gets the tree of a repository.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `sha` | string | required | sha of the commit |
+| `page` | integer | optional | page number; the 'truncated' field in the response will be true if there are still more items after this page, false if the last page |
+| `per_page` | integer | optional | number of items per page |
+| `recursive` | boolean | optional | show all directories and files |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.get_tree",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "sha": "<sha>",
+      "page": 1,
+      "per_page": 1,
+      "recursive": false
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_raw_file`
+
+Get a file from a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `filepath` | string | required | filepath of the file to get |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `ref` | string | optional | The name of the commit/branch/tag. Default the repository’s default branch (usually master) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_raw_file",
+    "arguments": {
+      "filepath": "<filepath>",
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "ref": "<ref>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_all_commits`
+
+Get a list of all commits from a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `files` | boolean | optional | include a list of affected files for every commit (disable for speedup, default 'true') |
+| `limit` | integer | optional | page size of results (ignored if used with 'path') |
+| `not` | string | optional | commits that match the given specifier will not be listed. |
+| `page` | integer | optional | page number of results to return (1-based) |
+| `path` | string | optional | filepath of a file/dir |
+| `sha` | string | optional | SHA or branch to start listing commits from (usually 'master') |
+| `stat` | boolean | optional | include diff stats for every commit (disable for speedup, default 'true') |
+| `verification` | boolean | optional | include verification for every commit (disable for speedup, default 'true') |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_all_commits",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "files": false,
+      "limit": 1,
+      "not": "<not>",
+      "page": 1,
+      "path": "<path>",
+      "sha": "<sha>",
+      "stat": false,
+      "verification": false
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_single_commit`
+
+Get a single commit from a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `sha` | string | required | a git ref or commit sha |
+| `files` | boolean | optional | include a list of affected files for every commit (disable for speedup, default 'true') |
+| `stat` | boolean | optional | include diff stats for every commit (disable for speedup, default 'true') |
+| `verification` | boolean | optional | include verification for every commit (disable for speedup, default 'true') |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_single_commit",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "sha": "<sha>",
+      "files": false,
+      "stat": false,
+      "verification": false
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_branch`
+
+Retrieve a specific branch from a repository, including its effective branch protection
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch` | string | required | branch to get |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_branch",
+    "arguments": {
+      "branch": "<branch>",
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.list_forks`
+
+List a repository's forks
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `limit` | integer | optional | page size of results |
+| `page` | integer | optional | page number of results to return (1-based) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.list_forks",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "limit": 1,
+      "page": 1
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_pull_request_files`
+
+Get changed files for a pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request to get |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `limit` | integer | optional | page size of results |
+| `page` | integer | optional | page number of results to return (1-based) |
+| `skip-to` | string | optional | skip to given file |
+| `whitespace` | one of ignore-all, ignore-change, ignore-eol, show-all | optional | whitespace behavior |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_pull_request_files",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "limit": 1,
+      "page": 1,
+      "skip-to": "<skip-to>",
+      "whitespace": "ignore-all"
+    }
+  }
+}
+```
+
+#### `gitea.repo_list_pull_reviews`
+
+List all reviews for a pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `limit` | integer | optional | page size of results |
+| `page` | integer | optional | page number of results to return (1-based) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_list_pull_reviews",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "limit": 1,
+      "page": 1
+    }
+  }
+}
+```
+
+#### `gitea.repo_get_combined_status_by_ref`
+
+Get a commit's combined status, by branch/tag/commit reference
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `ref` | string | required | name of branch/tag/commit |
+| `repo` | string | required | name of the repo |
+| `limit` | integer | optional | page size of results |
+| `page` | integer | optional | page number of results to return (1-based) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_get_combined_status_by_ref",
+    "arguments": {
+      "owner": "<owner>",
+      "ref": "<ref>",
+      "repo": "<repo>",
+      "limit": 1,
+      "page": 1
+    }
+  }
+}
+```
+
+### Gitea write (write)
+
+Needs the right `gitea:write`. 14 tools. The template's own key holds this right.
+
+#### `gitea.create_org_repo`
+
+Create a repository in an organization
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `org` | string | required | name of organization |
+| `body` | object | optional | CreateRepoOption options when creating repository |
+| `body.name` | string | required | Name of the repository to create |
+| `body.auto_init` | boolean | optional | Whether the repository should be auto-initialized? |
+| `body.default_branch` | string | optional | DefaultBranch of the repository (used when initializes and in template) |
+| `body.description` | string | optional | Description of the repository to create |
+| `body.gitignores` | string | optional | Gitignores to use |
+| `body.issue_labels` | string | optional | Label-Set to use |
+| `body.license` | string | optional | License to use |
+| `body.object_format_name` | one of sha1, sha256 | optional | ObjectFormatName of the underlying git repository |
+| `body.private` | boolean | optional | Whether the repository is private |
+| `body.readme` | string | optional | Readme of the repository to create |
+| `body.template` | boolean | optional | Whether the repository is template |
+| `body.trust_model` | one of default, collaborator, committer, collaboratorcommitter | optional | TrustModel of the repository |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.create_org_repo",
+    "arguments": {
+      "org": "<org>",
+      "body": {
+        "name": "<name>",
+        "auto_init": false,
+        "default_branch": "<default_branch>",
+        "description": "<description>",
+        "gitignores": "<gitignores>",
+        "issue_labels": "<issue_labels>",
+        "license": "<license>",
+        "object_format_name": "sha1",
+        "private": false,
+        "readme": "<readme>",
+        "template": false,
+        "trust_model": "default"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.create_current_user_repo`
+
+Create a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | optional | CreateRepoOption options when creating repository |
+| `body.name` | string | required | Name of the repository to create |
+| `body.auto_init` | boolean | optional | Whether the repository should be auto-initialized? |
+| `body.default_branch` | string | optional | DefaultBranch of the repository (used when initializes and in template) |
+| `body.description` | string | optional | Description of the repository to create |
+| `body.gitignores` | string | optional | Gitignores to use |
+| `body.issue_labels` | string | optional | Label-Set to use |
+| `body.license` | string | optional | License to use |
+| `body.object_format_name` | one of sha1, sha256 | optional | ObjectFormatName of the underlying git repository |
+| `body.private` | boolean | optional | Whether the repository is private |
+| `body.readme` | string | optional | Readme of the repository to create |
+| `body.template` | boolean | optional | Whether the repository is template |
+| `body.trust_model` | one of default, collaborator, committer, collaboratorcommitter | optional | TrustModel of the repository |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.create_current_user_repo",
+    "arguments": {
+      "body": {
+        "name": "<name>",
+        "auto_init": false,
+        "default_branch": "<default_branch>",
+        "description": "<description>",
+        "gitignores": "<gitignores>",
+        "issue_labels": "<issue_labels>",
+        "license": "<license>",
+        "object_format_name": "sha1",
+        "private": false,
+        "readme": "<readme>",
+        "template": false,
+        "trust_model": "default"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_create_file`
+
+Create a file in a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | required | CreateFileOptions options for creating files Note: \`author\` and \`committer\` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used) |
+| `body.content` | string | required | content must be base64 encoded |
+| `body.author` | object | optional | Identity for a person's identity like an author or committer |
+| `body.branch` | string | optional | branch (optional) to base this file from. if not given, the default branch is used |
+| `body.committer` | object | optional | Identity for a person's identity like an author or committer |
+| `body.dates` | object | optional | CommitDateOptions store dates for GIT\_AUTHOR\_DATE and GIT\_COMMITTER\_DATE |
+| `body.message` | string | optional | message (optional) for the commit of this file. if not supplied, a default message will be used |
+| `body.new_branch` | string | optional | new\_branch (optional) will make a new branch from \`branch\` before creating the file |
+| `body.signoff` | boolean | optional | Add a Signed-off-by trailer by the committer at the end of the commit log message. |
+| `filepath` | string | required | path of the file to create |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_create_file",
+    "arguments": {
+      "body": {
+        "content": "<content>",
+        "author": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "branch": "<branch>",
+        "committer": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "dates": {
+          "author": "<author>",
+          "committer": "<committer>"
+        },
+        "message": "<message>",
+        "new_branch": "<new_branch>",
+        "signoff": false
+      },
+      "filepath": "<filepath>",
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_update_file`
+
+Update a file in a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | required | UpdateFileOptions options for updating files Note: \`author\` and \`committer\` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used) |
+| `body.content` | string | required | content must be base64 encoded |
+| `body.sha` | string | required | sha is the SHA for the file that already exists |
+| `body.author` | object | optional | Identity for a person's identity like an author or committer |
+| `body.branch` | string | optional | branch (optional) to base this file from. if not given, the default branch is used |
+| `body.committer` | object | optional | Identity for a person's identity like an author or committer |
+| `body.dates` | object | optional | CommitDateOptions store dates for GIT\_AUTHOR\_DATE and GIT\_COMMITTER\_DATE |
+| `body.from_path` | string | optional | from\_path (optional) is the path of the original file which will be moved/renamed to the path in the URL |
+| `body.message` | string | optional | message (optional) for the commit of this file. if not supplied, a default message will be used |
+| `body.new_branch` | string | optional | new\_branch (optional) will make a new branch from \`branch\` before creating the file |
+| `body.signoff` | boolean | optional | Add a Signed-off-by trailer by the committer at the end of the commit log message. |
+| `filepath` | string | required | path of the file to update |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_update_file",
+    "arguments": {
+      "body": {
+        "content": "<content>",
+        "sha": "<sha>",
+        "author": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "branch": "<branch>",
+        "committer": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "dates": {
+          "author": "<author>",
+          "committer": "<committer>"
+        },
+        "from_path": "<from_path>",
+        "message": "<message>",
+        "new_branch": "<new_branch>",
+        "signoff": false
+      },
+      "filepath": "<filepath>",
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_create_branch`
+
+Create a branch
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | CreateBranchRepoOption options when creating a branch in a repository |
+| `body.new_branch_name` | string | required | Name of the branch to create |
+| `body.old_branch_name` | string | optional | Deprecated: true Name of the old branch to create from |
+| `body.old_ref_name` | string | optional | Name of the old branch/tag/commit to create from |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_create_branch",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "new_branch_name": "<new_branch_name>",
+        "old_branch_name": "<old_branch_name>",
+        "old_ref_name": "<old_ref_name>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_create_pull_request`
+
+Create a pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | CreatePullRequestOption options when creating a pull request |
+| `body.assignee` | string | optional |  |
+| `body.assignees` | array of string | optional |  |
+| `body.base` | string | optional |  |
+| `body.body` | string | optional |  |
+| `body.due_date` | string (date-time) | optional |  |
+| `body.head` | string | optional |  |
+| `body.labels` | array of integer (int64) | optional |  |
+| `body.milestone` | integer (int64) | optional |  |
+| `body.title` | string | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_create_pull_request",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "assignee": "<assignee>",
+        "assignees": ["<assignees>"],
+        "base": "<base>",
+        "body": "<body>",
+        "due_date": "<due_date>",
+        "head": "<head>",
+        "labels": [1],
+        "milestone": 1,
+        "title": "<title>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_merge_pull_request`
+
+Merge a pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request to merge |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | MergePullRequestForm form for merging Pull Request |
+| `body.Do` | one of merge, rebase, rebase-merge, squash, fast-forward-only, manually-merged | required |  |
+| `body.MergeCommitID` | string | optional |  |
+| `body.MergeMessageField` | string | optional |  |
+| `body.MergeTitleField` | string | optional |  |
+| `body.delete_branch_after_merge` | boolean | optional |  |
+| `body.force_merge` | boolean | optional |  |
+| `body.head_commit_id` | string | optional |  |
+| `body.merge_when_checks_succeed` | boolean | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_merge_pull_request",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "Do": "merge",
+        "MergeCommitID": "<MergeCommitID>",
+        "MergeMessageField": "<MergeMessageField>",
+        "MergeTitleField": "<MergeTitleField>",
+        "delete_branch_after_merge": false,
+        "force_merge": false,
+        "head_commit_id": "<head_commit_id>",
+        "merge_when_checks_succeed": false
+      }
+    }
+  }
+}
+```
+
+#### `gitea.issue_create_issue`
+
+Create an issue. If using deadline only the date will be taken into account, and time of day ignored.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | CreateIssueOption options to create one issue |
+| `body.title` | string | required |  |
+| `body.assignee` | string | optional | deprecated |
+| `body.assignees` | array of string | optional |  |
+| `body.body` | string | optional |  |
+| `body.closed` | boolean | optional |  |
+| `body.due_date` | string (date-time) | optional |  |
+| `body.labels` | array of integer (int64) | optional | list of label ids |
+| `body.milestone` | integer (int64) | optional | milestone id |
+| `body.ref` | string | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.issue_create_issue",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "title": "<title>",
+        "assignee": "<assignee>",
+        "assignees": ["<assignees>"],
+        "body": "<body>",
+        "closed": false,
+        "due_date": "<due_date>",
+        "labels": [1],
+        "milestone": 1,
+        "ref": "<ref>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.issue_create_comment`
+
+Add a comment to an issue
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the issue |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | CreateIssueCommentOption options for creating a comment on an issue |
+| `body.body` | string | required |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.issue_create_comment",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "body": "<body>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_change_files`
+
+Modify multiple files in a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | required | ChangeFilesOptions options for creating, updating or deleting multiple files Note: \`author\` and \`committer\` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used) |
+| `body.files` | array of object | required | list of file operations |
+| `body.author` | object | optional | Identity for a person's identity like an author or committer |
+| `body.branch` | string | optional | branch (optional) to base this file from. if not given, the default branch is used |
+| `body.committer` | object | optional | Identity for a person's identity like an author or committer |
+| `body.dates` | object | optional | CommitDateOptions store dates for GIT\_AUTHOR\_DATE and GIT\_COMMITTER\_DATE |
+| `body.message` | string | optional | message (optional) for the commit of this file. if not supplied, a default message will be used |
+| `body.new_branch` | string | optional | new\_branch (optional) will make a new branch from \`branch\` before creating the file |
+| `body.signoff` | boolean | optional | Add a Signed-off-by trailer by the committer at the end of the commit log message. |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_change_files",
+    "arguments": {
+      "body": {
+        "files": [{}],
+        "author": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "branch": "<branch>",
+        "committer": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "dates": {
+          "author": "<author>",
+          "committer": "<committer>"
+        },
+        "message": "<message>",
+        "new_branch": "<new_branch>",
+        "signoff": false
+      },
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_delete_file`
+
+Delete a file in a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | required | DeleteFileOptions options for deleting files (used for other File structs below) Note: \`author\` and \`committer\` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used) |
+| `body.sha` | string | required | sha is the SHA for the file that already exists |
+| `body.author` | object | optional | Identity for a person's identity like an author or committer |
+| `body.branch` | string | optional | branch (optional) to base this file from. if not given, the default branch is used |
+| `body.committer` | object | optional | Identity for a person's identity like an author or committer |
+| `body.dates` | object | optional | CommitDateOptions store dates for GIT\_AUTHOR\_DATE and GIT\_COMMITTER\_DATE |
+| `body.message` | string | optional | message (optional) for the commit of this file. if not supplied, a default message will be used |
+| `body.new_branch` | string | optional | new\_branch (optional) will make a new branch from \`branch\` before creating the file |
+| `body.signoff` | boolean | optional | Add a Signed-off-by trailer by the committer at the end of the commit log message. |
+| `filepath` | string | required | path of the file to delete |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_delete_file",
+    "arguments": {
+      "body": {
+        "sha": "<sha>",
+        "author": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "branch": "<branch>",
+        "committer": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "dates": {
+          "author": "<author>",
+          "committer": "<committer>"
+        },
+        "message": "<message>",
+        "new_branch": "<new_branch>",
+        "signoff": false
+      },
+      "filepath": "<filepath>",
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.create_fork`
+
+Fork a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo to fork |
+| `repo` | string | required | name of the repo to fork |
+| `body` | object | optional | CreateForkOption options for creating a fork |
+| `body.name` | string | optional | name of the forked repository |
+| `body.organization` | string | optional | organization name, if forking into an organization |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.create_fork",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "name": "<name>",
+        "organization": "<organization>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_create_pull_review`
+
+Create a review to an pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | required | CreatePullReviewOptions are options to create a pull review |
+| `body.body` | string | optional |  |
+| `body.comments` | array of object | optional |  |
+| `body.commit_id` | string | optional |  |
+| `body.event` | string | optional | ReviewStateType review state type |
+| `index` | integer (int64) | required | index of the pull request |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_create_pull_review",
+    "arguments": {
+      "body": {
+        "body": "<body>",
+        "comments": [{}],
+        "commit_id": "<commit_id>",
+        "event": "<event>"
+      },
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_edit_pull_request`
+
+Update a pull request. If using deadline only the date will be taken into account, and time of day ignored.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request to edit |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | EditPullRequestOption options when modify pull request |
+| `body.allow_maintainer_edit` | boolean | optional |  |
+| `body.assignee` | string | optional |  |
+| `body.assignees` | array of string | optional |  |
+| `body.base` | string | optional |  |
+| `body.body` | string | optional |  |
+| `body.due_date` | string (date-time) | optional |  |
+| `body.labels` | array of integer (int64) | optional |  |
+| `body.milestone` | integer (int64) | optional |  |
+| `body.state` | string | optional |  |
+| `body.title` | string | optional |  |
+| `body.unset_due_date` | boolean | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_edit_pull_request",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "allow_maintainer_edit": false,
+        "assignee": "<assignee>",
+        "assignees": ["<assignees>"],
+        "base": "<base>",
+        "body": "<body>",
+        "due_date": "<due_date>",
+        "labels": [1],
+        "milestone": 1,
+        "state": "<state>",
+        "title": "<title>",
+        "unset_due_date": false
+      }
+    }
+  }
+}
+```
+
+### Gitea admin (write)
+
+Needs the right `gitea:admin`. 3 tools. The template's own key does not hold this right.
+
+#### `gitea.org_create`
+
+Create an organization
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | required | CreateOrgOption options for creating an organization |
+| `body.username` | string | required |  |
+| `body.description` | string | optional |  |
+| `body.email` | string | optional |  |
+| `body.full_name` | string | optional |  |
+| `body.location` | string | optional |  |
+| `body.repo_admin_change_team_access` | boolean | optional |  |
+| `body.visibility` | one of public, limited, private | optional | possible values are \`public\` (default), \`limited\` or \`private\` |
+| `body.website` | string | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.org_create",
+    "arguments": {
+      "body": {
+        "username": "<username>",
+        "description": "<description>",
+        "email": "<email>",
+        "full_name": "<full_name>",
+        "location": "<location>",
+        "repo_admin_change_team_access": false,
+        "visibility": "public",
+        "website": "<website>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.admin_create_user`
+
+Create a user
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | optional | CreateUserOption create user options |
+| `body.email` | string (email) | required |  |
+| `body.username` | string | required |  |
+| `body.created_at` | string (date-time) | optional | For explicitly setting the user creation timestamp. Useful when users are migrated from other systems. When omitted, the user's creation timestamp will be set to "now". |
+| `body.full_name` | string | optional |  |
+| `body.login_name` | string | optional |  |
+| `body.must_change_password` | boolean | optional |  |
+| `body.password` | string | optional |  |
+| `body.restricted` | boolean | optional |  |
+| `body.send_notify` | boolean | optional |  |
+| `body.source_id` | integer (int64) | optional |  |
+| `body.visibility` | string | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.admin_create_user",
+    "arguments": {
+      "body": {
+        "email": "<email>",
+        "username": "<username>",
+        "created_at": "<created_at>",
+        "full_name": "<full_name>",
+        "login_name": "<login_name>",
+        "must_change_password": false,
+        "password": "<password>",
+        "restricted": false,
+        "send_notify": false,
+        "source_id": 1,
+        "visibility": "<visibility>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_delete`
+
+Delete a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | required | owner of the repo to delete |
+| `repo` | string | required | name of the repo to delete |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_delete",
+    "arguments": {
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+### Jenkins read (read)
+
+Needs the right `jenkins:read`. 4 tools. The template's own key does not hold this right.
+
+#### `jenkins.jobs_list`
+
+List the jobs Jenkins knows (audit, build) and whether their last run passed.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "jenkins.jobs_list",
+    "arguments": {}
+  }
+}
+```
+
+#### `jenkins.builds_list`
+
+Recent runs of a job, newest first, with their result.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `job` | string | required | The job: audit or build |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "jenkins.builds_list",
+    "arguments": {
+      "job": "<job>"
+    }
+  }
+}
+```
+
+#### `jenkins.build_status`
+
+One run of a job: result, how long it took, and what it was building.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `job` | string | required | The job: audit or build |
+| `number` | integer | required | The run number |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "jenkins.build_status",
+    "arguments": {
+      "job": "<job>",
+      "number": 1
+    }
+  }
+}
+```
+
+#### `jenkins.build_log`
+
+The console output of one run (the gateway returns at most 1 MiB).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `job` | string | required | The job: audit or build |
+| `number` | integer | required | The run number |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "jenkins.build_log",
+    "arguments": {
+      "job": "<job>",
+      "number": 1
+    }
+  }
+}
+```
+
+### Jenkins build (write)
+
+Needs the right `jenkins:build`. 2 tools. The template's own key does not hold this right.
+
+#### `jenkins.build_start`
+
+Start the build job for a commit and return its queue\_id; the build pushes an image, scans it, and hands it to the repository's ArgoCD application (named &lt;org&gt;-&lt;repo&gt;, with dots and underscores as dashes, and created with source\_repo) when the policy allows.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `REF` | string | required | refs/heads/&lt;branch&gt; |
+| `REPO_FULL_NAME` | string | required | org/repo on the Gitea |
+| `SHA` | string | required | The commit, 40 hex characters |
+| `context` | string | optional | The build context, a relative directory inside the repository (default the repository root, or .hatchyard/pipeline.yaml) |
+| `dockerfile` | string | optional | The Dockerfile, a relative path inside the repository (default Dockerfile, or .hatchyard/pipeline.yaml) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "jenkins.build_start",
+    "arguments": {
+      "REF": "<REF>",
+      "REPO_FULL_NAME": "<REPO_FULL_NAME>",
+      "SHA": "<SHA>",
+      "context": "<context>",
+      "dockerfile": "<dockerfile>"
+    }
+  }
+}
+```
+
+#### `jenkins.build_wait`
+
+Wait up to timeout\_seconds (default 50, at most 300) for a started build and return its result, build number and last 50 log lines, or state running, in which case call it again with the same id.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `job` | string | optional | The job, default build; only with number |
+| `number` | integer | optional | A run number to wait for instead of a queue\_id |
+| `queue_id` | integer | optional | The queue\_id that build\_start returned |
+| `timeout_seconds` | integer | optional | Seconds to wait in this call, default 50, at most 300 |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "jenkins.build_wait",
+    "arguments": {
+      "job": "<job>",
+      "number": 1,
+      "queue_id": 1,
+      "timeout_seconds": 1
+    }
+  }
+}
+```
+
+### ArgoCD read (read)
+
+Needs the right `argocd:read`. 3 tools. The template's own key holds this right.
+
+#### `argocd.app_list`
+
+List the applications ArgoCD manages with their sync and health state.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_list",
+    "arguments": {}
+  }
+}
+```
+
+#### `argocd.app_get`
+
+One application in detail: where it deploys from, where to, and whether what runs matches the repository.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_get",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `argocd.app_history`
+
+List an application's past deployments newest first with their ids, revisions and dates, and whether auto-sync is on.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_history",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+### ArgoCD deploy (write)
+
+Needs the right `argocd:deploy`. 7 tools. The template's own key holds this right.
+
+#### `argocd.app_create`
+
+Create an application that deploys a Git repository's manifests (plain YAML or kustomize) into a namespace, in a project whose destinations already allow that namespace (never the default project), with automatic sync on and pruning off.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | A short name, lower-case letters, digits and dashes |
+| `namespace` | string | required | The namespace to deploy into; the project must allow it |
+| `path` | string | required | The folder inside the repository, for example deploy |
+| `project` | string | required | The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace |
+| `repo_url` | string | required | The https Git URL of the repository with the manifests |
+| `revision` | string | optional | Branch or tag, default main |
+| `source_repo` | string | optional | The Gitea repository whose pushes the Jenkins pipeline deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named &lt;org&gt;-&lt;repo&gt; (&lt;org&gt;-&lt;repo&gt;-&lt;component&gt; for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_create",
+    "arguments": {
+      "name": "<name>",
+      "namespace": "<namespace>",
+      "path": "<path>",
+      "project": "<project>",
+      "repo_url": "<repo_url>",
+      "revision": "<revision>",
+      "source_repo": "<source_repo>"
+    }
+  }
+}
+```
+
+#### `argocd.app_sync`
+
+Tell ArgoCD to apply the repository's current state to the cluster now.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_sync",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `argocd.deploy_and_wait`
+
+Sync an application that exists and wait until it is healthy, up to timeout\_seconds (default 50, at most 600); if the state is in progress, call it again with the same arguments. It never creates an application: make one first with app\_create.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+| `timeout_seconds` | integer | optional | Seconds to wait in this call, default 50, at most 600 |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.deploy_and_wait",
+    "arguments": {
+      "name": "<name>",
+      "timeout_seconds": 1
+    }
+  }
+}
+```
+
+#### `argocd.app_rollback`
+
+Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back; within 10 minutes of a switch the old version is still running and takes traffic again at once.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | integer | required | The deployment id from app\_history |
+| `name` | string | required | The application name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_rollback",
+    "arguments": {
+      "id": 1,
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `argocd.app_autosync`
+
+Turn an application's automatic sync on or off; with it on, ArgoCD applies every new commit by itself.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | required | true to turn auto-sync on, false to turn it off |
+| `name` | string | required | The application name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_autosync",
+    "arguments": {
+      "enabled": false,
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `argocd.app_promote`
+
+Promote now: for an application that uses a blue/green Rollout, switch traffic to the new version without waiting for its automatic promotion (ArgoCD's promote-full action on the Rollout).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+| `rollout` | string | optional | The Rollout's name, only needed when the application has more than one |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_promote",
+    "arguments": {
+      "name": "<name>",
+      "rollout": "<rollout>"
+    }
+  }
+}
+```
+
+#### `argocd.app_abort`
+
+Abort a rollout that is in progress: traffic stays on the version that was live and the new version is scaled down. It does nothing once the new version is live; use app\_history and app\_rollback to go back after that.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+| `rollout` | string | optional | The Rollout's name, only needed when the application has more than one |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_abort",
+    "arguments": {
+      "name": "<name>",
+      "rollout": "<rollout>"
+    }
+  }
+}
+```
+
+### ArgoCD admin (write)
+
+Needs the right `argocd:admin`. 1 tool. The template's own key does not hold this right.
+
+#### `argocd.app_delete`
+
+Remove an application from ArgoCD. What it deployed stays in the cluster unless cascade is asked for; with cascade, the application is gone only once what it ran has stopped.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The application name |
+| `cascade` | boolean | optional | Also delete what it deployed (default false) |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "argocd.app_delete",
+    "arguments": {
+      "name": "<name>",
+      "cascade": false
+    }
+  }
+}
+```
+
+### Apps read (read)
+
+Needs the right `apps:read`. 2 tools. The template's own key does not hold this right.
+
+#### `apps.list`
+
+List the apps on this stack: name, recipe, version, size, state and addresses.
+
+No inputs.
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.list",
+    "arguments": {}
+  }
+}
+```
+
+#### `apps.get`
+
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.get",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+### Apps deploy (write)
+
+Needs the right `apps:deploy`. 1 tool. The template's own key does not hold this right.
+
+#### `apps.install`
+
+Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name: lower-case letters, digits and dashes |
+| `recipe` | string | required | The recipe to install, such as uptime-kuma |
+| `config` | object | optional | The recipe's settings, by name |
+| `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.install",
+    "arguments": {
+      "name": "<name>",
+      "recipe": "<recipe>",
+      "config": {},
+      "size": "small"
+    }
+  }
+}
+```
+
+### Apps admin (write)
+
+Needs the right `apps:admin`. 1 tool. The template's own key does not hold this right.
+
+#### `apps.remove`
+
+Remove an app. Its data is kept 7 days unless purge is true.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `purge` | boolean | optional | Delete the app's data at once instead of keeping it 7 days |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.remove",
+    "arguments": {
+      "name": "<name>",
+      "purge": false
+    }
+  }
+}
+```
+
+## Links
+
+- Source code: [https://github.com/hatch-work/hatchyard/tree/main/templates/web-app-postgres/starter](https://github.com/hatch-work/hatchyard/tree/main/templates/web-app-postgres/starter)

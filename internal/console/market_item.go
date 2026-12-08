@@ -430,6 +430,14 @@ func (s *Server) marketItemPage(w http.ResponseWriter, r *http.Request, in *Inst
 	v.Mkt.Mode, v.Mkt.ImportHref, v.Mkt.BackHref = "stack", v.InstallHref, "/installs/"+in.ID+"/market"
 	if ti, ok := it.(templateItem); ok {
 		v.Preview = s.templatePreviewFor(r, in, ti.t)
+		v.Preview.addReadme(v.Mkt.DocsHref)
+		// Inside a workspace, a platform tool is installed from the
+		// workspace's own marketplace.
+		for i, b := range v.Mkt.Blocks {
+			if b.Tool != "" {
+				v.Mkt.Blocks[i].Href = "/installs/" + in.ID + "/market#tool-" + url.PathEscape(b.Tool)
+			}
+		}
 	}
 	p := page{Title: v.Title, Account: st.account, CSRF: st.session.CSRF, Install: &row, Item: &v, CanDeploy: s.canDeploy(r),
 		Wide: true, OwnHead: true}

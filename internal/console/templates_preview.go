@@ -84,7 +84,7 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 			platforms++
 			switch {
 			case !read:
-				n.State, n.Tone = "will be installed if missing", "neutral"
+				n.State, n.Tone = "installed if missing", "neutral"
 			case have[strings.TrimPrefix(n.Key, "platform:")]:
 				n.State, n.Tone = "already here", "ok"
 			default:
@@ -98,6 +98,7 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 			}
 			n.State, n.Tone = "will be created", "warn"
 		}
+		n.Note = templateNote(t, n.Key)
 		n.TitleText = n.tooltip()
 	}
 	title := t.Title
@@ -143,4 +144,28 @@ func (s *Server) catalogToolCounts() map[string]int {
 		counts[n] = toolsViewOf(groups).Total
 	}
 	return counts
+}
+
+// templateNote is the short note a template gives the part drawn under key:
+// a platform tool's from platform_notes, a component's own note.
+func templateNote(t *templates.Template, key string) string {
+	if name, ok := strings.CutPrefix(key, "platform:"); ok {
+		return t.PlatformNotes[name]
+	}
+	if _, as, ok := strings.Cut(key, ":dep:"); ok {
+		for _, c := range t.Components {
+			if !c.Built() && c.Name == as {
+				return c.Note
+			}
+		}
+		return ""
+	}
+	if strings.HasPrefix(key, "app:") {
+		for _, c := range t.Components {
+			if c.Built() {
+				return c.Note
+			}
+		}
+	}
+	return ""
 }

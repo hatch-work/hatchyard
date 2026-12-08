@@ -48,11 +48,13 @@ type toolDoc struct {
 	Name        string // as the AI calls it: bundle.tool
 	Anchor      string
 	Description string
-	Scope       string
-	Grant       string // bundle:scope
-	Write       bool
-	Inputs      []toolInput
-	Example     string
+	// Short is the description's first sentence, for the page's list.
+	Short   string
+	Scope   string
+	Grant   string // bundle:scope
+	Write   bool
+	Inputs  []toolInput
+	Example string
 }
 
 // toolGroup is the tools one right opens.
@@ -164,10 +166,14 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 		names = append(names, sc)
 	}
 	sort.Slice(names, func(i, j int) bool { return scopeLess(names[i], names[j]) })
+	title := platformTitle(name)
+	if name == "apps" {
+		title = "Apps" // the gateway's own tools, for the workspace's apps
+	}
 	placed := map[string]bool{}
 	var out []toolGroup
 	for _, sc := range names {
-		g := toolGroup{Bundle: name, Title: platformTitle(name), Scope: sc, Grant: name + ":" + sc,
+		g := toolGroup{Bundle: name, Title: title, Scope: sc, Grant: name + ":" + sc,
 			Anchor: "tools-" + name + "-" + sc, Write: sc != "read"}
 		g.KeyHas = slices.Contains(keyGrants, g.Grant)
 		for _, tn := range scopes[sc] {
@@ -181,7 +187,7 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 			placed[tn] = true
 			full := name + "." + tn
 			td := toolDoc{Name: full, Anchor: "tool-" + strings.ReplaceAll(full, ".", "-"), Description: d.Description,
-				Scope: sc, Grant: g.Grant, Write: g.Write}
+				Short: firstSentence(d.Description), Scope: sc, Grant: g.Grant, Write: g.Write}
 			td.Inputs = schemaInputs(d.InputSchema)
 			td.Example = exampleCall(full, d.InputSchema)
 			g.Tools = append(g.Tools, td)

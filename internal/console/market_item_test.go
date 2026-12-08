@@ -92,7 +92,9 @@ func TestMarketplaceCardsShowListing(t *testing.T) {
 	}
 }
 
-func TestAppPageSaysWhatItCanAccess(t *testing.T) {
+// An app's page in a workspace says what you get, how it is set up and
+// how to install it; what it can reach is in its doc.
+func TestAppPageSaysWhatYouGet(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	rec := a.do("GET", "/installs/"+id+"/market/open-webui", nil)
 	if rec.Code != http.StatusOK {
@@ -100,32 +102,24 @@ func TestAppPageSaysWhatItCanAccess(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"What it can access", "OpenAI API key", "<code>openai.api_key</code>",
-		`href="/installs/` + id + `/market/postgres">PostgreSQL</a>`, // installs with it
-		"<code>/app/backend/data</code>", "2 GB on small",
-		"Not scanned yet", "Pinned by digest", "sha256:e0dc5a8bf5c7", "Runs as root", "Not verified",
-		"Open WebUI License (BSD-3-Clause with a branding clause)", `href="https://github.com/open-webui/open-webui"`,
-		"/installs/" + id + "/apps/new?recipe=open-webui", "None. It offers your AI no tools.",
+		"What you get", `href="/installs/` + id + `/market/postgres">PostgreSQL</a>`, // installs with it
+		"The PostgreSQL database, for apps that require one.",
+		`href="/installs/` + id + `/apps/new?recipe=open-webui">Install Open WebUI</a>`, "None. It offers your AI no tools.",
+		`href="` + marketDocsBase + `apps/open-webui.md">Docs</a>`, "At install it asks for a name, a size",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the open-webui page lacks %q", want)
 		}
 	}
-	// Postgres: verified, not public, read-only, its own uid.
-	body = a.do("GET", "/installs/"+id+"/market/postgres", nil).Body.String()
-	for _, want := range []string{"badge-verified", "no, only reachable inside the workspace", "Read-only filesystem", "Runs as uid 999",
-		"None. It asks for no keys or passwords of yours.", "has no screen of its own"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the postgres page lacks %q", want)
+	for _, bad := range []string{"What it can access", "Pinned by digest", "/app/backend/data", `href="https://github.com/open-webui/open-webui"`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the open-webui page still has %q", bad)
 		}
 	}
-	if strings.Contains(body, "pill-warn\">Runs as root") {
-		t.Error("postgres shown as root")
-	}
-	// Uptime Kuma: public at its own host prefix.
-	body = a.do("GET", "/installs/"+id+"/market/uptime-kuma", nil).Body.String()
-	if !strings.Contains(body, "<code>status.&lt;your domain&gt;</code>") {
-		t.Error("uptime-kuma's public host is not shown")
+	// Postgres: verified, and no fallback line about screenshots.
+	body = a.do("GET", "/installs/"+id+"/market/postgres", nil).Body.String()
+	if !strings.Contains(body, "badge-verified") || strings.Contains(body, "has no screen of its own") || strings.Contains(body, "No screenshots") {
+		t.Error("the postgres page: no badge, or a screenshot hint")
 	}
 	if rec := a.do("GET", "/installs/"+id+"/market/no-such-app", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown app: %d", rec.Code)
@@ -140,15 +134,19 @@ func TestTemplatePageListsEveryComponent(t *testing.T) {
 	}
 	e.srv.templates = []marketItem{stubTemplate(e.srv)}
 	body := a.do("GET", "/installs/"+id+"/market/templates/website", nil).Body.String()
-	for _, want := range []string{"<strong>Starter repository</strong>", "Starter code in your Gitea.", "Open WebUI", "PostgreSQL",
-		"Commit, fork and deploy through the gateway.", "OpenAI API key", "Template version"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the template page lacks %q", want)
+	got := between(body, `aria-labelledby="get-h"`, `</section>`)
+	for _, want := range []string{"Starter repository", "Starter code in your Gitea.", "Open WebUI", "PostgreSQL"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("What you get lacks %q", want)
 		}
 	}
-	// Both running components get their own security row.
-	if n := strings.Count(body, "Pinned by digest"); n != 2 {
-		t.Errorf("%d image rows, want 2", n)
+	if !strings.Contains(body, "Commit, fork and deploy through the gateway.") {
+		t.Error("the template's tools in words are missing")
+	}
+	for _, bad := range []string{"Template version", "Pinned by digest", "OpenAI API key"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the template page still has %q", bad)
+		}
 	}
 }
 

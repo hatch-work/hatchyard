@@ -131,7 +131,7 @@ func TestTemplatePreviewUnread(t *testing.T) {
 	e := newInstallEnv(t)
 	m := templatePreview(e.srv.tmpls["website"], e.srv.recipes, nil, false, previewCounts)
 	for _, n := range m.Nodes {
-		if n.Kind == "platform" && (n.State != "will be installed if missing" || n.Tone != "neutral") {
+		if n.Kind == "platform" && (n.State != "installed if missing" || n.Tone != "neutral") {
 			t.Errorf("%s: %q %q", n.Name, n.State, n.Tone)
 		}
 	}

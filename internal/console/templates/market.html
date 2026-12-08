@@ -39,7 +39,7 @@
 <h2 id="platform-h">Platform</h2>
 <p class="section-lead">Git hosting, builds and deploys for your own code. Installed once per workspace, shared by every app.</p>
 {{if .BundlesRead}}<div class="app-grid">
-{{range .Tools}}<article class="app-card" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
+{{range .Tools}}<article class="app-card" id="tool-{{.Name}}" data-tool="{{.Name}}" data-state="{{if .Installed}}installed{{else}}not-installed{{end}}">
   <div class="listing-head">
     {{template "appicon" .}}
     <div class="listing-id">

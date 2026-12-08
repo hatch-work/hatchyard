@@ -5,15 +5,14 @@ are plain GET links and one GET form; there is no script. */}}
 <header class="mkt-head">
   <div class="mkt-head-text">
     <p class="mkt-eyebrow">Marketplace</p>
-    <h1>Templates, apps and tools for your own server</h1>
-    <p class="mkt-lead">Everything Hatchyard can set up, with what each part can reach and the tools it gives your AI. Browse freely; import one into a workspace when you are ready.</p>
+    <h1>Templates and building blocks for your workspace</h1>
+    <p class="mkt-lead">Start from a template, a ready-made workspace. Or add building blocks, apps and platform tools, one at a time.</p>
   </div>
   <form class="mkt-search" method="get" action="/marketplace" role="search">
     <label class="sr-only" for="mkt-q">Search the marketplace</label>
     <input id="mkt-q" type="search" name="q" value="{{.Query}}" placeholder="Search by name, purpose or publisher" maxlength="100" autocomplete="off">
     {{if .Kind}}<input type="hidden" name="kind" value="{{.Kind}}">
     {{end}}{{if .Category}}<input type="hidden" name="category" value="{{.Category}}">
-    {{end}}{{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">
     {{end}}{{if .Verified}}<input type="hidden" name="verified" value="1">
     {{end}}<button type="submit" class="btn-secondary">Search</button>
   </form>
@@ -26,17 +25,14 @@ are plain GET links and one GET form; there is no script. */}}
       <ul class="mkt-facets">
         {{range .Kinds}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
         {{end}}</ul>
+      {{if .Sub}}<ul class="mkt-facets mkt-facets-sub" aria-label="Building blocks">
+        {{range .Sub}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
+        {{end}}</ul>{{end}}
     </nav>
-    <nav class="mkt-rail-group" aria-labelledby="f-cat">
+    {{if .Categories}}<nav class="mkt-rail-group" aria-labelledby="f-cat">
       <p class="mkt-rail-h" id="f-cat">Category</p>
       <ul class="mkt-facets">
         {{range .Categories}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
-        {{end}}</ul>
-    </nav>
-    {{if .Tags}}<nav class="mkt-rail-group" aria-labelledby="f-tag">
-      <p class="mkt-rail-h" id="f-tag">Tags</p>
-      <ul class="mkt-facets">
-        {{range .Tags}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
         {{end}}</ul>
     </nav>
     {{end}}<nav class="mkt-rail-group" aria-labelledby="f-trust">
@@ -45,17 +41,13 @@ are plain GET links and one GET form; there is no script. */}}
         {{with .VerifiedF}}<li><a class="mkt-toggle" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span><span class="mkt-box" aria-hidden="true"></span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>{{end}}
       </ul>
     </nav>
-    {{if .Filtered}}<p class="mkt-rail-clear"><a href="/marketplace">Clear search and filters</a></p>{{end}}
-    <div class="mkt-rail-note">
-      <p class="mkt-rail-h">Use with your own server</p>
-      <p>Everything here also runs on a server you install Hatchyard on yourself. <a href="{{.SelfHost}}" rel="noreferrer">Self-host instructions</a></p>
-    </div>
+    {{if .Filtered}}<p class="mkt-rail-clear"><a href="{{.AllHref}}">Clear search and filters</a></p>{{end}}
   </aside>
 
   <section class="mkt-results" aria-labelledby="mkt-results-h">
     <div class="mkt-results-head">
-      <h2 id="mkt-results-h">{{if .Filtered}}{{len .Cards}} of {{.Total}} listings{{else}}All {{.Total}} listings{{end}}</h2>
-      {{if .Query}}<p class="muted">Matching “{{.Query}}”</p>{{end}}
+      <h2 id="mkt-results-h">{{if eq .Section "templates"}}Templates{{else if eq .Section "blocks"}}Building blocks{{else}}Search results{{end}}</h2>
+      <p class="muted">{{if .Query}}{{len .Cards}} matching “{{.Query}}”{{else if eq .Section "templates"}}Ready-made workspaces: starter code, builds, deploys and the parts they need, set up together.{{else if eq .Section "blocks"}}Apps and platform tools. Templates are made from them, and you can add one to a workspace on its own.{{end}}</p>
     </div>
     {{if .Cards}}<ul class="mkt-grid">
       {{range .Cards}}<li><article class="mkt-card" data-kind="{{.Kind}}" data-name="{{.Name}}">
@@ -67,15 +59,12 @@ are plain GET links and one GET form; there is no script. */}}
           </div>
         </div>
         <p class="mkt-card-sum">{{.Summary}}</p>
-        {{if .UseWhen}}<p class="mkt-usewhen"><strong>Use this when</strong> {{.UseWhen}}</p>{{end}}
-        {{if .Tags}}<p class="mkt-tags">{{range .Tags}}<span class="mkt-tag">{{.}}</span>{{end}}</p>{{end}}
-        <p class="listing-tags"><span class="pill pill-plain">{{.KindOne}}</span>{{if and .Category (ne .Category "platform")}}<span class="pill pill-plain">{{.Category}}</span>{{end}}{{if .Version}}<span class="version">v{{.Version}}</span>{{end}}{{if .Root}}<span class="pill pill-warn">Runs as root</span>{{end}}</p>
-        <p class="mkt-card-foot"><span class="mkt-card-tools">{{if .Tools}}{{.Tools}} AI tools{{else}}No AI tools{{end}}</span>{{if .Parts}}<span>{{if eq .Kind "templates"}}Sets up {{len .Parts}} parts{{else}}Brings along {{range $i, $p := .Parts}}{{if $i}}, {{end}}{{$p}}{{end}}{{end}}</span>{{end}}</p>
+        <p class="mkt-card-foot">{{if eq .Kind "templates"}}Template · sets up {{len .Parts}} parts{{else}}{{.KindOne}}{{end}}</p>
       </article></li>
       {{end}}</ul>{{else}}<div class="empty">
       <h2>Nothing matches</h2>
       <p>Try fewer words, or take a filter off.</p>
-      <div class="btn-row"><a class="btn btn-secondary" href="{{.AllHref}}">Show everything</a></div>
+      <div class="btn-row"><a class="btn btn-secondary" href="{{.AllHref}}">Show everything here</a></div>
     </div>{{end}}
   </section>
 </div>

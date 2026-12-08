@@ -76,6 +76,9 @@ type mapNode struct {
 	Name  string
 	Short string // the name cut to fit the box
 	Kind2 string // the small line in the box: "PLATFORM · PUBLIC"
+	// Note, when set, takes the small line's place: a few words a
+	// template says about this part ("your data").
+	Note  string
 	State string
 	Tone  string
 	// Public is true when the part has a public address.
@@ -145,6 +148,36 @@ type stackMap struct {
 	// NoDomain is true when the stack has no domain of its own, so no
 	// addresses are shown.
 	NoDomain bool
+	// Readme, when set, is a note on the canvas that links to the full
+	// guide (a template's generated doc).
+	Readme *mapReadme
+}
+
+// mapReadme is the README note drawn in the top right of a template's map.
+type mapReadme struct {
+	Href                string
+	X, Y, W, H          int
+	NameX, NameY, MemoY int
+}
+
+// addReadme puts the README note in the top right corner, beside the
+// gateway, widening the canvas when the gateway leaves no room.
+func (m *stackMap) addReadme(href string) {
+	const w, h = 132, 50
+	r := &mapReadme{Href: href, W: w, H: h, Y: mapTop}
+	right := 0
+	for _, n := range m.Nodes {
+		if n.Drawn && n.Y < mapTop+h+8 && n.Right > right {
+			right = n.Right
+		}
+	}
+	r.X = m.W - mapMargin/2 - w
+	if r.X < right+24 {
+		r.X = right + 24
+		m.W = r.X + w + mapMargin/2
+	}
+	r.NameX, r.NameY, r.MemoY = r.X+14, r.Y+22, r.Y+39
+	m.Readme = r
 }
 
 // mapInput is everything the map is drawn from, already read from the

@@ -4,6 +4,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -151,29 +152,24 @@ func TestSafeNext(t *testing.T) {
 	}
 }
 
-// Every tool the shipped manifests give the AI is on its bundle's page,
-// with its full name, its right and every input of its schema.
+// Every tool the shipped manifests give the AI is on its bundle's page: its
+// full name as plain text and a one-line description, inside a closed group.
+// The inputs and example calls are in the item's doc, not on the page.
 func TestEveryShippedToolOnItsPage(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.83")
 	total := 0
 	for _, n := range e.srv.catalog.Names() {
-		defs, scopes, err := e.srv.bundleToolDefs(n)
+		_, scopes, err := e.srv.bundleToolDefs(n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		byName := map[string]docTool{}
-		for _, d := range defs {
-			byName[d.Name] = d
-		}
 		body := anon.do("GET", "/marketplace/tools/"+n, nil).Body.String()
-		for sc, tools := range scopes {
+		if strings.Contains(body, "<details class=\"mkt-group\" open") {
+			t.Errorf("%s: a tool group is open on arrival", n)
+		}
+		for _, tools := range scopes {
 			for _, tn := range tools {
-				d, ok := byName[tn]
-				if !ok {
-					t.Errorf("%s.%s is in scope %s but has no definition", n, tn, sc)
-					continue
-				}
 				total++
 				full := n + "." + tn
 				i := strings.Index(body, `data-tool="`+full+`"`)
@@ -181,80 +177,196 @@ func TestEveryShippedToolOnItsPage(t *testing.T) {
 					t.Errorf("%s is not on the %s page", full, n)
 					continue
 				}
-				art := body[i:]
-				art = art[:strings.Index(art, "</article>")]
-				if !strings.Contains(art, "<code>"+full+"</code>") || !strings.Contains(body, `id="tool-`+strings.ReplaceAll(full, ".", "-")+`" data-tool="`+full+`"`) {
-					t.Errorf("%s: no name or anchor", full)
+				row := body[i:]
+				row = row[:strings.Index(row, "</li>")]
+				if !strings.Contains(row, `<span class="mkt-tool-name">`+full+`</span>`) {
+					t.Errorf("%s: its name is not plain text: %s", full, row)
 				}
-				if !strings.Contains(art, "&#34;tools/call&#34;") && !strings.Contains(art, "&quot;tools/call&quot;") {
-					t.Errorf("%s: no example call", full)
-				}
-				root := parseSchema(d.InputSchema)
-				for prop := range root.Properties {
-					if !strings.Contains(art, "<td><code>"+html.EscapeString(prop)+"</code></td>") {
-						t.Errorf("%s: input %s is not in its table", full, prop)
+				for _, bad := range []string{"<code>", "<a ", "<table", "tools/call"} {
+					if strings.Contains(row, bad) {
+						t.Errorf("%s: the row has %q", full, bad)
 					}
 				}
 			}
 		}
 	}
 	if total < 50 {
-		t.Errorf("only %d tools documented", total)
+		t.Errorf("only %d tools listed", total)
 	}
-	// The argocd page groups by scope and adds them up.
+	// The argocd page adds them up in one line, one closed group per right.
 	body := anon.do("GET", "/marketplace/tools/argocd", nil).Body.String()
-	for _, want := range []string{"<strong>11 tools</strong>", "3 read", "8 write", "needs <code>argocd:deploy</code>",
-		`href="#tool-argocd-deploy_and_wait"`, `id="tools-argocd-deploy"`, "<code>timeout_seconds</code>", "Internet-facing over HTTPS at <code>argocd.&lt;your domain&gt;</code>",
-		"The <code>argo-cd</code> Helm chart", `href="https://github.com/hatch-work/hatchyard#readme"`} {
+	for _, want := range []string{"11 tools: 3 read, 8 write", `<details class="mkt-group">`, `<span class="mkt-count">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the argocd page lacks %q", want)
 		}
 	}
+	for _, bad := range []string{"needs <code>", `href="#tool-`, "<code>timeout_seconds</code>", "Helm chart", "#readme", "Your AI reaches these"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the argocd page still has %q", bad)
+		}
+	}
 }
 
-// A template's tools are the union of its groups' tools, and each group
-// says whether the template's own key holds its right.
+// A template's tools are the union of its groups' tools, listed compactly,
+// with no word about the template's own key: that is in the doc.
 func TestTemplatePageToolsAndKey(t *testing.T) {
 	e := newEnv(t, "")
 	body := e.browser("192.0.2.84").do("GET", "/marketplace/templates/website", nil).Body.String()
 	for _, want := range []string{`data-tool="gitea.repo_change_files"`, `data-tool="jenkins.build_wait"`, `data-tool="argocd.deploy_and_wait"`,
-		`data-tool="apps.install"`, "What it sets up", `class="map"`, "comes with every workspace", "Building blocks", "Automatic",
-		`id="tools-argocd-deploy"`, "template key: yes", "template key: no", "<code>argocd:deploy</code>"} {
+		`data-tool="apps.install"`, "What it sets up", `class="map"`, "comes with every workspace", "What you get", "Automatic",
+		"Missing platform tools are installed first."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the website page lacks %q", want)
 		}
 	}
-	// argocd:admin is not the template key's.
-	i := strings.Index(body, `id="tools-argocd-admin"`)
-	if i < 0 || !strings.Contains(body[i:i+800], "template key: no") {
-		t.Error("argocd admin is not marked as outside the template's key")
+	for _, bad := range []string{"template key", "Least privilege", "<code>argocd:deploy</code>"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the website page still has %q", bad)
+		}
 	}
 	if strings.Contains(body, "already here</text>") {
 		t.Error("the public preview claims something is on a stack")
 	}
 }
 
+// Every item page has a way back to the marketplace it came from, signed in,
+// signed out and inside a workspace.
+func TestItemPageHasWayBack(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	anon := a.e.browser("192.0.2.91")
+	for _, tc := range []struct {
+		name string
+		b    *browser
+		path string
+		want string
+	}{
+		{"signed in", a, "/marketplace/templates/web-app-postgres", `<a class="back mkt-back" href="/marketplace"><span aria-hidden="true">&larr;</span> Marketplace</a>`},
+		{"signed out", anon, "/marketplace/templates/web-app-postgres", `<a class="back mkt-back" href="/marketplace"><span aria-hidden="true">&larr;</span> Marketplace</a>`},
+		{"signed out tool", anon, "/marketplace/tools/gitea", `<a class="back mkt-back" href="/marketplace"><span aria-hidden="true">&larr;</span> Marketplace</a>`},
+		{"stack", a, "/installs/" + id + "/market/templates/web-app-postgres", `<a class="back mkt-back" href="/installs/` + id + `/market"><span aria-hidden="true">&larr;</span> Home box marketplace</a>`},
+		{"stack app", a, "/installs/" + id + "/market/postgres", `<a class="back mkt-back" href="/installs/` + id + `/market"><span aria-hidden="true">&larr;</span> Home box marketplace</a>`},
+	} {
+		body := tc.b.do("GET", tc.path, nil).Body.String()
+		if !strings.Contains(body, tc.want) {
+			t.Errorf("%s %s: no way back", tc.name, tc.path)
+		}
+		if n := strings.Count(body, `class="back`); n != 1 {
+			t.Errorf("%s %s: %d back links, want 1", tc.name, tc.path, n)
+		}
+	}
+}
+
+// Signed out, the action card asks to sign in or create an account; there
+// is no Import button to press first.
+func TestItemPageSignedOutAsksToSignIn(t *testing.T) {
+	e := newEnv(t, "")
+	anon := e.browser("192.0.2.92")
+	for _, tc := range []struct{ path, kind string }{
+		{"/marketplace/templates/web-app-postgres", "template"}, {"/marketplace/apps/postgres", "app"}, {"/marketplace/tools/gitea", "platform tool"},
+	} {
+		body := anon.do("GET", tc.path, nil).Body.String()
+		card := between(body, `<section class="mkt-import"`, `</section>`)
+		next := `/signin?next=` + strings.ToLower(url.QueryEscape(tc.path))
+		for _, want := range []string{">Use this " + tc.kind + "</h2>", "Sign in or create a free account, then pick a workspace and Hatchyard sets it up.",
+			`href="` + next + `">Sign in</a>`, `href="/#create-account">Create account</a>`} {
+			if !strings.Contains(card, want) {
+				t.Errorf("%s: the action card lacks %q: %s", tc.path, want, card)
+			}
+		}
+		if strings.Contains(body, ">Import</a>") || strings.Contains(body, "/import\"") {
+			t.Errorf("%s: a signed-out page offers Import", tc.path)
+		}
+	}
+}
+
+// The page says enough to get started and leaves the rest to the doc.
+func TestItemPageIsShort(t *testing.T) {
+	e := newEnv(t, "")
+	body := e.browser("192.0.2.93").do("GET", "/marketplace/templates/web-app-postgres", nil).Body.String()
+	for _, bad := range []string{"What it can access", "Security", "Example call", "Prefer to run it yourself", "<table", "template key"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page still has %q", bad)
+		}
+	}
+	// The item itself, without the site's frame (whose footer links the
+	// project's source code): no source link, no extra characters, no code
+	// styling, no pills but Verified and read/write.
+	// The stack map is the same canvas the Map page draws, so it is left out.
+	item := between(body, `<div class="mkt-item"`, `</main>`)
+	if m := between(item, `<section class="mkt-band"`, `</section>`); m != "" {
+		item = strings.Replace(item, m, "", 1)
+	}
+	for _, bad := range []string{"Source code", "On this page", "No screenshots", "Template version", "Use this when", "pill", "·", "<code>", "mono"} {
+		if strings.Contains(item, bad) {
+			t.Errorf("the item still has %q", bad)
+		}
+	}
+	doc := `href="` + marketDocsBase + `templates/web-app-postgres.md"`
+	if !strings.Contains(body, doc) || !strings.Contains(body, ">Docs</a>") {
+		t.Errorf("the page lacks the Docs link %s", doc)
+	}
+	for _, want := range []string{"What you get", "Setup", "Tools your AI gets", "What it sets up"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	setup := between(body, `aria-labelledby="setup-h">`, `</section>`)
+	if n := strings.Count(setup, "<li"); n == 0 || n > 3 {
+		t.Errorf("setup has %d lines, want 1 to 3: %s", n, setup)
+	}
+}
+
+// The catalog has two sections: Templates, where it opens, and Building
+// blocks (apps and platform tools, with those as a filter inside it). The
+// old kind addresses still work; a search with no section asks everything.
 func TestCatalogFiltersAndSearch(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.85")
 	count := func(body string) int { return strings.Count(body, `class="mkt-card"`) }
-	all := anon.do("GET", "/marketplace", nil).Body.String()
-	n := count(all)
-	if n != len(e.srv.allItems()) || n < 10 {
-		t.Fatalf("%d cards", n)
+	kinds := func(body string) map[string]int {
+		out := map[string]int{}
+		for _, k := range []string{"templates", "apps", "tools"} {
+			out[k] = strings.Count(body, `class="mkt-card" data-kind="`+k+`"`)
+		}
+		return out
 	}
-	if !strings.Contains(all, "repeat(auto-fill") && !strings.Contains(all, `class="mkt-grid"`) {
-		t.Error("no card grid")
+	home := anon.do("GET", "/marketplace", nil).Body.String()
+	if k := kinds(home); k["templates"] != len(e.srv.templates) || k["apps"]+k["tools"] != 0 || k["templates"] < 2 {
+		t.Fatalf("/marketplace does not open on Templates: %v", k)
+	}
+	if !strings.Contains(home, `id="mkt-results-h">Templates</h2>`) || !strings.Contains(home, `class="mkt-grid"`) {
+		t.Error("no Templates heading or card grid")
+	}
+	rail := between(home, `aria-labelledby="f-kind"`, `</nav>`)
+	if !strings.Contains(rail, "<span>Templates</span>") || !strings.Contains(rail, "<span>Building blocks</span>") || strings.Contains(rail, "Everything") ||
+		strings.Contains(rail, "mkt-facets-sub") {
+		t.Errorf("the Kind list is not Templates and Building blocks alone: %s", rail)
+	}
+	if b := anon.do("GET", "/marketplace?kind=templates", nil).Body.String(); count(b) != len(e.srv.templates) {
+		t.Error("kind=templates")
+	}
+	blocks := anon.do("GET", "/marketplace?kind=blocks", nil).Body.String()
+	if k := kinds(blocks); k["templates"] != 0 || k["apps"] != len(e.srv.recipeNames) || k["tools"] != len(e.srv.catalog.Names()) {
+		t.Errorf("kind=blocks: %v", k)
+	}
+	sub := between(blocks, `class="mkt-facets mkt-facets-sub"`, `</ul>`)
+	for _, want := range []string{`href="/marketplace?kind=apps"`, `href="/marketplace?kind=tools"`, "<span>Apps</span>", "<span>Platform tools</span>"} {
+		if !strings.Contains(sub, want) {
+			t.Errorf("the Building blocks filter lacks %q", want)
+		}
 	}
 	tools := anon.do("GET", "/marketplace?kind=tools", nil).Body.String()
-	if count(tools) != len(e.srv.catalog.Names()) || strings.Contains(tools, `data-kind="apps"`) {
-		t.Errorf("kind=tools: %d cards", count(tools))
+	if k := kinds(tools); k["tools"] != len(e.srv.catalog.Names()) || k["apps"]+k["templates"] != 0 || !strings.Contains(tools, `id="mkt-results-h">Building blocks</h2>`) {
+		t.Errorf("kind=tools: %v", k)
+	}
+	if k := kinds(anon.do("GET", "/marketplace?kind=apps", nil).Body.String()); k["apps"] != len(e.srv.recipeNames) || k["tools"]+k["templates"] != 0 {
+		t.Errorf("kind=apps: %v", k)
 	}
 	pg := anon.do("GET", "/marketplace?q=postgres", nil).Body.String()
-	if !strings.Contains(pg, `data-name="postgres"`) || strings.Contains(pg, `data-name="jenkins"`) {
-		t.Error("search for postgres")
+	if !strings.Contains(pg, `data-name="postgres"`) || !strings.Contains(pg, `data-name="web-app-postgres"`) || strings.Contains(pg, `data-name="jenkins"`) {
+		t.Error("a search for postgres does not search everything")
 	}
-	ver := anon.do("GET", "/marketplace?verified=1", nil).Body.String()
+	ver := anon.do("GET", "/marketplace?kind=blocks&verified=1", nil).Body.String()
 	if strings.Contains(ver, `data-name="uptime-kuma"`) || !strings.Contains(ver, `data-name="postgres"`) {
 		t.Error("verified filter")
 	}
@@ -262,7 +374,7 @@ func TestCatalogFiltersAndSearch(t *testing.T) {
 	if !strings.Contains(none, "Nothing matches") || strings.Contains(none, "<script>") || !strings.Contains(none, "&lt;script&gt;nothing") {
 		t.Error("an empty search is not said plainly and escaped")
 	}
-	if b := anon.do("GET", "/marketplace?kind=bogus&category=nope", nil).Body.String(); count(b) != n {
+	if b := anon.do("GET", "/marketplace?kind=bogus&category=nope&tag=x", nil).Body.String(); count(b) != len(e.srv.templates) {
 		t.Error("unknown filters are not ignored")
 	}
 }
@@ -273,41 +385,35 @@ type guideItem struct{ testTemplate }
 func (guideItem) UseWhen() string { return "you want a page up today." }
 func (guideItem) Tags() []string  { return []string{"static", "beginner"} }
 
-func TestUseWhenAndTagsShowWhenSet(t *testing.T) {
+// A card says what it is and no more: icon, title, publisher, the badge, a
+// short summary and one footer line. Use-when and tags are only searched.
+func TestCatalogCardsAreShort(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.86")
-	// Items that say nothing about when to use them draw no line and no
-	// tag filter.
-	e.srv.templates = []marketItem{testTemplate{e.srv}}
-	if b := anon.do("GET", "/marketplace", nil).Body.String(); strings.Contains(b, "Use this when") || strings.Contains(b, `id="f-tag"`) {
-		t.Error("an empty use-when or tag list is drawn")
-	}
 	e.srv.templates = append(e.srv.templates, guideItem{testTemplate{e.srv}})
-	b := anon.do("GET", "/marketplace", nil).Body.String()
-	for _, want := range []string{"<strong>Use this when</strong> you want a page up today.", `<span class="mkt-tag">static</span>`, `id="f-tag"`, `href="/marketplace?tag=beginner"`} {
-		if !strings.Contains(b, want) {
-			t.Errorf("the catalog lacks %q", want)
+	for _, p := range []string{"/marketplace", "/marketplace?kind=blocks"} {
+		b := anon.do("GET", p, nil).Body.String()
+		for _, bad := range []string{"Use this when", "mkt-tag", `id="f-tag"`, "?tag=", "Runs as root", "AI tools", `class="version"`, "Self-host instructions", "pill"} {
+			if strings.Contains(b, bad) {
+				t.Errorf("%s still has %q", p, bad)
+			}
 		}
 	}
-	if b := anon.do("GET", "/marketplace?tag=static", nil).Body.String(); strings.Count(b, `class="mkt-card"`) != 1 {
-		t.Error("the tag filter does not filter")
+	b := anon.do("GET", "/marketplace", nil).Body.String()
+	card := between(b, `data-name="web-app-postgres"`, `</article>`)
+	for _, want := range []string{"by Hatch Work", "badge-verified", `class="mkt-card-sum"`, `<p class="mkt-card-foot">Template · sets up 7 parts</p>`} {
+		if !strings.Contains(card, want) {
+			t.Errorf("the web-app-postgres card lacks %q: %s", want, card)
+		}
 	}
-}
-
-// The shipped templates' use_when and tags reach their cards and pages.
-func TestShippedTemplatesShowWhenToUseThem(t *testing.T) {
-	e := newEnv(t, "")
-	anon := e.browser("192.0.2.90")
-	want := "<strong>Use this when</strong> " + e.srv.tmpls["website"].UseWhen
-	if b := anon.do("GET", "/marketplace", nil).Body.String(); !strings.Contains(b, want) || !strings.Contains(b, `<span class="mkt-tag">build-step</span>`) {
-		t.Errorf("the website card lacks its use_when or tags")
+	b = anon.do("GET", "/marketplace?kind=blocks", nil).Body.String()
+	if !strings.Contains(between(b, `data-name="postgres"`, `</article>`), `<p class="mkt-card-foot">App</p>`) ||
+		!strings.Contains(between(b, `data-name="gitea"`, `</article>`), `<p class="mkt-card-foot">Platform tool</p>`) {
+		t.Error("a building block's footer does not say what it is")
 	}
-	if b := anon.do("GET", "/marketplace/templates/website", nil).Body.String(); !strings.Contains(b, e.srv.tmpls["website"].UseWhen) {
-		t.Error("the website page lacks its use_when")
-	}
-	b := anon.do("GET", "/marketplace?tag=database", nil).Body.String()
-	if !strings.Contains(b, `href="/marketplace/templates/web-app-postgres"`) || strings.Contains(b, `href="/marketplace/templates/website"`) {
-		t.Error("the tag filter does not keep only web-app-postgres")
+	// Use-when and tags are still searched.
+	if b := anon.do("GET", "/marketplace?q=beginner", nil).Body.String(); strings.Count(b, `class="mkt-card"`) != 1 {
+		t.Error("a search does not find a tag")
 	}
 }
 
@@ -340,4 +446,124 @@ type evilTemplate struct{ testTemplate }
 func (evilTemplate) Summary() string { return "<b>bold</b>" }
 func (evilTemplate) Listing() *listing.Listing {
 	return &listing.Listing{Publisher: listing.Link{Name: "<i>x</i>", URL: "javascript:alert(1)"}}
+}
+
+// emptyIconRe is an icon box with nothing in it: no image and no letter.
+var emptyIconRe = regexp.MustCompile(`<span class="app-icon[^"]*"[^>]*>\s*</span>`)
+
+// No card or page draws an empty icon box: an item without an icon shows
+// its initial, and every icon it links is served.
+func TestNoEmptyIconBox(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	anon := a.e.browser("192.0.2.94")
+	pages := []string{"/marketplace", "/marketplace?kind=blocks", "/marketplace?kind=apps", "/marketplace?kind=tools"}
+	for _, it := range a.e.srv.allItems() {
+		pages = append(pages, publicHref(it))
+	}
+	srcRe := regexp.MustCompile(`<img class="app-icon[^"]*" src="([^"]+)"`)
+	seen := map[string]bool{}
+	check := func(b *browser, p string) {
+		body := b.do("GET", p, nil).Body.String()
+		if m := emptyIconRe.FindString(body); m != "" {
+			t.Errorf("%s has an empty icon box: %s", p, m)
+		}
+		for _, m := range srcRe.FindAllStringSubmatch(body, -1) {
+			src := html.UnescapeString(m[1])
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			if rec := anon.do("GET", src, nil); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/svg+xml" || rec.Body.Len() == 0 {
+				t.Errorf("%s: icon %s: %d %s", p, src, rec.Code, rec.Header().Get("Content-Type"))
+			}
+		}
+	}
+	for _, p := range pages {
+		check(anon, p)
+	}
+	for _, p := range []string{"/installs/" + id + "/market", "/installs/" + id + "/market/templates/website", "/installs/" + id + "/market/open-webui"} {
+		check(a, p)
+	}
+	// The template's own parts have no icon: they show their initial.
+	body := anon.do("GET", "/marketplace/templates/web-app-postgres", nil).Body.String()
+	if !strings.Contains(body, `<span class="app-icon app-icon-letter" aria-hidden="true">S</span>`) {
+		t.Error("the starter repository has no initial tile")
+	}
+	if iconInitial("argocd") != "A" || iconInitial("  9lives") != "9" || iconInitial("") != "?" {
+		t.Error("iconInitial")
+	}
+}
+
+// A template's "What you get" keeps its own parts apart from the building
+// blocks it uses, and each building block links to its own page.
+func TestTemplatePageListsBuildingBlocks(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	anon := a.e.browser("192.0.2.95")
+	body := anon.do("GET", "/marketplace/templates/web-app-postgres", nil).Body.String()
+	parts := between(body, `data-group="parts"`, `</ul>`)
+	blocks := between(body, `data-group="blocks"`, `</ul>`)
+	if !strings.Contains(body, ">Parts of this template</h3>") || !strings.Contains(body, ">Building blocks</h3>") {
+		t.Fatal("no Parts of this template or Building blocks heading")
+	}
+	for _, want := range []string{"<strong>Starter repository</strong>", "<strong>Your app</strong>"} {
+		if !strings.Contains(parts, want) {
+			t.Errorf("the template's parts lack %q", want)
+		}
+	}
+	if strings.Contains(parts, "<a ") {
+		t.Error("a part of the template links away as if it were a building block")
+	}
+	for _, want := range []string{`href="/marketplace/apps/postgres">PostgreSQL</a>`, `href="/marketplace/tools/gitea">Gitea</a>`,
+		`href="/marketplace/tools/jenkins">Jenkins</a>`, `href="/marketplace/tools/argocd">ArgoCD</a>`, `href="/marketplace/tools/rollouts">Argo Rollouts</a>`} {
+		if !strings.Contains(blocks, want) {
+			t.Errorf("the building blocks lack %q", want)
+		}
+	}
+	// Inside a workspace they link to the workspace's own marketplace.
+	body = a.do("GET", "/installs/"+id+"/market/templates/web-app-postgres", nil).Body.String()
+	blocks = between(body, `data-group="blocks"`, `</ul>`)
+	for _, want := range []string{`href="/installs/` + id + `/market/postgres">PostgreSQL</a>`, `href="/installs/` + id + `/market#tool-gitea">Gitea</a>`} {
+		if !strings.Contains(blocks, want) {
+			t.Errorf("in a workspace, the building blocks lack %q", want)
+		}
+	}
+	if !strings.Contains(a.do("GET", "/installs/"+id+"/market", nil).Body.String(), `id="tool-gitea"`) {
+		t.Error("the workspace marketplace has no #tool-gitea to land on")
+	}
+}
+
+// A template's map carries the template's short notes on its boxes and a
+// README note that links to the template's doc, with no legend or long
+// hint, and the same parts as a list for narrow screens.
+func TestTemplateMapNotesAndReadme(t *testing.T) {
+	_, a, _, id := marketSetup(t)
+	anon := a.e.browser("192.0.2.96")
+	for _, b := range []struct {
+		br   *browser
+		path string
+	}{{anon, "/marketplace/templates/web-app-postgres"}, {a, "/installs/" + id + "/market/templates/web-app-postgres"}} {
+		body := b.br.do("GET", b.path, nil).Body.String()
+		band := between(body, `<section class="mkt-band"`, `</section>`)
+		svg := between(band, `<svg class="map"`, `</svg>`)
+		for _, want := range []string{`<text class="map-memo"`, ">your code lives here</text>", ">builds every push</text>", ">releases blue/green</text>", ">your data</text>",
+			`<a class="map-readme" href="` + marketDocsBase + `templates/web-app-postgres.md"`, ">README</text>"} {
+			if !strings.Contains(svg, want) {
+				t.Errorf("%s: the map lacks %q", b.path, want)
+			}
+		}
+		for _, bad := range []string{"map-legend", "The gateway your AI connects to", "what Install adds", "<script", " style="} {
+			if strings.Contains(band, bad) {
+				t.Errorf("%s: the map still has %q", b.path, bad)
+			}
+		}
+		list := between(band, `<ul class="map-alt">`, `</ul>`)
+		if !strings.Contains(list, "<strong>Gitea</strong><span class=\"muted\">your code lives here</span>") || !strings.Contains(list, `>README</a>`) {
+			t.Errorf("%s: no list of the parts for narrow screens: %s", b.path, list)
+		}
+	}
+	// The Map page keeps its legend and has no README.
+	body := a.do("GET", "/installs/"+id+"/map", nil).Body.String()
+	if strings.Contains(body, "map-readme") || strings.Contains(body, "map-alt") {
+		t.Error("the Map page draws a template's notes")
+	}
 }

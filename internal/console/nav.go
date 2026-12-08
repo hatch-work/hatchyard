@@ -181,8 +181,9 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	if len(n.Crumbs) > 1 {
 		n.Back = &n.Crumbs[len(n.Crumbs)-2]
 		if name == "market_app" {
-			// The kind is only a part of the Marketplace's own page.
-			n.Back = &n.Crumbs[0]
+			// The item page draws its own link back to the marketplace,
+			// for everyone, signed in or not.
+			n.Back = nil
 		}
 	}
 	return n
@@ -315,7 +316,19 @@ func stylesheetURL() string {
 }
 
 var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "hasDemo": hasDemoVideo,
-	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink}
+	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
+	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial}
+
+// iconInitial is the letter an icon tile shows for something with no icon
+// of its own: the first letter or digit of its name, in capitals.
+func iconInitial(name string) string {
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return string(unicode.ToUpper(r))
+		}
+	}
+	return "?"
+}
 
 // hubInfo is a page that asks which stack to open a section on.
 type hubInfo struct {
