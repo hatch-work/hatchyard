@@ -545,7 +545,7 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 			continue
 		}
 		emails[m.AccountID], joined[m.AccountID] = m.Email, m.CreatedAt
-		avatars[m.AccountID] = avatarOf(m.Email, m.AvatarStyle, m.AvatarColour)
+		avatars[m.AccountID] = avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto)
 		ids = append(ids, m.AccountID)
 	}
 	actions := make([]string, 0, len(peopleActions))

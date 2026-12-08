@@ -156,6 +156,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
 			"/team/members/{id}", "/team/members/"+itoa(acctA),
+			"/avatars/{file}", "/avatars/"+itoa(acctA)+".png",
 			"/team/invites/{id}", "/team/invites/"+itoa(teamInvite),
 			"/credentials/{id}", "/credentials/"+credID,
 			"{app}", appID,
@@ -224,7 +225,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /healthz": true, "GET /static/app.css": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
-		"GET /account": true, "POST /account/password": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true,
+		"GET /account": true, "POST /account/password": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,
@@ -259,9 +260,10 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" {
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" {
 			// (the sweep's stack has no domain and its app no address, so open
-			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them)
+			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them;
+			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it)
 			continue
 		}
 		if strings.HasSuffix(path, "/raw") {

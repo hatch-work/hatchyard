@@ -282,6 +282,7 @@ strong { font-weight: 600; }
    TestAvatarPaletteContrast checks these against avatar.go and computes
    their contrast. */
 .av { display: block; flex: none; width: 2rem; height: 2rem; border-radius: 50%; overflow: hidden; }
+.av-photo { object-fit: cover; background: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
 .av-bg { fill: var(--av-bg); }
 .av-text { fill: var(--av-fg); font-family: var(--font-sans); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
 .av-fill { fill: var(--av-fg); opacity: 0.45; }
@@ -2015,3 +2016,6 @@ details.mkt-group:not([open]) { margin-bottom: 0.75rem; }
 .health-ok { color: var(--muted-foreground); }
 .health-ok svg { color: var(--ok); }
 .health-bad { color: var(--destructive); }
+
+/* Avatar photo upload, under the style and colour form on the account page. */
+.avatar-photo-form { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }

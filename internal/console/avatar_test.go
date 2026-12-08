@@ -204,7 +204,7 @@ func TestAvatarSVG(t *testing.T) {
 		t.Errorf("%d different drawings for %d styles", len(shapes), len(avatarStyles))
 	}
 	// A stored value the console does not know is drawn as the default.
-	if av := avatarOf("pat.lee@example.test", "hearts", "red"); av != (Avatar{"initials", "neutral", "PL"}) {
+	if av := avatarOf(7, "pat.lee@example.test", "hearts", "red", ""); av != (Avatar{Style: "initials", Colour: "neutral", Initials: "PL"}) {
 		t.Errorf("unknown stored values: %+v", av)
 	}
 }

@@ -127,7 +127,7 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 	p := page{Title: "Team", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice, NewLink: link,
 		TeamAdmin: me.Role == RoleAdmin, MaxDays: maxContributorDays}
 	for _, m := range members {
-		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID, Avatar: avatarOf(m.Email, m.AvatarStyle, m.AvatarColour)}
+		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID, Avatar: avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto)}
 		if !m.Expires.IsZero() {
 			row.Expires = day(m.Expires)
 			if m.Expired(s.now()) {

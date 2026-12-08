@@ -79,6 +79,7 @@ type Membership struct {
 	// AvatarStyle and AvatarColour are the member's avatar (avatar.go).
 	AvatarStyle  string
 	AvatarColour string
+	AvatarPhoto  string
 }
 
 // Expired reports whether the membership has ended at now.
@@ -86,13 +87,13 @@ func (m Membership) Expired(now time.Time) bool {
 	return !m.Expires.IsZero() && !now.Before(m.Expires)
 }
 
-const membershipColumns = `m.team_id, t.name, m.account_id, a.email, m.role, m.expires_at, m.created_at, a.avatar_style, a.avatar_colour`
+const membershipColumns = `m.team_id, t.name, m.account_id, a.email, m.role, m.expires_at, m.created_at, a.avatar_style, a.avatar_colour, a.avatar_photo`
 
 func scanMembership(row rowScanner) (Membership, error) {
 	var m Membership
 	var role, created string
 	var exp sql.NullString
-	if err := row.Scan(&m.TeamID, &m.TeamName, &m.AccountID, &m.Email, &role, &exp, &created, &m.AvatarStyle, &m.AvatarColour); err != nil {
+	if err := row.Scan(&m.TeamID, &m.TeamName, &m.AccountID, &m.Email, &role, &exp, &created, &m.AvatarStyle, &m.AvatarColour, &m.AvatarPhoto); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Membership{}, ErrNotFound
 		}

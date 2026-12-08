@@ -383,6 +383,18 @@ UPDATE orders   SET team_id = (SELECT m.team_id FROM memberships m WHERE m.accou
 CREATE INDEX installs_team ON installs(team_id);
 CREATE INDEX orders_team ON orders(team_id);
 `,
+	`
+-- A person may upload a photo as their avatar (avatar_photo.go). The console
+-- keeps only its own re-drawn 256x256 PNG, never the uploaded file.
+-- accounts.avatar_photo is that PNG's version (a hash prefix, used in its
+-- address so browsers never show an old one); '' means no photo.
+ALTER TABLE accounts ADD COLUMN avatar_photo TEXT NOT NULL DEFAULT '';
+CREATE TABLE avatar_photos (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  png        BLOB NOT NULL,
+  created_at TEXT NOT NULL
+);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -465,6 +477,7 @@ type Account struct {
 	// AvatarStyle and AvatarColour are the person's avatar (avatar.go).
 	AvatarStyle  string
 	AvatarColour string
+	AvatarPhoto  string // version of the uploaded photo; "" means none
 	// TeamRole is the role in the account's team for this request; empty
 	// when it is in no team or its access has ended. Not stored here.
 	TeamRole Role
@@ -541,7 +554,7 @@ func boolInt(b bool) int {
 	return 0
 }
 
-const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at, avatar_style, avatar_colour`
+const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at, avatar_style, avatar_colour, avatar_photo`
 
 type rowScanner interface{ Scan(...any) error }
 
@@ -550,7 +563,7 @@ func scanAccount(row rowScanner) (Account, error) {
 	var admin, disabled int
 	var created string
 	var last sql.NullString
-	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last, &a.AvatarStyle, &a.AvatarColour); err != nil {
+	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last, &a.AvatarStyle, &a.AvatarColour, &a.AvatarPhoto); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Account{}, ErrNotFound
 		}

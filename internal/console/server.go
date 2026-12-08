@@ -524,6 +524,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /account", s.requireSession(s.accountPage))
 	handle("POST /account/password", s.requireSession(s.changePassword))
 	handle("POST /account/avatar", s.requireSession(s.setAvatar))
+	handle("POST "+avatarPhotoPath, s.requireSession(s.uploadAvatarPhoto))
+	handle("POST /account/avatar/photo/remove", s.requireSession(s.removeAvatarPhoto))
+	handle("GET /avatars/{file}", s.requireSession(s.avatarPhoto))
 	handle("GET /admin", s.requireAdmin(s.adminPage))
 	handle("POST /admin/invites", s.requireAdmin(s.createInvite))
 	handle("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
@@ -719,7 +722,14 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		// One form takes a file: the avatar photo upload, with its own cap.
+		// Every other path reads only urlencoded forms (ParseForm ignores a
+		// multipart body, so its CSRF field is missing and it is refused).
+		if r.URL.Path == avatarPhotoPath {
+			r.Body = http.MaxBytesReader(w, r.Body, maxAvatarUploadBytes)
+		} else {
+			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		}
 		if reason, args := s.formRefusal(r, st); reason != "" {
 			// Say why: a console whose public address is out of date
 			// refuses every form, and only this line shows it.
@@ -742,6 +752,12 @@ func (s *Server) formRefusal(r *http.Request, st *reqState) (reason string, args
 	}
 	if r.ParseForm() != nil {
 		return "form", nil
+	}
+	if r.URL.Path == avatarPhotoPath && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		// The whole request is already capped, so the parts stay in memory.
+		if r.ParseMultipartForm(maxAvatarUploadBytes) != nil {
+			return "form", nil
+		}
 	}
 	if !s.csrfOK(r, st) {
 		return "csrf", nil

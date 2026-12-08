@@ -1,16 +1,21 @@
 package console
 
-import "net/http"
+import (
+	"net/http"
+	"strconv"
+)
 
-// Avatars: each person picks a style and a colour on their account page.
-// The console draws them as inline SVG (the "avatar" template in
-// base.html): no uploads, no style attributes, colours from CSS classes.
+// Avatars: each person picks a style and a colour on their account page, or
+// uploads a photo (avatar_photo.go). The console draws styles as inline SVG
+// (the "avatar" template in base.html, no style attributes, colours from
+// CSS classes) and shows a photo as its own re-drawn PNG.
 
 // Avatar is what the "avatar" template draws for one person.
 type Avatar struct {
 	Style    string // one of avatarStyles
 	Colour   string // one of avatarPalette
 	Initials string // shown by the initials style; escaped by the template
+	Photo    string // address of the person's photo when Style is "photo"
 }
 
 type avatarStyle struct{ Name, Label string }
@@ -73,10 +78,21 @@ func validAvatarColour(c string) bool {
 	return false
 }
 
-// avatarOf is the avatar for an email address and its stored choice. A
-// stored value the console does not know (from a newer release, say)
-// falls back to the default, so a page never draws an unknown class.
-func avatarOf(email, style, colour string) Avatar {
+// photoStyle is the style of an avatar that shows the person's photo. It is
+// not in avatarStyles: it is offered only once a photo is uploaded.
+const photoStyle = "photo"
+
+// avatarOf is the avatar for an account, from its email address and stored
+// choice. A stored value the console does not know (from a newer release,
+// say) falls back to the default, so a page never draws an unknown class;
+// so does the photo style with no photo.
+func avatarOf(id int64, email, style, colour, photo string) Avatar {
+	if style == photoStyle && photo != "" {
+		if !validAvatarColour(colour) {
+			colour = defaultAvatarColour
+		}
+		return Avatar{Style: photoStyle, Colour: colour, Initials: initials(email), Photo: avatarPhotoURL(id, photo)}
+	}
 	if !validAvatarStyle(style) {
 		style = defaultAvatarStyle
 	}
@@ -87,7 +103,16 @@ func avatarOf(email, style, colour string) Avatar {
 }
 
 // accountAvatar is the signed-in account's own avatar.
-func accountAvatar(a *Account) Avatar { return avatarOf(a.Email, a.AvatarStyle, a.AvatarColour) }
+func accountAvatar(a *Account) Avatar {
+	return avatarOf(a.ID, a.Email, a.AvatarStyle, a.AvatarColour, a.AvatarPhoto)
+}
+
+// avatarPhotoURL is where a person's photo is served. The version changes
+// with every upload, so the address does too and a cached copy is never
+// shown in place of a new photo.
+func avatarPhotoURL(id int64, version string) string {
+	return "/avatars/" + strconv.FormatInt(id, 10) + ".png?v=" + version
+}
 
 // aiAvatar stands for a call an AI key made.
 var aiAvatar = Avatar{Style: defaultAvatarStyle, Colour: defaultAvatarColour, Initials: "AI"}
@@ -103,6 +128,10 @@ type avatarChoice struct {
 // person's colour, and each colour drawn in their style.
 func avatarChoices(a *Account) (styles, colours []avatarChoice) {
 	cur := accountAvatar(a)
+	if a.AvatarPhoto != "" {
+		pv := avatarOf(a.ID, a.Email, photoStyle, a.AvatarColour, a.AvatarPhoto)
+		styles = append(styles, avatarChoice{Value: photoStyle, Label: "Photo", Checked: cur.Style == photoStyle, Preview: pv})
+	}
 	for _, st := range avatarStyles {
 		pv := cur
 		pv.Style = st.Name
@@ -121,7 +150,8 @@ func avatarChoices(a *Account) (styles, colours []avatarChoice) {
 func (s *Server) setAvatar(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	style, colour := r.PostForm.Get("style"), r.PostForm.Get("colour")
-	if !validAvatarStyle(style) || !validAvatarColour(colour) {
+	okStyle := validAvatarStyle(style) || (style == photoStyle && st.account.AvatarPhoto != "")
+	if !okStyle || !validAvatarColour(colour) {
 		s.renderAccount(w, r, http.StatusBadRequest, "Choose one of the styles and one of the colours shown. Nothing was changed.", "")
 		return
 	}
