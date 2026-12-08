@@ -39,9 +39,10 @@ type Recipe struct {
 	// Headline is a plain outcome phrase for the marketplace card, such as
 	// "Your own photo library"; required for a verified recipe.
 	Headline string `yaml:"headline"`
-	// Replaces names up to three products the app really stands in for,
-	// such as Google Photos.
-	Replaces []string `yaml:"replaces"`
+	// SearchTerms are up to three names people may search for, such as
+	// Google Photos: matched by search only and never shown on any page (no other company's
+	// brand names appear in the console).
+	SearchTerms []string `yaml:"search_terms"`
 	// UseWhen is one plain sentence on when to pick this app; required for
 	// a verified recipe.
 	UseWhen string `yaml:"use_when"`

@@ -14,7 +14,7 @@
     "title": { "$ref": "#/$defs/text" },
     "summary": { "$ref": "#/$defs/text" },
     "headline": { "type": "string", "description": "A plain outcome phrase, at most 60 characters, such as \"Your own photo library\". Required for a verified recipe." },
-    "replaces": { "type": "array", "description": "Up to 3 products the app really stands in for, each at most 40 characters.", "items": { "type": "string" } },
+    "search_terms": { "type": "array", "description": "Up to 3 names people may search for, each at most 40 characters. Used by search only, never shown.", "items": { "type": "string" } },
     "use_when": { "type": "string", "description": "One plain sentence, at most 160 characters, on when to pick this app. Required for a verified recipe." },
     "tags": { "type": "array", "description": "At most 8 tags of ^[a-z][a-z0-9-]{0,23}$.", "items": { "type": "string" } },
     "category": { "type": "string", "description": "One of: ai, analytics, automation, backup, chat, cms, database, dev-tools, documents, email, files, finance, media, monitoring, notes, photos, project-management, search, security, web-app, website." },

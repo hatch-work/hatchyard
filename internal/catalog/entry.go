@@ -63,9 +63,11 @@ type Entry struct {
 	// Headline is a plain outcome phrase, such as "Your own photo
 	// library"; cards fall back to Title when it is empty.
 	Headline string `json:"headline,omitempty"`
-	// Replaces names up to three products the entry really stands in for.
-	Replaces []string `json:"replaces,omitempty"`
-	UseWhen  string   `json:"use_when,omitempty"`
+	// SearchTerms are up to three names people may search for. Search
+	// matches them; no page ever shows them (no other company's brand names
+	// appear in the console).
+	SearchTerms []string `json:"search_terms,omitempty"`
+	UseWhen     string   `json:"use_when,omitempty"`
 	// Category is one of listing.Categories, or "platform" for a tool.
 	Category string   `json:"category,omitempty"`
 	Tags     []string `json:"tags,omitempty"`

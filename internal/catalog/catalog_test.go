@@ -114,19 +114,19 @@ func TestShippedEntries(t *testing.T) {
 	pgImage := "docker.io/library/postgres:17.12"
 
 	type want struct {
-		trust      catalog.Trust
-		title      string
-		category   string
-		headline   string
-		replaces   []string
-		components []string // name:role
-		images     []string
-		creds      []catalog.Credential
-		resources  catalog.Resources
-		facts      catalog.Facts
-		groups     []string
-		fromApp    bool
-		platform   []string
+		trust       catalog.Trust
+		title       string
+		category    string
+		headline    string
+		searchTerms []string
+		components  []string // name:role
+		images      []string
+		creds       []catalog.Credential
+		resources   catalog.Resources
+		facts       catalog.Facts
+		groups      []string
+		fromApp     bool
+		platform    []string
 	}
 	cases := map[string]want{
 		"app/postgres": {
@@ -137,14 +137,14 @@ func TestShippedEntries(t *testing.T) {
 		},
 		// Shipped, but it runs as root: reviewed, without the badge.
 		"app/uptime-kuma": {
-			trust: catalog.TrustCommunity, title: "Uptime Kuma", category: "monitoring", headline: "Know when your websites go down", replaces: []string{"UptimeRobot"},
+			trust: catalog.TrustCommunity, title: "Uptime Kuma", category: "monitoring", headline: "Know when your websites go down", searchTerms: []string{"UptimeRobot"},
 			components: []string{"uptime-kuma:app"}, images: []string{"docker.io/louislam/uptime-kuma:2.5.13"}, creds: []catalog.Credential{},
 			resources: catalog.Resources{Size: "small", CPU: "250m", Memory: "256Mi", Storage: "1Gi"},
 			facts:     catalog.Facts{RunsAsRoot: true, KeepsData: true, PublicWeb: true}, groups: []string{},
 		},
 		// Its own copy of postgres is counted in everything it runs.
 		"app/open-webui": {
-			trust: catalog.TrustCommunity, title: "Open WebUI", category: "ai", headline: "Your own AI chat, with the history kept private", replaces: []string{"ChatGPT"},
+			trust: catalog.TrustCommunity, title: "Open WebUI", category: "ai", headline: "Your own AI chat, with the history kept private", searchTerms: []string{"ChatGPT"},
 			components: []string{"open-webui:app", "postgres:database"}, images: []string{"ghcr.io/open-webui/open-webui:v0.13.5", pgImage},
 			creds:     []catalog.Credential{{Type: "openai.api_key", Required: true}},
 			resources: catalog.Resources{Size: "small", CPU: "750m", Memory: "1280Mi", Storage: "4Gi"},
@@ -188,8 +188,8 @@ func TestShippedEntries(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s is not in the catalog", id)
 			}
-			if e.Trust != w.trust || e.Title != w.title || e.Category != w.category || e.Headline != w.headline || !slices.Equal(e.Replaces, w.replaces) {
-				t.Errorf("trust %s, title %q, category %q, headline %q, replaces %v", e.Trust, e.Title, e.Category, e.Headline, e.Replaces)
+			if e.Trust != w.trust || e.Title != w.title || e.Category != w.category || e.Headline != w.headline || !slices.Equal(e.SearchTerms, w.searchTerms) {
+				t.Errorf("trust %s, title %q, category %q, headline %q, search_terms %v", e.Trust, e.Title, e.Category, e.Headline, e.SearchTerms)
 			}
 			var comps []string
 			for _, c := range e.Components {

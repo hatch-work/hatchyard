@@ -36,7 +36,7 @@ revision: 1                   # bump when you change the recipe at the same vers
 title: Uptime Kuma
 summary: Self-hosted status pages and uptime checks.
 headline: Know when your websites go down   # what someone gets, in plain words
-replaces: [UptimeRobot]       # optional: products it really stands in for
+search_terms: [uptime monitor] # optional: what people may search for; never shown
 use_when: You want to be told when a site or service stops answering, and to show a public status page.
 tags: [uptime, status-page, alerts]
 category: monitoring          # from the list below
@@ -79,7 +79,7 @@ tools: none
 | `version` | yes | The upstream version. Quote it: `"1.0"`. |
 | `revision` | yes | 1 or more. Bump it for recipe changes at the same upstream version. |
 | `title`, `summary`, `homepage` (https), `license` | yes | Shown on the marketplace card. |
-| `headline`, `replaces`, `use_when`, `tags`, `category` | see below | What people and AIs choose the app by. |
+| `headline`, `search_terms`, `use_when`, `tags`, `category` | see below | What people and AIs choose the app by. |
 | `maintainers` | no | |
 
 ### Words: what people choose the app by
@@ -88,7 +88,7 @@ The marketplace is for people who do not know the project yet, so these say what
 | Field | Required | Rules |
 |---|---|---|
 | `headline` | for a verified recipe | A plain outcome phrase anyone understands, such as "Your own photo library": at most 60 characters, one line. Cards fall back to `title` without it. |
-| `replaces` | no | Up to 3 products the app really stands in for, such as `[Google Photos]`; each at most 40 characters of letters, digits, spaces and `. & + ' -`. Leave it out rather than stretch it. |
+| `search_terms` | no | Up to 3 words or names people may search for, each at most 40 characters of letters, digits, spaces and `. & + ' -`. Search matches them; no page shows them, so other companies' brand names never appear in the console. Don't put brand names in any text that is shown (headline, summary, use_when, README). |
 | `use_when` | for a verified recipe | One plain sentence on when to pick this app, at most 160 characters. |
 | `tags` | no | At most 8, each 1 to 24 lower-case letters, digits and dashes, starting with a letter, each listed once. |
 | `category` | no | One of `ai`, `analytics`, `automation`, `backup`, `chat`, `cms`, `database`, `dev-tools`, `documents`, `email`, `files`, `finance`, `media`, `monitoring`, `notes`, `photos`, `project-management`, `search`, `security`, `web-app`, `website`. `platform` is kept for the platform tools. A new category is a one-line change to `internal/listing/words.go`, reviewed like any other. |
@@ -302,7 +302,7 @@ So the format has no field for privileged mode, host paths, host networking, cap
 - [ ] `health` checks something that fails when the program is broken, and `start` covers a cold first start (migrations, model downloads).
 - [ ] You ran it: `hatchyard recipe render` looks right, and the app comes up on a test stack.
 - [ ] `listing` has an icon that passes `recipe check`, a publisher, links, and an `ASSETS.md` with each file's source and licence.
-- [ ] `headline`, `use_when`, `category` and `tags` help someone who does not know the project; `replaces` names only products it really stands in for.
+- [ ] `headline`, `use_when`, `category` and `tags` help someone who does not know the project; no other company's brand name appears in any shown text.
 - [ ] `README.md` says what the app is, what the user must do after install (first admin account, for example) and anything surprising.
 
 ## How recipes are reviewed

@@ -47,10 +47,10 @@ type Template struct {
 	// Headline is a plain outcome phrase for the marketplace card, such as
 	// "Your own website"; required for templates shipped with Hatchyard.
 	Headline string `yaml:"headline"`
-	// Replaces names up to three products the template really stands in
-	// for.
-	Replaces []string `yaml:"replaces"`
-	Category string   `yaml:"category"`
+	// SearchTerms are up to three names people may search for: matched by search only and never shown on any page (no other company's
+	// brand names appear in the console).
+	SearchTerms []string `yaml:"search_terms"`
+	Category    string   `yaml:"category"`
 	// UseWhen is one plain sentence on when to pick this template over
 	// the others; required for templates shipped with Hatchyard.
 	UseWhen string `yaml:"use_when"`

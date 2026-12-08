@@ -2,7 +2,7 @@
 
 **Status:** design draft, 2026-12-08, written before the code. Nothing in this spec is built unless it says "exists". Anything marked **new** is proposed. Choices are rulings with what they cost if wrong.
 
-This spec covers what goes **into** the marketplace: the fields every entry carries, where entries come from, how they are checked, signed and updated. It is the contract the browsing pages build on. The browsing pages themselves (front page, collections, cards, item pages, votes, "hot this week", the update badge's look) belong to another session and are not designed here.
+This spec covers what goes **into** the marketplace: the fields every entry carries, where entries come from, how they are checked, signed and updated. It is the contract the browsing pages build on. The browsing pages themselves (front page, collections, cards, item pages, install-based ranking, "hot this week", the update badge's look) belong to another session and are not designed here.
 
 It builds on the engine spec ([2026-12-04-hatchyard-engine.md](2026-12-04-hatchyard-engine.md), sections 4.1 and 5, which first planned a signed index) and the templates spec ([2026-12-04-hatchyard-templates.md](2026-12-04-hatchyard-templates.md)). Where they differ, this spec wins.
 
@@ -38,7 +38,7 @@ Hatchyard never calls an AI model. When an import has gaps, the person's own AI 
 - Why: the binary is signed with Sigstore at release (exists, `docs/releasing.md`). The badge then has exactly one root of trust.
 - Cost if wrong: a fix to a Verified entry waits for a Hatchyard release. Open question 4.
 
-**C3. Votes, installs counts and trending are not catalog fields.** They live in the console database and are owned by the browsing work. The catalog never reads or signs them, and the index never carries them.
+**C3. Install counts and trending are not catalog fields.** There are no votes (owner, 2026-12-08): ranking comes from installs, counted once per workspace per entry after the app has kept running for 24 hours. They live in the console database and are owned by the browsing work. The catalog never reads or signs them, and the index never carries them.
 - Why: they change by the minute and are per console. Signing them would be meaningless; putting them in the index would leak usage.
 
 ## 2. The listing fields contract
@@ -61,7 +61,7 @@ Sources:
 | `title` | string, at most 80 chars | manifest; tools computed (`platformTitle`) | always | exists for recipes and templates |
 | `summary` | string, at most 300 chars | manifest | always | exists in all three |
 | `headline` | plain outcome phrase, at most 60 chars, such as "Your own photo library" | manifest | required for Verified; optional otherwise (cards fall back to `title`) | **new** |
-| `replaces` | up to 3 product names, each at most 40 chars, `^[A-Za-z0-9][A-Za-z0-9 .&+'-]*$`, such as `["Google Photos"]` | manifest | optional | **new** |
+| `search_terms` | up to 3 names people may search for, each at most 40 chars, `^[A-Za-z0-9][A-Za-z0-9 .&+'-]*$`, such as `["Google Photos"]` | manifest | optional | **new**. Used by search only and **never shown** on any page, label, filter or shelf. Owner, 2026-12-08: no other company's brand names appear anywhere in the console, to avoid over-promising and legal exposure. Shown text (headline, summary, use_when, README) must not name other companies' products either. |
 | `use_when` | one sentence, at most 160 chars | manifest | required for Verified and Community; optional for Private | exists for templates; **new** for recipes and bundles |
 | `category` | one of the closed list in 2.6 | manifest; tools computed (`platform`) | always | exists as a free `^[a-z][a-z0-9-]*$` string; the closed list is **new** |
 | `tags` | at most 8 of `^[a-z][a-z0-9-]{0,23}$` | manifest | optional | exists for templates; **new** for recipes and bundles |

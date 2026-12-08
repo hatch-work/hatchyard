@@ -9,7 +9,7 @@ import (
 
 // words are the catalog words of a recipe that sets every one.
 const words = `headline: Your own demo
-replaces: [Demo Cloud, Demo+ 2]
+search_terms: [Demo Cloud, Demo+ 2]
 use_when: You want to see how a demo app runs.
 tags: [demo, example]
 category: dev-tools
@@ -22,7 +22,7 @@ func TestWordsParse(t *testing.T) {
 	if vs != nil {
 		t.Fatal(vs)
 	}
-	if r.Headline != "Your own demo" || strings.Join(r.Replaces, ",") != "Demo Cloud,Demo+ 2" || r.UseWhen == "" ||
+	if r.Headline != "Your own demo" || strings.Join(r.SearchTerms, ",") != "Demo Cloud,Demo+ 2" || r.UseWhen == "" ||
 		strings.Join(r.Tags, ",") != "demo,example" || r.Category != "dev-tools" || r.Upgrade.Notes != "Take a backup first." {
 		t.Fatalf("words not read: %+v", r)
 	}
@@ -38,10 +38,10 @@ func TestWordsRules(t *testing.T) {
 	}{
 		{"headline too long", "headline: Your own demo", "headline: " + strings.Repeat("a", 61), recipes.RuleWords, "at most 60"},
 		{"headline not text", "headline: Your own demo", "headline: [a, b]", recipes.RuleSchema, "string"},
-		{"four replaces", "replaces: [Demo Cloud, Demo+ 2]", "replaces: [A, B, C, D]", recipes.RuleWords, "at most 3"},
-		{"replace too long", "replaces: [Demo Cloud, Demo+ 2]", "replaces: [" + strings.Repeat("a", 41) + "]", recipes.RuleWords, "longer than 40"},
-		{"replace with markup", "replaces: [Demo Cloud, Demo+ 2]", `replaces: ["<b>x</b>"]`, recipes.RuleWords, "product's name"},
-		{"replace not a list", "replaces: [Demo Cloud, Demo+ 2]", "replaces: Demo Cloud", recipes.RuleSchema, "array"},
+		{"four search terms", "search_terms: [Demo Cloud, Demo+ 2]", "search_terms: [A, B, C, D]", recipes.RuleWords, "at most 3"},
+		{"replace too long", "search_terms: [Demo Cloud, Demo+ 2]", "search_terms: [" + strings.Repeat("a", 41) + "]", recipes.RuleWords, "longer than 40"},
+		{"replace with markup", "search_terms: [Demo Cloud, Demo+ 2]", `search_terms: ["<b>x</b>"]`, recipes.RuleWords, "only letters"},
+		{"replace not a list", "search_terms: [Demo Cloud, Demo+ 2]", "search_terms: Demo Cloud", recipes.RuleSchema, "array"},
 		{"use_when too long", "use_when: You want to see how a demo app runs.", "use_when: " + strings.Repeat("a", 161), recipes.RuleWords, "at most 160"},
 		{"nine tags", "tags: [demo, example]", "tags: [a, b, c, d, e, f, g, h, i]", recipes.RuleWords, "at most 8"},
 		{"bad tag", "tags: [demo, example]", "tags: [Demo]", recipes.RuleWords, "lower-case"},

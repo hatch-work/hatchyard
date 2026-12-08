@@ -108,7 +108,7 @@ func FromRecipe(r *recipes.Recipe, all map[string]*recipes.Recipe, fsys fs.FS) (
 	}
 	e := Entry{
 		Kind: KindApp, Name: r.Name, Title: orName(r.Title, r.Name), Summary: r.Summary,
-		Headline: r.Headline, Replaces: slices.Clone(r.Replaces), UseWhen: r.UseWhen, Category: r.Category, Tags: slices.Clone(r.Tags),
+		Headline: r.Headline, SearchTerms: slices.Clone(r.SearchTerms), UseWhen: r.UseWhen, Category: r.Category, Tags: slices.Clone(r.Tags),
 		Homepage: r.Homepage, License: licenseOf(r.Listing, r.License), Listing: copyListing(r.Listing),
 		Version: r.Version, Revision: r.Revision, SHA256: digest, UpgradeNotes: r.Upgrade.Notes,
 	}
@@ -146,7 +146,7 @@ func FromTemplate(t *templates.Template, all map[string]*recipes.Recipe, fsys fs
 	}
 	e := Entry{
 		Kind: KindTemplate, Name: t.Name, Title: orName(t.Title, t.Name), Summary: t.Summary,
-		Headline: t.Headline, Replaces: slices.Clone(t.Replaces), UseWhen: t.UseWhen, Category: t.Category, Tags: slices.Clone(t.Tags),
+		Headline: t.Headline, SearchTerms: slices.Clone(t.SearchTerms), UseWhen: t.UseWhen, Category: t.Category, Tags: slices.Clone(t.Tags),
 		License: licenseOf(t.Listing, ""), Listing: copyListing(t.Listing),
 		Version: t.Version, Revision: t.Revision, SHA256: sha256Hex(data), UpgradeNotes: t.Upgrade.Notes,
 		NeedsPlatform: slices.Clone(t.NeedsPlatform),

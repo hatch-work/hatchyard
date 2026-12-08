@@ -9,8 +9,9 @@ import (
 	"unicode/utf8"
 )
 
-// The words a catalog entry is chosen by: a headline, the products it
-// replaces, when to use it, its tags and its category. Recipes and
+// The words a catalog entry is chosen by: a headline, search terms (names
+// people may search for, matched by search only and never shown: no other
+// company's brand names appear on a page), when to use it, its tags and its category. Recipes and
 // templates check them with CheckWords and CheckCategory, each under its
 // own rule ids. The contract is section 2 of
 // docs/specs/2026-12-08-hatchyard-catalog.md.
@@ -20,10 +21,10 @@ const (
 	// MaxHeadline is the longest headline: a plain outcome phrase, such
 	// as "Your own photo library".
 	MaxHeadline = 60
-	// MaxReplaces is how many products an entry may say it replaces, and
-	// MaxReplace the longest name of one.
-	MaxReplaces = 3
-	MaxReplace  = 40
+	// MaxSearchTerms is how many search terms an entry may have, and
+	// MaxSearchTerm the longest one.
+	MaxSearchTerms = 3
+	MaxSearchTerm  = 40
 	// MaxUseWhen is the longest use_when: one plain sentence.
 	MaxUseWhen = 160
 	// MaxTags is how many tags an entry may have.
@@ -72,14 +73,14 @@ func CheckCategory(c string) string {
 // is the caller's rule.
 type Words struct {
 	Headline     string
-	Replaces     []string
+	SearchTerms  []string
 	UseWhen      string
 	Tags         []string
 	UpgradeNotes string
 }
 
 // CheckWords checks the words' lengths and shapes. Each Problem's Loc is
-// the field in the manifest: ["headline"], ["replaces", "1"], ["use_when"],
+// the field in the manifest: ["headline"], ["search_terms", "1"], ["use_when"],
 // ["tags", "0"] or ["upgrade", "notes"].
 func CheckWords(w Words) []Problem {
 	var ps []Problem
@@ -87,19 +88,19 @@ func CheckWords(w Words) []Problem {
 	if msg := lineProblem("headline", w.Headline, MaxHeadline); msg != "" {
 		add(msg+": a short plain phrase that says what someone gets, such as \"Your own photo library\"", "headline")
 	}
-	if len(w.Replaces) > MaxReplaces {
-		add(fmt.Sprintf("replaces lists %d products; at most %d", len(w.Replaces), MaxReplaces), "replaces")
+	if len(w.SearchTerms) > MaxSearchTerms {
+		add(fmt.Sprintf("search_terms lists %d terms; at most %d", len(w.SearchTerms), MaxSearchTerms), "search_terms")
 	}
 	seen := map[string]bool{}
-	for i, r := range w.Replaces {
-		loc := []string{"replaces", strconv.Itoa(i)}
+	for i, r := range w.SearchTerms {
+		loc := []string{"search_terms", strconv.Itoa(i)}
 		switch {
-		case utf8.RuneCountInString(r) > MaxReplace:
-			add(fmt.Sprintf("replaces %q is longer than %d characters; give the product's name only", r, MaxReplace), loc...)
+		case utf8.RuneCountInString(r) > MaxSearchTerm:
+			add(fmt.Sprintf("search term %q is longer than %d characters", r, MaxSearchTerm), loc...)
 		case !replaceRe.MatchString(r) || strings.TrimSpace(r) != r:
-			add(fmt.Sprintf("replaces %q must be a product's name: letters, digits, spaces and . & + ' -, starting with a letter or digit", r), loc...)
+			add(fmt.Sprintf("search term %q may use only letters, digits, spaces and . & + ' -, starting with a letter or digit", r), loc...)
 		case seen[strings.ToLower(r)]:
-			add(fmt.Sprintf("replaces lists %s twice", r), loc...)
+			add(fmt.Sprintf("search_terms lists %s twice", r), loc...)
 		}
 		seen[strings.ToLower(r)] = true
 	}

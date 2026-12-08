@@ -15,7 +15,7 @@ import (
 const shippedWords = "headline: Your own shop\nversion: \"1.0.0\"\nrevision: 1\n"
 
 // allWords sets every catalog word a template may have.
-const allWords = shippedWords + `replaces: [Shopify, Big Cartel]
+const allWords = shippedWords + `search_terms: [Shopify, Big Cartel]
 category: web-app
 use_when: A shop with a database.
 tags: [shop, database]
@@ -28,7 +28,7 @@ func TestTemplateWordsParse(t *testing.T) {
 	if vs != nil {
 		t.Fatal(vs)
 	}
-	if tp.Headline != "Your own shop" || tp.Version != "1.0.0" || tp.Revision != 1 || !slices.Equal(tp.Replaces, []string{"Shopify", "Big Cartel"}) ||
+	if tp.Headline != "Your own shop" || tp.Version != "1.0.0" || tp.Revision != 1 || !slices.Equal(tp.SearchTerms, []string{"Shopify", "Big Cartel"}) ||
 		tp.Category != "web-app" || !strings.HasPrefix(tp.Upgrade.Notes, "Nothing to do") {
 		t.Fatalf("words not read: %+v", tp)
 	}
@@ -39,9 +39,9 @@ func TestTemplateWordsRules(t *testing.T) {
 		name, old, new, rule, contain string
 	}{
 		{"headline too long", "headline: Your own shop", "headline: " + strings.Repeat("a", 61), templates.RuleMeta, "at most 60"},
-		{"four replaces", "replaces: [Shopify, Big Cartel]", "replaces: [A, B, C, D]", templates.RuleMeta, "at most 3"},
-		{"replace too long", "replaces: [Shopify, Big Cartel]", "replaces: [" + strings.Repeat("a", 41) + "]", templates.RuleMeta, "longer than 40"},
-		{"replace with markup", "replaces: [Shopify, Big Cartel]", `replaces: ["<i>x</i>"]`, templates.RuleMeta, "product's name"},
+		{"four search terms", "search_terms: [Shopify, Big Cartel]", "search_terms: [A, B, C, D]", templates.RuleMeta, "at most 3"},
+		{"replace too long", "search_terms: [Shopify, Big Cartel]", "search_terms: [" + strings.Repeat("a", 41) + "]", templates.RuleMeta, "longer than 40"},
+		{"replace with markup", "search_terms: [Shopify, Big Cartel]", `search_terms: ["<i>x</i>"]`, templates.RuleMeta, "only letters"},
 		{"category off the list", "category: web-app", "category: shop", templates.RuleCategory, "not one Hatchyard lists"},
 		{"category platform", "category: web-app", "category: platform", templates.RuleCategory, "platform tools"},
 		{"upgrade notes too long", "notes: Nothing to do; new installs get the new starter.", "notes: " + strings.Repeat("a", 301), templates.RuleMeta, "at most 300"},
