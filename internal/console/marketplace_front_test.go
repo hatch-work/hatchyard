@@ -85,10 +85,7 @@ func TestFrontShelvesDefault(t *testing.T) {
 	var want []string
 	for _, s := range secs {
 		if s.Rule == "picks" {
-			s.Pinned = []string{"app/fake-003", "tool/fake-002"}
-			if err := e.store.SaveSection(s); err != nil {
-				t.Fatal(err)
-			}
+			pinSection(t, e, s.ID, "app/fake-003", "tool/fake-002")
 		}
 		if s.Shelf {
 			want = append(want, strconv.FormatInt(s.ID, 10))
@@ -583,10 +580,7 @@ func TestFrontPicksKeepOrder(t *testing.T) {
 	var id string
 	for _, s := range secs {
 		if s.Rule == "picks" {
-			s.Pinned = pins
-			if err := e.store.SaveSection(s); err != nil {
-				t.Fatal(err)
-			}
+			pinSection(t, e, s.ID, pins...)
 			id = strconv.FormatInt(s.ID, 10)
 		}
 	}
@@ -645,5 +639,14 @@ func TestFrontHidesEmptyHotAndUsedShelves(t *testing.T) {
 		if n := len(cardsOf(g)); n != 30 {
 			t.Errorf("section %s grid has %d cards, want 30", sec.Label, n)
 		}
+	}
+}
+
+// pinSection sets a section's pinned column straight in the table, the way
+// the owner would.
+func pinSection(t *testing.T, e *testEnv, id int64, pins ...string) {
+	t.Helper()
+	if _, err := e.store.db.Exec(`UPDATE market_sections SET pinned = ? WHERE id = ?`, strings.Join(pins, ","), id); err != nil {
+		t.Fatal(err)
 	}
 }
