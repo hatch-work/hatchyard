@@ -616,10 +616,15 @@ func TestFrontHidesEmptyHotAndUsedShelves(t *testing.T) {
 	e := fakeEnv(t, fakeEntries(30))
 	b := e.browser("192.0.2.121")
 	body := b.do("GET", "/marketplace", nil).Body.String()
-	for _, label := range []string{"Hot this week", "Most installed"} {
-		if strings.Contains(body, label) {
-			t.Errorf("a %q shelf shows with no installs", label)
-		}
+	if n := len(shelfRe.FindAllString(body, -1)); n != 0 || strings.Contains(body, `class="mkt-shelf"`) {
+		t.Errorf("%d shelves show with no installs, pins or dates", n)
+	}
+	// Instead of an empty page, the whole catalog is the grid.
+	if n := len(cardsOf(body)); n != 30 {
+		t.Errorf("the fallback grid has %d cards, want 30", n)
+	}
+	if p := b.do("GET", "/marketplace?partial=grid", nil); p.Code != http.StatusOK || len(cardsOf(p.Body.String())) != 30 {
+		t.Errorf("partial=grid: %d, %d cards", p.Code, len(cardsOf(p.Body.String())))
 	}
 	secs, err := e.store.Sections()
 	if err != nil {

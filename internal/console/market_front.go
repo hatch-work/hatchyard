@@ -381,7 +381,12 @@ func (s *Server) frontOf(r *http.Request, now time.Time) *frontView {
 				v.Shelves = append(v.Shelves, sh)
 			}
 		}
-		return v
+		if len(v.Shelves) > 0 {
+			return v
+		}
+		// No shelf has a card (no installs, pins or dates yet): show the
+		// whole catalog as the grid instead of an empty page.
+		f.section, v.Grid = sectionAll, true
 	}
 
 	var list []*catalog.Entry
