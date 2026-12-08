@@ -1,11 +1,17 @@
 name: live
 
-# Installs Hatchyard for real on a k3d cluster: the gateway built from this
-# commit, Gitea from its bundle, and one MCP call through the gateway. Weekly,
-# and by hand from the Actions tab.
+# Installs Hatchyard for real on a k3d cluster, end to end, every night: the
+# gateway built from this commit, then the registry, Gitea, Argo Rollouts,
+# ArgoCD and Jenkins from their bundles. An AI's client key creates the demo
+# site's repository and ArgoCD application over MCP, pushes the site, follows
+# Jenkins's audit, build and scan (jenkins.build_wait) and ArgoCD's deploy
+# (argocd.deploy_and_wait), and the site must answer over HTTPS. Last, Gitea
+# is upgraded and must still answer. The test is internal/livetest; run it by
+# hand with the same command. A failure names the step that failed, and the
+# log shows the pods that were not ready, their logs and the warning events.
 on:
   schedule:
-    - cron: "17 6 * * 1"
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -31,4 +37,6 @@ jobs:
           rm k3d
           k3d version
       - name: Live test
-        run: go test -tags live -timeout 40m ./internal/livetest/ -v
+        # The test gives itself 44 minutes and then cleans up; go test's own
+        # limit is a backstop under the job's 50.
+        run: go test -tags live -timeout 46m -run TestLiveFullStack ./internal/livetest/ -v

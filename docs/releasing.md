@@ -44,10 +44,27 @@ Tags are never reused. If the image tag already exists the workflow stops
 before pushing anything; cut a new version instead.
 
 Before tagging, you can run the live test by hand on a Linux machine with
-docker and k3d. It builds the gateway from your checkout, installs it and Gitea
-on a throwaway k3d cluster, makes one MCP call, then deletes the cluster:
-`go test -tags live -timeout 40m ./internal/livetest/ -v`. The same test runs
-weekly in `.github/workflows/live.yml`, and you can start it from the Actions tab.
+docker and k3d (4 CPUs and 16 GB of memory is what it is sized for). On a
+throwaway k3d cluster it builds the gateway from your checkout and installs
+it, then the registry, Gitea, Argo Rollouts, ArgoCD and Jenkins. Through the
+gateway's MCP endpoint it then does the [demo](demo.md) as an AI would:
+creates `yard/site` and its ArgoCD application, pushes the site, follows the
+audit, build and scan with `jenkins.build_wait` and the deploy with
+`argocd.deploy_and_wait`, and checks the site answers over HTTPS. Last it
+upgrades Gitea and checks the stack still answers, then deletes the cluster:
+`go test -tags live -timeout 46m ./internal/livetest/ -v`. It takes about 35
+minutes. The same test runs every night in `.github/workflows/live.yml`, and
+you can start it from the Actions tab. When it fails, the run's page names the
+step, and the log shows the reason, then the pods that were not ready with the
+end of their logs, and the cluster's latest warning events.
+
+The live test cannot use Let's Encrypt on `127.0.0.1.sslip.io`, so it makes
+its own certificate authority and teaches the cluster to trust it: Traefik
+serves its certificate, the gateway image, ArgoCD (`argocd-tls-certs-cm`), the
+Jenkins controller and the node's container runtime get its CA, and the node
+is pointed at the in-cluster registry by the same code `hatchyard add
+registry` uses on k3s. None of that is needed on a real install. Backups are
+not covered: they need an S3 endpoint over HTTPS that the backup pods trust.
 
 ## What the workflow publishes
 

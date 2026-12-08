@@ -1,26 +1,28 @@
 //go:build live
 
-// Package livetest installs Hatchyard for real: a k3d cluster on this
-// machine, the gateway built from this checkout, Gitea from its bundle, and
-// one MCP call through the gateway to Gitea. It needs Linux, docker, k3d and
-// the internet (images, the Gitea chart and sslip.io's DNS), and takes about
-// ten minutes. The build tag is the opt-in:
+// Package livetest installs Hatchyard for real, end to end, the way a
+// person and their AI would use it: a k3d cluster on this machine, the
+// gateway built from this checkout, then the registry, Gitea, Argo Rollouts,
+// ArgoCD and Jenkins from their bundles. An AI's client key then creates the
+// demo site's repository and ArgoCD application over MCP, pushes the site,
+// waits for Jenkins to audit, build and scan it (jenkins.build_wait), and
+// for ArgoCD to deploy it (argocd.deploy_and_wait), and the site must answer
+// over HTTPS. Last, one bundle is upgraded (hatchyard upgrade gitea) and the
+// stack must still answer. It needs Linux, docker, k3d and the internet
+// (images, Helm charts and sslip.io's DNS), and takes about 35 minutes. The
+// build tag is the opt-in:
 //
-//	go test -tags live -timeout 40m ./internal/livetest/ -v
+//	go test -tags live -timeout 46m ./internal/livetest/ -v
+//
+// Every step logs "==== STEP n: what" when it starts. When one fails, the
+// test says which step, the reason, and then the state of the cluster: the
+// pods that are not ready with the end of their logs, the gateway's log and
+// the latest warning events.
 package livetest
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"errors"
 	"fmt"
-	"math/big"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,36 +33,45 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/config"
 )
 
 const (
 	clusterName = "hy-live"
-	domain      = "127.0.0.1.sslip.io"
-	gatewayURL  = "https://yard." + domain
+	// nodeContainer is the docker container of the cluster's one node.
+	nodeContainer = "k3d-" + clusterName + "-server-0"
+	domain        = "127.0.0.1.sslip.io"
+	gatewayURL    = "https://yard." + domain
 	// The image as built from deploy/gateway/Dockerfile, then the same
 	// image trusting the test's CA, which is what the cluster runs.
 	builtImage = "hatchyard-gateway:live-build"
 	liveImage  = "hatchyard-gateway:live"
 	tlsSecret  = "hatchyard-live-tls"
+	// clientName holds gitea:read only; aiName holds what the demo's AI
+	// needs (docs/demo.md, step 3).
 	clientName = "live"
+	aiName     = "live-ai"
 	toolName   = "gitea.repo_search"
+	// budget is the whole test's; the workflow's job stops at 50 minutes.
+	budget = 44 * time.Minute
 )
+
+// stackHosts are the names the stack serves, which the cluster's own DNS
+// sends to Traefik (see pointNamesAtTraefik).
+var stackHosts = []string{"yard", "gitea", "jenkins", "argocd"}
 
 // secretPattern matches Hatchyard keys, so nothing the test logs shows one.
 var secretPattern = regexp.MustCompile(`hy_[A-Za-z0-9_-]+`)
 
 func redact(s string) string { return secretPattern.ReplaceAllString(s, "hy_<hidden>") }
 
-func TestLiveInstallGatewayAndGitea(t *testing.T) {
+func TestLiveFullStack(t *testing.T) {
+	l := newLive(t)
 	if runtime.GOOS != "linux" {
 		t.Fatalf("The live test runs on Linux only: it trusts its own certificate authority through SSL_CERT_FILE, which Go honours only on Linux. This machine runs %s.", runtime.GOOS)
 	}
@@ -69,7 +80,7 @@ func TestLiveInstallGatewayAndGitea(t *testing.T) {
 			t.Fatalf("The live test needs %s on the PATH, and it is not there. Install %s, then run the test again.", tool, tool)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 
 	root, err := filepath.Abs(filepath.Join("..", ".."))
@@ -78,88 +89,255 @@ func TestLiveInstallGatewayAndGitea(t *testing.T) {
 	}
 	work := t.TempDir()
 	cfgDir := filepath.Join(work, "config")
-
-	// 1. A throwaway certificate authority and a certificate for
+	bin := filepath.Join(work, "hatchyard")
+	kubeconfig := filepath.Join(work, "kubeconfig")
+	// A throwaway certificate authority and a certificate for
 	// *.127.0.0.1.sslip.io. Made here, never saved anywhere but the temp dir.
 	caFile, certPEM, keyPEM := makeCerts(t, work)
-
-	// 2. The hatchyard program and the gateway image, from this checkout.
-	bin := filepath.Join(work, "hatchyard")
-	run(ctx, t, root, nil, "go", "build", "-o", bin, "./cmd/hatchyard")
-	run(ctx, t, root, nil, "docker", "build", "-f", "deploy/gateway/Dockerfile", "--build-arg", "VERSION=live", "-t", builtImage, ".")
-	// The gateway calls Gitea at https://gitea.127.0.0.1.sslip.io from
-	// inside the cluster, so it must trust the test's CA too.
-	caCtx := filepath.Join(work, "ca-image")
-	if err := os.MkdirAll(caCtx, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	copyFile(t, caFile, filepath.Join(caCtx, "live-ca.pem"))
-	writeFile(t, filepath.Join(caCtx, "Dockerfile"), "FROM "+builtImage+"\nCOPY live-ca.pem /tmp/live-ca.pem\nRUN cat /tmp/live-ca.pem >> /etc/ssl/certs/ca-certificates.crt && rm /tmp/live-ca.pem\n")
-	run(ctx, t, caCtx, nil, "docker", "build", "-t", liveImage, ".")
-
-	// 3. The cluster, deleted when the test ends however it ends.
-	_ = exec.Command("k3d", "cluster", "delete", clusterName).Run() // a cluster left by an earlier run
-	t.Cleanup(func() {
-		out, err := exec.Command("k3d", "cluster", "delete", clusterName).CombinedOutput()
-		if err != nil {
-			t.Errorf("could not delete the k3d cluster %s: %v\n%s", clusterName, err, out)
-		}
-	})
-	run(ctx, t, root, nil, "k3d", "cluster", "create", clusterName, "--port", "443:443@loadbalancer", "--port", "80:80@loadbalancer", "--wait")
-	kubeconfig := filepath.Join(work, "kubeconfig")
-	writeFile(t, kubeconfig, run(ctx, t, root, nil, "k3d", "kubeconfig", "get", clusterName))
-	run(ctx, t, root, nil, "k3d", "image", "import", liveImage, "-c", clusterName)
-
-	rest, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	if err != nil {
-		t.Fatalf("could not read the k3d kubeconfig: %v", err)
-	}
-	kube := kubernetes.NewForConfigOrDie(rest)
-	dyn := dynamic.NewForConfigOrDie(rest)
-	t.Cleanup(func() {
-		if t.Failed() {
-			describeCluster(t, kube)
-		}
-	})
-
-	// 4. HTTPS without Let's Encrypt: Traefik's default certificate is the
-	// test's, and inside the cluster the sslip.io names lead to Traefik.
-	useTestCertificate(ctx, t, kube, dyn, certPEM, keyPEM)
-	pointNamesAtTraefik(ctx, t, kube)
-
-	// 5. Install, as a person would.
 	env := []string{"SSL_CERT_FILE=" + caFile}
-	upOut := run(ctx, t, work, env, bin, "up",
-		"--kubeconfig", kubeconfig,
-		"--domain", domain,
-		"--email", "live@example.com",
-		"--gateway-image", liveImage,
-		"--config-dir", cfgDir)
-	env = append(env, exportLines(t, upOut)...)
-	if _, err := os.Stat(filepath.Join(cfgDir, "operator.key")); err != nil {
-		t.Fatalf("up did not save the operator key in %s: %v", cfgDir, err)
-	}
-	run(ctx, t, work, env, bin, "add", "gitea")
-	keyOut := run(ctx, t, work, env, bin, "keys", "create", "--name", clientName, "--grant", "gitea:read")
-	clientKey := secretPattern.FindString(keyOut)
-	if clientKey == "" {
-		t.Fatal("keys create did not print a key")
-	}
 
-	// 6. One MCP call, as an AI would make it.
-	callGitea(ctx, t, caFile, clientKey)
-
-	// 7. The call is in the audit log.
-	logs := run(ctx, t, work, env, bin, "logs", "--client", clientName, "--since", "1h")
-	found := false
-	for _, line := range strings.Split(logs, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 4 && contains(fields, toolName) && contains(fields, "ok") {
-			found = true
+	l.step("build the hatchyard program and the gateway image from this checkout", func() {
+		run(ctx, t, root, nil, "go", "build", "-o", bin, "./cmd/hatchyard")
+		run(ctx, t, root, nil, "docker", "build", "-f", "deploy/gateway/Dockerfile", "--build-arg", "VERSION=live", "-t", builtImage, ".")
+		// The gateway calls the tools at https://<tool>.127.0.0.1.sslip.io
+		// from inside the cluster, so it must trust the test's CA too.
+		caCtx := filepath.Join(work, "ca-image")
+		if err := os.MkdirAll(caCtx, 0o755); err != nil {
+			t.Fatal(err)
 		}
+		copyFile(t, caFile, filepath.Join(caCtx, "live-ca.pem"))
+		writeFile(t, filepath.Join(caCtx, "Dockerfile"), "FROM "+builtImage+"\nCOPY live-ca.pem /tmp/live-ca.pem\nRUN cat /tmp/live-ca.pem >> /etc/ssl/certs/ca-certificates.crt && rm /tmp/live-ca.pem\n")
+		run(ctx, t, caCtx, nil, "docker", "build", "-t", liveImage, ".")
+	})
+
+	var kube kubernetes.Interface
+	var dyn dynamic.Interface
+	var hk *cluster.Kube
+	l.step("create the k3d cluster", func() {
+		_ = exec.Command("k3d", "cluster", "delete", clusterName).Run() // a cluster left by an earlier run
+		t.Cleanup(func() {
+			out, err := exec.Command("k3d", "cluster", "delete", clusterName).CombinedOutput()
+			if err != nil {
+				t.Errorf("could not delete the k3d cluster %s: %v\n%s", clusterName, err, out)
+			}
+		})
+		run(ctx, t, root, nil, "k3d", "cluster", "create", clusterName, "--port", "443:443@loadbalancer", "--port", "80:80@loadbalancer", "--wait")
+		writeFile(t, kubeconfig, run(ctx, t, root, nil, "k3d", "kubeconfig", "get", clusterName))
+		run(ctx, t, root, nil, "k3d", "image", "import", liveImage, "-c", clusterName)
+		rest, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+		if err != nil {
+			t.Fatalf("could not read the k3d kubeconfig: %v", err)
+		}
+		kube = kubernetes.NewForConfigOrDie(rest)
+		dyn = dynamic.NewForConfigOrDie(rest)
+		if hk, _, err = cluster.Connect(kubeconfig); err != nil {
+			t.Fatalf("Hatchyard's own cluster client could not connect to the k3d cluster: %v", err)
+		}
+		// Registered after the cluster's deletion, so it runs before it.
+		t.Cleanup(func() {
+			if t.Failed() {
+				l.diagnose(kube)
+			}
+		})
+	})
+
+	l.step("serve HTTPS with the test certificate and send the stack's names to Traefik inside the cluster", func() {
+		// HTTPS without Let's Encrypt: Traefik's default certificate is the
+		// test's, and inside the cluster the sslip.io names lead to Traefik.
+		useTestCertificate(ctx, t, kube, dyn, certPEM, keyPEM)
+		pointNamesAtTraefik(ctx, t, kube)
+	})
+
+	l.step("install the gateway (hatchyard up)", func() {
+		upOut := run(ctx, t, work, env, bin, "up",
+			"--kubeconfig", kubeconfig,
+			"--domain", domain,
+			"--email", "live@example.com",
+			"--gateway-image", liveImage,
+			"--config-dir", cfgDir)
+		env = append(env, exportLines(t, upOut)...)
+		if _, err := os.Stat(filepath.Join(cfgDir, "operator.key")); err != nil {
+			t.Fatalf("up did not save the operator key in %s: %v", cfgDir, err)
+		}
+	})
+
+	// The registry comes first: pointing the node at it restarts the node,
+	// and every pod with it, so the fewer pods the faster.
+	l.step("install the registry (hatchyard add registry) and point the node's container runtime at it", func() {
+		out := run(ctx, t, work, env, bin, "add", "registry")
+		if !strings.Contains(out, "registry is ready") {
+			t.Fatalf("hatchyard add registry did not say the registry is ready:\n%s", redact(out))
+		}
+		pointNodeAtRegistry(ctx, t, kube, hk, work, caFile, cfgDir)
+	})
+
+	l.step("install Gitea (hatchyard add gitea)", func() {
+		run(ctx, t, work, env, bin, "add", "gitea")
+	})
+
+	var clientKey string
+	l.step("make a client key and call gitea.repo_search through the gateway over MCP", func() {
+		keyOut := run(ctx, t, work, env, bin, "keys", "create", "--name", clientName, "--grant", "gitea:read")
+		if clientKey = secretPattern.FindString(keyOut); clientKey == "" {
+			t.Fatal("keys create did not print a key")
+		}
+		callGitea(ctx, t, caFile, clientKey)
+	})
+
+	l.step("install Argo Rollouts (hatchyard add rollouts)", func() {
+		run(ctx, t, work, env, bin, "add", "rollouts")
+	})
+
+	l.step("install ArgoCD (hatchyard add argocd) and let it trust the test's CA for Gitea", func() {
+		run(ctx, t, work, env, bin, "add", "argocd")
+		trustCAInArgo(ctx, t, kube, caFile)
+	})
+
+	l.step("install Jenkins (hatchyard add jenkins) and let it trust the test's CA", func() {
+		run(ctx, t, work, env, bin, "add", "jenkins")
+		trustCAInJenkins(ctx, t, kube, hk, caFile)
+	})
+
+	l.step("get the stack ready for the demo site (hatchyard demo)", func() {
+		run(ctx, t, work, env, bin, "demo")
+	})
+
+	l.step("hatchyard status says every tool answers", func() {
+		out := run(ctx, t, work, env, bin, "status")
+		t.Logf("hatchyard status:\n%s", redact(out))
+	})
+
+	var ai *aiClient
+	l.step("make the AI's client key (docs/demo.md, step 3) and check it sees the demo's tools", func() {
+		keyOut := run(ctx, t, work, env, bin, "keys", "create", "--name", aiName,
+			"--grant", "gitea:read,write", "--grant", "jenkins:read,build", "--grant", "argocd:read,deploy", "--grant", "scans:read")
+		key := secretPattern.FindString(keyOut)
+		if key == "" {
+			t.Fatal("keys create did not print a key")
+		}
+		ai = newAI(t, caFile, key)
+		ai.mustSee(ctx, "gitea.create_org_repo", "gitea.repo_change_files", "gitea.repo_get_combined_status_by_ref",
+			"argocd.app_create", "argocd.deploy_and_wait", "jenkins.build_wait", "jenkins.builds_list", "scans.latest")
+	})
+
+	l.step("the AI creates the repository yard/site and its ArgoCD application yard-site over MCP", func() {
+		createSite(ctx, t, ai)
+	})
+
+	marker := "Hatchyard live run " + time.Now().UTC().Format("20060102T150405Z")
+	var sha string
+	l.step("the AI pushes the demo site to yard/site over MCP (gitea.repo_change_files)", func() {
+		sha = pushSite(ctx, t, ai, root, marker)
+	})
+
+	l.step("Jenkins audits, builds and scans the push (followed with jenkins.build_wait)", func() {
+		l.onFailure(func() { logJenkinsRun(t, ai, "audit"); logJenkinsRun(t, ai, "build") })
+		waitPipeline(ctx, t, ai, sha)
+		logScan(ctx, t, ai)
+	})
+
+	l.step("ArgoCD deploys the new image (argocd.deploy_and_wait)", func() {
+		l.onFailure(func() { logApp(t, ai) })
+		waitDeploy(ctx, t, ai, sha)
+	})
+
+	l.step("the site answers at https://"+cluster.DemoHost(domain)+" with the pushed page", func() {
+		checkSite(ctx, t, caFile, marker)
+	})
+
+	l.step("upgrade Gitea (hatchyard upgrade gitea, from the bundle's previous revision)", func() {
+		// The stack is current, so make it look one revision behind: what a
+		// box sees after a new hatchyard brings a new Gitea bundle.
+		in, err := config.LoadInstall(cfgDir)
+		if err != nil {
+			t.Fatalf("could not read the install's config in %s: %v", cfgDir, err)
+		}
+		rec := in.Bundles["gitea"]
+		rec.Revision--
+		in.Bundles["gitea"] = rec
+		if err := config.SaveInstall(cfgDir, in); err != nil {
+			t.Fatalf("could not write the install's config: %v", err)
+		}
+		out := run(ctx, t, work, env, bin, "upgrade", "gitea")
+		if !strings.Contains(out, "gitea upgraded to") {
+			t.Fatalf("hatchyard upgrade gitea did not say it upgraded Gitea:\n%s", redact(out))
+		}
+	})
+
+	l.step("after the upgrade, Gitea answers over MCP and hatchyard status says every tool answers", func() {
+		callGitea(ctx, t, caFile, clientKey)
+		run(ctx, t, work, env, bin, "status")
+	})
+
+	l.step("hatchyard logs shows every call, allowed and successful", func() {
+		checkLogged(ctx, t, work, env, bin, clientName, toolName)
+		checkLogged(ctx, t, work, env, bin, aiName, "gitea.create_org_repo", "argocd.app_create", "gitea.repo_change_files", "jenkins.build_wait", "argocd.deploy_and_wait")
+	})
+}
+
+// live tracks which step the test is on, so a failure says which one.
+type live struct {
+	t       *testing.T
+	n       int
+	current string
+	// extra explain a failure of the current step, before the cluster's
+	// state is shown. They must not fail the test themselves.
+	extra []func()
+}
+
+func newLive(t *testing.T) *live {
+	l := &live{t: t}
+	t.Cleanup(l.summary)
+	return l
+}
+
+func (l *live) step(name string, fn func()) {
+	l.n++
+	l.current = fmt.Sprintf("step %d (%s)", l.n, name)
+	l.extra = nil
+	l.t.Logf("==== STEP %d: %s", l.n, name)
+	start := time.Now()
+	fn()
+	l.t.Logf("==== STEP %d passed in %s", l.n, time.Since(start).Round(time.Second))
+}
+
+// onFailure adds an explanation for when the current step fails.
+func (l *live) onFailure(f func()) { l.extra = append(l.extra, f) }
+
+func (l *live) where() string {
+	if l.current == "" {
+		return "the checks before the first step"
 	}
-	if !found {
-		t.Fatalf("hatchyard logs does not show a successful %s call by %s:\n%s", toolName, clientName, redact(logs))
+	return l.current
+}
+
+// diagnose shows why the current step failed: its own explanations, then
+// the cluster's state.
+func (l *live) diagnose(kube kubernetes.Interface) {
+	l.t.Logf("==== FAILED at %s. What the stack looked like:", l.where())
+	for _, f := range l.extra {
+		f()
+	}
+	describeCluster(l.t, kube)
+}
+
+// summary repeats which step failed as the test's last words, as a GitHub
+// Actions error (shown on the run's page) and in the job summary.
+func (l *live) summary() {
+	if !l.t.Failed() {
+		return
+	}
+	msg := "The live test failed at " + l.where() + ". The reason is in the test log at the line \"==== FAILED\", followed by the pods that were not ready, their logs and the cluster's warning events."
+	l.t.Log(msg)
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		esc := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+		fmt.Printf("::error title=Live test failed::%s\n", esc.Replace(msg))
+	}
+	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
+		if f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
+			fmt.Fprintf(f, "### Live test failed\n\n%s\n", msg)
+			f.Close()
+		}
 	}
 }
 
@@ -177,7 +355,11 @@ func run(ctx context.Context, t *testing.T, dir string, env []string, name strin
 	start := time.Now()
 	err := cmd.Run()
 	if err != nil {
-		t.Fatalf("%s %s failed after %s: %v\nstdout:\n%s\nstderr:\n%s", filepath.Base(name), strings.Join(args, " "), time.Since(start).Round(time.Second), err, redact(stdout.String()), redact(stderr.String()))
+		why := ""
+		if ctx.Err() != nil {
+			why = fmt.Sprintf(" The test's time (%s) ran out.", budget)
+		}
+		t.Fatalf("%s %s failed after %s: %v.%s\nstdout:\n%s\nstderr:\n%s", filepath.Base(name), strings.Join(args, " "), time.Since(start).Round(time.Second), err, why, redact(stdout.String()), redact(stderr.String()))
 	}
 	t.Logf("done in %s", time.Since(start).Round(time.Second))
 	return stdout.String()
@@ -206,6 +388,25 @@ func exportLines(t *testing.T, out string) []string {
 	return env
 }
 
+// checkLogged fails unless hatchyard logs shows a successful call of each
+// tool by the client.
+func checkLogged(ctx context.Context, t *testing.T, work string, env []string, bin, client string, tools ...string) {
+	t.Helper()
+	logs := run(ctx, t, work, env, bin, "logs", "--client", client, "--since", "1h")
+	for _, tool := range tools {
+		found := false
+		for _, line := range strings.Split(logs, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 4 && contains(fields, tool) && contains(fields, "ok") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("hatchyard logs does not show a successful %s call by %s:\n%s", tool, client, redact(logs))
+		}
+	}
+}
+
 func contains(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {
@@ -213,188 +414,6 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
-}
-
-// makeCerts writes the CA certificate to <dir>/ca.pem and returns its path,
-// with the server certificate and key in PEM.
-func makeCerts(t *testing.T, dir string) (caFile string, certPEM, keyPEM []byte) {
-	t.Helper()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "Hatchyard live test CA"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "*." + domain},
-		DNSNames:     []string{"*." + domain, domain},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caFile = filepath.Join(dir, "ca.pem")
-	writeFile(t, caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})))
-	return caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-}
-
-// useTestCertificate stores the certificate in kube-system and makes it
-// Traefik's default, through the TLSStore named default.
-func useTestCertificate(ctx context.Context, t *testing.T, kube kubernetes.Interface, dyn dynamic.Interface, certPEM, keyPEM []byte) {
-	t.Helper()
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: tlsSecret, Namespace: "kube-system"},
-		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
-	}
-	if _, err := kube.CoreV1().Secrets("kube-system").Create(ctx, secret, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("could not store the test certificate: %v", err)
-	}
-	store := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1",
-		"kind":       "TLSStore",
-		"metadata":   map[string]any{"name": "default", "namespace": "kube-system"},
-		"spec":       map[string]any{"defaultCertificate": map[string]any{"secretName": tlsSecret}},
-	}}
-	gvr := schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "tlsstores"}
-	// k3s installs Traefik, and its resource types, a little after the
-	// cluster is ready.
-	waitFor(ctx, t, 5*time.Minute, "Traefik's TLSStore type to exist", func() error {
-		_, err := dyn.Resource(gvr).Namespace("kube-system").Create(ctx, store, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
-			return nil
-		}
-		return err
-	})
-}
-
-// pointNamesAtTraefik makes the cluster's DNS answer the sslip.io names
-// with Traefik's service, so the gateway reaches Gitea the way it does on a
-// real install: through the ingress, over HTTPS. (Outside, those names are
-// 127.0.0.1, which inside a pod is the pod itself.) k3s's CoreDNS reads
-// *.override files from the coredns-custom ConfigMap.
-func pointNamesAtTraefik(ctx context.Context, t *testing.T, kube kubernetes.Interface) {
-	t.Helper()
-	target := "traefik.kube-system.svc.cluster.local"
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "coredns-custom", Namespace: "kube-system"},
-		Data: map[string]string{"sslip.override": "rewrite name yard." + domain + " " + target + "\n" +
-			"rewrite name gitea." + domain + " " + target + "\n"},
-	}
-	if _, err := kube.CoreV1().ConfigMaps("kube-system").Create(ctx, cm, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("could not configure the cluster's DNS: %v", err)
-	}
-	// Restart CoreDNS so it reads the new file.
-	pods := kube.CoreV1().Pods("kube-system")
-	if err := pods.DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{LabelSelector: "k8s-app=kube-dns"}); err != nil {
-		t.Fatalf("could not restart the cluster's DNS: %v", err)
-	}
-	waitFor(ctx, t, 3*time.Minute, "the cluster's DNS to come back", func() error {
-		d, err := kube.AppsV1().Deployments("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		if d.Status.ReadyReplicas < 1 || d.Status.UpdatedReplicas < 1 {
-			return errors.New("not ready")
-		}
-		list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: "k8s-app=kube-dns"})
-		if err != nil {
-			return err
-		}
-		for _, p := range list.Items {
-			if p.DeletionTimestamp != nil {
-				return errors.New("the old pod is still stopping")
-			}
-		}
-		return nil
-	})
-}
-
-// callGitea makes one MCP tools/call of gitea.repo_search with the client
-// key, and fails unless it succeeds.
-func callGitea(ctx context.Context, t *testing.T, caFile, key string) {
-	t.Helper()
-	pemBytes, err := os.ReadFile(caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(pemBytes)
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{RootCAs: pool}
-	hc := &http.Client{Transport: bearer{key: key, next: tr}, Timeout: 2 * time.Minute}
-
-	mc := mcp.NewClient(&mcp.Implementation{Name: "hatchyard-live-test", Version: "0"}, nil)
-	session, err := mc.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: gatewayURL + "/mcp", HTTPClient: hc}, nil)
-	if err != nil {
-		t.Fatalf("could not connect to the gateway over MCP: %v", err)
-	}
-	defer session.Close()
-	list, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("could not list the gateway's tools: %v", err)
-	}
-	var names []string
-	for _, tool := range list.Tools {
-		names = append(names, tool.Name)
-	}
-	if !contains(names, toolName) {
-		t.Fatalf("the client key does not see %s; it sees: %s", toolName, strings.Join(names, ", "))
-	}
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: map[string]any{}})
-	if err != nil {
-		t.Fatalf("the %s call failed: %v", toolName, err)
-	}
-	if res.IsError {
-		var text []string
-		for _, c := range res.Content {
-			if tc, ok := c.(*mcp.TextContent); ok {
-				text = append(text, tc.Text)
-			}
-		}
-		t.Fatalf("%s answered with an error: %s", toolName, redact(strings.Join(text, " ")))
-	}
-	t.Logf("%s answered with %d content item(s)", toolName, len(res.Content))
-}
-
-type bearer struct {
-	key  string
-	next http.RoundTripper
-}
-
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.key)
-	return b.next.RoundTrip(r)
 }
 
 // waitFor retries check every few seconds until it returns nil or the
@@ -410,37 +429,40 @@ func waitFor(ctx context.Context, t *testing.T, timeout time.Duration, what stri
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			t.Fatalf("gave up waiting for %s after %s: %v", what, timeout, err)
 		}
-		time.Sleep(3 * time.Second)
+		sleep(ctx, 3*time.Second)
 	}
 }
 
-// describeCluster logs each pod that is not running well, and the
-// gateway's recent log, to explain a failure.
-func describeCluster(t *testing.T, kube kubernetes.Interface) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	pods, err := kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+// sleep waits d, or less when ctx ends.
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// httpsGet reads url with the test's CA trusted, and returns the status
+// code and at most 64 KiB of the body.
+func httpsGet(ctx context.Context, hc *http.Client, url string) (int, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		t.Logf("could not list the cluster's pods: %v", err)
-		return
+		return 0, "", err
 	}
-	for _, p := range pods.Items {
-		var states []string
-		for _, cs := range p.Status.ContainerStatuses {
-			s := fmt.Sprintf("%s ready=%v restarts=%d", cs.Name, cs.Ready, cs.RestartCount)
-			if w := cs.State.Waiting; w != nil {
-				s += " waiting: " + w.Reason + " " + w.Message
-			}
-			states = append(states, s)
-		}
-		t.Logf("pod %s/%s %s: %s", p.Namespace, p.Name, p.Status.Phase, strings.Join(states, "; "))
-		if strings.HasPrefix(p.Name, "hatchyard") || p.Namespace == "hatchyard" {
-			raw, err := kube.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{TailLines: ptr(int64(40))}).DoRaw(ctx)
-			if err == nil {
-				t.Logf("log of %s/%s:\n%s", p.Namespace, p.Name, redact(string(raw)))
-			}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	var b strings.Builder
+	buf := make([]byte, 4096)
+	for b.Len() < 64<<10 {
+		n, rerr := resp.Body.Read(buf)
+		b.Write(buf[:n])
+		if rerr != nil {
+			break
 		}
 	}
+	return resp.StatusCode, b.String(), nil
 }
 
 func ptr[T any](v T) *T { return &v }
