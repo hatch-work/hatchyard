@@ -47,7 +47,8 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("PORT", "")
 	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
-		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS"} {
+		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS",
+		"HATCHYARD_WORKSPACE_DOMAIN", "HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE"} {
 		t.Setenv(k, "")
 	}
 	return dir
@@ -205,6 +206,42 @@ func TestConsoleProvisionSettings(t *testing.T) {
 	stderr.Reset()
 	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_DO_SIZE") || strings.Contains(stderr.String(), tok) {
 		t.Fatalf("bad size: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+// Workspace names need both their settings: one alone is a mistake, with
+// ordering on or off.
+func TestConsoleNamesBothOrNeither(t *testing.T) {
+	dir := consoleEnv(t)
+	tokPath := filepath.Join(dir, "dns-token")
+	if err := os.WriteFile(tokPath, []byte("dop_v1_generated_cli_dns_test_token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doPath := filepath.Join(dir, "do-token")
+	if err := os.WriteFile(doPath, []byte("dop_v1_generated_cli_test_token_abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Set both HATCHYARD_WORKSPACE_DOMAIN and HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE, or neither."
+	for _, ordering := range []string{"", doPath} {
+		t.Setenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE", ordering)
+		for _, tc := range [][2]string{{"example.com", ""}, {"", tokPath}} {
+			t.Setenv("HATCHYARD_WORKSPACE_DOMAIN", tc[0])
+			t.Setenv("HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE", tc[1])
+			if _, err := consoleProvision(); err == nil || err.Error() != want {
+				t.Fatalf("ordering %q, %q/%q: %v", ordering, tc[0], tc[1], err)
+			}
+		}
+	}
+	// And the console does not start.
+	t.Setenv("HATCHYARD_CONSOLE_LISTEN", "127.0.0.1:0")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), want) {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	t.Setenv("HATCHYARD_WORKSPACE_DOMAIN", "example.com")
+	t.Setenv("HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE", tokPath)
+	if p, err := consoleProvision(); err != nil || p.Names == nil || p.Names.Domain != "example.com" {
+		t.Fatalf("both: %+v %v", p, err)
 	}
 }
 

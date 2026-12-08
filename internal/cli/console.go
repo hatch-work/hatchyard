@@ -78,6 +78,11 @@ func consoleAllowPrivateGateways() (bool, error) {
 // HATCHYARD_CONSOLE_DO_TOKEN_FILE, ordering is off (nil). The token is read
 // from the file and never printed.
 func consoleProvision() (*console.ProvisionConfig, error) {
+	// One of the two name settings alone is a mistake, with ordering on or
+	// off.
+	if (os.Getenv("HATCHYARD_WORKSPACE_DOMAIN") == "") != (os.Getenv("HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE") == "") {
+		return nil, errors.New("Set both HATCHYARD_WORKSPACE_DOMAIN and HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE, or neither.")
+	}
 	path := os.Getenv("HATCHYARD_CONSOLE_DO_TOKEN_FILE")
 	if path == "" {
 		return nil, nil
@@ -116,8 +121,8 @@ func consoleProvision() (*console.ProvisionConfig, error) {
 }
 
 // consoleNames reads the workspace-name settings. Names are on only when both
-// HATCHYARD_WORKSPACE_DOMAIN and HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE are set;
-// otherwise nil. The token is read from the file and never printed.
+// HATCHYARD_WORKSPACE_DOMAIN and HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE are set
+// (consoleProvision refuses one alone); otherwise nil. The token is read from the file and never printed.
 func consoleNames() (*console.WorkspaceNames, error) {
 	domain := os.Getenv("HATCHYARD_WORKSPACE_DOMAIN")
 	path := os.Getenv("HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE")
