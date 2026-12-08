@@ -176,7 +176,7 @@ func templatePlan(args []string, io IO) int {
 	fset.Var(&takenApps, "taken-app", "an app or install already on the stack; repeat for more")
 	fset.Var(&takenHosts, "taken-host", "a host the stack already serves; repeat for more")
 	fset.Var(&takenRepos, "taken-repo", "a repository already in the yard organisation; repeat for more")
-	fset.Var(&installed, "installed", "a platform bundle already on the stack; repeat for more")
+	fset.Var(&installed, "installed", "a building block already on the stack; repeat for more")
 	fset.Var(&vault, "vault", "a credential type the team's vault holds; repeat for more")
 	pos, err := parseInterspersed(fset, args)
 	if err != nil {

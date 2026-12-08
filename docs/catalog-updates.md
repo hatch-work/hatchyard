@@ -7,7 +7,7 @@ requests the bot opens. The design is section 6.1 of the
 
 ## How it works
 
-Every recipe, template and bundle can carry an `update:` block that says where
+Every recipe, template and building block can carry an `update:` block that says where
 its upstream project publishes releases. Once a week the `catalog-bump`
 workflow (`.github/workflows/catalog-bump.yml`) runs `hatchyard catalog bump`,
 which for each entry:
@@ -30,13 +30,13 @@ which for each entry:
    well-known public registries, over https, to public addresses, with size
    and time limits.
 4. Writes the new tag and digest, the new `version` and `revision: 1`. For a
-   bundle it also moves the Helm chart when `chart` is set, and rewrites
+   building block it also moves the Helm chart when `chart` is set, and rewrites
    `bundles/index.yaml`. For a template it moves the starter's base image and
    raises `revision`; the template's own `version` stays.
 
 The workflow then opens one pull request per entry, on a branch named
 `catalog-bump/<name>-<version>`, and starts CI on it (and the live test, for a
-bundle). It opens no second pull request for an entry while one is open. It
+building block). It opens no second pull request for an entry while one is open. It
 never merges anything.
 
 **Same tag, new digest.** When there is no new release but the pinned tag now
@@ -110,7 +110,7 @@ merge:
    example `trivy image --severity CRITICAL,HIGH <image>@<digest>`, and check
    the digest belongs to the project's own publisher. Do not merge a bump
    that adds critical findings without a reason written in the pull request.
-3. **Check smoke.** CI must be green. For a bundle, the live test the bot
+3. **Check smoke.** CI must be green. For a building block, the live test the bot
    started on the branch installs the whole stack and must pass. For an app,
    install it on a test stack (`hatchyard app install <name>`) if the release
    notes mention anything that could break starting it.

@@ -134,7 +134,7 @@ func (a *agent) checkRecipe(req gateway.InstallRequest) string {
 		return "The request names no valid app, so nothing was run."
 	}
 	if req.Bundle != "" || len(req.Set) > 0 {
-		return "A recipe request takes no bundle and no settings; the app record holds them. Nothing was run."
+		return "A recipe request takes no building block and no settings; the app record holds them. Nothing was run."
 	}
 	return ""
 }
@@ -155,7 +155,7 @@ func (a *agent) checkTemplate(req gateway.InstallRequest) string {
 		return "The request names no valid install, so nothing was run."
 	}
 	if req.Bundle != "" || len(req.Set) > 0 || req.Recipe != "" {
-		return "A template request takes no bundle, recipe or settings. Nothing was run."
+		return "A template request takes no building block, recipe or settings. Nothing was run."
 	}
 	if req.Action == "add" && req.Template == nil {
 		return "The template request carries no plan, so nothing was run."

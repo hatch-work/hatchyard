@@ -67,7 +67,7 @@ var forbiddenKeys = map[string]string{
 	"storageClass":             "Hatchyard chooses the storage class",
 	"nodeSelector":             "recipes may not choose nodes",
 	"kind":                     "recipes never name Kubernetes kinds; Hatchyard builds the objects",
-	"helm":                     "recipes never use Helm; platform pieces are bundles",
+	"helm":                     "recipes never use Helm; platform pieces are building blocks",
 }
 
 // Parse decodes and validates one recipe. file is the recipe's path, such as

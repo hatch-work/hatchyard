@@ -75,7 +75,7 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 		bundle, _, _ := strings.Cut(tool.Name, ".")
 		v, err := g.secrets.Get(ctx, bundle, head.Auth.Secret)
 		if err != nil {
-			return nil, fmt.Errorf("tool %s: secret %q of bundle %s is not available: %w", tool.Name, head.Auth.Secret, bundle, err)
+			return nil, fmt.Errorf("tool %s: secret %q of building block %s is not available: %w", tool.Name, head.Auth.Secret, bundle, err)
 		}
 		secret = string(v)
 	}

@@ -102,7 +102,7 @@ Copy the sample site into a folder the AI can read (see the
    it with `jenkins.builds_list`, `jenkins.build_status` and `jenkins.build_log`
    (`jenkins.build_start` is still there to rebuild a commit by hand). A
    repository can opt out or build from a subfolder with
-   `.hatchyard/pipeline.yaml` (see the Jenkins bundle's README).
+   `.hatchyard/pipeline.yaml` (see the Jenkins building block's README).
 5. "What did the scan find?" `scans.latest` for `yard/site`. If the policy blocks
    the image, the AI explains why and nothing is deployed (the pull error stays).
 6. "Is the application healthy?" `argocd.app_get` until it shows Healthy; the

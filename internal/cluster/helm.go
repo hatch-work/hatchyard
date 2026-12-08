@@ -255,7 +255,7 @@ func lastRelease(cfg *action.Configuration, release string) (*releasev1.Release,
 // the same digest.
 func (h *Helm) downloadChart(ctx context.Context, spec bundles.HelmSpec) (*chartv2.Chart, error) {
 	if !isHTTPS(spec.Repo) {
-		return nil, fmt.Errorf("The %s bundle names a chart repository that is not an https address: %s", spec.Chart, spec.Repo)
+		return nil, fmt.Errorf("The %s building block names a chart repository that is not an https address: %s", spec.Chart, spec.Repo)
 	}
 	fail := func(err error) error {
 		return fmt.Errorf("Could not download the %s chart from %s. Check this machine can reach the internet. %w", spec.Chart, spec.Repo, err)

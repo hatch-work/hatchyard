@@ -214,7 +214,7 @@ func reservedNamespace(ns string) bool {
 // kept. Namespaces of Hatchyard or Kubernetes are refused.
 func (k *Kube) EnsureNamespace(ctx context.Context, ns string) error {
 	if reservedNamespace(ns) {
-		return fmt.Errorf("%s is a namespace Hatchyard or Kubernetes uses for itself, so a bundle cannot install into it", ns)
+		return fmt.Errorf("%s is a namespace Hatchyard or Kubernetes uses for itself, so a building block cannot install into it", ns)
 	}
 	err := k.ensureNamespaceOnce(ctx, ns)
 	if !apierrors.IsAlreadyExists(err) {
@@ -283,7 +283,7 @@ func (k *Kube) Apply(ctx context.Context, ns string, manifests []byte) error {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return fmt.Errorf("document %d of the bundle's manifests is not valid YAML: %v", i, err)
+			return fmt.Errorf("document %d of the building block's manifests is not valid YAML: %v", i, err)
 		}
 		if len(doc) == 0 {
 			continue
@@ -307,10 +307,10 @@ func (k *Kube) Apply(ctx context.Context, ns string, manifests []byte) error {
 func (k *Kube) check(ns string, obj *unstructured.Unstructured, i int) (planned, error) {
 	kind, name := obj.GetKind(), obj.GetName()
 	if obj.GetAPIVersion() == "" || kind == "" {
-		return planned{}, fmt.Errorf("document %d of the bundle's manifests has no apiVersion or kind", i)
+		return planned{}, fmt.Errorf("document %d of the building block's manifests has no apiVersion or kind", i)
 	}
 	if name == "" {
-		return planned{}, fmt.Errorf("the %s in document %d of the bundle's manifests has no name", kind, i)
+		return planned{}, fmt.Errorf("the %s in document %d of the building block's manifests has no name", kind, i)
 	}
 	gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
 	if err != nil {
@@ -324,20 +324,20 @@ func (k *Kube) check(ns string, obj *unstructured.Unstructured, i int) (planned,
 		if gv.Group == "" && kind == "Namespace" && name == ns {
 			for label := range obj.GetLabels() {
 				if strings.HasPrefix(label, podSecurityPrefix) {
-					return planned{}, errors.New("bundles may not change the pod security level of their namespace")
+					return planned{}, errors.New("building blocks may not change the pod security level of their namespace")
 				}
 			}
 			obj.SetNamespace("")
 			return planned{obj: obj, mapping: mapping}, nil
 		}
-		return planned{}, fmt.Errorf("%s %s is cluster-wide, and bundles may only create things inside their own namespace", kind, name)
+		return planned{}, fmt.Errorf("%s %s is cluster-wide, and building blocks may only create things inside their own namespace", kind, name)
 	}
 	switch obj.GetNamespace() {
 	case "":
 		obj.SetNamespace(ns)
 	case ns:
 	default:
-		return planned{}, fmt.Errorf("%s/%s asks for namespace %s, but this bundle installs into %s", kind, name, obj.GetNamespace(), ns)
+		return planned{}, fmt.Errorf("%s/%s asks for namespace %s, but this building block installs into %s", kind, name, obj.GetNamespace(), ns)
 	}
 	return planned{obj: obj, mapping: mapping}, nil
 }
@@ -366,7 +366,7 @@ func (k *Kube) Delete(ctx context.Context, ns string, manifests []byte) error {
 			return err
 		}
 		if p.obj.GetNamespace() == "" {
-			return fmt.Errorf("Namespace %s cannot be deleted this way; Hatchyard deletes a bundle's namespace only when it is removed with --purge", ns)
+			return fmt.Errorf("Namespace %s cannot be deleted this way; Hatchyard deletes a building block's namespace only when it is removed with --purge", ns)
 		}
 		plan = append(plan, p)
 	}
@@ -425,13 +425,13 @@ func (k *Kube) applyOne(ctx context.Context, p planned) error {
 func (k *Kube) RunJob(ctx context.Context, ns string, job []byte, timeout time.Duration) error {
 	var j batchv1.Job
 	if err := sigsyaml.UnmarshalStrict(job, &j); err != nil {
-		return fmt.Errorf("the bundle's setup job could not be read: %v", err)
+		return fmt.Errorf("the building block's setup job could not be read: %v", err)
 	}
 	if j.Kind != "Job" || (j.APIVersion != "batch/v1" && j.APIVersion != "") {
-		return fmt.Errorf("the bundle's setup job must be a batch/v1 Job, but it is a %s %s", j.APIVersion, j.Kind)
+		return fmt.Errorf("the building block's setup job must be a batch/v1 Job, but it is a %s %s", j.APIVersion, j.Kind)
 	}
 	if j.Name == "" {
-		return errors.New("the bundle's setup job has no name")
+		return errors.New("the building block's setup job has no name")
 	}
 	name := j.Name
 	j.Namespace = ns

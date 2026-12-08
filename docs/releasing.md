@@ -131,12 +131,12 @@ Each `<digest>` looks like `sha256:` followed by 64 hex characters.
 ## Catalog updates
 
 The `catalog-bump` workflow opens a pull request each week for every shipped
-recipe and bundle with a new upstream release. Review and merge them before a
+recipe and building block with a new upstream release. Review and merge them before a
 release; see [Catalog updates](catalog-updates.md) for what to check.
 
 ## The Jenkins image
 
-The Jenkins bundle runs its own image, `ghcr.io/hatch-work/hatchyard-jenkins`,
+The Jenkins building block runs its own image, `ghcr.io/hatch-work/hatchyard-jenkins`,
 built from [bundles/jenkins/image](../bundles/jenkins/image). It carries the
 scan tools and the pipelines, so it changes when those change, not on every
 Hatchyard release.
@@ -152,10 +152,10 @@ When you publish a new Jenkins image (the first one is tag `2.580.3-1`):
 3. In [bundles/jenkins/values.yaml](../bundles/jenkins/values.yaml), set `tag`
    to `2.580.3-1@sha256:<digest>`. The Jenkins chart has no separate digest
    field; it renders `repository:tag`, so the digest goes in the tag, the way
-   the Gitea bundle pins its image.
+   the Gitea building block pins its image.
 4. Delete the comment line above `tag:` that starts `# digest: pending`. The
    test `TestJenkinsImageMatchesDockerfile` then requires the digest.
-5. Raise the `revision` of the jenkins bundle in
+5. Raise the `revision` of the jenkins building block in
    [bundles/jenkins/hatchyard.yaml](../bundles/jenkins/hatchyard.yaml) and in
    [bundles/index.yaml](../bundles/index.yaml), commit, then cut a Hatchyard
    release as above.

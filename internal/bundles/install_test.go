@@ -464,7 +464,7 @@ func (g *fakeGW) CreateKey(_ context.Context, name string, grants []string) (str
 		b, scope, _ := strings.Cut(gr, ":")
 		reg, ok := g.bundles[b]
 		if !ok {
-			return "", model.Key{}, fmt.Errorf("no bundle named %q is installed", b)
+			return "", model.Key{}, fmt.Errorf("no building block named %q is installed", b)
 		}
 		if _, ok := reg.Scopes[scope]; !ok {
 			return "", model.Key{}, fmt.Errorf("bundle %s has no scope %q", b, scope)
@@ -1472,7 +1472,7 @@ func TestAddGrantForUnregisteredBundleFails(t *testing.T) {
 	e := newEnv(t, testFS(nil))
 	e.gw.bundles = map[string]model.Bundle{}
 	err := e.add("ci", "git")
-	wantErrContains(t, err, "step 2 (", "no bundle named")
+	wantErrContains(t, err, "step 2 (", "no building block named")
 }
 
 // withClusterAccess gives the git bundle clusterAccess: [app-pull-secrets].

@@ -52,7 +52,7 @@ func runConnect(args []string, io IO) int {
 	base := fs.String("base", "", "the API's base URL the tools call (https://.../api/v1)")
 	authHeader := fs.String("auth-header", "Authorization", "the header that carries the token")
 	authPrefix := fs.String("auth-prefix", "token ", "what comes before the token in that header (Gitea: \"token \", most others: \"Bearer \")")
-	secretName := fs.String("secret", "api-token", "the bundle secret holding the token; set it with: hatchyard secrets set <name> <secret>")
+	secretName := fs.String("secret", "api-token", "the building block's secret holding the token; set it with: hatchyard secrets set <name> <secret>")
 	include := fs.String("include", "", "comma-separated operationIds to expose as tools; nothing else is exposed")
 	scopes := scopeList{}
 	fs.Var(&scopes, "scope", "name=op1,op2: a scope and the operations it covers; repeatable. Default: read = GET operations, write = the rest")
@@ -68,10 +68,10 @@ func runConnect(args []string, io IO) int {
 		name = fs.Arg(0)
 	}
 	if name == "" {
-		return fail2(io, "connect needs the bundle name, e.g. connect gitea --url https://git.example.com")
+		return fail2(io, "connect needs the building block's name, e.g. connect gitea --url https://git.example.com")
 	}
 	if !bundleNamePattern.MatchString(name) {
-		return fail(io, fmt.Errorf("the bundle name %q must be lower-case letters, digits and dashes, starting with a letter", name))
+		return fail(io, fmt.Errorf("the building block name %q must be lower-case letters, digits and dashes, starting with a letter", name))
 	}
 	if name == "gitea" && *giteaURL != "" {
 		return connectGitea(gf, *giteaURL, splitList(*include), io)

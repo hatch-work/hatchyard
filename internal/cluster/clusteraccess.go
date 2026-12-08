@@ -74,7 +74,7 @@ var namespaceNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // the RBAC grant it limits.
 func ClusterAccessObjects(bundle, capability string, protected []string) ([]*unstructured.Unstructured, error) {
 	if !namespaceNameRe.MatchString(bundle) {
-		return nil, fmt.Errorf("%q is not a valid bundle name for cluster access", bundle)
+		return nil, fmt.Errorf("%q is not a valid building block name for cluster access", bundle)
 	}
 	prot := slices.Clone(protected)
 	sort.Strings(prot)
@@ -155,14 +155,14 @@ func appPullSecretsObjects(bundle string, prot []string) []*unstructured.Unstruc
 				" && has(object.type) && object.type == 'kubernetes.io/dockerconfigjson'" +
 				" && " + notProtected("request.namespace", prot) + ")",
 			"message": bundle + " may only create or change the Secret " + appPullSecret + ", of type kubernetes.io/dockerconfigjson, " +
-				"and only in an app's namespace, never in one that belongs to Hatchyard, a bundle or Kubernetes.",
+				"and only in an app's namespace, never in one that belongs to Hatchyard, a building block or Kubernetes.",
 		},
 		map[string]any{
 			"expression": "!(" + coreResource("serviceaccounts") + ") || (" +
 				"object.metadata.name == 'default'" +
 				" && " + notProtected("request.namespace", prot) + ")",
 			"message": bundle + " may only change the default ServiceAccount of an app's namespace, " +
-				"never one in a namespace that belongs to Hatchyard, a bundle or Kubernetes.",
+				"never one in a namespace that belongs to Hatchyard, a building block or Kubernetes.",
 		},
 		map[string]any{
 			"expression": "!(" + coreResource("serviceaccounts") + ") || (" +
@@ -182,7 +182,7 @@ func appPullSecretsObjects(bundle string, prot []string) []*unstructured.Unstruc
 				notProtected("object.metadata.name", prot) +
 				" && (!has(object.metadata.labels) || !object.metadata.labels.exists(k, k.startsWith('pod-security.kubernetes.io/'))))",
 			"message": bundle + " may only create a namespace for an app: not one with the name of a namespace " +
-				"that belongs to Hatchyard, a bundle or Kubernetes, and without pod security labels.",
+				"that belongs to Hatchyard, a building block or Kubernetes, and without pod security labels.",
 		},
 	}
 	rule := func(resource string, ops ...any) any {

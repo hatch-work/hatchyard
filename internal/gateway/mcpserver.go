@@ -203,7 +203,7 @@ func (g *Gateway) serverFor(r *http.Request) *mcp.Server {
 		return nil
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "hatchyard", Version: "0"}, &mcp.ServerOptions{
-		Instructions: "Hatchyard gateway. Each tool is named <bundle>.<operation>; you see only the tools this key may call.",
+		Instructions: "Hatchyard gateway. Each tool is named <building block>.<operation>; you see only the tools this key may call.",
 	})
 	g.mu.RLock()
 	for _, t := range g.tools {

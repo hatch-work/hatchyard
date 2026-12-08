@@ -106,7 +106,7 @@ It is taken out of the build log, in its plain and base64 forms.
 
 ## Where the image goes
 
-The `registry` bundle is a container registry inside the cluster with no
+The `registry` building block is a container registry inside the cluster with no
 public address (see [bundles/registry/README.md](../bundles/registry/README.md)).
 App pods pull from it with a per-namespace pull Secret the engine creates;
 that credential can only get pull tokens.

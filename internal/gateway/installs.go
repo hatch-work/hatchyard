@@ -198,7 +198,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	switch in.Kind {
 	case "", "bundle":
 		if in.App != "" {
-			return InstallRequest{}, refuse(http.StatusBadRequest, "a bundle request names a bundle, not an app")
+			return InstallRequest{}, refuse(http.StatusBadRequest, "a building block request names a building block, not an app")
 		}
 		if !g.catalog[in.Bundle] {
 			return InstallRequest{}, refuse(http.StatusBadRequest, "there is no tool named %s in this gateway's catalog", in.Bundle)

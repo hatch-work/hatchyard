@@ -89,7 +89,7 @@ func TestRegisterReplaceUnregisterAndCrossBundleDuplicate(t *testing.T) {
 	if _, ok := g.Tool("fake.echo"); ok || len(g.Bundles()) != 0 {
 		t.Fatal("unregister left tools behind")
 	}
-	if err := g.UnregisterBundle(ctx, "fake"); err == nil || !strings.Contains(err.Error(), `no bundle named "fake"`) {
+	if err := g.UnregisterBundle(ctx, "fake"); err == nil || !strings.Contains(err.Error(), `no building block named "fake"`) {
 		t.Fatalf("second unregister error = %v", err)
 	}
 }

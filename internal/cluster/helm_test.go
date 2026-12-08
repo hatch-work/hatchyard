@@ -352,7 +352,7 @@ func TestDownloadChartRepoNotHTTPS(t *testing.T) {
 	hh := newHelmHarness(t)
 	for _, r := range []string{"http://dl.gitea.com/charts/", "oci://registry.example/charts", "dl.gitea.com/charts"} {
 		_, err := hh.helm.downloadChart(context.Background(), bundles.HelmSpec{Repo: r, Chart: "gitea", Version: "10.6.0"})
-		want := "The gitea bundle names a chart repository that is not an https address: " + r
+		want := "The gitea building block names a chart repository that is not an https address: " + r
 		if err == nil || err.Error() != want {
 			t.Fatalf("repo %s: err = %v, want %q", r, err, want)
 		}

@@ -15,7 +15,7 @@ import (
 var Stdin stdio.Reader = os.Stdin
 
 func init() {
-	Register(Command{Name: "secrets", Summary: "Store or remove a bundle's token: secrets set gitea api-token (value read from stdin)", Run: runSecrets})
+	Register(Command{Name: "secrets", Summary: "Store or remove a building block's token: secrets set gitea api-token (value read from stdin)", Run: runSecrets})
 }
 
 func runSecrets(args []string, io IO) int {
@@ -40,7 +40,7 @@ func secretsSet(args []string, io IO) int {
 		return 2
 	}
 	if fs.NArg() != 2 {
-		return fail2(io, "secrets set needs the bundle and the secret name, e.g. secrets set gitea api-token")
+		return fail2(io, "secrets set needs the building block and the secret name, e.g. secrets set gitea api-token")
 	}
 	bundle, name := fs.Arg(0), fs.Arg(1)
 	c, err := gf.client()
@@ -71,7 +71,7 @@ func secretsDelete(args []string, io IO) int {
 		return 2
 	}
 	if fs.NArg() != 2 {
-		return fail2(io, "secrets delete needs the bundle and the secret name")
+		return fail2(io, "secrets delete needs the building block and the secret name")
 	}
 	c, err := gf.client()
 	if err != nil {

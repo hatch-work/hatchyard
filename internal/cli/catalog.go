@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	Register(Command{Name: "catalog", Summary: "Look after the catalog: catalog bump moves recipes and bundles to new upstream releases", Run: runCatalog})
+	Register(Command{Name: "catalog", Summary: "Look after the catalog: catalog bump moves recipes and building blocks to new upstream releases", Run: runCatalog})
 }
 
 // catalogBumpOptions lets tests point the bot at fake servers.
@@ -92,7 +92,7 @@ func catalogBump(args []string, io IO) int {
 func printBump(io IO, results []bump.Result, dry bool, cooling, security time.Duration) {
 	w := io.Stdout
 	if len(results) == 0 {
-		fmt.Fprintln(w, "No recipe, template or bundle here has an update: block, so there is nothing to check.")
+		fmt.Fprintln(w, "No recipe, template or building block here has an update: block, so there is nothing to check.")
 		return
 	}
 	counts := map[string]int{}

@@ -240,7 +240,7 @@ func TestOverviewKeyReplacedAndOldGateway(t *testing.T) {
 	a.mustSignIn("lead@example.test", "the lead's long password")
 	a.mustAddInstall("Alpha", g.URL(), gwKeyA)
 	a.mustAddInstall("Old", old.URL(), gwKeyB)
-	old.keyRefuse = `grant "observer" must look like bundle:scope`
+	old.keyRefuse = `grant "observer" must look like <building block>:<scope>`
 
 	body := a.do("GET", "/", nil).Body.String()
 	if !strings.Contains(body, "Couldn&#39;t reach Old, so nothing from it is shown yet: its gateway is older than this console") {

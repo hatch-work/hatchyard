@@ -14,8 +14,8 @@ hatchyard keys create --name claude --grant gitea:read,write --grant argocd:depl
 
 The key is printed once. Copy it somewhere safe; Hatchyard keeps only a hash of it.
 
-Grants are `bundle:scope`. Each bundle's page lists its scopes; most bundles
-define `read` and `write`. A key with no grant for a tool cannot see that
+Grants are `<building block>:<scope>`, such as `gitea:read`. Each building
+block's page lists its scopes; most define `read` and `write`. A key with no grant for a tool cannot see that
 tool, let alone call it.
 
 To give it Gitea only:
@@ -69,7 +69,7 @@ Every call is there: when, which tool, whether it was allowed, how long it took.
 ## What your AI can do
 
 What it can use depends on the key's grants. Ask it to call `hatchyard.installed`
-to see the bundles on this gateway and the tools its own key can call.
+to see the building blocks on this gateway and the tools its own key can call.
 
 - **Gitea, read:** find repositories and branches; list a repository's root, read a
   file as raw text, or walk the whole tree; read commits and a branch's head
@@ -96,13 +96,13 @@ to see the bundles on this gateway and the tools its own key can call.
 - **Cluster:** list namespaces and workloads, read a pod's log, restart a
   deployment, and `kube.ingress_hosts` for the public URLs in a namespace.
 - **Scans:** read the newest scan of a repository and its findings.
-- **Gateway:** `hatchyard.installed` lists the installed bundles and your tools.
+- **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools.
 - **Templates, read** (`templates:read`): `templates.find` helps the AI pick a stack
   template: describe the project ("plain portfolio site") and it returns the
   templates that fit, best first, with when to use each and which of their
   platform tools are installed. It never installs anything.
 
-After `hatchyard upgrade` of a bundle, its new tools appear without a new key.
+After `hatchyard upgrade` of a building block, its new tools appear without a new key.
 The cluster tools for URLs need the gateway's cluster role to be re-applied (run
 `hatchyard up` again) so it may read Ingresses.
 
@@ -130,7 +130,7 @@ outcome after: a call that cannot be recorded is not made. A row holds:
 | `at` | when the call started |
 | `key_name` | the key that made it |
 | `install_id` | the stack the gateway serves (one gateway, one stack) |
-| `tool`, `bundle` | the tool, such as `gitea.repo_get`, and its bundle; a request refused before it named a tool has its path here and no bundle |
+| `tool`, `bundle` | the tool, such as `gitea.repo_get`, and its building block; a request refused before it named a tool has its path here and no building block |
 | `allowed` | false when the gateway refused the call itself: no grant, no such tool, a bad or revoked key, over the rate limit |
 | `status`, `result` | the exact outcome (`ok`, `refused`, `upstream_error`, `upstream_timeout`, ...) and the same in four words: `ok`, `error`, `denied`, `running` |
 | `upstream_status` | the HTTP status the tool's own API failed with, when it failed |
@@ -152,7 +152,7 @@ observer key (`--grant observer`, which reads and changes nothing), as
 | Parameter | Meaning |
 |---|---|
 | `key` | one key's calls |
-| `tool`, `bundle` | one tool, or one bundle's tools |
+| `tool`, `bundle` | one tool, or one building block's tools |
 | `result` | `ok`, `error`, `denied` or `running`, or one exact `status` |
 | `since`, `until` | a time range, such as `2026-12-01T00:00:00Z`; `since` is included, `until` is not |
 

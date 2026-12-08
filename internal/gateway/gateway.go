@@ -171,7 +171,7 @@ func (g *Gateway) UnregisterBundle(ctx context.Context, name string) error {
 	defer g.mu.Unlock()
 	if err := g.store.DeleteBundle(name); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("no bundle named %q", name)
+			return fmt.Errorf("no building block named %q", name)
 		}
 		return err
 	}

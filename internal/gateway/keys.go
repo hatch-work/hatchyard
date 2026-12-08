@@ -60,7 +60,7 @@ func ParseGrant(s string) (bundle, scope string, err error) {
 	}
 	bundle, scope, ok := strings.Cut(s, ":")
 	if !ok || !namePattern.MatchString(bundle) || !namePattern.MatchString(scope) {
-		return "", "", fmt.Errorf("grant %q must look like bundle:scope, lower-case letters, digits and dashes (or the word operator)", s)
+		return "", "", fmt.Errorf("grant %q must look like <building block>:<scope>, lower-case letters, digits and dashes (or the word operator)", s)
 	}
 	return bundle, scope, nil
 }
@@ -87,11 +87,11 @@ func (g *Gateway) CreateKey(ctx context.Context, name string, grants []string) (
 		valid, ok := g.scopesOf(bundle)
 		if !ok {
 			g.mu.RUnlock()
-			return "", Key{}, fmt.Errorf("no bundle named %q is installed", bundle)
+			return "", Key{}, fmt.Errorf("no building block named %q is installed", bundle)
 		}
 		if sort.SearchStrings(valid, scope) >= len(valid) || valid[sort.SearchStrings(valid, scope)] != scope {
 			g.mu.RUnlock()
-			return "", Key{}, fmt.Errorf("bundle %s has no scope %q; valid scopes for %s: %s", bundle, scope, bundle, strings.Join(valid, ", "))
+			return "", Key{}, fmt.Errorf("building block %s has no scope %q; valid scopes for %s: %s", bundle, scope, bundle, strings.Join(valid, ", "))
 		}
 	}
 	g.mu.RUnlock()

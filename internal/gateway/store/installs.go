@@ -12,7 +12,7 @@ import (
 )
 
 // ErrOpenRequest is a second open (pending or running) request for a bundle.
-var ErrOpenRequest = errors.New("an open request exists for this bundle")
+var ErrOpenRequest = errors.New("an open request exists for this building block")
 
 // InstallID returns the install's id, storing newID first if there is none
 // yet. Once stored, the id never changes.

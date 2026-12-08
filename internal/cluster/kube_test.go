@@ -188,7 +188,7 @@ func TestEnsureNamespaceRefusesReserved(t *testing.T) {
 		t.Run(ns, func(t *testing.T) {
 			h := newHarness(t)
 			err := h.kube.EnsureNamespace(context.Background(), ns)
-			want := ns + " is a namespace Hatchyard or Kubernetes uses for itself, so a bundle cannot install into it"
+			want := ns + " is a namespace Hatchyard or Kubernetes uses for itself, so a building block cannot install into it"
 			if err == nil || err.Error() != want {
 				t.Fatalf("err = %v, want %q", err, want)
 			}
@@ -712,7 +712,7 @@ subjects:
   namespace: gitea
 `
 	err := h.kube.Apply(context.Background(), "gitea", []byte(manifests))
-	want := "ClusterRoleBinding take-over is cluster-wide, and bundles may only create things inside their own namespace"
+	want := "ClusterRoleBinding take-over is cluster-wide, and building blocks may only create things inside their own namespace"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -783,7 +783,7 @@ func TestApplyRejectsOtherNamespace(t *testing.T) {
 	h := newHarness(t)
 	manifests := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: kube-system\n"
 	err := h.kube.Apply(context.Background(), "gitea", []byte(manifests))
-	want := "ConfigMap/settings asks for namespace kube-system, but this bundle installs into gitea"
+	want := "ConfigMap/settings asks for namespace kube-system, but this building block installs into gitea"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -792,7 +792,7 @@ func TestApplyRejectsOtherNamespace(t *testing.T) {
 func TestApplyRejectsOtherNamespaceObject(t *testing.T) {
 	h := newHarness(t)
 	err := h.kube.Apply(context.Background(), "gitea", []byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kube-system\n"))
-	want := "Namespace kube-system is cluster-wide, and bundles may only create things inside their own namespace"
+	want := "Namespace kube-system is cluster-wide, and building blocks may only create things inside their own namespace"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -809,7 +809,7 @@ metadata:
     pod-security.kubernetes.io/enforce: privileged
 `
 	err := h.kube.Apply(context.Background(), "gitea", []byte(manifests))
-	want := "bundles may not change the pod security level of their namespace"
+	want := "building blocks may not change the pod security level of their namespace"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
 	}

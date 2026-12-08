@@ -85,7 +85,7 @@ func TestCreateKeyRefusesUnknownScopeAndListsValidOnes(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 	_, _, err = g.CreateKey(ctx, "claude", []string{"ghost:read"})
-	if err == nil || !strings.Contains(err.Error(), `no bundle named "ghost"`) {
+	if err == nil || !strings.Contains(err.Error(), `no building block named "ghost"`) {
 		t.Fatalf("error = %v", err)
 	}
 	_, _, err = g.CreateKey(ctx, "claude", []string{"bad grant"})

@@ -189,7 +189,7 @@ func (g *Gateway) apiDeleteBundle(w http.ResponseWriter, r *http.Request) {
 func bundleSecretRoute(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !namePattern.MatchString(r.PathValue("bundle")) {
-			writeError(w, http.StatusNotFound, "there is no bundle by that name")
+			writeError(w, http.StatusNotFound, "there is no building block by that name")
 			return
 		}
 		next(w, r)
@@ -229,7 +229,7 @@ func (g *Gateway) apiGetSecret(w http.ResponseWriter, r *http.Request) {
 		row.Status, row.Error = StatusNotFound, "no such secret"
 		_ = g.Record(r.Context(), row)
 		if errors.Is(err, ErrSecretNotFound) {
-			writeError(w, http.StatusNotFound, fmt.Sprintf("bundle %s has no secret named %s", bundle, name))
+			writeError(w, http.StatusNotFound, fmt.Sprintf("building block %s has no secret named %s", bundle, name))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "the secret could not be read")

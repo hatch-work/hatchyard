@@ -535,7 +535,7 @@ func TestOnlyUnknownName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := byName(t, rs, "nope"); r.Status != StatusFailed || !strings.Contains(r.Error, "no recipe, template or bundle") {
+	if r := byName(t, rs, "nope"); r.Status != StatusFailed || !strings.Contains(r.Error, "no recipe, template or building block") {
 		t.Fatalf("got %+v", r)
 	}
 }

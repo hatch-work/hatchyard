@@ -384,7 +384,7 @@ func (a *agent) check(req gateway.InstallRequest) string {
 		return a.checkBackup(req)
 	case "", "bundle":
 		if req.Template != nil {
-			return "A bundle request carries no template plan, so nothing was run."
+			return "A building block request carries no template plan, so nothing was run."
 		}
 	default:
 		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template or backup), so nothing was run.", req.Kind)

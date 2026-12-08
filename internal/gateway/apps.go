@@ -722,7 +722,7 @@ func (g *Gateway) apiAgentKeyStatus(w http.ResponseWriter, r *http.Request) {
 // from the app record.
 func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 	if in.Bundle != "" {
-		return refuse(http.StatusBadRequest, "a recipe request names an app, not a bundle")
+		return refuse(http.StatusBadRequest, "a recipe request names an app, not a building block")
 	}
 	if len(in.Set) > 0 {
 		return refuse(http.StatusBadRequest, "a recipe request takes no set values; the app record holds its settings")

@@ -23,7 +23,7 @@ func InstalledBundle(g *Gateway) Bundle {
 		Name: "hatchyard",
 		Tools: []Tool{{
 			Name:        InstalledTool,
-			Description: "List the bundles installed on this gateway with their version and revision, and the tool names this key can call in each.",
+			Description: "List the building blocks installed on this gateway with their version and revision, and the tool names this key can call in each.",
 			InputSchema: json.RawMessage(`{"type":"object"}`),
 			Handler: func(ctx HandlerContext, _ json.RawMessage) (json.RawMessage, error) {
 				var key Key

@@ -174,7 +174,7 @@ func Run(ctx context.Context, opts Options) ([]Result, error) {
 			found := slices.ContainsFunc(entries, func(e *entry) bool { return e.name == n }) ||
 				slices.ContainsFunc(results, func(r Result) bool { return r.Name == n })
 			if !found {
-				results = append(results, Result{Name: n, Status: StatusFailed, Error: "no recipe, template or bundle by this name has an update: block"})
+				results = append(results, Result{Name: n, Status: StatusFailed, Error: "no recipe, template or building block by this name has an update: block"})
 			}
 		}
 	}
@@ -649,7 +649,7 @@ func candidates(ctx context.Context, opts Options, e *entry, re *regexp.Regexp) 
 // yet.
 func pickChart(ctx context.Context, opts Options, e *entry, version string, cooling time.Duration) (chart, wait string, err error) {
 	if e.helm == nil {
-		return "", "", fmt.Errorf("update.chart is set but the bundle has no install.helm")
+		return "", "", fmt.Errorf("update.chart is set but the building block has no install.helm")
 	}
 	app := upstream.TagFor(e.update.Chart.AppVersion, version)
 	list, err := opts.Charts.Versions(ctx, e.helm.Repo, e.helm.Chart)

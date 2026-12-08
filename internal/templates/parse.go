@@ -461,7 +461,7 @@ func (p *parser) checkUpdate(t *Template) {
 		p.at(RuleUpdate, pr.Msg, append([]string{"update"}, pr.Loc...)...)
 	}
 	if u.Chart != nil {
-		p.at(RuleUpdate, "chart is for bundles installed with Helm; a template moves its starter's base images", "update", "chart")
+		p.at(RuleUpdate, "chart is for building blocks installed with Helm; a template moves its starter's base images", "update", "chart")
 	}
 	if len(u.Images) == 0 {
 		p.at(RuleUpdate, "update needs images: the starter's base images to move, such as starter/Dockerfile", "update")

@@ -166,7 +166,7 @@ func (p *parser) checkUpdate(r *Recipe) {
 		p.at(RuleUpdate, pr.Msg, append([]string{"update"}, pr.Loc...)...)
 	}
 	if u.Chart != nil {
-		p.at(RuleUpdate, "chart is for bundles installed with Helm; a recipe moves its image", "update", "chart")
+		p.at(RuleUpdate, "chart is for building blocks installed with Helm; a recipe moves its image", "update", "chart")
 	}
 	if len(u.Images) == 0 && r.Source.Image == "" {
 		p.at(RuleUpdate, "this recipe builds its own image, so update needs images: the base images to move, such as the FROM line of its Dockerfile", "update")

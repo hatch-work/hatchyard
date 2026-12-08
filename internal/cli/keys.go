@@ -53,7 +53,7 @@ func keysCreate(args []string, io IO) int {
 	gf.bind(fs)
 	name := fs.String("name", "", "a short name for who gets this key, e.g. claude")
 	var grants grantList
-	fs.Var(&grants, "grant", "bundle:scope, repeatable or comma-separated, e.g. gitea:read,write")
+	fs.Var(&grants, "grant", "<building block>:<scope>, repeatable or comma-separated, e.g. gitea:read,write")
 	claudeCode := fs.Bool("claude-code", false, "hand the key straight to Claude Code on this machine (runs claude mcp add); the key is never shown")
 	if err := fs.Parse(args); err != nil {
 		return 2

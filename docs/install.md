@@ -569,12 +569,12 @@ To run a console yourself, see [The Hatchyard console](console.md).
 
 ## Trust
 
-Hatchyard keeps each tool's tokens in the gateway, and a bundle's setup hands
-them over through Kubernetes Secrets in that bundle's namespace. Anyone who can
+Hatchyard keeps each tool's tokens in the gateway, and a building block's setup
+hands them over through Kubernetes Secrets in that building block's namespace. Anyone who can
 edit Secrets there, or who is a cluster admin, could change what the gateway
 uses. Keep that access to yourself.
 
-A bundle's setup job and the Secret that carries its output are deleted once
+A building block's setup job and the Secret that carries its output are deleted once
 setup is done, so they do not stay in the cluster.
 
 ## Next

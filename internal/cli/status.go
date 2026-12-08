@@ -114,7 +114,7 @@ func runStatus(args []string, io IO) int {
 	case len(names) == 0:
 		fmt.Fprintln(io.Stdout, "No tools installed yet. Add one with: hatchyard add gitea")
 	default:
-		table(io.Stdout, []string{"BUNDLE", "VERSION", "HOST", "HEALTH"}, rows)
+		table(io.Stdout, []string{"BUILDING BLOCK", "VERSION", "HOST", "HEALTH"}, rows)
 	}
 
 	// The gateway.

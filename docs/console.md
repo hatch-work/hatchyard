@@ -70,7 +70,7 @@ All settings are environment variables.
 
 | `HATCHYARD_CONSOLE_DO_TOKEN_FILE` | A file holding a DigitalOcean API token. Setting it turns on [ordering servers](#order-a-server). Never put the token itself in an environment variable. Without it, the order pages say ordering is not set up. |
 | `HATCHYARD_CONSOLE_DO_REGION` | The DigitalOcean region ordered servers go to. Default `nyc3`. |
-| `HATCHYARD_CONSOLE_DO_SIZE` | Their droplet size. Default `s-4vcpu-8gb` (shared CPU; the tools and a build need 4 CPUs). On a container host, `HATCHYARD_CONSOLE_DO_TOKEN` may carry the token instead of a file: the start script writes it to a private file on the data volume and drops the variable. |
+| `HATCHYARD_CONSOLE_DO_SIZE` | Their server size. Default `s-4vcpu-8gb` (shared CPU; the tools and a build need 4 CPUs). On a container host, `HATCHYARD_CONSOLE_DO_TOKEN` may carry the token instead of a file: the start script writes it to a private file on the data volume and drops the variable. |
 | `HATCHYARD_CONSOLE_DO_IMAGE` | Their image. Default `ubuntu-24-04-x64`. |
 | `HATCHYARD_CONSOLE_DO_MAX_SERVERS` | At most this many ordered servers that are not deleted, all accounts together. Default 10. |
 | `HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR` | At most this many orders in any hour, all accounts together. Default 10. |
@@ -188,7 +188,7 @@ team's or yours; nobody sets them up per tool.
 ## Connect an install
 
 You need an install of Hatchyard on a box you control (for example a
-DigitalOcean droplet), set up as in [Install Hatchyard](install.md).
+server at DigitalOcean), set up as in [Install Hatchyard](install.md).
 
 1. Get the gateway address and the operator key. `hatchyard up` printed both.
    The key is also saved on the box, readable only by root:
@@ -226,8 +226,8 @@ pages say that new servers can't be ordered yet and that an admin sets up
 their addresses; while names are set up but their check is failing, the same
 pages say ordering is paused.
 
-The console creates a droplet in the DigitalOcean account the token belongs
-to, and the droplet sets itself up on first boot:
+The console creates a server in the DigitalOcean account the token belongs
+to, and the server sets itself up on first boot:
 
 1. it waits while the console creates its name's DNS records, then installs
    Hatchyard with the console's own copy of `install.sh`, using its name
@@ -242,25 +242,26 @@ status page shows each step, or a plain reason if something failed. What the
 server printed is in `/var/log/hatchyard-order.log` on the server, readable
 only by root.
 
-The token needs to create, read and delete droplets and create tags. Keep the
+The token needs to create, read and delete servers (DigitalOcean calls them
+droplets) and create tags. Keep the
 token file as private as the master key. The console accepts a server's
 registration just for the gateway at the order's own name
 (`https://yard.<slug>.<workspace domain>`), and always connects to the IP
-address DigitalOcean reports for that order's droplet, whatever DNS says for
+address DigitalOcean reports for that order's server, whatever DNS says for
 the name. A server ordered before names were required, and still setting up,
 may register at the sslip.io name of its IP (`https://yard.<ip>.sslip.io`),
 which its first-boot script already uses; no new order is made that way.
 
-Deleting a server (the person types its name to confirm) deletes the droplet
+Deleting a server (the person types its name to confirm) deletes the server
 by its order tag, `hatchyard-order-<order id>`, so the console never deletes a
-droplet it did not make for that order. The install goes from the console too.
+server it did not make for that order. The install goes from the console too.
 
 Every 5 minutes the console sweeps ordered servers:
 
 - an order not ready 2 hours after it was made is marked failed
 - a failed server is kept for `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS`
   (default 24), so its log can be read, then deleted
-- a droplet in the account with an order tag but no live order behind it (an
+- a server in the account with an order tag but no live order behind it (an
   orphan) is deleted after the same time
 
 Admins see every order, and the orphans, at **Admin → All ordered servers**
@@ -372,7 +373,7 @@ name can be used again.
 The console shows a stack by its name and its domain, never by its server's
 IP address or an internal id. A site admin can still read the gateway address
 and install id under **Technical details** on the stack's overview and
-settings, and droplet ids on **All ordered servers**.
+settings, and server ids on **All ordered servers**.
 
 A stack ordered from the console has its own name under the workspace domain.
 A stack ordered before that, or one you connected yourself, may still use

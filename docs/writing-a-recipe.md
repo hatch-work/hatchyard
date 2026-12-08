@@ -287,7 +287,7 @@ listing:
 
 The console serves the icon and screenshots itself from the binary, at `/marketplace/assets/<recipe>/<file>` (its Content-Security-Policy is `default-src 'self'`, so a listing never loads anything from another site). Only the files the listing names are served. Record where each file came from and its licence in an `ASSETS.md` next to them; use a project's official logo only when its licence or trademark policy allows it, and a plain glyph otherwise.
 
-The same `listing:` block is used by platform bundles (`bundles/<name>/hatchyard.yaml`: icon, publisher and links; no screenshots or scans) and by stack templates.
+The same `listing:` block is used by building blocks (`bundles/<name>/hatchyard.yaml`: icon, publisher and links; no screenshots or scans) and by stack templates.
 
 From the rest of the recipe, the app's page works out **What it can access**: the credential types it needs, whether it is public and at which host, its network reach, its sizes, what it installs with it, the data it keeps and the AI tools it offers. Its **Security** box shows the pinned image and digest, the scan, the user it runs as and whether its filesystem is read-only. You don't write any of that: it comes from the fields above, so it can't drift from what actually runs.
 

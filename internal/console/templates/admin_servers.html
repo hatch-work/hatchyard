@@ -10,7 +10,7 @@
   <details class="tech">
     <summary>Technical details (site admins)</summary>
     <div class="table-wrap"><table>
-      <tr><th>Name</th><th>Droplet</th></tr>
+      <tr><th>Name</th><th>Server id</th></tr>
       {{range .Orders}}{{if .DropletID}}<tr><td>{{.Name}}</td><td><code>{{.DropletID}}</code></td></tr>
       {{end}}{{end}}
     </table></div>
@@ -19,12 +19,12 @@
   </div>{{end}}
 </section>
 <section class="card">
-  <div class="card-head"><div><h2>Orphan droplets</h2><p class="card-sub">Droplets in the DigitalOcean account with an order tag but no live order. The console deletes them once they have been orphans for the retention time.</p></div></div>
+  <div class="card-head"><div><h2>Orphan servers</h2><p class="card-sub">Servers in the DigitalOcean account with an order tag but no live order. The console deletes them once they have been orphans for the retention time.</p></div></div>
   {{if .Orphans}}<p>{{len .Orphans}} waiting to be deleted.</p>
   <details class="tech">
     <summary>Technical details (site admins)</summary>
     <div class="table-wrap"><table>
-      <tr><th>Droplet</th><th>Tag</th><th>First seen</th></tr>
+      <tr><th>Server id</th><th>Tag</th><th>First seen</th></tr>
       {{range .Orphans}}<tr><td><code>{{.DropletID}}</code></td><td><code>{{.Tag}}</code></td><td>{{.FirstSeen}}</td></tr>
       {{end}}
     </table></div>

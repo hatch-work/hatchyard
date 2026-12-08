@@ -9,7 +9,7 @@ scans:
   notify: [me@example.com]
 ```
 
-Every push to a repository in your Gitea is checked by the Jenkins bundle
+Every push to a repository in your Gitea is checked by the Jenkins building block
 without running any of the code: secrets (gitleaks), known vulnerabilities in
 packages and Dockerfiles (trivy), and code findings (semgrep, reported only).
 Every image the build job makes is scanned again before it is deployed.

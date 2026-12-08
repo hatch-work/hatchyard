@@ -29,7 +29,7 @@ func TestStatusAllHealthy(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q stderr %q", code, out, errOut)
 	}
 	for _, want := range []string{
-		"BUNDLE", "VERSION", "HOST", "HEALTH",
+		"BUILDING BLOCK", "VERSION", "HOST", "HEALTH",
 		"gitea", "1.22.6", "gitea.example.com", "healthy",
 		"argocd", "3.1.0", "argocd.example.com",
 		"Gateway: https://yard.example.com healthy",
