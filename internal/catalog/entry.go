@@ -36,7 +36,7 @@ const (
 	// and passes the verified rules (Ruling C2).
 	TrustVerified Trust = "verified"
 	// TrustCommunity: reviewed, but without the badge: shipped and not
-	// verified (Uptime Kuma, which runs as root), or from the signed
+	// verified (Uptime Kuma, not yet run on a test stack), or from the signed
 	// index.
 	TrustCommunity Trust = "community"
 	// TrustPrivate: a team's own draft, checked only by the importer.

@@ -41,12 +41,10 @@ Worked out from the recipe, not taken from the publisher's word.
 
 ## Security
 
-Not verified. Part of it runs as root, and only listings whose every part runs as its own user can be verified. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+Not verified. It has not been through the verified review yet. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
 
-- **Uptime Kuma**: `docker.io/louislam/uptime-kuma:2.5.13`, pinned by digest `sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as root; writable filesystem.
+- **Uptime Kuma**: `docker.io/louislam/uptime-kuma:2.5.13-rootless`, pinned by digest `sha256:26b0f4875aba3fb320be37e797bf1f510c79354bf14e722d15146cb7fdf4de50`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
 - **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
-
-Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.
 
 ## Tools your AI gets
 

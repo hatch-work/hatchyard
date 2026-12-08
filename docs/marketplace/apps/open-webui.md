@@ -47,13 +47,11 @@ Worked out from the recipe, not taken from the publisher's word.
 
 ## Security
 
-Not verified. Part of it runs as root, and only listings whose every part runs as its own user can be verified. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+Not verified. It has not been through the verified review yet. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
 
-- **Open WebUI**: `ghcr.io/open-webui/open-webui:v0.13.5`, pinned by digest `sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as root; writable filesystem.
+- **Open WebUI**: `ghcr.io/open-webui/open-webui:v0.13.5`, pinned by digest `sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
 - **PostgreSQL**: `docker.io/library/postgres:17.12`, pinned by digest `sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 999; read-only filesystem.
 - **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
-
-Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.
 
 ## Tools your AI gets
 

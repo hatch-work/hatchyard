@@ -47,13 +47,11 @@ Worked out from the template, not taken from the publisher's word.
 
 ## Security
 
-Not verified. Part of it runs as root, and only listings whose every part runs as its own user can be verified. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
+Not verified. It has not been through the verified review yet. Hatchyard's validator still checked it, and it gets the same hardening as everything else in your workspace.
 
-- **Open WebUI**: `ghcr.io/open-webui/open-webui:v0.13.5`, pinned by digest `sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as root; writable filesystem.
+- **Open WebUI**: `ghcr.io/open-webui/open-webui:v0.13.5`, pinned by digest `sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
 - **AnythingLLM**: `docker.io/mintplexlabs/anythingllm:1.20.0`, pinned by digest `sha256:3e2b7bc8eb0f73a130fc575f1372bd4e7189e399a63c037497fc183c141fc0ae`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 1000; writable filesystem.
 - **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
-
-Part of this runs as root inside its container because the upstream image needs it. Hatchyard still applies everything above, but a flaw there is more serious than in an app that runs as its own user.
 
 ## Tools your AI gets
 

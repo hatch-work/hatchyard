@@ -94,7 +94,7 @@ All of these exist today in `internal/listing.Listing`, with the checks in `list
 | `origin` | `shipped` \| `index` \| `team` | computed | always |
 | `revoked` | `{date, reason, action: warn\|stop}` or absent | index (section 3.6) | absent unless revoked |
 
-`trust` is computed like this: shipped and `listing.verified` and the verified rules pass gives `verified`. Shipped but not verified (Uptime Kuma, which runs as root) gives `community` with `origin: shipped`: we reviewed it, but it does not earn the badge. An index entry is always `community`. A team draft is always `private`. The UX shows `trust`, never `listing.verified` directly.
+`trust` is computed like this: shipped and `listing.verified` and the verified rules pass gives `verified`. Shipped but not verified (Uptime Kuma, not yet run on a test stack) gives `community` with `origin: shipped`: we reviewed it, but it does not earn the badge. An index entry is always `community`. A team draft is always `private`. The UX shows `trust`, never `listing.verified` directly.
 
 ### 2.4 Version and checks
 

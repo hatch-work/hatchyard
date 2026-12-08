@@ -1,7 +1,7 @@
 recipe: 1
 name: uptime-kuma
 version: "2.5.13"
-revision: 1
+revision: 2
 title: Uptime Kuma
 summary: Self-hosted status pages and uptime checks.
 headline: Know when your websites go down
@@ -13,9 +13,14 @@ homepage: https://github.com/louislam/uptime-kuma
 license: MIT
 maintainers: [hatch-work]
 source:
-  image: docker.io/louislam/uptime-kuma:2.5.13@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e
+  image: docker.io/louislam/uptime-kuma:2.5.13-rootless@sha256:26b0f4875aba3fb320be37e797bf1f510c79354bf14e722d15146cb7fdf4de50
 run:
-  user: 0            # the upstream image runs as root; shown on the marketplace card
+  # Upstream's rootless image runs as its own user, node (uid 1000), and
+  # this uid owns the data folder through fsGroup. Checked with the pinned
+  # image as uid 1000: it sets up its database, makes the admin and a
+  # monitor, and keeps them across a restart. Only its DNS cache (nscd)
+  # does not start, which upstream's rootless image expects.
+  user: 1000
   ports:
     - { name: http, port: 3001, public: true }
   volumes:
@@ -54,13 +59,15 @@ listing:
   icon: icon.svg     # from louislam/uptime-kuma (MIT); see ASSETS.md
   screenshots: [dashboard.png, monitor.png]   # this recipe's pinned image, run locally
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/uptime-kuma" }
-  verified: false    # runs as root, so it cannot be verified
+  verified: false    # non-root since revision 2; not yet run on a test stack as non-root
   source_url: https://github.com/louislam/uptime-kuma
   docs_url: https://github.com/louislam/uptime-kuma/wiki
 
 # Where the update bot (hatchyard catalog bump) watches for new releases;
-# see docs/catalog-updates.md. The 2.x line; it moves source.image above.
+# see docs/catalog-updates.md. The 2.x line, in upstream's rootless image;
+# it moves source.image above.
 update:
   watch: github-releases
   repo: louislam/uptime-kuma
   tag: '^v?(2\.\d+\.\d+)$'
+  image_tag: '{version}-rootless'

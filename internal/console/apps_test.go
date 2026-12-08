@@ -71,7 +71,7 @@ func TestMarketplaceShowsRecipesThenPlatform(t *testing.T) {
 		t.Fatalf("want the Building blocks section before the Platform section (%d, %d)", apps, platform)
 	}
 	for _, want := range []string{`data-app="open-webui"`, `data-app="uptime-kuma"`, "Open WebUI", "OpenAI API key", "Also installs PostgreSQL",
-		"Runs as root", "/installs/" + id + "/market/open-webui", `data-tool="gitea"`} {
+		"/installs/" + id + "/market/open-webui", `data-tool="gitea"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the marketplace lacks %q", want)
 		}

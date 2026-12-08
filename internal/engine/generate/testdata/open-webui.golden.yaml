@@ -21,7 +21,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat
   namespace: chat
 ---
@@ -31,7 +30,9 @@ data:
   ENABLE_INITIAL_ADMIN_SIGNUP: "true"
   ENABLE_OLLAMA_API: "false"
   ENABLE_SIGNUP: "false"
+  HOME: /app/backend/data
   OPENAI_API_BASE_URL: https://api.openai.com/v1
+  STATIC_DIR: /tmp/static
   WEBUI_URL: https://chat.yard.example.com
 kind: ConfigMap
 metadata:
@@ -42,7 +43,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat-env
   namespace: chat
 ---
@@ -56,7 +56,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat
   namespace: chat
 stringData:
@@ -76,7 +75,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat-v-data
   namespace: chat
 spec:
@@ -96,7 +94,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat
   namespace: chat
 spec:
@@ -119,7 +116,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat
   namespace: chat
 spec:
@@ -133,7 +129,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 1ca1eeb9ad662769581dcedda1a492c23c24f94cfebbdee2f8a86bc00d60bc7b
+        hatchyard.dev/config-hash: 1fc6114f7d1735d6c5f4954344e87aeddee2c72479915e63944ee074327dfbe9
       labels:
         app.kubernetes.io/instance: chat
         app.kubernetes.io/managed-by: hatchyard
@@ -141,7 +137,6 @@ spec:
         app.kubernetes.io/version: 0.13.5
         hatchyard.dev/app: chat
         hatchyard.dev/recipe: open-webui
-        hatchyard.dev/runs-as-root: "true"
     spec:
       automountServiceAccountToken: false
       containers:
@@ -171,6 +166,11 @@ spec:
             configMapKeyRef:
               key: ENABLE_SIGNUP
               name: chat-env
+        - name: HOME
+          valueFrom:
+            configMapKeyRef:
+              key: HOME
+              name: chat-env
         - name: OPENAI_API_BASE_URL
           valueFrom:
             configMapKeyRef:
@@ -181,6 +181,11 @@ spec:
             secretKeyRef:
               key: OPENAI_API_KEY
               name: chat
+        - name: STATIC_DIR
+          valueFrom:
+            configMapKeyRef:
+              key: STATIC_DIR
+              name: chat-env
         - name: WEBUI_SECRET_KEY
           valueFrom:
             secretKeyRef:
@@ -234,6 +239,7 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: false
+          runAsNonRoot: true
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -253,6 +259,11 @@ spec:
           name: tmp-0
       enableServiceLinks: false
       securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: chat
@@ -277,7 +288,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat-h-http
   namespace: chat
 spec:
@@ -307,7 +317,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: chat
   namespace: chat
 spec:
@@ -376,7 +385,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: hatchyard
   namespace: chat
 spec:
@@ -401,7 +409,6 @@ metadata:
     app.kubernetes.io/version: 0.13.5
     hatchyard.dev/app: chat
     hatchyard.dev/recipe: open-webui
-    hatchyard.dev/runs-as-root: "true"
   name: hatchyard
   namespace: chat
 spec:

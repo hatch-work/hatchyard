@@ -94,6 +94,8 @@ func cases(t *testing.T) []struct {
 		app  generate.App
 	}{
 		{"uptime-kuma", resolve(t, s["uptime-kuma"], recipes.Inputs{App: "status"}), generate.App{}},
+		// No shipped recipe runs as root; the example one keeps that path covered.
+		{"uptime-kuma-root", resolve(t, e["uptime-kuma"], recipes.Inputs{App: "status"}), generate.App{}},
 		{"postgres-dependency", pg, generate.App{Dependency: true}},
 		{"open-webui", resolve(t, s["open-webui"], recipes.Inputs{
 			App: "chat", Size: "medium",

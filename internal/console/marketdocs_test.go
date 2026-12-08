@@ -137,7 +137,7 @@ func TestAppDocSaysWhatItCanAccess(t *testing.T) {
 	doc := e.srv.marketDoc(it)
 	for _, want := range []string{
 		"## What it can access", "OpenAI API key `openai.api_key`", "`/app/backend/data`", "2 GB on small",
-		"not scanned yet", "pinned by digest `sha256:e0dc5a8bf5c7", "runs as root", "Not verified",
+		"not scanned yet", "pinned by digest `sha256:e0dc5a8bf5c7", "runs as uid 1000", "Not verified",
 		"Open WebUI License (BSD-3-Clause with a branding clause)", "[https://github.com/open-webui/open-webui](https://github.com/open-webui/open-webui)",
 		"**Enable signup**: Let people create their own accounts.", "None.",
 	} {

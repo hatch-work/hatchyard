@@ -207,8 +207,8 @@ func TestGitHubReleaseWaitsForTheCoolingOff(t *testing.T) {
 		release("2.6.0", 8*24*time.Hour, false),       // the one
 		release("2.5.13", 90*24*time.Hour, false),
 	}
-	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
-	f.digests["louislam/uptime-kuma:2.7.0"] = digestOf("kuma 2.7.0")
+	f.digests["louislam/uptime-kuma:2.6.0-rootless"] = digestOf("kuma 2.6.0")
+	f.digests["louislam/uptime-kuma:2.7.0-rootless"] = digestOf("kuma 2.7.0")
 	opts.Only = []string{"uptime-kuma"}
 	rs, err := Run(context.Background(), opts)
 	if err != nil {
@@ -231,8 +231,8 @@ func TestGitHubReleaseWaitsForTheCoolingOff(t *testing.T) {
 	for _, want := range []string{
 		`version: "2.6.0"`,
 		"revision: 1\n",
-		"image: docker.io/louislam/uptime-kuma:2.6.0@" + digestOf("kuma 2.6.0"),
-		"# the upstream image runs as root", // comments stay
+		"image: docker.io/louislam/uptime-kuma:2.6.0-rootless@" + digestOf("kuma 2.6.0"),
+		"# Upstream's rootless image runs as its own user", // comments stay
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("recipe.yaml lacks %q", want)
@@ -257,7 +257,7 @@ func TestDefaultCoolingOffIsSevenDays(t *testing.T) {
 	dir, f, opts := setup(t)
 	// Six days and 23 hours: one hour short of the cooling-off.
 	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 7*24*time.Hour-time.Hour, false)}
-	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	f.digests["louislam/uptime-kuma:2.6.0-rootless"] = digestOf("kuma 2.6.0")
 	before := read(t, dir, "recipes/uptime-kuma/recipe.yaml")
 	opts.Only = []string{"uptime-kuma"}
 	rs, _ := Run(context.Background(), opts)
@@ -284,7 +284,7 @@ func withScan(t *testing.T, dir string, critical, high int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`uptime-kuma:[0-9.]+@(sha256:[0-9a-f]{64})`).FindStringSubmatch(string(data))
+	m := regexp.MustCompile(`uptime-kuma:[0-9.]+-rootless@(sha256:[0-9a-f]{64})`).FindStringSubmatch(string(data))
 	if m == nil {
 		t.Fatal("no pinned uptime-kuma image")
 	}
@@ -305,7 +305,7 @@ func TestSecurityFixWaitsLessButNeverZero(t *testing.T) {
 		release("2.6.1", 12*time.Hour, false),   // too new even for a fix
 		release("2.6.0", 3*24*time.Hour, false), // past the two days
 	}
-	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	f.digests["louislam/uptime-kuma:2.6.0-rootless"] = digestOf("kuma 2.6.0")
 	opts.Only, opts.DryRun = []string{"uptime-kuma"}, true
 	rs, _ := Run(context.Background(), opts)
 	r := byName(t, rs, "uptime-kuma")
@@ -339,7 +339,7 @@ func TestCleanScanIsNoSecurityFix(t *testing.T) {
 	dir, f, opts := setup(t)
 	withScan(t, dir, 0, 0)
 	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 3*24*time.Hour, false)}
-	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	f.digests["louislam/uptime-kuma:2.6.0-rootless"] = digestOf("kuma 2.6.0")
 	opts.Only, opts.DryRun = []string{"uptime-kuma"}, true
 	rs, _ := Run(context.Background(), opts)
 	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusWaiting || r.SecurityFix || r.CoolingOff != "7 days" {
@@ -656,7 +656,7 @@ func TestBumpTakesOutTheOldScan(t *testing.T) {
 	dir, f, opts := setup(t)
 	withScan(t, dir, 1, 0)
 	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 3*24*time.Hour, false)}
-	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	f.digests["louislam/uptime-kuma:2.6.0-rootless"] = digestOf("kuma 2.6.0")
 	opts.Only = []string{"uptime-kuma"}
 	rs, _ := Run(context.Background(), opts)
 	r := byName(t, rs, "uptime-kuma")

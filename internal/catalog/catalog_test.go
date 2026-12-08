@@ -135,12 +135,12 @@ func TestShippedEntries(t *testing.T) {
 			resources: catalog.Resources{Size: "small", CPU: "250m", Memory: "256Mi", Storage: "2Gi"},
 			facts:     catalog.Facts{KeepsData: true}, groups: []string{},
 		},
-		// Shipped, but it runs as root: reviewed, without the badge.
+		// Shipped, but not yet verified: reviewed, without the badge.
 		"app/uptime-kuma": {
 			trust: catalog.TrustCommunity, title: "Uptime Kuma", category: "monitoring", headline: "Know when your websites go down", searchTerms: []string{"UptimeRobot"},
-			components: []string{"uptime-kuma:app"}, images: []string{"docker.io/louislam/uptime-kuma:2.5.13"}, creds: []catalog.Credential{},
+			components: []string{"uptime-kuma:app"}, images: []string{"docker.io/louislam/uptime-kuma:2.5.13-rootless"}, creds: []catalog.Credential{},
 			resources: catalog.Resources{Size: "small", CPU: "250m", Memory: "256Mi", Storage: "1Gi"},
-			facts:     catalog.Facts{RunsAsRoot: true, KeepsData: true, PublicWeb: true}, groups: []string{},
+			facts:     catalog.Facts{KeepsData: true, PublicWeb: true}, groups: []string{},
 		},
 		// Its own copy of postgres is counted in everything it runs.
 		"app/open-webui": {
@@ -148,7 +148,7 @@ func TestShippedEntries(t *testing.T) {
 			components: []string{"open-webui:app", "postgres:database"}, images: []string{"ghcr.io/open-webui/open-webui:v0.13.5", pgImage},
 			creds:     []catalog.Credential{{Type: "openai.api_key", Required: true}},
 			resources: catalog.Resources{Size: "small", CPU: "750m", Memory: "1280Mi", Storage: "4Gi"},
-			facts:     catalog.Facts{RunsAsRoot: true, KeepsData: true, PublicWeb: true}, groups: []string{},
+			facts:     catalog.Facts{KeepsData: true, PublicWeb: true}, groups: []string{},
 		},
 		"template/website": {
 			trust: catalog.TrustVerified, title: "Website with a build", category: "website", headline: "Your own website, live on HTTPS",

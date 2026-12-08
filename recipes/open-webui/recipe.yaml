@@ -1,7 +1,7 @@
 recipe: 1
 name: open-webui
 version: "0.13.5"
-revision: 4
+revision: 5
 title: Open WebUI
 summary: A chat interface for AI models, with the history kept in Postgres.
 headline: Your own AI chat, with the history kept private
@@ -15,7 +15,13 @@ maintainers: [hatch-work]
 source:
   image: ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22
 run:
-  user: 0            # the upstream image writes into /app at start; shown on the marketplace card
+  # Not root. The upstream image runs as root by default but needs to write
+  # only its data folder (which this uid owns through fsGroup), its home and
+  # the static files it copies at start; both are moved below. Checked with
+  # the pinned image as uid 1000 on an empty volume, and on a volume first
+  # written as root (an upgrade from revision 4): it starts, signs up the
+  # admin and keeps it across a restart.
+  user: 1000
   ports:
     - { name: http, port: 8080, public: true }
   volumes:
@@ -23,6 +29,12 @@ run:
   env:
     WEBUI_URL: ${app.url}
     ENABLE_OLLAMA_API: "false"
+    # The image's HOME is /root, which uid 1000 cannot write.
+    HOME: /app/backend/data
+    # At every start the app copies its icons and splash screen into
+    # STATIC_DIR, inside the image by default. /tmp is writable and lasts as
+    # long as the pod, which is all these files need.
+    STATIC_DIR: /tmp/static
     ENABLE_SIGNUP: ${config.enable_signup}
     # The first account becomes the admin, even with sign-up off. The
     # bootstrap below makes it before the app gets a public address.
@@ -91,7 +103,7 @@ listing:
   icon: icon.svg     # the Open WebUI logo, unaltered, drawn as a vector; see ASSETS.md
   screenshots: [chat.png, connections.png]    # this recipe's pinned image, run locally
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work/hatchyard/tree/main/recipes/open-webui" }
-  verified: false    # runs as root, so it cannot be verified
+  verified: false    # non-root since revision 5; not yet run on a test stack as non-root
   source_url: https://github.com/open-webui/open-webui
   # Upstream's licence since 0.6.6 is BSD-3-Clause plus a branding clause.
   license: Open WebUI License (BSD-3-Clause with a branding clause)

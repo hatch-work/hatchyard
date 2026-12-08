@@ -171,8 +171,20 @@ func TestPlan(t *testing.T) {
 		t.Fatalf("uptime-kuma items %v %v", items, err)
 	}
 	uk := items[0]
-	if uk.Kind != KindFiles || len(uk.Claims) != 1 || !strings.HasPrefix(uk.Claims[0].Name, "status-v-") || uk.User != 0 || !uk.baseStatus().RunsAsRoot {
+	if uk.Kind != KindFiles || len(uk.Claims) != 1 || !strings.HasPrefix(uk.Claims[0].Name, "status-v-") || uk.User != 1000 || uk.baseStatus().RunsAsRoot {
 		t.Errorf("uptime-kuma item %+v", uk)
+	}
+	// An app that runs as root is read as root, and the status says so.
+	examples, err := recipes.LoadAll(os.DirFS("../recipes/testdata/examples"), recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err = AppItems(model.App{ID: appID, Name: "status", Recipe: "uptime-kuma", Namespace: "app-status"}, examples)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("root uptime-kuma items %v %v", items, err)
+	}
+	if root := items[0]; root.Kind != KindFiles || root.User != 0 || !root.baseStatus().RunsAsRoot {
+		t.Errorf("root uptime-kuma item %+v", root)
 	}
 
 	cat, err := bundles.NewCatalog(bundlesfs.FS)

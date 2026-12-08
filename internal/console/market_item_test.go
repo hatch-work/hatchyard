@@ -2,10 +2,12 @@ package console
 
 import (
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // testTemplate is a stand-in stack template, so the marketplace's template
@@ -80,10 +82,11 @@ func TestMarketplaceCardsShowListing(t *testing.T) {
 			t.Errorf("the marketplace lacks %q", want)
 		}
 	}
-	// The badge only on postgres's card: the others run as root.
+	// The badge only on postgres's card: the others are not verified yet.
+	// No shipped recipe runs as root any more.
 	kuma := body[strings.Index(body, `data-app="uptime-kuma"`):]
 	kuma = kuma[:strings.Index(kuma, "</article>")]
-	if strings.Contains(kuma, "badge-verified") || !strings.Contains(kuma, "Runs as root") {
+	if strings.Contains(kuma, "badge-verified") || strings.Contains(body, "Runs as root") {
 		t.Errorf("uptime-kuma card: %s", kuma)
 	}
 	// No image comes from another site.
@@ -222,5 +225,32 @@ func TestTemplateCardParts(t *testing.T) {
 	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
 	if want := "Sets up Starter repository, Your website, Gitea, Jenkins, ArgoCD, Argo Rollouts"; !strings.Contains(body, want) {
 		t.Errorf("the website card lacks %q", want)
+	}
+}
+
+// A recipe that runs as root says so on its card and in its doc. No
+// shipped recipe does, so the example uptime-kuma (uid 0) stands in.
+func TestRootRecipeSaysSo(t *testing.T) {
+	e, a, _, id := marketSetup(t)
+	ex, err := recipes.LoadAll(os.DirFS("../recipes/testdata/examples"), recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ex["uptime-kuma"].RunsAsRoot() {
+		t.Fatal("the example uptime-kuma no longer runs as root")
+	}
+	e.srv.recipes["uptime-kuma"] = ex["uptime-kuma"]
+	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
+	kuma := body[strings.Index(body, `data-app="uptime-kuma"`):]
+	kuma = kuma[:strings.Index(kuma, "</article>")]
+	if !strings.Contains(kuma, "Runs as root") {
+		t.Errorf("root uptime-kuma card: %s", kuma)
+	}
+	it, _ := e.srv.marketItemAny(kindApp, "uptime-kuma")
+	doc := e.srv.marketDoc(it)
+	for _, want := range []string{"runs as root", "Not verified. Part of it runs as root"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("the root uptime-kuma doc lacks %q", want)
+		}
 	}
 }
