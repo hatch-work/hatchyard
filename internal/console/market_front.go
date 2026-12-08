@@ -100,7 +100,11 @@ type frontView struct {
 	// Searching is set when there is a query; Grid when anything at all is
 	// asked for (query, section, kind or Verified only).
 	Searching, Grid bool
-	Sorts           []sortLink
+	// Fallback is set when the landing view had no shelf with a card and
+	// shows the whole catalog instead; nothing is chosen, so there is
+	// nothing to clear.
+	Fallback bool
+	Sorts    []sortLink
 }
 
 // frontKinds are the kinds the rail offers, in its words.
@@ -386,7 +390,10 @@ func (s *Server) frontOf(r *http.Request, now time.Time) *frontView {
 		}
 		// No shelf has a card (no installs, pins or dates yet): show the
 		// whole catalog as the grid instead of an empty page.
-		f.section, v.Grid = sectionAll, true
+		f.section, v.Grid, v.Fallback = sectionAll, true, true
+		if len(v.Rail) > 0 && v.Rail[0].ID == sectionAll {
+			v.Rail[0].Active = true
+		}
 	}
 
 	var list []*catalog.Entry

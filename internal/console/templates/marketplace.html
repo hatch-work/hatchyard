@@ -34,7 +34,7 @@ With no script it stays empty and takes no space. */}}
     <p><b>{{.Total}}</b> {{if eq .Total 1}}result{{else}}results{{end}}{{if .Searching}} for “{{.Query}}”{{end}}</p>
     {{if .Sorts}}<ul class="mkt-sorts" aria-label="Order">{{range .Sorts}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a></li>{{end}}</ul>
     {{else}}<p class="mkt-sorted">Best match</p>
-    {{end}}<a class="mkt-clear" href="/marketplace">Clear search and filters</a>
+    {{end}}{{if not .Fallback}}<a class="mkt-clear" href="/marketplace">Clear search and filters</a>{{end}}
   </div>
   {{if .Cards}}<ul class="mkt-grid">
     {{range .Cards}}<li>{{template "card" .}}</li>

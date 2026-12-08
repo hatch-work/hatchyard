@@ -626,6 +626,13 @@ func TestFrontHidesEmptyHotAndUsedShelves(t *testing.T) {
 	if p := b.do("GET", "/marketplace?partial=grid", nil); p.Code != http.StatusOK || len(cardsOf(p.Body.String())) != 30 {
 		t.Errorf("partial=grid: %d, %d cards", p.Code, len(cardsOf(p.Body.String())))
 	}
+	// Nothing was chosen: Everything is marked, and there is nothing to clear.
+	if strings.Contains(body, `class="mkt-clear"`) {
+		t.Error("the fallback grid offers to clear a search nobody made")
+	}
+	if !strings.Contains(body, `data-section="all" aria-current="true"`) {
+		t.Error("the fallback grid does not mark Everything in the rail")
+	}
 	secs, err := e.store.Sections()
 	if err != nil {
 		t.Fatal(err)

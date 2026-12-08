@@ -30,13 +30,17 @@
     return normalised(new URLSearchParams(new FormData(form)), force);
   }
 
-  // normalised drops partial, and a q that is blank or too short.
+  // normalised drops partial and page, and a q that is blank or too short,
+  // and sorts the rest, so a key from the address and a key from the form
+  // compare equal whatever order their fields came in.
   function normalised(p, force) {
     const q = (p.get("q") || "").trim();
     if (q === "" || (!force && Array.from(q).length < MIN_CHARS)) {
       p.delete("q");
     }
     p.delete("partial");
+    p.delete("page");
+    p.sort();
     return p;
   }
 
