@@ -345,9 +345,7 @@ func (s *Server) itemViewOf(it marketItem, installID string) itemView {
 					v.CredNeeds = append(v.CredNeeds, credNeedRow{Title: s.typeTitle(n.Type), Type: n.Type, Optional: n.Optional, For: comp.Title})
 				}
 			}
-			for _, k := range rec.SecretSettings() {
-				v.SecretSettings = append(v.SecretSettings, k)
-			}
+			v.SecretSettings = append(v.SecretSettings, rec.SecretSettings()...)
 		}
 		v.Components = append(v.Components, cv)
 	}

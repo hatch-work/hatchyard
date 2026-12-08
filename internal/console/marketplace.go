@@ -41,15 +41,6 @@ func kindSlug(kind string) string {
 	return ""
 }
 
-func kindOfSlug(slug string) (string, bool) {
-	for _, k := range mktKinds {
-		if k.slug == slug {
-			return k.kind, true
-		}
-	}
-	return "", false
-}
-
 func kindLabel(kind string) string {
 	for _, k := range mktKinds {
 		if k.kind == kind {
