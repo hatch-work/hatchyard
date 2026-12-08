@@ -56,7 +56,7 @@ func TestStackPagesHaveNoTabs(t *testing.T) {
 }
 
 // The sidebar has two groups, Workspace and Team, in the spec's order; on
-// a stack page each item links into that stack. Ask is not in it.
+// a stack page each item links into that stack.
 func TestSidebarHasTheTwoGroups(t *testing.T) {
 	f := newAppTeam(t)
 	base := "/installs/" + f.adminIn
@@ -75,9 +75,6 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 	}
 	if !strings.Contains(ws, `href="`+base+`/apps" aria-current="page"`) {
 		t.Error("Apps is not marked as the current page")
-	}
-	if strings.Contains(body, `href="/ask"`) {
-		t.Error("the menu links to Ask")
 	}
 	// The workspace switcher lists the stacks this person can open.
 	sw := between(side, `<details class="switcher"`, `</details>`)

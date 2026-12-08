@@ -1027,36 +1027,6 @@ div.stack-item { color: var(--foreground); }
   .meta dd { margin-bottom: 0.5rem; }
 }
 
-/* Ask */
-textarea {
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--foreground);
-  font: inherit;
-  font-size: 0.875rem;
-  line-height: 1.5;
-  box-shadow: var(--shadow-xs);
-  resize: vertical;
-}
-textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--ring-focus); }
-.ask-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 0.75rem; line-height: 1.6; }
-.ask-answer { border-top: 1px solid var(--border); padding-top: 0.25rem; }
-.ask-answer h3 { margin-top: 0.75rem; }
-.ask-turn .table-wrap { margin: 0.75rem 0; }
-.ask-save { border-top: 1px solid var(--border); margin-top: 0.75rem; padding-top: 0.5rem; }
-.ask-save summary { cursor: pointer; font-size: 0.875rem; font-weight: 500; padding: 0.25rem 0; }
-.ask-save .form { margin-top: 0.75rem; }
-.ask-save > form.inline { display: block; margin: 0.5rem 0; }
-.ask-rate { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 0.75rem; }
-.ask-rate input[type="text"] { flex: 1 1 14rem; width: auto; height: 2.25rem; }
-.ask-rate button { height: 2.25rem; padding: 0 0.75rem; }
-.ask-report-banner { position: sticky; top: 0; z-index: 1; background: var(--background); border: 1px solid var(--border); border-left: 3px solid var(--foreground); border-radius: var(--radius-md); padding: 0.625rem 0.875rem; font-size: 0.875rem; margin: 0 0 0.75rem; }
-.ask-report { display: block; width: 100%; height: 75vh; border: 1px solid var(--border); border-radius: var(--radius-lg); background: #fff; }
-.ask-rate button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
-
 /* ---------- public homepage (signed out, at /): Hatch's landing layout ---------- */
 .site { min-height: 100vh; }
 .site-wrap { max-width: 72rem; margin: 0 auto; padding: 0 2.5rem; }
@@ -1528,47 +1498,6 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   100% { opacity: 1; transform: scaleX(0); }
 }
 
-/* Ask: the question types itself, then three answers arrive. A cover
-   slides off the text one letter at a time (the text is monospaced). */
-.site-q {
-  margin: 0; justify-self: start; max-width: 100%; padding: 0.375rem 0.75rem;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--muted);
-  font-family: var(--font-mono); font-size: 0.6875rem;
-}
-.site-q-text { position: relative; display: inline-block; overflow: hidden; white-space: nowrap; vertical-align: top; }
-.site-q-cover {
-  position: absolute; inset: 0; background: var(--muted); box-shadow: inset 1px 0 0 var(--foreground);
-  transform: translateX(100%); animation: site-type var(--site-anim-loop) linear infinite both;
-}
-@keyframes site-type {
-  0%, 4% { transform: translateX(0); animation-timing-function: steps(29, end); }
-  24%, 96% { transform: translateX(100%); animation-timing-function: step-end; }
-  100% { transform: translateX(0); }
-}
-.site-outs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
-.site-outs li { display: grid; gap: 0.375rem; justify-items: center; }
-.site-outs em { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.625rem; }
-.site-pic {
-  display: grid; width: 100%; height: 4.5rem; padding: 0.5rem; box-sizing: border-box;
-  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--background);
-}
-.site-sheet { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 3px; }
-.site-sheet i { border-radius: 1px; background: color-mix(in oklab, var(--foreground) 14%, transparent); }
-.site-sheet i:nth-child(-n+3) { background: color-mix(in oklab, var(--foreground) 40%, transparent); }
-.site-slide { align-content: center; gap: 5px; }
-.site-slide i { height: 5px; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 25%, transparent); transform-origin: left center; }
-.site-slide i:nth-child(1) { width: 60%; background: color-mix(in oklab, var(--foreground) 65%, transparent); }
-.site-slide i:nth-child(2) { width: 85%; }
-.site-slide i:nth-child(3) { width: 45%; }
-.site-report { grid-template-rows: auto minmax(0, 1fr); gap: 5px; }
-.site-report-title { height: 4px; width: 55%; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 60%, transparent); }
-.site-chart { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid color-mix(in oklab, var(--foreground) 25%, transparent); }
-.site-chart i { flex: 1; background: color-mix(in oklab, var(--foreground) 30%, transparent); transform-origin: bottom center; }
-.site-chart i:nth-child(1) { height: 45%; }
-.site-chart i:nth-child(2) { height: 85%; background: color-mix(in oklab, var(--foreground) 70%, transparent); }
-.site-chart i:nth-child(3) { height: 30%; }
-.site-chart i:nth-child(4) { height: 55%; }
-
 /* Teams: Maya, the admin, presses Invite and Sam's row arrives and joins;
    Priya the contributor's time runs out and her row greys. */
 .site-invite-btn {
@@ -1618,26 +1547,12 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 
 /* The step classes: site-in-N shows a part at N% of the loop, site-lit-N
    brings a dimmed part up, site-out-N and site-dim-N take one away or grey
-   it, site-gx-N and site-gy-N grow a bar. Each holds the finished picture
-   to about 94%, then resets for the next loop. */
+   it. Each holds the finished picture to about 94%, then resets for the
+   next loop. */
 .site-dim-66 { opacity: 0.45; animation: site-dim-66 var(--site-anim-loop) linear infinite both; }
 @keyframes site-dim-66 { 0%, 66% { opacity: 1; } 69%, 94% { opacity: 0.45; } 98%, 100% { opacity: 1; } }
 .site-dim-72 { opacity: 0.45; animation: site-dim-72 var(--site-anim-loop) linear infinite both; }
 @keyframes site-dim-72 { 0%, 72% { opacity: 1; } 75%, 94% { opacity: 0.45; } 98%, 100% { opacity: 1; } }
-.site-gx-50 { animation: site-gx-50 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gx-50 { 0%, 50% { transform: scaleX(0); } 56%, 98% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
-.site-gx-54 { animation: site-gx-54 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gx-54 { 0%, 54% { transform: scaleX(0); } 60%, 98% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
-.site-gx-58 { animation: site-gx-58 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gx-58 { 0%, 58% { transform: scaleX(0); } 64%, 98% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
-.site-gy-66 { animation: site-gy-66 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gy-66 { 0%, 66% { transform: scaleY(0); } 72%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
-.site-gy-70 { animation: site-gy-70 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gy-70 { 0%, 70% { transform: scaleY(0); } 76%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
-.site-gy-74 { animation: site-gy-74 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gy-74 { 0%, 74% { transform: scaleY(0); } 80%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
-.site-gy-78 { animation: site-gy-78 var(--site-anim-loop) linear infinite both; }
-@keyframes site-gy-78 { 0%, 78% { transform: scaleY(0); } 84%, 98% { transform: scaleY(1); } 100% { transform: scaleY(0); } }
 .site-in-06 { animation: site-in-06 var(--site-anim-loop) linear infinite both; }
 @keyframes site-in-06 { 0%, 6% { opacity: 0; transform: translateY(4px); } 9%, 94% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
 .site-in-14 { animation: site-in-14 var(--site-anim-loop) linear infinite both; }
@@ -1722,10 +1637,6 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
 .site-selfhost a { display: inline-block; margin-top: 0.25rem; color: var(--foreground); font-family: var(--font-mono); font-size: 0.8125rem; }
 .site-roles > div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 0.25rem 1rem; }
 .site-roles dd { margin: 0; }
-.site-formats { list-style: none; margin: 0 0 1.25rem; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--radius-xl); overflow: hidden; background: var(--card); }
-.site-formats li { display: grid; gap: 0.25rem; padding: 1.125rem 1.25rem; border-left: 1px solid var(--border); margin-left: -1px; }
-.site-formats strong { font-weight: 600; }
-.site-formats span { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.75rem; }
 .site-small { margin: 0; color: var(--muted-foreground); font-size: 0.875rem; max-width: 34rem; }
 .site-end-actions { display: grid; gap: 0.75rem; justify-items: start; }
 .site-foot { border-top: 1px solid var(--border); }
@@ -1771,8 +1682,6 @@ textarea:focus { border-color: var(--ring); outline: none; box-shadow: var(--rin
   .site-section { padding: 3rem 0; }
   .site-intro h2, .site-demo h2 { font-size: 1.5rem; }
   .site-roles > div { grid-template-columns: minmax(0, 1fr); }
-  .site-formats { grid-template-columns: minmax(0, 1fr); }
-  .site-formats li { border-left: 0; margin-left: 0; border-top: 1px solid var(--border); margin-top: -1px; }
   .site-wave { grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 0.5rem; }
   .site-wave-wide { display: none; }
   .site-wave-g { animation-name: site-wave-soft; animation-duration: 12s; }

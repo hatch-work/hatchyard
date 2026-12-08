@@ -347,8 +347,170 @@ CREATE TABLE backup_keys (
   kept_at     TEXT NOT NULL
 );
 `,
-	// Ask (ask_store.go).
-	askSchema,
+	// Ask's tables, from the Ask feature that was removed. Kept as it was
+	// so the migration history stays the same; a later migration drops them.
+	`
+-- Ask's agent and environment for each team, made once by a team admin in
+-- the team's own Anthropic organisation with the team's Claude key. The
+-- key's credential id and version are kept: a new key needs a new setup.
+CREATE TABLE ask_agents (
+  team_id        INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  agent_id       TEXT NOT NULL,
+  agent_version  INTEGER NOT NULL,
+  environment_id TEXT NOT NULL,
+  config_version INTEGER NOT NULL,
+  cred_id        TEXT NOT NULL,
+  cred_version   INTEGER NOT NULL,
+  -- The setup check: checking, ok or failed (check_detail says why). Ask
+  -- answers only once it is ok.
+  check_state    TEXT NOT NULL DEFAULT 'checking' CHECK (check_state IN ('checking', 'ok', 'failed')),
+  check_detail   TEXT NOT NULL DEFAULT '',
+  created_by     INTEGER,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+
+-- One conversation is one Managed Agents session.
+CREATE TABLE ask_conversations (
+  id              TEXT PRIMARY KEY,         -- 32 hex
+  team_id         INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  title           TEXT NOT NULL,
+  want            TEXT NOT NULL DEFAULT 'any' CHECK (want IN ('any', 'xlsx', 'pptx', 'html')),
+  session_id      TEXT NOT NULL DEFAULT '',
+  goal_id         TEXT NOT NULL DEFAULT '', -- set for a goal's refresh
+  input_tokens    INTEGER NOT NULL DEFAULT 0,
+  output_tokens   INTEGER NOT NULL DEFAULT 0,
+  cache_tokens    INTEGER NOT NULL DEFAULT 0,
+  cost_cents      INTEGER NOT NULL DEFAULT 0,
+  active_seconds  REAL NOT NULL DEFAULT 0,
+  -- closed says why no more questions can go to this conversation (its
+  -- session reached its budget or was ended), or ''.
+  closed          TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+CREATE INDEX ask_conversations_account ON ask_conversations(account_id, updated_at);
+CREATE INDEX ask_conversations_team ON ask_conversations(team_id, created_at);
+
+-- One question and its answer.
+CREATE TABLE ask_turns (
+  id              TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES ask_conversations(id) ON DELETE CASCADE,
+  idx             INTEGER NOT NULL,
+  kind            TEXT NOT NULL DEFAULT 'ask' CHECK (kind IN ('ask', 'refresh', 'goal')),
+  question        TEXT NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed', 'refused', 'stopped')),
+  status          TEXT NOT NULL DEFAULT '',  -- what it is doing now, in words
+  answer          TEXT NOT NULL DEFAULT '',
+  reason          TEXT NOT NULL DEFAULT '',  -- why it failed, in words; the refusal category
+  user_event_id   TEXT NOT NULL DEFAULT '',
+  tool_calls      INTEGER NOT NULL DEFAULT 0,
+  tool_errors     INTEGER NOT NULL DEFAULT 0,
+  cost_cents      INTEGER NOT NULL DEFAULT 0,
+  tokens          INTEGER NOT NULL DEFAULT 0,
+  active_seconds  REAL NOT NULL DEFAULT 0,
+  started_at      TEXT NOT NULL,
+  ended_at        TEXT NOT NULL DEFAULT '',
+  UNIQUE (conversation_id, idx)
+);
+CREATE INDEX ask_turns_state ON ask_turns(state);
+
+-- Files Ask made. body is NULL once deleted; expires_at is '' while kept.
+CREATE TABLE ask_artifacts (
+  id              TEXT PRIMARY KEY,          -- 32 hex: the private link
+  team_id         INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  conversation_id TEXT NOT NULL REFERENCES ask_conversations(id) ON DELETE CASCADE,
+  turn_id         TEXT NOT NULL,
+  account_id      INTEGER NOT NULL,
+  kind            TEXT NOT NULL CHECK (kind IN ('xlsx', 'pptx', 'html')),
+  name            TEXT NOT NULL,
+  size            INTEGER NOT NULL,
+  sha256          TEXT NOT NULL,
+  file_id         TEXT NOT NULL,
+  body            BLOB,
+  kept            INTEGER NOT NULL DEFAULT 0,
+  kept_by         INTEGER,
+  created_at      TEXT NOT NULL,
+  expires_at      TEXT NOT NULL,
+  deleted_at      TEXT NOT NULL DEFAULT '',
+  UNIQUE (conversation_id, file_id)
+);
+CREATE INDEX ask_artifacts_expiry ON ask_artifacts(expires_at) WHERE body IS NOT NULL;
+
+-- What people did with answers: opened, downloaded, kept, opened by
+-- someone else (shared), refreshed, saved as a goal.
+CREATE TABLE ask_events (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  team_id         INTEGER NOT NULL,
+  conversation_id TEXT NOT NULL,
+  artifact_id     TEXT NOT NULL DEFAULT '',
+  account_id      INTEGER NOT NULL,
+  kind            TEXT NOT NULL,
+  at              TEXT NOT NULL
+);
+CREATE INDEX ask_events_team ON ask_events(team_id, at);
+
+-- A thumbs up or down on one answer, with an optional reason.
+CREATE TABLE ask_feedback (
+  turn_id    TEXT NOT NULL REFERENCES ask_turns(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL,
+  team_id    INTEGER NOT NULL,
+  rating     INTEGER NOT NULL CHECK (rating IN (-1, 1)),
+  reason     TEXT NOT NULL DEFAULT '',
+  at         TEXT NOT NULL,
+  PRIMARY KEY (turn_id, account_id)
+);
+
+-- Living reports: a question saved to run again, with one number and its
+-- target. schedule is stored for the scheduled refresh to come; phase 1
+-- refreshes by hand.
+CREATE TABLE ask_goals (
+  id          TEXT PRIMARY KEY,
+  team_id     INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  account_id  INTEGER NOT NULL,
+  title       TEXT NOT NULL,
+  question    TEXT NOT NULL,
+  want        TEXT NOT NULL,
+  metric      TEXT NOT NULL DEFAULT '',
+  comparator  TEXT NOT NULL DEFAULT '' CHECK (comparator IN ('', '>=', '<=')),
+  target      REAL,
+  schedule    TEXT NOT NULL DEFAULT 'manual' CHECK (schedule IN ('manual', 'weekly')),
+  source      TEXT NOT NULL DEFAULT '',     -- the artifact it was saved from
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+-- Numbers the agent reported with report_metric.
+CREATE TABLE ask_readings (
+  conversation_id TEXT NOT NULL REFERENCES ask_conversations(id) ON DELETE CASCADE,
+  goal_id         TEXT NOT NULL DEFAULT '',
+  name            TEXT NOT NULL,
+  value           REAL NOT NULL,
+  unit            TEXT NOT NULL DEFAULT '',
+  at              TEXT NOT NULL
+);
+CREATE INDEX ask_readings_goal ON ask_readings(goal_id, at);
+
+-- A team's Ask settings: the monthly spend cap on its Claude key, in
+-- US cents at list price.
+CREATE TABLE ask_settings (
+  team_id           INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  monthly_cap_cents INTEGER NOT NULL,
+  updated_by        INTEGER,
+  updated_at        TEXT NOT NULL
+);
+
+-- App tools (bundles other than Git hosting, builds and deploys) a team
+-- admin let Ask read on one stack. Off unless listed.
+CREATE TABLE ask_bundles (
+  install_id  TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
+  bundle      TEXT NOT NULL,
+  enabled_by  INTEGER,
+  enabled_at  TEXT NOT NULL,
+  PRIMARY KEY (install_id, bundle)
+);
+`,
 	`
 -- Each person's avatar (avatar.go): a style and a colour from fixed lists,
 -- checked by the console. Adding a column with a constant default leaves
@@ -406,6 +568,20 @@ CREATE TABLE workspace_slugs (slug TEXT PRIMARY KEY, order_id TEXT NOT NULL, rel
 CREATE TABLE dns_records (record_id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, domain TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX dns_records_order ON dns_records(order_id);
 CREATE INDEX orders_install_row ON orders(install_row);
+`,
+	`
+-- Ask was removed: Hatchyard never calls an AI model itself, people bring
+-- their own AI through the gateway. Its tables go, children before parents.
+DROP TABLE IF EXISTS ask_feedback;
+DROP TABLE IF EXISTS ask_readings;
+DROP TABLE IF EXISTS ask_artifacts;
+DROP TABLE IF EXISTS ask_events;
+DROP TABLE IF EXISTS ask_turns;
+DROP TABLE IF EXISTS ask_goals;
+DROP TABLE IF EXISTS ask_conversations;
+DROP TABLE IF EXISTS ask_settings;
+DROP TABLE IF EXISTS ask_bundles;
+DROP TABLE IF EXISTS ask_agents;
 `,
 }
 

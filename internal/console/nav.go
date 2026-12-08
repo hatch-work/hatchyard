@@ -96,11 +96,6 @@ var pageSections = map[string]string{
 	"account":           "account",
 	"admin":             "admin",
 	"health":            "admin-health",
-	"ask":               "ask",
-	"ask_conv":          "ask",
-	"ask_metrics":       "ask",
-	"ask_apps":          "ask",
-	"ask_site":          "ask",
 	"search":            "",
 }
 

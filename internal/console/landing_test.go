@@ -158,7 +158,6 @@ func TestHomepageSectionAnimations(t *testing.T) {
 		{"server", "site-anim-server"},
 		{"ai", "site-ai"},
 		{"safety", "site-anim-backup"},
-		{"ask", "site-anim-ask"},
 		{"teams", "site-anim-team"},
 		{"create-account", "site-anim-invite"},
 	} {

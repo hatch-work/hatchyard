@@ -140,7 +140,6 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64",
 		MaxServers: defaultMaxServers, MaxOrdersPerHour: defaultMaxOrdersPerHour, FailedRetention: defaultFailedRetention}
 	orderID := a.mustOrder("First's server")
-	askConvID, askArtID, askGoalID := addAskFixture(t, e, acctA)
 
 	// Each pattern's concrete path, with the first account's ids.
 	fill := func(pattern string) (method, path string) {
@@ -170,9 +169,6 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			"{template}", "website",
 			"{file}", "icon.svg",
 			"{bundle}", "gitea",
-			"{conv}", askConvID,
-			"{art}", askArtID,
-			"{goal}", askGoalID,
 		)
 		path = r.Replace(path)
 		if pattern == "/" {
@@ -238,8 +234,6 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
 		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /install.sh": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
-		"GET /ask": true, "POST /ask": true, "POST /ask/setup": true, "GET /ask/metrics": true, "POST /ask/goals": true,
-		"GET /ask/apps": true, "POST /ask/apps": true, "POST /ask/settings": true,
 	}
 
 	routes := registeredRoutes(e.srv)
@@ -268,12 +262,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it)
 			continue
 		}
-		if strings.HasSuffix(path, "/raw") {
-			// A report page answers only inside its console frame.
-			a.header = http.Header{"Sec-Fetch-Dest": {"iframe"}}
-		}
 		rec := a.do("GET", path, nil)
-		a.header = nil
 		if rec.Code != http.StatusOK {
 			t.Fatalf("the first account gets %d on its own %s", rec.Code, path)
 		}

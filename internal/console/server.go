@@ -220,8 +220,6 @@ type Server struct {
 	certs certCache
 	// bell caches whether each team's bell is lit (teamNeedsAttention).
 	bell bellCache
-	// ask is Ask's Claude client and its workers (ask_run.go).
-	ask *askRuntime
 
 	// The Health page and its sweep (health.go). capture sends an alert,
 	// one Sentry issue per key (obs.CaptureKey; tests replace it).
@@ -295,7 +293,6 @@ func New(cfg Config) (*Server, error) {
 		orderGatewayURL: sslipGatewayURL,
 		overviewTimeout: overviewStackTimeout,
 		overviewSem:     make(chan struct{}, overviewGlobal),
-		ask:             newAskRuntime(&sdkAI{hc: askHTTP()}),
 
 		health:          newHealthState(),
 		capture:         obs.CaptureKey,
@@ -377,7 +374,7 @@ func New(cfg Config) (*Server, error) {
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
-		"template_new", "template_run", "templates", "overview", "backups", "ask", "ask_conv", "ask_metrics", "ask_apps", "ask_site",
+		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search"} {
 		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/mapsvg.html", "templates/"+page+".html")
 		if err != nil {
@@ -603,9 +600,6 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	}
 	for _, rt := range credentialRoutes(s) {
 		handle(rt.pattern, s.withCredential(rt.h))
-	}
-	for _, rt := range askRoutes(s) {
-		handle(rt.pattern, rt.h)
 	}
 	handle("GET /{$}", s.root)
 	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
@@ -1004,9 +998,6 @@ type page struct {
 	Hub *hubInfo
 	// Health is the site admin's Health page (health.go).
 	Health *healthReport
-	// Ask is the Ask tab's pages (ask.go); AskSite the page around a report.
-	Ask     *askView
-	AskSite *askSiteView
 	// Nav is the sidebar and page header; render fills it in.
 	Nav navInfo
 	// Landing is the public homepage (signed out, at /): its own layout,

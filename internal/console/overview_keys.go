@@ -77,11 +77,7 @@ func (s *Server) mintOverviewKey(ctx context.Context, in *Install) (string, over
 		return "", overviewKey{}, err
 	}
 	name := overviewKeyTag(in) + hex.EncodeToString(suffix[:])
-	apps, err := s.store.AskBundles(in.ID)
-	if err != nil {
-		return "", overviewKey{}, err
-	}
-	grants := overviewGrants(bundles, apps)
+	grants := overviewGrants(bundles)
 	plain, _, err := op.CreateKeyExpiring(ctx, name, grants, overviewKeyLife)
 	if client.StatusCode(err) == http.StatusBadRequest {
 		if strings.Contains(err.Error(), gateway.ObserverGrant) || strings.Contains(err.Error(), "expires_in") {

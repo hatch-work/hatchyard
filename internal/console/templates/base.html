@@ -149,7 +149,6 @@ marketplace pages. */}}
       <a class="site-nav-link" href="/#templates">Templates</a>
       <a class="site-nav-link" href="/marketplace"{{if .Market}} aria-current="page"{{else if .Item}} aria-current="page"{{end}}>Marketplace</a>
       <a class="site-nav-link" href="/#safety">Safety</a>
-      <a class="site-nav-link" href="/#ask">Ask</a>
       <a class="site-nav-link" href="/#teams">Teams</a>
       <a class="btn btn-ghost site-head-btn" href="{{if .Next}}/signin?next={{.Next}}{{else}}/signin{{end}}">Sign in</a>
       <a class="btn site-head-btn site-head-cta" href="/#create-account">Create account</a>
@@ -239,28 +238,3 @@ section down, and a link to the page one level up. */}}
       <p class="help">{{if .Asks}}Someone else's own credential is used only once they approve it. {{end}}The value goes straight to the workspace and is never shown. <a href="{{.AddLink}}">Add a new one</a>.</p>{{end}}
     </div>
     {{end}}{{end}}
-
-{{define "askstate"}}{{if .Paused}}<p class="callout callout-warn" role="status">{{.Paused}}</p>
-{{end}}{{if eq .State "checking"}}<p class="callout callout-warn" role="status">Ask is checking its sandbox: that the libraries it needs to make files are there, with the network off. This takes a minute or two; this page reloads until it is done.</p>
-{{else if eq .State "checkfailed"}}<section class="card card-narrow" aria-labelledby="h-checkfailed">
-  <h2 id="h-checkfailed">Ask is off: its setup check failed</h2>
-  <p class="callout callout-bad">{{if .CheckDetail}}{{.CheckDetail}}{{else}}The check did not pass.{{end}}</p>
-  {{if .TeamAdmin}}<form method="post" action="/ask/setup" class="form"><input type="hidden" name="csrf" value="{{.CSRF}}"><div class="btn-row"><button type="submit">Set up Ask again</button></div></form>{{else}}<p>A team admin can set Ask up again from this page.</p>{{end}}
-</section>
-{{else if eq .State "nokey"}}<section class="card card-narrow" aria-labelledby="h-nokey">
-  <h2 id="h-nokey">Ask needs your team's Claude API key</h2>
-  <p>Ask runs on your team's own Claude API key, so its use is billed to your team's Anthropic account and your data goes only there. The key is stored encrypted in this console and is never shown again.</p>
-  {{if .TeamAdmin}}<ol>
-    <li>Make a key in the <a href="https://console.anthropic.com/settings/keys" rel="noreferrer">Claude Console</a>.</li>
-    <li><a href="{{.AddKeyLink}}">Add it here</a> as a credential of the type Claude API key for Ask, for the whole team.</li>
-    <li>Come back and press Set up Ask.</li>
-  </ol>
-  <div class="btn-row"><a class="btn" href="{{.AddKeyLink}}">Add the key</a></div>{{else}}<p class="callout">Only a team admin can add the key. Ask one of them to add a Claude API key for Ask under Credentials.</p>{{end}}
-</section>{{else if eq .State "twokeys"}}<p class="callout callout-warn" role="status">Your team has more than one Claude API key for Ask, so Ask does not know which to use. {{if .TeamAdmin}}Delete all but one under <a href="/credentials">Credentials</a>.{{else}}Ask a team admin to delete all but one.{{end}}</p>
-{{else if or (eq .State "setup") (eq .State "stale")}}<section class="card card-narrow" aria-labelledby="h-setup">
-  <h2 id="h-setup">{{if eq .State "setup"}}Set up Ask{{else}}Set up Ask again{{end}}</h2>
-  <p>{{if eq .State "setup"}}The key is in place.{{else}}The team's key or Ask itself changed since Ask was set up.{{end}} Setting up makes Ask's agent and its sandbox in your team's Anthropic organisation. It takes a few seconds and costs nothing until someone asks.</p>
-  {{if .TeamAdmin}}<form method="post" action="/ask/setup" class="form"><input type="hidden" name="csrf" value="{{.CSRF}}"><div class="btn-row"><button type="submit">Set up Ask</button></div></form>{{else}}<p class="callout">A team admin needs to do this. Ask one of them to open the Ask page.</p>{{end}}
-</section>{{end}}{{end}}
-
-{{define "askartlinks"}}{{if .Deleted}}<span class="muted">Deleted</span>{{else}}{{if .Site}}<a class="btn btn-ghost" href="/ask/sites/{{.ID}}">Open page</a>{{end}}<a class="btn btn-ghost" href="/ask/files/{{.ID}}">Download</a>{{end}}{{end}}

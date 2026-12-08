@@ -168,11 +168,8 @@ func overviewProblemOf(err error) *overviewProblem {
 }
 
 // overviewGrants are the grants the overview key needs on a gateway with
-// these bundles: observer, and the read scope of each tool it reads. Ask
-// reads with the same key; an app's tools (any other bundle) get their read
-// scope only when a team admin turned them on for Ask on this stack
-// (askApps), never askNeverRead.
-func overviewGrants(bundles []gateway.Bundle, askApps map[string]bool) []string {
+// these bundles: observer, and the read scope of each tool it reads.
+func overviewGrants(bundles []gateway.Bundle) []string {
 	out := []string{gateway.ObserverGrant}
 	for _, name := range overviewTools {
 		for _, b := range bundles {
@@ -183,21 +180,8 @@ func overviewGrants(bundles []gateway.Bundle, askApps map[string]bool) []string 
 			}
 		}
 	}
-	var extra []string
-	for _, b := range bundles {
-		if !askApps[b.Name] || slices.Contains(overviewTools, b.Name) || askNeverRead[b.Name] || len(b.Scopes["read"]) == 0 {
-			continue
-		}
-		extra = append(extra, b.Name+":read")
-	}
-	sort.Strings(extra)
-	return append(out, extra...)
+	return out
 }
-
-// askNeverRead are bundles whose read scope Ask's key never gets: the
-// cluster tools read across every app on the server, logs included, where
-// secrets end up.
-var askNeverRead = map[string]bool{"kube": true}
 
 // readStack reads one stack with its overview key.
 func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error) {
@@ -321,11 +305,7 @@ func (s *Server) freshReader(ctx context.Context, in *Install) (string, overview
 		return "", overviewKey{}, nil, err
 	}
 	// A tool installed since the key was made needs a key that can read it.
-	apps, err := s.store.AskBundles(in.ID)
-	if err != nil {
-		return "", overviewKey{}, nil, err
-	}
-	for _, g := range overviewGrants(bundles, apps) {
+	for _, g := range overviewGrants(bundles) {
 		if !slices.Contains(k.Grants, g) {
 			if plain, k, err = s.mintOverviewKey(ctx, in); err != nil {
 				return "", overviewKey{}, nil, err

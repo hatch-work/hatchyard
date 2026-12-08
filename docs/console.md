@@ -166,7 +166,7 @@ members there:
 ## Credentials
 
 The **Credentials** page holds the keys and passwords your apps need, such as
-a GitHub token, an OpenAI or Anthropic API key, a Stripe secret key, a mail
+a GitHub token, an AI provider's API key, a Stripe secret key, a mail
 server or an AWS access key. Apps ask for credentials by type, and use the
 team's or yours; nobody sets them up per tool.
 
