@@ -130,7 +130,7 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.Duration) healthReport {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOff, NamesDomain: s.workspaceDomain()}
+	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOffText(), NamesDomain: s.workspaceDomain()}
 	orders, err := s.store.AllOrders()
 	if err != nil {
 		s.log.ErrorContext(ctx, "health: the orders could not be read", "err", err)

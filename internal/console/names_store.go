@@ -6,23 +6,46 @@ import "time"
 const slugHold = 30 * 24 * time.Hour
 
 // ReleaseSlug marks the order's address as given up at at. Nobody can take it
-// again for 30 days. An order with no address is not an error.
+// again for 30 days. An address that was never named (no record was ever
+// made for it, so no link can point at it) is freed at once. An order with
+// no address is not an error.
 func (s *Store) ReleaseSlug(orderID string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE workspace_slugs SET released_at = ? WHERE order_id = ? AND released_at IS NULL`, at.Unix(), orderID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM workspace_slugs WHERE order_id = ? AND released_at IS NULL AND named_at IS NULL`, orderID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE workspace_slugs SET released_at = ? WHERE order_id = ? AND released_at IS NULL`, at.Unix(), orderID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// AddDNSRecord stores the id of a record the console just made for the
-// order. Records are only ever deleted by an id stored here.
+// AddDNSRecord stores the id and domain of a record the console just made
+// for the order, and marks the order's address as named. Records are only
+// ever deleted by an id stored here, under the domain stored with it.
 func (s *Store) AddDNSRecord(orderID string, r DNSRecord, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO dns_records (record_id, order_id, name, type, created_at) VALUES (?, ?, ?, ?, ?)`,
-		r.ID, orderID, r.Name, r.Type, at.Unix())
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO dns_records (record_id, order_id, name, type, domain, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		r.ID, orderID, r.Name, r.Type, r.Domain, at.Unix()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE workspace_slugs SET named_at = ? WHERE order_id = ? AND named_at IS NULL`, at.Unix(), orderID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// DNSRecords returns the order's stored records: id, type and name.
+// DNSRecords returns the order's stored records: id, type, name and domain.
 func (s *Store) DNSRecords(orderID string) ([]DNSRecord, error) {
-	rows, err := s.db.Query(`SELECT record_id, type, name FROM dns_records WHERE order_id = ? ORDER BY created_at, record_id`, orderID)
+	rows, err := s.db.Query(`SELECT record_id, type, name, domain FROM dns_records WHERE order_id = ? ORDER BY created_at, record_id`, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +53,7 @@ func (s *Store) DNSRecords(orderID string) ([]DNSRecord, error) {
 	var out []DNSRecord
 	for rows.Next() {
 		var r DNSRecord
-		if err := rows.Scan(&r.ID, &r.Type, &r.Name); err != nil {
+		if err := rows.Scan(&r.ID, &r.Type, &r.Name, &r.Domain); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

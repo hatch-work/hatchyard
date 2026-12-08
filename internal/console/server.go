@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hatch-work/hatchyard/bundles"
@@ -176,10 +177,15 @@ type Server struct {
 	// environment variable for it.
 	allowLoopbackHTTP bool
 
+	// provision.Names is the configured workspace-name setting; it never
+	// changes after New. names is the live one: nil while names are off,
+	// though configured, because their check failed. Every reader goes
+	// through liveNames.
 	provision *ProvisionConfig
+	names     atomic.Pointer[WorkspaceNames]
 	// namesOff is why workspace names are off although they were set up: the
-	// Health page shows it. Empty when they are on or were never configured.
-	namesOff string
+	// Health page shows it. nil when they are on or were never configured.
+	namesOff atomic.Pointer[string]
 	apiCalls *rateLimit
 	// orderGatewayURL is the only gateway address an ordered server at a
 	// public IP may register. Tests point it at their httptest gateways.
@@ -314,6 +320,14 @@ func New(cfg Config) (*Server, error) {
 		if err := checkProvision(cfg.Provision); err != nil {
 			return nil, err
 		}
+		// The console's own address must not be a workspace name, nor sit
+		// in the zone the console writes workspace records to.
+		if n := cfg.Provision.Names; n != nil {
+			host, dom := strings.ToLower(u.Hostname()), strings.ToLower(strings.TrimSuffix(n.Domain, "."))
+			if host == dom || strings.HasSuffix(host, "."+dom) {
+				return nil, errors.New("HATCHYARD_WORKSPACE_DOMAIN must be a separate domain from the console's own address.")
+			}
+		}
 		pc := *cfg.Provision
 		if pc.MaxServers == 0 {
 			pc.MaxServers = defaultMaxServers
@@ -353,18 +367,7 @@ func New(cfg Config) (*Server, error) {
 		}
 		s.log.InfoContext(context.Background(), fmt.Sprintf("ordering servers is on (%s in %s, at most %d servers and %d orders an hour); ordered servers install %s.",
 			s.provision.Size, s.provision.Region, s.provision.MaxServers, s.provision.MaxOrdersPerHour, release))
-		if n := s.provision.Names; n != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), namesCheckTimeout)
-			err := n.DNS.CheckDomain(ctx, n.Domain)
-			cancel()
-			if err != nil {
-				s.provision.Names = nil
-				s.namesOff = fmt.Sprintf("Workspace names are off: the DigitalOcean token can't read %s. Make a new token with the scopes domain:read, domain:create, domain:update and domain:delete, and point HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE at it.", n.Domain)
-				s.log.WarnContext(context.Background(), s.namesOff, "err", err)
-			} else {
-				s.log.InfoContext(context.Background(), fmt.Sprintf("workspace names are on (%s)", n.Domain))
-			}
-		}
+		s.checkNames(context.Background())
 	}
 	if s.allowPrivateGateways {
 		s.log.WarnContext(context.Background(), "gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
@@ -397,10 +400,10 @@ const namesCheckTimeout = 15 * time.Second
 // workspaceDomain is the domain ordered workspaces are named under, or "" when
 // names are off.
 func (s *Server) workspaceDomain() string {
-	if s.provision == nil || s.provision.Names == nil {
-		return ""
+	if n := s.liveNames(); n != nil {
+		return n.Domain
 	}
-	return s.provision.Names.Domain
+	return ""
 }
 
 // consoleLogger is cfg.Logger, or a text logger on cfg.Log that hides

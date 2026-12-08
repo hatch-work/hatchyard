@@ -29,13 +29,21 @@ type recordingDNS struct {
 	// createErr fails the create call with that number (1 is the first).
 	createErr map[int]error
 	deleteErr error
+	// checkErr fails CheckDomain; deleteDomains is the domain of each
+	// delete call.
+	checkErr      error
+	deleteDomains []string
 }
 
 func newRecordingDNS() *recordingDNS {
 	return &recordingDNS{next: 500, records: map[int64]DNSRecord{}, createErr: map[int]error{}}
 }
 
-func (f *recordingDNS) CheckDomain(context.Context, string) error { return nil }
+func (f *recordingDNS) CheckDomain(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checkErr
+}
 
 func (f *recordingDNS) CreateRecord(_ context.Context, _ string, r DNSRecord) (int64, error) {
 	f.mu.Lock()
@@ -50,9 +58,10 @@ func (f *recordingDNS) CreateRecord(_ context.Context, _ string, r DNSRecord) (i
 	return r.ID, nil
 }
 
-func (f *recordingDNS) DeleteRecord(_ context.Context, _ string, id int64) error {
+func (f *recordingDNS) DeleteRecord(_ context.Context, domain string, id int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.deleteDomains = append(f.deleteDomains, domain)
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
@@ -88,17 +97,40 @@ func (f *recordingDNS) deleted() []int64 {
 	return out
 }
 
+// useNames turns workspace names on, configured and live, as for a console
+// whose startup check passed.
+func (s *Server) useNames(n *WorkspaceNames) {
+	s.provision.Names = n
+	s.names.Store(n)
+}
+
+// namesDown turns configured names off, as a failed check does, and makes
+// every later check fail too, so a sweep does not turn them on again.
+func (e *orderEnv) namesDown() {
+	if f, ok := e.srv.provision.Names.DNS.(*recordingDNS); ok {
+		f.mu.Lock()
+		f.checkErr = &doError{op: "check domain", status: http.StatusInternalServerError}
+		f.mu.Unlock()
+	}
+	e.srv.names.Store(nil)
+}
+
 // newNamedEnv is a console with workspace names on under example.com. Each
 // droplet DigitalOcean makes gets 203.0.113.7.
 func newNamedEnv(t *testing.T) (*orderEnv, *recordingDNS) {
 	e := newOrderEnv(t)
+	return e, namedOn(e)
+}
+
+// namedOn turns workspace names on in e, as newNamedEnv does.
+func namedOn(e *orderEnv) *recordingDNS {
 	dns := newRecordingDNS()
-	e.srv.provision.Names = &WorkspaceNames{DNS: dns, Domain: "example.com"}
+	e.srv.useNames(&WorkspaceNames{DNS: dns, Domain: "example.com"})
 	e.do.ip = "203.0.113.7"
 	// 203.0.113.0/24 is a documentation range, which the address check
 	// counts as private.
 	e.srv.allowPrivateGateways = true
-	return e, dns
+	return dns
 }
 
 // orderAcme orders a workspace with the address acme and returns the
@@ -243,7 +275,7 @@ func TestNamingWithoutSlugDoesNothing(t *testing.T) {
 	b, _ := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
 	b.mustOrder("Plain")
 	dns := newRecordingDNS()
-	e.srv.provision.Names = &WorkspaceNames{DNS: dns, Domain: "example.com"}
+	e.srv.useNames(&WorkspaceNames{DNS: dns, Domain: "example.com"})
 	if rec := e.progress(e.do.tokenOf(t, 0), "naming", false); rec.Code != http.StatusOK || dns.createCount() != 0 {
 		t.Fatalf("naming without a slug: %d, %d creates", rec.Code, dns.createCount())
 	}
@@ -255,7 +287,7 @@ func TestNamingFailureReason(t *testing.T) {
 	if rec := e.progress(tok, "naming", true); rec.Code != http.StatusNoContent {
 		t.Fatalf("failed naming: %d %s", rec.Code, rec.Body.String())
 	}
-	if o := e.order(acct, id); o.State != orderFailed || o.Reason != "The console could not create this workspace's address." {
+	if o := e.order(acct, id); o.State != orderFailed || o.Reason != "The console could not create this workspace's address. It is still running: delete it below, then order again. If it keeps failing, tell the console's admin." {
 		t.Fatalf("order: %s %q", o.State, o.Reason)
 	}
 }
@@ -466,7 +498,7 @@ func TestSweepDropsOrphanRecords(t *testing.T) {
 	// And a row whose order is gone altogether.
 	gone := strings.Repeat("e", 32)
 	dns.records[77] = DNSRecord{ID: 77, Type: "A", Name: "gone", Data: "198.51.100.21", TTL: 300}
-	if err := e.store.AddDNSRecord(gone, DNSRecord{ID: 77, Type: "A", Name: "gone"}, e.clock.Now()); err != nil {
+	if err := e.store.AddDNSRecord(gone, DNSRecord{ID: 77, Type: "A", Name: "gone", Domain: "example.com"}, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	dns.records[99] = DNSRecord{ID: 99, Type: "A", Name: "kept", Data: "198.51.100.20", TTL: 300}
@@ -523,7 +555,7 @@ func namedWithRecordsNamesOff(t *testing.T) (*orderEnv, int64, string) {
 	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
 		t.Fatalf("naming: %d", rec.Code)
 	}
-	e.srv.provision.Names = nil
+	e.namesDown()
 	return e, acct, id
 }
 
@@ -532,7 +564,7 @@ func TestDeleteFormKeepsServerWhileNamesOff(t *testing.T) {
 	b := e.adminBrowser()
 	rec := b.do("POST", "/admin/servers/"+id+"/delete", url.Values{"csrf": {b.csrf("/admin/servers/" + id + "/delete")}, "confirm": {"Acme"}})
 	body := strings.ReplaceAll(rec.Body.String(), "&#39;", "'")
-	if rec.Code == http.StatusSeeOther || !strings.Contains(body, "This workspace's address can't be removed while workspace names are off, so the server is kept until it can be.") {
+	if rec.Code == http.StatusSeeOther || !strings.Contains(body, "This workspace's address can't be removed while workspace names are off, so the server is kept until it can be. Try again later. If it keeps happening, tell the console's admin.") {
 		t.Fatalf("delete with names off: %d %s", rec.Code, body)
 	}
 	if e.do.dropletCount() != 1 || len(e.do.deletedTags) != 0 || len(e.storedRecords(id)) != 2 || e.order(acct, id).State == orderDeleted {

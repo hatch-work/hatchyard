@@ -120,6 +120,10 @@ func TestSlugHeldFor30Days(t *testing.T) {
 	if err := e.store.CreateOrder(slugOrder(first, "acme", team, acct, t0), lim); err != nil {
 		t.Fatal(err)
 	}
+	// It was named: a record was made for it.
+	if err := e.store.AddDNSRecord(first, DNSRecord{ID: 1, Type: "A", Name: "acme", Domain: "example.com"}, t0); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.store.ReleaseSlug(first, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +141,7 @@ func TestSlugHeldFor30Days(t *testing.T) {
 }
 
 func withNames(e *orderEnv) {
-	e.srv.provision.Names = &WorkspaceNames{DNS: &stubDNS{}, Domain: "example.com"}
+	e.srv.useNames(&WorkspaceNames{DNS: &stubDNS{}, Domain: "example.com"})
 }
 
 func TestOrderFormShowsAddress(t *testing.T) {

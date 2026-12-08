@@ -121,6 +121,7 @@ type orderRow struct {
 	Elsewhere bool   // the workspace is in a team the viewer is not in
 	Address   string // <slug>.<domain>, when the workspace has one
 	Suspended bool
+	Named     bool // the workspace has its own address (a slug)
 	// SuspendReason is shown to site admins only.
 	SuspendReason string
 }
@@ -128,7 +129,7 @@ type orderRow struct {
 func orderRowOf(o Order) orderRow {
 	r := orderRow{ID: o.ID, Name: o.Name, State: o.State, Reason: o.Reason, Created: day(o.CreatedAt), Install: o.InstallRow,
 		Waiting: o.waiting() || o.State == orderDeleting, Deleted: o.State == orderDeleted || o.State == orderDeleting,
-		Region: o.Region, Size: o.Size, DropletID: o.DropletID, Suspended: o.SuspendedAt != nil, SuspendReason: o.SuspendReason}
+		Region: o.Region, Size: o.Size, DropletID: o.DropletID, Suspended: o.SuspendedAt != nil, Named: o.Slug != "", SuspendReason: o.SuspendReason}
 	switch o.State {
 	case orderCreating:
 		r.Status = "Creating the server at DigitalOcean"
@@ -253,6 +254,9 @@ func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status i
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
+	if p.Error == "" && s.namesConfiguredButOff() {
+		p.Error = namesDownOrdering
+	}
 	s.render(w, status, "server_new", p)
 }
 
@@ -271,6 +275,10 @@ func (s *Server) orderTeam(raw string) (int64, error) {
 	}
 	return id, nil
 }
+
+// namesDownOrdering is the order form's sentence while workspace names are
+// configured but off.
+const namesDownOrdering = "New workspaces can't be ordered right now because their address can't be set up. The console checks again every few minutes; see Health."
 
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
@@ -294,6 +302,12 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, rawSlug, shown) }
 	if s.provision == nil {
 		again(http.StatusServiceUnavailable, orderingOff)
+		return
+	}
+	// Names are set up but their check failed: a new workspace would get a
+	// bare IP address, so nothing is ordered until the sweep turns them on.
+	if s.namesConfiguredButOff() {
+		again(http.StatusServiceUnavailable, namesDownOrdering)
 		return
 	}
 	if teamID == 0 {
@@ -490,7 +504,11 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	// may give someone else.
 	if err := s.dropRecords(ctx, o.ID); errors.Is(err, errNamesOff) {
 		s.log.WarnContext(r.Context(), "order: the server is kept, because its DNS records cannot be deleted while workspace names are off", "order_id", o.ID)
-		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "This workspace's address can't be removed while workspace names are off, so the server is kept until it can be.", base, done)
+		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "This workspace's address can't be removed while workspace names are off, so the server is kept until it can be. Try again later. If it keeps happening, tell the console's admin.", base, done)
+		return
+	} else if errors.Is(err, errDomainChanged) {
+		s.logRecordsKept(r.Context(), o.ID, err)
+		s.renderOrderDelete(w, r, http.StatusConflict, o, domainChangedMsg, base, done)
 		return
 	} else if err != nil {
 		s.log.ErrorContext(r.Context(), "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
@@ -542,11 +560,20 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	return true
 }
 
+// domainChangedMsg is why a workspace whose records are under another
+// domain keeps its server.
+const domainChangedMsg = "This workspace's address is under a different domain than the one set now, so it can't be removed. Set HATCHYARD_WORKSPACE_DOMAIN back, or remove the records by hand."
+
 // logRecordsKept logs why a server is kept: its DNS records were not
 // deleted. While names are off that is a Warn; the server waits for them.
+// Records under another domain need a person, so that is an Error.
 func (s *Server) logRecordsKept(ctx context.Context, orderID string, err error) {
 	if errors.Is(err, errNamesOff) {
 		s.log.WarnContext(ctx, "order: the server is kept, because its DNS records cannot be deleted while workspace names are off", "order_id", orderID)
+		return
+	}
+	if errors.Is(err, errDomainChanged) {
+		s.log.ErrorContext(ctx, "order: the server is kept, because its DNS records are under a different domain than HATCHYARD_WORKSPACE_DOMAIN; set it back, or remove the records by hand", "order_id", orderID, "err", err)
 		return
 	}
 	s.log.ErrorContext(ctx, "order: the workspace's DNS records were not deleted", "order_id", orderID, "err", err)
@@ -744,7 +771,7 @@ func (s *Server) apiProgress(w http.ResponseWriter, r *http.Request) {
 	if body.Failed {
 		reason := "Setting up the server stopped at this step: " + label + ". It is still running: delete it below, then order a new one. If it keeps failing, tell the console's admin."
 		if body.Step == "naming" {
-			reason = "The console could not create this workspace's address."
+			reason = "The console could not create this workspace's address. It is still running: delete it below, then order again. If it keeps failing, tell the console's admin."
 		}
 		err = s.store.FailOrder(o.AccountID, o.ID, reason, s.now())
 		s.audit(o.AccountID, "order_failed", "order "+o.ID+" step "+body.Step)

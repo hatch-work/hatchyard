@@ -396,14 +396,16 @@ CREATE TABLE avatar_photos (
 );
 `,
 	`
--- Workspace names (names.go): each ordered workspace's slug, its DNS
--- records by stored id, and site-admin suspension.
+-- Workspace names (names.go): each ordered workspace's slug (named_at: when
+-- its first record was made), its DNS records by stored id and domain, and
+-- site-admin suspension.
 ALTER TABLE orders ADD COLUMN slug TEXT NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN suspended_at INTEGER;
 ALTER TABLE orders ADD COLUMN suspend_reason TEXT NOT NULL DEFAULT '';
-CREATE TABLE workspace_slugs (slug TEXT PRIMARY KEY, order_id TEXT NOT NULL, released_at INTEGER);
-CREATE TABLE dns_records (record_id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE workspace_slugs (slug TEXT PRIMARY KEY, order_id TEXT NOT NULL, released_at INTEGER, named_at INTEGER);
+CREATE TABLE dns_records (record_id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, domain TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX dns_records_order ON dns_records(order_id);
+CREATE INDEX orders_install_row ON orders(install_row);
 `,
 }
 

@@ -12,6 +12,60 @@ import (
 // workspaceTTL is the TTL of a workspace's records, in seconds.
 const workspaceTTL = 300
 
+// liveNames is the workspace-name setting while names are on, or nil.
+func (s *Server) liveNames() *WorkspaceNames { return s.names.Load() }
+
+// namesConfiguredButOff reports whether names are set up but off because
+// their check failed. New orders are refused then: they would get a bare IP
+// address.
+func (s *Server) namesConfiguredButOff() bool {
+	return s.provision != nil && s.provision.Names != nil && s.liveNames() == nil
+}
+
+// namesOffText is why names are off though configured, or "".
+func (s *Server) namesOffText() string {
+	if p := s.namesOff.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// checkNames checks that the DNS token can read the configured workspace
+// domain, and turns names on when it can. New runs it at startup and
+// SweepOrders again while names are off. Without names configured, or with
+// them on already, it does nothing.
+func (s *Server) checkNames(ctx context.Context) {
+	if s.provision == nil || s.provision.Names == nil || s.liveNames() != nil {
+		return
+	}
+	n := s.provision.Names
+	cctx, cancel := context.WithTimeout(ctx, namesCheckTimeout)
+	err := n.DNS.CheckDomain(cctx, n.Domain)
+	cancel()
+	if err != nil {
+		msg := namesOffReason(n.Domain, err)
+		s.namesOff.Store(&msg)
+		s.log.WarnContext(ctx, msg, "err", err)
+		return
+	}
+	if !s.names.CompareAndSwap(nil, n) {
+		return
+	}
+	s.namesOff.Store(nil)
+	s.log.InfoContext(ctx, fmt.Sprintf("workspace names are on (%s)", n.Domain))
+}
+
+// namesOffReason is the Health page's sentence for a failed check of domain:
+// the token text when DigitalOcean refused the token or has no such domain
+// for it, and a passing failure otherwise, which the sweep checks again.
+func namesOffReason(domain string, err error) string {
+	var de *doError
+	if !errors.As(err, &de) || (de.status != http.StatusUnauthorized && de.status != http.StatusForbidden && de.status != http.StatusNotFound) {
+		return fmt.Sprintf("Workspace names are off: the console could not check %s at DigitalOcean just now. It checks again every few minutes.", domain)
+	}
+	return fmt.Sprintf("Workspace names are off: the DigitalOcean token can't read %s. Make a new token with the scopes domain:read, domain:create, domain:update and domain:delete, and point HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE at it.", domain)
+}
+
 // workspaceGatewayURL is the gateway address of a workspace named slug under
 // domain: hatchyard up --domain <slug>.<domain> puts it at yard.<domain>.
 func workspaceGatewayURL(slug, domain string) string { return "https://yard." + slug + "." + domain }
@@ -24,6 +78,9 @@ var (
 	// errAddressRefused is a droplet address the console will not name: one
 	// it would not connect to either.
 	errAddressRefused = errors.New("the server's address is not one the console gives a name")
+	// errDomainChanged is an order with records under a domain other than
+	// the configured one: they cannot be deleted, so its server is kept.
+	errDomainChanged = errors.New("the workspace's DNS records are under a different domain than HATCHYARD_WORKSPACE_DOMAIN")
 )
 
 // orderIP is the public IPv4 address DigitalOcean reports for the order's
@@ -52,7 +109,7 @@ func (s *Server) orderIP(ctx context.Context, o *Order) (netip.Addr, error) {
 // with no stored row and stores each id as soon as its create returns, so
 // calling it again after a failure finishes the job and makes nothing twice.
 func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
-	n := s.provision.Names
+	n := s.liveNames()
 	if n == nil {
 		return errNamesOff
 	}
@@ -84,19 +141,25 @@ func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
 	}
 	stored := map[string]bool{}
 	for _, r := range have {
-		stored[r.Type+" "+r.Name] = true
+		stored[r.Domain+" "+r.Type+" "+r.Name] = true
 	}
 	for _, name := range []string{slug, "*." + slug} {
-		if stored["A "+name] {
+		if stored[n.Domain+" A "+name] {
 			continue
 		}
 		r := DNSRecord{Type: "A", Name: name, Data: ip.String(), TTL: workspaceTTL}
 		id, err := n.DNS.CreateRecord(ctx, n.Domain, r)
 		if err != nil {
-			s.log.WarnContext(ctx, fmt.Sprintf("names: a DNS record may have been created without its ID being stored; check %s in the zone by hand", name), "order_id", o.ID, "record", name)
+			// An Error, so it reaches Health: only a person can find the
+			// record in the zone. The DNS client's errors hold no token.
+			s.log.ErrorContext(ctx, fmt.Sprintf("names: a DNS record may have been created without its ID being stored; check %s.%s in the zone by hand", name, n.Domain),
+				"order_id", o.ID, "record", name, "domain", n.Domain, "err", err)
 			return err
 		}
 		r.ID = id
+		r.Domain = n.Domain
+		// The first stored record marks the address as named, so it is held
+		// for 30 days once given up.
 		if err := s.store.AddDNSRecord(o.ID, r, s.now()); err != nil {
 			// A record whose id is not stored could never be deleted: remove
 			// it now, by the id just returned.
@@ -110,10 +173,12 @@ func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
 }
 
 // dropRecords deletes every stored record of the order, by its stored id
-// only, and forgets each one once DigitalOcean has deleted it (or says it is
-// already gone). It never lists the zone. While names are off and the order
-// still has records it returns errNamesOff, so the caller keeps the server:
-// records must never outlive the address they point at.
+// under its stored domain only, and forgets each one once DigitalOcean has
+// deleted it (or says it is already gone). It never lists the zone. While
+// names are off and the order still has records it returns errNamesOff, and
+// errDomainChanged when any record is under a domain other than the
+// configured one, so the caller keeps the server: records must never
+// outlive the address they point at.
 func (s *Server) dropRecords(ctx context.Context, orderID string) error {
 	s.namesMu.Lock()
 	defer s.namesMu.Unlock()
@@ -121,12 +186,17 @@ func (s *Server) dropRecords(ctx context.Context, orderID string) error {
 	if err != nil || len(recs) == 0 {
 		return err
 	}
-	n := s.provision.Names
+	n := s.liveNames()
 	if n == nil {
 		return fmt.Errorf("%d DNS records of the order remain: %w", len(recs), errNamesOff)
 	}
 	for _, r := range recs {
-		if err := n.DNS.DeleteRecord(ctx, n.Domain, r.ID); err != nil {
+		if r.Domain != n.Domain {
+			return fmt.Errorf("record %d is under %s: %w", r.ID, r.Domain, errDomainChanged)
+		}
+	}
+	for _, r := range recs {
+		if err := n.DNS.DeleteRecord(ctx, r.Domain, r.ID); err != nil {
 			return err
 		}
 		if err := s.store.RemoveDNSRecord(r.ID); err != nil {
@@ -171,7 +241,7 @@ func (s *Server) nameOrder(w http.ResponseWriter, r *http.Request, o *Order) {
 // sweepOrphanRecords deletes the stored records of orders that are deleted
 // or gone: what a crash between deleting an order and its records leaves.
 func (s *Server) sweepOrphanRecords(ctx context.Context) {
-	if s.provision.Names == nil {
+	if s.liveNames() == nil {
 		return
 	}
 	ids, err := s.store.OrphanDNSOrders()

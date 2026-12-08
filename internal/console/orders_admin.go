@@ -27,6 +27,9 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	if s.provision == nil {
 		return
 	}
+	// Names that are configured but off (their check failed) are checked
+	// again, and turned on when the check passes.
+	s.checkNames(ctx)
 	// Every line says it came from the sweep. Failures are Error; what the
 	// sweep did is Info. An order failing is logged by expireOrder.
 	failed := func(msg string, args ...any) { s.log.ErrorContext(ctx, "sweep: "+msg, args...) }
@@ -257,6 +260,10 @@ func (s *Server) adminOrderSuspend(w http.ResponseWriter, r *http.Request, o *Or
 	defer cancel()
 	if err := s.dropRecords(ctx, o.ID); errors.Is(err, errNamesOff) {
 		s.renderAdminServers(w, r, http.StatusServiceUnavailable, suspendNamesOff)
+		return
+	} else if errors.Is(err, errDomainChanged) {
+		s.logRecordsKept(r.Context(), o.ID, err)
+		s.renderAdminServers(w, r, http.StatusConflict, domainChangedMsg)
 		return
 	} else if err != nil {
 		s.log.ErrorContext(r.Context(), "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)

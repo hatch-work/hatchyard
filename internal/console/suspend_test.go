@@ -191,7 +191,7 @@ func TestSuspendOnlyRunningNamedWorkspace(t *testing.T) {
 func TestSuspendWhileNamesOffRefused(t *testing.T) {
 	e, _ := newNamedEnv(t)
 	acct, id := e.readyAcme()
-	e.srv.provision.Names = nil
+	e.namesDown()
 	admin := e.adminBrowser()
 	if res := admin.suspend(id, "why"); res.StatusCode != http.StatusServiceUnavailable ||
 		!strings.Contains(admin.last.Body.String(), "Workspace names are off, so this workspace&#39;s address can&#39;t be removed right now. Check Health.") {

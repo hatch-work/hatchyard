@@ -128,7 +128,7 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 	// both get it. A released one can be taken again after its hold.
 	if o.Slug != "" {
 		res, err := tx.Exec(`INSERT INTO workspace_slugs (slug, order_id) VALUES (?, ?)
-			ON CONFLICT(slug) DO UPDATE SET order_id = excluded.order_id, released_at = NULL
+			ON CONFLICT(slug) DO UPDATE SET order_id = excluded.order_id, released_at = NULL, named_at = NULL
 			WHERE released_at IS NOT NULL AND released_at <= ?`,
 			o.Slug, o.ID, o.CreatedAt.Add(-slugHold).Unix())
 		if err != nil {

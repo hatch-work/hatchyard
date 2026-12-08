@@ -18,6 +18,9 @@ type DNSRecord struct {
 	Name string
 	Data string
 	TTL  int
+	// Domain is the zone the console made the record in. It is stored
+	// with the record and never sent to DigitalOcean in the record.
+	Domain string
 }
 
 // DNSClient is the part of the DigitalOcean domains API the console uses to
@@ -63,7 +66,7 @@ func (c *doAPI) CheckDomain(ctx context.Context, domain string) error {
 	}
 	err := c.do(ctx, "check domain", http.MethodGet, "/v2/domains/"+domain, nil, nil, http.StatusOK)
 	if errors.Is(err, errDropletGone) {
-		return errors.New("DigitalOcean check domain: status 404: the domain is not in this account")
+		return &doError{op: "check domain", status: http.StatusNotFound, msg: "the domain is not in this account"}
 	}
 	return err
 }

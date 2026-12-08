@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -128,13 +127,13 @@ func (f *stubDNS) DeleteRecord(context.Context, string, int64) error { return ni
 func TestNamesOffWhenTokenCannotReadDomain(t *testing.T) {
 	e := newEnvWith(t, "", func(c *Config) {
 		c.Provision = &ProvisionConfig{DO: newFakeDO(), Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", Version: "dev",
-			Names: &WorkspaceNames{DNS: &stubDNS{checkErr: errors.New("DigitalOcean check domain: status 403")}, Domain: "example.com"}}
+			Names: &WorkspaceNames{DNS: &stubDNS{checkErr: &doError{op: "check domain", status: http.StatusForbidden}}, Domain: "example.com"}}
 	})
 	if d := e.srv.workspaceDomain(); d != "" {
 		t.Fatalf("workspaceDomain = %q", d)
 	}
-	if e.srv.provision.Names != nil {
-		t.Fatal("Names still set")
+	if e.srv.liveNames() != nil {
+		t.Fatal("names are still on")
 	}
 	e.addAccount("admin@example.test", "admin-password-1", true)
 	a := e.browser("192.0.2.10")
