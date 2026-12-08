@@ -8,6 +8,7 @@ import (
 	"text/template"
 
 	"github.com/hatch-work/hatchyard/deploy"
+	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
@@ -25,6 +26,7 @@ type orderStep struct {
 // orderSteps are every step name the script may report, in order.
 var orderSteps = []orderStep{
 	{"booting", "Starting the server"},
+	{"naming", "Giving the workspace its address"},
 	{"installing_hatchyard", "Installing Kubernetes and the Hatchyard gateway"},
 	{"adding_gitea", "Installing Gitea"},
 	{"adding_argocd", "Installing Argo CD"},
@@ -55,6 +57,7 @@ type userDataInput struct {
 	Email      string // the account's email, for Let's Encrypt
 	Version    string // the hatchyard release to install; "" means the latest
 	SentryDSN  string // HATCHYARD_SENTRY_DSN for the gateway and agent; "" means none
+	Domain     string // the workspace's <slug>.<domain>; "" means <ip>.sslip.io
 }
 
 var (
@@ -67,6 +70,9 @@ var (
 	// pre-release such as v1.2.3-rc.1. A local build's suffix (-dirty, a
 	// commit) is not one, so such a console installs the latest release.
 	releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha)\.?[0-9]+)?$`)
+	// safeDomain backs up config.ValidateDomain: only characters that need
+	// no quoting in the script.
+	safeDomain = regexp.MustCompile(`^[a-z0-9.-]{1,253}$`)
 )
 
 // errUnsafeEmail is an account email the first-boot script cannot carry.
@@ -133,8 +139,26 @@ done
 case "$IP" in
   '' | *[!0-9.]*) fail ;;
 esac
-DOMAIN="$IP.sslip.io"
+{{if .Domain}}DOMAIN="{{.Domain}}"
 
+# The console makes this workspace's DNS records. Ask until it says they are
+# there (HTTP 200), every 10 seconds for up to 10 minutes.
+STEP=naming
+echo "hatchyard order: naming"
+named=""
+tries=0
+while [ "$tries" -lt 60 ]; do
+  tries=$((tries + 1))
+  code=$(printf '{"token":"%s","step":"naming","failed":false}' "$TOKEN" | post /api/register/progress) || code=000
+  if [ "$code" = 200 ]; then
+    named=1
+    break
+  fi
+  sleep 10
+done
+[ -n "$named" ] || fail
+{{else}}DOMAIN="$IP.sslip.io"
+{{end}}
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
@@ -178,6 +202,8 @@ func renderUserData(in userDataInput) (string, error) {
 		return "", errors.New("the Sentry address cannot be written into the server setup")
 	case in.Version != "" && !releaseVersion.MatchString(in.Version):
 		return "", errors.New("the hatchyard version is not a release version")
+	case in.Domain != "" && (config.ValidateDomain(in.Domain) != nil || !safeDomain.MatchString(in.Domain)):
+		return "", errors.New("the workspace address cannot be written into the server setup")
 	}
 	script := deploy.InstallScript
 	for _, line := range strings.Split(script, "\n") {

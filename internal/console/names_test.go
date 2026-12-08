@@ -1,0 +1,492 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// recordingDNS is a DigitalOcean domain as the tests see it: it keeps the
+// records in memory and remembers every call. (fakeDNS is the resolver in
+// orders_sweep_test.go.)
+type recordingDNS struct {
+	mu      sync.Mutex
+	next    int64
+	records map[int64]DNSRecord
+	creates []DNSRecord
+	deletes []int64
+	// createErr fails the create call with that number (1 is the first).
+	createErr map[int]error
+	deleteErr error
+}
+
+func newRecordingDNS() *recordingDNS {
+	return &recordingDNS{next: 500, records: map[int64]DNSRecord{}, createErr: map[int]error{}}
+}
+
+func (f *recordingDNS) CheckDomain(context.Context, string) error { return nil }
+
+func (f *recordingDNS) CreateRecord(_ context.Context, _ string, r DNSRecord) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.creates = append(f.creates, r)
+	if err := f.createErr[len(f.creates)]; err != nil {
+		return 0, err
+	}
+	f.next++
+	r.ID = f.next
+	f.records[r.ID] = r
+	return r.ID, nil
+}
+
+func (f *recordingDNS) DeleteRecord(_ context.Context, _ string, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	f.deletes = append(f.deletes, id)
+	delete(f.records, id)
+	return nil
+}
+
+func (f *recordingDNS) createCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.creates)
+}
+
+// held is the zone's records without their ids, sorted.
+func (f *recordingDNS) held() []DNSRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []DNSRecord
+	for _, r := range f.records {
+		r.ID = 0
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (f *recordingDNS) deleted() []int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]int64(nil), f.deletes...)
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// newNamedEnv is a console with workspace names on under example.com. Each
+// droplet DigitalOcean makes gets 203.0.113.7.
+func newNamedEnv(t *testing.T) (*orderEnv, *recordingDNS) {
+	e := newOrderEnv(t)
+	dns := newRecordingDNS()
+	e.srv.provision.Names = &WorkspaceNames{DNS: dns, Domain: "example.com"}
+	e.do.ip = "203.0.113.7"
+	// 203.0.113.0/24 is a documentation range, which the address check
+	// counts as private.
+	e.srv.allowPrivateGateways = true
+	return e, dns
+}
+
+// orderAcme orders a workspace with the address acme and returns the
+// account, the order id and its registration token.
+func (e *orderEnv) orderAcme() (int64, string, string) {
+	t := e.t
+	t.Helper()
+	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
+	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"}, "slug": {"acme"},
+		"team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
+	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || m == nil {
+		t.Fatalf("order: %d %s", rec.Code, rec.Body.String())
+	}
+	return acct, m[1], e.do.tokenOf(t, 0)
+}
+
+func (e *orderEnv) storedRecords(id string) []DNSRecord {
+	e.t.Helper()
+	rs, err := e.store.DNSRecords(id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return rs
+}
+
+func (e *orderEnv) auditCount(action, detail string) int {
+	e.t.Helper()
+	var n int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM audit WHERE action = ? AND detail = ?`, action, detail).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func TestNamingCreatesBothRecords(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	acct, id, tok := e.orderAcme()
+
+	// The address never comes from the request: a body with one is refused.
+	raw := `{"token":"` + tok + `","step":"naming","failed":false,"ip":"198.51.100.9"}`
+	if rec := e.api("198.51.100.7", "/api/register/progress", "application/json", raw); rec.Code != http.StatusBadRequest || dns.createCount() != 0 {
+		t.Fatalf("a body with an address: %d, %d creates", rec.Code, dns.createCount())
+	}
+
+	rec := e.progress(tok, "naming", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("naming: %d %s", rec.Code, rec.Body.String())
+	}
+	want := []DNSRecord{{Type: "A", Name: "*.acme", Data: "203.0.113.7", TTL: 300}, {Type: "A", Name: "acme", Data: "203.0.113.7", TTL: 300}}
+	if got := dns.held(); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("records: %+v", got)
+	}
+	if rs := e.storedRecords(id); len(rs) != 2 {
+		t.Fatalf("%d stored records", len(rs))
+	}
+	if o := e.order(acct, id); o.State != orderInstalling || o.Step != "naming" {
+		t.Fatalf("order after naming: %s %s", o.State, o.Step)
+	}
+}
+
+func TestNamingTwiceCreatesNoMore(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	_, id, tok := e.orderAcme()
+	for i := 0; i < 2; i++ {
+		if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+			t.Fatalf("naming %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if n := dns.createCount(); n != 2 {
+		t.Fatalf("%d creates", n)
+	}
+	if rs := e.storedRecords(id); len(rs) != 2 {
+		t.Fatalf("%d stored records", len(rs))
+	}
+}
+
+func TestNamingPartialFailureRetries(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	_, id, tok := e.orderAcme()
+	dns.createErr[2] = errors.New("DigitalOcean create record: status 500")
+	rec := e.progress(tok, "naming", false)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "try again") || strings.Contains(rec.Body.String(), tok) {
+		t.Fatalf("partial failure: %d %s", rec.Code, rec.Body.String())
+	}
+	if rs := e.storedRecords(id); len(rs) != 1 {
+		t.Fatalf("%d stored records after a partial failure", len(rs))
+	}
+	if strings.Contains(e.log.String(), tok) {
+		t.Fatal("the log carries the token")
+	}
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := dns.createCount(); n != 3 || dns.creates[2].Name != "*.acme" {
+		t.Fatalf("creates: %+v", dns.creates)
+	}
+	if rs := e.storedRecords(id); len(rs) != 2 {
+		t.Fatalf("%d stored records after the retry", len(rs))
+	}
+}
+
+func TestNamingWrongTokenRefused(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	e.orderAcme()
+	wrong, _ := randomToken()
+	today := e.progress(wrong, "booting", false)
+	rec := e.progress(wrong, "naming", false)
+	if rec.Code != http.StatusForbidden || rec.Code != today.Code || rec.Body.String() != today.Body.String() {
+		t.Fatalf("wrong token: %d %s (today %d %s)", rec.Code, rec.Body.String(), today.Code, today.Body.String())
+	}
+	if n := dns.createCount(); n != 0 {
+		t.Fatalf("%d creates", n)
+	}
+}
+
+// Only an address the console would connect to gets a name.
+func TestNamingRefusesAddressThatIsNotPublic(t *testing.T) {
+	for _, tc := range []struct {
+		ip           string
+		allowPrivate bool
+	}{{"169.254.169.254", true}, {"10.0.0.5", false}, {"203.0.113.7", false}} {
+		t.Run(tc.ip, func(t *testing.T) {
+			e, dns := newNamedEnv(t)
+			e.do.ip = tc.ip
+			e.srv.allowPrivateGateways = tc.allowPrivate
+			_, id, tok := e.orderAcme()
+			if rec := e.progress(tok, "naming", false); rec.Code == http.StatusOK {
+				t.Fatalf("naming %s: %d", tc.ip, rec.Code)
+			}
+			if n := dns.createCount(); n != 0 || len(e.storedRecords(id)) != 0 {
+				t.Fatalf("%d creates", n)
+			}
+		})
+	}
+}
+
+// An order without an address has nothing to name.
+func TestNamingWithoutSlugDoesNothing(t *testing.T) {
+	e := newOrderEnv(t)
+	b, _ := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
+	b.mustOrder("Plain")
+	dns := newRecordingDNS()
+	e.srv.provision.Names = &WorkspaceNames{DNS: dns, Domain: "example.com"}
+	if rec := e.progress(e.do.tokenOf(t, 0), "naming", false); rec.Code != http.StatusOK || dns.createCount() != 0 {
+		t.Fatalf("naming without a slug: %d, %d creates", rec.Code, dns.createCount())
+	}
+}
+
+func TestNamingFailureReason(t *testing.T) {
+	e, _ := newNamedEnv(t)
+	acct, id, tok := e.orderAcme()
+	if rec := e.progress(tok, "naming", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("failed naming: %d %s", rec.Code, rec.Body.String())
+	}
+	if o := e.order(acct, id); o.State != orderFailed || o.Reason != "The console could not create this workspace's address." {
+		t.Fatalf("order: %s %q", o.State, o.Reason)
+	}
+}
+
+func TestUserDataUsesWorkspaceDomain(t *testing.T) {
+	in := goldenInput
+	in.Domain = "acme.example.com"
+	got, err := renderUserData(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`DOMAIN="acme.example.com"`, `"step":"naming"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the script lacks %s", want)
+		}
+	}
+	if strings.Contains(got, "sslip.io") {
+		t.Error("the script still uses sslip.io")
+	}
+	// naming comes after the address is known and before the install.
+	if i, j := strings.Index(got, `"step":"naming"`), strings.Index(got, "step installing_hatchyard"); i < 0 || j < 0 || i > j {
+		t.Error("naming is not before the install")
+	}
+	for _, bad := range []string{"acme.example.com\"; reboot; \"", "acme", "Acme.example.com", "$(reboot).example.com", "acme..example.com"} {
+		in.Domain = bad
+		if _, err := renderUserData(in); err == nil {
+			t.Errorf("domain %q was accepted", bad)
+		}
+	}
+
+	// The order form puts <slug>.<domain> in the droplet's user data.
+	e, _ := newNamedEnv(t)
+	e.orderAcme()
+	if ud := e.do.created[0].UserData; !strings.Contains(ud, `DOMAIN="acme.example.com"`) || strings.Contains(ud, "sslip.io") {
+		t.Fatal("the ordered droplet's user data does not use its address")
+	}
+}
+
+func TestUserDataSslipWhenNoDomain(t *testing.T) {
+	got, err := renderUserData(goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, `DOMAIN="$IP.sslip.io"`) || strings.Contains(got, "naming") {
+		t.Fatal("without a domain the script must keep the sslip address and not name anything")
+	}
+}
+
+func TestUserDataWithDomainIsValidShell(t *testing.T) {
+	in := goldenInput
+	in.Domain = "acme.example.com"
+	got, err := renderUserData(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	path := filepath.Join(t.TempDir(), "userdata.sh")
+	if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(sh, "-n", path).CombinedOutput(); err != nil {
+		t.Fatalf("sh -n: %v\n%s", err, out)
+	}
+}
+
+func TestRegisterNamedWorkspace(t *testing.T) {
+	e, _ := newNamedEnv(t)
+	// The fake gateway stands in for the server at its named address.
+	e.srv.checkOrderGateway = func(ctx context.Context, _, key string, _ netip.Addr) (string, *checkProblem) {
+		return checkGatewayWith(ctx, e.srv.gatewayClient(e.gw.URL(), key))
+	}
+	acct, id, tok := e.orderAcme()
+	if rec := e.register(tok, "https://yard.203.0.113.7.sslip.io", gwKeyA); rec.Code != http.StatusForbidden {
+		t.Fatalf("sslip address: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.register(tok, "https://yard.acme.example.com", gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("named address: %d %s", rec.Code, rec.Body.String())
+	}
+	o := e.order(acct, id)
+	in, err := e.store.Install(teamOf(t, e.testEnv, acct), o.InstallRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.URL != "https://yard.acme.example.com" || in.BaseDomain != "acme.example.com" || !in.BaseVerified || in.PinIP != "203.0.113.7" {
+		t.Fatalf("install: %+v", in)
+	}
+	if n := e.auditCount("workspace_named", "order "+id+" as acme"); n != 1 {
+		t.Fatalf("%d workspace_named audits", n)
+	}
+}
+
+// markDeleting puts an order in deleting, as a delete during the droplet's
+// create leaves it, and moves the clock past the wait for that create.
+func (e *orderEnv) markDeleting(id string) {
+	e.t.Helper()
+	if _, err := e.store.db.Exec(`UPDATE orders SET state = ? WHERE id = ?`, orderDeleting, id); err != nil {
+		e.t.Fatal(err)
+	}
+	e.clock.Advance(2*doTimeout + time.Minute)
+}
+
+func (e *orderEnv) slugReleased(slug string) bool {
+	e.t.Helper()
+	var at *int64
+	if err := e.store.db.QueryRow(`SELECT released_at FROM workspace_slugs WHERE slug = ?`, slug).Scan(&at); err != nil {
+		e.t.Fatal(err)
+	}
+	return at != nil
+}
+
+func TestDeleteDropsOnlyStoredRecords(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	acct, id, tok := e.orderAcme()
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+		t.Fatalf("naming: %d", rec.Code)
+	}
+	stored := e.storedRecords(id)
+	// A record the console did not make, such as the console's own.
+	dns.records[99] = DNSRecord{ID: 99, Type: "A", Name: "acme-other", Data: "198.51.100.20", TTL: 300}
+
+	e.markDeleting(id)
+	e.sweep()
+	if o := e.order(acct, id); o.State != orderDeleted {
+		t.Fatalf("state %s", o.State)
+	}
+	want := []int64{stored[0].ID, stored[1].ID}
+	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
+	if got := dns.deleted(); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("deleted %v, want %v", got, want)
+	}
+	if _, ok := dns.records[99]; !ok {
+		t.Fatal("a record the console did not make was deleted")
+	}
+	if rs := e.storedRecords(id); len(rs) != 0 {
+		t.Fatalf("%d rows left", len(rs))
+	}
+	if !e.slugReleased("acme") {
+		t.Fatal("the address was not released")
+	}
+}
+
+// The delete form drops the records too.
+func TestDeleteFormDropsRecords(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	_, id, tok := e.orderAcme()
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+		t.Fatalf("naming: %d", rec.Code)
+	}
+	b := e.adminBrowser()
+	csrf := b.csrf("/admin/servers/" + id + "/delete")
+
+	dns.deleteErr = errors.New("DigitalOcean delete record: status 500")
+	if rec := b.do("POST", "/admin/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {"Acme"}}); rec.Code == http.StatusSeeOther {
+		t.Fatal("the delete went on although the records were not deleted")
+	}
+	if e.do.dropletCount() != 1 || len(e.storedRecords(id)) != 2 {
+		t.Fatal("a failed record delete changed something")
+	}
+	dns.deleteErr = nil
+	if rec := b.do("POST", "/admin/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {"Acme"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(dns.deleted()) != 2 || len(e.storedRecords(id)) != 0 || !e.slugReleased("acme") {
+		t.Fatal("the delete form did not drop the records and release the address")
+	}
+}
+
+func TestDeleteKeepsDeletingWhenDNSFails(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	acct, id, tok := e.orderAcme()
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+		t.Fatalf("naming: %d", rec.Code)
+	}
+	dns.deleteErr = errors.New("DigitalOcean delete record: status 500")
+	e.markDeleting(id)
+	e.sweep()
+	if o := e.order(acct, id); o.State != orderDeleting {
+		t.Fatalf("state %s after a failed record delete", o.State)
+	}
+	// The server stays until its records are gone, so they never point at
+	// an address DigitalOcean may give someone else.
+	if e.do.dropletCount() != 1 || len(e.storedRecords(id)) != 2 {
+		t.Fatalf("%d droplets, %d rows", e.do.dropletCount(), len(e.storedRecords(id)))
+	}
+	dns.deleteErr = nil
+	e.sweep()
+	if o := e.order(acct, id); o.State != orderDeleted || e.do.dropletCount() != 0 || len(e.storedRecords(id)) != 0 {
+		t.Fatalf("after the retry: %s, %d droplets", o.State, e.do.dropletCount())
+	}
+}
+
+func TestSweepDropsOrphanRecords(t *testing.T) {
+	e, dns := newNamedEnv(t)
+	acct, id, tok := e.orderAcme()
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK {
+		t.Fatalf("naming: %d", rec.Code)
+	}
+	// The order was marked deleted but its records were left behind, as a
+	// crash between the two would.
+	if err := e.store.DeleteOrder(acct, id, "", e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// And a row whose order is gone altogether.
+	gone := strings.Repeat("e", 32)
+	dns.records[77] = DNSRecord{ID: 77, Type: "A", Name: "gone", Data: "198.51.100.21", TTL: 300}
+	if err := e.store.AddDNSRecord(gone, DNSRecord{ID: 77, Type: "A", Name: "gone"}, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	dns.records[99] = DNSRecord{ID: 99, Type: "A", Name: "kept", Data: "198.51.100.20", TTL: 300}
+
+	e.sweep()
+	if got := dns.deleted(); len(got) != 3 {
+		t.Fatalf("deleted %v", got)
+	}
+	if _, ok := dns.records[99]; !ok || len(dns.records) != 1 {
+		t.Fatalf("records left: %+v", dns.records)
+	}
+	if len(e.storedRecords(id)) != 0 || len(e.storedRecords(gone)) != 0 {
+		t.Fatal("orphan rows left")
+	}
+	if e.auditCount("orphan_dns_deleted", "order "+id) != 1 || e.auditCount("orphan_dns_deleted", "order "+gone) != 1 {
+		t.Fatal("orphan_dns_deleted not audited")
+	}
+	// A live order's records are not orphans.
+	e2, dns2 := newNamedEnv(t)
+	_, id2, tok2 := e2.orderAcme()
+	e2.progress(tok2, "naming", false)
+	e2.sweep()
+	if len(dns2.deleted()) != 0 || len(e2.storedRecords(id2)) != 2 {
+		t.Fatal("a live order's records were swept")
+	}
+}

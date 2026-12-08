@@ -328,7 +328,11 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn})
+	address := ""
+	if slug != "" && domain != "" {
+		address = slug + "." + domain
+	}
+	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: address})
 	if errors.Is(err, errUnsafeEmail) {
 		again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 		return
@@ -479,6 +483,13 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
 	defer cancel()
+	// The records go first, so they never point at an address DigitalOcean
+	// may give someone else.
+	if err := s.dropRecords(ctx, o.ID); err != nil {
+		s.log.ErrorContext(r.Context(), "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+		s.renderOrderDelete(w, r, http.StatusBadGateway, o, "DigitalOcean did not delete the workspace's address just now, so the server was not deleted. Try again in a moment.", base, done)
+		return
+	}
 	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
 		s.log.ErrorContext(r.Context(), "order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 		s.renderOrderDelete(w, r, http.StatusBadGateway, o, "DigitalOcean did not delete the server just now, so nothing was changed. Try again in a moment.", base, done)
@@ -490,15 +501,21 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	} else if err != nil {
 		panic(err)
 	}
+	s.releaseSlug(r.Context(), o.ID)
 	s.audit(st.account.ID, "order_deleted", "order "+o.ID)
 	http.Redirect(w, r, done, http.StatusSeeOther)
 }
 
-// finishDeleting deletes a deleting order's droplet by tag and marks the
-// order deleted. On failure it leaves the order deleting for the sweeper.
+// finishDeleting deletes a deleting order's DNS records by their stored ids,
+// then its droplet by tag, and marks the order deleted. On failure it leaves
+// the order deleting for the sweeper.
 func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	ctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
+	if err := s.dropRecords(ctx, o.ID); err != nil {
+		s.log.ErrorContext(ctx, "order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+		return false
+	}
 	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
 		s.log.ErrorContext(ctx, "order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 		return false
@@ -507,8 +524,17 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 		s.log.ErrorContext(ctx, "order could not be marked deleted", "order_id", o.ID, "err", err)
 		return false
 	}
+	s.releaseSlug(ctx, o.ID)
 	s.audit(o.AccountID, "order_deleted", "order "+o.ID)
 	return true
+}
+
+// releaseSlug gives up a deleted order's address, which then stays unused
+// for 30 days.
+func (s *Server) releaseSlug(ctx context.Context, orderID string) {
+	if err := s.store.ReleaseSlug(orderID, s.now()); err != nil {
+		s.log.ErrorContext(ctx, "order: its address could not be released", "order_id", orderID, "err", err)
+	}
 }
 
 // --- the API the ordered server calls ---
@@ -611,12 +637,26 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, err := netip.ParseAddr(d.PublicIPv4)
-	if o.DropletID == 0 || !d.HasTag(orderTag(o.ID)) || err != nil || !ip.Is4() || gwURL != s.orderGatewayURL(ip.String()) {
+	// A named workspace's gateway is at its name; any other at the sslip
+	// name of its IP.
+	domain := s.workspaceDomain()
+	if o.Slug != "" && domain == "" {
+		apiError(w, http.StatusServiceUnavailable, "workspace names are off on this console")
+		return
+	}
+	want := ""
+	if err == nil {
+		want = s.orderGatewayURL(ip.String())
+		if o.Slug != "" {
+			want = workspaceGatewayURL(o.Slug, domain)
+		}
+	}
+	if o.DropletID == 0 || !d.HasTag(orderTag(o.ID)) || err != nil || !ip.Is4() || gwURL != want {
 		s.audit(o.AccountID, "order_register_refused", "order "+o.ID)
 		apiError(w, http.StatusForbidden, "that gateway address is not this order's server")
 		return
 	}
-	gwID, problem := checkGatewayWith(ctx, s.pinnedGatewayClient(gwURL, key, ip))
+	gwID, problem := s.checkOrderGateway(ctx, gwURL, key, ip)
 	if problem != nil {
 		apiError(w, http.StatusBadGateway, problem.msg)
 		return
@@ -641,6 +681,13 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	s.audit(o.AccountID, "order_registered", "order "+o.ID+" install "+rowID)
+	if o.Slug != "" {
+		// The console made the records itself, so the base is verified.
+		if err := s.store.SetInstallBaseDomain(o.TeamID, rowID, o.Slug+"."+domain, true); err != nil {
+			panic(err)
+		}
+		s.audit(o.AccountID, "workspace_named", "order "+o.ID+" as "+o.Slug)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "registered"})
 }
@@ -666,9 +713,16 @@ func (s *Server) apiProgress(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "that is not a step this console knows")
 		return
 	}
+	if body.Step == "naming" && !body.Failed {
+		s.nameOrder(w, r, &o)
+		return
+	}
 	var err error
 	if body.Failed {
 		reason := "Setting up the server stopped at this step: " + label + ". It is still running: delete it below, then order a new one. If it keeps failing, tell the console's admin."
+		if body.Step == "naming" {
+			reason = "The console could not create this workspace's address."
+		}
 		err = s.store.FailOrder(o.AccountID, o.ID, reason, s.now())
 		s.audit(o.AccountID, "order_failed", "order "+o.ID+" step "+body.Step)
 		if err == nil {

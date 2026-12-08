@@ -180,6 +180,13 @@ type Server struct {
 	// orderGatewayURL is the only gateway address an ordered server at a
 	// public IP may register. Tests point it at their httptest gateways.
 	orderGatewayURL func(ip string) string
+	// checkOrderGateway checks an ordered server's gateway before it is
+	// stored, connecting to ip whatever DNS says for url. Only tests replace
+	// it, for gateways at a workspace name they cannot serve.
+	checkOrderGateway func(ctx context.Context, url, key string, ip netip.Addr) (string, *checkProblem)
+	// namesMu serialises the console's DNS writes, so two calls never make
+	// the same record twice.
+	namesMu sync.Mutex
 	// resolver is the DNS resolver for gateway names; nil means the
 	// system's. Only tests set it.
 	resolver *net.Resolver
@@ -313,6 +320,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
 		return nil, err
+	}
+	s.checkOrderGateway = func(ctx context.Context, url, key string, ip netip.Addr) (string, *checkProblem) {
+		return checkGatewayWith(ctx, s.pinnedGatewayClient(url, key, ip))
 	}
 	if s.now == nil {
 		s.now = time.Now

@@ -18,9 +18,11 @@ import (
 //   - finishes deletes asked for while a droplet was being created
 //   - records droplets with an order tag but no live order (orphans), and
 //     deletes them once they have been orphans for the retention time
+//   - deletes the stored DNS records of orders that are deleted or gone
 //
-// Every delete goes by an order tag. Errors are logged, and the next sweep
-// tries again.
+// Every droplet delete goes by an order tag, and every DNS record delete by
+// a stored record id; a workspace's records go before its droplet. Errors
+// are logged, and the next sweep tries again.
 func (s *Server) SweepOrders(ctx context.Context) {
 	if s.provision == nil {
 		return
@@ -43,7 +45,13 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			s.expireOrder(ctx, &o) // logs the failure itself
 		case o.State == orderFailed && !o.FailedAt.IsZero() && now.Sub(o.FailedAt) >= retention:
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
-			err := s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID))
+			err := s.dropRecords(dctx, o.ID)
+			if err != nil {
+				cancel()
+				failed("order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+				continue
+			}
+			err = s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID))
 			cancel()
 			if err != nil {
 				failed("order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
@@ -54,6 +62,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 				failed("order could not be marked deleted", "order_id", o.ID, "err", err)
 				continue
 			}
+			s.releaseSlug(ctx, o.ID)
 			s.audit(o.AccountID, "order_auto_deleted", "order "+o.ID)
 			did("deleted the droplet of order, failed since "+day(o.FailedAt), "order_id", o.ID)
 		case o.State == orderDeleting && now.Sub(o.UpdatedAt) > 2*doTimeout:
@@ -63,6 +72,8 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			}
 		}
 	}
+
+	s.sweepOrphanRecords(ctx)
 
 	lctx, cancel := context.WithTimeout(ctx, doTimeout)
 	droplets, err := s.provision.DO.OrderDroplets(lctx)
@@ -82,7 +93,9 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		}
 		if err == nil && o.State == orderDeleting {
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
-			if err := s.provision.DO.DeleteDropletsByTag(dctx, tag); err != nil {
+			if err := s.dropRecords(dctx, o.ID); err != nil {
+				failed("order: the workspace's DNS records were not deleted", "order_id", o.ID, "err", err)
+			} else if err := s.provision.DO.DeleteDropletsByTag(dctx, tag); err != nil {
 				failed("order: DigitalOcean did not delete the server", "order_id", o.ID, "err", err)
 			} else {
 				did(fmt.Sprintf("deleted droplet %d of order, which was deleted while it was being made", d.ID), "order_id", o.ID)
