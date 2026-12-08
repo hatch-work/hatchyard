@@ -5,6 +5,8 @@ revision: 5
 # installer grants exactly that (see clusterAccess in the bundle rules).
 clusterAccess: [app-pull-secrets]
 summary: "Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to ArgoCD when the policy allows."
+use_when: You want every push built and checked for leaked secrets and known vulnerabilities before it is deployed.
+tags: [ci, builds, security-scan]
 requires: [gitea, argocd, registry]
 listing:
   icon: icon.svg     # the Jenkins logo (CC BY-SA 3.0), editor metadata removed; see ASSETS.md

@@ -13,10 +13,14 @@ import (
 // Manifest is a decoded bundles/<name>/hatchyard.yaml. The format is defined
 // in section 4 of docs/specs/2026-12-02-hatchyard-design.md.
 type Manifest struct {
-	Name     string   `yaml:"name"`
-	Version  string   `yaml:"version"`
-	Revision int      `yaml:"revision"`
-	Summary  string   `yaml:"summary"`
+	Name     string `yaml:"name"`
+	Version  string `yaml:"version"`
+	Revision int    `yaml:"revision"`
+	Summary  string `yaml:"summary"`
+	// UseWhen is one plain sentence on when a workspace needs this tool,
+	// and Tags are short lower-case words people and AIs filter by.
+	UseWhen  string   `yaml:"use_when"`
+	Tags     []string `yaml:"tags"`
 	Requires []string `yaml:"requires"`
 	// ClusterAccess names cluster-wide capabilities from the closed list the
 	// installer knows (see cluster.Capabilities). It is the only way a

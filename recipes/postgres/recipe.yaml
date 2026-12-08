@@ -4,6 +4,9 @@ version: "17.12"
 revision: 2
 title: PostgreSQL
 summary: The PostgreSQL database, for apps that require one. Not reachable from the internet.
+headline: A private database for your apps
+use_when: An app you run needs its own PostgreSQL database that only it can reach.
+tags: [database, sql, postgresql]
 category: database
 homepage: https://www.postgresql.org
 license: PostgreSQL

@@ -1,7 +1,10 @@
 template: 1
 name: website
+version: "1.0.0"          # the template's own version
+revision: 1
 title: Website with a build
 summary: A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
+headline: Your own website, live on HTTPS
 category: website
 use_when: A site that needs a build step, such as React, Astro or Hugo, released blue/green.
 tags: [website, build-step, blue-green]

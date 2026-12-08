@@ -11,6 +11,14 @@
     "version": { "type": ["string", "number"] },
     "revision": { "type": "integer", "minimum": 1 },
     "summary": { "type": "string", "minLength": 1 },
+    "use_when": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[^\r\n\t]*$", "description": "One plain sentence on when a workspace needs this tool, at most 160 characters." },
+    "tags": {
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "description": "At most 8 short lower-case words people and AIs filter by.",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}$" }
+    },
     "listing": {
       "description": "What the marketplace shows: icon, screenshots, publisher, links and the last image scan. See docs/writing-a-recipe.md.",
       "type": "object",

@@ -4,6 +4,10 @@ version: "0.13.5"
 revision: 1
 title: Open WebUI
 summary: A chat interface for OpenAI-compatible models, with history kept in Postgres.
+headline: Your own AI chat, with the history kept private
+replaces: [ChatGPT]
+use_when: Your team wants one chat window for AI models, with the conversations kept on your own server.
+tags: [ai, chat, llm, openai]
 category: ai
 homepage: https://github.com/open-webui/open-webui
 license: BSD-3-Clause

@@ -125,6 +125,8 @@ name: gitea                      # folder name, tool prefix, namespace
 version: 1.22.6                  # the tool's version this bundle installs
 revision: 1                      # bundle revision; bump on any change to this folder
 summary: Git hosting with pull requests, issues and a package registry.
+use_when: Your team needs a private place on its own server to keep code, review changes and track issues.   # optional, one sentence, <= 160 chars
+tags: [git, code-hosting, code-review, issues]   # optional, at most 8, ^[a-z][a-z0-9-]{0,23}$, no repeats
 requires: []                     # bundles that must be installed first (argocd requires: [gitea])
 clusterAccess: []                # cluster-wide capabilities from the installer's closed list (jenkins: [app-pull-secrets]); see bundles/README.md
 

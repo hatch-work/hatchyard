@@ -1,7 +1,10 @@
 template: 1
 name: web-app-postgres
+version: "1.0.0"          # the template's own version
+revision: 1
 title: Web app with a database
 summary: A small web app backed by its own PostgreSQL database, with its code in Git, a build and scan on every change, and blue/green releases to a public address.
+headline: Your own web app, with its own database
 category: web-app
 use_when: A web app that keeps its data in its own PostgreSQL database.
 tags: [web-app, database, build-step, blue-green]

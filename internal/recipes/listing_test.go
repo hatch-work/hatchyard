@@ -11,7 +11,11 @@ import (
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 )
 
-const listingBlock = `listing:
+// listingBlock is a verified listing, with the headline and use_when a
+// verified recipe needs.
+const listingBlock = `headline: Your own demo
+use_when: You want to see how a demo app runs.
+listing:
   icon: icon.svg
   screenshots: [shot.png]
   publisher: { name: Hatch Work, url: "https://example.com" }

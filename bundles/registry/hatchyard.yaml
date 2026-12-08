@@ -2,6 +2,8 @@ name: registry
 version: 3.1.3
 revision: 5
 summary: A private container registry inside the cluster, for the images Hatchyard builds from source. It has no public address.
+use_when: Your stack builds its own container images and needs a private place to keep them.
+tags: [container-images, registry]
 requires: []
 listing:
   icon: icon.svg     # the CNCF Distribution icon from cncf/artwork; see ASSETS.md

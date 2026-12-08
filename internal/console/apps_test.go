@@ -500,7 +500,7 @@ version: "1.0.0"
 revision: 1
 title: Wiki
 summary: A test wiki.
-category: docs
+category: documents
 homepage: https://example.org/wiki
 license: MIT
 maintainers: [hatch-work]

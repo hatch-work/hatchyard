@@ -64,7 +64,7 @@ func TestUseWhenIsRequiredOnlyForShippedTemplates(t *testing.T) {
 	if _, err := templates.LoadShipped(fsys, catalog(t), recipes.BuiltinTypes); err == nil || !strings.Contains(err.Error(), "use_when") {
 		t.Fatalf("LoadShipped without use_when: %v", err)
 	}
-	fsys["shop/template.yaml"] = &fstest.MapFile{Data: []byte(base + meta)}
+	fsys["shop/template.yaml"] = &fstest.MapFile{Data: []byte(base + meta + shippedWords)}
 	if _, err := templates.LoadShippedTemplate(fsys, "shop", recipes.BuiltinTypes); err != nil {
 		t.Fatal(err)
 	}

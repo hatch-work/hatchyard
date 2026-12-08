@@ -55,6 +55,8 @@ const (
 	RuleListingVerified   = "listing-verified"
 	RuleBootstrap         = "bootstrap"
 	RuleBackup            = "backup"
+	RuleWords             = "words"
+	RuleCategory          = "category"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -132,6 +134,7 @@ var (
 
 func (p *parser) checkRules(r *Recipe) {
 	p.checkMeta(r)
+	p.checkWords(r)
 	p.checkSource(r)
 	p.checkRun(r)
 	p.checkConfig(r)
@@ -162,11 +165,30 @@ func (p *parser) checkListing(r *Recipe) {
 	if l.Verified && r.RunsAsRoot() {
 		p.at(RuleListingVerified, "a recipe that runs as root (run.user: 0) cannot be verified; run as the image's own user, or drop verified", "listing", "verified")
 	}
+	// A verified recipe is listed on the front of the marketplace, so it
+	// must say what someone gets and when to pick it.
+	if l.Verified && strings.TrimSpace(r.Headline) == "" {
+		p.at(RuleListingVerified, "a verified recipe needs a headline: a short plain phrase that says what someone gets, such as \"Your own photo library\"", "listing", "verified")
+	}
+	if l.Verified && strings.TrimSpace(r.UseWhen) == "" {
+		p.at(RuleListingVerified, "a verified recipe needs use_when: one plain sentence on when to pick it", "listing", "verified")
+	}
 	if l.Verified && r.Source.Image == "" {
 		p.at(RuleListingVerified, "a recipe built from source cannot be verified yet; only a pinned image from the project's own publisher can", "listing", "verified")
 	}
 	if s := l.Scan; s != nil && r.ImageDigest() != "" && s.Digest != "" && s.Digest != r.ImageDigest() {
 		p.at(RuleListing, fmt.Sprintf("the scan is of %s, but the recipe runs %s; scan the pinned image again", s.Digest, r.ImageDigest()), "listing", "scan", "digest")
+	}
+}
+
+// checkWords checks what people and AIs choose an app by: headline,
+// replaces, use_when, tags, upgrade.notes and the category.
+func (p *parser) checkWords(r *Recipe) {
+	for _, pr := range listing.CheckWords(listing.Words{Headline: r.Headline, Replaces: r.Replaces, UseWhen: r.UseWhen, Tags: r.Tags, UpgradeNotes: r.Upgrade.Notes}) {
+		p.at(RuleWords, pr.Msg, pr.Loc...)
+	}
+	if msg := listing.CheckCategory(r.Category); msg != "" {
+		p.at(RuleCategory, msg, "category")
 	}
 }
 

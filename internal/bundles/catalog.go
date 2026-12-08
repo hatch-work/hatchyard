@@ -365,6 +365,10 @@ func (c *Catalog) Verified(name string) bool {
 	return ok && c.shipped && m.Listing != nil && m.Listing.Verified
 }
 
+// Shipped reports whether the catalog is the bundles in the Hatchyard
+// binary (NewShippedCatalog).
+func (c *Catalog) Shipped() bool { return c.shipped }
+
 // ListingFile returns the bytes of one listing file of a bundle (its icon
 // or a screenshot). Any name the listing does not declare is
 // fs.ErrNotExist.

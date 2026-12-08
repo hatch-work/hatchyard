@@ -150,6 +150,16 @@ func satisfies(version, constraints string) bool {
 	return true
 }
 
+// ParseVersion reads a version as up to three dotted numbers, such as
+// 17.12 or v2.5.13, the way requires.version is compared; a missing part
+// counts as 0 and anything after - or + is ignored. ok is false for a
+// version that is not numeric.
+func ParseVersion(s string) (v [3]int, ok bool) { return parseVersion(s) }
+
+// CompareVersions is -1, 0 or 1 as a is older than, the same as or newer
+// than b.
+func CompareVersions(a, b [3]int) int { return compareVersions(a, b) }
+
 func parseVersion(s string) ([3]int, bool) {
 	var out [3]int
 	s = strings.TrimPrefix(strings.TrimSpace(s), "v")

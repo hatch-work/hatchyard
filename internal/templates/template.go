@@ -34,11 +34,23 @@ const FileName = "template.yaml"
 
 // Template is a decoded template.yaml.
 type Template struct {
-	Format   int    `yaml:"template"`
-	Name     string `yaml:"name"`
+	Format int    `yaml:"template"`
+	Name   string `yaml:"name"`
+	// Version is the template's own version, up to three dotted numbers
+	// such as 1.0.0, and Revision counts changes at one version. They only
+	// change what new installs get: the team owns its repository after
+	// install. Required for templates shipped with Hatchyard.
+	Version  string `yaml:"version"`
+	Revision int    `yaml:"revision"`
 	Title    string `yaml:"title"`
 	Summary  string `yaml:"summary"`
-	Category string `yaml:"category"`
+	// Headline is a plain outcome phrase for the marketplace card, such as
+	// "Your own website"; required for templates shipped with Hatchyard.
+	Headline string `yaml:"headline"`
+	// Replaces names up to three products the template really stands in
+	// for.
+	Replaces []string `yaml:"replaces"`
+	Category string   `yaml:"category"`
 	// UseWhen is one plain sentence on when to pick this template over
 	// the others; required for templates shipped with Hatchyard.
 	UseWhen string `yaml:"use_when"`
@@ -66,6 +78,8 @@ type Template struct {
 	Credentials []Credential      `yaml:"credentials"`
 	Pipeline    Pipeline          `yaml:"pipeline"`
 	AI          AI                `yaml:"ai"`
+	// Upgrade is what to know before moving to this revision.
+	Upgrade Upgrade `yaml:"upgrade"`
 
 	// WiringOrder is the wiring keys in file order.
 	WiringOrder []string `yaml:"-"`
@@ -234,6 +248,13 @@ func (p Pipeline) StrategyOrDefault() string {
 type AI struct {
 	Tools   []string `yaml:"tools"`
 	Prompts []string `yaml:"first_prompt_suggestions"`
+}
+
+// Upgrade is what to know before moving to a template's revision.
+type Upgrade struct {
+	// Notes says in plain words what to do before upgrading, at most
+	// listing.MaxUpgradeNotes characters.
+	Notes string `yaml:"notes"`
 }
 
 // Platform pieces a template may name, in the order they are installed.

@@ -39,6 +39,13 @@ var builtSizes = map[string]builtSize{
 	"large":  {"2", "2Gi", "250m", "4Gi"},
 }
 
+// BuiltSize is what a built component of the named size may use: its CPU
+// and memory limits. ok is false for a size there is none of.
+func BuiltSize(size string) (cpu, memory string, ok bool) {
+	sz, ok := builtSizes[size]
+	return sz.cpu, sz.memory, ok
+}
+
 // tmpLimit caps each writable empty folder, so a pod cannot fill the
 // node's disk through one.
 const tmpLimit = "256Mi"

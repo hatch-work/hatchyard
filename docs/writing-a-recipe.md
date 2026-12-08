@@ -35,7 +35,11 @@ version: "2.5.13"             # the upstream version
 revision: 1                   # bump when you change the recipe at the same version
 title: Uptime Kuma
 summary: Self-hosted status pages and uptime checks.
-category: monitoring          # optional
+headline: Know when your websites go down   # what someone gets, in plain words
+replaces: [UptimeRobot]       # optional: products it really stands in for
+use_when: You want to be told when a site or service stops answering, and to show a public status page.
+tags: [uptime, status-page, alerts]
+category: monitoring          # from the list below
 homepage: https://github.com/louislam/uptime-kuma
 license: MIT                  # the upstream licence, SPDX
 maintainers: [your-github-handle]
@@ -61,6 +65,7 @@ hosts:
 upgrade:
   strategy: recreate
   auto: patch
+  # notes: Take a backup first: this version changes the database format.
 tools: none
 ```
 
@@ -74,7 +79,19 @@ tools: none
 | `version` | yes | The upstream version. Quote it: `"1.0"`. |
 | `revision` | yes | 1 or more. Bump it for recipe changes at the same upstream version. |
 | `title`, `summary`, `homepage` (https), `license` | yes | Shown on the marketplace card. |
-| `category`, `maintainers` | no | |
+| `headline`, `replaces`, `use_when`, `tags`, `category` | see below | What people and AIs choose the app by. |
+| `maintainers` | no | |
+
+### Words: what people choose the app by
+The marketplace is for people who do not know the project yet, so these say what they get, in their words. `hatchyard recipe check` reports a problem with any of them as rule `words` (`category` for the category).
+
+| Field | Required | Rules |
+|---|---|---|
+| `headline` | for a verified recipe | A plain outcome phrase anyone understands, such as "Your own photo library": at most 60 characters, one line. Cards fall back to `title` without it. |
+| `replaces` | no | Up to 3 products the app really stands in for, such as `[Google Photos]`; each at most 40 characters of letters, digits, spaces and `. & + ' -`. Leave it out rather than stretch it. |
+| `use_when` | for a verified recipe | One plain sentence on when to pick this app, at most 160 characters. |
+| `tags` | no | At most 8, each 1 to 24 lower-case letters, digits and dashes, starting with a letter, each listed once. |
+| `category` | no | One of `ai`, `analytics`, `automation`, `backup`, `chat`, `cms`, `database`, `dev-tools`, `documents`, `email`, `files`, `finance`, `media`, `monitoring`, `notes`, `photos`, `project-management`, `search`, `security`, `web-app`, `website`. `platform` is kept for the platform tools. A new category is a one-line change to `internal/listing/words.go`, reviewed like any other. |
 
 ### `source`
 Exactly one of:
@@ -159,7 +176,7 @@ One of `http: { port: <port name>, path: /... }`, `tcp: { port: <port name> }` o
 Some hosts belong to Hatchyard and no recipe or app may take them: `yard` (the gateway), the platform tools (`gitea`, `jenkins`, `argocd`, `rollouts`, `registry`, `console`), common service names (`www`, `api`, `admin`, `mail`, `auth`, `login`, `sso` and a few more) and anything starting with `hatchyard`. The same goes for recipe names, since an app's name is its default host. At install, Hatchyard also refuses a host another app already serves.
 
 ### `upgrade`
-`strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own.
+`strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own. `notes` (optional, at most 300 characters) says in plain words what to do before upgrading to this revision, such as taking a backup; the console shows an update with notes as "read before you upgrade".
 
 ### `tools`
 `none`, or `openapi: { path: /api/openapi.json, port: http, auth: { header: Authorization, prefix: "Bearer ", from: secret.<name> }, include: [] }` to offer the app's API to AI agents through the Hatchyard gateway. `from` may also be `output.<name>`, a token the app's bootstrap made (below); the gateway keeps it for the app's tools. Recorded now; imported in a later release.
@@ -242,7 +259,7 @@ listing:
 | `icon` | A plain file name in the recipe's folder, ending in `.svg`, at most 64 KiB. It must pass the icon check: one `<svg>` root in the SVG namespace; only shapes, groups, gradients, clips, masks, text and simple filters; no `<script>`, `<style>`, `<foreignObject>`, `<image>`, `<a>` or animation; no `on*` handlers; `href` and `url()` only to `#ids` in the same file; no DOCTYPE or entities; no editor metadata (Inkscape, Sketch, RDF). Strip editor metadata before you commit. |
 | `screenshots` | Up to 4 plain file names in the folder, `.png` or `.webp`, each at most 1 MiB and 4096 px on a side. Take them of the recipe's own pinned image, at 1280x800. |
 | `publisher` | Required in a listing. `name` is who maintains the recipe (not the upstream project); `url` is https. |
-| `verified` | Shows the Verified badge, but only for recipes shipped inside Hatchyard (and later the signed index): a recipe loaded from anywhere else never gets the badge from its own say-so. A recipe that runs as root or builds from source cannot be verified; `hatchyard recipe check` refuses it. |
+| `verified` | Shows the Verified badge, but only for recipes shipped inside Hatchyard (and later the signed index): a recipe loaded from anywhere else never gets the badge from its own say-so. A recipe that runs as root or builds from source cannot be verified, and a verified recipe needs a `headline` and `use_when`; `hatchyard recipe check` refuses it otherwise. |
 | `source_url`, `docs_url` | https. |
 | `scan` | The last image scan, written by CI: `scanner` (`trivy`), `date` (YYYY-MM-DD), `digest` (must be the recipe's pinned digest), and counts by severity. Without it the page says **Not scanned yet**. |
 
@@ -285,6 +302,7 @@ So the format has no field for privileged mode, host paths, host networking, cap
 - [ ] `health` checks something that fails when the program is broken, and `start` covers a cold first start (migrations, model downloads).
 - [ ] You ran it: `hatchyard recipe render` looks right, and the app comes up on a test stack.
 - [ ] `listing` has an icon that passes `recipe check`, a publisher, links, and an `ASSETS.md` with each file's source and licence.
+- [ ] `headline`, `use_when`, `category` and `tags` help someone who does not know the project; `replaces` names only products it really stands in for.
 - [ ] `README.md` says what the app is, what the user must do after install (first admin account, for example) and anything surprising.
 
 ## How recipes are reviewed

@@ -54,6 +54,8 @@ const (
 	RuleStarter     = "starter"
 	RuleBaseImage   = "base-image"
 	RuleMeta        = "use-when-tags"
+	RuleCategory    = "category"
+	RuleVersion     = "version"
 )
 
 // Limits of v1.
@@ -69,20 +71,19 @@ const (
 	MaxWiring     = 60
 	MaxValue      = 4096
 	MaxPattern    = 200
-	MaxUseWhen    = 160
-	MaxTags       = 8
+	MaxUseWhen    = listing.MaxUseWhen
+	MaxTags       = listing.MaxTags
 	// MaxNote is the longest note a part may carry on the template's map:
 	// a few words that fit inside its box.
 	MaxNote = 24
 )
 
 var (
-	nameRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
-	compRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
-	identRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-	envNameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	commitRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	labelTagRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
+	nameRe    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
+	compRe    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
+	identRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	commitRe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// noteRe is a map note: plain words, no markup or template syntax.
 	noteRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ,.'/+-]*$`)
 )
@@ -178,6 +179,14 @@ func load(fsys fs.FS, dir string, types recipes.CredentialTypes, shipped bool) (
 	if shipped && strings.TrimSpace(t.UseWhen) == "" {
 		vs = append(vs, Violation{file, t.line("name"), RuleMeta,
 			"use_when is required for a template shipped with Hatchyard: one plain sentence on when to pick it over the others"})
+	}
+	if shipped && strings.TrimSpace(t.Headline) == "" {
+		vs = append(vs, Violation{file, t.line("name"), RuleMeta,
+			"headline is required for a template shipped with Hatchyard: a short plain phrase that says what someone gets, such as \"Your own website\""})
+	}
+	if shipped && t.Version == "" {
+		vs = append(vs, Violation{file, t.line("name"), RuleVersion,
+			"version and revision are required for a template shipped with Hatchyard: the template's own version, such as version: \"1.0.0\" and revision: 1"})
 	}
 	if t.Listing != nil && !shipped && ReservedPublisher(t.Listing.Publisher.Name) {
 		vs = append(vs, Violation{file, t.line("listing", "publisher", "name"), RuleListing,
@@ -340,24 +349,27 @@ func (p *parser) todo(n *yaml.Node, loc []string) {
 	}
 }
 
-// checkMeta checks use_when and tags, what people and AIs choose a
-// template by.
+// checkMeta checks what people and AIs choose a template by: headline,
+// replaces, use_when, tags, upgrade.notes and the category; and the
+// template's own version and revision.
 func (p *parser) checkMeta(t *Template) {
-	if utf8.RuneCountInString(t.UseWhen) > MaxUseWhen {
-		p.at(RuleMeta, fmt.Sprintf("use_when is at most %d characters: one plain sentence on when to pick this template", MaxUseWhen), "use_when")
+	for _, pr := range listing.CheckWords(listing.Words{Headline: t.Headline, Replaces: t.Replaces, UseWhen: t.UseWhen, Tags: t.Tags, UpgradeNotes: t.Upgrade.Notes}) {
+		p.at(RuleMeta, pr.Msg, pr.Loc...)
 	}
-	if len(t.Tags) > MaxTags {
-		p.at(RuleMeta, fmt.Sprintf("at most %d tags", MaxTags), "tags")
+	if msg := listing.CheckCategory(t.Category); msg != "" {
+		p.at(RuleCategory, msg, "category")
 	}
-	seen := map[string]bool{}
-	for i, tag := range t.Tags {
-		switch {
-		case !labelTagRe.MatchString(tag):
-			p.at(RuleMeta, fmt.Sprintf("tag %q must be 1 to 24 lower-case letters, digits and dashes, starting with a letter", tag), "tags", strconv.Itoa(i))
-		case seen[tag]:
-			p.at(RuleMeta, fmt.Sprintf("tag %s is listed twice", tag), "tags", strconv.Itoa(i))
+	_, _, hasRevision := find(p.root, "revision")
+	switch {
+	case t.Version != "":
+		if _, ok := recipes.ParseVersion(t.Version); !ok || strings.HasPrefix(t.Version, "v") || strings.ContainsAny(t.Version, "-+") {
+			p.at(RuleVersion, fmt.Sprintf("version %q must be up to three dotted numbers, such as 1.0.0", t.Version), "version")
 		}
-		seen[tag] = true
+		if t.Revision < 1 {
+			p.at(RuleVersion, "revision must be 1 or more: it counts changes to the template at one version", "revision")
+		}
+	case hasRevision:
+		p.at(RuleVersion, "revision needs a version: the template's own version, such as version: \"1.0.0\"", "revision")
 	}
 }
 

@@ -30,12 +30,23 @@ const Format = 1
 
 // Recipe is a decoded recipe.yaml.
 type Recipe struct {
-	Format      int      `yaml:"recipe"`
-	Name        string   `yaml:"name"`
-	Version     string   `yaml:"version"`
-	Revision    int      `yaml:"revision"`
-	Title       string   `yaml:"title"`
-	Summary     string   `yaml:"summary"`
+	Format   int    `yaml:"recipe"`
+	Name     string `yaml:"name"`
+	Version  string `yaml:"version"`
+	Revision int    `yaml:"revision"`
+	Title    string `yaml:"title"`
+	Summary  string `yaml:"summary"`
+	// Headline is a plain outcome phrase for the marketplace card, such as
+	// "Your own photo library"; required for a verified recipe.
+	Headline string `yaml:"headline"`
+	// Replaces names up to three products the app really stands in for,
+	// such as Google Photos.
+	Replaces []string `yaml:"replaces"`
+	// UseWhen is one plain sentence on when to pick this app; required for
+	// a verified recipe.
+	UseWhen string `yaml:"use_when"`
+	// Tags are short lower-case words people and AIs filter by.
+	Tags        []string `yaml:"tags"`
 	Category    string   `yaml:"category"`
 	Homepage    string   `yaml:"homepage"`
 	License     string   `yaml:"license"`
@@ -275,6 +286,9 @@ type Upgrade struct {
 	// with no backup target upgrades anyway and says so.
 	Backup       bool   `yaml:"backup"`
 	SharedVolume string `yaml:"sharedVolume"` // "safe" lets bluegreen share a volume
+	// Notes says in plain words what to do before upgrading to this
+	// revision, such as "Take a backup: the database format changes".
+	Notes string `yaml:"notes"`
 }
 
 // Strategy is the upgrade strategy with Ruling E3's default: bluegreen for
