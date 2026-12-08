@@ -180,11 +180,6 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	n.Crumbs = s.crumbsFor(name, p, n)
 	if len(n.Crumbs) > 1 {
 		n.Back = &n.Crumbs[len(n.Crumbs)-2]
-		if name == "market_app" {
-			// The item page draws its own link back to the marketplace,
-			// for everyone, signed in or not.
-			n.Back = nil
-		}
 	}
 	return n
 }
@@ -214,15 +209,10 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 	case "template_run":
 		return []crumb{root, {"Template installs", n.Base + "/templates"}, here}
 	case "market_app":
-		if p.Item == nil || p.Item.Mkt == nil {
-			return []crumb{root, here}
-		}
-		m := p.Item.Mkt
-		kind := crumb{m.KindLabel, "/marketplace?kind=" + m.KindSlug}
-		if m.Mode == "stack" {
-			kind.Href = m.BackHref + "#" + map[string]string{"templates": "templates-h", "apps": "blocks-h", "tools": "platform-h"}[m.KindSlug]
-		}
-		return []crumb{{"Marketplace", m.BackHref}, kind, {Label: p.Item.Title}}
+		// The item page draws its own single way back: the breadcrumb on
+		// the public listing, a link to the workspace's marketplace on a
+		// workspace's own listing.
+		return nil
 	case "app_new":
 		if p.Recipe != nil {
 			return []crumb{root, {"Building blocks", n.Base + "/market#blocks-h"}, {p.Recipe.Title, n.Base + "/market/" + p.Recipe.Name}, {Label: "Install"}}

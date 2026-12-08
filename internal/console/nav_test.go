@@ -194,24 +194,21 @@ func TestCustomerPagesOfferNoServers(t *testing.T) {
 // marketplace it came from, inside a stack and on the catalog.
 func TestMarketplaceItemHasAWayBack(t *testing.T) {
 	_, a, _, id := marketSetup(t)
-	for _, tc := range []struct{ path, back, label string }{
-		{"/installs/" + id + "/market/uptime-kuma", "/installs/" + id + "/market", "Home box marketplace"},
-		{"/marketplace/apps/uptime-kuma", "/marketplace", "Marketplace"},
-	} {
-		body := a.do("GET", tc.path, nil).Body.String()
-		crumbs := between(body, `<nav class="crumbs" aria-label="Breadcrumb">`, `</nav>`)
-		if crumbs == "" || !strings.Contains(crumbs, `href="`+tc.back+`"`) || !strings.Contains(crumbs, `aria-current="page"`) {
-			t.Errorf("%s: no breadcrumb trail: %q", tc.path, crumbs)
-		}
-		if !strings.Contains(body, `<a class="back mkt-back" href="`+tc.back+`"><span aria-hidden="true">&larr;</span> `+tc.label+`</a>`) {
-			t.Errorf("%s: no link back to %s", tc.path, tc.label)
-		}
-		if strings.Count(body, `aria-label="Breadcrumb"`) != 1 || strings.Count(body, `class="back`) != 1 {
-			t.Errorf("%s: more than one breadcrumb trail or back link", tc.path)
-		}
+	// On a workspace: one link back to its marketplace, no breadcrumb.
+	body := a.do("GET", "/installs/"+id+"/market/uptime-kuma", nil).Body.String()
+	if !strings.Contains(body, `<a class="back mkt-back" href="/installs/`+id+`/market"><span aria-hidden="true">&larr;</span> Home box marketplace</a>`) ||
+		strings.Count(body, `class="back`) != 1 || strings.Contains(body, `aria-label="Breadcrumb"`) {
+		t.Error("the workspace item page has not exactly one link back")
+	}
+	// On the public listing: one breadcrumb, no back link.
+	body = a.do("GET", "/marketplace/apps/uptime-kuma", nil).Body.String()
+	crumbs := between(body, `<nav class="crumbs" aria-label="Breadcrumb">`, `</nav>`)
+	if !strings.Contains(crumbs, `href="/marketplace"`) || !strings.Contains(crumbs, `aria-current="page"`) ||
+		strings.Count(body, `aria-label="Breadcrumb"`) != 1 || strings.Contains(body, `class="back`) {
+		t.Errorf("the public item page has not exactly one breadcrumb: %q", crumbs)
 	}
 	// Deeper pages go back to their parent.
-	body := a.do("GET", "/installs/"+id+"/apps/new?recipe=uptime-kuma", nil).Body.String()
+	body = a.do("GET", "/installs/"+id+"/apps/new?recipe=uptime-kuma", nil).Body.String()
 	if !strings.Contains(body, `<a class="back" href="/installs/`+id+`/market/uptime-kuma">`) {
 		t.Error("the install form does not go back to the item")
 	}

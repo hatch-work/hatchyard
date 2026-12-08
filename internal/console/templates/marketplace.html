@@ -23,11 +23,11 @@ are plain GET links and one GET form; there is no script. */}}
     <nav class="mkt-rail-group" aria-labelledby="f-kind">
       <p class="mkt-rail-h" id="f-kind">Kind</p>
       <ul class="mkt-facets">
-        {{range .Kinds}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
+        {{$sub := .Sub}}{{range .Kinds}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a>
+          {{if and (eq .Value "blocks") $sub}}<ul class="mkt-facets mkt-facets-sub" aria-label="Building blocks">
+            {{range $sub}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
+            {{end}}</ul>{{end}}</li>
         {{end}}</ul>
-      {{if .Sub}}<ul class="mkt-facets mkt-facets-sub" aria-label="Building blocks">
-        {{range .Sub}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
-        {{end}}</ul>{{end}}
     </nav>
     {{if .Categories}}<nav class="mkt-rail-group" aria-labelledby="f-cat">
       <p class="mkt-rail-h" id="f-cat">Category</p>

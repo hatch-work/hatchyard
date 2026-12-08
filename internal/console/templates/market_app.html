@@ -7,8 +7,8 @@ GitHub (docs/marketplace, made by marketdocs.go). */}}
 {{define "content"}}
 {{with .Item}}{{$m := .Mkt}}<div class="mkt-item" data-kind="{{.Kind}}">
 <div class="trail mkt-trail">
-  {{if not $.Account}}<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="{{$m.BackHref}}">Marketplace</a></li><li><a href="/marketplace?kind={{$m.KindSlug}}">{{$m.KindLabel}}</a></li><li><span aria-current="page">{{.Title}}</span></li></ol></nav>{{end}}
-  <a class="back mkt-back" href="{{$m.BackHref}}"><span aria-hidden="true">&larr;</span> {{if eq $m.Mode "stack"}}{{$.Install.Name}} marketplace{{else}}Marketplace{{end}}</a>
+  {{if eq $m.Mode "stack"}}<a class="back mkt-back" href="{{$m.BackHref}}"><span aria-hidden="true">&larr;</span> {{$.Install.Name}} marketplace</a>
+  {{else}}<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="{{$m.BackHref}}">Marketplace</a></li><li><a href="/marketplace?kind={{$m.KindSlug}}">{{$m.KindLabel}}</a></li><li><span aria-current="page">{{.Title}}</span></li></ol></nav>{{end}}
 </div>
 
 <header class="mkt-hero">

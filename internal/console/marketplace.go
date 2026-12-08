@@ -402,17 +402,16 @@ func (s *Server) catalogOf(r *http.Request) *catalogView {
 	for _, k := range []struct{ kind, label string }{{"templates", "Templates"}, {kindBlocks, "Building blocks"}} {
 		g := f
 		g.kind = k.kind
-		v.Kinds = append(v.Kinds, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: v.Section == k.kind})
+		// Building blocks is current only on its all view; on Apps or
+		// Platform tools the sub-filter below it is.
+		active := v.Section == k.kind && (k.kind != kindBlocks || (f.kind != "apps" && f.kind != "tools"))
+		v.Kinds = append(v.Kinds, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: active})
 	}
 	if v.Section == kindBlocks {
-		for _, k := range []struct{ kind, label string }{{kindBlocks, "All building blocks"}, {"apps", "Apps"}, {"tools", "Platform tools"}} {
+		for _, k := range []struct{ kind, label string }{{"apps", "Apps"}, {"tools", "Platform tools"}} {
 			g := f
 			g.kind = k.kind
-			active := f.kind == k.kind
-			if k.kind == kindBlocks && f.kind != "apps" && f.kind != "tools" {
-				active = true
-			}
-			v.Sub = append(v.Sub, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: active})
+			v.Sub = append(v.Sub, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: f.kind == k.kind})
 		}
 	}
 	names := make([]string, 0, len(cats))

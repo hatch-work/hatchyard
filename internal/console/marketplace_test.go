@@ -229,29 +229,38 @@ func TestTemplatePageToolsAndKey(t *testing.T) {
 	}
 }
 
-// Every item page has a way back to the marketplace it came from, signed in,
-// signed out and inside a workspace.
+// Every item page has exactly one way back: the breadcrumb on the public
+// listing, signed in or out, and a link to the workspace's marketplace on
+// a workspace's own listing.
 func TestItemPageHasWayBack(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	anon := a.e.browser("192.0.2.91")
+	crumbs := func(kind, label, title string) string {
+		return `<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/marketplace">Marketplace</a></li><li><a href="/marketplace?kind=` + kind + `">` + label +
+			`</a></li><li><span aria-current="page">` + title + `</span></li></ol></nav>`
+	}
+	stackBack := `<a class="back mkt-back" href="/installs/` + id + `/market"><span aria-hidden="true">&larr;</span> Home box marketplace</a>`
 	for _, tc := range []struct {
-		name string
-		b    *browser
-		path string
-		want string
+		name  string
+		b     *browser
+		path  string
+		want  string
+		stack bool
 	}{
-		{"signed in", a, "/marketplace/templates/web-app-postgres", `<a class="back mkt-back" href="/marketplace"><span aria-hidden="true">&larr;</span> Marketplace</a>`},
-		{"signed out", anon, "/marketplace/templates/web-app-postgres", `<a class="back mkt-back" href="/marketplace"><span aria-hidden="true">&larr;</span> Marketplace</a>`},
-		{"signed out tool", anon, "/marketplace/tools/gitea", `<a class="back mkt-back" href="/marketplace"><span aria-hidden="true">&larr;</span> Marketplace</a>`},
-		{"stack", a, "/installs/" + id + "/market/templates/web-app-postgres", `<a class="back mkt-back" href="/installs/` + id + `/market"><span aria-hidden="true">&larr;</span> Home box marketplace</a>`},
-		{"stack app", a, "/installs/" + id + "/market/postgres", `<a class="back mkt-back" href="/installs/` + id + `/market"><span aria-hidden="true">&larr;</span> Home box marketplace</a>`},
+		{"signed in", a, "/marketplace/templates/web-app-postgres", crumbs("templates", "Templates", "Web app with a database"), false},
+		{"signed out", anon, "/marketplace/templates/web-app-postgres", crumbs("templates", "Templates", "Web app with a database"), false},
+		{"signed out tool", anon, "/marketplace/tools/gitea", crumbs("tools", "Platform tools", "Gitea"), false},
+		{"signed in app", a, "/marketplace/apps/postgres", crumbs("apps", "Apps", "PostgreSQL"), false},
+		{"stack", a, "/installs/" + id + "/market/templates/web-app-postgres", stackBack, true},
+		{"stack app", a, "/installs/" + id + "/market/postgres", stackBack, true},
 	} {
 		body := tc.b.do("GET", tc.path, nil).Body.String()
 		if !strings.Contains(body, tc.want) {
-			t.Errorf("%s %s: no way back", tc.name, tc.path)
+			t.Errorf("%s %s: no way back %q", tc.name, tc.path, tc.want)
 		}
-		if n := strings.Count(body, `class="back`); n != 1 {
-			t.Errorf("%s %s: %d back links, want 1", tc.name, tc.path, n)
+		backs, trails := strings.Count(body, `class="back`), strings.Count(body, `aria-label="Breadcrumb"`)
+		if tc.stack && (backs != 1 || trails != 0) || !tc.stack && (backs != 0 || trails != 1) {
+			t.Errorf("%s %s: %d back links and %d breadcrumbs, want exactly one way back", tc.name, tc.path, backs, trails)
 		}
 	}
 }
@@ -354,6 +363,18 @@ func TestCatalogFiltersAndSearch(t *testing.T) {
 		if !strings.Contains(sub, want) {
 			t.Errorf("the Building blocks filter lacks %q", want)
 		}
+	}
+	// Building blocks itself is the all view: no "All building blocks" row,
+	// and the sub-filter sits inside its row.
+	kindRail := between(blocks, `aria-labelledby="f-kind"`, `</nav>`)
+	if strings.Contains(kindRail, "All building blocks") || strings.Count(kindRail, `aria-current="true"`) != 1 ||
+		!strings.Contains(kindRail, `href="/marketplace?kind=blocks" aria-current="true"><span>Building blocks</span>`) ||
+		strings.Index(kindRail, "mkt-facets-sub") < strings.Index(kindRail, "<span>Building blocks</span>") || !strings.Contains(kindRail, "</ul></li>") {
+		t.Errorf("the Building blocks rail: %s", kindRail)
+	}
+	appsRail := between(anon.do("GET", "/marketplace?kind=apps", nil).Body.String(), `aria-labelledby="f-kind"`, `</nav>`)
+	if strings.Count(appsRail, `aria-current="true"`) != 1 || !strings.Contains(appsRail, `href="/marketplace?kind=apps" aria-current="true"><span>Apps</span>`) {
+		t.Errorf("on Apps, Apps alone is current: %s", appsRail)
 	}
 	tools := anon.do("GET", "/marketplace?kind=tools", nil).Body.String()
 	if k := kinds(tools); k["tools"] != len(e.srv.catalog.Names()) || k["apps"]+k["templates"] != 0 || !strings.Contains(tools, `id="mkt-results-h">Building blocks</h2>`) {
