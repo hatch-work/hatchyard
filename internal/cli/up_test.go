@@ -78,6 +78,7 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 	}
 	saved := upDeps
 	t.Cleanup(func() { upDeps = saved })
+	upDeps.host = goodHost().info()
 	upDeps.ensureK3s = func(ctx context.Context, log func(string)) (string, error) {
 		f.calls = append(f.calls, "ensureK3s")
 		if f.k3sErr != nil {

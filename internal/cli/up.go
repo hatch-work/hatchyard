@@ -55,7 +55,10 @@ var upDeps = struct {
 	// agentKeyActive asks the gateway whether the key with this hash is
 	// its live agent key.
 	agentKeyActive func(ctx context.Context, url, opKey, hash string) (bool, error)
+	// host is how the pre-flight check reads this machine.
+	host hostInfo
 }{
+	host: realHost(),
 	agentKeyActive: func(ctx context.Context, url, opKey, hash string) (bool, error) {
 		return client.New(url, opKey).AgentKeyActive(ctx, hash)
 	},
@@ -94,6 +97,7 @@ func runUp(args []string, io IO) int {
 	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
 	dir := fs.String("config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
+	allowUntestedOS := fs.Bool("allow-untested-os", false, "install on a system other than Ubuntu 22.04 or 24.04, which Hatchyard is not tested on")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -183,6 +187,21 @@ func runUp(args []string, io IO) int {
 	onK3s := *kubeconfig == ""
 	if onK3s && upDeps.goos() != "linux" {
 		return fail2(io, "Installing Kubernetes needs Linux. On this machine, pass --kubeconfig for an existing cluster.")
+	}
+	// Before k3s goes on: is this machine big enough, and are its web
+	// ports free? With --kubeconfig the cluster is someone else's to size.
+	if onK3s {
+		p := checkHost(upDeps.host, *allowUntestedOS)
+		for _, w := range p.warnings {
+			fmt.Fprintln(io.Stderr, "Warning: "+w)
+		}
+		if len(p.problems) > 0 {
+			for _, m := range p.problems {
+				fmt.Fprintln(io.Stderr, "hatchyard: "+m)
+			}
+			fmt.Fprintln(io.Stderr, "hatchyard: Nothing was installed.")
+			return 1
+		}
 	}
 	if err := prepareConfigDir(cfgDir); err != nil {
 		return fail(io, err)
