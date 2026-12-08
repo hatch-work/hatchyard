@@ -1214,9 +1214,18 @@ func apiBaseURL(spec *url.URL, doc []byte) (string, error) {
 		}
 		p = su.EscapedPath()
 	}
+	// The path is put straight after the host, so one that does not start
+	// with "/" (".evil.example", ":8443") would change the host or port the
+	// tools call, and the secret with them.
+	if p != "" && !strings.HasPrefix(p, "/") {
+		return "", errors.New("the API description's base path must start with /")
+	}
 	base := spec.Scheme + "://" + spec.Host + strings.TrimRight(p, "/")
 	if err := validateBaseURL(base); err != nil {
 		return "", err
+	}
+	if u, err := url.Parse(base); err != nil || u.Host != spec.Host {
+		return "", errors.New("the API description's base path would send the tools' calls to another host")
 	}
 	return base, nil
 }

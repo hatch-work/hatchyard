@@ -89,6 +89,19 @@ func Parse(file string, data []byte, types CredentialTypes) (*Recipe, error) {
 		return nil, p.vs
 	}
 	p.root = doc.Content[0]
+	// The schema check walks the node tree, following aliases. Decoding it
+	// once first refuses an alias that contains itself (a: &a [*a], which
+	// would recurse until the stack overflows) and a document that aliases
+	// its way to a huge size (a "billion laughs"), as the YAML library
+	// checks both while decoding.
+	var probe any
+	if err := p.root.Decode(&probe); err != nil {
+		var te *yaml.TypeError
+		if !errors.As(err, &te) {
+			p.add(lineOf(err.Error(), 1), RuleYAML, strings.TrimPrefix(err.Error(), "yaml: "))
+			return nil, p.vs
+		}
+	}
 
 	if err := p.validateSchema(); err != nil {
 		return nil, err

@@ -75,6 +75,12 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 		}
 	}
 
+	// The path is put straight after the base URL, so it must start with "/":
+	// otherwise an argument ("{host}" = ".evil.example") could change the
+	// host the call, and the secret, goes to.
+	if up.Path != "" && !strings.HasPrefix(up.Path, "/") {
+		return nil, fmt.Errorf("the tool's path %q does not start with /", up.Path)
+	}
 	path := up.Path
 	query := url.Values{}
 	var body []byte
@@ -134,6 +140,9 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	u, err := url.Parse(strings.TrimRight(up.BaseURL, "/") + path)
 	if err != nil {
 		return nil, fmt.Errorf("the tool's URL is not valid: %v", scrub(err.Error(), secret))
+	}
+	if b, err := url.Parse(up.BaseURL); err != nil || b.Scheme != u.Scheme || b.Host != u.Host || u.User != nil {
+		return nil, errors.New("the tool's arguments would send the call to another host")
 	}
 	u.RawQuery = query.Encode()
 

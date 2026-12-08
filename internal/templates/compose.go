@@ -250,10 +250,15 @@ func Import(ctx context.Context, in ImportInput) (*Imported, error) {
 			}
 		}
 	}
+	// Two services can clean to the same component name (web_1 and web-1).
+	// The later ones get -2, -3 and so on, cut to fit 16 characters, so
+	// each try is a new name and the loop ends.
 	names := map[string]bool{}
 	for _, s := range svcs {
-		for names[s.name] {
-			s.name = s.name[:min(len(s.name), 14)] + "-2"
+		base := s.name
+		for n := 2; names[s.name]; n++ {
+			suffix := "-" + strconv.Itoa(n)
+			s.name = strings.TrimRight(base[:min(len(base), 16-len(suffix))], "-") + suffix
 		}
 		names[s.name] = true
 	}
@@ -367,7 +372,10 @@ func titleOf(name string) string {
 func componentName(key string) string {
 	s := compClean.ReplaceAllString(strings.ToLower(strings.ReplaceAll(key, "_", "-")), "-")
 	s = strings.Trim(s, "-")
-	if s == "" || s[0] < 'a' || s[0] > 'z' {
+	switch {
+	case s == "": // a key of no letters or digits: "s-" would end in a dash
+		s = "s"
+	case s[0] < 'a' || s[0] > 'z':
 		s = "s-" + s
 	}
 	if len(s) > 16 {
@@ -405,12 +413,28 @@ func readService(key string, raw map[string]any, note func(string, ...any)) *ser
 			if !strings.HasPrefix(s.build.Dockerfile, s.build.Context) && s.build.Context != "." {
 				s.build.Dockerfile = path.Join(s.build.Context, s.build.Dockerfile)
 			}
+			// A path the secret scan would take for a secret (-pS3cret/x,
+			// a token-shaped name) is not copied, as no secret-looking value
+			// is; a person fills it in.
+			if pathLooksSecret("context", s.build.Context) || pathLooksSecret("dockerfile", s.build.Dockerfile) {
+				s.build.Context, s.build.Dockerfile = "TODO-build-context", "TODO-build-context/Dockerfile"
+				note("%s builds from a folder whose name looks like a secret or a command-line flag, so it was not copied; set its build context and dockerfile.", key)
+			}
 		case "ports":
 			s.ports = readPorts(key, v, note)
 		case "volumes":
 			s.volumes = readVolumes(key, v, note)
 		case "environment":
-			s.env = readEnv(v)
+			// A name that is not an environment variable name ("-pS3cret",
+			// "A B") cannot be set on a container, and would be copied into
+			// the draft's wiring and input descriptions: leave it out.
+			for _, e := range readEnv(v) {
+				if !envNameRe.MatchString(e.k) {
+					note("%s sets %q, which is not an environment variable name, so it was left out.", key, e.k)
+					continue
+				}
+				s.env = append(s.env, e)
+			}
 		case "depends_on":
 			switch d := v.(type) {
 			case []any:
@@ -462,6 +486,12 @@ func readService(key string, raw map[string]any, note func(string, ...any)) *ser
 		}
 	}
 	return s
+}
+
+// pathLooksSecret reports whether ScanSecrets would flag v written under
+// key: a secret shape, or a flag such as -p with a value glued on.
+func pathLooksSecret(key, v string) bool {
+	return literalSecret(key, v) || len(secretArgs(strings.Fields(v))) > 0
 }
 
 func cleanRel(p string) string {

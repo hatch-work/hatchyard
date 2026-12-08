@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("recipe: 1\nname: x\nrun: &r\n  env: *r\n")

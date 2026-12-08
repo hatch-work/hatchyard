@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -43,11 +44,13 @@ func Summarize(args json.RawMessage) string {
 	}
 	s := string(out)
 	if len(s) > maxSummaryBytes {
-		r := []rune(s)
-		if len(r) > maxSummaryBytes {
-			r = r[:maxSummaryBytes]
+		// The cap is in bytes; cut back to the start of a character so the
+		// summary stays valid UTF-8.
+		n := maxSummaryBytes
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
 		}
-		s = string(r) + "…[cut]"
+		s = s[:n] + "…[cut]"
 	}
 	return s
 }

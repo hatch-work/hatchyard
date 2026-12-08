@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"openapi\":\"3.0.3\",\"servers\":[{\"url\":\"x.evil.example/api\"}]}")

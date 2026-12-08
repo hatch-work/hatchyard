@@ -403,6 +403,11 @@ func parseWait(s string) (time.Duration, error) {
 		if nerr != nil {
 			return 0, refuse(http.StatusBadRequest, "wait must be a duration like 30s")
 		}
+		// Checked before multiplying: a huge n would overflow and wrap
+		// round into range (18446744074 seconds became 0.29 s).
+		if n < 0 || n > int(MaxInstallWait/time.Second) {
+			return 0, refuse(http.StatusBadRequest, "wait must be between 0s and 60s")
+		}
 		d = time.Duration(n) * time.Second
 	}
 	if d < 0 || d > MaxInstallWait {

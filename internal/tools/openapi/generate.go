@@ -69,6 +69,11 @@ func Generate(doc []byte, include []string) ([]Operation, error) {
 		if dups[id] {
 			return nil, fmt.Errorf("operationId %q appears more than once in the OpenAPI document", id)
 		}
+		// Calls go to the base URL followed by this path, so a path that does
+		// not start with "/" ("{host}") would let an argument change the host.
+		if !strings.HasPrefix(f.path, "/") {
+			return nil, fmt.Errorf("operation %q has the path %q, which does not start with /", id, f.path)
+		}
 		o, err := build(d, id, f.method, f.path, f.op, f.item)
 		if err != nil {
 			return nil, err
