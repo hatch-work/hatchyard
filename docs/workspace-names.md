@@ -11,7 +11,8 @@ Every name here is an example. Use your own domain.
 ## 1. Make the domain in DigitalOcean
 
 1. Pick a domain you own that is used for nothing else. A separate domain
-   keeps customer sites away from your own cookies and mail.
+   keeps customer sites away from your own cookies and mail. The console
+   refuses to start when its own address is this domain or a name under it.
 2. Point the domain's name servers at DigitalOcean at your registrar.
 3. In DigitalOcean, open Networking, then Domains, and add `example.com`.
 
@@ -38,9 +39,23 @@ HATCHYARD_WORKSPACE_DOMAIN=example.com
 HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE=/path/to/token-file
 ```
 
+Set both or neither: with only one of them set, the console refuses to start
+and says so.
+
 Restart the console. Open Admin, then Health. The card "Workspace names"
-should say "On". If the token is wrong or cannot see the domain, the console
-says so at startup and names stay off. Everything else keeps working.
+should say "On". If the token is wrong or cannot see the domain, Health says
+so and names stay off. If DigitalOcean could not be reached just then, the
+console checks again every few minutes and turns names on by itself once the
+check passes.
+
+While names are set up but off, the console takes no new orders: a new
+workspace would get an IP address instead of its name. The order form says
+so. Everything else keeps working.
+
+Do not change `HATCHYARD_WORKSPACE_DOMAIN` while workspaces have names under
+the old domain. The console removes each record only under the domain it was
+made in, so it keeps those workspaces' servers and says why. Set the domain
+back, or remove the records by hand.
 
 ## 4. What customers see
 
@@ -50,7 +65,8 @@ says so at startup and names stay off. Everything else keeps working.
   does not end with a hyphen. Some names are kept back, such as `www`, `api`
   and `admin`.
 - Names are unique. A deleted name is held for 30 days before anyone else can
-  take it.
+  take it. A name whose order failed before its records were made is free
+  again as soon as that order is deleted.
 - On first boot the workspace waits on a "naming" step while the console
   creates two records: `acme.example.com` and `*.acme.example.com`. Both
   point to the workspace's server. No IP address is shown to the customer.
