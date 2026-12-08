@@ -1,7 +1,7 @@
 recipe: 1
 name: immich-postgres
 version: "14"
-revision: 1
+revision: 2
 title: PostgreSQL for Immich
 summary: The PostgreSQL database Immich publishes for itself, with the VectorChord and pgvecto.rs vector search extensions. Not reachable from the internet.
 headline: The private database behind your photo library
@@ -20,10 +20,13 @@ run:
   ports:
     - { name: postgres, port: 5432 }
   volumes:
-    # The entrypoint makes its cluster in a folder named after the major
-    # version below this one, so lost+found at the volume root is fine.
     - { name: data, path: /var/lib/postgresql/data, size: "${size.storage}" }
   env:
+    # A subfolder, as for the postgres recipe: initdb must own and chmod
+    # its folder, and the volume root belongs to root (and may hold
+    # lost+found). At the root, initdb stopped with "could not change
+    # permissions of directory" (smoke run of 2026-12-08).
+    PGDATA: /var/lib/postgresql/data/pgdata
     POSTGRES_USER: ${config.user}
     POSTGRES_DB: ${config.database}
     POSTGRES_INITDB_ARGS: "--data-checksums"
