@@ -20,9 +20,11 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
     `*.example.com`, which covers all of them. If you will run the [demo](demo.md),
     its sample site needs `site.example.com` too; a wildcard covers it. Make the records first; the
     certificates can only be issued once the names point at the box.
-  - **No domain at all.** Use the box's IP address with `sslip.io`, a free
-    service that turns `<ip>.sslip.io` into that IP. Pass
-    `--domain 203.0.113.10.sslip.io` and the gateway is at
+  - **No domain at all.** Pass the box's IP address, `--domain 203.0.113.10`.
+    Hatchyard routes each tool by name, and an IP has no names under it, so
+    `up` uses `203.0.113.10.sslip.io` instead: `sslip.io` is a free service
+    that answers `<ip>.sslip.io` with that IP. (Passing
+    `--domain 203.0.113.10.sslip.io` yourself does the same.) The gateway is at
     `yard.203.0.113.10.sslip.io`, Gitea at `gitea.203.0.113.10.sslip.io`, and
     so on. Certificates work the same way. This was tested end to end.
 - Kubernetes 1.30 or newer (k3s installed by Hatchyard already is). This only

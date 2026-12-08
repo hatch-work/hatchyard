@@ -127,7 +127,7 @@ func TestValidateDomain(t *testing.T) {
 		t.Fatalf("test setup: len = %d", len(long))
 	}
 	ok := []string{"yard.example.com", "a-b.example.co.uk"}
-	bad := []string{"", "localhost", "exa mple.com", `ex"ample.com`, "example.com.", "-a.example.com", "a..b.com", "x{{.}}.com", long, "a.com\nb: c"}
+	bad := []string{"", "2001:db8::1", "localhost", "exa mple.com", `ex"ample.com`, "example.com.", "-a.example.com", "a..b.com", "x{{.}}.com", long, "a.com\nb: c"}
 	for _, s := range ok {
 		if err := ValidateDomain(s); err != nil {
 			t.Errorf("%q: unexpected error %v", s, err)
@@ -256,5 +256,26 @@ func TestInstallIDRoundTrip(t *testing.T) {
 	raw, _ = os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
 	if strings.Contains(string(raw), "installID") {
 		t.Fatalf("empty id was written: %q", raw)
+	}
+}
+
+func TestIPDomain(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.10":     "203.0.113.10.sslip.io",
+		"2001:db8::1":      "2001-db8--1.sslip.io",
+		"::ffff:192.0.2.1": "192.0.2.1.sslip.io",
+	} {
+		got, ok := IPDomain(in)
+		if !ok || got != want {
+			t.Errorf("IPDomain(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+		if err := ValidateDomain(got); err != nil {
+			t.Errorf("%q: the sslip.io name is refused: %v", got, err)
+		}
+	}
+	for _, in := range []string{"example.com", "203.0.113.10.sslip.io", "", "203.0.113"} {
+		if d, ok := IPDomain(in); ok {
+			t.Errorf("IPDomain(%q) = %q; want not an IP", in, d)
+		}
 	}
 }

@@ -199,3 +199,24 @@ A refused order is audited and logged.
 - The domain for the hosted console. Until hatchyard.dev exists, it runs on the container host's generated URL.
 - Customers can bring their own box or order one (§2.5). Either way, the console only ever sees a gateway URL and a key.
 - Pricing and billing: not in scope.
+
+## 7. Future work: the hosted service as a sign-in broker
+
+Owner decision, 2026-12-09. Self-hosted servers may run with no domain:
+`hatchyard up --domain <ip>` uses `<ip>.sslip.io`, which gives the tools
+names and real certificates. Hosted servers keep the domains-only rule.
+
+Connecting a tool such as GitHub by sign-in (OAuth) needs a fixed, public
+redirect address and an app registered with the provider. A self-hoster on an
+IP has neither. Later, the hosted service may act **only** as a sign-in
+broker for them:
+
+- It holds the provider app registrations and receives the redirect.
+- It passes the resulting token straight to the self-hosted gateway, sealed
+  to that gateway, and keeps no copy.
+- It sees no other data from the self-hosted server and runs nothing there.
+
+Not built. Open points: how a self-hosted gateway proves who it is to the
+broker without an account, how a token is refreshed with no copy held, and
+what a self-hoster does when the broker is down (pasting a token by hand stays
+possible).

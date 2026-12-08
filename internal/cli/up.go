@@ -79,7 +79,7 @@ const errNoRecordAdvice = "The operator key cannot be recovered; on a machine th
 
 func runUp(args []string, io IO) int {
 	fs := newFlagSet("up", io)
-	domain := fs.String("domain", "", "your domain; the gateway will answer at yard.<domain> (required)")
+	domain := fs.String("domain", "", "your domain, or the server's IP address if you have none; the gateway will answer at yard.<domain> (required)")
 	email := fs.String("email", "", "your email, for Let's Encrypt certificates and scan alerts (required)")
 	kubeconfig := fs.String("kubeconfig", "", "use the existing cluster in this kubeconfig file instead of installing k3s")
 	ingressClass := fs.String("ingress-class", bundles.DefaultIngressClass, "the cluster's ingress class")
@@ -96,6 +96,12 @@ func runUp(args []string, io IO) int {
 	// 1. Check everything that needs no cluster first.
 	if *domain == "" || *email == "" {
 		return fail2(io, "up needs --domain and --email, for example: hatchyard up --domain example.com --email you@example.com")
+	}
+	// A server with no domain: its IP address works through sslip.io, which
+	// gives it names and real certificates.
+	if d, ok := config.IPDomain(*domain); ok {
+		fmt.Fprintf(io.Stdout, "%s is an IP address, so Hatchyard uses %s: names under it point at this server, and certificates are issued for them as for any domain.\n", *domain, d)
+		*domain = d
 	}
 	if err := config.ValidateDomain(*domain); err != nil {
 		return fail2(io, "--domain: "+err.Error())

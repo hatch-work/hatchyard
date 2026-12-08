@@ -14,7 +14,7 @@ On a fresh Ubuntu 24.04 server with ports 80 and 443 open:
 curl -fsSL https://hatchyard.dev/install.sh | sh -s -- --domain example.com --email you@example.com
 ```
 
-That downloads the latest release, checks it, and runs `hatchyard up`. `up` installs Kubernetes (k3s) on the box, or uses your cluster if you pass `--kubeconfig`, then puts in the gateway and the tools you choose. No domain? Use `--domain <your-ip>.sslip.io`.
+That downloads the latest release, checks it, and runs `hatchyard up`. `up` installs Kubernetes (k3s) on the box, or uses your cluster if you pass `--kubeconfig`, then puts in the gateway and the tools you choose. No domain? Pass the server's IP address, `--domain 203.0.113.10`, and Hatchyard uses `203.0.113.10.sslip.io`.
 
 The full guide, including how to check a release's signature: [Install Hatchyard](docs/install.md). To see it all work, follow the [demo](docs/demo.md).
 

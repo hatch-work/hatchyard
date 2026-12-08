@@ -748,3 +748,17 @@ func TestUpRefusalOnK3sChangesNothing(t *testing.T) {
 		t.Fatalf("the cluster was changed: %v", f.calls)
 	}
 }
+
+// A server with no domain passes its IP address; up uses the sslip.io name
+// for it, so the tools still get names and real certificates.
+func TestUpTurnsAnIPIntoItsSslipName(t *testing.T) {
+	installFakeUp(t)
+	dir := t.TempDir()
+	code, out, errOut := run(t, upArgs(dir, "--domain", "203.0.113.10")...)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	if !strings.Contains(out, "uses 203.0.113.10.sslip.io") || !strings.Contains(out, "https://yard.203.0.113.10.sslip.io") {
+		t.Fatalf("stdout:\n%s", out)
+	}
+}

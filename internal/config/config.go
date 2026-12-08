@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -167,8 +168,25 @@ func LoadPolicy(path string) (*Policy, error) {
 	return p, nil
 }
 
+// IPDomain turns a bare IP address into the sslip.io name that points at
+// it, so a server with no domain still gets names for its tools and real
+// certificates: 203.0.113.10 becomes 203.0.113.10.sslip.io. Hatchyard routes
+// by name (yard., gitea., one per app), and a bare IP has no names under it.
+// ok is false when s is not an IP address.
+func IPDomain(s string) (domain string, ok bool) {
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return "", false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String() + ".sslip.io", true
+	}
+	// sslip.io writes an IPv6 address with dashes for colons.
+	return strings.ReplaceAll(ip.String(), ":", "-") + ".sslip.io", true
+}
+
 // ValidateDomain accepts a lower-case RFC 1123 hostname with at least two
-// labels.
+// labels. up turns a bare IP address into its sslip.io name first (IPDomain).
 func ValidateDomain(s string) error {
 	if s == "" {
 		return errors.New("the domain is empty")
