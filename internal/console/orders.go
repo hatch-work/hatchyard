@@ -306,7 +306,9 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Names are set up but their check failed: a new workspace would get a
 	// bare IP address, so nothing is ordered until the sweep turns them on.
-	if s.namesConfiguredButOff() {
+	// Decided from the one domain read above, so the sweep turning names on
+	// in between can't let an order through with no name.
+	if s.provision.Names != nil && domain == "" {
 		again(http.StatusServiceUnavailable, namesDownOrdering)
 		return
 	}
