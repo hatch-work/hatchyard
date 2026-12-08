@@ -162,3 +162,31 @@ func TestTemplatePageDrawsPreview(t *testing.T) {
 		t.Error("a recipe page draws a stack preview")
 	}
 }
+
+// An app stack builds nothing from source: each component is a ready-made
+// app, so each must be its own box on the map, with the services its recipe
+// brings along, instead of the map showing only the gateway.
+func TestTemplatePreviewAppStack(t *testing.T) {
+	e := newInstallEnv(t)
+	for _, name := range []string{"marketing-kit", "ad-studio", "automation-hub", "private-ai-workspace"} {
+		tpl := e.srv.tmpls[name]
+		if tpl == nil {
+			t.Fatalf("the %s template is not shipped", name)
+		}
+		m := templatePreview(tpl, e.srv.recipes, map[string]bool{}, true, previewCounts)
+		for _, c := range tpl.Components {
+			rec := e.srv.recipes[c.Recipe]
+			if rec == nil {
+				t.Fatalf("%s: recipe %s not shipped", name, c.Recipe)
+			}
+			n := nodeNamed(m, shorten(rec.Title))
+			if n == nil || n.Kind != "app" {
+				t.Errorf("%s: no app box for %s (%s): %+v", name, c.Name, rec.Title, n)
+				continue
+			}
+			if n.State != "will be created" {
+				t.Errorf("%s: %s state %q", name, rec.Title, n.State)
+			}
+		}
+	}
+}

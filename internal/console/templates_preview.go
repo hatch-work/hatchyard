@@ -44,8 +44,18 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 		}
 		in.Bundles = append(in.Bundles, gateway.Bundle{Name: "apps", Tools: make([]gateway.Tool, n)})
 	}
+	if t.AppStack() {
+		// Nothing is built from source: each component is a ready-made app,
+		// drawn as the Stack map draws one installed from its recipe.
+		for _, c := range t.Components {
+			in.Apps = append(in.Apps, stackAppPreview(c, all))
+		}
+	}
 	var deps []mapDepIn
 	for _, c := range t.Components {
+		if t.AppStack() {
+			break
+		}
 		if c.Built() {
 			continue
 		}
@@ -106,6 +116,33 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 		mapCut(title, 60), plural(platforms, "platform tool", "platform tools"), plural(apps, "app", "apps"), plural(services, "service it brings along", "services they bring along"))
 	m.Bare = true
 	return m
+}
+
+// stackAppPreview is one app of an app stack as the map draws it: its
+// recipe's title, its public hosts, and the services its recipe brings along.
+// Its services are keyed by the component, so two apps keep their own.
+func stackAppPreview(c templates.Component, all map[string]*recipes.Recipe) mapAppIn {
+	title := c.Recipe
+	rec := all[c.Recipe]
+	if rec != nil && rec.Title != "" {
+		title = rec.Title
+	}
+	a := mapAppIn{App: gateway.App{Name: shorten(title), Recipe: c.Recipe, State: "new"}, Title: shorten(title)}
+	if rec == nil {
+		return a
+	}
+	a.Public = len(rec.Hosts) > 0
+	for _, h := range rec.Hosts {
+		a.Prefixes = append(a.Prefixes, h.Prefix)
+	}
+	for _, q := range rec.Requires {
+		qt := q.Recipe
+		if qr := all[q.Recipe]; qr != nil && qr.Title != "" {
+			qt = qr.Title
+		}
+		a.Deps = append(a.Deps, mapDepIn{As: c.Name + "-" + q.As, Title: qt})
+	}
+	return a
 }
 
 // templatePreviewFor reads what the stack already has and draws t's preview.
