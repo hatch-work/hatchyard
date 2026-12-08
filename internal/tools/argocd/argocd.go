@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -442,7 +443,12 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		a.Namespace = dst.Spec.Destination.Namespace
 	}
 	if !syncing {
-		if _, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false}); err != nil {
+		// A sync ArgoCD started by itself after the read above (automatic
+		// sync, right after app_create or a push) refuses this one with
+		// "another operation is already in progress". That sync applies the
+		// same repository, so it is waited for, not reported as a failure
+		// (the nightly live test of 2026-12-08).
+		if _, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false}); err != nil && !operationRunning(err) {
 			return nil, err
 		}
 	}
@@ -489,6 +495,14 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		case <-time.After(poll):
 		}
 	}
+}
+
+// operationRunning reports whether ArgoCD refused a sync because another
+// operation on the application is still running.
+func operationRunning(err error) bool {
+	var ue *gateway.UpstreamError
+	return errors.As(err, &ue) && ue.Status >= 400 && ue.Status < 500 &&
+		strings.Contains(ue.Body, "another operation is already in progress")
 }
 
 func orUnknown(s string) string {

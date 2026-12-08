@@ -120,14 +120,18 @@ func (s *sweep) argoReads(ctx context.Context) string {
 // override "<registry>/yard/<repo>=<ref by digest>" on the application's
 // source (bundles/jenkins/image/build/build.sh, deploy). That override is
 // what runs only once ArgoCD has synced it, so the application must say
-// Synced and Healthy.
+// Synced and Healthy. Either way the image is pinned by digest, so the
+// throwaway application runs exactly what the site runs.
 func siteImage(app map[string]any) (string, error) {
 	want := "/yard/" + siteRepo
 	status, _ := app["status"].(map[string]any)
 	summary, _ := status["summary"].(map[string]any)
 	images, _ := summary["images"].([]any)
 	for _, im := range images {
-		if s, _ := im.(string); strings.Contains(s, want) {
+		// Only an image pinned by digest: the pods ArgoCD saw may include
+		// one still trying to pull yard/site:latest, from the sync before
+		// the first build set the override, and that image does not exist.
+		if s, _ := im.(string); strings.Contains(s, want) && strings.Contains(s, "@sha256:") {
 			return s, nil
 		}
 	}
@@ -172,6 +176,8 @@ func TestSiteImage(t *testing.T) {
 	}{
 		{"from the pods", app([]any{"docker.io/library/busybox:1", ref}, nil, "OutOfSync", "Progressing"), ref},
 		{"from the override", app([]any{}, override, "Synced", "Healthy"), ref},
+		{"pods by digest only", app([]any{"registry.example.test/yard/site:latest", ref}, nil, "OutOfSync", "Progressing"), ref},
+		{"a pod by tag, then the override", app([]any{"registry.example.test/yard/site:latest"}, override, "Synced", "Healthy"), ref},
 		{"override not synced", app([]any{}, override, "OutOfSync", "Healthy"), ""},
 		{"override not healthy", app([]any{}, override, "Synced", "Degraded"), ""},
 		{"override by tag only", app([]any{}, []any{"registry.example.test/yard/site=registry.example.test/yard/site:abc"}, "Synced", "Healthy"), ""},

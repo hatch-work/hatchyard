@@ -213,6 +213,52 @@ func TestDeployAndWaitDoesNotSyncAgainWhileASyncIsRunning(t *testing.T) {
 	}
 }
 
+// ArgoCD's automatic sync may start between deploy_and_wait's read and its
+// sync request; the refusal it then answers means "wait", not "failed".
+func TestDeployAndWaitWaitsForASyncThatStartedFirst(t *testing.T) {
+	var mu sync.Mutex
+	gets, syncs := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == "POST" {
+			syncs++
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"another operation is already in progress","code":9,"message":"another operation is already in progress"}`))
+			return
+		}
+		gets++
+		if gets == 1 { // the read before the sync: nothing running yet
+			w.Write([]byte(`{"status":{"health":{"status":"Missing"},"sync":{"status":"OutOfSync"}}}`))
+			return
+		}
+		if gets < 4 {
+			w.Write([]byte(`{"status":{"operationState":{"phase":"Running"},"health":{"status":"Progressing"},"sync":{"status":"OutOfSync"}}}`))
+			return
+		}
+		w.Write([]byte(`{"status":{"operationState":{"phase":"Succeeded"},"health":{"status":"Healthy"},"sync":{"status":"Synced","revision":"abc"}}}`))
+	}))
+	defer srv.Close()
+	out, err := deploy(t, srv, `{"name":"site","timeout_seconds":5}`, 5*time.Second)
+	if err != nil || out["state"] != "healthy" || syncs != 1 {
+		t.Fatalf("out=%v err=%v syncs=%d", out, err, syncs)
+	}
+
+	// Any other refusal of the sync is still the caller's error.
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"application spec is invalid","code":3}`))
+			return
+		}
+		w.Write([]byte(`{"status":{"health":{"status":"Missing"},"sync":{"status":"OutOfSync"}}}`))
+	}))
+	defer srv2.Close()
+	if _, err := deploy(t, srv2, `{"name":"site","timeout_seconds":1}`, 5*time.Second); err == nil {
+		t.Fatal("a sync refused for another reason was taken as running")
+	}
+}
+
 func TestDeployAndWaitValidatesArguments(t *testing.T) {
 	_, srv := newFake(t, 1)
 	for _, args := range []string{`{}`, `{"name":"Bad Name"}`, `{"name":"../site"}`, `{"name":"nope"}`} {

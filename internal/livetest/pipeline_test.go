@@ -293,7 +293,15 @@ func logApp(t *testing.T, ai *aiClient, name string) {
 	status, _ := out["status"].(map[string]any)
 	health, _ := status["health"].(map[string]any)
 	syncSt, _ := status["sync"].(map[string]any)
-	t.Logf("---- application %s: health %v, sync %v", name, health["status"], syncSt["status"])
+	t.Logf("---- application %s: health %v, sync %v at %.12v", name, health["status"], syncSt["status"], syncSt["revision"])
+	spec, _ := out["spec"].(map[string]any)
+	if src, _ := spec["source"].(map[string]any); src != nil {
+		kz, _ := src["kustomize"].(map[string]any)
+		t.Logf("source: %v, path %v, revision %v, image overrides %v", redact(fmt.Sprint(src["repoURL"])), src["path"], src["targetRevision"], kz["images"])
+	}
+	if sum, _ := status["summary"].(map[string]any); sum != nil {
+		t.Logf("images ArgoCD saw: %v", sum["images"])
+	}
 	if conds, _ := status["conditions"].([]any); len(conds) > 0 {
 		for _, c := range conds {
 			m, _ := c.(map[string]any)
@@ -301,14 +309,21 @@ func logApp(t *testing.T, ai *aiClient, name string) {
 		}
 	}
 	if op, _ := status["operationState"].(map[string]any); op != nil {
-		t.Logf("last operation: %v: %v", op["phase"], redact(fmt.Sprint(op["message"])))
+		by := "by hand"
+		if o, _ := op["operation"].(map[string]any); o != nil {
+			if in, _ := o["initiatedBy"].(map[string]any); in != nil && in["automated"] == true {
+				by = "by automatic sync"
+			}
+		}
+		res, _ := op["syncResult"].(map[string]any)
+		t.Logf("last operation: %v (%s, started %v, revision %.12v): %v", op["phase"], by, op["startedAt"], res["revision"], redact(fmt.Sprint(op["message"])))
 	}
 	res, _ := status["resources"].([]any)
 	for _, r := range res {
 		m, _ := r.(map[string]any)
 		h, _ := m["health"].(map[string]any)
-		if h != nil && h["status"] != "Healthy" {
-			t.Logf("resource %v/%v: %v %v", m["kind"], m["name"], h["status"], redact(fmt.Sprint(h["message"])))
+		if (h != nil && h["status"] != "Healthy") || (m["status"] != nil && m["status"] != "Synced") {
+			t.Logf("resource %v/%v: sync %v, health %v %v", m["kind"], m["name"], m["status"], h["status"], redact(fmt.Sprint(h["message"])))
 		}
 	}
 }
