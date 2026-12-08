@@ -94,7 +94,9 @@ func TestCatalogBumpDryRunThenWrite(t *testing.T) {
 		"Released ",
 		"https://github.com/example/demo/releases/tag/v1.1.0",
 		"recipes/demo/recipe.yaml: docker.io/example/demo 1.0.0@sha256:aaaaaaaaaaaa -> 1.1.0@sha256:bbbbbbbbbbbb",
-		"1 would be updated. Cooling-off: 3 days.",
+		"1 would be updated. Cooling-off: 7 days (2 days for a security fix).",
+		"(10 days old): https://github.com/example/demo/releases/tag/v1.1.0.",
+		"Cooling-off for this entry: 7 days.",
 		"Nothing was written (--dry-run).",
 	} {
 		if !strings.Contains(out, want) {
@@ -151,6 +153,9 @@ func TestCatalogBumpUsage(t *testing.T) {
 	}
 	if code, _, errOut := run(t, "catalog", "bump", "--cooling-off", "-1h"); code != 2 || !strings.Contains(errOut, "cannot be negative") {
 		t.Errorf("negative: %d %s", code, errOut)
+	}
+	if code, _, errOut := run(t, "catalog", "bump", "--security-cooling-off", "0"); code != 2 || !strings.Contains(errOut, "must be more than 0") {
+		t.Errorf("zero security wait: %d %s", code, errOut)
 	}
 	empty := t.TempDir()
 	if code, out, _ := run(t, "catalog", "bump", "--dir", empty); code != 0 || !strings.Contains(out, "nothing to check") {

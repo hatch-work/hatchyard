@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -202,8 +203,8 @@ func TestGitHubReleaseWaitsForTheCoolingOff(t *testing.T) {
 	f.releases["louislam/uptime-kuma"] = []map[string]any{
 		release("3.0.0", 1*time.Hour, false),          // another major: outside the 2.x pattern
 		release("2.7.0", 24*time.Hour, false),         // too new
-		release("2.6.1-beta.1", 5*24*time.Hour, true), // a pre-release
-		release("2.6.0", 5*24*time.Hour, false),       // the one
+		release("2.6.1-beta.1", 8*24*time.Hour, true), // a pre-release
+		release("2.6.0", 8*24*time.Hour, false),       // the one
 		release("2.5.13", 90*24*time.Hour, false),
 	}
 	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
@@ -220,8 +221,11 @@ func TestGitHubReleaseWaitsForTheCoolingOff(t *testing.T) {
 	if r.ReleaseURL != "https://github.com/example/app/releases/tag/2.6.0" {
 		t.Errorf("release url %q", r.ReleaseURL)
 	}
-	if len(r.Notes) == 0 || !strings.Contains(r.Notes[0], "2.7.0 came out on 2026-12-06; it waits until 2026-12-09") {
+	if len(r.Notes) == 0 || !strings.Contains(r.Notes[0], "2.7.0 came out on 2026-12-06; it waits until 2026-12-13, 7 days after its release") {
 		t.Errorf("notes %q", r.Notes)
+	}
+	if r.AgeDays == nil || *r.AgeDays != 8 || r.CoolingOff != "7 days" || r.SecurityFix {
+		t.Errorf("age %v, cooling-off %q, security %v", r.AgeDays, r.CoolingOff, r.SecurityFix)
 	}
 	got := read(t, dir, "recipes/uptime-kuma/recipe.yaml")
 	for _, want := range []string{
@@ -243,6 +247,103 @@ func TestGitHubReleaseWaitsForTheCoolingOff(t *testing.T) {
 	rs, _ = Run(context.Background(), opts)
 	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusUpdated || r.FromVersion != "2.6.0" || r.ToVersion != "2.7.0" {
 		t.Fatalf("no cooling-off: got %+v", r)
+	}
+}
+
+func TestDefaultCoolingOffIsSevenDays(t *testing.T) {
+	if DefaultCoolingOff != 7*24*time.Hour || DefaultSecurityCoolingOff != 2*24*time.Hour {
+		t.Fatalf("defaults %s and %s", DefaultCoolingOff, DefaultSecurityCoolingOff)
+	}
+	dir, f, opts := setup(t)
+	// Six days and 23 hours: one hour short of the cooling-off.
+	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 7*24*time.Hour-time.Hour, false)}
+	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	before := read(t, dir, "recipes/uptime-kuma/recipe.yaml")
+	opts.Only = []string{"uptime-kuma"}
+	rs, _ := Run(context.Background(), opts)
+	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusWaiting || r.ToVersion != "" {
+		t.Fatalf("got %+v", r)
+	}
+	if read(t, dir, "recipes/uptime-kuma/recipe.yaml") != before {
+		t.Error("a waiting entry was changed")
+	}
+	// An hour later it is due.
+	opts.Now = func() time.Time { return now.Add(time.Hour) }
+	rs, _ = Run(context.Background(), opts)
+	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusUpdated || r.ToVersion != "2.6.0" || r.AgeDays == nil || *r.AgeDays != 7 {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// withScan gives the copied uptime-kuma recipe a last scan with the given
+// counts, as CI writes it.
+func withScan(t *testing.T, dir string, critical, high int) {
+	t.Helper()
+	file := filepath.Join(dir, "recipes", "uptime-kuma", "recipe.yaml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`uptime-kuma:[0-9.]+@(sha256:[0-9a-f]{64})`).FindStringSubmatch(string(data))
+	if m == nil {
+		t.Fatal("no pinned uptime-kuma image")
+	}
+	scan := fmt.Sprintf("  scan: { scanner: trivy, date: \"2026-12-01\", digest: %q, critical: %d, high: %d, medium: 0, low: 0 }\n", m[1], critical, high)
+	s := strings.Replace(string(data), "  docs_url: https://github.com/louislam/uptime-kuma/wiki\n", "  docs_url: https://github.com/louislam/uptime-kuma/wiki\n"+scan, 1)
+	if s == string(data) {
+		t.Fatal("the uptime-kuma listing changed; update withScan")
+	}
+	if err := os.WriteFile(file, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecurityFixWaitsLessButNeverZero(t *testing.T) {
+	dir, f, opts := setup(t)
+	withScan(t, dir, 0, 2)
+	f.releases["louislam/uptime-kuma"] = []map[string]any{
+		release("2.6.1", 12*time.Hour, false),   // too new even for a fix
+		release("2.6.0", 3*24*time.Hour, false), // past the two days
+	}
+	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	opts.Only, opts.DryRun = []string{"uptime-kuma"}, true
+	rs, _ := Run(context.Background(), opts)
+	r := byName(t, rs, "uptime-kuma")
+	if r.Status != StatusUpdated || r.ToVersion != "2.6.0" || !r.SecurityFix || r.CoolingOff != "2 days" || r.AgeDays == nil || *r.AgeDays != 3 {
+		t.Fatalf("got %+v", r)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, want := range []string{"0 critical and 2 high findings", "waits 2 days instead of 7 days", "2.6.1 came out on 2026-12-07; it waits until 2026-12-09"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes lack %q:\n%s", want, notes)
+		}
+	}
+
+	// A zero security wait means the default two days, not none.
+	opts.SecurityCoolingOff = 0
+	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 12*time.Hour, false)}
+	rs, _ = Run(context.Background(), opts)
+	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusWaiting || r.CoolingOff != "2 days" {
+		t.Fatalf("zero security wait: got %+v", r)
+	}
+
+	// The security wait never makes the cooling-off longer.
+	opts.CoolingOff, opts.SecurityCoolingOff = 6*time.Hour, 48*time.Hour
+	rs, _ = Run(context.Background(), opts)
+	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusUpdated || r.SecurityFix || r.CoolingOff != "6h0m0s" {
+		t.Fatalf("short cooling-off: got %+v", r)
+	}
+}
+
+func TestCleanScanIsNoSecurityFix(t *testing.T) {
+	dir, f, opts := setup(t)
+	withScan(t, dir, 0, 0)
+	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 3*24*time.Hour, false)}
+	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	opts.Only, opts.DryRun = []string{"uptime-kuma"}, true
+	rs, _ := Run(context.Background(), opts)
+	if r := byName(t, rs, "uptime-kuma"); r.Status != StatusWaiting || r.SecurityFix || r.CoolingOff != "7 days" {
+		t.Fatalf("got %+v", r)
 	}
 }
 
@@ -380,7 +481,7 @@ func TestRegistryTagsUseTheBuildDate(t *testing.T) {
 	f.digests["library/postgres:17.13"] = digestOf("pg 17.13")
 	f.digests["library/postgres:17.14"] = digestOf("pg 17.14")
 	f.created["library/postgres:17.14"] = now.Add(-time.Hour)
-	f.created["library/postgres:17.13"] = now.Add(-5 * 24 * time.Hour)
+	f.created["library/postgres:17.13"] = now.Add(-8 * 24 * time.Hour)
 	opts.Only = []string{"postgres"}
 	rs, err := Run(context.Background(), opts)
 	if err != nil {
@@ -548,5 +649,22 @@ update:
 	got := read(t, dir, "templates/site/template.yaml")
 	if !strings.Contains(got, `version: "1.0.0"`) || !strings.Contains(got, "revision: 4\n") {
 		t.Errorf("template.yaml: the version must stay and the revision go up:\n%s", got[:80])
+	}
+}
+
+func TestBumpTakesOutTheOldScan(t *testing.T) {
+	dir, f, opts := setup(t)
+	withScan(t, dir, 1, 0)
+	f.releases["louislam/uptime-kuma"] = []map[string]any{release("2.6.0", 3*24*time.Hour, false)}
+	f.digests["louislam/uptime-kuma:2.6.0"] = digestOf("kuma 2.6.0")
+	opts.Only = []string{"uptime-kuma"}
+	rs, _ := Run(context.Background(), opts)
+	r := byName(t, rs, "uptime-kuma")
+	if r.Status != StatusUpdated || !r.SecurityFix || !strings.Contains(strings.Join(r.Notes, "\n"), "taken out of listing.scan") {
+		t.Fatalf("got %+v", r)
+	}
+	got := read(t, dir, "recipes/uptime-kuma/recipe.yaml")
+	if strings.Contains(got, "scan:") || !strings.Contains(got, "docs_url: https://github.com/louislam/uptime-kuma/wiki\n\n# Where the update bot") {
+		t.Errorf("recipe.yaml:\n%s", got)
 	}
 }

@@ -212,6 +212,65 @@ func setScalar(data []byte, value string, number bool, path ...string) ([]byte, 
 	return append(out, data[end:]...), nil
 }
 
+// dropKey removes the key at path (mapping keys from the document's root)
+// and its value, whatever their style, keeping the rest of the file as it
+// is. ok is false when the file has no such key. The value ends at the
+// first later line that is blank or indented no deeper than the key.
+func dropKey(data []byte, path ...string) (out []byte, ok bool, err error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, false, err
+	}
+	if len(doc.Content) == 0 {
+		return data, false, nil
+	}
+	n := doc.Content[0]
+	var key *yaml.Node
+	for _, k := range path {
+		if n.Kind != yaml.MappingNode {
+			return data, false, nil
+		}
+		var next *yaml.Node
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == k {
+				key, next = n.Content[i], n.Content[i+1]
+			}
+		}
+		if next == nil {
+			return data, false, nil
+		}
+		n = next
+	}
+	if key == nil || key.Column < 1 {
+		return data, false, nil
+	}
+	start := lineStart(data, key.Line)
+	if start < 0 {
+		return nil, false, fmt.Errorf("%s: line %d is past the end of the file", strings.Join(path, "."), key.Line)
+	}
+	if strings.TrimSpace(string(data[start:start+key.Column-1])) != "" {
+		return nil, false, fmt.Errorf("%s is not on a line of its own; write it in block style", strings.Join(path, "."))
+	}
+	end := start
+	first := true
+	for end < len(data) {
+		i := bytes.IndexByte(data[end:], '\n')
+		next := len(data)
+		if i >= 0 {
+			next = end + i + 1
+		}
+		line := strings.TrimRight(string(data[end:next]), "\r\n")
+		trimmed := strings.TrimLeft(line, " ")
+		if !first && (trimmed == "" || len(line)-len(trimmed) <= key.Column-1) {
+			break
+		}
+		first = false
+		end = next
+	}
+	out = append([]byte(nil), data[:start]...)
+	return append(out, data[end:]...), true, nil
+}
+
 func lineStart(data []byte, line int) int {
 	off := 0
 	for l := 1; l < line; l++ {

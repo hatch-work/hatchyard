@@ -3,7 +3,9 @@ name: catalog-bump
 # The update bot (docs/catalog-updates.md). Once a week, and when started
 # from the Actions tab, it runs `hatchyard catalog bump`: for every recipe,
 # template and bundle with an update: block it looks for an upstream release
-# at least 3 days old, and opens one pull request per entry that moved, on a
+# at least 7 days old (2 days when the pinned image's last scan has critical
+# or high findings: a security fix), and a newer one still waiting does not
+# hide it. It opens one pull request per entry that moved, on a
 # branch named catalog-bump/<name>-<version>. A possible image swap (same tag,
 # new digest) is never put in a pull request: it fails this run, so a person
 # looks at it. Nothing here ever merges a pull request; a maintainer reviews
@@ -102,8 +104,22 @@ jobs:
             git add -A
             git commit -q -m "catalog: bump $name to $version" -m "Opened by the catalog-bump workflow (docs/catalog-updates.md)."
             git push -q origin "HEAD:refs/heads/$branch"
+            # How old the release is, as upstream dates it (GitHub's
+            # published_at, or the image's build date for registry tags).
+            age="$(jq -r --arg n "$name" '[.[] | select(.name == $n and .status == "updated")][0].age_days // empty' "$RUNNER_TEMP/plan.json")"
+            cooling="$(jq -r --arg n "$name" '[.[] | select(.name == $n and .status == "updated")][0].cooling_off // empty' "$RUNNER_TEMP/plan.json")"
+            security="$(jq -r --arg n "$name" '[.[] | select(.name == $n and .status == "updated")][0].security_fix // false' "$RUNNER_TEMP/plan.json")"
             {
               echo "The update bot found a new upstream release of **$name** ($kind)."
+              echo
+              if [[ "$age" =~ ^[0-9]+$ ]]; then
+                echo "Days since the upstream release: **$age**. Cooling-off for this entry: ${cooling:-unknown}."
+              else
+                echo "The release date is not known; check how old it is before you merge."
+              fi
+              if [ "$security" = "true" ]; then
+                echo "The pinned image's last scan has critical or high findings, so this counts as a security fix and waited the shorter time."
+              fi
               echo
               echo '```'
               cat "$RUNNER_TEMP/bump.txt"

@@ -14,8 +14,18 @@ which for each entry:
 
 1. Lists the upstream releases whose tag matches `tag`, leaving out
    pre-releases and drafts.
-2. Takes the newest one that has been out for at least 3 days. A brand-new
-   release waits, so a malicious or broken release has time to be noticed.
+2. Takes the newest one that has been out for at least 7 days, measured
+   from the date upstream gives it (GitHub's publish time, or the image's
+   build date for `registry-tags`). A release whose publishing was hijacked
+   is usually caught and pulled within hours to days, so a brand-new release
+   waits. A newer release that is still waiting does not hide an older one
+   that has waited long enough: the bot proposes the older one.
+   **Security fixes wait 2 days.** When the entry's pinned image has CRITICAL
+   or HIGH findings in its last scan (`listing.scan`, the test the catalog's
+   `security_fix` uses), moving off it is a security fix, and the wait is 2
+   days. It is never zero: a hijacked release can claim to fix a hole too.
+   When the bot moves such an entry it takes the old scan out of
+   `listing.scan`; CI scans the new image on the pull request.
 3. Asks the image's registry for the digest of the new tag. It talks only to
    well-known public registries, over https, to public addresses, with size
    and time limits.
@@ -45,7 +55,8 @@ go run ./cmd/hatchyard catalog bump --dry-run
 | Flag | What it does |
 |---|---|
 | `--dry-run` | Look everything up and print what would change, but write nothing. |
-| `--cooling-off 72h` | How long a release must have been out. `0` takes the newest; use it to bump early by hand. |
+| `--cooling-off 168h` | How long a release must have been out (default 7 days). `0` takes the newest; use it to bump early by hand. |
+| `--security-cooling-off 48h` | The shorter wait for a security fix (default 2 days). It cannot be 0. |
 | `--only <name>` | Check only that entry. Repeat for more. |
 | `--dir <folder>` | The folder that holds `recipes/`, `templates/` and `bundles/`. Default: the current folder. |
 | `--json` | Print the results as JSON, for scripts. |
@@ -87,7 +98,9 @@ update:
 ## Reviewing a bump pull request
 
 The pull request shows the old and new version, the release date and link,
-each image's old and new digest, and the files that changed. Before you
+how many days the release has been out, the cooling-off that applied (and
+whether it counted as a security fix), each image's old and new digest, and
+the files that changed. Before you
 merge:
 
 1. **Read the release notes.** Follow the link. Look for breaking changes,

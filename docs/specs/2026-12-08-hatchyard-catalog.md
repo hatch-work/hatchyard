@@ -394,7 +394,7 @@ update:
 
 For each entry, daily:
 1. Find the newest upstream version that matches `tag`, skipping pre-releases.
-2. Wait until the release is 3 days old (a cooling-off period against fresh malicious releases, open question 7). A maintainer can bump earlier by hand.
+2. Wait until the release is 7 days old, by the date upstream gives it (GitHub's `published_at`, or the image's build date for registry tags): a cooling-off period against releases whose publishing was hijacked, which are usually caught and pulled within hours to days (open question 7). A newer release still cooling off never hides an older one past it: the bot proposes the newest release past the cooling-off. When the entry's pinned image has CRITICAL or HIGH findings in its last scan (the `security_fix` test of 2.4), the wait is 2 days; it is never zero. The pull request says how old the release is. A maintainer can bump earlier by hand.
 3. Resolve the new image tag to a digest with the registry resolver (exists, `templates.Registry`).
 4. Open one pull request per entry (never two at once): new `version`, new digest, `revision: 1`, the upstream release link in the description. The PR also sets `upstream.latest`.
 5. **Same tag, new digest** (upstream rebuilt the image): a PR with `revision` + 1 and the label "same version, new image". It always needs a human; it is also what an image swap looks like.
@@ -441,7 +441,7 @@ Every entry, Private included, is untrusted input that runs on someone's server.
 | **Compose or repository bombs**: YAML alias expansion, huge files, deep trees, path tricks | Caps before parsing (256 KiB compose, 50 MiB clone, 5000 files); symlinks as plain files; archives refuse links, absolute paths and `..`; 60 second timeout. |
 | **Import used to reach internal addresses** | github.com only; every dial goes through the public-address check (exists in `GitClient` and the registry client); no redirects off the host. |
 | **Image swap**: a tag moved, a registry compromised | Every image pinned by digest (exists); the agent refuses tags without a digest (exists); the bot flags "same version, new image" for a human; the nightly rescan reads the digest, not the tag. |
-| **Malicious upstream release** | 3-day cooling-off; scan and smoke on every bump; human merge; revoke with `stop`. Private apps have egress denied by default. |
+| **Malicious upstream release** | 7-day cooling-off (2 days for a security fix, never zero); scan and smoke on every bump; human merge; revoke with `stop`. Private apps have egress denied by default. |
 | **Malicious starter code** in a template | It runs only inside a kaniko build (exists), is scanned before deploy (exists), and Community starters are read by a reviewer. |
 | **Typosquats**: `postgress`, `uptime-kuma2`, a publisher named like us | CI compares each new name with every entry and wave project (edit distance 2 or less, and the same name with digits or dashes added) and blocks without a maintainer's sign-off; reserved publisher names (exists for templates, extended to recipes); a Private draft that takes a catalog name is renamed `-local`; Private entries always show the Private badge and the team. |
 | **Index tampering**: a hostile mirror, a man in the middle, an old index replayed, updates withheld | a Sigstore signature over the exact bytes, from the one publish workflow whose identity is pinned in the binary; SHA-256 per archive and icon; `serial` never goes down; `expires` after 14 days; the stack verifies again before installing. |
@@ -540,7 +540,7 @@ Still open (the spec's defaults apply until answered):
 2. **Where the index is served.** Default: GitHub Pages of `hatch-work/catalog`, plus the release assets as a mirror. Any static https host works, because the signature, not the host, carries trust.
 4. **Verified in the index.** Default: no; Verified fixes ride a Hatchyard release.
 6. **Auto-merge.** Default: no for v1.
-7. **Cooling-off.** Default: 3 days.
+7. **Cooling-off.** Default: 7 days; 2 days when the update is a security fix (6.1).
 8. **Private egress.** Default: none, or the whole internet; hostname allowlists later.
 11. **GPU.** Default: CPU-only entries for now.
 12. **awesome-selfhosted.** Default: use its data with credit.

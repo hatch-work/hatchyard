@@ -33,6 +33,7 @@ func catalogBump(args []string, io IO) int {
 	fs := newFlagSet("catalog bump", io)
 	dir := fs.String("dir", ".", "the folder that holds recipes/, templates/ and bundles/")
 	cooling := fs.Duration("cooling-off", bump.DefaultCoolingOff, "how long a release must have been out before it is proposed; 0 takes the newest")
+	security := fs.Duration("security-cooling-off", bump.DefaultSecurityCoolingOff, "the shorter wait when the pinned image's last scan has critical or high findings; never 0")
 	dry := fs.Bool("dry-run", false, "look everything up and print what would change, but write nothing")
 	asJSON := fs.Bool("json", false, "print the results as JSON, for scripts such as the catalog-bump workflow")
 	var only stringList
@@ -47,11 +48,15 @@ func catalogBump(args []string, io IO) int {
 	if *cooling < 0 {
 		return fail2(io, "--cooling-off cannot be negative")
 	}
+	if *security <= 0 {
+		return fail2(io, "--security-cooling-off must be more than 0: a release that says it fixes a hole still waits, since a hijacked release can say that too. To bump by hand at once, use --cooling-off 0")
+	}
 	opts := catalogBumpOptions(bump.Options{
-		Dir:        *dir,
-		CoolingOff: *cooling,
-		Only:       only,
-		DryRun:     *dry,
+		Dir:                *dir,
+		CoolingOff:         *cooling,
+		SecurityCoolingOff: *security,
+		Only:               only,
+		DryRun:             *dry,
 		// GITHUB_TOKEN only raises GitHub's rate limit; the lookups need
 		// no rights. It is sent to api.github.com and nowhere else.
 		GitHub: bump.GitHub{Token: os.Getenv("GITHUB_TOKEN")},
@@ -72,7 +77,7 @@ func catalogBump(args []string, io IO) int {
 			return fail(io, err)
 		}
 	} else {
-		printBump(io, results, *dry, *cooling)
+		printBump(io, results, *dry, *cooling, *security)
 	}
 	for _, r := range results {
 		if r.Status == bump.StatusFailed || r.Status == bump.StatusSwap {
@@ -84,7 +89,7 @@ func catalogBump(args []string, io IO) int {
 
 // printBump writes the plain summary: one paragraph per entry, then the
 // counts.
-func printBump(io IO, results []bump.Result, dry bool, cooling time.Duration) {
+func printBump(io IO, results []bump.Result, dry bool, cooling, security time.Duration) {
 	w := io.Stdout
 	if len(results) == 0 {
 		fmt.Fprintln(w, "No recipe, template or bundle here has an update: block, so there is nothing to check.")
@@ -111,11 +116,18 @@ func printBump(io IO, results []bump.Result, dry bool, cooling time.Duration) {
 			if r.Released != nil {
 				// registry-tags has no release page; its date is the
 				// image's build date.
-				line := "  Image built " + r.Released.Format("2006-01-02")
+				line := "  Image built " + r.Released.Format("2006-01-02") + age(r.AgeDays)
 				if r.ReleaseURL != "" {
-					line = "  Released " + r.Released.Format("2006-01-02") + ": " + r.ReleaseURL
+					line = "  Released " + r.Released.Format("2006-01-02") + age(r.AgeDays) + ": " + r.ReleaseURL
 				}
 				fmt.Fprintln(w, line+".")
+			}
+			if r.CoolingOff != "" {
+				why := ""
+				if r.SecurityFix {
+					why = ", the shorter wait for a security fix"
+				}
+				fmt.Fprintf(w, "  Cooling-off for this entry: %s%s.\n", r.CoolingOff, why)
 			}
 			for _, im := range r.Images {
 				fmt.Fprintf(w, "  %s: %s %s@%s -> %s@%s\n", im.File, im.Image, im.FromTag, short(im.FromDigest), im.ToTag, short(im.ToDigest))
@@ -155,7 +167,11 @@ func printBump(io IO, results []bump.Result, dry bool, cooling time.Duration) {
 			parts = append(parts, fmt.Sprintf("%d %s", n, words))
 		}
 	}
-	fmt.Fprintf(w, "\n%s. Cooling-off: %s.\n", strings.Join(parts, ", "), coolingWords(cooling))
+	words := coolingWords(cooling)
+	if cooling > security {
+		words += fmt.Sprintf(" (%s for a security fix)", coolingWords(security))
+	}
+	fmt.Fprintf(w, "\n%s. Cooling-off: %s.\n", strings.Join(parts, ", "), words)
 	if dry && counts[bump.StatusUpdated] > 0 {
 		fmt.Fprintln(w, "Nothing was written (--dry-run).")
 	}
@@ -176,6 +192,19 @@ func coolingWords(d time.Duration) string {
 		return fmt.Sprintf("%d days", n)
 	}
 	return d.String()
+}
+
+// age is " (N days old)" for a release, or "" when its date is not known.
+func age(days *int) string {
+	switch {
+	case days == nil:
+		return ""
+	case *days == 0:
+		return " (less than a day old)"
+	case *days == 1:
+		return " (1 day old)"
+	}
+	return fmt.Sprintf(" (%d days old)", *days)
 }
 
 // short is a digest cut to sha256: and 12 hex characters, for the summary.

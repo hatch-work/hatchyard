@@ -83,3 +83,22 @@ func TestMentions(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+func TestDropKeyRemovesOneKeyInAnyStyle(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"flow", "listing:\n  icon: i.svg\n  scan: { scanner: trivy, high: 2 }\n  docs_url: x\n\n# next\nupdate: 1\n",
+			"listing:\n  icon: i.svg\n  docs_url: x\n\n# next\nupdate: 1\n"},
+		{"block, last", "listing:\n  icon: i.svg\n  scan:\n    scanner: trivy\n    high: 2\n# next\nupdate: 1\n",
+			"listing:\n  icon: i.svg\n# next\nupdate: 1\n"},
+		{"block, then blank", "listing:\n  icon: i.svg\n  scan:\n    high: 2\n\nupdate: 1\n", "listing:\n  icon: i.svg\n\nupdate: 1\n"},
+	} {
+		out, ok, err := dropKey([]byte(c.in), "listing", "scan")
+		if err != nil || !ok || string(out) != c.want {
+			t.Errorf("%s: ok %v err %v\ngot\n%s\nwant\n%s", c.name, ok, err, out, c.want)
+		}
+	}
+	in := "listing:\n  icon: i.svg\n"
+	if out, ok, err := dropKey([]byte(in), "listing", "scan"); err != nil || ok || string(out) != in {
+		t.Errorf("no scan: %v %v %q", ok, err, out)
+	}
+}

@@ -1,7 +1,9 @@
 // Package bump is the update bot behind hatchyard catalog bump (catalog
 // spec section 6.1, docs/catalog-updates.md). For every recipe, template
 // and bundle with an update: block it finds the newest upstream release
-// that has been out for the cooling-off period, resolves the new image
+// that has been out for the cooling-off period (shorter, never zero, when
+// the entry's pinned image has known CRITICAL or HIGH findings: the update
+// is then a security fix), resolves the new image
 // digests from the registry, and writes the new version and digests with
 // revision 1. An image whose tag now points at another digest, with no new
 // release, is reported as a possible image swap and left alone for a
@@ -27,14 +29,24 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/upstream"
 )
 
 // DefaultCoolingOff is how long a release must have been out before the
-// bot proposes it: time for a malicious or broken release to be noticed.
-const DefaultCoolingOff = 72 * time.Hour
+// bot proposes it: time for a release whose publishing was hijacked, or
+// that is broken, to be noticed and pulled upstream. That usually takes
+// hours to days.
+const DefaultCoolingOff = 7 * 24 * time.Hour
+
+// DefaultSecurityCoolingOff is the shorter wait for a security fix: the
+// entry's pinned image has CRITICAL or HIGH findings in its last scan, the
+// test the catalog's security_fix uses (catalog spec 2.4). Staying on a
+// known hole has a cost too, but a fix still waits: a hijacked release can
+// call itself a security fix.
+const DefaultSecurityCoolingOff = 2 * 24 * time.Hour
 
 // maxDateLookups caps how many tags the bot asks a registry the build date
 // of, newest first, for one entry.
@@ -58,6 +70,10 @@ type Options struct {
 	Dir string
 	// CoolingOff is how old a release must be; 0 takes the newest.
 	CoolingOff time.Duration
+	// SecurityCoolingOff is how old a release must be when the update is
+	// a security fix (see DefaultSecurityCoolingOff). It is never more than
+	// CoolingOff; 0 or less means DefaultSecurityCoolingOff.
+	SecurityCoolingOff time.Duration
 	// Only, when set, limits the run to entries with these names.
 	Only []string
 	// DryRun looks everything up but writes nothing.
@@ -82,18 +98,27 @@ type ImageChange struct {
 
 // Result is what happened to one entry.
 type Result struct {
-	Kind         string        `json:"kind"`
-	Name         string        `json:"name"`
-	Status       string        `json:"status"`
-	FromVersion  string        `json:"from_version"`
-	ToVersion    string        `json:"to_version,omitempty"`
-	FromRevision int           `json:"from_revision"`
-	ToRevision   int           `json:"to_revision,omitempty"`
-	Released     *time.Time    `json:"released,omitempty"`
-	ReleaseURL   string        `json:"release_url,omitempty"`
-	Images       []ImageChange `json:"images,omitempty"`
-	FromChart    string        `json:"from_chart,omitempty"`
-	ToChart      string        `json:"to_chart,omitempty"`
+	Kind         string     `json:"kind"`
+	Name         string     `json:"name"`
+	Status       string     `json:"status"`
+	FromVersion  string     `json:"from_version"`
+	ToVersion    string     `json:"to_version,omitempty"`
+	FromRevision int        `json:"from_revision"`
+	ToRevision   int        `json:"to_revision,omitempty"`
+	Released     *time.Time `json:"released,omitempty"`
+	// AgeDays is how many whole days the chosen release had been out when
+	// the bot looked, from Released.
+	AgeDays *int `json:"age_days,omitempty"`
+	// SecurityFix says the entry's pinned image has CRITICAL or HIGH
+	// findings in its last scan, so the shorter security cooling-off
+	// applied.
+	SecurityFix bool `json:"security_fix,omitempty"`
+	// CoolingOff is the wait that applied to this entry, such as "7 days".
+	CoolingOff string        `json:"cooling_off,omitempty"`
+	ReleaseURL string        `json:"release_url,omitempty"`
+	Images     []ImageChange `json:"images,omitempty"`
+	FromChart  string        `json:"from_chart,omitempty"`
+	ToChart    string        `json:"to_chart,omitempty"`
 	// Files are the changed files, relative to Dir, with / separators.
 	Files []string `json:"files,omitempty"`
 	// Notes are plain sentences for the person reading the summary.
@@ -118,6 +143,9 @@ type entry struct {
 	update     *upstream.Update
 	targets    []target
 	helm       *bundles.HelmSpec
+	// scan is the last scan of the pinned image, from the manifest's
+	// listing.scan; nil when it has none.
+	scan *listing.Scan
 }
 
 // candidate is one upstream version.
@@ -225,6 +253,9 @@ func parseEntry(kind, file string, data []byte) (*entry, error) {
 			return nil, nil
 		}
 		e.name, e.version, e.revision, e.update = r.Name, r.Version, r.Revision, r.Update
+		if r.Listing != nil {
+			e.scan = r.Listing.Scan
+		}
 		if len(r.Update.Images) == 0 {
 			host, repo, _ := templates.SplitImage(r.Source.Image)
 			e.update = cloneUpdate(r.Update)
@@ -241,6 +272,9 @@ func parseEntry(kind, file string, data []byte) (*entry, error) {
 		// The template's own version is not upstream's: the version it
 		// runs is read from its first pinned image (see templateVersion).
 		e.name, e.revision, e.update = t.Name, t.Revision, t.Update
+		if t.Listing != nil {
+			e.scan = t.Listing.Scan
+		}
 	case kindTool:
 		m, err := bundles.Parse(rel, data)
 		if err != nil {
@@ -335,6 +369,12 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 		return fail(err)
 	}
 	now := opts.Now()
+	cooling := coolingFor(opts, e)
+	r.SecurityFix = cooling.security
+	r.CoolingOff = "none"
+	if cooling.wait > 0 {
+		r.CoolingOff = days(cooling.wait)
+	}
 	var chosen *candidate
 	var waiting *candidate
 	lookups := 0
@@ -343,7 +383,7 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 		if recipes.CompareVersions(c.parsed, current) <= 0 {
 			break
 		}
-		if opts.CoolingOff > 0 && c.date.IsZero() {
+		if cooling.wait > 0 && c.date.IsZero() {
 			if lookups == maxDateLookups {
 				break
 			}
@@ -354,11 +394,11 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 				return fail(err)
 			}
 			if !ok {
-				return fail(fmt.Errorf("the registry gives no build date for %s:%s, so the bot cannot tell whether it has been out for %s; bump it by hand, or run with --cooling-off 0", t.Image.Image, upstream.TagFor(t.digestTag, c.version), days(opts.CoolingOff)))
+				return fail(fmt.Errorf("the registry gives no build date for %s:%s, so the bot cannot tell whether it has been out for %s; bump it by hand, or run with --cooling-off 0", t.Image.Image, upstream.TagFor(t.digestTag, c.version), days(cooling.wait)))
 			}
 			c.date = created
 		}
-		if opts.CoolingOff > 0 && now.Sub(c.date) < opts.CoolingOff {
+		if cooling.wait > 0 && now.Sub(c.date) < cooling.wait {
 			if waiting == nil {
 				waiting = c
 			}
@@ -367,8 +407,11 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 		chosen = c
 		break
 	}
+	if cooling.security && (chosen != nil || waiting != nil) {
+		r.Notes = append(r.Notes, fmt.Sprintf("The pinned image's last scan (%s) has %d critical and %d high findings, so a new release counts as a security fix and waits %s instead of %s.", e.scan.Date, e.scan.Critical, e.scan.High, days(cooling.wait), days(opts.CoolingOff)))
+	}
 	if waiting != nil {
-		r.Notes = append(r.Notes, fmt.Sprintf("%s came out on %s; it waits until %s, %s after its release.", waiting.version, day(waiting.date), day(waiting.date.Add(opts.CoolingOff)), days(opts.CoolingOff)))
+		r.Notes = append(r.Notes, fmt.Sprintf("%s came out on %s; it waits until %s, %s after its release.", waiting.version, day(waiting.date), day(waiting.date.Add(cooling.wait)), days(cooling.wait)))
 	}
 	if chosen == nil {
 		return checkSwap(ctx, opts, e, r, read, waiting != nil)
@@ -381,6 +424,8 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 	if !chosen.date.IsZero() {
 		d := chosen.date.UTC()
 		r.Released = &d
+		age := max(int(now.Sub(chosen.date)/(24*time.Hour)), 0)
+		r.AgeDays = &age
 	}
 	for _, t := range e.targets {
 		rel := path.Join(e.dir, t.File)
@@ -407,12 +452,12 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 		return fail(err)
 	}
 	if e.update.Chart != nil {
-		chart, wait, err := pickChart(ctx, opts, e, chosen.version)
+		chart, wait, err := pickChart(ctx, opts, e, chosen.version, cooling.wait)
 		if err != nil {
 			return fail(err)
 		}
 		if wait != "" {
-			r.Status, r.ToVersion, r.ReleaseURL, r.Released, r.Images = StatusWaiting, "", "", nil, nil
+			r.Status, r.ToVersion, r.ReleaseURL, r.Released, r.AgeDays, r.Images = StatusWaiting, "", "", nil, nil, nil
 			r.Notes = append(r.Notes, wait)
 			return r
 		}
@@ -434,6 +479,17 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 	}
 	if data, err = setScalar(data, strconv.Itoa(r.ToRevision), true, "revision"); err != nil {
 		return fail(fmt.Errorf("%s: %w", manifest, err))
+	}
+	if e.scan != nil {
+		// The scan is of the old image; the manifest's checks refuse a
+		// scan of another digest. CI scans the new one on the pull request.
+		var dropped bool
+		if data, dropped, err = dropKey(data, "listing", "scan"); err != nil {
+			return fail(fmt.Errorf("%s: %w", manifest, err))
+		}
+		if dropped {
+			r.Notes = append(r.Notes, "The last scan was of the old image, so it was taken out of listing.scan; CI scans the new image on the pull request.")
+		}
 	}
 	files[manifest] = data
 	if _, err := parseEntry(e.kind, manifest, data); err != nil {
@@ -465,6 +521,37 @@ func check(ctx context.Context, opts Options, e *entry) Result {
 	r.Files = changed
 	r.Status = StatusUpdated
 	return r
+}
+
+// cooling is the wait that applies to one entry.
+type coolOff struct {
+	wait     time.Duration
+	security bool // the shorter wait for a security fix applies
+}
+
+// coolingFor is the cooling-off for e: opts.CoolingOff, or the shorter
+// security wait when e's pinned image has CRITICAL or HIGH findings in its
+// last scan. That is the catalog's own test for security_fix (spec 2.4):
+// moving off an image with such findings fixes them, once the new image's
+// scan, which CI runs on the pull request, shows them gone. The security
+// wait is never zero; only --cooling-off 0, a maintainer bumping by hand,
+// takes the newest at once.
+func coolingFor(opts Options, e *entry) coolOff {
+	c := coolOff{wait: opts.CoolingOff}
+	if c.wait <= 0 {
+		return coolOff{}
+	}
+	if e.scan == nil || e.scan.Critical+e.scan.High == 0 {
+		return c
+	}
+	sec := opts.SecurityCoolingOff
+	if sec <= 0 {
+		sec = DefaultSecurityCoolingOff
+	}
+	if sec < c.wait {
+		c.wait, c.security = sec, true
+	}
+	return c
 }
 
 // checkSwap compares, with no newer version to move to, each pinned digest
@@ -560,7 +647,7 @@ func candidates(ctx context.Context, opts Options, e *entry, re *regexp.Regexp) 
 // pickChart is the newest chart that ships version, out for the
 // cooling-off period. wait is set, and chart empty, when there is none
 // yet.
-func pickChart(ctx context.Context, opts Options, e *entry, version string) (chart, wait string, err error) {
+func pickChart(ctx context.Context, opts Options, e *entry, version string, cooling time.Duration) (chart, wait string, err error) {
 	if e.helm == nil {
 		return "", "", fmt.Errorf("update.chart is set but the bundle has no install.helm")
 	}
@@ -578,7 +665,7 @@ func pickChart(ctx context.Context, opts Options, e *entry, version string) (cha
 		if c.AppVersion != app || !ok || strings.ContainsAny(c.Version, "-+") {
 			continue
 		}
-		if opts.CoolingOff > 0 && opts.Now().Sub(c.Created) < opts.CoolingOff {
+		if cooling > 0 && opts.Now().Sub(c.Created) < cooling {
 			young = true
 			continue
 		}
@@ -590,7 +677,7 @@ func pickChart(ctx context.Context, opts Options, e *entry, version string) (cha
 	case best != nil:
 		return best.Version, "", nil
 	case young:
-		return "", fmt.Sprintf("%s is out, but the %s chart that ships it is less than %s old; it waits.", version, e.helm.Chart, days(opts.CoolingOff)), nil
+		return "", fmt.Sprintf("%s is out, but the %s chart that ships it is less than %s old; it waits.", version, e.helm.Chart, days(cooling)), nil
 	default:
 		return "", fmt.Sprintf("%s is out, but no %s chart in %s ships app version %s yet; it waits for one.", version, e.helm.Chart, e.helm.Repo, app), nil
 	}
