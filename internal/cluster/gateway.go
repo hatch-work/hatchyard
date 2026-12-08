@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/ports"
 )
 
 // Names of the gateway's objects. The gateway (internal/cli/serve.go) and
@@ -44,10 +46,12 @@ const (
 	gatewayBootKey      = "operator-key-sha256"
 	gatewayAgentKey     = "agent-key-sha256"
 	gatewayPort         = 8080
-	gatewayUser         = 65532
-	gatewayMasterBytes  = 32
-	gatewayKeyBytes     = 32
-	gatewayKeyPrefix    = "hy_"
+	// gatewaySetupPort is the setup proxy's own listener in IP mode.
+	gatewaySetupPort   = 8081
+	gatewayUser        = 65532
+	gatewayMasterBytes = 32
+	gatewayKeyBytes    = 32
+	gatewayKeyPrefix   = "hy_"
 )
 
 // healthPoll is how often WaitHealthy asks the gateway.
@@ -61,6 +65,13 @@ const healthRequestTimeout = 10 * time.Second
 type GatewayOpts struct {
 	Domain, Image, IngressClass string
 	Policy                      []byte
+	// IP is the server's address in IP mode, with Domain empty: the
+	// gateway answers on ports of the server (internal/ports), with no
+	// Ingress and no certificates. Empty means domain mode.
+	IP string
+	// Listen is config.ListenLocal (the default) or config.ListenPublic:
+	// whether IP mode's ports open on 127.0.0.1 or on IP.
+	Listen string
 	// SentryDSN is HATCHYARD_SENTRY_DSN for the gateway: where it reports
 	// scrubbed errors. Empty means it reports nowhere.
 	SentryDSN string
@@ -87,8 +98,29 @@ func ptr[T any](v T) *T { return &v }
 
 // gatewayObjects builds the gateway's objects, the Namespace first.
 func gatewayObjects(o GatewayOpts) ([]any, error) {
-	if err := config.ValidateDomain(o.Domain); err != nil {
-		return nil, err
+	ipMode := o.IP != ""
+	if ipMode {
+		if o.Domain != "" {
+			return nil, errors.New("the gateway takes a domain or an IP address, not both")
+		}
+		ip, err := config.ValidateIP(o.IP)
+		if err != nil {
+			return nil, err
+		}
+		o.IP = ip
+		if o.Listen == "" {
+			o.Listen = config.ListenLocal
+		}
+		if err := config.ValidateListen(o.Listen); err != nil {
+			return nil, err
+		}
+	} else {
+		if o.Listen != "" {
+			return nil, errors.New("--listen is only for a server with no domain (IP mode)")
+		}
+		if err := config.ValidateDomain(o.Domain); err != nil {
+			return nil, err
+		}
 	}
 	if strings.TrimSpace(o.Image) == "" || strings.ContainsAny(o.Image, " \t\r\n") {
 		return nil, fmt.Errorf("the gateway image %q is not a valid image reference", o.Image)
@@ -213,6 +245,19 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 	if o.SentryDSN != "" {
 		container.Env = append(container.Env, corev1.EnvVar{Name: "HATCHYARD_SENTRY_DSN", Value: o.SentryDSN})
 	}
+	if ipMode {
+		// No domain, so no host names: the setup proxy gets a listener of
+		// its own, reached through its own port on the server, and the
+		// links the gateway hands out use that port's address.
+		container.Env = slices.DeleteFunc(container.Env, func(e corev1.EnvVar) bool { return e.Name == "HATCHYARD_DOMAIN" })
+		bind := config.BindIP(config.ModeIP, o.IP, o.Listen)
+		container.Env = append(container.Env,
+			corev1.EnvVar{Name: "HATCHYARD_IP", Value: o.IP},
+			corev1.EnvVar{Name: "HATCHYARD_SETUP_LISTEN", Value: fmt.Sprintf(":%d", gatewaySetupPort)},
+			corev1.EnvVar{Name: "HATCHYARD_SETUP_URL", Value: ports.DoorURL(bind, ports.SetupPort)},
+		)
+		container.Ports = append(container.Ports, corev1.ContainerPort{Name: "setup", ContainerPort: gatewaySetupPort, Protocol: corev1.ProtocolTCP})
+	}
 	podLabels := gatewayLabelSet()
 	dep := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
@@ -262,6 +307,13 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 				Name: "http", Port: 80, TargetPort: intstr.FromInt32(gatewayPort), Protocol: corev1.ProtocolTCP,
 			}},
 		},
+	}
+	if ipMode {
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+			Name: "setup", Port: gatewaySetupPort, TargetPort: intstr.FromInt32(gatewaySetupPort), Protocol: corev1.ProtocolTCP,
+		})
+		objs := []any{ns, sa, role, binding, pvc, cm, dep, svc}
+		return append(objs, portsObjects(o.Image, config.BindIP(config.ModeIP, o.IP, o.Listen))...), nil
 	}
 
 	ingMeta := objMeta(gatewayService, gatewayNamespace)
@@ -361,6 +413,11 @@ func EnsureGateway(ctx context.Context, k *Kube, o GatewayOpts) (operatorKey str
 		// The key's hash is stored, so a rerun will not show the key
 		// again. Hand it back anyway so the caller can still show it.
 		return operatorKey, created, err
+	}
+	if o.IP != "" {
+		if err := k.ensurePortTable(ctx, fixedDoors()); err != nil {
+			return operatorKey, created, err
+		}
 	}
 	return operatorKey, created, nil
 }

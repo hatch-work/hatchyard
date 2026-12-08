@@ -52,6 +52,9 @@ func setUpDemo(start ctxFunc, io IO, dir string) error {
 	if err != nil {
 		return err
 	}
+	if env.cfg.IPMode() {
+		return errIPModeNotYet("The demo site")
+	}
 	if _, ok := env.cfg.Bundles[argoBundle]; !ok {
 		return errors.New("the demo deploys with ArgoCD, which is not installed. Install it first: hatchyard add argocd")
 	}

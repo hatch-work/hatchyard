@@ -203,8 +203,9 @@ A refused order is audited and logged.
 ## 7. Future work: the hosted service as a sign-in broker
 
 Owner decision, 2026-12-09. Self-hosted servers may run with no domain:
-`hatchyard up --domain <ip>` uses `<ip>.sslip.io`, which gives the tools
-names and real certificates. Hosted servers keep the domains-only rule.
+`hatchyard up --ip <ip>` runs IP mode, ports on the server with the
+self-hoster's own reverse proxy and TLS in front (design spec §3.6,
+`docs/specs/notes/ip-mode.md`). Hosted servers keep the domains-only rule.
 
 Connecting a tool such as GitHub by sign-in (OAuth) needs a fixed, public
 redirect address and an app registered with the provider. A self-hoster on an

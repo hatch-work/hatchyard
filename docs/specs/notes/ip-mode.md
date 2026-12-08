@@ -1,7 +1,11 @@
 # IP mode: a self-hosted server with no domain
 
-Status: investigated, not built (2026-12-09). This note sets out what it
-takes, the options and a recommendation. The owner decides how to go on.
+Status: investigated 2026-12-09; the owner chose to build it ("just ip",
+ports on the IP, no sslip.io, the self-hoster's own reverse proxy optional
+and documented). Step 1 below (the gateway and the setup proxy) is built and
+waits for its live run on a real server; steps 2 and 3 are not built. Step 1
+did not set Traefik's Service to ClusterIP: Traefik is left as k3s made it,
+answering 404 on 80 and 443.
 
 ## The ask
 

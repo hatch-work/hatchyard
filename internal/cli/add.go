@@ -53,6 +53,9 @@ func addBundle(start ctxFunc, io IO, dir, name string, set map[string]string) er
 	if err != nil {
 		return err
 	}
+	if env.cfg.IPMode() {
+		return errIPModeNotYet("Adding a building block (" + name + ")")
+	}
 	// The saved install is read again under the installer lock, so a record
 	// another command saved meanwhile is not written over.
 	unlock, err := env.hold()

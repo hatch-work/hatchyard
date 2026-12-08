@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/ports"
 )
 
 func init() {
@@ -37,12 +39,15 @@ var upDeps = struct {
 	connect          func(kubeconfig string) (*cluster.Kube, string, error)
 	ensureK3s        func(ctx context.Context, log func(string)) (string, error)
 	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
-	gatewayExists    func(ctx context.Context, k *cluster.Kube) (bool, error)
-	ensureGateway    func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
-	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
-	euid             func() int
-	bootstrapHash    func(ctx context.Context, k *cluster.Kube) (string, error)
-	goos             func() string
+	// checkLoopback checks that other machines cannot reach this
+	// server's 127.0.0.1 ports (IP mode, listen local).
+	checkLoopback func(ctx context.Context) error
+	gatewayExists func(ctx context.Context, k *cluster.Kube) (bool, error)
+	ensureGateway func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error)
+	waitHealthy   func(ctx context.Context, url string, timeout time.Duration) error
+	euid          func() int
+	bootstrapHash func(ctx context.Context, k *cluster.Kube) (string, error)
+	goos          func() string
 	// installID asks the gateway at url for its install id (GET /api/install).
 	installID func(ctx context.Context, url, key string) (string, error)
 	// ensureAgentKey makes the agent's key when the box has none.
@@ -58,6 +63,7 @@ var upDeps = struct {
 	connect:          cluster.Connect,
 	ensureK3s:        cluster.EnsureK3s,
 	applyTraefikACME: cluster.ApplyTraefikACME,
+	checkLoopback:    cluster.CheckLoopbackGuard,
 	gatewayExists:    func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
 	ensureGateway:    cluster.EnsureGateway,
 	waitHealthy:      cluster.WaitHealthy,
@@ -79,8 +85,10 @@ const errNoRecordAdvice = "The operator key cannot be recovered; on a machine th
 
 func runUp(args []string, io IO) int {
 	fs := newFlagSet("up", io)
-	domain := fs.String("domain", "", "your domain, or the server's IP address if you have none; the gateway will answer at yard.<domain> (required)")
-	email := fs.String("email", "", "your email, for Let's Encrypt certificates and scan alerts (required)")
+	domain := fs.String("domain", "", "your domain; the gateway will answer at yard.<domain> (this or --ip is required)")
+	ipFlag := fs.String("ip", "", "the server's IP address, for a server with no domain: Hatchyard answers on ports of the server, with no names and no certificates (docs/install.md, IP address only)")
+	listen := fs.String("listen", "", "with --ip: local (the default) opens the ports on 127.0.0.1 only; public opens them on the IP address, without TLS")
+	email := fs.String("email", "", "your email, for Let's Encrypt certificates and scan alerts (required with --domain)")
 	kubeconfig := fs.String("kubeconfig", "", "use the existing cluster in this kubeconfig file instead of installing k3s")
 	ingressClass := fs.String("ingress-class", bundles.DefaultIngressClass, "the cluster's ingress class")
 	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
@@ -94,20 +102,44 @@ func runUp(args []string, io IO) int {
 	}
 
 	// 1. Check everything that needs no cluster first.
-	if *domain == "" || *email == "" {
-		return fail2(io, "up needs --domain and --email, for example: hatchyard up --domain example.com --email you@example.com")
+	// A bare IP address given as the domain means IP mode.
+	if *domain != "" && config.IsIP(*domain) {
+		if *ipFlag != "" {
+			return fail2(io, "up takes --domain or --ip, not both")
+		}
+		fmt.Fprintf(io.Stdout, "%s is an IP address, so Hatchyard runs in IP mode, the same as --ip %s: it answers on ports of this server, with no names and no certificates.\n", *domain, *domain)
+		*ipFlag, *domain = *domain, ""
 	}
-	// A server with no domain: its IP address works through sslip.io, which
-	// gives it names and real certificates.
-	if d, ok := config.IPDomain(*domain); ok {
-		fmt.Fprintf(io.Stdout, "%s is an IP address, so Hatchyard uses %s: names under it point at this server, and certificates are issued for them as for any domain.\n", *domain, d)
-		*domain = d
+	ipMode := *ipFlag != ""
+	switch {
+	case ipMode && *domain != "":
+		return fail2(io, "up takes --domain or --ip, not both")
+	case !ipMode && (*domain == "" || *email == ""):
+		return fail2(io, "up needs --domain and --email, for example: hatchyard up --domain example.com --email you@example.com. A server with no domain uses its IP address instead: hatchyard up --ip 203.0.113.10")
+	case !ipMode && *listen != "":
+		return fail2(io, "--listen is only for a server with no domain: hatchyard up --ip <address> --listen local|public")
+	case ipMode && *kubeconfig != "":
+		return fail2(io, "IP mode opens its ports on this server, so it runs on this server's own Kubernetes (k3s), not on the cluster in --kubeconfig. Leave out --kubeconfig, or use a domain with --domain.")
 	}
-	if err := config.ValidateDomain(*domain); err != nil {
+	if ipMode {
+		ip, err := config.ValidateIP(*ipFlag)
+		if err != nil {
+			return fail2(io, "--ip: "+err.Error())
+		}
+		*ipFlag = ip
+		if *listen == "" {
+			*listen = config.ListenLocal
+		}
+		if err := config.ValidateListen(*listen); err != nil {
+			return fail2(io, "--listen: "+err.Error())
+		}
+	} else if err := config.ValidateDomain(*domain); err != nil {
 		return fail2(io, "--domain: "+err.Error())
 	}
-	if err := config.ValidateEmail(*email); err != nil {
-		return fail2(io, "--email: "+err.Error())
+	if *email != "" || !ipMode {
+		if err := config.ValidateEmail(*email); err != nil {
+			return fail2(io, "--email: "+err.Error())
+		}
 	}
 	if !bundles.ValidIngressClass(*ingressClass) {
 		return fail2(io, fmt.Sprintf("--ingress-class %q is not a valid name; use lowercase letters, digits and hyphens, like traefik", *ingressClass))
@@ -122,6 +154,11 @@ func runUp(args []string, io IO) int {
 		return fail(io, fmt.Errorf("could not build the default policy: %v", err))
 	}
 	opts := cluster.GatewayOpts{Domain: *domain, Image: *image, IngressClass: *ingressClass, Policy: policy, SentryDSN: os.Getenv("HATCHYARD_SENTRY_DSN")}
+	mode := config.ModeDomain
+	if ipMode {
+		opts.IP, opts.Listen = *ipFlag, *listen
+		mode = config.ModeIP
+	}
 	if _, err := cluster.GatewayManifests(opts); err != nil {
 		return fail2(io, err.Error())
 	}
@@ -133,6 +170,10 @@ func runUp(args []string, io IO) int {
 	// 2. Already installed?
 	in, err := config.LoadInstall(cfgDir)
 	if err == nil {
+		if in.IPMode() {
+			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)
+			return 0
+		}
 		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. To add tools, run: hatchyard add gitea. To bring in a newer version's settings, run: hatchyard upgrade\n", in.Domain)
 		return 0
 	}
@@ -187,7 +228,16 @@ func runUp(args []string, io IO) int {
 	}
 
 	// 5. HTTPS certificates through Let's Encrypt, on k3s's own Traefik.
-	if onK3s {
+	// IP mode has no names, so no certificates and no redirect to https:
+	// Traefik is left as k3s made it. Its ports on 127.0.0.1 are only
+	// private while the server drops outside traffic for 127.0.0.0/8.
+	switch {
+	case ipMode && *listen == config.ListenLocal:
+		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
+		if err := upDeps.checkLoopback(ctx); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
+		}
+	case onK3s && !ipMode:
 		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
@@ -198,6 +248,9 @@ func runUp(args []string, io IO) int {
 	log("Installing the Hatchyard gateway…")
 	key, created, gwErr := upDeps.ensureGateway(ctx, kube, opts)
 	url := gatewayURL(*domain)
+	if ipMode {
+		url = ports.DoorURL(config.BindIP(mode, *ipFlag, *listen), ports.GatewayPort)
+	}
 	keyPrinted := false
 	switch {
 	case created && existed:
@@ -239,14 +292,18 @@ func runUp(args []string, io IO) int {
 	if err := writeFile0600(filepath.Join(cfgDir, policyFile), policy); err != nil {
 		return fail(io, err)
 	}
-	if err := config.SaveInstall(cfgDir, &config.Install{
+	saved := &config.Install{
 		Domain:       *domain,
 		Email:        *email,
 		Kubeconfig:   used,
 		IngressClass: *ingressClass,
 		Gateway:      config.GatewayConf{URL: url, Namespace: gatewayNamespace},
 		Bundles:      map[string]config.Installed{},
-	}); err != nil {
+	}
+	if ipMode {
+		saved.Mode, saved.IP, saved.Listen = mode, *ipFlag, *listen
+	}
+	if err := config.SaveInstall(cfgDir, saved); err != nil {
 		return fail(io, err)
 	}
 	// 7b. The agent's own key: the only key that can read the credential
@@ -274,11 +331,22 @@ func runUp(args []string, io IO) int {
 		fmt.Fprintf(io.Stdout, "Gateway: %s\nYour operator key was shown when it was made. It is saved at %s.\n", url, keyPath)
 	}
 	printNextSteps(io, cfgDir, keyPath, url)
+	if ipMode {
+		printIPModeAccess(io, saved)
+	}
 	fmt.Fprintln(io.Stdout, "\n"+agentLine)
 
-	// 8. Wait for the gateway to answer over HTTPS.
-	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
+	// 8. Wait for the gateway to answer: over HTTPS, or on its port in IP
+	// mode (through the port forwarder, on the address it listens on).
+	if ipMode {
+		log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes)…", url, int(gatewayHealthTimeout.Minutes())))
+	} else {
+		log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
+	}
 	if err := upDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
+		if ipMode {
+			return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway does not answer on port %d yet. Check that nothing else on this server uses ports %d and %d, and that the port forwarder runs (kubectl -n %s get pods), wait a few minutes, then check with: hatchyard status", sentence(err), ports.GatewayPort, ports.GatewayPort, ports.SetupPort, ports.Namespace))
+		}
 		return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway cannot be reached yet. Point yard.%s at this machine's public IP address, wait a few minutes, then check with: hatchyard status", sentence(err), *domain))
 	}
 	// 9. The gateway must know the agent key saved here; when it says it
@@ -302,8 +370,43 @@ func runUp(args []string, io IO) int {
 		}
 	}
 	saveInstallID(ctx, io, cfgDir, url)
+	if ipMode {
+		fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. %s\n", url, ipModeNotYet)
+		if saved.ListenPublicly() {
+			fmt.Fprintln(io.Stdout, "\n"+publicWarning(saved.IP))
+		}
+		return 0
+	}
 	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. To add your first tool, run: hatchyard add gitea\n", url)
 	return 0
+}
+
+// ipModeNotYet says what IP mode does not do yet (step 1 of
+// docs/specs/notes/ip-mode.md: the gateway and the setup proxy only).
+const ipModeNotYet = "Building blocks (Gitea, Jenkins, ArgoCD...), apps and templates are not yet in IP mode; that is coming next. For now they need a domain."
+
+// errIPModeNotYet refuses what IP mode cannot do yet, rather than half do it.
+func errIPModeNotYet(what string) error {
+	return fmt.Errorf("%s is not yet in IP mode; it is coming next. This server runs in IP mode (no domain), and for now building blocks, apps and templates need a domain.", what)
+}
+
+// publicWarning is printed by up and by every status while IP mode listens
+// on the server's IP address.
+func publicWarning(ip string) string {
+	return "WARNING: Hatchyard listens on " + ip + " without TLS. Anything sent to it, including your operator and client keys, MCP tokens and app setup pages, can be read by anyone on the network between you and the server. Put a reverse proxy with TLS in front (docs/install.md, IP address only), and go back to 127.0.0.1 with: hatchyard upgrade --listen local"
+}
+
+// printIPModeAccess says how to reach IP mode's ports.
+func printIPModeAccess(io IO, in *config.Install) {
+	bind := in.BindIP()
+	fmt.Fprintf(io.Stdout, "\nIP mode: the gateway answers on port %d and app setup pages on port %d, plain http, at %s.\n", ports.GatewayPort, ports.SetupPort, bind)
+	if !in.ListenPublicly() {
+		fmt.Fprintln(io.Stdout, "They answer only on this server. From your computer, reach them through SSH:")
+		fmt.Fprintf(io.Stdout, "  ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d <you>@%s\n", ports.GatewayPort, ports.GatewayPort, ports.SetupPort, ports.SetupPort, in.IP)
+		fmt.Fprintln(io.Stdout, "or put a reverse proxy with TLS (nginx, Caddy) on this server in front of them; docs/install.md shows both.")
+		return
+	}
+	fmt.Fprintln(io.Stdout, "\n"+publicWarning(in.IP))
 }
 
 // agentLine is how up tells the person about the installer agent. Up does
@@ -358,15 +461,18 @@ func checkSavedKey(ctx context.Context, kube *cluster.Kube, keyPath string, requ
 	return nil
 }
 
-// rerunCommand is the up command as the person typed it: --domain and
-// --email first, then any other flag they set.
+// rerunCommand is the up command as the person typed it: --domain (or
+// --ip) and --email first, then any other flag they set.
 func rerunCommand(fs *flag.FlagSet) string {
 	parts := []string{"hatchyard up"}
-	for _, name := range []string{"domain", "email"} {
-		parts = append(parts, "--"+name+" "+shellWord(fs.Lookup(name).Value.String()))
+	first := []string{"domain", "ip", "email"}
+	for _, name := range first {
+		if v := fs.Lookup(name).Value.String(); v != "" {
+			parts = append(parts, "--"+name+" "+shellWord(v))
+		}
 	}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name != "domain" && f.Name != "email" {
+		if !slices.Contains(first, f.Name) {
 			parts = append(parts, "--"+f.Name+" "+shellWord(f.Value.String()))
 		}
 	})

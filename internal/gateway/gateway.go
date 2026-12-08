@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -43,6 +45,16 @@ type Options struct {
 	// host:port of the app's Service. nil means the Service's cluster DNS
 	// name (tests point it at a fake app).
 	SetupTarget func(namespace, service string, port int) string
+	// IP is the server's address in IP mode (HATCHYARD_IP), with Domain
+	// empty: the gateway answers on ports of the server, not on names.
+	// The setup proxy then has a listener of its own (SetupHandler), and
+	// building blocks, apps and templates are refused until IP mode has
+	// them.
+	IP string
+	// SetupURL is the setup proxy's address in IP mode
+	// (HATCHYARD_SETUP_URL), such as http://127.0.0.1:8081: the start of
+	// the links CreateSetupSession hands out.
+	SetupURL string
 	// AuditRetainDays is how many days of audit log Prune keeps; 0 means
 	// DefaultRetainDays (90).
 	AuditRetainDays int
@@ -90,6 +102,18 @@ type Gateway struct {
 func New(s *store.Store, opts Options) (*Gateway, error) {
 	if opts.CallsPerMinute == 0 {
 		opts.CallsPerMinute = 600
+	}
+	if opts.IP != "" {
+		if opts.Domain != "" {
+			return nil, errors.New("the gateway takes a domain (HATCHYARD_DOMAIN) or an IP address (HATCHYARD_IP), not both")
+		}
+		if net.ParseIP(opts.IP) == nil {
+			return nil, fmt.Errorf("HATCHYARD_IP %q is not an IP address", opts.IP)
+		}
+		u, err := url.Parse(opts.SetupURL)
+		if opts.SetupURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil) {
+			return nil, fmt.Errorf("HATCHYARD_SETUP_URL %q is not an address like http://127.0.0.1:8081", opts.SetupURL)
+		}
 	}
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
 	g.executors["http"] = HTTPExecutor{}

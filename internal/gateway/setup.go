@@ -93,6 +93,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,6 +119,11 @@ const (
 	// setupCookie holds the session's cookie secret. __Host- makes the
 	// browser keep it only when Secure, host-only and Path=/.
 	setupCookie = "__Host-hatchyard-setup"
+	// setupCookieIP is the session cookie in IP mode, where the setup
+	// page may be plain http: __Host- needs Secure, which a browser does
+	// not keep over http. Still HttpOnly, SameSite=Strict, Path=/, and
+	// tied to the client address that entered the session.
+	setupCookieIP = "hatchyard-setup"
 	// setupEnter is the entry path: /_hatchyard/setup/<app id>/<token>.
 	setupEnter = "/_hatchyard/setup/"
 	// setupHandoff is the one-time path the entry page moves on to:
@@ -181,6 +187,9 @@ type setupSession struct {
 	cookieMu sync.Mutex
 	cookies  map[string]bool
 	// Guarded by setupState.mu.
+	// client is the address that used the entry link (IP mode): the
+	// handoff and every request after must come from it.
+	client                             string
 	stage                              int
 	entryHash, handoffHash, cookieHash [32]byte
 	handoffUntil                       time.Time
@@ -306,8 +315,19 @@ func (g *Gateway) setupPort(ctx context.Context, a App) (int, error) {
 // its own setup page, good for SetupTTL. The stack's session before, for
 // any app, ends.
 func (g *Gateway) CreateSetupSession(ctx context.Context, keyName, id string, in SetupSessionInput) (SetupSession, error) {
-	host := g.setupHost()
-	if host == "" {
+	var base *url.URL
+	switch host := g.setupHost(); {
+	case host != "":
+		base = &url.URL{Scheme: "https", Host: host}
+	case g.ipMode() && g.opts.SetupURL != "":
+		u, err := url.Parse(g.opts.SetupURL)
+		if err != nil {
+			return SetupSession{}, refuse(http.StatusServiceUnavailable, "this gateway's setup address (HATCHYARD_SETUP_URL) is not valid; run hatchyard upgrade on the server")
+		}
+		base = &url.URL{Scheme: u.Scheme, Host: u.Host}
+	case g.ipMode():
+		return SetupSession{}, refuse(http.StatusServiceUnavailable, "this gateway has no address for setup pages (HATCHYARD_SETUP_URL); run hatchyard upgrade on the server")
+	default:
 		return SetupSession{}, refuse(http.StatusServiceUnavailable, "this gateway does not know the stack's domain (HATCHYARD_DOMAIN), so it has no address for setup pages")
 	}
 	by := scrubText(in.By, setupMaxByLength)
@@ -351,7 +371,7 @@ func (g *Gateway) CreateSetupSession(ctx context.Context, keyName, id string, in
 		g.audit(ctx, keyName, "apps.setup_session.end", fmt.Sprintf(`{"app":%q,"why":"a setup session for %s was opened"}`, old.appID, a.Name), StatusOK, "")
 	}
 	g.audit(ctx, keyName, "apps.setup_session", fmt.Sprintf(`{"app":%q,"name":%q,"by":%q,"expires":%q}`, a.ID, a.Name, by, s.expires.UTC().Format(time.RFC3339)), StatusOK, "")
-	u := url.URL{Scheme: "https", Host: host, Path: setupEnter + a.ID + "/" + token}
+	u := url.URL{Scheme: base.Scheme, Host: base.Host, Path: setupEnter + a.ID + "/" + token}
 	return SetupSession{URL: u.String(), AppID: a.ID, AppName: a.Name, ExpiresAt: s.expires.UTC(), Ended: ended}, nil
 }
 
@@ -441,8 +461,10 @@ func (g *Gateway) setupSessionAt(secret string, stage int) *setupSession {
 }
 
 // advanceSetup moves s from stage from to the next, keyed by a new secret
-// it returns; "" when another request moved it first.
-func (g *Gateway) advanceSetup(s *setupSession, from int) (string, error) {
+// it returns; "" when another request moved it first. Entering records
+// client, the address that used the entry link; the handoff must come from
+// the same address (in IP mode, where setupClientOK checks it).
+func (g *Gateway) advanceSetup(s *setupSession, from int, client string) (string, error) {
 	secret, err := newSetupToken()
 	if err != nil {
 		return "", err
@@ -453,9 +475,13 @@ func (g *Gateway) advanceSetup(s *setupSession, from int) (string, error) {
 	if g.setup.cur != s || s.stage != from {
 		return "", nil
 	}
+	if from == stageEntered && g.ipMode() && client != s.client {
+		return "", nil
+	}
 	s.stage = from + 1
 	switch s.stage {
 	case stageEntered:
+		s.client = client
 		s.entryHash = [32]byte{}
 		s.handoffHash, s.handoffUntil = h, g.now().Add(setupHandoffTTL)
 	case stageLive:
@@ -479,6 +505,83 @@ func clientAddr(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// peerIP is the address of whoever connected. In IP mode the setup
+// listener reads it from the forwarder's PROXY line, so it is the browser
+// itself, or a program on the server (an SSH tunnel, a reverse proxy).
+func peerIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// fromLoopback reports whether the connection came from the server itself.
+func fromLoopback(r *http.Request) bool {
+	ip := net.ParseIP(peerIP(r))
+	return ip != nil && ip.IsLoopback()
+}
+
+// setupClient is the browser's address on the setup proxy. In domain mode
+// it is clientAddr (Traefik is in front). In IP mode it is the peer, unless
+// the peer is a program on the server itself (a reverse proxy), whose last
+// X-Forwarded-For entry is then taken: nobody off the server can reach
+// 127.0.0.1 to forge it.
+func (g *Gateway) setupClient(r *http.Request) string {
+	if !g.ipMode() {
+		return clientAddr(r)
+	}
+	if fromLoopback(r) {
+		if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
+			parts := strings.Split(xff[len(xff)-1], ",")
+			if ip := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(ip) != nil {
+				return ip
+			}
+		}
+	}
+	return peerIP(r)
+}
+
+// setupSecure reports whether the browser reached the setup page over
+// https. Always in domain mode; in IP mode only when a reverse proxy on the
+// server itself says so.
+func (g *Gateway) setupSecure(r *http.Request) bool {
+	if !g.ipMode() {
+		return true
+	}
+	return fromLoopback(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// setupCookieName is the session cookie's name for this gateway's mode.
+func (g *Gateway) setupCookieName() string {
+	if g.ipMode() {
+		return setupCookieIP
+	}
+	return setupCookie
+}
+
+// setupClientOK reports whether r comes from the address that entered s.
+// Only IP mode ties a session to an address: there every door shares one
+// cookie jar, so another app's server could otherwise replay the cookie.
+func (g *Gateway) setupClientOK(s *setupSession, r *http.Request) bool {
+	if !g.ipMode() {
+		return true
+	}
+	g.setup.mu.Lock()
+	want := s.client
+	g.setup.mu.Unlock()
+	return want != "" && g.setupClient(r) == want
+}
+
+// SetupHandler serves the setup proxy on a listener of its own: IP mode's
+// setup port, where there is no host name to tell it from the operator
+// API. It serves nothing else.
+func (g *Gateway) SetupHandler() http.Handler {
+	return trace(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.serveSetup(w, r, "")
+	})))
 }
 
 // setupHeaders are set on every answer the gateway itself writes on the
@@ -523,7 +626,7 @@ func (g *Gateway) missLimiter(addr string) *rate.Limiter {
 // request with a live session never comes here, so a busy address does not
 // hold back a session.
 func (g *Gateway) setupMiss(w http.ResponseWriter, r *http.Request, why string) {
-	lim := g.missLimiter(clientAddr(r))
+	lim := g.missLimiter(g.setupClient(r))
 	g.recordAnon(r, StatusNotFound, "setup host: "+why)
 	setupHeaders(w)
 	if !lim.Allow() {
@@ -542,9 +645,10 @@ func (g *Gateway) setupForbidden(w http.ResponseWriter, r *http.Request, why str
 }
 
 // browserRefusal says why the browser's own headers show the request did
-// not come from the setup page itself, or "".
-func browserRefusal(r *http.Request, host string) string {
-	if o := r.Header.Values("Origin"); len(o) > 0 && (len(o) > 1 || o[0] != "https://"+host) {
+// not come from the setup page itself, or "". origins are the setup page's
+// own origins.
+func browserRefusal(r *http.Request, origins []string) string {
+	if o := r.Header.Values("Origin"); len(o) > 0 && (len(o) > 1 || !slices.ContainsFunc(origins, func(want string) bool { return strings.EqualFold(o[0], want) })) {
 		return "origin " + strings.Join(o, ",")
 	}
 	switch site := r.Header.Get("Sec-Fetch-Site"); site {
@@ -562,9 +666,17 @@ func browserRefusal(r *http.Request, host string) string {
 	return ""
 }
 
-// serveSetup serves every request on the setup host.
+// serveSetup serves every request on the setup host, or, with host "", on
+// IP mode's setup listener.
 func (g *Gateway) serveSetup(w http.ResponseWriter, r *http.Request, host string) {
-	if why := browserRefusal(r, host); why != "" {
+	origins := []string{"https://" + host}
+	if host == "" {
+		// No name to check: the page's origin is the scheme and the
+		// request's own host. That holds on the bare port and behind a
+		// reverse proxy with a name, and still refuses another app's port.
+		origins = []string{"http://" + r.Host, "https://" + r.Host}
+	}
+	if why := browserRefusal(r, origins); why != "" {
 		g.setupForbidden(w, r, why)
 		return
 	}
@@ -581,11 +693,15 @@ func (g *Gateway) serveSetup(w http.ResponseWriter, r *http.Request, host string
 		return
 	}
 	var s *setupSession
-	if c, err := r.Cookie(setupCookie); err == nil {
+	if c, err := r.Cookie(g.setupCookieName()); err == nil {
 		s = g.setupSessionAt(c.Value, stageLive)
 	}
 	if s == nil {
 		g.setupMiss(w, r, "no live session")
+		return
+	}
+	if !g.setupClientOK(s, r) {
+		g.setupMiss(w, r, "session cookie from another address")
 		return
 	}
 	a, err := g.GetApp(r.Context(), s.appID)
@@ -620,7 +736,7 @@ func (g *Gateway) serveSetup(w http.ResponseWriter, r *http.Request, host string
 	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
-	g.setupProxy(s).ServeHTTP(w, r.WithContext(ctx))
+	g.setupProxy(s, g.setupSecure(r)).ServeHTTP(w, r.WithContext(ctx))
 }
 
 // setupEnterSession uses up the entry link: it clears the site's data and
@@ -651,7 +767,7 @@ func (g *Gateway) setupEnterSession(w http.ResponseWriter, r *http.Request, rest
 		g.setupMiss(w, r, "app cannot be set up now")
 		return
 	}
-	code, err := g.advanceSetup(s, stageMade)
+	code, err := g.advanceSetup(s, stageMade, g.setupClient(r))
 	if err != nil || code == "" {
 		g.setupMiss(w, r, "entry link used already")
 		return
@@ -689,11 +805,16 @@ func (g *Gateway) setupHandoffSession(w http.ResponseWriter, r *http.Request, co
 		g.setupMiss(w, r, "no session for this handoff")
 		return
 	}
-	cookie, err := g.advanceSetup(s, stageEntered)
+	if !g.setupClientOK(s, r) {
+		g.setupMiss(w, r, "handoff from another address")
+		return
+	}
+	cookie, err := g.advanceSetup(s, stageEntered, g.setupClient(r))
 	if err != nil || cookie == "" {
 		g.setupMiss(w, r, "handoff used already")
 		return
 	}
+	secure := g.setupSecure(r)
 	setupHeaders(w)
 	// The handoff is same-origin, so it carries every host-only cookie of
 	// the setup host: what an earlier app's setup left (cookies are not
@@ -702,14 +823,16 @@ func (g *Gateway) setupHandoffSession(w http.ResponseWriter, r *http.Request, co
 	// cookies are not touched: a host-only deletion does not reach them.
 	for _, old := range r.Cookies() {
 		if !platformCookie(old.Name) {
-			http.SetCookie(w, &http.Cookie{Name: old.Name, Value: "", Path: "/", MaxAge: -1, Secure: true})
+			http.SetCookie(w, &http.Cookie{Name: old.Name, Value: "", Path: "/", MaxAge: -1, Secure: secure})
 		}
 	}
+	// In IP mode over plain http the cookie cannot be Secure (a browser
+	// would not keep it); it is tied to the entering address instead.
 	http.SetCookie(w, &http.Cookie{
-		Name: setupCookie, Value: cookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Name: g.setupCookieName(), Value: cookie, Path: "/", Secure: secure, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		MaxAge: int(s.expires.Sub(g.now()).Seconds()),
 	})
-	g.audit(r.Context(), "", "apps.setup_session.enter", fmt.Sprintf(`{"app":%q,"by":%q,"from":%q}`, s.appID, s.by, clientAddr(r)), StatusOK, "")
+	g.audit(r.Context(), "", "apps.setup_session.enter", fmt.Sprintf(`{"app":%q,"by":%q,"from":%q}`, s.appID, s.by, g.setupClient(r)), StatusOK, "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -736,9 +859,14 @@ var setupTransport = &http.Transport{
 	ForceAttemptHTTP2:      false,
 }
 
-// setupProxy is the reverse proxy to the session's app.
-func (g *Gateway) setupProxy(s *setupSession) *httputil.ReverseProxy {
+// setupProxy is the reverse proxy to the session's app. secure says the
+// browser came over https.
+func (g *Gateway) setupProxy(s *setupSession, secure bool) *httputil.ReverseProxy {
 	target := &url.URL{Scheme: "http", Host: s.target}
+	proto := "https"
+	if !secure {
+		proto = "http"
+	}
 	return &httputil.ReverseProxy{
 		Transport: setupTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -750,12 +878,12 @@ func (g *Gateway) setupProxy(s *setupSession) *httputil.ReverseProxy {
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Proxy-Authorization")
 			stripSetupCookies(pr.Out.Header, s.hasCookie)
-			pr.Out.Header.Set("X-Forwarded-For", clientAddr(pr.In))
+			pr.Out.Header.Set("X-Forwarded-For", g.setupClient(pr.In))
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
-			pr.Out.Header.Set("X-Forwarded-Proto", "https")
+			pr.Out.Header.Set("X-Forwarded-Proto", proto)
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			fixSetupResponse(resp.Header, s.target, resp.Request.Host, s.addCookie)
+			fixSetupResponse(resp.Header, s.target, resp.Request.Host, s.addCookie, secure)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -804,11 +932,11 @@ func stripSetupCookies(h http.Header, set func(name string) bool) {
 }
 
 // fixSetupResponse cleans the app's answer: no caching, redirects to the
-// app's internal address made relative, cookies host-only, Secure and at
+// app's internal address made relative, cookies host-only, Secure (when the browser came over https) and at
 // Path=/, no Clear-Site-Data (its "cookies" would reach every site under
 // the domain) and no Service-Worker-Allowed. set is told each cookie name
 // the app sets.
-func fixSetupResponse(h http.Header, internal, public string, set func(name string)) {
+func fixSetupResponse(h http.Header, internal, public string, set func(name string), secure bool) {
 	h.Set("Cache-Control", "no-store")
 	h.Del("Expires")
 	h.Del("Clear-Site-Data")
@@ -831,7 +959,7 @@ func fixSetupResponse(h http.Header, internal, public string, set func(name stri
 	cookies := h.Values("Set-Cookie")
 	h.Del("Set-Cookie")
 	for _, line := range cookies {
-		if c, name := fixSetCookie(line); c != "" {
+		if c, name := fixSetCookie(line, secure); c != "" {
 			h.Add("Set-Cookie", c)
 			set(name)
 		}
@@ -840,14 +968,18 @@ func fixSetupResponse(h http.Header, internal, public string, set func(name stri
 
 // fixSetCookie rewrites one Set-Cookie line of the app's, or drops it
 // (""), and says the cookie's name.
-func fixSetCookie(line string) (string, string) {
+func fixSetCookie(line string, secure bool) (string, string) {
 	c, err := http.ParseSetCookie(line)
 	if err != nil || platformCookie(c.Name) {
 		return "", ""
 	}
 	c.Domain = ""
 	c.Path = "/"
-	c.Secure = true
+	c.Secure = secure
+	if !secure && c.SameSite == http.SameSiteNoneMode {
+		// A browser refuses SameSite=None without Secure.
+		c.SameSite = http.SameSiteLaxMode
+	}
 	c.Partitioned = false
 	return c.String(), c.Name
 }

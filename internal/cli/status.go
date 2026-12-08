@@ -10,6 +10,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/ports"
 )
 
 func init() {
@@ -45,6 +46,9 @@ func runStatus(args []string, io IO) int {
 	}
 	ctx, stop := installContext()
 	defer stop()
+	if env.cfg.ListenPublicly() {
+		fmt.Fprintln(io.Stdout, publicWarning(env.cfg.IP)+"\n")
+	}
 	ok := true
 	unreachable := false // a tool or the gateway does not answer
 
@@ -104,9 +108,12 @@ func runStatus(args []string, io IO) int {
 			}
 		}
 	}
-	if len(names) == 0 {
+	switch {
+	case len(names) == 0 && env.cfg.IPMode():
+		fmt.Fprintln(io.Stdout, "IP mode on "+env.cfg.IP+". "+ipModeNotYet)
+	case len(names) == 0:
 		fmt.Fprintln(io.Stdout, "No tools installed yet. Add one with: hatchyard add gitea")
-	} else {
+	default:
 		table(io.Stdout, []string{"BUNDLE", "VERSION", "HOST", "HEALTH"}, rows)
 	}
 
@@ -143,7 +150,10 @@ func runStatus(args []string, io IO) int {
 
 	if !ok {
 		fmt.Fprintln(io.Stdout)
-		if unreachable {
+		switch {
+		case unreachable && env.cfg.IPMode():
+			fmt.Fprintf(io.Stdout, "The gateway does not answer at %s. Check that the port forwarder runs (kubectl -n %s get pods) and that nothing else on this server uses ports %d and %d, wait a few minutes, then run: hatchyard status\n", env.cfg.Gateway.URL, ports.Namespace, ports.GatewayPort, ports.SetupPort)
+		case unreachable:
 			fmt.Fprintf(io.Stdout, "Something does not answer. Check that its address (and yard.%s for the gateway) points at this machine's public IP address in DNS, wait a few minutes, then run: hatchyard status\n", env.cfg.Domain)
 		}
 		if callsErr != nil {

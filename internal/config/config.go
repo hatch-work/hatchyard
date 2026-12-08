@@ -24,6 +24,15 @@ const (
 var ErrNotInstalled = errors.New("Hatchyard is not installed on this machine yet. Run: hatchyard up --domain <your domain> --email <your email>")
 
 type Install struct {
+	// Mode is ModeDomain or ModeIP. Empty in configs written before IP
+	// mode existed; read that as ModeDomain.
+	Mode string `yaml:"mode,omitempty"`
+	// IP is the server's address in IP mode; empty in domain mode.
+	IP string `yaml:"ip,omitempty"`
+	// Listen is ListenLocal or ListenPublic in IP mode: whether the ports
+	// open on 127.0.0.1 or on IP. Empty means ListenLocal.
+	Listen string `yaml:"listen,omitempty"`
+	// Domain is the stack's domain; empty in IP mode.
 	Domain     string `yaml:"domain"`
 	Email      string `yaml:"email"`
 	Kubeconfig string `yaml:"kubeconfig"`
@@ -93,6 +102,9 @@ func LoadInstall(dir string) (*Install, error) {
 	}
 	if in.Bundles == nil {
 		in.Bundles = map[string]Installed{}
+	}
+	if err := in.checkMode(); err != nil {
+		return nil, fmt.Errorf("%s is not valid: %v", path, err)
 	}
 	return &in, nil
 }
@@ -168,25 +180,101 @@ func LoadPolicy(path string) (*Policy, error) {
 	return p, nil
 }
 
-// IPDomain turns a bare IP address into the sslip.io name that points at
-// it, so a server with no domain still gets names for its tools and real
-// certificates: 203.0.113.10 becomes 203.0.113.10.sslip.io. Hatchyard routes
-// by name (yard., gitea., one per app), and a bare IP has no names under it.
-// ok is false when s is not an IP address.
-func IPDomain(s string) (domain string, ok bool) {
-	ip := net.ParseIP(s)
-	if ip == nil {
-		return "", false
+// The install modes and listen choices.
+const (
+	ModeDomain   = "domain"
+	ModeIP       = "ip"
+	ListenLocal  = "local"
+	ListenPublic = "public"
+)
+
+// IPMode reports whether the install serves on an IP address, one port per
+// door, rather than on names under a domain.
+func (in *Install) IPMode() bool { return in.Mode == ModeIP }
+
+// ListenPublicly reports whether, in IP mode, the ports open on the
+// server's IP address rather than on 127.0.0.1.
+func (in *Install) ListenPublicly() bool { return in.IPMode() && in.Listen == ListenPublic }
+
+// BindIP is the one address IP mode's ports open on: 127.0.0.1, or the
+// server's IP with listen: public. Empty in domain mode.
+func (in *Install) BindIP() string { return BindIP(in.Mode, in.IP, in.Listen) }
+
+// BindIP is the address IP mode's ports open on for this mode, IP and
+// listen choice: 127.0.0.1 unless listen is public. Empty in domain mode.
+func BindIP(mode, ip, listen string) string {
+	switch {
+	case mode != ModeIP:
+		return ""
+	case listen == ListenPublic:
+		return ip
 	}
-	if v4 := ip.To4(); v4 != nil {
-		return v4.String() + ".sslip.io", true
-	}
-	// sslip.io writes an IPv6 address with dashes for colons.
-	return strings.ReplaceAll(ip.String(), ":", "-") + ".sslip.io", true
+	return "127.0.0.1"
 }
 
+// checkMode refuses a mode, IP or listen choice that does not fit together.
+func (in *Install) checkMode() error {
+	switch in.Mode {
+	case "", ModeDomain:
+		if in.IP != "" || in.Listen != "" {
+			return errors.New("ip and listen are only for mode: ip")
+		}
+	case ModeIP:
+		if in.Domain != "" {
+			return errors.New("mode: ip takes no domain")
+		}
+		ip, err := ValidateIP(in.IP)
+		if err != nil {
+			return fmt.Errorf("ip: %v", err)
+		}
+		if ip != in.IP {
+			return fmt.Errorf("ip: write %s as %s", in.IP, ip)
+		}
+		if in.Listen != "" {
+			if err := ValidateListen(in.Listen); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("mode must be domain or ip (found %q)", in.Mode)
+	}
+	return nil
+}
+
+// ValidateIP accepts one IP address for IP mode and returns it in its
+// usual form (an IPv4 address written as IPv6 becomes plain IPv4). It
+// refuses an address that means every address (0.0.0.0, ::), a multicast
+// address and one with a zone.
+func ValidateIP(s string) (string, error) {
+	ip := net.ParseIP(s)
+	if ip == nil || strings.Contains(s, "%") {
+		return "", fmt.Errorf("%q is not an IP address; give this server's own address, like 203.0.113.10", s)
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsUnspecified() {
+		return "", fmt.Errorf("%s means every address on the server; give this server's own address, like 203.0.113.10", ip)
+	}
+	if ip.IsMulticast() {
+		return "", fmt.Errorf("%s is a multicast address; give this server's own address, like 203.0.113.10", ip)
+	}
+	return ip.String(), nil
+}
+
+// ValidateListen accepts local or public.
+func ValidateListen(s string) error {
+	if s == ListenLocal || s == ListenPublic {
+		return nil
+	}
+	return fmt.Errorf("listen must be local (127.0.0.1 only, the default) or public (the server's IP address), not %q", s)
+}
+
+// IsIP reports whether s is a bare IP address, which up takes as IP mode.
+func IsIP(s string) bool { return net.ParseIP(s) != nil }
+
 // ValidateDomain accepts a lower-case RFC 1123 hostname with at least two
-// labels. up turns a bare IP address into its sslip.io name first (IPDomain).
+// labels. A bare IP address is not a domain: up runs in IP mode for it.
 func ValidateDomain(s string) error {
 	if s == "" {
 		return errors.New("the domain is empty")

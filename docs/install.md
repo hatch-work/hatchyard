@@ -20,13 +20,12 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
     `*.example.com`, which covers all of them. If you will run the [demo](demo.md),
     its sample site needs `site.example.com` too; a wildcard covers it. Make the records first; the
     certificates can only be issued once the names point at the box.
-  - **No domain at all.** Pass the box's IP address, `--domain 203.0.113.10`.
-    Hatchyard routes each tool by name, and an IP has no names under it, so
-    `up` uses `203.0.113.10.sslip.io` instead: `sslip.io` is a free service
-    that answers `<ip>.sslip.io` with that IP. (Passing
-    `--domain 203.0.113.10.sslip.io` yourself does the same.) The gateway is at
-    `yard.203.0.113.10.sslip.io`, Gitea at `gitea.203.0.113.10.sslip.io`, and
-    so on. Certificates work the same way. This was tested end to end.
+  - **No domain at all.** Pass the box's IP address, `--ip 203.0.113.10`.
+    Hatchyard then answers on ports of the server, with no names and no
+    certificates; putting a reverse proxy with TLS in front is up to you.
+    See [IP address only](#ip-address-only). For now IP mode runs the gateway
+    and the MCP address only: building blocks, apps and templates still need
+    a domain.
 - Kubernetes 1.30 or newer (k3s installed by Hatchyard already is). This only
   matters with `--kubeconfig` and a cluster of your own: Jenkins limits what
   its build pipeline may do outside its namespace with a
@@ -188,6 +187,156 @@ must run Traefik (or the ingress class you name) with a Let's Encrypt
 certificate resolver called exactly `letsencrypt`, because the gateway and each
 tool ask for that resolver by name. Without it, the addresses get no
 certificates and `up` ends with "does not answer".
+
+## IP address only
+
+A server with no domain runs in **IP mode**. Hatchyard gives you the
+software; how the server is reached (a reverse proxy, TLS, a firewall) is
+yours to set up. You may already run nginx or Caddy; the examples below fit
+next to it.
+
+```sh
+sudo hatchyard up --ip 203.0.113.10
+```
+
+`--domain 203.0.113.10` means the same and says so. `--email` is optional in
+IP mode: no certificates are issued, so it only goes into the scan alerts.
+IP mode runs on the server's own k3s; it does not take `--kubeconfig`.
+
+What is different from a domain:
+
+- No names, no certificates, no redirect to https. Hatchyard does not touch
+  Traefik's certificate settings and makes no Ingress, so ports 80 and 443
+  answer nothing of Hatchyard's.
+- Each door is a port on the server, plain http:
+
+  | Door | Port |
+  |---|---|
+  | Gateway: the operator API and the MCP address (`/mcp`) | 8080 |
+  | Setup pages of apps you finish setting up by hand | 8081 |
+
+  Ports for building blocks (8100 and up) and apps (9000 to 9999) come in a
+  later version. Until then `hatchyard add`, the demo, and deploying apps or
+  templates stop with "not yet in IP mode; it is coming next".
+
+- A small port forwarder, `hatchyard ports serve`, opens these ports. It runs
+  in the namespace `hatchyard-ports` on the server's own network, as a
+  non-root user with no capabilities, a read-only file system and no access
+  to Kubernetes. Its port table is the ConfigMap `hatchyard-ports/ports`.
+
+### The ports answer only on the server itself
+
+By default every port listens on `127.0.0.1`, so nothing off the server can
+reach it. Before installing, `up` checks that this holds: Kubernetes lets
+traffic for `127.0.0.0/8` into the server (`route_localnet`), and kube-proxy
+adds a firewall rule that drops it again when it comes from another machine.
+If that rule is missing, `up` stops, installs nothing and says how to add it.
+
+From your own computer, reach the ports through SSH:
+
+```sh
+ssh -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 you@203.0.113.10
+```
+
+While that runs, the gateway is at `http://127.0.0.1:8080` on your computer.
+Point your MCP client at `http://127.0.0.1:8080/mcp`.
+
+To let others in, put a reverse proxy with TLS on the server in front of the
+ports. Give each door its own name: the gateway at `yard.example.com`, setup
+pages at `setup.example.com`.
+
+**nginx**, with a certificate you already have (from certbot, for example):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name yard.example.com;
+    ssl_certificate     /etc/letsencrypt/live/yard.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/yard.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;          # MCP answers stream
+        proxy_read_timeout 1h;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name setup.example.com;
+    ssl_certificate     /etc/letsencrypt/live/setup.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/setup.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8081;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+```
+
+**Caddy**, which gets the certificates itself (`/etc/caddy/Caddyfile`):
+
+```
+yard.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
+
+setup.example.com {
+    reverse_proxy 127.0.0.1:8081
+}
+```
+
+Both pass on the browser's address (`X-Forwarded-For`) and that it used
+https (`X-Forwarded-Proto`). Hatchyard believes those headers only from a
+program on the server itself, so keep the proxy on the same server. Point the
+names at the server in DNS, and keep ports 8080 and 8081 closed to the
+internet: they listen on `127.0.0.1` anyway.
+
+Setup links the gateway hands out still start with `http://127.0.0.1:8081`.
+Behind a reverse proxy, open them with your setup name instead
+(`https://setup.example.com/...`, same path). Setting each door's outside
+address is coming with building blocks in IP mode.
+
+### Listening on the IP address itself
+
+```sh
+sudo hatchyard up --ip 203.0.113.10 --listen public
+```
+
+The ports then listen on `203.0.113.10` (never on every address, so a second
+network on the server is not opened by accident). There is no TLS: anything
+sent, including your operator and client keys, MCP tokens and setup pages, can
+be read by anyone on the network between you and the server. `up` and every
+`hatchyard status` say so. Use it only on a network you trust, or with your
+own TLS in front, and go back with:
+
+```sh
+sudo hatchyard upgrade --listen local
+```
+
+### One cookie jar for every port
+
+A browser keeps cookies per host name, not per port. On `http://203.0.113.10`
+(and on `127.0.0.1` through a tunnel) every door shares one cookie jar, so an
+app's login cookie is also sent to every other port of the server, and a
+setup page's session cookie too. A bad app could use what it is sent.
+Hatchyard ties a setup session to the address of the browser that opened it,
+so a copied setup cookie does not work from anywhere else, but it cannot do
+the same for the apps' own cookies. The fix is the reverse proxy above: a name
+for each door gives each its own cookie jar.
 
 ## Add the tools
 

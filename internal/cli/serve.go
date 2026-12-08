@@ -19,6 +19,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/ports"
 	"github.com/hatch-work/hatchyard/internal/tools/argocd"
 	"github.com/hatch-work/hatchyard/internal/tools/fake"
 	"github.com/hatch-work/hatchyard/internal/tools/jenkins"
@@ -52,6 +53,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	devFake := fs.Bool("dev-fake-bundle", false, "development only: register the fake bundle (fake.echo, fake.upper) so an AI has something to call")
 	devPrint := fs.Bool("dev-print-key", false, "development only: with no bootstrap hash and an empty store, make an operator key and print it once")
 	domain := fs.String("domain", envOr("HATCHYARD_DOMAIN", ""), "the stack's domain (or HATCHYARD_DOMAIN); app domains under it are refused")
+	ipAddr := fs.String("ip", envOr("HATCHYARD_IP", ""), "IP mode: the server's address, for a server with no domain (or HATCHYARD_IP)")
+	setupListen := fs.String("setup-listen", envOr("HATCHYARD_SETUP_LISTEN", ""), "IP mode: the setup proxy's own listener, whose connections start with a PROXY line from the port forwarder (or HATCHYARD_SETUP_LISTEN)")
+	setupURL := fs.String("setup-url", envOr("HATCHYARD_SETUP_URL", ""), "IP mode: the setup proxy's address for links, such as http://127.0.0.1:8081 (or HATCHYARD_SETUP_URL)")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
@@ -86,7 +90,10 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, AuditRetainDays: *retain, OnAuditError: func(err error) {
+	if *setupListen != "" && *ipAddr == "" {
+		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
+	}
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, OnAuditError: func(err error) {
 		fmt.Fprintln(io.Stderr, "hatchyard: the audit log could not be written: "+err.Error())
 	}})
 	if err != nil {
@@ -153,13 +160,32 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	srv := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
 	fmt.Fprintf(io.Stderr, "hatchyard gateway listening on %s\n", ln.Addr())
+	errc := make(chan error, 2)
+	// IP mode: the setup proxy on a listener of its own. Every connection
+	// comes through the port forwarder and starts with a PROXY line naming
+	// the browser's address, which the setup session is tied to.
+	var setupSrv *http.Server
+	if *setupListen != "" {
+		sln, err := net.Listen("tcp", *setupListen)
+		if err != nil {
+			ln.Close()
+			return fail(io, fmt.Errorf("could not listen on %s for the setup proxy: %v", *setupListen, err))
+		}
+		pl := ports.NewProxyListener(sln, 5*time.Second)
+		setupSrv = &http.Server{Handler: g.SetupHandler(), ReadHeaderTimeout: 10 * time.Second,
+			ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
+		fmt.Fprintf(io.Stderr, "hatchyard setup proxy listening on %s\n", sln.Addr())
+		go func() { errc <- setupSrv.Serve(pl) }()
+	}
 	go prune(ctx, g, *retain, io)
-	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if setupSrv != nil {
+			setupSrv.Shutdown(shutdownCtx)
+		}
 		srv.Shutdown(shutdownCtx)
 		return 0
 	case err := <-errc:

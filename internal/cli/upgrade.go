@@ -14,6 +14,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/ports"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -28,9 +29,13 @@ func runUpgrade(args []string, io IO) int {
 	image := fs.String("gateway-image", "", "the gateway image (default "+gatewayImageRepo+":<this version>)")
 	rotate := fs.Bool("rotate", false, "issue the tool's tokens again and re-apply every installed tool that uses them")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
+	listen := fs.String("listen", "", "IP mode only: local opens the ports on 127.0.0.1 only; public opens them on the server's IP address, without TLS")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *listen != "" && len(pos) != 0 {
+		return fail2(io, "--listen is for the gateway: run hatchyard upgrade --listen local|public without a tool name")
 	}
 	if *rotateAgent && len(pos) != 0 {
 		return fail2(io, "--rotate-agent-key is for the gateway: run hatchyard upgrade --rotate-agent-key without a tool name")
@@ -40,7 +45,7 @@ func runUpgrade(args []string, io IO) int {
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent)
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -263,10 +268,24 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
+	}
+	ipMode := env.cfg.IPMode()
+	switch {
+	case listen != "" && !ipMode:
+		return fail2(io, "--listen is only for a server in IP mode; this one has the domain "+env.cfg.Domain)
+	case listen != "":
+		if err := config.ValidateListen(listen); err != nil {
+			return fail2(io, "--listen: "+err.Error())
+		}
+	case ipMode:
+		listen = env.cfg.Listen
+		if listen == "" {
+			listen = config.ListenLocal
+		}
 	}
 	image, err = defaultGatewayImage(image)
 	if err != nil {
@@ -280,6 +299,9 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 		return fail(io, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", filepath.Join(env.dir, policyFile)))
 	}
 	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
+	if ipMode {
+		opts.IP, opts.Listen = env.cfg.IP, listen
+	}
 	// HATCHYARD_SENTRY_DSN set means use it ("" turns reporting off); unset
 	// keeps what the running gateway has, read below.
 	var dsnSet bool
@@ -313,7 +335,15 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 		}
 	}
 	log := stepLogger(io.Stderr)
-	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
+	switch {
+	case ipMode && listen == config.ListenLocal:
+		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
+		if err := installDeps.checkLoopback(ctx); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+	case ipMode:
+		// IP mode has no certificates and no redirect to https.
+	case env.cfg.Kubeconfig == cluster.K3sKubeconfig:
 		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
@@ -329,11 +359,24 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool) int {
 		return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 	}
 	url := env.cfg.Gateway.URL
+	if ipMode {
+		// The local door's address, which moves with the listen choice.
+		url = ports.DoorURL(config.BindIP(config.ModeIP, env.cfg.IP, listen), ports.GatewayPort)
+		if url != env.cfg.Gateway.URL || listen != env.cfg.Listen {
+			env.cfg.Listen, env.cfg.Gateway.URL = listen, url
+			if err := config.SaveInstall(env.dir, env.cfg); err != nil {
+				return fail(io, fmt.Errorf("%s The gateway now listens on %s; set listen: %s and gateway url: %s in %s, then run: hatchyard status", sentence(err), config.BindIP(config.ModeIP, env.cfg.IP, listen), listen, url, filepath.Join(env.dir, "hatchyard.yaml")))
+			}
+		}
+	}
 	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes)…", url, int(gatewayHealthTimeout.Minutes())))
 	if err := installDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
 		return fail(io, fmt.Errorf("%s The gateway was updated but does not answer yet. Wait a few minutes, then check with: hatchyard status", sentence(err)))
 	}
 	fmt.Fprintf(io.Stdout, "The gateway at %s is running %s.\n", url, image)
+	if env.cfg.ListenPublicly() {
+		fmt.Fprintln(io.Stdout, publicWarning(env.cfg.IP))
+	}
 	if err := ensureAgentKeyOnUpgrade(ctx, env, kube, url, rotateAgent, log); err != nil {
 		return fail(io, err)
 	}

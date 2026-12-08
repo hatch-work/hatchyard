@@ -43,6 +43,8 @@ type fakeUpCluster struct {
 	// agentInactive makes the gateway say the saved agent key is not live.
 	agentRotations []bool
 	agentInactive  bool
+	// loopbackErr is what the 127.0.0.1 guard check says (IP mode).
+	loopbackErr error
 }
 
 func (f *fakeUpCluster) called(name string) bool {
@@ -95,6 +97,10 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 	upDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error {
 		f.calls = append(f.calls, "applyTraefikACME")
 		return f.traefikErr
+	}
+	upDeps.checkLoopback = func(ctx context.Context) error {
+		f.calls = append(f.calls, "checkLoopback")
+		return f.loopbackErr
 	}
 	upDeps.gatewayExists = func(ctx context.Context, k *cluster.Kube) (bool, error) {
 		f.calls = append(f.calls, "gatewayExists")
@@ -746,19 +752,5 @@ func TestUpRefusalOnK3sChangesNothing(t *testing.T) {
 	}
 	if f.called("applyTraefikACME") || f.called("ensureGateway") {
 		t.Fatalf("the cluster was changed: %v", f.calls)
-	}
-}
-
-// A server with no domain passes its IP address; up uses the sslip.io name
-// for it, so the tools still get names and real certificates.
-func TestUpTurnsAnIPIntoItsSslipName(t *testing.T) {
-	installFakeUp(t)
-	dir := t.TempDir()
-	code, out, errOut := run(t, upArgs(dir, "--domain", "203.0.113.10")...)
-	if code != 0 {
-		t.Fatalf("exit %d; stderr %q", code, errOut)
-	}
-	if !strings.Contains(out, "uses 203.0.113.10.sslip.io") || !strings.Contains(out, "https://yard.203.0.113.10.sslip.io") {
-		t.Fatalf("stdout:\n%s", out)
 	}
 }

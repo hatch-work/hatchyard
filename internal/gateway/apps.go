@@ -132,6 +132,12 @@ func CheckAppName(name string) error {
 // CreateApp records a new app in state new. Nothing is deployed until a
 // recipe request is queued for it.
 func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (App, error) {
+	if g.ipMode() {
+		if in.Template != "" {
+			return App{}, refuseIPMode("Deploying a template")
+		}
+		return App{}, refuseIPMode("Deploying an app")
+	}
 	if in.Template != "" {
 		return g.createTemplateApp(ctx, keyName, in)
 	}

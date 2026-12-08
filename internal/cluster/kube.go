@@ -35,6 +35,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/bundles"
+	"github.com/hatch-work/hatchyard/internal/ports"
 )
 
 // fieldManager is the server-side apply field manager for everything
@@ -204,7 +205,7 @@ func needsBaseline(level string) bool {
 // reservedNamespace reports whether ns belongs to Hatchyard or Kubernetes,
 // so no bundle may install into it.
 func reservedNamespace(ns string) bool {
-	return ns == "hatchyard" || ns == "hatchyard-backups" || ns == "default" || strings.HasPrefix(ns, "kube-")
+	return ns == "hatchyard" || ns == "hatchyard-backups" || ns == ports.Namespace || ns == "default" || strings.HasPrefix(ns, "kube-")
 }
 
 // EnsureNamespace creates the bundle namespace ns if it does not exist. The

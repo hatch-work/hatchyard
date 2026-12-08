@@ -259,23 +259,92 @@ func TestInstallIDRoundTrip(t *testing.T) {
 	}
 }
 
-func TestIPDomain(t *testing.T) {
+func TestValidateIP(t *testing.T) {
 	for in, want := range map[string]string{
-		"203.0.113.10":     "203.0.113.10.sslip.io",
-		"2001:db8::1":      "2001-db8--1.sslip.io",
-		"::ffff:192.0.2.1": "192.0.2.1.sslip.io",
+		"203.0.113.10":     "203.0.113.10",
+		"2001:db8::1":      "2001:db8::1",
+		"::ffff:192.0.2.1": "192.0.2.1",
+		"127.0.0.1":        "127.0.0.1",
 	} {
-		got, ok := IPDomain(in)
-		if !ok || got != want {
-			t.Errorf("IPDomain(%q) = %q, %v; want %q", in, got, ok, want)
+		got, err := ValidateIP(in)
+		if err != nil || got != want {
+			t.Errorf("ValidateIP(%q) = %q, %v; want %q", in, got, err, want)
 		}
-		if err := ValidateDomain(got); err != nil {
-			t.Errorf("%q: the sslip.io name is refused: %v", got, err)
+		if !IsIP(in) {
+			t.Errorf("IsIP(%q) is false", in)
 		}
 	}
-	for _, in := range []string{"example.com", "203.0.113.10.sslip.io", "", "203.0.113"} {
-		if d, ok := IPDomain(in); ok {
-			t.Errorf("IPDomain(%q) = %q; want not an IP", in, d)
+	for _, in := range []string{"", "0.0.0.0", "::", "224.0.0.1", "example.com", "203.0.113", "fe80::1%eth0", "203.0.113.10.sslip.io"} {
+		if got, err := ValidateIP(in); err == nil {
+			t.Errorf("ValidateIP(%q) = %q; want refused", in, got)
+		}
+	}
+	if IsIP("example.com") || IsIP("203.0.113.10.sslip.io") {
+		t.Fatal("a name was taken for an IP")
+	}
+	for _, s := range []string{"local", "public"} {
+		if err := ValidateListen(s); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := ValidateListen("all"); err == nil {
+		t.Fatal("listen all accepted")
+	}
+}
+
+func TestIPModeRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	in := &Install{Mode: ModeIP, IP: "203.0.113.10", Listen: ListenPublic, Gateway: GatewayConf{URL: "http://203.0.113.10:8080", Namespace: "hatchyard"}}
+	if err := SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
+	for _, want := range []string{"mode: ip", "ip: 203.0.113.10", "listen: public"} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("saved %q, missing %q", raw, want)
+		}
+	}
+	got, err := LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IPMode() || !got.ListenPublicly() || got.BindIP() != "203.0.113.10" {
+		t.Fatalf("loaded %+v", got)
+	}
+	got.Listen = ""
+	if got.ListenPublicly() || got.BindIP() != "127.0.0.1" {
+		t.Fatalf("empty listen is not local: %+v", got)
+	}
+	// A config written before IP mode is domain mode, and writes no mode.
+	old := &Install{Domain: "example.com"}
+	if old.IPMode() || old.BindIP() != "" {
+		t.Fatal("an old config reads as IP mode")
+	}
+	if err := SaveInstall(dir, old); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(filepath.Join(dir, "hatchyard.yaml"))
+	if strings.Contains(string(raw), "mode") || strings.Contains(string(raw), "listen") {
+		t.Fatalf("a domain config wrote IP mode fields: %q", raw)
+	}
+}
+
+func TestLoadInstallRefusesMixedModes(t *testing.T) {
+	for name, body := range map[string]string{
+		"ip with domain":     "mode: ip\nip: 203.0.113.10\ndomain: example.com\n",
+		"ip without address": "mode: ip\n",
+		"every address":      "mode: ip\nip: 0.0.0.0\n",
+		"bad listen":         "mode: ip\nip: 203.0.113.10\nlisten: all\n",
+		"listen on a domain": "domain: example.com\nlisten: public\n",
+		"unknown mode":       "mode: tunnel\ndomain: example.com\n",
+		"unusual form":       "mode: ip\nip: ::ffff:203.0.113.10\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "hatchyard.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadInstall(dir); err == nil {
+			t.Errorf("%s: loaded", name)
 		}
 	}
 }

@@ -185,7 +185,7 @@ main() {
   fi
   cmd=hatchyard
   [ "$bindir" = "/usr/local/bin" ] || cmd="$bindir/hatchyard"
-  echo "Installed hatchyard $version. Next: sudo $cmd up --domain <your domain> --email <your email>"
+  echo "Installed hatchyard $version. Next: sudo $cmd up --domain <your domain> --email <your email> (no domain: sudo $cmd up --ip <this server's IP address>)"
 }
 
 main "$@"

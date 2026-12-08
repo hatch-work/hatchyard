@@ -229,8 +229,10 @@ var installDeps = struct {
 	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
 	// applyTraefikACME refreshes Traefik's certificate settings on k3s.
 	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
-	isTerminal       func() bool
-	stdin            func() io.Reader
+	// checkLoopback is cluster.CheckLoopbackGuard (IP mode, listen local).
+	checkLoopback func(ctx context.Context) error
+	isTerminal    func() bool
+	stdin         func() io.Reader
 	// nodeRegistry points this machine's k3s at the in-cluster registry
 	// (cluster.NodeRegistry); it runs after hatchyard add registry.
 	nodeRegistry func(ctx context.Context, k *cluster.Kube, pullPassword string, log func(string)) error
@@ -249,6 +251,7 @@ var installDeps = struct {
 	gatewaySentryDSN: func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
 	waitHealthy:      cluster.WaitHealthy,
 	applyTraefikACME: cluster.ApplyTraefikACME,
+	checkLoopback:    cluster.CheckLoopbackGuard,
 	isTerminal:       stdinIsTerminal,
 	stdin:            func() io.Reader { return os.Stdin },
 	nodeRegistry:     configureNodeRegistry,

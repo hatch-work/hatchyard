@@ -161,6 +161,16 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	if to != nil && (in.Kind != "recipe" || in.Action != "upgrade") {
 		return InstallRequest{}, errors.New("only a recipe upgrade request moves an app to a newer revision")
 	}
+	if g.ipMode() && in.Action != "remove" {
+		switch in.Kind {
+		case "", "bundle":
+			return InstallRequest{}, refuseIPMode("Adding a building block")
+		case "recipe":
+			return InstallRequest{}, refuseIPMode("Deploying an app")
+		case "template":
+			return InstallRequest{}, refuseIPMode("Deploying a template")
+		}
+	}
 	if in.Kind == "backup" {
 		if err := checkBackupRequest(in); err != nil {
 			return InstallRequest{}, err
