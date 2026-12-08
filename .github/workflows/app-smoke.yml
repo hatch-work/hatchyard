@@ -1,0 +1,185 @@
+name: app-smoke
+
+# The catalog's smoke job (section 5 of docs/specs/2026-12-08-hatchyard-catalog.md):
+# each shipped recipe, in a job of its own with its own throwaway k3d
+# cluster, is installed at size small with fake credentials (and the
+# recipes it requires with it), waited for until healthy, its first-run
+# setup checked, reached at its address through Traefik, upgraded, backed up
+# and restored, removed and purged, and last its previous revision installed
+# and upgraded to this one. The test is TestLiveAppsSmoke in
+# internal/livetest; run it by hand with the command in the "Smoke test"
+# step. A failure names the step, the reason, and then the pods that were
+# not ready, their logs and the warning events. Each job writes its result
+# (date, passed, k3s version, seconds, peak memory) to its summary and as
+# the artifact smoke-<recipe>.
+#
+# On a pull request it smokes the recipes the pull request changes, and the
+# recipes that require them. Weekly and by hand it smokes them all; by hand
+# you may name some.
+on:
+  pull_request:
+    paths:
+      - "recipes/**"
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      recipes:
+        description: "Recipes to smoke, separated by spaces (empty: all of them)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  list:
+    name: choose the recipes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      recipes: ${{ steps.list.outputs.recipes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Choose the recipes
+        id: list
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          WANTED: ${{ github.event.inputs.recipes }}
+        run: |
+          set -euo pipefail
+          all=$(for f in recipes/*/recipe.yaml; do basename "$(dirname "$f")"; done | grep -Ex '[a-z][a-z0-9-]{0,40}' | sort)
+          is_recipe() { printf '%s\n' "$all" | grep -qx -- "$1"; }
+          chosen=""
+          case "$EVENT" in
+            pull_request)
+              if ! printf '%s' "$BASE" | grep -Eqx '[0-9a-f]{40}'; then
+                echo "::error title=No base commit::The pull request's base commit is missing, so the changed recipes cannot be found."
+                exit 1
+              fi
+              for name in $(git diff --name-only "$BASE"...HEAD -- recipes/ | cut -d/ -f2 | sort -u); do
+                if is_recipe "$name"; then chosen="$chosen $name"; fi
+              done
+              # A recipe installs the recipes it requires, so a change to
+              # one is smoked in every recipe that requires it (three deep,
+              # the engine's limit).
+              for _ in 1 2 3; do
+                for name in $chosen; do
+                  for f in $(grep -lE "^[[:space:]]*-[[:space:]]*recipe:[[:space:]]*${name}[[:space:]]*$" recipes/*/recipe.yaml || true); do
+                    chosen="$chosen $(basename "$(dirname "$f")")"
+                  done
+                done
+                chosen=$(printf '%s\n' $chosen | sort -u | tr '\n' ' ')
+              done
+              ;;
+            workflow_dispatch)
+              if [ -n "$WANTED" ]; then
+                for name in $WANTED; do
+                  if ! printf '%s' "$name" | grep -Eqx '[a-z][a-z0-9-]{0,40}' || ! is_recipe "$name"; then
+                    echo "::error title=Unknown recipe::There is no shipped recipe named \"$name\". The shipped recipes are: $(echo $all)."
+                    exit 1
+                  fi
+                  chosen="$chosen $name"
+                done
+              else
+                chosen="$all"
+              fi
+              ;;
+            *)
+              chosen="$all"
+              ;;
+          esac
+          json=$(printf '%s\n' $chosen | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
+          echo "Recipes to smoke: $json"
+          echo "recipes=$json" >> "$GITHUB_OUTPUT"
+          if [ "$json" = "[]" ]; then
+            echo "No recipe changed in a way that needs a smoke test." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  smoke:
+    name: smoke ${{ matrix.recipe }}
+    needs: list
+    if: needs.list.outputs.recipes != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: ${{ fromJSON(needs.list.outputs.recipes) }}
+    env:
+      K3D_VERSION: v5.9.0
+      K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+      HATCHYARD_SMOKE_RECIPE: ${{ matrix.recipe }}
+      # On a pull request, the previous revision is the one on its base.
+      HATCHYARD_SMOKE_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The previous revision of the recipe comes from git history.
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          rm k3d
+          k3d version
+      - name: Smoke test
+        # The test gives itself 26 minutes and then cleans up; go test's own
+        # limit is a backstop under the job's 30.
+        env:
+          HATCHYARD_SMOKE_OUT: ${{ runner.temp }}/smoke
+        run: go test -tags live -timeout 28m -run '^TestLiveAppsSmoke$' ./internal/livetest/ -v
+      - name: Keep the smoke result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ matrix.recipe }}
+          path: ${{ runner.temp }}/smoke/
+          if-no-files-found: warn
+          retention-days: 90
+
+  summary:
+    name: smoke results
+    needs: [list, smoke]
+    if: always() && needs.list.result == 'success' && needs.list.outputs.recipes != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # A run where no job got far enough has nothing to download; the
+        # table below says so per recipe.
+        continue-on-error: true
+        with:
+          pattern: smoke-*
+          path: smoke
+          merge-multiple: true
+      - name: Write the table of results
+        env:
+          WANTED: ${{ needs.list.outputs.recipes }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Smoke results"
+            echo
+            echo "| Recipe | Version | Result | k3s | Seconds | Peak memory | Failed at |"
+            echo "|---|---|---|---|---|---|---|"
+            for name in $(printf '%s' "$WANTED" | jq -r '.[]'); do
+              f="smoke/$name.json"
+              if [ -f "$f" ]; then
+                jq -r '"| \(.recipe) | \(.version) r\(.revision) | \(if .smoke.passed then "passed" else "FAILED" end) | \(.smoke.k3s) | \(.smoke.seconds) | \(if .smoke.peak_memory == "" then "-" else .smoke.peak_memory end) | \(.failed_step // "-" | gsub("\\|"; "/")) |"' "$f"
+              else
+                echo "| $name | - | no result (the job stopped before writing one; see its log) | - | - | - | - |"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
