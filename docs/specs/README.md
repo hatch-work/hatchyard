@@ -15,3 +15,4 @@ right and the spec shows what was planned at the time. The guides in
 | [2026-12-04-hatchyard-engine.md](2026-12-04-hatchyard-engine.md) | Recipes, the credential vault and the deploy engine |
 | [2026-12-04-hatchyard-templates.md](2026-12-04-hatchyard-templates.md) | Stack templates and the docker-compose importer |
 | [2026-12-05-hatchyard-backups.md](2026-12-05-hatchyard-backups.md) | Backups, restore and moving a stack |
+| [2026-12-08-hatchyard-catalog.md](2026-12-08-hatchyard-catalog.md) | The catalog: listing fields, the signed Community index, import from GitHub, updates |
