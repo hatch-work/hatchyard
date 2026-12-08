@@ -33,8 +33,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's new push cancels its older run. Runs by hand are grouped
+# by the recipes they name, so smoking one app does not cancel another
+# run's jobs.
 concurrency:
-  group: app-smoke-${{ github.event.pull_request.number || github.ref }}
+  group: app-smoke-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ inputs.recipes || 'all' }}
   cancel-in-progress: true
 
 jobs:
