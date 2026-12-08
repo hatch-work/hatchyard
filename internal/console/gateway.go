@@ -46,7 +46,9 @@ func (s *Server) newGatewayHTTPClient(base *http.Client) (*http.Client, error) {
 	}}
 	t.Proxy = nil // dial the gateway itself, so the address check applies to it
 	t.DialContext = dialer.DialContext
-	// Only the checked dialer may open connections.
+	// Only the checked dialer may open connections. The deprecated fields are
+	// cleared too: a transport that set them would dial around the check.
+	//lint:ignore SA1019 clearing the deprecated dial hooks, not using them
 	t.DialTLSContext, t.DialTLS, t.Dial = nil, nil, nil
 	c.Transport = t
 	if c.Timeout == 0 || c.Timeout > gatewayTimeout {

@@ -116,7 +116,8 @@ func TestKeyAndSchedule(t *testing.T) {
 		t.Fatalf("key %q %v", k, err)
 	}
 	k2, _ := NewRepoKey()
-	if k == k2 || Fingerprint(k) == Fingerprint(k2) || Fingerprint(k) != Fingerprint(k) {
+	fp := Fingerprint(k)
+	if k == k2 || fp == Fingerprint(k2) || Fingerprint(k) != fp {
 		t.Error("keys or fingerprints repeat")
 	}
 	if strings.Contains(Fingerprint(k), k[:12]) {

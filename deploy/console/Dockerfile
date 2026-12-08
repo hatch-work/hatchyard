@@ -9,7 +9,7 @@
 # BUILDPLATFORM has a default so the classic builder (no BuildKit) can build
 # this file too; BuildKit sets it to the machine doing the build.
 ARG BUILDPLATFORM=linux/amd64
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 ARG VERSION=dev
 ARG TARGETOS
 ARG TARGETARCH

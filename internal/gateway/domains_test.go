@@ -20,7 +20,7 @@ func TestAppExtraHosts(t *testing.T) {
 	}
 	other := h.createApp(t, "other", "uptime-kuma")
 
-	code, m, raw = h.do(t, h.operator, "PUT", "/api/apps/"+id+"/extra-hosts", map[string]any{"extra_hosts": []string{"status.acme.org", "www.acme.org"}})
+	code, _, raw = h.do(t, h.operator, "PUT", "/api/apps/"+id+"/extra-hosts", map[string]any{"extra_hosts": []string{"status.acme.org", "www.acme.org"}})
 	if code != http.StatusOK {
 		t.Fatalf("set: %d %s", code, raw)
 	}

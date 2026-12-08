@@ -427,7 +427,9 @@ func (e *Executor) IngressURLs(ctx context.Context, ns string) ([]string, error)
 			if r.Host == "" || strings.Contains(r.Host, "*") {
 				continue
 			}
-			secure[r.Host] = secure[r.Host]
+			if _, seen := secure[r.Host]; !seen {
+				secure[r.Host] = false // listed, even with no TLS
+			}
 			for _, t := range it.Spec.TLS {
 				if len(t.Hosts) == 0 || slices.Contains(t.Hosts, r.Host) {
 					secure[r.Host] = true

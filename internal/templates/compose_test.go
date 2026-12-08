@@ -41,18 +41,6 @@ func notesHave(t *testing.T, out *templates.Imported, subs ...string) {
 	}
 }
 
-// draftCatalog is the catalog plus the drafted recipes that validate.
-func draftCatalog(t *testing.T, out *templates.Imported) map[string]*recipes.Recipe {
-	cat := catalog(t)
-	for n, data := range out.Recipes {
-		r, err := recipes.Parse(n+"/recipe.yaml", data, recipes.BuiltinTypes)
-		if err == nil {
-			cat[n] = r
-		}
-	}
-	return cat
-}
-
 func TestImportWebPostgres(t *testing.T) {
 	out := importFile(t, "web-postgres.yml", nil)
 	src := string(out.Template)

@@ -44,13 +44,15 @@ func newSink(o Options) (*sink, error) {
 		serverName = "hatchyard" // sentry-go would use the machine's hostname
 	}
 	client, err := sentry.NewClient(sentry.ClientOptions{
-		Dsn:            o.DSN,
-		Release:        o.Version,
-		Environment:    o.Env,
-		ServerName:     serverName, // never a hostname or IP
-		SendDefaultPII: false,      // explicit: no personal data
-		BeforeSend:     beforeSend,
-		Transport:      o.Transport,
+		Dsn:         o.DSN,
+		Release:     o.Version,
+		Environment: o.Env,
+		ServerName:  serverName, // never a hostname or IP
+		// No personal data: DataCollection stays unset, so the SDK keeps its
+		// legacy behavior with SendDefaultPII (deprecated) at its default,
+		// false. Setting DataCollection would turn user info on by default.
+		BeforeSend: beforeSend,
+		Transport:  o.Transport,
 	})
 	if err != nil {
 		return nil, err

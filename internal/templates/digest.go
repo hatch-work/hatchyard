@@ -164,6 +164,7 @@ func publicTransport(timeout time.Duration) *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
 	t.DialContext = dialer.DialContext
+	//lint:ignore SA1019 clearing the deprecated dial hooks, so only publicDial dials
 	t.DialTLSContext, t.DialTLS, t.Dial = nil, nil, nil
 	t.ResponseHeaderTimeout = timeout
 	return t

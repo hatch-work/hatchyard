@@ -61,13 +61,6 @@ func parseTS(s string) time.Time {
 	return t
 }
 
-func nullTS(t time.Time) any {
-	if t.IsZero() {
-		return nil
-	}
-	return ts(t)
-}
-
 func nullID(id int64) any {
 	if id == 0 {
 		return nil

@@ -73,7 +73,7 @@ func TestKeysCreateListRevoke(t *testing.T) {
 		t.Fatalf("revoke: exit %d, %q", code, out)
 	}
 	code, out, _ = run(t, "keys", "list")
-	if !strings.Contains(out, "revoked") {
+	if code != 0 || !strings.Contains(out, "revoked") {
 		t.Fatalf("list after revoke = %q", out)
 	}
 	code, _, errOut = run(t, "keys", "frob")
