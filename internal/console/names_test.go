@@ -127,6 +127,8 @@ func namedOn(e *orderEnv) *recordingDNS {
 	dns := newRecordingDNS()
 	e.srv.useNames(&WorkspaceNames{DNS: dns, Domain: "example.com"})
 	e.do.ip = "203.0.113.7"
+	// Each order's gateway is at its own name, as on a real console.
+	e.srv.orderGatewayURL = orderGatewayURL
 	// 203.0.113.0/24 is a documentation range, which the address check
 	// counts as private.
 	e.srv.allowPrivateGateways = true
@@ -269,11 +271,11 @@ func TestNamingRefusesAddressThatIsNotPublic(t *testing.T) {
 	}
 }
 
-// An order without an address has nothing to name.
+// A legacy order without an address has nothing to name.
 func TestNamingWithoutSlugDoesNothing(t *testing.T) {
 	e := newOrderEnv(t)
 	b, _ := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
-	b.mustOrder("Plain")
+	e.makeLegacyUnnamed(b.mustOrder("Plain"))
 	dns := newRecordingDNS()
 	e.srv.useNames(&WorkspaceNames{DNS: dns, Domain: "example.com"})
 	if rec := e.progress(e.do.tokenOf(t, 0), "naming", false); rec.Code != http.StatusOK || dns.createCount() != 0 {
@@ -328,13 +330,20 @@ func TestUserDataUsesWorkspaceDomain(t *testing.T) {
 	}
 }
 
-func TestUserDataSslipWhenNoDomain(t *testing.T) {
+// No server is set up without its own name: an empty domain is refused, and
+// the script has no fallback to a name made from the server's IP.
+func TestUserDataRefusesNoDomain(t *testing.T) {
+	in := goldenInput
+	in.Domain = ""
+	if got, err := renderUserData(in); err == nil {
+		t.Fatalf("an empty domain was accepted:\n%s", got)
+	}
 	got, err := renderUserData(goldenInput)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, `DOMAIN="$IP.sslip.io"`) || strings.Contains(got, "naming") {
-		t.Fatal("without a domain the script must keep the sslip address and not name anything")
+	if strings.Contains(got, "sslip.io") || strings.Contains(got, "$IP.") {
+		t.Fatal("the script still falls back to a name made from the IP")
 	}
 }
 
@@ -381,6 +390,46 @@ func TestRegisterNamedWorkspace(t *testing.T) {
 	}
 	if n := e.auditCount("workspace_named", "order "+id+" as acme"); n != 1 {
 		t.Fatalf("%d workspace_named audits", n)
+	}
+}
+
+// makeLegacyUnnamed turns order id into one made before every ordered server
+// needed a name: no address, none held for it.
+func (e *orderEnv) makeLegacyUnnamed(id string) {
+	e.t.Helper()
+	if _, err := e.store.db.Exec(`UPDATE orders SET slug = '' WHERE id = ?`, id); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.store.db.Exec(`DELETE FROM workspace_slugs WHERE order_id = ?`, id); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// An order made before names were required has no address, and its server
+// is still setting up at the sslip name of its IP: it may still register
+// there, and only there.
+func TestLegacyUnnamedOrderStillRegisters(t *testing.T) {
+	e, _ := newNamedEnv(t)
+	e.srv.checkOrderGateway = func(ctx context.Context, _, key string, _ netip.Addr) (string, *checkProblem) {
+		return checkGatewayWith(ctx, e.srv.gatewayClient(e.gw.URL(), key))
+	}
+	acct, id, tok := e.orderAcme()
+	e.makeLegacyUnnamed(id)
+	for _, wrong := range []string{"https://yard.acme.example.com", "https://yard.203.0.113.8.sslip.io"} {
+		if rec := e.register(tok, wrong, gwKeyA); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: %d %s", wrong, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := e.register(tok, "https://yard.203.0.113.7.sslip.io", gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("legacy sslip address: %d %s", rec.Code, rec.Body.String())
+	}
+	o := e.order(acct, id)
+	in, err := e.store.Install(teamOf(t, e.testEnv, acct), o.InstallRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.URL != "https://yard.203.0.113.7.sslip.io" || in.BaseDomain != "" || in.PinIP != "203.0.113.7" {
+		t.Fatalf("install: %+v", in)
 	}
 }
 

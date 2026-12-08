@@ -188,8 +188,9 @@ type Server struct {
 	namesOff atomic.Pointer[string]
 	apiCalls *rateLimit
 	// orderGatewayURL is the only gateway address an ordered server at a
-	// public IP may register. Tests point it at their httptest gateways.
-	orderGatewayURL func(ip string) string
+	// public IP may register (see orderGatewayURL). Tests point it at their
+	// httptest gateways.
+	orderGatewayURL func(o *Order, ip, domain string) string
 	// checkOrderGateway checks an ordered server's gateway before it is
 	// stored, connecting to ip whatever DNS says for url. Only tests replace
 	// it, for gateways at a workspace name they cannot serve.
@@ -290,7 +291,7 @@ func New(cfg Config) (*Server, error) {
 		catalog:              cat,
 
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
-		orderGatewayURL: sslipGatewayURL,
+		orderGatewayURL: orderGatewayURL,
 		overviewTimeout: overviewStackTimeout,
 		overviewSem:     make(chan struct{}, overviewGlobal),
 

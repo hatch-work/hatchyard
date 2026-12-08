@@ -57,7 +57,7 @@ type userDataInput struct {
 	Email      string // the account's email, for Let's Encrypt
 	Version    string // the hatchyard release to install; "" means the latest
 	SentryDSN  string // HATCHYARD_SENTRY_DSN for the gateway and agent; "" means none
-	Domain     string // the workspace's <slug>.<domain>; "" means <ip>.sslip.io
+	Domain     string // the workspace's <slug>.<domain>; required: no server is set up without its own name
 }
 
 var (
@@ -139,7 +139,7 @@ done
 case "$IP" in
   '' | *[!0-9.]*) fail ;;
 esac
-{{if .Domain}}DOMAIN="{{.Domain}}"
+DOMAIN="{{.Domain}}"
 
 # The console makes this workspace's DNS records. Ask until it says they are
 # there (HTTP 200), every 20 seconds for up to 10 minutes; a 403 is final.
@@ -157,8 +157,7 @@ while [ "$tries" -lt 30 ]; do
   sleep 20
 done
 [ -n "$named" ] || fail
-{{else}}DOMAIN="$IP.sslip.io"
-{{end}}
+
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
@@ -202,7 +201,9 @@ func renderUserData(in userDataInput) (string, error) {
 		return "", errors.New("the Sentry address cannot be written into the server setup")
 	case in.Version != "" && !releaseVersion.MatchString(in.Version):
 		return "", errors.New("the hatchyard version is not a release version")
-	case in.Domain != "" && (config.ValidateDomain(in.Domain) != nil || !safeDomain.MatchString(in.Domain)):
+	case in.Domain == "":
+		return "", errors.New("the server has no workspace address, and no server is set up without one")
+	case config.ValidateDomain(in.Domain) != nil || !safeDomain.MatchString(in.Domain):
 		return "", errors.New("the workspace address cannot be written into the server setup")
 	}
 	script := deploy.InstallScript

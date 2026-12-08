@@ -191,7 +191,7 @@ func (s *Server) installGateway(in *Install, key string) *client.Client {
 // whatever DNS says for url's host. TLS still checks the certificate for
 // url's host name (SNI and Host stay that name), and the dial guard still
 // checks ip. An ordered server's address comes from DigitalOcean, so a wrong
-// or forged DNS answer for its sslip.io name cannot send the key elsewhere.
+// or forged DNS answer for its name cannot send the key elsewhere.
 func (s *Server) pinnedGatewayClient(url, key string, ip netip.Addr) *client.Client {
 	return client.New(url, key, client.WithHTTPClient(s.pinnedHTTP(ip)))
 }

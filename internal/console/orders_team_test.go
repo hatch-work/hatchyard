@@ -103,7 +103,7 @@ func TestOldOrderRegistersIntoItsTeam(t *testing.T) {
 	}
 	now := e.clock.Now()
 	o := Order{ID: strings.Repeat("a", 32), TeamID: custTeam, AccountID: acct, Name: "Old", State: orderBooting, TokenHash: hashToken(tok),
-		TokenExpiresAt: now.Add(orderTokenTTL), Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", CreatedAt: now}
+		TokenExpiresAt: now.Add(orderTokenTTL), Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", CreatedAt: now, Slug: "old"}
 	if err := e.store.CreateOrder(o, e.srv.orderLimits()); err != nil {
 		t.Fatal(err)
 	}

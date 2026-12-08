@@ -1,9 +1,10 @@
 # Workspace names
 
-By default an ordered workspace is reached by an address made from its
-server's IP. With workspace names on, each workspace gets its own name
-instead, such as `acme.example.com`. Its sites live below it, such as
-`blog.acme.example.com`.
+Each workspace the console orders gets its own name, such as
+`acme.example.com`. Its sites live below it, such as `blog.acme.example.com`.
+The console never orders a server that would only have an address made from
+its IP, so until workspace names are set up, ordering is unavailable and the
+order pages say so.
 
 This guide is for the owner of a console, or anyone who hosts their own.
 Every name here is an example. Use your own domain.
@@ -48,9 +49,9 @@ so and names stay off. If DigitalOcean could not be reached just then, the
 console checks again every few minutes and turns names on by itself once the
 check passes.
 
-While names are set up but off, the console takes no new orders: a new
-workspace would get an IP address instead of its name. The order form says
-so. Everything else keeps working.
+While names are set up but off, the console takes no new orders: every
+workspace gets its name, and the name can't be made just then. The order form
+says so. Everything else keeps working.
 
 Do not change `HATCHYARD_WORKSPACE_DOMAIN` while workspaces have names under
 the old domain. The console removes each record only under the domain it was
@@ -144,6 +145,8 @@ lawyer write this clause. It is not part of the software.
 
 ## 10. Workspaces that already have an IP-based address
 
-Workspaces ordered before names were turned on keep their current address.
+Workspaces ordered before names were required keep their current address. A
+server from such an order that is still setting up can still finish and
+register at that address; no new order gets one.
 Moving one to a name later is a separate step, "adopt a name". It is not part
 of this change.

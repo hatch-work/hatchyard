@@ -242,6 +242,7 @@ func TestSuspendFormOnlyForNamedWorkspaces(t *testing.T) {
 	acct := e.addAccount("plain@example.test", "a long test password", false)
 	plain := strings.Repeat("a", 32)
 	seedOrder(t, e.testEnv, acct, plain, "Plain", orderReady, time.Hour)
+	e.makeLegacyUnnamed(plain) // ordered before names were required
 	body := b.do("GET", "/admin/servers", nil).Body.String()
 	if !strings.Contains(body, "/admin/servers/"+named+"/suspend") {
 		t.Fatal("no Suspend form for the named workspace")

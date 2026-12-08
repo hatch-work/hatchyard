@@ -1,6 +1,7 @@
 package console
 
 import (
+	"html"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -156,20 +157,31 @@ func TestOrderFormShowsAddress(t *testing.T) {
 	}
 }
 
-func TestOrderFormWithoutNames(t *testing.T) {
+// Every ordered server gets its own address: with ordering set up but
+// workspace names not, nothing can be ordered, and the pages say so.
+func TestOrderRefusedWithoutNames(t *testing.T) {
 	e := newOrderEnv(t)
+	e.namesUnset()
 	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
-	if body := b.do("GET", "/servers/new", nil).Body.String(); strings.Contains(body, `name="slug"`) {
-		t.Fatal("the form asks for a slug with names off")
+	tok := b.csrf("/servers")
+	form := b.do("GET", "/servers/new", nil).Body.String()
+	if strings.Contains(form, `name="slug"`) || strings.Contains(form, `action="/servers"`) || !strings.Contains(form, html.EscapeString(namesUnsetOrdering)) {
+		t.Fatalf("the order form is not shown as unavailable:\n%s", form)
 	}
-	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Plain"}, "slug": {"acme"},
+	if list := b.do("GET", "/servers", nil).Body.String(); strings.Contains(list, `href="/servers/new"`) {
+		t.Fatal("the servers page still offers ordering")
+	}
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Plain"}, "slug": {"acme"},
 		"team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
-	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
-	if rec.Code != http.StatusSeeOther || m == nil {
-		t.Fatalf("order: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), html.EscapeString(namesUnsetOrdering)) {
+		t.Fatalf("order without names: %d %s", rec.Code, rec.Body.String())
 	}
-	if o := e.order(acct, m[1]); o.Slug != "" {
-		t.Fatalf("slug %q", o.Slug)
+	if n := e.do.createdCount(); n != 0 {
+		t.Fatalf("%d servers created", n)
+	}
+	list, err := e.store.ListOrders(acct)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("orders: %v %v", list, err)
 	}
 }
 

@@ -313,7 +313,7 @@ func TestOrderedGatewayIsDialedAtTheDropletIP(t *testing.T) {
 	}
 	e.srv.gatewayHTTP = hc
 	gwURL := "https://example.com:" + port
-	e.srv.orderGatewayURL = func(ip string) string { return gwURL }
+	e.srv.orderGatewayURL = func(*Order, string, string) string { return gwURL }
 
 	// Without the pin, the console goes where DNS says, and that is refused.
 	err = e.srv.gatewayClient(gwURL, gwKeyA).Health(context.Background())

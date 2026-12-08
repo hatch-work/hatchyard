@@ -217,13 +217,22 @@ request page says "No agent has picked this up yet".
 
 ## Order a server
 
-When the console has a DigitalOcean token (`HATCHYARD_CONSOLE_DO_TOKEN_FILE`),
-people can order a server from **Your servers**. The console creates a droplet
-in the DigitalOcean account the token belongs to, and the droplet sets itself
-up on first boot:
+When the console has a DigitalOcean token (`HATCHYARD_CONSOLE_DO_TOKEN_FILE`)
+and workspace names are set up (see [Workspace names](workspace-names.md)),
+people can order a server from **Your servers**. Every ordered server gets its
+own name, such as `acme.example.com`: the console never orders one that would
+only have an address made from its IP. Without workspace names, the order
+pages say that new servers can't be ordered yet and that an admin sets up
+their addresses; while names are set up but their check is failing, the same
+pages say ordering is paused.
 
-1. it installs Hatchyard with the console's own copy of `install.sh`, using
-   `<its ip>.sslip.io` as the domain and the person's email for certificates
+The console creates a droplet in the DigitalOcean account the token belongs
+to, and the droplet sets itself up on first boot:
+
+1. it waits while the console creates its name's DNS records, then installs
+   Hatchyard with the console's own copy of `install.sh`, using its name
+   (`<slug>.<workspace domain>`) as the domain and the person's email for
+   certificates
 2. it adds Gitea, Argo CD and Jenkins and starts the agent
 3. it sends its gateway address and operator key to the console, once, with a
    one-time registration token that expires after 2 hours
@@ -235,9 +244,12 @@ only by root.
 
 The token needs to create, read and delete droplets and create tags. Keep the
 token file as private as the master key. The console accepts a server's
-registration just for the gateway at the IP address DigitalOcean reports for
-that order's droplet, and always connects to that IP, whatever DNS says for
-its sslip.io name.
+registration just for the gateway at the order's own name
+(`https://yard.<slug>.<workspace domain>`), and always connects to the IP
+address DigitalOcean reports for that order's droplet, whatever DNS says for
+the name. A server ordered before names were required, and still setting up,
+may register at the sslip.io name of its IP (`https://yard.<ip>.sslip.io`),
+which its first-boot script already uses; no new order is made that way.
 
 Deleting a server (the person types its name to confirm) deletes the droplet
 by its order tag, `hatchyard-order-<order id>`, so the console never deletes a
@@ -362,7 +374,8 @@ IP address or an internal id. A site admin can still read the gateway address
 and install id under **Technical details** on the stack's overview and
 settings, and droplet ids on **All ordered servers**.
 
-A stack ordered from the console has no domain of its own: its addresses are
+A stack ordered from the console has its own name under the workspace domain.
+A stack ordered before that, or one you connected yourself, may still use
 sslip.io names made from the server's IP (`yard.<ip>.sslip.io`), so anyone who
 sees one can read the IP from it. **Connect your AI** still shows its MCP
 address, with a note saying so, and the stack list shows "No domain yet". We

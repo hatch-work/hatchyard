@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -117,8 +118,9 @@ func (f *fakeDO) createdCount() int {
 	return len(f.created)
 }
 
-// orderEnv is a console with ordering on, a fake DigitalOcean and a fake
-// gateway that stands in for every ordered server.
+// orderEnv is a console with ordering on, workspace names on under
+// example.com, a fake DigitalOcean and a fake gateway that stands in for
+// every ordered server.
 type orderEnv struct {
 	*testEnv
 	do *fakeDO
@@ -146,13 +148,22 @@ func orderEnvOn(e *testEnv) *orderEnv {
 	gw := newFakeGateway(t, gwKeyA, gwInstallID)
 	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", Version: "v1.2.3",
 		MaxServers: defaultMaxServers, MaxOrdersPerHour: defaultMaxOrdersPerHour, FailedRetention: defaultFailedRetention}
-	e.srv.orderGatewayURL = func(ip string) string {
+	// Every ordered server gets its own name, so ordering needs names on.
+	e.srv.useNames(&WorkspaceNames{DNS: newRecordingDNS(), Domain: "example.com"})
+	e.srv.orderGatewayURL = func(o *Order, ip, domain string) string {
 		if ip == do.ip {
 			return gw.URL()
 		}
-		return sslipGatewayURL(ip)
+		return orderGatewayURL(o, ip, domain)
 	}
 	return &orderEnv{testEnv: e, do: do, gw: gw}
+}
+
+// namesUnset leaves workspace names not set up at all, as on a console
+// whose admin never set HATCHYARD_WORKSPACE_DOMAIN.
+func (e *orderEnv) namesUnset() {
+	e.srv.provision.Names = nil
+	e.srv.names.Store(nil)
 }
 
 var orderLink = regexp.MustCompile(`^/servers/([0-9a-f]{32})$`)
@@ -569,7 +580,7 @@ func TestParallelOrdersStayWithinTheCaps(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					form := url.Values{"csrf": {tok}, "team": {team}, "name": {"Parallel"}}
+					form := url.Values{"csrf": {tok}, "team": {team}, "name": {"Parallel " + strconv.Itoa(i)}}
 					req := httptest.NewRequest("POST", testPublicURL+"/servers", strings.NewReader(form.Encode()))
 					req.RemoteAddr = "192.0.2.83:40000"
 					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

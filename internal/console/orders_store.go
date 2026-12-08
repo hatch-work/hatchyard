@@ -118,6 +118,11 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 	if o.TeamID == 0 {
 		return errors.New("an order must belong to a team")
 	}
+	// Every ordered server gets its own address. Orders without one exist
+	// only from before that rule; none is made now.
+	if o.Slug == "" {
+		return errors.New("an order must have a workspace address")
+	}
 	hourAgo := ts(o.CreatedAt.Add(-time.Hour))
 	tx, err := s.db.Begin()
 	if err != nil {

@@ -23,6 +23,7 @@ var goldenInput = userDataInput{
 	Token:      "TESTTOKENtesttokenTESTTOKENtesttokenTESTTOK",
 	Email:      "buyer@example.test",
 	Version:    "v1.2.3",
+	Domain:     "acme.example.com",
 }
 
 // The first-boot script, with the embedded install.sh replaced by a marker

@@ -71,9 +71,22 @@ const (
 
 func orderTag(id string) string { return orderTagPrefix + id }
 
-// sslipGatewayURL is the gateway address of a server at ip: hatchyard up
-// --domain <ip>.sslip.io puts the gateway at yard.<domain>.
+// sslipGatewayURL is the gateway address of a server at ip set up with
+// hatchyard up --domain <ip>.sslip.io. The console no longer orders such
+// servers; only orders made before every ordered server got its own name
+// still register at it.
 func sslipGatewayURL(ip string) string { return "https://yard." + ip + ".sslip.io" }
+
+// orderGatewayURL is the only gateway address the ordered server o at ip may
+// register: yard.<slug>.<domain>. An order with no address is one made
+// before ordering needed workspace names; its server registers at the sslip
+// name of its IP, which its first-boot script already used.
+func orderGatewayURL(o *Order, ip, domain string) string {
+	if o.Slug == "" {
+		return sslipGatewayURL(ip)
+	}
+	return workspaceGatewayURL(o.Slug, domain)
+}
 
 // rateLimit is a sliding-window count per key.
 type rateLimit struct {
@@ -217,13 +230,24 @@ func (s *Server) orderNotFound(w http.ResponseWriter) {
 
 const orderingOff = "Ordering servers is not set up on this console yet."
 
+// namesUnsetOrdering is the order form's sentence when ordering is set up
+// but workspace names are not: every ordered server gets its own address,
+// so none is ordered without one.
+const namesUnsetOrdering = "New servers can't be ordered yet: every server gets its own web address, and this console has no address set up for them. An admin sets that up (see the console docs)."
+
+// orderingUnavailable says ordering is off: not set up, or set up without
+// workspace names.
+func (s *Server) orderingUnavailable() bool {
+	return s.provision == nil || s.provision.Names == nil
+}
+
 func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	list, err := s.store.ListOrders(st.account.ID)
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "Hosting", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
+	p := page{Title: "Hosting", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.orderingUnavailable(), TeamAdmin: s.canAdmin(r)}
 	for _, o := range list {
 		s.expireOrder(r.Context(), &o)
 		p.Orders = append(p.Orders, orderRowOf(o))
@@ -250,11 +274,15 @@ func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status i
 	if err != nil {
 		panic(err)
 	}
-	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, Slug: slug, Domain: s.workspaceDomain(), OrderingOff: s.provision == nil, TeamAdmin: s.canAdmin(r)}
+	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, Slug: slug, Domain: s.workspaceDomain(), OrderingOff: s.orderingUnavailable(), TeamAdmin: s.canAdmin(r)}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
-	if p.Error == "" && s.namesConfiguredButOff() {
+	switch {
+	case p.Error != "":
+	case s.provision != nil && s.provision.Names == nil:
+		p.Error = namesUnsetOrdering
+	case s.namesConfiguredButOff():
 		p.Error = namesDownOrdering
 	}
 	s.render(w, status, "server_new", p)
@@ -283,12 +311,10 @@ const namesDownOrdering = "New workspaces can't be ordered right now because the
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	rawName := strings.TrimSpace(r.PostForm.Get("name"))
-	// The address is asked for only while workspace names are on.
+	// Every ordered server gets its own address under this domain; with
+	// none, nothing is ordered (see below).
 	domain := s.workspaceDomain()
-	rawSlug := ""
-	if domain != "" {
-		rawSlug = strings.TrimSpace(r.PostForm.Get("slug"))
-	}
+	rawSlug := strings.TrimSpace(r.PostForm.Get("slug"))
 	// The team comes first: nothing is created for one that does not exist.
 	// Every later refusal draws the form with the team that was chosen.
 	teamID, err := s.orderTeam(r.PostForm.Get("team"))
@@ -304,12 +330,18 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusServiceUnavailable, orderingOff)
 		return
 	}
-	// Names are set up but their check failed: a new workspace would get a
-	// bare IP address, so nothing is ordered until the sweep turns them on.
-	// Decided from the one domain read above, so the sweep turning names on
-	// in between can't let an order through with no name.
-	if s.provision.Names != nil && domain == "" {
-		again(http.StatusServiceUnavailable, namesDownOrdering)
+	// A server is never ordered without its own address: with no workspace
+	// domain it would be reachable only at a name made from its IP. Names
+	// are either not set up (an admin must set them up) or set up but their
+	// check failed (the sweep turns them on again). Decided from the one
+	// domain read above, so the sweep turning names on in between can't let
+	// an order through with no name.
+	if domain == "" {
+		if s.provision.Names == nil {
+			again(http.StatusServiceUnavailable, namesUnsetOrdering)
+		} else {
+			again(http.StatusServiceUnavailable, namesDownOrdering)
+		}
 		return
 	}
 	if teamID == 0 {
@@ -329,15 +361,13 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "That Sentry DSN can't be used, so nothing was ordered. Copy it from your Sentry project's settings (Client Keys): it starts with https:// and has no spaces or quotes. Or leave the field empty.")
 		return
 	}
-	slug := ""
-	if domain != "" {
-		if rawSlug == "" {
-			rawSlug = slugFromName(name)
-		}
-		if slug, err = checkSlug(rawSlug); err != nil {
-			again(http.StatusBadRequest, err.Error())
-			return
-		}
+	if rawSlug == "" {
+		rawSlug = slugFromName(name)
+	}
+	slug, err := checkSlug(rawSlug)
+	if err != nil {
+		again(http.StatusBadRequest, err.Error())
+		return
 	}
 	id, err := newRowID()
 	if err != nil {
@@ -347,11 +377,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	address := ""
-	if slug != "" && domain != "" {
-		address = slug + "." + domain
-	}
-	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: address})
+	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain})
 	if errors.Is(err, errUnsafeEmail) {
 		again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 		return
@@ -689,8 +715,10 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, err := netip.ParseAddr(d.PublicIPv4)
-	// A named workspace's gateway is at its name; any other at the sslip
-	// name of its IP.
+	// A workspace's gateway is at its name. An order with no name is a
+	// legacy one, made before every ordered server needed a name (no order
+	// is made without one now): its server, still setting up, registers at
+	// the sslip name of its IP, as its first-boot script was written.
 	domain := s.workspaceDomain()
 	if o.Slug != "" && domain == "" {
 		apiError(w, http.StatusServiceUnavailable, "workspace names are off on this console")
@@ -698,10 +726,7 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	want := ""
 	if err == nil {
-		want = s.orderGatewayURL(ip.String())
-		if o.Slug != "" {
-			want = workspaceGatewayURL(o.Slug, domain)
-		}
+		want = s.orderGatewayURL(&o, ip.String(), domain)
 	}
 	if o.DropletID == 0 || !d.HasTag(orderTag(o.ID)) || err != nil || !ip.Is4() || gwURL != want {
 		s.audit(o.AccountID, "order_register_refused", "order "+o.ID)
