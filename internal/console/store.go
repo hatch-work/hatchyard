@@ -603,6 +603,7 @@ CREATE TABLE market_installs (
 CREATE INDEX market_installs_when ON market_installs(counted_at);
 ALTER TABLE stack_apps ADD COLUMN recipe TEXT NOT NULL DEFAULT '';
 `,
+	sectionsMigration(),
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

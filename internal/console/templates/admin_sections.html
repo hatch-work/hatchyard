@@ -1,0 +1,39 @@
+{{define "actions"}}<a class="btn btn-secondary" href="/admin">Back to admin</a>{{end}}
+{{define "content"}}{{if .Error}}<p class="callout callout-warn" role="alert">{{.Error}}</p>{{end}}
+<p class="hint">These sections fill the Browse list and the shelves on the public marketplace. Apps and templates in a category section are the ones in its categories. Staff picks lists the pinned ones, written as kind/name and separated by commas.</p>
+<section class="card">
+  <h2>Sections</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Name</th><th>Chosen by</th><th>Categories</th><th>Pinned</th><th>Where</th><th></th></tr>
+    {{range .Sections}}<tr>
+      <td colspan="5"><form method="post" action="/admin/sections">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+        <input type="text" name="label" value="{{.Label}}" maxlength="40" required aria-label="Name of {{.Label}}">
+        <select name="rule" aria-label="How {{.Label}} chooses apps">{{$rule := .Rule}}{{range sectionRules}}<option value="{{.Rule}}"{{if eq .Rule $rule}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+        <input type="text" name="categories" value="{{.CategoriesText}}" aria-label="Categories of {{.Label}}" placeholder="Categories">
+        <input type="text" name="pinned" value="{{.PinnedText}}" aria-label="Pinned apps of {{.Label}}" placeholder="Pinned, such as app/example">
+        <label><input type="checkbox" name="shelf" value="1"{{if .Shelf}} checked{{end}}> Shelf</label>
+        <label><input type="checkbox" name="rail" value="1"{{if .Rail}} checked{{end}}> Browse list</label>
+        <button type="submit" class="secondary">Save</button>
+      </form></td>
+      <td class="actions">
+        <form method="post" action="/admin/sections/{{.ID}}/move"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="dir" value="up"><button type="submit" class="secondary" aria-label="Move {{.Label}} up">Move up</button></form>
+        <form method="post" action="/admin/sections/{{.ID}}/move"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="dir" value="down"><button type="submit" class="secondary" aria-label="Move {{.Label}} down">Move down</button></form>
+        <form method="post" action="/admin/sections/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn-danger-ghost" aria-label="Delete {{.Label}}">Delete</button></form>
+      </td></tr>
+    {{end}}
+  </table></div>
+</section>
+<section class="card">
+  <h2>Add a section</h2>
+  <form method="post" action="/admin/sections">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="text" name="label" maxlength="40" required aria-label="Name of the new section" placeholder="Name">
+    <select name="rule" aria-label="How the new section chooses apps">{{range sectionRules}}<option value="{{.Rule}}">{{.Label}}</option>{{end}}</select>
+    <input type="text" name="categories" aria-label="Categories of the new section" placeholder="Categories">
+    <input type="text" name="pinned" aria-label="Pinned apps of the new section" placeholder="Pinned, such as app/example">
+    <label><input type="checkbox" name="shelf" value="1"> Shelf</label>
+    <label><input type="checkbox" name="rail" value="1" checked> Browse list</label>
+    <button type="submit">Add section</button>
+  </form>
+</section>{{end}}

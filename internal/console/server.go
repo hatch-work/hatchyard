@@ -406,7 +406,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
-		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
+		"servers", "server_new", "server", "server_delete", "admin_servers", "health", "admin_sections",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
@@ -633,6 +633,10 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /admin/servers/{id}/suspend", s.withSiteAdminOrder(s.adminOrderSuspend))
 	handle("POST /admin/servers/{id}/restore", s.withSiteAdminOrder(s.adminOrderRestore))
 	handle("GET /admin/health", s.requireSiteAdmin(s.healthPage))
+	handle("GET /admin/sections", s.requireSiteAdmin(s.sectionsPage))
+	handle("POST /admin/sections", s.requireSiteAdmin(s.sectionSave))
+	handle("POST /admin/sections/{id}/move", s.requireSiteAdmin(s.sectionMove))
+	handle("POST /admin/sections/{id}/delete", s.requireSiteAdmin(s.sectionDelete))
 	handle("POST /signout", s.requireSignedIn(s.signOut))
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
@@ -947,6 +951,8 @@ type page struct {
 	EmailLocked bool
 	// Admin page.
 	Accounts []accountRow
+	// Marketplace sections page.
+	Sections []Section
 	Invites  []inviteRow
 	NewLink  string
 	// Installs.

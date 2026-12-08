@@ -96,6 +96,7 @@ var pageSections = map[string]string{
 	"account":           "account",
 	"admin":             "admin",
 	"health":            "admin-health",
+	"admin_sections":    "admin",
 	"search":            "",
 }
 
@@ -305,7 +306,7 @@ func stylesheetURL() string {
 	return "/static/app.css"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
+var templateFuncs = template.FuncMap{"sectionRules": func() any { return sectionRules }, "tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
 	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
 	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial,
 	"partCount": func(n int) string { return plainCount(n, "part", "parts") }}
