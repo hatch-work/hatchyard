@@ -10,7 +10,7 @@ A publishing platform for a blog or newsletter, with members, email newsletters 
 - Verified: no
 - Version: 6.81.2
 - Licence: MIT
-- Category: Cms
+- Category: CMS
 
 ## What you get
 

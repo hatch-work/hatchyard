@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/catalog"
 	"github.com/hatch-work/hatchyard/internal/listing"
@@ -380,6 +383,24 @@ func TestFrontWorksSignedInAndOut(t *testing.T) {
 		}
 		checkNoSessionContent(t, p+" fragment", fb)
 	}
+	// Odd queries: only spaces, only punctuation, and one longer than
+	// maxQuery. Each is a normal page, signed in or out, with no error.
+	long := strings.Repeat("é", 150)
+	for _, q := range []string{"%20%20", "...", url.QueryEscape(long)} {
+		for _, b := range []*browser{anon, a} {
+			rec := b.do("GET", "/marketplace?q="+q, nil)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || strings.Contains(body, "Something went wrong") || strings.Contains(body, `class="error"`) || !strings.Contains(body, `class="mkt-top`) {
+				t.Errorf("q=%s: %d, or an error on the page", q, rec.Code)
+			}
+		}
+	}
+	if b := anon.do("GET", "/marketplace?q=%20%20", nil).Body.String(); !strings.Contains(b, `class="mkt-shelf"`) {
+		t.Error("a query of only spaces is not the landing page")
+	}
+	if b := anon.do("GET", "/marketplace?q="+url.QueryEscape(long), nil).Body.String(); !strings.Contains(b, `value="`+strings.Repeat("é", maxQuery)+`"`) {
+		t.Error("a long query is not cut to maxQuery")
+	}
 	// Unknown filters are ignored: the landing shelves.
 	if b := anon.do("GET", "/marketplace?section=999999&kind=bogus&verified=yes", nil).Body.String(); !strings.Contains(b, `class="mkt-shelf"`) {
 		t.Error("unknown filters are not ignored")
@@ -478,5 +499,88 @@ func TestHighlight(t *testing.T) {
 		if got := join(highlight(tc.text, tc.terms)); got != tc.want {
 			t.Errorf("highlight(%q, %v) = %q, want %q", tc.text, tc.terms, got, tc.want)
 		}
+	}
+}
+
+// Every category reads as a plain label, and so does every rail entry a
+// fresh database seeds from them.
+func TestCategoryLabelsPlain(t *testing.T) {
+	plain := func(what, l string) {
+		t.Helper()
+		r, _ := utf8.DecodeRuneInString(l)
+		if l == "" || strings.Contains(l, "-") || !unicode.IsUpper(r) {
+			t.Errorf("%s reads %q", what, l)
+		}
+	}
+	for _, c := range append(slices.Clone(listing.Categories), "platform") {
+		plain(c, categoryLabel(c))
+	}
+	for c, want := range map[string]string{"cms": "CMS", "dev-tools": "Developer tools", "project-management": "Project management", "ai": "AI", "web-app": "Web app"} {
+		if got := categoryLabel(c); got != want {
+			t.Errorf("categoryLabel(%q) = %q, want %q", c, got, want)
+		}
+	}
+	e := newEnv(t, "")
+	secs, err := e.store.Sections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range secs {
+		plain("section "+s.Label, s.Label)
+	}
+	body := e.browser("192.0.2.130").do("GET", "/marketplace", nil).Body.String()
+	labelRe := regexp.MustCompile(`class="mkt-it[^"]*" href="[^"]*" data-section="[^"]*"[^>]*>([^<]*)<`)
+	ms := labelRe.FindAllStringSubmatch(body, -1)
+	if len(ms) < len(listing.Categories) {
+		t.Fatalf("%d rail entries", len(ms))
+	}
+	for _, m := range ms {
+		plain("rail entry", html.UnescapeString(m[1]))
+	}
+}
+
+// Past the last page, the way back is page 1 of the same search and
+// filters.
+func TestFrontBackToFirstPage(t *testing.T) {
+	e := fakeEnv(t, fakeEntries(30))
+	body := e.browser("192.0.2.131").do("GET", "/marketplace?q=made&kind=app&verified=1&page=9", nil).Body.String()
+	if len(cardsOf(body)) != 0 || !strings.Contains(body, `<a href="/marketplace?kind=app&amp;q=made&amp;verified=1">Back to the first page</a>`) {
+		t.Errorf("no way back to page 1 of the same view: %s", between(body, `class="mkt-end"`, `</p>`))
+	}
+}
+
+// A picks section's own grid keeps the pinned order, like its shelf; a
+// chosen sort or a search still orders it their way.
+func TestFrontPicksKeepOrder(t *testing.T) {
+	e := fakeEnv(t, fakeEntries(30))
+	pins := []string{"app/fake-009", "tool/fake-002", "template/fake-001", "app/fake-003"}
+	secs, _ := e.store.Sections()
+	var id string
+	for _, s := range secs {
+		if s.Rule == "picks" {
+			s.Pinned = pins
+			if err := e.store.SaveSection(s); err != nil {
+				t.Fatal(err)
+			}
+			id = strconv.FormatInt(s.ID, 10)
+		}
+	}
+	want := "fake-009,fake-002,fake-001,fake-003"
+	names := func(b string) string {
+		var out []string
+		for _, c := range cardsOf(b) {
+			out = append(out, nameOf(c))
+		}
+		return strings.Join(out, ",")
+	}
+	anon := e.browser("192.0.2.132")
+	if got := names(between(anon.do("GET", "/marketplace", nil).Body.String(), `data-shelf="`+id+`"`, `</section>`)); got != want {
+		t.Errorf("shelf: %s", got)
+	}
+	if got := names(anon.do("GET", "/marketplace?section="+id, nil).Body.String()); got != want {
+		t.Errorf("See all: %s, want %s", got, want)
+	}
+	if got := names(anon.do("GET", "/marketplace?section="+id+"&sort=new", nil).Body.String()); got == want || len(strings.Split(got, ",")) != 4 {
+		t.Errorf("a chosen sort is ignored: %s", got)
 	}
 }

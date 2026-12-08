@@ -5,9 +5,9 @@ package console
 // open to anyone. Every page is drawn from the shipped manifests and
 // listings: nothing about a team, a stack, an install, a credential or an
 // account is read for a signed-out visitor. The front page ranks by like
-// and install totals and never shows them. Someone signed in sees the same content inside the console;
-// Import then picks the stack and opens the install flow the stack pages
-// already have.
+// and install totals and never shows them. Someone signed in sees the same
+// content inside the console; Import then picks the stack and opens the
+// install flow the stack pages already have.
 
 import (
 	"net/http"
@@ -209,17 +209,24 @@ func cleanQuery(q string) string {
 	return q
 }
 
-// categoryLabel is a category as people read it.
+// categoryLabels are the categories as people read them: one for every
+// entry of listing.Categories, and "platform" for the platform tools.
+var categoryLabels = map[string]string{
+	"ai": "AI", "analytics": "Analytics", "automation": "Automation", "backup": "Backup",
+	"chat": "Chat", "cms": "CMS", "crm": "CRM", "database": "Database",
+	"dev-tools": "Developer tools", "documents": "Documents", "email": "Email", "files": "Files",
+	"finance": "Finance", "media": "Media", "monitoring": "Monitoring", "notes": "Notes",
+	"photos": "Photos", "project-management": "Project management", "search": "Search",
+	"security": "Security", "web-app": "Web app", "website": "Website", "platform": "Platform",
+}
+
+// categoryLabel is a category as people read it. A category not in the
+// list reads with its dashes as spaces and a capital first letter.
 func categoryLabel(c string) string {
-	switch c {
-	case "web-app":
-		return "Web app"
-	case "ai":
-		return "AI"
-	case "crm":
-		return "CRM"
+	if l, ok := categoryLabels[c]; ok {
+		return l
 	}
-	return inputLabel(c)
+	return inputLabel(strings.ReplaceAll(c, "-", " "))
 }
 
 // publicRender draws a marketplace page for whoever asks: inside the

@@ -32,7 +32,7 @@ template; search matches come as textPart pieces, never as markup. */}}
     {{range .Cards}}<li>{{template "card" .}}</li>
     {{end}}</ul>
   {{if .Next}}<a class="mkt-more" href="{{.Next}}">Show 50 more</a>{{end}}
-  {{else if .Total}}<p class="mkt-end">That is all of them. <a href="/marketplace?section=all">Back to the first page</a></p>
+  {{else if .Total}}<p class="mkt-end">That is all of them. <a href="{{.First}}">Back to the first page</a></p>
   {{else}}<div class="mkt-empty">
     <p>Nothing matches{{if .Query}} “{{.Query}}”{{end}}. Try a shorter word, or the name of the app you use today.</p>
     <p><a href="/marketplace">Clear search and filters</a></p>

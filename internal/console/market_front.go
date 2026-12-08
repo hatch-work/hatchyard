@@ -95,6 +95,8 @@ type frontView struct {
 	Total   int
 	// Next is the next page's address, or "" on the last page.
 	Next string
+	// First is page 1 of the same query and filters.
+	First string
 	// Searching is set when there is a query; Grid when anything at all is
 	// asked for (query, section, kind or Verified only).
 	Searching, Grid bool
@@ -396,7 +398,13 @@ func (s *Server) frontOf(r *http.Request, now time.Time) *frontView {
 		}
 	}
 	list = rankEntries(list, counts, terms, by, now)
+	if sec != nil && sec.Rule == "picks" && len(terms) == 0 && f.sort == "" {
+		// A picks section keeps the order its admin pinned, like its shelf.
+		list = pinnedOrder(list, sec.Pinned)
+		by = ""
+	}
 	v.Total = len(list)
+	v.First = f.href(1)
 	if !v.Searching {
 		for _, o := range []struct {
 			by    sortBy
@@ -421,6 +429,26 @@ func (s *Server) frontOf(r *http.Request, now time.Time) *frontView {
 	return v
 }
 
+// pinnedOrder returns es in the order pins names them; entries not pinned
+// keep their order after them.
+func pinnedOrder(es []*catalog.Entry, pins []string) []*catalog.Entry {
+	pos := make(map[string]int, len(pins))
+	for i, k := range pins {
+		if _, dup := pos[k]; !dup {
+			pos[k] = i
+		}
+	}
+	rank := func(e *catalog.Entry) int {
+		if i, ok := pos[entryKey(e.Kind, e.Name)]; ok {
+			return i
+		}
+		return len(pins)
+	}
+	out := slices.Clone(es)
+	slices.SortStableFunc(out, func(a, b *catalog.Entry) int { return rank(a) - rank(b) })
+	return out
+}
+
 // shelfOf is one shelf of the landing page; false when it is not a shelf
 // or has nothing on it.
 func (s *Server) shelfOf(sec *Section, es []*catalog.Entry, counts map[string]MarketCounts, now time.Time) (shelf, bool) {
@@ -429,13 +457,12 @@ func (s *Server) shelfOf(sec *Section, es []*catalog.Entry, counts map[string]Ma
 	}
 	var picked []*catalog.Entry
 	if sec.Rule == "picks" {
-		for _, k := range sec.Pinned { // in the order the admin gave
-			for _, e := range es {
-				if entryKey(e.Kind, e.Name) == k {
-					picked = append(picked, e)
-				}
+		for _, e := range es {
+			if sectionHas(sec, e, now) {
+				picked = append(picked, e)
 			}
 		}
+		picked = pinnedOrder(picked, sec.Pinned) // in the order the admin gave
 	} else {
 		for _, e := range es {
 			if sectionHas(sec, e, now) {
