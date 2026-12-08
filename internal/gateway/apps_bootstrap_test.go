@@ -14,11 +14,11 @@ const (
 	apiTokenValue  = "sk-generated-api-token-0123456789abcdef"
 )
 
-// bootstrapped makes an open-webui app whose bootstrap the agent finished,
+// bootstrapped makes an anythingllm app whose bootstrap the agent finished,
 // and returns its id and reveal token.
 func bootstrapped(t *testing.T, h appsHarness) (string, string) {
 	t.Helper()
-	code, m, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "chat", "recipe": "open-webui", "size": "small"})
+	code, m, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "chat", "recipe": "anythingllm", "size": "small"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, raw)
 	}
@@ -46,7 +46,7 @@ func bootstrapped(t *testing.T, h appsHarness) (string, string) {
 
 func TestAppOutputsOnlyFromTheAgentAndOnlyDeclared(t *testing.T) {
 	h := newAppsHarness(t)
-	id := h.createApp(t, "chat", "open-webui")
+	id := h.createApp(t, "chat", "anythingllm")
 	put := func(key, name, v string) (int, string) {
 		code, _, raw := h.do(t, key, "PUT", "/api/apps/"+id+"/outputs/"+name, map[string]string{"value": v})
 		return code, raw
@@ -149,10 +149,10 @@ func TestAppLoginIsRevealedOnce(t *testing.T) {
 func TestAppToolTokenIsKeptForTheToolBundle(t *testing.T) {
 	h := newAppsHarness(t)
 	// A recipe whose tools authenticate with its bootstrap's api_token.
-	r := *h.g.recipes["open-webui"]
+	r := *h.g.recipes["anythingllm"]
 	r.Tools = recipes.Tools{OpenAPI: &recipes.OpenAPI{Path: "/openapi.json", Port: "http",
 		Auth: &recipes.OpenAPIAuth{Header: "Authorization", Prefix: "Bearer ", From: "output.api_token"}}}
-	h.g.recipes["open-webui"] = &r
+	h.g.recipes["anythingllm"] = &r
 	id, _ := bootstrapped(t, h)
 	v, err := h.g.secrets.Get(context.Background(), AppToolBundle("chat"), "api_token")
 	if err != nil || string(v) != apiTokenValue {
@@ -184,10 +184,10 @@ func TestAppToolTokenIsKeptForTheToolBundle(t *testing.T) {
 
 func TestDeletingTheRecordDropsTheToolToken(t *testing.T) {
 	h := newAppsHarness(t)
-	r := *h.g.recipes["open-webui"]
+	r := *h.g.recipes["anythingllm"]
 	r.Tools = recipes.Tools{OpenAPI: &recipes.OpenAPI{Path: "/openapi.json", Port: "http",
 		Auth: &recipes.OpenAPIAuth{Header: "Authorization", Prefix: "Bearer ", From: "output.api_token"}}}
-	h.g.recipes["open-webui"] = &r
+	h.g.recipes["anythingllm"] = &r
 	id, _ := bootstrapped(t, h)
 	h.do(t, h.agent, "POST", "/api/apps/"+id+"/status", map[string]any{"state": "removed"})
 	if code, _, raw := h.do(t, h.operator, "DELETE", "/api/apps/"+id, nil); code != http.StatusNoContent {
@@ -231,7 +231,7 @@ func TestNeedsSetupAndPublish(t *testing.T) {
 		t.Fatalf("publish: %d %s", code, raw)
 	}
 	// Publish is for manual setups only, and only for apps.
-	chat := h.createApp(t, "chat", "open-webui")
+	chat := h.createApp(t, "chat", "anythingllm")
 	h.do(t, h.operator, "PUT", "/api/apps/"+chat+"/secrets/openai.key", map[string]string{"value": openAIValue})
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "publish", "app": chat}); code != http.StatusBadRequest || !strings.Contains(raw, "sets itself up") {
 		t.Fatalf("publish of open-webui: %d %s", code, raw)

@@ -1,7 +1,7 @@
 recipe: 1
 name: open-webui
 version: "0.13.5"
-revision: 2
+revision: 3
 title: Open WebUI
 summary: A chat interface for OpenAI-compatible models, with history kept in Postgres.
 headline: Your own AI chat, with the history kept private
@@ -27,11 +27,12 @@ run:
     # The first account becomes the admin, even with sign-up off. The
     # bootstrap below makes it before the app gets a public address.
     ENABLE_INITIAL_ADMIN_SIGNUP: "true"
-    # The gateway signs in with an API key the bootstrap makes. Upstream
-    # renamed the switch to ENABLE_API_KEYS (default off); with only the
-    # old name, POST /api/v1/auths/api_key answers 403 "API key creation is
-    # not allowed in the environment" (smoke run of 2026-12-08).
-    ENABLE_API_KEYS: "true"
+    # No API key is made at setup: this app gives the AI no tools, so the
+    # gateway never signs in to it. Open WebUI also keeps its settings in its
+    # own database after the first start, so an environment switch could not
+    # turn keys on for an existing install anyway (smoke run of 2026-12-08:
+    # upgrading from revision 1 met "API key creation is not allowed").
+    # People who want a key turn it on in Admin Settings.
 config:
   openai_base_url: { type: string, default: "https://api.openai.com/v1", env: OPENAI_API_BASE_URL, describe: "An OpenAI-compatible API." }
   enable_signup:   { type: bool, default: false, describe: "Let people create their own accounts. The first account is the admin." }
@@ -72,14 +73,8 @@ bootstrap:
       json: { name: Admin, email: "${boot.admin_email}", password: "${boot.admin_password}" }
       expect: 200
       capture: { session: token }
-    - name: create an API key
-      method: POST
-      path: /api/v1/auths/api_key
-      headers: { Authorization: "Bearer ${boot.session}" }
-      expect: 200
-      capture: { key: api_key }
-  # A retry after the admin was made (the signup answers 400): sign in with
-  # the same generated password and make the API key again.
+  # A retry after the admin was made (sign-up then answers 400 or 403): sign
+  # in with the same generated password, which proves the admin is ours.
   on_conflict:
     steps:
       - name: sign in as the admin
@@ -88,16 +83,9 @@ bootstrap:
         json: { email: "${boot.admin_email}", password: "${boot.admin_password}" }
         expect: 200
         capture: { session: token }
-      - name: create an API key
-        method: POST
-        path: /api/v1/auths/api_key
-        headers: { Authorization: "Bearer ${boot.session}" }
-        expect: 200
-        capture: { key: api_key }
   outputs:
     admin_username: ${boot.admin_email}
     admin_password: ${boot.admin_password}
-    api_token: ${boot.key}
 tools: none
 listing:
   icon: icon.svg     # the Open WebUI logo, unaltered, drawn as a vector; see ASSETS.md

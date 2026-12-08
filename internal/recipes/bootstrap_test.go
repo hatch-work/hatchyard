@@ -222,8 +222,13 @@ func TestShippedBootstraps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := all["open-webui"].Bootstrap; !b.Automatic() || !b.HasLogin() || b.Outputs[recipes.OutputAPIToken] == "" {
+	// open-webui gives the AI no tools, so its setup makes the admin and no
+	// API key; paperless-ngx has tools and keeps an API token.
+	if b := all["open-webui"].Bootstrap; !b.Automatic() || !b.HasLogin() || b.Outputs[recipes.OutputAPIToken] != "" {
 		t.Fatalf("open-webui bootstrap %+v", b)
+	}
+	if b := all["paperless-ngx"].Bootstrap; b == nil || !b.Automatic() || b.Outputs[recipes.OutputAPIToken] == "" {
+		t.Fatalf("paperless-ngx bootstrap %+v", b)
 	}
 	if b := all["uptime-kuma"].Bootstrap; b == nil || !b.Manual || b.SetupCheck == nil || all["open-webui"].Bootstrap.OnConflict == nil {
 		t.Fatalf("uptime-kuma bootstrap %+v", b)

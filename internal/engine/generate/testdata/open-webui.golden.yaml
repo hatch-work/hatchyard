@@ -28,7 +28,6 @@ metadata:
 apiVersion: v1
 data:
   DEFAULT_MODELS: gpt-4.1-mini
-  ENABLE_API_KEYS: "true"
   ENABLE_INITIAL_ADMIN_SIGNUP: "true"
   ENABLE_OLLAMA_API: "false"
   ENABLE_SIGNUP: "false"
@@ -134,7 +133,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 3d43746561f1c44c323df5ebffbad7b3874fd963718ff1026061649125103d35
+        hatchyard.dev/config-hash: 1ca1eeb9ad662769581dcedda1a492c23c24f94cfebbdee2f8a86bc00d60bc7b
       labels:
         app.kubernetes.io/instance: chat
         app.kubernetes.io/managed-by: hatchyard
@@ -156,11 +155,6 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: DEFAULT_MODELS
-              name: chat-env
-        - name: ENABLE_API_KEYS
-          valueFrom:
-            configMapKeyRef:
-              key: ENABLE_API_KEYS
               name: chat-env
         - name: ENABLE_INITIAL_ADMIN_SIGNUP
           valueFrom:

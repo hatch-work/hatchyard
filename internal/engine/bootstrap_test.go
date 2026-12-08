@@ -14,7 +14,7 @@ import (
 
 // setUp is the outputs of an open-webui app whose bootstrap was done.
 func setUp(name string) map[string]string {
-	return map[string]string{name + ".admin_username": "admin@" + name + ".local", name + ".admin_password": "kept-admin-password-value", name + ".api_token": "kept-api-token-value"}
+	return map[string]string{name + ".admin_username": "admin@" + name + ".local", name + ".admin_password": "kept-admin-password-value"}
 }
 
 // kinds lists the kinds in apply i.
@@ -63,8 +63,9 @@ func TestBootstrapRunsBeforeThePublicAddress(t *testing.T) {
 		t.Fatalf("calls %v", h.c.calls)
 	}
 
-	// The signup carries the generated login; the key request the session.
-	if len(h.c.requests) != 2 {
+	// The signup carries the generated login. open-webui gives the AI no
+	// tools, so no API key is made.
+	if len(h.c.requests) != 1 {
 		t.Fatalf("requests %+v", h.c.requests)
 	}
 	var signup map[string]string
@@ -75,16 +76,13 @@ func TestBootstrapRunsBeforeThePublicAddress(t *testing.T) {
 	if signup["email"] != "admin@chat.local" || signup["password"] != pass || len(pass) != 24 {
 		t.Fatalf("signup %v", signup)
 	}
-	if h.c.requests[1].Headers["Authorization"] != "Bearer "+sessionValue {
-		t.Fatalf("key request %+v", h.c.requests[1])
-	}
 	// The outputs are in the gateway.
 	o := h.g.outputs
-	if o["chat.admin_username"] != "admin@chat.local" || o["chat.admin_password"] != pass || o["chat.api_token"] != apiKeyValue || len(o) != 3 {
+	if o["chat.admin_username"] != "admin@chat.local" || o["chat.admin_password"] != pass || len(o) != 2 {
 		t.Fatalf("outputs %v", o)
 	}
 	// Nothing the bootstrap handled is in the logs.
-	for _, v := range []string{pass, sessionValue, apiKeyValue} {
+	for _, v := range []string{pass, sessionValue} {
 		if strings.Contains(h.logs.String(), v) {
 			t.Fatalf("logs show a value:\n%s", h.logs)
 		}
@@ -94,13 +92,14 @@ func TestBootstrapRunsBeforeThePublicAddress(t *testing.T) {
 	}
 }
 
-// webUI is a fake Open WebUI: one admin may sign up, once; signing in
-// needs that admin's password; an API key needs a live session, and keys
-// can be turned off.
+// webUI is a fake Open WebUI: one admin may sign up, once, unless sign-up
+// is off; signing in needs that admin's password; an API key needs a live
+// session, and keys can be turned off.
 type webUI struct {
 	email, password string
 	sessions        int
 	keysOff         bool
+	signupOff       bool // sign-up answers 403, as Open WebUI does when it is off
 	expired         bool // every session made so far has expired
 }
 
@@ -114,6 +113,9 @@ func (w *webUI) serve(call cluster.HTTPCall) cluster.AppAnswer {
 	}
 	switch call.Method + " " + call.Path {
 	case "POST /api/v1/auths/signup":
+		if w.signupOff {
+			return cluster.AppAnswer{Status: 403, Body: []byte(`{"detail":"You do not have permission to access this resource."}`)}
+		}
 		if w.email != "" {
 			return cluster.AppAnswer{Status: 400, Body: []byte(`{"detail":"Uh-oh! This email is already registered."}`)}
 		}
@@ -139,7 +141,9 @@ func (w *webUI) serve(call cluster.HTTPCall) cluster.AppAnswer {
 func TestFailedBootstrapKeepsTheAppPrivate(t *testing.T) {
 	app := testApp(t, "chat", "open-webui")
 	h := newHarness(t, app)
-	ui := &webUI{keysOff: true}
+	// Sign-up is off and no admin exists: the signup and the recovery's
+	// sign-in both fail.
+	ui := &webUI{signupOff: true}
 	h.c.app = ui.serve
 	_, err := h.e.Run(context.Background(), request("add", app))
 	if err == nil || !strings.Contains(err.Error(), "stays private") || !strings.Contains(err.Error(), "status 403") {
@@ -151,7 +155,7 @@ func TestFailedBootstrapKeepsTheAppPrivate(t *testing.T) {
 		}
 	}
 	last := h.g.reports[len(h.g.reports)-1]
-	if last.State != "needs-setup" || !strings.Contains(last.Message, "API keys are off") || len(last.Hosts) != 0 {
+	if last.State != "needs-setup" || !strings.Contains(last.Message, "permission") || len(last.Hosts) != 0 {
 		t.Fatalf("last report %+v", last)
 	}
 	if len(h.g.outputs) != 0 {
@@ -162,10 +166,11 @@ func TestFailedBootstrapKeepsTheAppPrivate(t *testing.T) {
 		t.Fatalf("generated %v", keys(h.g.generated))
 	}
 
-	// Retry, once keys are on and the old session has expired: the signup
-	// now answers 400, so the recovery signs in with the kept password and
-	// makes the key. Same end state as a first try.
-	ui.keysOff, ui.expired = false, true
+	// Retry after an earlier try made our admin (as an older revision of the
+	// recipe did before its API key step failed) and sign-up was then turned
+	// off: the signup answers 403, so the recovery signs in with the kept
+	// password. Same end state as a first try.
+	ui.email, ui.password, ui.expired = "admin@chat.local", h.g.generated["chat.admin_password"], true
 	h2 := newHarness(t, app)
 	h2.c.app = ui.serve
 	h2.g.secrets.Generated = h.g.generated
@@ -176,12 +181,11 @@ func TestFailedBootstrapKeepsTheAppPrivate(t *testing.T) {
 	for _, r := range h2.c.requests {
 		paths = append(paths, r.Path)
 	}
-	if strings.Join(paths, ",") != "/api/v1/auths/signup,/api/v1/auths/signin,/api/v1/auths/api_key" {
+	if strings.Join(paths, ",") != "/api/v1/auths/signup,/api/v1/auths/signin" {
 		t.Fatalf("retry requests %v", paths)
 	}
 	o := h2.g.outputs
-	if o["chat.admin_password"] != h.g.generated["chat.admin_password"] || o["chat.admin_password"] != ui.password ||
-		o["chat.admin_username"] != ui.email || o["chat.api_token"] != apiKeyValue {
+	if o["chat.admin_password"] != ui.password || o["chat.admin_username"] != ui.email || len(o) != 2 {
 		t.Fatalf("retry outputs %v", o)
 	}
 	if last := h2.g.reports[len(h2.g.reports)-1]; last.State != "running" {
