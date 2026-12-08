@@ -94,9 +94,32 @@ func (a *aiClient) call(ctx context.Context, tool string, args map[string]any) (
 	if res.IsError {
 		return all, nil, fmt.Errorf("%s answered with an error: %s", tool, redact(all))
 	}
+	return all, toolAnswer(all), nil
+}
+
+// toolAnswer is a tool's JSON answer as a map, read the way the console's
+// template runner reads it (internal/console/templates_ops.go): a tool that
+// passes an HTTP API's answer on as it is (upstream kind http, such as
+// argocd.app_get) answers {"status": <code>, "body": <the answer>}, and the
+// body is what is read; a list comes as {"items": [...]}.
+func toolAnswer(text string) map[string]any {
+	t := strings.TrimSpace(text)
+	var keys map[string]json.RawMessage
+	if json.Unmarshal([]byte(t), &keys) == nil && len(keys) == 2 && keys["body"] != nil {
+		var status int
+		if json.Unmarshal(keys["status"], &status) == nil && status >= 200 && status < 300 {
+			t = strings.TrimSpace(string(keys["body"]))
+		}
+	}
+	if strings.HasPrefix(t, "[") {
+		var list []any
+		if json.Unmarshal([]byte(t), &list) == nil {
+			return map[string]any{"items": list}
+		}
+	}
 	var m map[string]any
-	_ = json.Unmarshal([]byte(all), &m)
-	return all, m, nil
+	_ = json.Unmarshal([]byte(t), &m)
+	return m
 }
 
 // mustCall is call, failing the test on an error.
