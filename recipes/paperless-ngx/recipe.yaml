@@ -1,7 +1,7 @@
 recipe: 1
 name: paperless-ngx
 version: "3.5.1"
-revision: 1
+revision: 2
 title: Paperless-ngx
 summary: A document archive that reads your scans and PDFs, makes their text searchable, and files them by tags, correspondents and types.
 headline: Scan your paperwork once and find it in seconds
@@ -30,6 +30,10 @@ run:
     - { name: consume, path: /usr/src/paperless/consume, size: 2Gi }
   env:
     PAPERLESS_URL: ${app.url}
+    # Django refuses a request whose Host it does not know. The public
+    # host, plus the app's own name: the health check and the first-run
+    # setup reach the pod inside the cluster with Host set to it.
+    PAPERLESS_ALLOWED_HOSTS: "${app.host},${app.name},localhost"
     PAPERLESS_PORT: "8000"
     PAPERLESS_DBENGINE: postgresql
     PAPERLESS_TIME_ZONE: ${config.timezone}

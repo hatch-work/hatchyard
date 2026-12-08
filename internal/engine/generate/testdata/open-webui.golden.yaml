@@ -28,7 +28,7 @@ metadata:
 apiVersion: v1
 data:
   DEFAULT_MODELS: gpt-4.1-mini
-  ENABLE_API_KEY: "true"
+  ENABLE_API_KEYS: "true"
   ENABLE_INITIAL_ADMIN_SIGNUP: "true"
   ENABLE_OLLAMA_API: "false"
   ENABLE_SIGNUP: "false"
@@ -134,7 +134,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 9c072deec0dc956551ba7307423057a18e6fd9df47dea93b62ae9539b9faeb68
+        hatchyard.dev/config-hash: 3d43746561f1c44c323df5ebffbad7b3874fd963718ff1026061649125103d35
       labels:
         app.kubernetes.io/instance: chat
         app.kubernetes.io/managed-by: hatchyard
@@ -157,10 +157,10 @@ spec:
             configMapKeyRef:
               key: DEFAULT_MODELS
               name: chat-env
-        - name: ENABLE_API_KEY
+        - name: ENABLE_API_KEYS
           valueFrom:
             configMapKeyRef:
-              key: ENABLE_API_KEY
+              key: ENABLE_API_KEYS
               name: chat-env
         - name: ENABLE_INITIAL_ADMIN_SIGNUP
           valueFrom:
@@ -202,6 +202,9 @@ spec:
         livenessProbe:
           failureThreshold: 3
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: chat
             path: /health
             port: http
           periodSeconds: 10
@@ -214,6 +217,9 @@ spec:
         readinessProbe:
           failureThreshold: 3
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: chat
             path: /health
             port: http
           periodSeconds: 10
@@ -239,6 +245,9 @@ spec:
         startupProbe:
           failureThreshold: 30
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: chat
             path: /health
             port: http
           periodSeconds: 10

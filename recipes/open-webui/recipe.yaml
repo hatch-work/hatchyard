@@ -1,7 +1,7 @@
 recipe: 1
 name: open-webui
 version: "0.13.5"
-revision: 1
+revision: 2
 title: Open WebUI
 summary: A chat interface for OpenAI-compatible models, with history kept in Postgres.
 headline: Your own AI chat, with the history kept private
@@ -27,7 +27,11 @@ run:
     # The first account becomes the admin, even with sign-up off. The
     # bootstrap below makes it before the app gets a public address.
     ENABLE_INITIAL_ADMIN_SIGNUP: "true"
-    ENABLE_API_KEY: "true"
+    # The gateway signs in with an API key the bootstrap makes. Upstream
+    # renamed the switch to ENABLE_API_KEYS (default off); with only the
+    # old name, POST /api/v1/auths/api_key answers 403 "API key creation is
+    # not allowed in the environment" (smoke run of 2026-12-08).
+    ENABLE_API_KEYS: "true"
 config:
   openai_base_url: { type: string, default: "https://api.openai.com/v1", env: OPENAI_API_BASE_URL, describe: "An OpenAI-compatible API." }
   enable_signup:   { type: bool, default: false, describe: "Let people create their own accounts. The first account is the admin." }

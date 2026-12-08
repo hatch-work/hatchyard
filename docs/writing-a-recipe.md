@@ -168,7 +168,7 @@ exports:
 An export built from a secret stays secret: the consumer gets it through its Secret, never as a plain setting.
 
 ### `health`
-One of `http: { port: <port name>, path: /... }`, `tcp: { port: <port name> }` or `exec: [command, args...]`, plus `start` (how long the first start may take, up to 30m, default 60s) and `interval` (default 10s). Hatchyard makes startup, readiness and liveness probes from it, and an upgrade only switches over once the new version is healthy.
+One of `http: { port: <port name>, path: /... }`, `tcp: { port: <port name> }` or `exec: [command, args...]`, plus `start` (how long the first start may take, up to 30m, default 60s) and `interval` (default 10s). Hatchyard makes startup, readiness and liveness probes from it, and an upgrade only switches over once the new version is healthy. An `http` check sends the app's own name (`${app.name}`, its Service's name) as the Host header, the same host the first-run setup's requests carry; an app that refuses unknown hosts (Django's `ALLOWED_HOSTS`, for one) must allow `${app.name}` as well as `${app.host}`.
 
 ### `hosts`
 `{ port: <public port name>, prefix: <label> }` gives a public port the hostname `<prefix>.<stack domain>`. Without one, the first public port gets `<app name>.<domain>`.

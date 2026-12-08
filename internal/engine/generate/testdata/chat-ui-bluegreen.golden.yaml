@@ -179,6 +179,9 @@ spec:
         livenessProbe:
           failureThreshold: 3
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: team-chat
             path: /api/health
             port: http
           periodSeconds: 10
@@ -191,6 +194,9 @@ spec:
         readinessProbe:
           failureThreshold: 3
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: team-chat
             path: /api/health
             port: http
           periodSeconds: 10
@@ -217,6 +223,9 @@ spec:
         startupProbe:
           failureThreshold: 6
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: team-chat
             path: /api/health
             port: http
           periodSeconds: 10

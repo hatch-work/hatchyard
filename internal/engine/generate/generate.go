@@ -380,7 +380,7 @@ func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, 
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: name, MountPath: f.Path, SubPath: "value", ReadOnly: true})
 	}
 
-	if h := handler(r.Health); h != nil {
+	if h := handler(r.Health, r.App); h != nil {
 		interval := int32(r.IntervalSeconds)
 		timeout := min(interval, 5)
 		start := max((int32(r.StartSeconds)+interval-1)/interval, 1)
@@ -408,10 +408,16 @@ func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, 
 	}, nil
 }
 
-func handler(h recipes.Health) *corev1.ProbeHandler {
+// handler is the probe of a health check. An HTTP check names the app
+// (its Service's name, the host the bootstrap's requests carry too) in
+// its Host header: without one the kubelet sends the pod's address, which
+// an app that checks the Host header (Django's ALLOWED_HOSTS, for one)
+// refuses, so the app never became ready.
+func handler(h recipes.Health, app string) *corev1.ProbeHandler {
 	switch {
 	case h.HTTP != nil:
-		return &corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: h.HTTP.Path, Port: intstr.FromString(h.HTTP.Port)}}
+		return &corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: h.HTTP.Path, Port: intstr.FromString(h.HTTP.Port),
+			HTTPHeaders: []corev1.HTTPHeader{{Name: "Host", Value: app}}}}
 	case h.TCP != nil:
 		return &corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString(h.TCP.Port)}}
 	case len(h.Exec) > 0:

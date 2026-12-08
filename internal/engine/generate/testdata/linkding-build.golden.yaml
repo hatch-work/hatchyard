@@ -153,6 +153,9 @@ spec:
         livenessProbe:
           failureThreshold: 3
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: links
             path: /health
             port: http
           periodSeconds: 10
@@ -165,6 +168,9 @@ spec:
         readinessProbe:
           failureThreshold: 3
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: links
             path: /health
             port: http
           periodSeconds: 10
@@ -191,6 +197,9 @@ spec:
         startupProbe:
           failureThreshold: 18
           httpGet:
+            httpHeaders:
+            - name: Host
+              value: links
             path: /health
             port: http
           periodSeconds: 10
