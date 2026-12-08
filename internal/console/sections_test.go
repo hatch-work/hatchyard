@@ -148,7 +148,6 @@ func TestSectionsEditMoveDelete(t *testing.T) {
 }
 
 func TestSectionChangeShowsOnMarketplace(t *testing.T) {
-	t.Skip("after Task 6")
 	e, a := healthEnv(t)
 	tok := a.csrf("/admin/sections")
 	secs, _ := e.store.Sections()

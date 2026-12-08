@@ -1,71 +1,75 @@
-{{/* The marketplace catalog, at /marketplace: the same page signed out (in the
-public site's frame) and signed in (inside the console). Search and filters
-are plain GET links and one GET form; there is no script. */}}
-{{define "content"}}{{with .Market}}<div class="mkt">
-<header class="mkt-head">
-  <div class="mkt-head-text">
-    <p class="mkt-eyebrow">Marketplace</p>
-    <h1>Templates and building blocks for your workspace</h1>
-    <p class="mkt-lead">Start from a template, a ready-made workspace. Or add building blocks (apps and platform tools) one at a time.</p>
-  </div>
-  <form class="mkt-search" method="get" action="/marketplace" role="search">
+{{/* The marketplace front page, at /marketplace: the same page signed out (in
+the public site's frame) and signed in (inside the console). Search is a GET
+form and every filter is a link, so it works with no script.
+
+"grid" is the rail and the results together: the landing shelves when
+nothing is asked for, otherwise the cards and the link to the next 50.
+?partial=grid answers with it alone. Text from entries is always escaped by the
+template; search matches come as textPart pieces, never as markup. */}}
+{{define "content"}}{{with .Market}}<div class="mkt mkt-front">
+<div class="mkt-top{{if .Grid}} is-compact{{end}}">
+  <h1>Marketplace</h1>
+  <form class="mkt-sbox" method="get" action="/marketplace" role="search">
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <label class="sr-only" for="mkt-q">Search the marketplace</label>
-    <input id="mkt-q" type="search" name="q" value="{{.Query}}" placeholder="Search by name, purpose or publisher" maxlength="100" autocomplete="off">
-    {{if .Kind}}<input type="hidden" name="kind" value="{{.Kind}}">
-    {{end}}{{if .Category}}<input type="hidden" name="category" value="{{.Category}}">
-    {{end}}{{if .Verified}}<input type="hidden" name="verified" value="1">
-    {{end}}<button type="submit" class="btn-secondary">Search</button>
+    <input id="mkt-q" type="search" name="q" value="{{.Query}}" placeholder="Search apps and setups: photos, website, automations…" maxlength="100" autocomplete="off">
+    {{if .Section}}<input type="hidden" name="section" value="{{.Section}}">{{end}}{{if .Kind}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}{{if .Verified}}<input type="hidden" name="verified" value="1">{{end}}
   </form>
-</header>
-
-<div class="mkt-layout">
-  <aside class="mkt-rail" aria-label="Filters">
-    <nav class="mkt-rail-group" aria-labelledby="f-kind">
-      <p class="mkt-rail-h" id="f-kind">Kind</p>
-      <ul class="mkt-facets">
-        {{$sub := .Sub}}{{range .Kinds}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a>
-          {{if and (eq .Value "blocks") $sub}}<ul class="mkt-facets mkt-facets-sub" aria-label="Building blocks">
-            {{range $sub}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
-            {{end}}</ul>{{end}}</li>
-        {{end}}</ul>
-    </nav>
-    {{if .Categories}}<nav class="mkt-rail-group" aria-labelledby="f-cat">
-      <p class="mkt-rail-h" id="f-cat">Category</p>
-      <ul class="mkt-facets">
-        {{range .Categories}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>
-        {{end}}</ul>
-    </nav>
-    {{end}}<nav class="mkt-rail-group" aria-labelledby="f-trust">
-      <p class="mkt-rail-h" id="f-trust">Trust</p>
-      <ul class="mkt-facets">
-        {{with .VerifiedF}}<li><a class="mkt-toggle" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><span><span class="mkt-box" aria-hidden="true"></span>{{.Label}}</span><span class="mkt-count">{{.Count}}</span></a></li>{{end}}
-      </ul>
-    </nav>
-    {{if .Filtered}}<p class="mkt-rail-clear"><a href="{{.AllHref}}">Clear search and filters</a></p>{{end}}
-  </aside>
-
-  <section class="mkt-results" aria-labelledby="mkt-results-h">
-    <div class="mkt-results-head">
-      <h2 id="mkt-results-h">{{if eq .Section "templates"}}Templates{{else if eq .Section "blocks"}}Building blocks{{else}}Search results{{end}}</h2>
-      <p class="muted">{{if .Query}}{{len .Cards}} matching “{{.Query}}”{{else if eq .Section "templates"}}Ready-made workspaces: starter code, builds, deploys and the parts they need, set up together.{{else if eq .Section "blocks"}}Apps and platform tools. Templates are made from them, and you can add one to a workspace on its own.{{end}}</p>
-    </div>
-    {{if .Cards}}<ul class="mkt-grid">
-      {{range .Cards}}<li><article class="mkt-card" data-kind="{{.Kind}}" data-name="{{.Name}}">
-        <div class="listing-head">
-          {{template "appicon" .}}
-          <div class="listing-id">
-            <h3><a class="mkt-card-link" href="{{.Href}}">{{.Title}}</a></h3>
-            <p class="listing-by">{{if .Publisher}}by {{.Publisher}}{{else}}Community{{end}}{{if .Verified}} {{template "verified"}}{{end}}</p>
-          </div>
-        </div>
-        <p class="mkt-card-sum">{{.Summary}}</p>
-        <p class="mkt-card-foot">{{if eq .Kind "templates"}}Template · sets up {{partCount (len .Parts)}}{{else}}{{.KindOne}}{{end}}</p>
-      </article></li>
-      {{end}}</ul>{{else}}<div class="empty">
-      <h2>Nothing matches</h2>
-      <p>Try fewer words, or take a filter off.</p>
-      <div class="btn-row"><a class="btn btn-secondary" href="{{.AllHref}}">{{if .Kind}}Show everything here{{else}}Clear the search{{end}}</a></div>
-    </div>{{end}}
-  </section>
 </div>
+<div class="mkt-wrap">{{template "grid" .}}</div>
 </div>{{end}}{{end}}
+
+{{define "grid"}}<nav class="mkt-rail" aria-label="Filters" data-rail>{{template "rail" .}}</nav>
+<div class="mkt-view" data-grid data-view="{{if .Grid}}grid{{else}}shelves{{end}}">
+{{if .Grid}}<section class="mkt-results" aria-label="Results">
+  <div class="mkt-resbar">
+    <p><b>{{.Total}}</b> {{if eq .Total 1}}result{{else}}results{{end}}{{if .Searching}} for “{{.Query}}”{{end}}</p>
+    {{if .Sorts}}<ul class="mkt-sorts" aria-label="Order">{{range .Sorts}}<li><a href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a></li>{{end}}</ul>
+    {{else}}<p class="mkt-sorted">Best match</p>
+    {{end}}<a class="mkt-clear" href="/marketplace">Clear search and filters</a>
+  </div>
+  {{if .Cards}}<ul class="mkt-grid">
+    {{range .Cards}}<li>{{template "card" .}}</li>
+    {{end}}</ul>
+  {{if .Next}}<a class="mkt-more" href="{{.Next}}">Show 50 more</a>{{end}}
+  {{else if .Total}}<p class="mkt-end">That is all of them. <a href="/marketplace?section=all">Back to the first page</a></p>
+  {{else}}<div class="mkt-empty">
+    <p>Nothing matches{{if .Query}} “{{.Query}}”{{end}}. Try a shorter word, or the name of the app you use today.</p>
+    <p><a href="/marketplace">Clear search and filters</a></p>
+  </div>{{end}}
+</section>
+{{else}}{{range .Shelves}}<section class="mkt-shelf" data-shelf="{{.ID}}">
+  <div class="mkt-rowhead"><h2>{{.Label}}</h2>{{if .Sub}}<span>{{.Sub}}</span>{{end}}<a href="{{.Href}}">See all</a></div>
+  <ul class="mkt-grid">
+    {{range .Cards}}<li>{{template "card" .}}</li>
+    {{end}}</ul>
+</section>
+{{else}}<div class="mkt-empty"><p>Nothing is listed yet.</p></div>
+{{end}}{{end}}</div>{{end}}
+
+{{define "rail"}}<p class="mkt-lab" id="mkt-browse">Browse</p>
+<ul class="mkt-its" aria-labelledby="mkt-browse">
+  {{range .Rail}}<li><a class="mkt-it{{if not .Count}} is-zero{{end}}" href="{{.Href}}" data-section="{{.ID}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}<span class="mkt-n">{{.Count}}</span></a></li>
+  {{end}}</ul>
+<p class="mkt-lab" id="mkt-kind">Kind</p>
+<ul class="mkt-its" aria-labelledby="mkt-kind">
+  {{range .Kinds}}<li><a class="mkt-ck{{if not .Count}} is-zero{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><i aria-hidden="true"></i>{{.Label}}<span class="mkt-n">{{.Count}}</span></a></li>
+  {{end}}</ul>
+<p class="mkt-lab" id="mkt-trust">Trust</p>
+<ul class="mkt-its" aria-labelledby="mkt-trust">
+  {{with .Trust}}<li><a class="mkt-ck{{if not .Count}} is-zero{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}><i aria-hidden="true"></i>{{.Label}}<span class="mkt-n">{{.Count}}</span></a></li>{{end}}
+</ul>{{end}}
+
+{{define "card"}}<article class="mkt-card" data-kind="{{.Kind}}" data-name="{{.Name}}">
+  <div class="mkt-ch">
+    <span class="mkt-ic">{{if .Icon}}<img class="mkt-icon" src="{{.Icon}}" alt="" width="26" height="26" loading="lazy">{{else}}{{template "glyph" .Glyph}}{{end}}</span>
+    <div class="mkt-id">
+      <h3><a class="mkt-card-link" href="{{.Href}}">{{range .HeadlineHL}}{{if .Hit}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</a></h3>
+      <p class="mkt-by">{{if ne .Headline .Title}}<span>{{range .TitleHL}}{{if .Hit}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</span>{{end}}{{if .Publisher}}<span>by {{.Publisher}}</span>{{end}}{{if .Verified}}<span class="mkt-badge">Verified</span>{{end}}</p>
+    </div>
+  </div>
+  <p class="mkt-line">{{.Line}}</p>
+  {{if or .Setup .New}}<p class="mkt-meta">{{if .Setup}}<span class="mkt-kindtag">Ready-made setup</span>{{end}}{{if .New}}<span class="mkt-badge">New</span>{{end}}</p>{{end}}
+</article>{{end}}
+
+{{define "glyph"}}<svg class="mkt-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{{if eq . "template"}}<path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>{{else if eq . "tool"}}<path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/>{{else}}<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M6.5 6.5h.01M9 6.5h.01"/>{{end}}</svg>{{end}}

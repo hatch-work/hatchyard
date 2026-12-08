@@ -1,7 +1,6 @@
 package console
 
 import (
-	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -329,116 +328,82 @@ func TestItemPageIsShort(t *testing.T) {
 	}
 }
 
-// The catalog has two sections: Templates, where it opens, and Building
-// blocks (apps and platform tools, with those as a filter inside it). The
-// old kind addresses still work; a search with no section asks everything.
+// Kind, Verified only and a search narrow the shipped catalog; unknown
+// filters are ignored.
 func TestCatalogFiltersAndSearch(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.85")
-	count := func(body string) int { return strings.Count(body, `class="mkt-card"`) }
+	want := map[string]int{}
+	for _, en := range e.srv.entries() {
+		want[string(en.Kind)]++
+	}
 	kinds := func(body string) map[string]int {
 		out := map[string]int{}
-		for _, k := range []string{"templates", "apps", "tools"} {
+		for _, k := range []string{"template", "app", "tool"} {
 			out[k] = strings.Count(body, `class="mkt-card" data-kind="`+k+`"`)
 		}
 		return out
 	}
-	home := anon.do("GET", "/marketplace", nil).Body.String()
-	if k := kinds(home); k["templates"] != len(e.srv.templates) || k["apps"]+k["tools"] != 0 || k["templates"] < 2 {
-		t.Fatalf("/marketplace does not open on Templates: %v", k)
-	}
-	if !strings.Contains(home, `id="mkt-results-h">Templates</h2>`) || !strings.Contains(home, `class="mkt-grid"`) {
-		t.Error("no Templates heading or card grid")
-	}
-	rail := between(home, `aria-labelledby="f-kind"`, `</nav>`)
-	if !strings.Contains(rail, "<span>Templates</span>") || !strings.Contains(rail, "<span>Building blocks</span>") || strings.Contains(rail, "Everything") ||
-		strings.Contains(rail, "mkt-facets-sub") {
-		t.Errorf("the Kind list is not Templates and Building blocks alone: %s", rail)
-	}
-	if b := anon.do("GET", "/marketplace?kind=templates", nil).Body.String(); count(b) != len(e.srv.templates) {
-		t.Error("kind=templates")
-	}
-	blocks := anon.do("GET", "/marketplace?kind=blocks", nil).Body.String()
-	if k := kinds(blocks); k["templates"] != 0 || k["apps"] != len(e.srv.recipeNames) || k["tools"] != len(e.srv.catalog.Names()) {
-		t.Errorf("kind=blocks: %v", k)
-	}
-	sub := between(blocks, `class="mkt-facets mkt-facets-sub"`, `</ul>`)
-	for _, want := range []string{`href="/marketplace?kind=apps"`, `href="/marketplace?kind=tools"`, "<span>Apps</span>", "<span>Platform tools</span>"} {
-		if !strings.Contains(sub, want) {
-			t.Errorf("the Building blocks filter lacks %q", want)
+	for _, k := range []string{"template", "app", "tool"} {
+		total := 0
+		for pg := 1; pg < 10; pg++ {
+			b := anon.do("GET", "/marketplace?kind="+k+"&page="+itoa(int64(pg)), nil).Body.String()
+			got := kinds(b)
+			if got[k] == 0 {
+				break
+			}
+			for o, n := range got {
+				if o != k && n != 0 {
+					t.Errorf("kind=%s shows %d of %s", k, n, o)
+				}
+			}
+			total += got[k]
 		}
-	}
-	// Building blocks itself is the all view: no "All building blocks" row,
-	// and the sub-filter sits inside its row.
-	kindRail := between(blocks, `aria-labelledby="f-kind"`, `</nav>`)
-	if strings.Contains(kindRail, "All building blocks") || strings.Count(kindRail, `aria-current="true"`) != 1 ||
-		!strings.Contains(kindRail, `href="/marketplace?kind=blocks" aria-current="true"><span>Building blocks</span>`) ||
-		strings.Index(kindRail, "mkt-facets-sub") < strings.Index(kindRail, "<span>Building blocks</span>") || !strings.Contains(kindRail, "</ul></li>") {
-		t.Errorf("the Building blocks rail: %s", kindRail)
-	}
-	appsRail := between(anon.do("GET", "/marketplace?kind=apps", nil).Body.String(), `aria-labelledby="f-kind"`, `</nav>`)
-	if strings.Count(appsRail, `aria-current="true"`) != 1 || !strings.Contains(appsRail, `href="/marketplace?kind=apps" aria-current="true"><span>Apps</span>`) {
-		t.Errorf("on Apps, Apps alone is current: %s", appsRail)
-	}
-	tools := anon.do("GET", "/marketplace?kind=tools", nil).Body.String()
-	if k := kinds(tools); k["tools"] != len(e.srv.catalog.Names()) || k["apps"]+k["templates"] != 0 || !strings.Contains(tools, `id="mkt-results-h">Building blocks</h2>`) {
-		t.Errorf("kind=tools: %v", k)
-	}
-	if k := kinds(anon.do("GET", "/marketplace?kind=apps", nil).Body.String()); k["apps"] != len(e.srv.recipeNames) || k["tools"]+k["templates"] != 0 {
-		t.Errorf("kind=apps: %v", k)
+		if total != want[k] || total == 0 {
+			t.Errorf("kind=%s: %d cards, %d entries", k, total, want[k])
+		}
 	}
 	pg := anon.do("GET", "/marketplace?q=postgres", nil).Body.String()
 	if !strings.Contains(pg, `data-name="postgres"`) || !strings.Contains(pg, `data-name="web-app-postgres"`) || strings.Contains(pg, `data-name="jenkins"`) {
 		t.Error("a search for postgres does not search everything")
 	}
-	ver := anon.do("GET", "/marketplace?kind=blocks&verified=1", nil).Body.String()
+	ver := anon.do("GET", "/marketplace?kind=app&verified=1", nil).Body.String()
 	if strings.Contains(ver, `data-name="uptime-kuma"`) || !strings.Contains(ver, `data-name="postgres"`) {
 		t.Error("verified filter")
 	}
 	none := anon.do("GET", "/marketplace?q=%3Cscript%3Enothing", nil).Body.String()
-	if !strings.Contains(none, "Nothing matches") || strings.Contains(none, "<script>") || !strings.Contains(none, "&lt;script&gt;nothing") {
+	if !strings.Contains(none, "Nothing matches") || strings.Contains(none, "<script>nothing") || !strings.Contains(none, "&lt;script&gt;nothing") {
 		t.Error("an empty search is not said plainly and escaped")
 	}
-	if b := anon.do("GET", "/marketplace?kind=bogus&category=nope&tag=x", nil).Body.String(); count(b) != len(e.srv.templates) {
+	if b := anon.do("GET", "/marketplace?kind=bogus&category=nope&tag=x", nil).Body.String(); !strings.Contains(b, `class="mkt-shelf"`) || strings.Contains(b, `class="mkt-results"`) {
 		t.Error("unknown filters are not ignored")
 	}
 }
 
-// guideItem is an item with a "use this when" line and tags.
-type guideItem struct{ testTemplate }
-
-func (guideItem) UseWhen() string { return "you want a page up today." }
-func (guideItem) Tags() []string  { return []string{"static", "beginner"} }
-
-// A card says what it is and no more: icon, title, publisher, the badge, a
-// short summary and one footer line. Use-when and tags are only searched.
+// A card says what it is and no more: picture, headline, title and
+// publisher, the badge, one line and a tag. Use-when and tags are only
+// searched.
 func TestCatalogCardsAreShort(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.86")
-	e.srv.templates = append(e.srv.templates, guideItem{testTemplate{e.srv}})
-	for _, p := range []string{"/marketplace", "/marketplace?kind=blocks"} {
-		b := anon.do("GET", p, nil).Body.String()
-		for _, bad := range []string{"Use this when", "mkt-tag", `id="f-tag"`, "?tag=", "Runs as root", "AI tools", `class="version"`, "Self-host instructions", "pill"} {
-			if strings.Contains(b, bad) {
-				t.Errorf("%s still has %q", p, bad)
-			}
+	b := anon.do("GET", "/marketplace?kind=template", nil).Body.String()
+	for _, bad := range []string{"Use this when", "mkt-tag", "?tag=", "Runs as root", "AI tools", `class="version"`, "Self-host instructions", "pill", "sets up"} {
+		if strings.Contains(b, bad) {
+			t.Errorf("the cards still have %q", bad)
 		}
 	}
-	b := anon.do("GET", "/marketplace", nil).Body.String()
 	card := between(b, `data-name="web-app-postgres"`, `</article>`)
-	for _, want := range []string{"by Hatch Work", "badge-verified", `class="mkt-card-sum"`, `<p class="mkt-card-foot">Template · sets up 8 parts</p>`} {
+	for _, want := range []string{"by Hatch Work", `<span class="mkt-badge">Verified</span>`, `class="mkt-line"`, `<span class="mkt-kindtag">Ready-made setup</span>`} {
 		if !strings.Contains(card, want) {
 			t.Errorf("the web-app-postgres card lacks %q: %s", want, card)
 		}
 	}
-	b = anon.do("GET", "/marketplace?kind=blocks", nil).Body.String()
-	if !strings.Contains(between(b, `data-name="postgres"`, `</article>`), `<p class="mkt-card-foot">App</p>`) ||
-		!strings.Contains(between(b, `data-name="gitea"`, `</article>`), `<p class="mkt-card-foot">Platform tool</p>`) {
-		t.Error("a building block's footer does not say what it is")
-	}
-	// Use-when and tags are still searched.
-	if b := anon.do("GET", "/marketplace?q=beginner", nil).Body.String(); strings.Count(b, `class="mkt-card"`) != 1 {
-		t.Error("a search does not find a tag")
+	es := fakeEntries(5)
+	es[2].Tags, es[2].UseWhen = []string{"beginner"}, "you want a page up today."
+	f := fakeEnv(t, es)
+	fb := f.browser("192.0.2.86").do("GET", "/marketplace?q=beginner", nil).Body.String()
+	if cards := cardsOf(fb); len(cards) != 1 || strings.Contains(fb, "beginner</") || strings.Contains(fb, "page up today") {
+		t.Errorf("a search does not find a tag, or shows it: %d cards", len(cards))
 	}
 }
 
@@ -481,11 +446,11 @@ var emptyIconRe = regexp.MustCompile(`<span class="app-icon[^"]*"[^>]*>\s*</span
 func TestNoEmptyIconBox(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	anon := a.e.browser("192.0.2.94")
-	pages := []string{"/marketplace", "/marketplace?kind=blocks", "/marketplace?kind=apps", "/marketplace?kind=tools"}
+	pages := []string{"/marketplace", "/marketplace?section=all", "/marketplace?section=all&page=2", "/marketplace?section=all&page=3", "/marketplace?kind=app", "/marketplace?kind=tool"}
 	for _, it := range a.e.srv.allItems() {
 		pages = append(pages, publicHref(it))
 	}
-	srcRe := regexp.MustCompile(`<img class="app-icon[^"]*" src="([^"]+)"`)
+	srcRe := regexp.MustCompile(`<img class="(?:app-icon|mkt-icon)[^"]*" src="([^"]+)"`)
 	seen := map[string]bool{}
 	check := func(b *browser, p string) {
 		body := b.do("GET", p, nil).Body.String()
@@ -594,13 +559,12 @@ func TestTemplateMapNotesAndReadme(t *testing.T) {
 }
 
 // Every platform tool drawn on a template's map is one of its building
-// blocks, is counted on its card and is in its doc; every box reads the
+// blocks and is in its doc; every box reads the
 // same, with no leftover kind label.
 func TestTemplateMapAndPartsAgree(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.97")
 	boxRe := regexp.MustCompile(`<g class="map-node map-node-platform">\s*<title>[^<]*</title>\s*<rect[^>]*/>\s*<text class="map-name"[^>]*>([^<]+)</text>`)
-	catalog := anon.do("GET", "/marketplace", nil).Body.String()
 	for _, it := range e.srv.templates {
 		ti := it.(templateItem)
 		if ti.t.AppStack() {
@@ -623,11 +587,6 @@ func TestTemplateMapAndPartsAgree(t *testing.T) {
 				t.Errorf("%s: %s is on the map but not in the doc", it.Name(), name)
 			}
 		}
-		parts := len(ti.Components()) + len(boxes)
-		card := between(catalog, `data-name="`+it.Name()+`"`, `</article>`)
-		if !strings.Contains(card, fmt.Sprintf("Template · sets up %d parts", parts)) {
-			t.Errorf("%s: the card does not count %d parts: %s", it.Name(), parts, card)
-		}
 		if strings.Contains(svg, "PLATFORM ·") || strings.Contains(svg, "SERVICE ·") || strings.Contains(svg, "APP ·") {
 			t.Errorf("%s: a box still has a kind label", it.Name())
 		}
@@ -639,12 +598,6 @@ func TestTemplateMapAndPartsAgree(t *testing.T) {
 
 // One part is "1 part".
 func TestCardSaysOnePart(t *testing.T) {
-	e := newEnv(t, "")
-	e.srv.templates = []marketItem{testTemplate{e.srv}}
-	b := e.browser("192.0.2.98").do("GET", "/marketplace", nil).Body.String()
-	if strings.Contains(b, "sets up 1 parts") {
-		t.Error("the card says 1 parts")
-	}
 	if got := plainCount(1, "part", "parts"); got != "1 part" {
 		t.Errorf("plainCount(1) = %q", got)
 	}
@@ -673,17 +626,14 @@ func TestTemplateMapReadmeIsReachable(t *testing.T) {
 	}
 }
 
-// An empty search with no section clears the search; inside a section it
-// shows the whole section.
+// An empty search says so plainly and offers a way out.
 func TestEmptySearchWayOut(t *testing.T) {
 	e := newEnv(t, "")
 	anon := e.browser("192.0.2.100")
-	b := anon.do("GET", "/marketplace?q=zzzz", nil).Body.String()
-	if !strings.Contains(b, `href="/marketplace">Clear the search</a>`) || strings.Contains(b, "Show everything here") {
-		t.Error("an empty search with no section does not offer to clear it")
-	}
-	b = anon.do("GET", "/marketplace?q=zzzz&kind=tools", nil).Body.String()
-	if !strings.Contains(b, `href="/marketplace?kind=tools">Show everything here</a>`) {
-		t.Error("an empty search in a section does not offer the whole section")
+	for _, p := range []string{"/marketplace?q=zzzz", "/marketplace?q=zzzz&kind=tool"} {
+		b := anon.do("GET", p, nil).Body.String()
+		if !strings.Contains(b, "Nothing matches “zzzz”") || !strings.Contains(between(b, `class="mkt-empty"`, `</div>`), `href="/marketplace">Clear search and filters</a>`) {
+			t.Errorf("%s: an empty search does not offer a way out", p)
+		}
 	}
 }

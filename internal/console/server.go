@@ -148,6 +148,9 @@ type Config struct {
 	// AbuseEmail is HATCHYARD_ABUSE_EMAIL: where abuse reports go. It is
 	// published in /.well-known/security.txt and named in the suspended banner.
 	AbuseEmail string
+	// Entries replaces the shipped catalog entries, for tests. nil means
+	// the entries shipped in the binary.
+	Entries []catalog.Entry
 }
 
 // Server is the console's HTTP side.
@@ -378,7 +381,9 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the embedded credential types are broken: %w", err)
 	}
-	if s.shipped, err = catalog.LoadShipped(recipes.BuiltinTypes); err != nil {
+	if cfg.Entries != nil {
+		s.shipped = cfg.Entries
+	} else if s.shipped, err = catalog.LoadShipped(recipes.BuiltinTypes); err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
 	s.entryIndex = make(map[string]int, len(s.shipped))
@@ -1065,8 +1070,8 @@ type page struct {
 	// Canonical is the page's own full address, for search engines and
 	// link previews.
 	Canonical string
-	// Market is the public catalog (marketplace.go).
-	Market *catalogView
+	// Market is the marketplace front page (market_front.go).
+	Market *frontView
 	// Wide pages use the whole width of the screen; OwnHead pages draw
 	// their own heading, so the console's page header is left out.
 	Wide    bool

@@ -1,11 +1,11 @@
 package console
 
-// The public marketplace: /marketplace (the catalog) and
+// The public marketplace: /marketplace (the front page, market_front.go) and
 // /marketplace/{kind}/{name} (one page per template, app or platform tool),
 // open to anyone. Every page is drawn from the shipped manifests and
-// listings alone: nothing about a team, a stack, an install, a credential or
-// an account is read for a signed-out visitor, and no count comes from
-// customers. Someone signed in sees the same content inside the console;
+// listings: nothing about a team, a stack, an install, a credential or an
+// account is read for a signed-out visitor. The front page ranks by like
+// and install totals and never shows them. Someone signed in sees the same content inside the console;
 // Import then picks the stack and opens the install flow the stack pages
 // already have.
 
@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -192,144 +191,8 @@ func (s *Server) itemTools(it marketItem) toolsView {
 
 // --- the catalog ---
 
-// facet is one filter link in the catalog's rail.
-type facet struct {
-	Label  string
-	Value  string
-	Count  int
-	Href   string
-	Active bool
-}
-
-// mktCard is one item in the public catalog.
-type mktCard struct {
-	Kind      string // the address kind: templates, apps or tools
-	KindLabel string
-	KindOne   string
-	Name      string
-	Title     string
-	Summary   string
-	Version   string
-	Category  string
-	Href      string
-	Tools     int
-	Parts     []string
-	Root      bool
-	UseWhen   string
-	Tags      []string
-	listingInfo
-}
-
-// catalogView is the public catalog page. It has two sections: Templates
-// (ready-made workspaces), where it opens, and Building blocks (apps and
-// platform tools, with those two as a filter inside the section). A
-// search with no section asks everything.
-type catalogView struct {
-	Query    string
-	Kind     string // the kind in the address: templates, blocks, apps, tools or ""
-	Section  string // templates, blocks, or "" for a search of everything
-	Category string
-	Verified bool
-	// Kinds are the two sections; Sub is the filter inside Building blocks.
-	Kinds      []facet
-	Sub        []facet
-	Categories []facet
-	VerifiedF  facet
-	AllHref    string
-	Cards      []mktCard
-	Total      int
-	Filtered   bool
-}
-
-// kindBlocks is the Building blocks section in an address: apps and
-// platform tools together.
-const kindBlocks = "blocks"
-
 // maxQuery bounds the search text the catalog reads.
 const maxQuery = 100
-
-// catalogFilter is what the query string asks for.
-type catalogFilter struct {
-	q, kind, category string
-	verified          bool
-}
-
-func (f catalogFilter) values() url.Values {
-	v := url.Values{}
-	if f.q != "" {
-		v.Set("q", f.q)
-	}
-	if f.kind != "" {
-		v.Set("kind", f.kind)
-	}
-	if f.category != "" {
-		v.Set("category", f.category)
-	}
-	if f.verified {
-		v.Set("verified", "1")
-	}
-	return v
-}
-
-func (f catalogFilter) href() string {
-	if q := f.values().Encode(); q != "" {
-		return "/marketplace?" + q
-	}
-	return "/marketplace"
-}
-
-// section is the part of the catalog the filter shows: the kind's section,
-// Templates when nothing is asked, and everything for a search alone.
-func (f catalogFilter) section() string {
-	switch f.kind {
-	case "templates":
-		return "templates"
-	case kindBlocks, "apps", "tools":
-		return kindBlocks
-	}
-	if f.q != "" {
-		return ""
-	}
-	return "templates"
-}
-
-// kindMatches reports whether a card is in the kind the filter asks for.
-func (f catalogFilter) kindMatches(c mktCard) bool {
-	switch f.kind {
-	case "apps", "tools":
-		return c.Kind == f.kind
-	}
-	switch f.section() {
-	case "templates":
-		return c.Kind == "templates"
-	case kindBlocks:
-		return c.Kind == "apps" || c.Kind == "tools"
-	}
-	return true
-}
-
-// matches reports whether a card passes the filter, leaving out the parts
-// named in skip ("kind", "category").
-func (f catalogFilter) matches(c mktCard, skip string) bool {
-	if skip != "kind" && !f.kindMatches(c) {
-		return false
-	}
-	if skip != "category" && f.category != "" && c.Category != f.category {
-		return false
-	}
-	if f.verified && !c.Verified {
-		return false
-	}
-	if f.q != "" {
-		hay := strings.ToLower(strings.Join(append([]string{c.Title, c.Name, c.Summary, c.Category, c.Publisher, c.KindLabel, c.UseWhen}, c.Tags...), " "))
-		for _, w := range strings.Fields(strings.ToLower(f.q)) {
-			if !strings.Contains(hay, w) {
-				return false
-			}
-		}
-	}
-	return true
-}
 
 // cleanQuery keeps a search to printable text of a sane length.
 func cleanQuery(q string) string {
@@ -346,98 +209,6 @@ func cleanQuery(q string) string {
 	return q
 }
 
-func (s *Server) mktCardOf(it marketItem) mktCard {
-	c := s.cardOf(it, "")
-	tv := s.itemTools(it)
-	useWhen, tags := guideOf(it)
-	return mktCard{UseWhen: useWhen, Tags: tags, Kind: kindSlug(it.Kind()), KindLabel: kindLabel(it.Kind()), KindOne: kindOne(it.Kind()), Name: it.Name(), Title: it.Title(), Summary: it.Summary(),
-		Version: it.Version(), Category: it.Category(), Href: publicHref(it), Tools: tv.Total, Parts: c.Parts, Root: c.Root,
-		listingInfo: c.listingInfo}
-}
-
-func (s *Server) catalogOf(r *http.Request) *catalogView {
-	q := r.URL.Query()
-	f := catalogFilter{q: cleanQuery(q.Get("q")), category: q.Get("category"), verified: q.Get("verified") == "1"}
-	switch k := q.Get("kind"); k {
-	case "templates", kindBlocks, "apps", "tools":
-		f.kind = k
-	}
-	var all []mktCard
-	cats := map[string]bool{}
-	for _, it := range s.allItems() {
-		c := s.mktCardOf(it)
-		all = append(all, c)
-		if c.Category != "" {
-			cats[c.Category] = true
-		}
-	}
-	if !cats[f.category] {
-		f.category = ""
-	}
-	v := &catalogView{Query: f.q, Kind: f.kind, Section: f.section(), Category: f.category, Verified: f.verified, Total: len(all),
-		AllHref: catalogFilter{kind: f.kind}.href()}
-	v.Filtered = f.category != "" || f.verified || f.q != ""
-	for _, c := range all {
-		if f.matches(c, "") {
-			v.Cards = append(v.Cards, c)
-		}
-	}
-	// Each facet counts what the other filters leave.
-	count := func(g catalogFilter) int {
-		n := 0
-		for _, c := range all {
-			if g.matches(c, "") {
-				n++
-			}
-		}
-		return n
-	}
-	for _, k := range []struct{ kind, label string }{{"templates", "Templates"}, {kindBlocks, "Building blocks"}} {
-		g := f
-		g.kind = k.kind
-		// Building blocks is current only on its all view; on Apps or
-		// Platform tools the sub-filter below it is.
-		active := v.Section == k.kind && (k.kind != kindBlocks || (f.kind != "apps" && f.kind != "tools"))
-		v.Kinds = append(v.Kinds, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: active})
-	}
-	if v.Section == kindBlocks {
-		for _, k := range []struct{ kind, label string }{{"apps", "Apps"}, {"tools", "Platform tools"}} {
-			g := f
-			g.kind = k.kind
-			v.Sub = append(v.Sub, facet{Label: k.label, Value: k.kind, Count: count(g), Href: g.href(), Active: f.kind == k.kind})
-		}
-	}
-	names := make([]string, 0, len(cats))
-	for c := range cats {
-		names = append(names, c)
-	}
-	sort.Strings(names)
-	for _, cat := range names {
-		n := 0
-		for _, c := range all {
-			if c.Category == cat && f.matches(c, "category") {
-				n++
-			}
-		}
-		if n == 0 && f.category != cat {
-			continue // nothing of this category in this section
-		}
-		g := f
-		if f.category == cat {
-			g.category = "" // a second click takes the filter off
-		} else {
-			g.category = cat
-		}
-		v.Categories = append(v.Categories, facet{Label: categoryLabel(cat), Value: cat, Count: n, Href: g.href(), Active: f.category == cat})
-	}
-	g := f
-	g.verified = !f.verified
-	vf := f
-	vf.verified = true
-	v.VerifiedF = facet{Label: "Verified only", Count: count(vf), Href: g.href(), Active: f.verified}
-	return v
-}
-
 // categoryLabel is a category as people read it.
 func categoryLabel(c string) string {
 	switch c {
@@ -449,15 +220,6 @@ func categoryLabel(c string) string {
 		return "CRM"
 	}
 	return inputLabel(c)
-}
-
-// marketplacePage is GET /marketplace.
-func (s *Server) marketplacePage(w http.ResponseWriter, r *http.Request) {
-	st := stateOf(r)
-	p := page{Title: "Marketplace", Market: s.catalogOf(r), Wide: true, OwnHead: true, Next: "/marketplace",
-		Description: "Templates and building blocks for Hatchyard: ready-made workspaces, and the apps and platform tools they are made from. Import one into a workspace.",
-		Canonical:   s.publicURL + "/marketplace"}
-	s.publicRender(w, r, st, "marketplace", p)
 }
 
 // publicRender draws a marketplace page for whoever asks: inside the
