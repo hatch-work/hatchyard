@@ -180,21 +180,20 @@ marketplace pages. */}}
     {{else if .TeamAdmin}}<div class="btn-row"><a class="btn btn-secondary" href="/installs/new">Connect a workspace</a></div>
     {{end}}{{end}}
 
-{{define "stackdomain"}}{{if .Domain}}{{.Domain}}{{else}}No domain yet{{end}}{{end}}
-
 {{/* avatar draws a person's avatar (avatar.go) as inline SVG: geometry in
 attributes, colour from the av-<colour> class in app.css, no style
 attribute. It is decorative: the person's name or "Your account" is always
 next to it in text. */}}{{define "avatar"}}{{if .Photo}}<img class="av av-photo" src="{{.Photo}}" alt="" width="32" height="32">{{else}}<svg class="av av-{{.Colour}}" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" focusable="false"><rect class="av-bg" width="32" height="32"/>{{if eq .Style "dots"}}<g class="av-fill"><circle cx="8" cy="8" r="2.5"/><circle cx="16" cy="8" r="2.5"/><circle cx="24" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/><circle cx="16" cy="16" r="2.5"/><circle cx="24" cy="16" r="2.5"/><circle cx="8" cy="24" r="2.5"/><circle cx="16" cy="24" r="2.5"/><circle cx="24" cy="24" r="2.5"/></g>{{else if eq .Style "stripes"}}<path class="av-line" stroke-width="3" d="M-2 10 L10 -2 M-2 20 L20 -2 M-2 30 L30 -2 M4 34 L34 4 M14 34 L34 14 M24 34 L34 24"/>{{else if eq .Style "rings"}}<g class="av-line" stroke-width="2.5"><circle cx="16" cy="16" r="4"/><circle cx="16" cy="16" r="9.5"/><circle cx="16" cy="16" r="15"/></g>{{else if eq .Style "blocks"}}<path class="av-fill" d="M0 0h8v8H0z M16 0h8v8h-8z M8 8h8v8H8z M24 8h8v8h-8z M0 16h8v8H0z M16 16h8v8h-8z M8 24h8v8H8z M24 24h8v8h-8z"/>{{else}}<text class="av-text" x="16" y="16" text-anchor="middle" dominant-baseline="central">{{.Initials}}</text>{{end}}<circle class="av-edge" cx="16" cy="16" r="15.5"/></svg>{{end}}{{end}}
 
-{{define "ipnote"}}{{if .Install}}{{if .Install.IPBased}}<div class="callout callout-warn">
-  <p><strong>Add your own domain.</strong> This workspace doesn't have its own web address yet, so some links use a temporary one. We recommend a domain you own: give your apps their own names under Domains on each app's page, or {{if .TeamAdmin}}set a base domain in the <a href="/installs/{{.Install.ID}}/edit">workspace settings</a>{{else}}ask a team admin to set a base domain for the workspace{{end}}; certificates are issued automatically. The workspace's own address, which the MCP address is made from, is set when the workspace is installed: install it with your domain, as "Your own domain" in the install guide explains, so it gets a lasting address too.</p>
-</div>{{end}}{{end}}{{end}}
+{{/* What a page shows instead of the MCP address while the workspace's
+address is still one made from its server's IP: that address is never
+shown, to anyone. */}}{{define "mcppending"}}<p class="hint">Your AI address is being set up. It will appear here shortly.</p>
+{{if and .Account .Account.Admin}}<p class="hint">Admin: this workspace still uses its temporary address; it is being moved to its own name.</p>{{end}}{{end}}
 
 {{define "techdetails"}}{{if and .Account .Account.Admin .Install}}<details class="tech">
   <summary>Technical details (site admins)</summary>
   <dl class="meta">
-    <dt>Gateway</dt><dd><code>{{.Install.URL}}</code></dd>
+    {{if .Install.URL}}<dt>Gateway</dt><dd><code>{{.Install.URL}}</code></dd>{{end}}
     <dt>Install id</dt><dd><code>{{.Install.Install}}</code></dd>
   </dl>
 </details>{{end}}{{end}}

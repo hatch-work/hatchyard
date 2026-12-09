@@ -41,7 +41,7 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 	for what, p := range pages {
 		body := f.admin.do("GET", p, nil).Body.String()
 		if what == "map" {
-			if !strings.Contains(body, "stats · setting up") {
+			if !strings.Contains(body, "stats · Setting up") {
 				t.Errorf("the map does not show the app setting up")
 			}
 		} else if !strings.Contains(body, settingUp) {

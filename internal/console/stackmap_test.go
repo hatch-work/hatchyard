@@ -124,19 +124,19 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("edges\n got %q\nwant %q", got, want)
 	}
-	if n := nodes["Gateway"]; n.Tools != 14 || n.State != "online" {
+	if n := nodes["Gateway"]; n.Tools != 14 || n.State != "" {
 		t.Errorf("gateway %+v", n)
 	}
-	if n := nodes["plane"]; n.State != "setting up" {
+	if n := nodes["plane"]; n.State != "Setting up" {
 		t.Errorf("plane is %q", n.State)
 	}
-	if n := nodes["Registry"]; n.Public || n.State != "running" {
+	if n := nodes["Registry"]; n.Public || n.State != "Running" {
 		t.Errorf("registry %+v", n)
 	}
 	if n := nodes["chat"]; !n.Public || len(n.Addresses) != 1 || n.Addresses[0] != "chat (on your workspace's address)" || n.Creds[0] != "Team OpenAI (OpenAI API key)" {
 		t.Errorf("chat %+v", n)
 	}
-	if n := nodes["status"]; n.State != "setting up" || len(n.Addresses) != 1 || n.Addresses[0] != "status (once it runs)" {
+	if n := nodes["status"]; n.State != "Setting up" || len(n.Addresses) != 1 || n.Addresses[0] != "status (once it runs)" {
 		t.Errorf("status %+v", n)
 	}
 	if n := nodes["Jenkins"]; !strings.Contains(n.Scan, "1 repository scanned") || !strings.Contains(n.Scan, "clean") {
@@ -147,7 +147,7 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	in.Apps[0].NeedsSetup = true
 	m = buildStackMap(in)
 	for _, n := range m.Nodes {
-		if n.Name == "chat" && n.State != "needs your input" || n.Name == "PostgreSQL" && n.State != "waiting" {
+		if n.Name == "chat" && n.State != "Needs your input" || n.Name == "PostgreSQL" && n.State != "Waiting" {
 			t.Errorf("%s is %q", n.Name, n.State)
 		}
 	}
@@ -201,7 +201,7 @@ func TestStackMapPage(t *testing.T) {
 		`href="/installs/` + f.adminIn + `/map" aria-current="page">`,
 		"Your AI connects here", "Gitea", "Jenkins", "ArgoCD", "Registry", "PostgreSQL", "chat",
 		"Team OpenAI (OpenAI API key)", "chat (on your workspace&#39;s address)", "5 tools", "webhook", "repository", "images",
-		`class="map-edge map-edge-dep"`, `class="map-edge map-edge-tools"`, "running",
+		`class="map-edge map-edge-dep"`, `class="map-edge map-edge-tools"`, "Running",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the map lacks %q", want)
@@ -250,8 +250,8 @@ func TestStackMapUnreachableGateway(t *testing.T) {
 	id := b.mustAddInstall("Solo", g.URL(), gwKeyA)
 	g.srv.Close()
 	rec := b.do("GET", "/installs/"+id+"/map", nil)
-	// Ours to fix: the customer sees the gateway setting up, not down.
-	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Gateway · setting up") || strings.Contains(body, "not reachable") ||
+	// Ours to fix: the gateway shows no state of its own, never down.
+	if body := rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(body, "Gateway ·") || strings.Contains(body, "not reachable") ||
 		strings.Contains(body, "127.0.0.1") {
 		t.Fatalf("unreachable map: %d", rec.Code)
 	}
@@ -269,7 +269,7 @@ func TestStackMapToolsByScope(t *testing.T) {
 	for _, n := range m.Nodes {
 		nodes[n.Name] = n
 	}
-	if got, want := nodes["Gitea"].TitleText, "Gitea · running\nRead: a, b\nWrite: c\nIssues: d"; got != want {
+	if got, want := nodes["Gitea"].TitleText, "Gitea · Running\nRead: a, b\nWrite: c\nIssues: d"; got != want {
 		t.Errorf("gitea tooltip %q, want %q", got, want)
 	}
 	if n := nodes["Gitea"]; n.Tools != 4 || n.ToolsSummary != "Show the 4 tools" {
@@ -278,45 +278,57 @@ func TestStackMapToolsByScope(t *testing.T) {
 	if got := nodes["Gitea"].ToolGroups; len(got) != 3 || got[0].Label != "Read" || strings.Join(got[0].Names, ",") != "a,b" {
 		t.Errorf("gitea groups %+v", got)
 	}
-	if got, want := nodes["Gateway"].TitleText, "Gateway · online\nRead: apps.list\nDeploy: apps.install"; got != want {
+	if got, want := nodes["Gateway"].TitleText, "Gateway\nRead: apps.list\nDeploy: apps.install"; got != want {
 		t.Errorf("gateway tooltip %q, want %q", got, want)
 	}
-	if got, want := nodes["Registry"].TitleText, "Registry · running\nNo AI tools of its own."; got != want {
+	if got, want := nodes["Registry"].TitleText, "Registry · Running\nNo AI tools of its own."; got != want {
 		t.Errorf("registry tooltip %q, want %q", got, want)
 	}
 	if nodes["PostgreSQL"].ToolsUnknown {
 		t.Error("a service's tools are never unknown")
 	}
-	if got, want := nodes["PostgreSQL"].TitleText, "PostgreSQL · running\nNo AI tools of its own."; got != want {
+	if got, want := nodes["PostgreSQL"].TitleText, "PostgreSQL · Running\nNo AI tools of its own."; got != want {
 		t.Errorf("dependency tooltip %q, want %q", got, want)
 	}
 	// A bundle with tools and no scopes still lists them all.
-	if got, want := nodes["Jenkins"].TitleText, "Jenkins · running\nTools: jenkins.tool_a, jenkins.tool_b, jenkins.tool_c"; got != want {
+	if got, want := nodes["Jenkins"].TitleText, "Jenkins · Running\nTools: jenkins.tool_a, jenkins.tool_b, jenkins.tool_c"; got != want {
 		t.Errorf("jenkins tooltip %q, want %q", got, want)
 	}
 }
 
-// Removed apps are neither drawn nor listed; the map counts them.
+// Removed apps, and apps being removed, are simply gone from the map:
+// neither drawn, listed nor counted, and no note says so.
 func TestStackMapLeavesOutRemovedApps(t *testing.T) {
 	in := mapFixture()
-	in.Apps = append(in.Apps, mapAppIn{App: gateway.App{ID: strings.Repeat("c", 32), Name: "gone", State: "removed"}, Title: "Old"})
-	m := buildStackMap(in)
-	for _, n := range m.Nodes {
-		if n.Name == "gone" {
-			t.Fatal("a removed app is on the map")
+	before := 0
+	for _, n := range buildStackMap(in).Nodes {
+		if n.Kind == "app" {
+			before++
 		}
 	}
-	if m.Removed != 1 || m.RemovedText != "1 removed app is not shown." {
-		t.Errorf("removed %d %q", m.Removed, m.RemovedText)
+	in.Apps = append(in.Apps,
+		mapAppIn{App: gateway.App{ID: strings.Repeat("c", 32), Name: "gone", State: "removed"}, Title: "Old"},
+		mapAppIn{App: gateway.App{ID: strings.Repeat("d", 32), Name: "going", State: "removing"}, Title: "Old"})
+	m := buildStackMap(in)
+	after := 0
+	for _, n := range m.Nodes {
+		if n.Name == "gone" || n.Name == "going" {
+			t.Fatalf("a removed app is on the map: %s", n.Name)
+		}
+		if n.Kind == "app" {
+			after++
+		}
 	}
-	in.Apps = append(in.Apps, mapAppIn{App: gateway.App{ID: strings.Repeat("d", 32), Name: "gone2", State: "removed"}})
-	if m := buildStackMap(in); m.RemovedText != "2 removed apps are not shown." {
-		t.Errorf("plural %q", m.RemovedText)
+	if after != before {
+		t.Errorf("app nodes %d with removed apps, %d without", after, before)
+	}
+	if strings.Contains(m.Label, "gone") || strings.Contains(m.Label, "removed") {
+		t.Errorf("the map's label mentions removed apps: %q", m.Label)
 	}
 }
 
 // A stack with a domain of its own shows the full address of every tool and
-// app; removed apps are left out with a note.
+// app; removed apps are left out, with no note.
 func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
@@ -345,23 +357,22 @@ func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
 	for _, want := range []string{
 		`href="https://gitea.example.com" rel="noreferrer">https://gitea.example.com</a>`,
 		`href="https://status.example.com" rel="noreferrer">https://status.example.com</a>`,
-		"1 removed app is not shown.",
-		"Gitea · running\nRead: gitea.org_list_repos, gitea.repo_get_all_commits\nWrite: gitea.repo_create_file",
+		"Gitea · Running\nRead: gitea.org_list_repos, gitea.repo_get_all_commits\nWrite: gitea.repo_create_file",
 		"Show the 3 tools", "gitea.repo_create_file", "argocd.app_sync", "jenkins.build_start",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the map lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "made from its server"} {
+	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "made from its server", "removed app"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the map shows %q", bad)
 		}
 	}
 }
 
-// A stack without a domain of its own shows no addresses and says how to
-// get them.
+// A stack without a domain of its own shows no addresses, and no note
+// about domains either.
 func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 	e := newInstallEnv(t)
 	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
@@ -375,8 +386,10 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("map: %d", rec.Code)
 	}
+	if strings.Contains(body, "domain of its own") {
+		t.Error("the map nags about a domain")
+	}
 	for _, want := range []string{
-		"This workspace has no domain of its own yet, so full addresses are not shown here. They appear once it has one.",
 		`href="/installs/` + id + `/open/gitea" rel="noreferrer">Open Gitea</a>`,
 	} {
 		if !strings.Contains(body, want) {

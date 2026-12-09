@@ -48,6 +48,28 @@ func shownState(s string) string {
 	return shownSettingUp
 }
 
+// appGone says an app is removed or being removed: it is gone from every
+// customer view, the apps lists, counts, the map and the overview.
+func appGone(state string) bool { return state == "removed" || state == "removing" }
+
+// shownApps are the apps the customer's pages list, count and draw, in the
+// gateway's order, at most maxApps: every app that is not gone (appGone).
+// The apps list, the workspace page, the map and the overview all read
+// them through this, so their counts always agree.
+func shownApps(apps []gateway.App) []gateway.App {
+	var out []gateway.App
+	for _, a := range apps {
+		if appGone(a.State) {
+			continue
+		}
+		out = append(out, a)
+		if len(out) == maxApps {
+			break
+		}
+	}
+	return out
+}
+
 // stateLabel is an app's state as the pages' labels show it: "Running",
 // "Setting up", "Needs your input" or "Removed".
 func stateLabel(state string) string {

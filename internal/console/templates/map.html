@@ -1,9 +1,7 @@
 {{define "actions"}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
 {{define "content"}}
 <p class="lead">How the parts of {{.Install.Name}} fit together: where your AI connects, the platform tools that build and deploy your code, and the apps with what each brings along.</p>
-{{with .Map}}{{if .NoDomain}}<p class="hint">This workspace has no domain of its own yet, so full addresses are not shown here. They appear once it has one.</p>{{end}}
-{{template "mapsvg" .}}
-{{if .RemovedText}}<p class="hint">{{.RemovedText}}</p>{{end}}
+{{with .Map}}{{template "mapsvg" .}}
 
 <section class="map-parts" aria-labelledby="parts-heading">
   <h2 id="parts-heading">Every part, in words</h2>
@@ -11,7 +9,7 @@
     <li class="map-item map-item-{{.Kind}}">
       <div class="map-item-head">
         <h3>{{.Name}}</h3>
-        <span class="pill pill-{{.Tone}}">{{.State}}</span>
+        {{if .State}}<span class="pill pill-{{.Tone}}">{{.State}}</span>{{end}}
         <span class="pill pill-plain">{{if eq .Kind "gateway"}}Your AI connects here{{else if .Public}}Public{{else}}Private{{end}}</span>
       </div>
       <p class="map-role">{{.Role}}</p>

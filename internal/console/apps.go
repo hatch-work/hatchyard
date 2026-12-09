@@ -643,7 +643,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	p.AppsRead = true
 	p.TeamAdmin = s.canAdmin(r)
-	for _, a := range apps[:min(len(apps), maxApps)] {
+	for _, a := range shownApps(apps) {
 		p.Apps = append(p.Apps, s.appRowOf(r, in, a))
 	}
 	s.render(w, http.StatusOK, "apps", p)

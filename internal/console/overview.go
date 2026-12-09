@@ -73,7 +73,7 @@ type ovActivity struct {
 }
 
 type ovStack struct {
-	Name, Domain, Link, State, Tone, Read string
+	Name, Domain, Link, Read string
 	// Tools are links to the platform tools the stack's data shows it has.
 	Tools []ovToolLink
 }
@@ -170,15 +170,15 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		// Every stack listed is the team's, so every member may open it.
 		stk := ovStack{Name: row.Name, Domain: row.Domain, Link: "/installs/" + sr.In.ID}
 		switch {
-		// A workspace the console cannot reach is ours to fix: the
-		// customer sees it as setting up; site admins see why (Unreached)
-		// and so does the server log.
+		// A workspace the console cannot reach is ours to fix: it shows
+		// no status of its own, only when its data is from; site admins
+		// see why (Unreached) and so does the server log.
 		case sr.Problem != "" && sr.Snap != nil:
-			stk.State, stk.Tone, stk.Read = "Setting up", "warn", "Showing data from "+day(sr.ReadAt)
+			stk.Read = "Showing data from " + day(sr.ReadAt)
 		case sr.Problem != "":
-			stk.State, stk.Tone, stk.Read = "Setting up", "warn", "Nothing read from it yet"
+			stk.Read = "Nothing read from it yet"
 		default:
-			stk.State, stk.Tone, stk.Read = "Connected", "ok", "Read "+day(sr.ReadAt)
+			stk.Read = "Read " + day(sr.ReadAt)
 		}
 		if v.Stack != "" && sr.In.Name != v.Stack {
 			continue

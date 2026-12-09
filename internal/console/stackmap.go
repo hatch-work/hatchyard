@@ -143,12 +143,6 @@ type stackMap struct {
 	Label  string
 	Hidden int  // apps listed but not drawn
 	Bare   bool // drawn under another heading, so no "Diagram" heading of its own
-	// Removed is how many removed apps were left out; RemovedText says so.
-	Removed     int
-	RemovedText string
-	// NoDomain is true when the stack has no domain of its own, so no
-	// addresses are shown.
-	NoDomain bool
 	// Readme, when set, is a note on the canvas that links to the full
 	// guide (a template's generated doc).
 	Readme *mapReadme
@@ -262,26 +256,23 @@ func addressName(host string) string {
 	return first + " (on your workspace's address)"
 }
 
-// appMapState is the state words for an app, as the customer sees it
-// (shownState): running, setting up or needs your input; never failed.
-// An app a template will add is not deployed yet.
+// appMapState is the state words for an app, the same as its own page
+// shows (stateLabel, through shownState): Running, Setting up or Needs your
+// input; never failed. An app a template will add is not deployed yet.
 func appMapState(a mapAppIn) (string, string) {
 	if a.App.State == "new" && !a.NeedsSetup {
 		return "not deployed yet", "neutral"
 	}
-	if a.App.State == "removed" {
-		return "removed", "neutral"
-	}
 	if a.NeedsSetup {
-		return "needs your input", "warn"
+		return stateLabel("needs-setup"), "warn"
 	}
 	switch shownState(a.App.State) {
 	case shownRunning:
-		return "running", "ok"
+		return stateLabel("running"), "ok"
 	case shownNeedsInput:
-		return "needs your input", "warn"
+		return stateLabel("needs-setup"), "warn"
 	}
-	return "setting up", "warn"
+	return stateLabel("installing"), "warn"
 }
 
 // scopeOrder is the order the scopes of a bundle are listed in; any other
@@ -403,18 +394,12 @@ func buildStackMap(in mapInput) *stackMap {
 	for _, b := range in.Bundles {
 		total += len(b.Tools)
 	}
-	m.NoDomain = !in.HasDomain
 
 	// The gateway.
 	gw := &mapNode{Key: "gateway", Kind: "gateway", Name: "Gateway", Drawn: true,
 		Role: "Your AI connects here: one address and one key. Every tool call goes through it and is logged."}
 	gw.Kind2 = "YOUR AI CONNECTS HERE"
-	if in.Reached {
-		gw.State, gw.Tone = "online", "ok"
-	} else {
-		// Ours to fix: the customer sees it as setting up.
-		gw.State, gw.Tone = "setting up", "warn"
-	}
+	// The gateway is the workspace itself: it shows no state of its own.
 	gw.Tools = total
 	gw.ToolsText = plural(total, "AI tool", "AI tools") + " in all"
 	if !in.BundlesRead {
@@ -483,14 +468,13 @@ func buildStackMap(in mapInput) *stackMap {
 		q, asked := latest[n]
 		switch {
 		case asked && (q.State == "pending" || q.State == "running"):
-			node.State, node.Tone = "setting up", "warn"
+			node.State, node.Tone = "Setting up", "warn"
 		case registered:
-			node.State, node.Tone = "running", "ok"
-		case asked && q.State == "failed":
-			// Ours to fix: the customer sees it as setting up.
-			node.State, node.Tone = "setting up", "warn"
+			node.State, node.Tone = "Running", "ok"
 		default:
-			node.State, node.Tone = "not known", "neutral"
+			// Failed, or not known: ours to fix, so the customer sees it
+			// as setting up.
+			node.State, node.Tone = "Setting up", "warn"
 		}
 		info := in.Platform[n]
 		node.Public = info.Public
@@ -530,18 +514,13 @@ func buildStackMap(in mapInput) *stackMap {
 		byKey[node.Key] = node
 	}
 
-	// Apps, by name, and what each brings with it. Removed apps are left
-	// out: the page says how many.
+	// Apps, by name, and what each brings with it. Removed apps are gone
+	// (appGone): not drawn, not listed, not counted.
 	var apps []mapAppIn
 	for _, a := range in.Apps {
-		if a.App.State == "removed" {
-			m.Removed++
-			continue
+		if !appGone(a.App.State) {
+			apps = append(apps, a)
 		}
-		apps = append(apps, a)
-	}
-	if m.Removed > 0 {
-		m.RemovedText = plural(m.Removed, "removed app is", "removed apps are") + " not shown."
 	}
 	sort.SliceStable(apps, func(i, j int) bool {
 		if apps[i].App.Name != apps[j].App.Name {
@@ -607,8 +586,8 @@ func buildStackMap(in mapInput) *stackMap {
 			// sleeps (shownState): a database shared by the server's apps
 			// never shows down for one of them.
 			dn.State, dn.Tone = node.State, node.Tone
-			if node.State == "needs your input" {
-				dn.State, dn.Tone = "waiting", "neutral"
+			if node.State == stateLabel("needs-setup") {
+				dn.State, dn.Tone = "Waiting", "neutral"
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."
 			dn.ToolsText = "None."
@@ -864,7 +843,10 @@ func (n *mapNode) place() {
 // every AI tool it gives, a line per scope.
 func (n *mapNode) tooltip() string {
 	var b strings.Builder
-	b.WriteString(n.Name + " · " + n.State)
+	b.WriteString(n.Name)
+	if n.State != "" {
+		b.WriteString(" · " + n.State)
+	}
 	switch {
 	case n.ToolsUnknown:
 		b.WriteString("\nIts AI tools are not known right now.")
@@ -975,7 +957,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	apps, errA := c.ListApps(ctx)
 	if errA == nil {
 		mi.Reached, mi.AppsRead = true, true
-		for _, a := range apps[:min(len(apps), maxApps)] {
+		for _, a := range shownApps(apps) {
 			mi.Apps = append(mi.Apps, s.mapApp(r, in, a))
 		}
 	}

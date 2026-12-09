@@ -25,8 +25,8 @@ text, the lines and their tags are hidden from screen readers, and the README no
         <rect class="map-box" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="10"/>
         <text class="map-name" x="{{.NameX}}" y="{{.NameY}}">{{.Short}}</text>{{if .ToolsLabel}}
         <text class="map-count" x="{{.ToolsX}}" y="{{.ToolsY}}">{{.ToolsLabel}}</text>{{end}}
-        <circle class="map-dot map-dot-{{.Tone}}" cx="{{.DotX}}" cy="{{.DotY}}" r="3.5"/>
-        <text class="map-state" x="{{.StateX}}" y="{{.StateY}}">{{.State}}</text>
+        {{if .State}}<circle class="map-dot map-dot-{{.Tone}}" cx="{{.DotX}}" cy="{{.DotY}}" r="3.5"/>
+        <text class="map-state" x="{{.StateX}}" y="{{.StateY}}">{{.State}}</text>{{end}}
         {{if .Note}}<text class="map-memo" x="{{.KindX}}" y="{{.KindY}}">{{.Note}}</text>{{else if or (not $.Bare) (eq .Kind "gateway")}}<text class="map-kind" x="{{.KindX}}" y="{{.KindY}}">{{.Kind2}}</text>{{end}}
       </g>{{end}}{{end}}
     </g>

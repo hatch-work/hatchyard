@@ -217,10 +217,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	if err != nil {
 		return nil, err
 	}
-	for _, a := range apps {
-		if a.State == "removed" {
-			continue
-		}
+	for _, a := range shownApps(apps) {
 		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt}
 		if isInstallID(a.ID) {
 			app.ID = a.ID

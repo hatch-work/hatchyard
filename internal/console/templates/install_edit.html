@@ -16,10 +16,9 @@
 </section>
 <section class="card card-narrow">
   <h2>Domain</h2>
-  <dl class="meta">
-    <dt>Workspace domain</dt><dd>{{template "stackdomain" .Install}}</dd>
-  </dl>
-  {{template "ipnote" .}}
+  {{if .Install.Domain}}<dl class="meta">
+    <dt>Workspace domain</dt><dd>{{.Install.Domain}}</dd>
+  </dl>{{end}}
   {{with .Domains}}<h3>Base domain for new apps</h3>
   <p>With a base domain such as apps.example.org, each new app also answers at &lt;app&gt;.apps.example.org, with its own certificate. Apps installed before keep their domains; add one to them on their Domains page.</p>
   <form method="post" action="/installs/{{$.Install.ID}}/domain" class="form" autocomplete="off">

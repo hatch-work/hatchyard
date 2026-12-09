@@ -839,13 +839,13 @@ func (s *Server) ownerRows(r *http.Request, bs []vault.Binding) []waitRow {
 	return out
 }
 
-// stackLabel names a stack by its domain, or as "a stack without a domain"
-// when its address is made from its IP.
+// stackLabel names a stack by its domain, or as "a workspace" when its
+// address is made from its IP.
 func stackLabel(gwURL string) string {
 	if d, ipBased := stackDomainOf(gwURL); !ipBased {
 		return d
 	}
-	return "a workspace without a domain"
+	return "a workspace"
 }
 
 func (s *Server) credentialApprove(w http.ResponseWriter, r *http.Request, c *vault.Credential) {

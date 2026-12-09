@@ -53,12 +53,12 @@ type installRow struct {
 	// empty when the stack has none: its address is made from its IP.
 	Domain string
 	// IPBased says the stack's address embeds its IP (an sslip.io name or
-	// a bare address); the pages then recommend a domain.
+	// a bare address); no page then shows that address, nor URL.
 	IPBased bool
 	// BaseDomain is where new apps also get <app>.<base>: set only once
 	// the base domain is verified.
 	BaseDomain string
-	URL        string // site admins only
+	URL        string // site admins only, and never one made from the IP
 	Install    string // site admins only: the gateway's install id
 }
 
@@ -87,13 +87,12 @@ type requestRow struct {
 
 func rowOf(in Install) installRow {
 	domain, ipBased := stackDomainOf(in.URL)
-	row := installRow{ID: in.ID, Name: in.Name, Added: day(in.CreatedAt), IPBased: ipBased,
-		URL: in.URL, Install: in.InstallID}
+	row := installRow{ID: in.ID, Name: in.Name, Added: day(in.CreatedAt), IPBased: ipBased, Install: in.InstallID}
 	if in.BaseVerified {
 		row.BaseDomain = in.BaseDomain
 	}
 	if !ipBased {
-		row.Domain = domain
+		row.Domain, row.URL = domain, in.URL
 	}
 	return row
 }
@@ -375,7 +374,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	// An older gateway has no apps; the overview then just shows none.
 	if apps, err := c.ListApps(ctx); err == nil {
 		p.AppsRead = true
-		for _, a := range apps[:min(len(apps), maxApps)] {
+		for _, a := range shownApps(apps) {
 			p.Apps = append(p.Apps, s.appRowOf(r, in, a))
 		}
 	}

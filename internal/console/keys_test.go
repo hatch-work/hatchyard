@@ -15,10 +15,16 @@ import (
 var clientKeyInPage = regexp.MustCompile(`hy_CLIENTKEY[A-Za-z0-9_-]+`)
 
 // keysSetup is a signed-in account with an install whose gateway has two
-// bundles with scopes and the built-in scans bundle.
+// bundles with scopes and the built-in scans bundle. The install has a
+// domain of its own (yard.example.test, pinned to the fake gateway), so its
+// MCP address is shown.
 func keysSetup(t *testing.T) (*testEnv, *browser, *fakeGateway, string) {
 	t.Helper()
 	e, a, g, id := marketSetup(t)
+	port := g.URL()[strings.LastIndex(g.URL(), ":"):]
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ?, pin_ip = '127.0.0.1' WHERE id = ?`, "http://yard.example.test"+port, id); err != nil {
+		t.Fatal(err)
+	}
 	g.bundles = []gateway.Bundle{
 		{Name: "gitea", Revision: 3, Scopes: map[string][]string{"read": {"gitea.list"}, "write": {"gitea.make"}, "operator": {}}},
 		{Name: "scans", Revision: 1, Scopes: map[string][]string{"read": {"scans.latest"}, "report": {}}, GrantOnly: []string{"report"}},
@@ -75,7 +81,7 @@ func TestCreateKeyShownOnceNotStored(t *testing.T) {
 	if rec.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control %q", rec.Header().Get("Cache-Control"))
 	}
-	for _, want := range []string{g.URL() + "/mcp", `Authorization: Bearer ` + key} {
+	for _, want := range []string{"http://yard.example.test" + g.URL()[strings.LastIndex(g.URL(), ":"):] + "/mcp", `Authorization: Bearer ` + key} {
 		if !strings.Contains(body, want) {
 			t.Errorf("hand-off lacks %q", want)
 		}

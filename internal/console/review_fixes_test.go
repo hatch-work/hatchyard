@@ -178,7 +178,7 @@ func TestDatabaseLineFromGateway(t *testing.T) {
 		}
 		noHiddenWords(t, "the app page", body)
 		m := f.admin.do("GET", mapPath, nil).Body.String()
-		if !strings.Contains(m, "Uses PostgreSQL (db)") || !strings.Contains(m, "PostgreSQL · running") {
+		if !strings.Contains(m, "Uses PostgreSQL (db)") || !strings.Contains(m, "PostgreSQL · Running") {
 			t.Errorf("shared=%v: the map does not say it uses PostgreSQL, running", dep.Shared)
 		}
 		noHiddenWords(t, "the map", m)

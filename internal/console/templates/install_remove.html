@@ -2,7 +2,7 @@
 <form method="post" action="/installs/{{.Install.ID}}/remove" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <h2>Remove {{.Install.Name}} from your console?</h2>
-  <p>Domain: {{template "stackdomain" .Install}}</p>
+  {{if .Install.Domain}}<p>Domain: {{.Install.Domain}}</p>{{end}}
   <p class="callout">This only forgets the install and its stored operator key here. Nothing on the box or its gateway changes, and you can add it again later.</p>
   <div class="btn-row">
     <button type="submit" class="btn-danger">Remove from the console</button>

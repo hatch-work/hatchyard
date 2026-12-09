@@ -480,20 +480,39 @@ func TestStackPagesHideTheIP(t *testing.T) {
 			t.Errorf("%s shows technical details to a member", p)
 		}
 	}
-	if body := ub.do("GET", "/", nil).Body.String(); !strings.Contains(body, "No domain yet") {
-		t.Error("the stack list does not say the stack has no domain")
+	if body := ub.do("GET", "/", nil).Body.String(); strings.Contains(body, "No domain yet") {
+		t.Error("the stack list nags that the stack has no domain")
 	}
 	keys := ub.do("GET", "/installs/"+userIn+"/keys", nil).Body.String()
-	if !strings.Contains(keys, "https://yard."+ip+".sslip.io/mcp") || !strings.Contains(keys, "Add your own domain") || !strings.Contains(keys, "use a temporary one") {
+	if strings.Contains(keys, ip) || strings.Contains(keys, "sslip.io") || strings.Contains(keys, "/mcp") || strings.Contains(keys, "Add your own domain") ||
+		!strings.Contains(keys, "Your AI address is being set up. It will appear here shortly.") || strings.Contains(keys, "Admin: ") {
 		t.Errorf("Connect your AI on an sslip stack:\n%s", keys)
 	}
 
+	// Not even a site admin sees the IP-based address, under Technical
+	// details or anywhere else: they get the calm line and one line on
+	// what is happening.
 	ab := e.browser("192.0.2.141")
 	ab.mustSignIn("site@example.test", "a long test password")
 	body := ab.do("GET", "/installs/"+adminIn, nil).Body.String()
-	tech := strings.Index(body, "Technical details")
-	if tech < 0 || !strings.Contains(body[tech:], ip) || strings.Contains(body[:tech], ip) {
-		t.Errorf("the site admin's overview: technical details at %d", tech)
+	if strings.Contains(body, ip) || strings.Contains(body, "sslip.io") || !strings.Contains(body, "Technical details") {
+		t.Error("the site admin's workspace page shows the IP or lacks the technical details")
+	}
+	for _, p := range []string{"/installs/" + adminIn + "/keys", "/installs/" + adminIn + "/map", "/installs/" + adminIn + "/edit"} {
+		body := ab.do("GET", p, nil).Body.String()
+		if strings.Contains(body, ip) || strings.Contains(body, "sslip.io") || strings.Contains(body, "/mcp") {
+			t.Errorf("%s shows the site admin an IP-based address", p)
+		}
+	}
+	keys = ab.do("GET", "/installs/"+adminIn+"/keys", nil).Body.String()
+	if !strings.Contains(keys, "Your AI address is being set up. It will appear here shortly.") ||
+		!strings.Contains(keys, "Admin: this workspace still uses its temporary address; it is being moved to its own name.") {
+		t.Errorf("the site admin's Connect your AI lacks the calm line or the admin line:\n%s", keys)
+	}
+	rec := ab.do("POST", "/installs/"+adminIn+"/keys", url.Values{"csrf": {ab.csrf("/installs/" + adminIn + "/keys")}, "name": {"laptop"}, "grant": {"gitea:read"}})
+	if made := rec.Body.String(); strings.Contains(made, ip) || strings.Contains(made, "sslip.io") || strings.Contains(made, "claude mcp add") ||
+		(rec.Code == http.StatusOK && strings.Contains(made, "Copy it now") && !strings.Contains(made, "Your AI address is being set up.")) {
+		t.Errorf("the site admin's new key page: %d\n%s", rec.Code, made)
 	}
 }
 

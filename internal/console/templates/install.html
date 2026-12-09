@@ -1,4 +1,3 @@
-{{define "pill"}}{{if .RequestsRead}}<span class="pill pill-ok">Online</span>{{else}}<span class="pill pill-neutral">Status unknown</span>{{end}}{{end}}
 {{define "actions"}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
 {{define "content"}}
 {{if .AppsRead}}<div class="stats">
@@ -39,12 +38,11 @@
   <section class="card">
     <h2>Workspace details</h2>
     <dl class="meta">
-      <dt>Domain</dt><dd>{{template "stackdomain" .Install}}</dd>
-      {{if .Install.BaseDomain}}<dt>New apps</dt><dd>&lt;app&gt;.{{.Install.BaseDomain}}</dd>
+      {{if .Install.Domain}}<dt>Domain</dt><dd>{{.Install.Domain}}</dd>
+      {{end}}{{if .Install.BaseDomain}}<dt>New apps</dt><dd>&lt;app&gt;.{{.Install.BaseDomain}}</dd>
       {{end}}<dt>Added</dt><dd>{{.Install.Added}}</dd>
       {{if or (not .Hosted) (and .Account .Account.Admin)}}<dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>{{end}}
     </dl>
-    {{if .Install.IPBased}}<p class="hint">This workspace has no domain of its own yet, so its addresses are not shown. {{if .TeamAdmin}}<a href="/installs/{{.Install.ID}}/edit">Add your own domain</a> to show them.{{else}}Ask a team admin to add a domain so they are shown.{{end}}</p>{{end}}
     {{template "techdetails" .}}
     <div class="card-foot">
       <a class="btn btn-secondary" href="/installs/{{.Install.ID}}/edit">Settings</a>

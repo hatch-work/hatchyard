@@ -658,10 +658,10 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 
 	// Search finds the apps on the stack, from what the overview read
 	// above, and links each to its own page: no address, so no IP.
-	// The stack itself, found by name, says it has no domain yet.
+	// The stack itself, found by name, says only that it is a workspace.
 	for q, wants := range map[string][]string{
 		"alpha":      {`href="` + stack + `/apps/` + ipOnly + `"`, "alpha-chat", `href="` + withDomain + `"`},
-		"domain box": {`<a class="stack-item" href="` + stack + `">`, "No domain yet"},
+		"domain box": {`<a class="stack-item" href="` + stack + `">`, "Workspace"},
 	} {
 		rec := b.do("GET", "/search?q="+url.QueryEscape(q), nil)
 		body := rec.Body.String()
@@ -728,12 +728,11 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 }
 
 // On a workspace with no domain of its own the MCP address is an sslip.io
-// name that holds the server's IP, so Connect your AI shows it, with its
-// note, only to a team admin whose access has not ended. A developer and a
-// contributor, each on the IP-stack fixture, see neither the address nor
-// the IP, are asked to get a team admin's help, and cannot make a key: only
-// team admins make keys. On a workspace with its own domain every member
-// sees the address.
+// name that holds the server's IP, so Connect your AI shows it to nobody,
+// team admins included: everyone reads one calm line instead, with no
+// instructions. Only team admins make keys, and a new key's page shows the
+// calm line too. On a workspace with its own domain every member sees the
+// address.
 func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	const ip = "203.0.113.8"
 	e := newInstallEnv(t)
@@ -752,7 +751,7 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	ids := map[string]string{"admin": team, "dev": team, "con": team}
 	domainInstallAt(t, e, adminAcct.ID, team, "yard."+ip+".sslip.io", g, gwKeyA)
 
-	const ask = "Only team admins see this workspace's AI address for now."
+	const ask = "Your AI address is being set up. It will appear here shortly."
 	showsIP := func(body string) bool {
 		return strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io")
 	}
@@ -765,7 +764,7 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 		rec := b.do("GET", keys, nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK || showsIP(body) || strings.Contains(body, "/mcp") || !strings.Contains(body, ask) || strings.Contains(body, "Add your own domain") ||
-			strings.Contains(body, "send you the address") || !strings.Contains(body, "Ask a team admin to connect your AI with you.") ||
+			strings.Contains(body, "Admin: ") ||
 			!strings.Contains(body, "Only a team admin can make or revoke keys.") {
 			t.Errorf("a %s's Connect your AI: %d, shows the address or lacks the ask:\n%s", who, rec.Code, body)
 		}
@@ -780,8 +779,14 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	}
 
 	body := admin.do("GET", "/installs/"+ids["admin"]+"/keys", nil).Body.String()
-	if !strings.Contains(body, "yard."+ip+".sslip.io") || !strings.Contains(body, "Add your own domain") || strings.Contains(body, ask) {
-		t.Errorf("a team admin's Connect your AI lacks the address or its note:\n%s", body)
+	if showsIP(body) || strings.Contains(body, "/mcp") || strings.Contains(body, "Add your own domain") || !strings.Contains(body, ask) {
+		t.Errorf("a team admin's Connect your AI shows the address or lacks the calm line:\n%s", body)
+	}
+	tk := "/installs/" + ids["admin"] + "/keys"
+	rec := admin.do("POST", tk, url.Values{"csrf": {admin.csrf(tk)}, "name": {"laptop-admin"}, "grant": {gateway.ScansReportGrant}})
+	if body = rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Your new key") || showsIP(body) || strings.Contains(body, "/mcp") ||
+		strings.Contains(body, "claude mcp add") || !strings.Contains(body, ask) {
+		t.Errorf("a team admin's new key on an IP-based workspace: %d, shows the address or lacks the calm line:\n%s", rec.Code, body)
 	}
 
 	// A workspace with its own domain: a developer sees the address.

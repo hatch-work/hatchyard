@@ -101,13 +101,11 @@ func grantChoices(bundles []gateway.Bundle) []string {
 
 func mcpURL(gatewayURL string) string { return strings.TrimRight(gatewayURL, "/") + "/mcp" }
 
-// mcpURLFor is the workspace's MCP address as the signed-in member may see
-// it. A workspace with a domain of its own shows it to every member. For
-// one without, the address is a name made from the server's IP, so only a
-// team admin whose access has not ended gets it; anyone else gets "" and
-// is asked to have a team admin help.
-func (s *Server) mcpURLFor(r *http.Request, in *Install) string {
-	if _, ipBased := stackDomainOf(in.URL); ipBased && !s.canAdmin(r) {
+// mcpURLFor is the workspace's MCP address as the pages show it. An
+// address made from the server's IP is never shown, to anyone, site admins
+// included: the page says the address is being set up instead.
+func mcpURLFor(in *Install) string {
+	if _, ipBased := stackDomainOf(in.URL); ipBased {
 		return ""
 	}
 	return mcpURL(in.URL)
@@ -121,7 +119,7 @@ func (s *Server) keysPage(w http.ResponseWriter, r *http.Request, in *Install) {
 func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice, name string, checked map[string]bool) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: s.mcpURLFor(r, in),
+	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: mcpURLFor(in),
 		TeamAdmin: s.canAdmin(r)}
 	c, ok := s.installClient(in)
 	if !ok {
@@ -227,7 +225,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	s.audit(st.account.ID, "key_created", "install "+in.ID+" key "+name)
 	row := rowOf(*in)
 	p := page{Title: "Your new key", Account: st.account, CSRF: st.session.CSRF, Install: &row,
-		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: s.mcpURLFor(r, in)}}
+		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: mcpURLFor(in)}}
 	s.render(w, http.StatusOK, "key_created", p)
 }
 

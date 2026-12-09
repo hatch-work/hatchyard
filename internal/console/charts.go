@@ -48,7 +48,7 @@ func appHealth(byState map[string]int) []donutSlice {
 		{Label: "Needs your input", Class: "seg-serious", Icon: "setup"},
 	}
 	for state, n := range byState {
-		if state == "removed" || state == "removing" {
+		if appGone(state) {
 			continue
 		}
 		switch shownState(state) {

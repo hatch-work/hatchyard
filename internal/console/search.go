@@ -106,7 +106,7 @@ func (s *Server) searchFor(r *http.Request, q string) []searchGroup {
 		if m.match(row.Name, row.Domain) {
 			detail := row.Domain
 			if detail == "" {
-				detail = "No domain yet"
+				detail = "Workspace"
 			}
 			spaces.add(searchHit{Title: row.Name, Detail: detail, Href: base})
 		}

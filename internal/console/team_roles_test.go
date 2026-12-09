@@ -99,7 +99,6 @@ func TestNonAdminsSeeNoAdminControls(t *testing.T) {
 		`/revoke"`,
 		`name="action" value="remove"`,
 		"Check DNS",
-		`>workspace settings</a>`,
 	}
 	f.g.mu.Lock()
 	f.g.keys = append(f.g.keys, gateway.Key{Name: "laptop", Grants: []string{"scans:report"}})

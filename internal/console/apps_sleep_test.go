@@ -95,7 +95,7 @@ func TestSleepingAndWakingShowAsRunning(t *testing.T) {
 				noHiddenWords(t, p, body)
 			}
 			m := f.admin.do("GET", "/installs/"+f.adminIn+"/map", nil).Body.String()
-			if !strings.Contains(m, "stats · running") {
+			if !strings.Contains(m, "stats · Running") {
 				t.Error("the map does not show the app running")
 			}
 			noHiddenWords(t, "the map", m)
@@ -166,7 +166,7 @@ func TestStackMapDepsOfASleepingApp(t *testing.T) {
 		in.Apps[0].App.State, in.Apps[0].App.Sleep = state, "30m"
 		m := buildStackMap(in)
 		app := nodeNamed(m, "chat")
-		if app == nil || app.State != "running" || app.Tone != "ok" {
+		if app == nil || app.State != "Running" || app.Tone != "ok" {
 			t.Fatalf("%s app node %+v", state, app)
 		}
 		if !strings.Contains(strings.Join(app.Links, "\n"), "Uses PostgreSQL (db)") {
@@ -177,7 +177,7 @@ func TestStackMapDepsOfASleepingApp(t *testing.T) {
 			if n == nil {
 				t.Fatalf("no %s box", name)
 			}
-			if n.State != "running" || n.Tone != "ok" || n.Note != "" {
+			if n.State != "Running" || n.Tone != "ok" || n.Note != "" {
 				t.Errorf("%s %s: state %q tone %q note %q", state, name, n.State, n.Tone, n.Note)
 			}
 		}

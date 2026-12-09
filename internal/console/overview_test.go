@@ -201,17 +201,17 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview: %d", rec.Code)
 	}
-	// A stack that does not answer is ours to fix: the customer sees it
-	// as setting up, with the data last read, and not why.
+	// A stack that does not answer is ours to fix: it shows no status of
+	// its own, only the data last read, and not why. No "Connected" pill.
 	for _, want := range []string{
-		`<span class="pill pill-warn">Setting up</span>`, "Showing data from 2026-12-04 09:00 UTC",
+		"Showing data from 2026-12-04 09:00 UTC",
 		"yard/charlie-web", "yard/bravo-web", "yard/alpha-web",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("with a slow and a down stack the overview does not show %q", want)
 		}
 	}
-	for _, bad := range []string{"Couldn&#39;t reach", "Couldn't reach", "not reachable"} {
+	for _, bad := range []string{"Couldn&#39;t reach", "Couldn't reach", "not reachable", ">Connected<"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("with a slow and a down stack the overview says %q", bad)
 		}
