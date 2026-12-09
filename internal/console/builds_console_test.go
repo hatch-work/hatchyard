@@ -102,8 +102,8 @@ func TestStackMapBuildsAreTheGateways(t *testing.T) {
 
 // With builds in the gateway's build queue there is no hatchyard/audit
 // status: the build step follows hatchyard/build-<component> and
-// hatchyard/build alone, its key may read and start builds, and a failed
-// build points at the builds tools.
+// hatchyard/build alone, its key gets no builds rights, and a failed build
+// points at the builds tools.
 func TestTemplateBuildFollowsTheBuildQueue(t *testing.T) {
 	e, a, g, f, id := templateSetup(t)
 	g.bundles = append(g.bundles, gateway.Bundle{Name: "builds", Revision: 1, Scopes: map[string][]string{"read": {"builds.list"}, "build": {"builds.start"}}})
@@ -116,7 +116,9 @@ func TestTemplateBuildFollowsTheBuildQueue(t *testing.T) {
 		e.srv.AdvanceTemplates(ctx)
 	}
 	keys := runKeys(g)
-	if len(keys) == 0 || !slices.Contains(keys[0].Grants, "builds:read") || !slices.Contains(keys[0].Grants, "builds:build") {
+	// The install never calls a builds tool, so its key gets no builds
+	// right: builds.start could build and deploy any repository.
+	if len(keys) == 0 || slices.Contains(keys[0].Grants, "builds:read") || slices.Contains(keys[0].Grants, "builds:build") {
 		t.Fatalf("keys %+v", keys)
 	}
 	page := a.do("GET", loc, nil).Body.String()
@@ -215,5 +217,23 @@ func TestBuildWordsSayYourServer(t *testing.T) {
 		if strings.Contains(home, bad) {
 			t.Errorf("the homepage says a template builds with Jenkins: %q", bad)
 		}
+	}
+}
+
+// Where Jenkins built the commit (it sets hatchyard/audit), a failed build
+// points at the Jenkins tools instead.
+func TestTemplateBuildFailedInJenkins(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	f.buildRes = "FAILURE"
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	for range 3 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	page := a.do("GET", loc, nil).Body.String()
+	if !strings.Contains(page, "did not pass") || !strings.Contains(page, "jenkins.builds_list") || !strings.Contains(page, "jenkins.build_log") || strings.Contains(page, "builds.log") {
+		t.Fatalf("failed page: %s", page)
 	}
 }

@@ -67,7 +67,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
-Least privilege: the key Hatchyard makes to set Web app with a database up may only `argocd:deploy`, `argocd:read`, `builds:build`, `builds:read`, `gitea:read`, `gitea:write`, and it stops working within 2 hours. Each group below says whether that key holds its right.
+Least privilege: the key Hatchyard makes to set Web app with a database up may only `argocd:deploy`, `argocd:read`, `gitea:read`, `gitea:write`, and it stops working within 2 hours. Each group below says whether that key holds its right.
 
 ### Gitea read (read)
 

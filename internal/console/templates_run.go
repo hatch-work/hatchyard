@@ -51,12 +51,13 @@ const (
 const maxStarterBytes = 4 << 20
 
 // The install's own key may only do what its steps need: make and fill its
-// repository, make its ArgoCD applications and read their state, and read
-// and start its builds in the gateway's build queue (a grant the gateway
-// does not offer is left out). A removing install's key may delete
-// applications and nothing else.
+// repository, make its ArgoCD applications and read their state. It gets
+// no builds rights: the push starts the build, the step only reads commit
+// statuses in Gitea, and builds.start could build and deploy any
+// repository. A removing install's key may delete applications and
+// nothing else.
 var (
-	templateInstallGrants = []string{"argocd:deploy", "argocd:read", "builds:build", "builds:read", "gitea:read", "gitea:write"}
+	templateInstallGrants = []string{"argocd:deploy", "argocd:read", "gitea:read", "gitea:write"}
 	templateRemoveGrants  = []string{"argocd:admin", "argocd:read"}
 )
 
@@ -736,8 +737,13 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The security check of the code did not pass (" + shorten(strings.TrimSuffix(auditWhy, ".")) +
 				"). Ask your AI to read it with scans.latest and fix it, push the fix, then try again."}
 		case build == "failure" || build == "error":
+			// Only Jenkins sets hatchyard/audit: its build log is in Jenkins.
+			tools := "find the build with builds.list and read its log with builds.log"
+			if audit != "" {
+				tools = "read the build log with jenkins.builds_list and jenkins.build_log"
+			}
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + shorten(strings.TrimSuffix(buildWhy, ".")) +
-				"). Ask your AI to find the build with builds.list and read its log with builds.log, fix it and push, then try again."}
+				"). Ask your AI to " + tools + ", fix it and push, then try again."}
 		case build == "success":
 			return stepResult{state: "running", ref: "built:" + sha, detail: "Built and scanned. Waiting for ArgoCD to run " + b.Component + "…"}
 		case build != "":
