@@ -284,6 +284,9 @@ func appMapState(a mapAppIn) (string, string) {
 	case "sleeping":
 		// No visits for a while; the next one wakes it.
 		return "sleeping", "neutral"
+	case "waking":
+		// A visit woke it; it is starting.
+		return "waking", "neutral"
 	case "removed":
 		return "removed", "neutral"
 	case "new":
@@ -628,7 +631,7 @@ func buildStackMap(in mapInput) *stackMap {
 			switch {
 			case node.State == "needs setup":
 				dn.State, dn.Tone = "waiting", "neutral"
-			case d.Shared && node.State == "sleeping":
+			case d.Shared && (node.State == "sleeping" || node.State == "waking"):
 				// The shared instance keeps running for the server's
 				// other apps; only an app's own one sleeps with it.
 				dn.State, dn.Tone = "running", "ok"

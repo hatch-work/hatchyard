@@ -93,22 +93,24 @@ func sleepingLine(v string) string {
 	return "Sleeping. The next visit wakes it in a few seconds."
 }
 
-// stateLabel is an app's state as the pages show it.
 // stateLabel is an app's state as the pages' labels show it, capitalised
-// like every label: "Running", "Sleeping", "Needs setup".
+// like every label: "Running", "Sleeping", "Waking up", "Needs setup".
 func stateLabel(state string) string {
-	if state == "" {
+	switch state {
+	case "":
 		return ""
+	case "waking":
+		return "Waking up"
 	}
 	v := strings.ReplaceAll(state, "-", " ")
 	return strings.ToUpper(v[:1]) + v[1:]
 }
 
 // appUp reports whether an app is up as far as the template runner is
-// concerned: running, waiting for its setup, or sleeping (its next visit
-// wakes it).
+// concerned: running, waiting for its setup, sleeping (its next visit
+// wakes it) or waking (starting after a visit).
 func appUp(state string) bool {
-	return state == "running" || state == "sleeping" || state == "needs-setup"
+	return state == "running" || state == "sleeping" || state == "waking" || state == "needs-setup"
 }
 
 // needsFirstRe is the installer's refusal of a building block whose

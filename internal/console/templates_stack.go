@@ -508,7 +508,7 @@ func wiresReady(ref stackRef, a gateway.App, apps []gateway.App) (stepResult, bo
 			return appFailed(ref, a.Name, "an app it takes a value from is not in the workspace any more; remove this install, then install the stack again"), true
 		}
 		switch src.State {
-		case "running", "sleeping": // a sleeping app wakes when the value is used
+		case "running", "sleeping", "waking": // a sleeping app wakes when the value is used
 		case "failed", "removed", "removing", "needs-setup":
 			return appFailed(ref, a.Name, "it takes a value from "+src.Name+", which is "+src.State+"; fix "+src.Name+" first"), true
 		default:

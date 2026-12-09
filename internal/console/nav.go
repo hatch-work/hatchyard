@@ -291,8 +291,8 @@ func appTone(state string) string {
 	switch state {
 	case "needs-setup":
 		return "warn"
-	case "sleeping":
-		// Asleep on purpose: the next visit wakes it.
+	case "sleeping", "waking":
+		// Asleep on purpose, or starting after a visit.
 		return "neutral"
 	}
 	return tone(state)
