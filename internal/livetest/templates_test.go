@@ -267,12 +267,16 @@ func TestLiveTemplates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("could not list the gateway's building blocks: %v", err)
 		}
-		if len(bs) > 0 {
-			var names []string
-			for _, b := range bs {
-				names = append(names, b.Name)
+		// The gateway always lists its own tool groups (apps, builds,
+		// kube...); only a block from the marketplace counts as installed.
+		var installed []string
+		for _, b := range bs {
+			if _, err := fs.Stat(bundlesfs.FS, b.Name+"/hatchyard.yaml"); err == nil {
+				installed = append(installed, b.Name)
 			}
-			t.Fatalf("A fresh server must start with no building blocks, but the gateway lists %s.", strings.Join(names, ", "))
+		}
+		if len(installed) > 0 {
+			t.Fatalf("A fresh server must start with no building blocks, but the gateway lists %s.", strings.Join(installed, ", "))
 		}
 		tr = &tmplRun{t: t, ctx: ctx, gw: gw, kube: kube, caFile: caFile, rep: rep, recs: recs, requires: requires, start: time.Now()}
 		// What a box does by itself that k3d does not: the node pulls
