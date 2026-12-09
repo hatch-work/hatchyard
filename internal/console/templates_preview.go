@@ -105,7 +105,11 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 			}
 			n.State, n.Tone = "will be created", "warn"
 		}
-		n.Note = templateNote(t, n.Key)
+		// A template's own note wins; a dependency keeps "shared on this
+		// server" or "its own" otherwise.
+		if note := templateNote(t, n.Key); note != "" || n.Kind != "dep" {
+			n.Note = note
+		}
 		n.TitleText = n.tooltip()
 	}
 	title := t.Title
@@ -140,7 +144,8 @@ func stackAppPreview(c templates.Component, all map[string]*recipes.Recipe) mapA
 		if qr := all[q.Recipe]; qr != nil && qr.Title != "" {
 			qt = qr.Title
 		}
-		a.Deps = append(a.Deps, mapDepIn{As: c.Name + "-" + q.As, Title: qt})
+		shared, words := depWordsIn(all, q.Recipe, q.Dedicated)
+		a.Deps = append(a.Deps, mapDepIn{As: c.Name + "-" + q.As, Title: qt, Shared: shared, Words: words})
 	}
 	return a
 }

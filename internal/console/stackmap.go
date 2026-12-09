@@ -78,7 +78,10 @@ type mapNode struct {
 	Kind2 string // the small line in the box: "PLATFORM · PUBLIC"
 	// Note, when set, takes the small line's place: a few words a
 	// template says about this part ("your data").
-	Note  string
+	Note string
+	// Share says, for a dependency, whether it is a database on the
+	// server's shared instance or the app's own, in words.
+	Share string
 	State string
 	Tone  string
 	// Public is true when the part has a public address.
@@ -223,7 +226,13 @@ type mapAppIn struct {
 	CredsNote  string
 }
 
-type mapDepIn struct{ As, Title string }
+// mapDepIn is one requires entry of an app's recipe: Shared when it is a
+// database on the server's shared instance, Words what the app page says
+// of it ("Shared database on this server").
+type mapDepIn struct {
+	As, Title, Words string
+	Shared           bool
+}
 
 // --- building ---
 
@@ -271,6 +280,9 @@ func appMapState(a mapAppIn) (string, string) {
 		return "removing", "warn"
 	case "failed":
 		return "failed", "bad"
+	case "sleeping":
+		// No visits for a while; the next one wakes it.
+		return "sleeping", "neutral"
 	case "removed":
 		return "removed", "neutral"
 	case "new":
@@ -598,7 +610,13 @@ func buildStackMap(in mapInput) *stackMap {
 		byKey[node.Key] = node
 		for _, d := range a.Deps {
 			dn := &mapNode{Key: node.Key + ":dep:" + d.As, Kind: "dep", Name: d.Title, Drawn: node.Drawn, Public: false,
-				Role: "Installed with " + name + " for it alone, and removed with it."}
+				Role: "Installed with " + name + " for it alone, and removed with it.", Share: d.Words}
+			if d.Words != "" {
+				dn.Note = depNote(d.Shared)
+			}
+			if d.Shared {
+				dn.Role = "A database and a login for " + name + " alone, on the " + d.Title + " shared by the apps of this server."
+			}
 			dn.State, dn.Tone = node.State, node.Tone
 			if node.State == "needs setup" {
 				dn.State, dn.Tone = "waiting", "neutral"
@@ -613,7 +631,11 @@ func buildStackMap(in mapInput) *stackMap {
 			if node.Drawn {
 				m.Edges = append(m.Edges, mapEdge{From: node.Key, To: dn.Key, Kind: "dep", Label: d.As})
 			}
-			node.Links = append(node.Links, "Uses its own "+d.Title+" ("+d.As+")")
+			if d.Shared {
+				node.Links = append(node.Links, "Uses a database on the server's shared "+d.Title+" ("+d.As+")")
+			} else {
+				node.Links = append(node.Links, "Uses its own "+d.Title+" ("+d.As+")")
+			}
 		}
 	}
 
@@ -841,6 +863,9 @@ func (n *mapNode) place() {
 func (n *mapNode) tooltip() string {
 	var b strings.Builder
 	b.WriteString(n.Name + " · " + n.State)
+	if n.Share != "" {
+		b.WriteString("\n" + n.Share)
+	}
 	switch {
 	case n.ToolsUnknown:
 		b.WriteString("\nIts AI tools are not known right now.")
@@ -978,7 +1003,8 @@ func (s *Server) mapApp(r *http.Request, in *Install, a gateway.App) mapAppIn {
 			out.Prefixes = append(out.Prefixes, h.Prefix)
 		}
 		for _, q := range rec.Requires {
-			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe)})
+			shared, words := s.depWords(q.Recipe, q.Dedicated)
+			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe), Shared: shared, Words: words})
 		}
 		if b := rec.Source.Build; b != nil {
 			out.BuildRepo = repoOf(b.Git)

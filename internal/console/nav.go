@@ -288,8 +288,12 @@ func appTone(state string) string {
 	if state == "running" || state == "active" {
 		return "ok"
 	}
-	if state == "needs-setup" {
+	switch state {
+	case "needs-setup":
 		return "warn"
+	case "sleeping":
+		// Asleep on purpose: the next visit wakes it.
+		return "neutral"
 	}
 	return tone(state)
 }
@@ -305,7 +309,7 @@ func stylesheetURL() string {
 	return "/static/app.css"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
 	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
 	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial, "sourceLabel": sourceLabel,
 	"partCount": func(n int) string { return plainCount(n, "part", "parts") }}

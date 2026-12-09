@@ -158,6 +158,19 @@ type appRow struct {
 	// NotInCatalog: its recipe was taken out of the catalog. It keeps
 	// running and can be removed, but not upgraded or installed again.
 	NotInCatalog bool
+	// SleepLine is the plain line under a sleeping app's state, and Sleep
+	// how it sleeps ("Always on"); both are empty when the gateway does
+	// not report sleep. Waking is automatic: nobody wakes an app by hand.
+	SleepLine string
+	Sleep     string
+	// Deps are what the app's recipe brings along: each database shared
+	// on the server or its own.
+	Deps []appDepRow
+}
+
+// appDepRow is one thing an app's recipe brings along, in words.
+type appDepRow struct {
+	Title, Words string
 }
 
 type settingRow struct {
@@ -368,6 +381,10 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	} else if _, known := s.recipes[a.Recipe]; a.NotInCatalog || !known {
 		row.NotInCatalog = true
 	}
+	row.Sleep = sleepSetting(a.Sleep)
+	if a.State == "sleeping" {
+		row.SleepLine = sleepingLine(a.Sleep)
+	}
 	if a.State == "needs-setup" {
 		// Its address is not public yet.
 		row.URLs = nil
@@ -387,6 +404,10 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	rec, known := s.recipes[a.Recipe]
 	if known {
 		row.ManualSetup = rec.Bootstrap != nil && rec.Bootstrap.Manual
+		for _, q := range rec.Requires {
+			_, words := s.depWords(q.Recipe, q.Dedicated)
+			row.Deps = append(row.Deps, appDepRow{Title: shorten(s.recipeTitle(q.Recipe)), Words: words})
+		}
 		if sz, ok := rec.Sizes[a.Size]; ok {
 			row.SizeNote = cpuText(sz.CPU) + ", " + quantityText(sz.Memory) + " memory"
 			if sz.Storage != "" {

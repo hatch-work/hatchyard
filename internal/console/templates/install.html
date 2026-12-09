@@ -11,7 +11,7 @@
     <div class="card-head"><h2>Apps</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/apps">See all apps</a></div>
     {{if .Apps}}<div class="table-wrap"><table>
       <tr><th>Name</th><th>App</th><th>State</th></tr>
-      {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}{{if .NotInCatalog}}<span class="sub">No longer in the catalog; it keeps running.</span>{{end}}</td><td><span class="pill pill-{{appTone .State}}">{{.State}}</span></td></tr>
+      {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}{{if .NotInCatalog}}<span class="sub">No longer in the catalog; it keeps running.</span>{{end}}</td><td><span class="pill pill-{{appTone .State}}">{{stateLabel .State}}</span></td></tr>
       {{end}}
     </table></div>{{else if .AppsRead}}<div class="empty">
       <p>No apps are installed on this workspace yet.</p>
