@@ -236,4 +236,40 @@ ALTER TABLE apps ADD COLUMN wires_json TEXT NOT NULL DEFAULT '[]';
 -- recorded before) means an instance of its own for each.
 ALTER TABLE apps ADD COLUMN deps_json TEXT NOT NULL DEFAULT '[]';
 `,
+	`
+-- The build queue (internal/builds, model.Build): one row per image build
+-- of a repository in the stack's Gitea. No secret is stored; log is the
+-- end of the build's log (at most 256 KiB), with its tokens taken out.
+CREATE TABLE builds (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo         TEXT NOT NULL,
+  commit_sha   TEXT NOT NULL,
+  ref          TEXT NOT NULL,
+  component    TEXT NOT NULL DEFAULT '',
+  dockerfile   TEXT NOT NULL DEFAULT '',
+  context_dir  TEXT NOT NULL DEFAULT '',
+  planned      INTEGER NOT NULL DEFAULT 0,
+  image        TEXT NOT NULL DEFAULT '',
+  app          TEXT NOT NULL DEFAULT '',
+  trigger      TEXT NOT NULL,                   -- push, manual
+  requested_by TEXT NOT NULL DEFAULT '',
+  state        TEXT NOT NULL,                   -- queued, running, succeeded, failed, cancelled
+  phase        TEXT NOT NULL DEFAULT '',        -- plan, build, scan, deploy
+  job          TEXT NOT NULL DEFAULT '',
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  digest       TEXT NOT NULL DEFAULT '',
+  message      TEXT NOT NULL DEFAULT '',
+  log          TEXT NOT NULL DEFAULT '',
+  cancel       INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL,
+  started_at   TEXT,
+  finished_at  TEXT,
+  updated_at   TEXT NOT NULL
+);
+CREATE INDEX builds_state ON builds(state, id);
+CREATE INDEX builds_repo ON builds(repo, id DESC);
+-- One open build per repository, component and commit: a webhook sent
+-- twice queues one build.
+CREATE UNIQUE INDEX builds_open ON builds(repo, component, commit_sha) WHERE state IN ('queued', 'running');
+`,
 }

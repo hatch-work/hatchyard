@@ -1,0 +1,274 @@
+package builds
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+const (
+	// webhookKeyName is the gateway secret (building block "builds") every
+	// repository's webhook secret is derived from.
+	webhookKeyName = "webhook-key"
+	// maxDelivery caps a webhook body.
+	maxDelivery = 1 << 20
+	// hookRecheck is how often a repository known to have its webhook is
+	// looked at again.
+	hookRecheck = time.Hour
+)
+
+// autoBranches are the branches a push builds, as the Jenkins pipeline's
+// AUTO_BUILD_BRANCHES default.
+var autoBranches = []string{"main", "master"}
+
+// webhookKey is the key every repository's webhook secret comes from,
+// made the first time it is needed and kept in the gateway's encrypted
+// secrets.
+func (s *Service) webhookKey(ctx context.Context, create bool) ([]byte, error) {
+	v, err := s.gw.BundleSecret(ctx, bundleName, webhookKeyName)
+	if err == nil && len(v) >= 32 {
+		return v, nil
+	}
+	if !create {
+		return nil, errors.New("the build queue has no webhook key yet")
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, err
+	}
+	key := []byte(hex.EncodeToString(raw))
+	if err := s.gw.PutBundleSecret(ctx, bundleName, webhookKeyName, key); err != nil {
+		return nil, fmt.Errorf("could not store the build queue's webhook key: %w", err)
+	}
+	return key, nil
+}
+
+// repoSecret is one repository's webhook secret: an HMAC of its lower-case
+// org/name under the webhook key. Each repository's is its own, and one
+// cannot be worked out from another.
+func repoSecret(key []byte, repo string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("gitea-webhook:" + strings.ToLower(repo)))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// pushEvent is what the queue reads of Gitea's push payload.
+type pushEvent struct {
+	Ref        string `json:"ref"`
+	After      string `json:"after"`
+	Repository struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+}
+
+// Handler is the webhook Gitea delivers pushes to (gateway.BuildHookPattern).
+// No gateway key: each delivery must carry the signature (X-Gitea-Signature,
+// HMAC-SHA256 of the body) under the secret of the repository its path
+// names, and the body must name that same repository. A push to main or
+// master of a watched repository queues a build of its new commit.
+func (s *Service) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("org") + "/" + r.PathValue("repo")
+		if !repoRe.MatchString(repo) || !s.watched(repo) {
+			http.Error(w, "no such repository", http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxDelivery+1))
+		if err != nil || len(body) > maxDelivery {
+			http.Error(w, "the delivery is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		key, err := s.webhookKey(r.Context(), false)
+		if err != nil {
+			http.Error(w, "this repository has no webhook secret", http.StatusUnauthorized)
+			return
+		}
+		sig, err := hex.DecodeString(strings.TrimPrefix(r.Header.Get("X-Gitea-Signature"), "sha256="))
+		m := hmac.New(sha256.New, []byte(repoSecret(key, repo)))
+		m.Write(body)
+		if err != nil || !hmac.Equal(sig, m.Sum(nil)) {
+			http.Error(w, "the signature does not match this repository's webhook secret", http.StatusUnauthorized)
+			return
+		}
+		if ev := r.Header.Get("X-Gitea-Event"); ev != "push" {
+			writeJSON(w, http.StatusAccepted, map[string]string{"ignored": "only push events build"})
+			return
+		}
+		var ev pushEvent
+		if err := json.Unmarshal(body, &ev); err != nil || !strings.EqualFold(ev.Repository.FullName, repo) {
+			http.Error(w, "the delivery does not name this repository", http.StatusBadRequest)
+			return
+		}
+		id, why := s.queuePush(r.Context(), ev.Repository.FullName, ev.Ref, ev.After)
+		if why != "" {
+			writeJSON(w, http.StatusAccepted, map[string]string{"ignored": why})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"build": id})
+	})
+}
+
+// queuePush queues a push build, or says why the push builds nothing.
+func (s *Service) queuePush(ctx context.Context, repo, ref, commit string) (int64, string) {
+	if s.gw.HasBundle("jenkins") {
+		return 0, "Jenkins builds pushes on this server"
+	}
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok || !contains(autoBranches, branch) {
+		return 0, "only pushes to main or master build"
+	}
+	if !commitRe.MatchString(commit) || strings.Trim(commit, "0") == "" {
+		return 0, "the push deleted the branch"
+	}
+	id, err := s.st.InsertBuild(model.Build{Repo: repo, Commit: commit, Ref: ref, Trigger: model.TriggerPush, RequestedBy: "gitea"})
+	if errors.Is(err, store.ErrBuildOpen) {
+		return id, ""
+	}
+	if err != nil {
+		s.log.Error("build queue: could not queue a push", "repo", repo, "error", err.Error())
+		return 0, "the build could not be queued"
+	}
+	_ = s.gw.Record(ctx, gateway.Call{KeyName: "gitea-webhook", Tool: "builds.webhook", Status: gateway.StatusOK,
+		ArgsSummary: fmt.Sprintf(`{"repo":%q,"commit":%q,"build":%d}`, repo, commit, id)})
+	s.Wake()
+	return id, ""
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+// keepHooks gives every repository of the watched organisations its push
+// webhook, now and every HookEvery, until ctx ends. Where Jenkins is
+// installed it does nothing: Jenkins builds pushes there.
+func (s *Service) keepHooks(ctx context.Context) {
+	for {
+		if err := s.syncHooks(ctx); err != nil && ctx.Err() == nil {
+			s.log.Debug("build queue: webhooks not checked", "reason", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.kick:
+		case <-time.After(s.cfg.HookEvery):
+		}
+	}
+}
+
+// KickHooks asks the hook keeper to look at the repositories now.
+func (s *Service) KickHooks() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+// syncHooks makes the missing webhooks. A repository whose webhook is new
+// and that has never built gets a build of its default branch's head, so a
+// first push made before the webhook existed (a template's starter) still
+// builds.
+func (s *Service) syncHooks(ctx context.Context) error {
+	if s.gw.HasBundle("jenkins") || !s.gw.HasBundle("gitea") {
+		return errors.New("no Gitea, or Jenkins builds pushes")
+	}
+	tok, err := s.secret(ctx, "gitea", "api-token")
+	if err != nil {
+		return err
+	}
+	key, err := s.webhookKey(ctx, true)
+	if err != nil {
+		return err
+	}
+	for _, org := range s.cfg.Orgs {
+		repos, err := s.gitea.orgRepos(ctx, tok, org)
+		if err != nil {
+			return err
+		}
+		for _, rp := range repos {
+			if !repoRe.MatchString(rp.FullName) || rp.Archived {
+				continue
+			}
+			s.hookMu.Lock()
+			seen, ok := s.hooked[rp.FullName]
+			s.hookMu.Unlock()
+			if ok && time.Since(seen) < hookRecheck {
+				continue
+			}
+			created, err := s.ensureHook(ctx, tok, key, rp.FullName)
+			if err != nil {
+				s.log.Warn("build queue: could not give a repository its webhook", "repo", rp.FullName, "error", err.Error())
+				continue
+			}
+			s.hookMu.Lock()
+			s.hooked[rp.FullName] = time.Now()
+			s.hookMu.Unlock()
+			if created && !rp.Empty {
+				s.firstBuild(ctx, tok, rp)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) hookTarget(repo string) string { return s.cfg.HookURL + "/" + repo }
+
+// ensureHook adds the repository's webhook unless one points at the queue
+// already; created says it was added now.
+func (s *Service) ensureHook(ctx context.Context, tok string, key []byte, repo string) (bool, error) {
+	hooks, err := s.gitea.hooks(ctx, tok, repo)
+	if err != nil {
+		return false, err
+	}
+	target := s.hookTarget(repo)
+	for _, h := range hooks {
+		if h.Config["url"] == target {
+			return false, nil
+		}
+	}
+	if err := s.gitea.createHook(ctx, tok, repo, target, repoSecret(key, repo)); err != nil {
+		return false, err
+	}
+	s.log.Info("build queue: webhook added", "repo", repo)
+	return true, nil
+}
+
+// firstBuild queues a build of the default branch's head for a repository
+// that has never built.
+func (s *Service) firstBuild(ctx context.Context, tok string, rp giteaRepo) {
+	if n, err := s.st.CountBuilds(rp.FullName); err != nil || n > 0 {
+		return
+	}
+	branch := rp.DefaultBranch
+	if !contains(autoBranches, branch) {
+		return
+	}
+	sha, err := s.gitea.branchHead(ctx, tok, rp.FullName, branch)
+	if err != nil {
+		return
+	}
+	s.queuePush(ctx, rp.FullName, "refs/heads/"+branch, sha)
+}

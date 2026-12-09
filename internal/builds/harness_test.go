@@ -1,0 +1,351 @@
+package builds
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/hatch-work/hatchyard/internal/engine/build"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+const (
+	testCommit = "0123456789abcdef0123456789abcdef01234567"
+	newer      = "fedcba9876543210fedcba9876543210fedcba98"
+	testDigest = "sha256:" + "ab" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+	gitToken   = "gitea-read-token-value"
+)
+
+// fakeGateway holds secrets in memory and mints fake registry tokens.
+type fakeGateway struct {
+	mu      sync.Mutex
+	secrets map[string]string
+	bundles map[string]bool
+	minted  []string
+	calls   []gateway.Call
+}
+
+func newFakeGateway() *fakeGateway {
+	return &fakeGateway{
+		secrets: map[string]string{"gitea/argocd-token": gitToken, "gitea/ci-token": "gitea-ci-token-value",
+			"gitea/api-token": "gitea-admin-token-value", "argocd/ci-token": "argo-ci-token-value"},
+		bundles: map[string]bool{"gitea": true, "argocd": true, "registry": true},
+	}
+}
+
+func (f *fakeGateway) BundleSecret(_ context.Context, b, n string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.secrets[b+"/"+n]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return []byte(v), nil
+}
+
+func (f *fakeGateway) PutBundleSecret(_ context.Context, b, n string, v []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secrets[b+"/"+n] = string(v)
+	return nil
+}
+
+func (f *fakeGateway) MintRegistryToken(_ context.Context, repo string, actions []string, _ time.Duration) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.minted = append(f.minted, repo+":"+strings.Join(actions, ","))
+	return "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJxdWV1ZSJ9.c2lnbmF0dXJlLXZhbHVl", nil
+}
+
+func (f *fakeGateway) HasBundle(n string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bundles[n]
+}
+
+func (f *fakeGateway) Record(_ context.Context, c gateway.Call) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, c)
+	return nil
+}
+
+// fakeAPIs is the stack's Gitea and ArgoCD.
+type fakeAPIs struct {
+	mu       sync.Mutex
+	pipeline string // .hatchyard/pipeline.yaml, "" for none
+	statuses []map[string]string
+	app      map[string]any
+	patches  []map[string]any
+	syncs    int
+	hooks    []map[string]any
+	ahead    map[string]int
+	auth     []string
+}
+
+func (f *fakeAPIs) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.auth = append(f.auth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		body, _ := io.ReadAll(r.Body)
+		p := r.URL.Path
+		reply := func(v any) { json.NewEncoder(w).Encode(v) }
+		switch {
+		case p == "/api/v1/repos/yard/site/raw/.hatchyard/pipeline.yaml":
+			if f.pipeline == "" {
+				http.NotFound(w, r)
+				return
+			}
+			io.WriteString(w, f.pipeline)
+		case strings.HasPrefix(p, "/api/v1/repos/yard/site/statuses/"):
+			var st map[string]string
+			json.Unmarshal(body, &st)
+			st["sha"] = strings.TrimPrefix(p, "/api/v1/repos/yard/site/statuses/")
+			f.statuses = append(f.statuses, st)
+			w.WriteHeader(201)
+		case p == "/api/v1/repos/yard/site":
+			reply(map[string]any{"full_name": "yard/site", "default_branch": "main"})
+		case p == "/api/v1/repos/yard/site/branches/main":
+			reply(map[string]any{"commit": map[string]string{"id": testCommit}})
+		case p == "/api/v1/orgs/yard/repos":
+			reply([]map[string]any{{"full_name": "yard/site", "default_branch": "main"}})
+		case p == "/api/v1/repos/yard/site/hooks" && r.Method == "GET":
+			reply(f.hooks)
+		case p == "/api/v1/repos/yard/site/hooks" && r.Method == "POST":
+			var h map[string]any
+			json.Unmarshal(body, &h)
+			f.hooks = append(f.hooks, h)
+			w.WriteHeader(201)
+		case strings.HasPrefix(p, "/api/v1/repos/yard/site/compare/"):
+			reply(map[string]int{"total_commits": f.ahead[strings.TrimPrefix(p, "/api/v1/repos/yard/site/compare/")]})
+		case p == "/api/v1/applications/yard-site" && r.Method == "GET":
+			if f.app == nil {
+				http.NotFound(w, r)
+				return
+			}
+			reply(f.app)
+		case p == "/api/v1/applications/yard-site" && r.Method == "PATCH":
+			var in struct {
+				Patch     string `json:"patch"`
+				PatchType string `json:"patchType"`
+			}
+			json.Unmarshal(body, &in)
+			var patch map[string]any
+			json.Unmarshal([]byte(in.Patch), &patch)
+			if in.PatchType != "merge" {
+				t.Errorf("patch type %q", in.PatchType)
+			}
+			f.patches = append(f.patches, patch)
+		case p == "/api/v1/applications/yard-site/sync":
+			f.syncs++
+		case strings.HasPrefix(p, "/api/v1/applications/") && r.Method == "GET":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, p)
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func siteApp(deployed string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": "yard-site", "annotations": map[string]string{
+			"hatchyard.dev/source-repo": "yard/site", "hatchyard.dev/deployed-sha": deployed}},
+		"spec": map[string]any{"destination": map[string]any{"namespace": "site"},
+			"source": map[string]any{"kustomize": map[string]any{"images": []string{"other=other@sha256:1", "registry.registry.svc.cluster.local:5000/yard/site=old"}}}},
+	}
+}
+
+// jobEnd is how the fake cluster ends a Job of a role.
+type jobEnd struct {
+	fail   bool
+	reason string
+	hold   bool // never ends
+}
+
+// fakeCluster plays the cluster: each started Job gets a pod (kaniko
+// stopped with the digest as its message) and the end its role is told.
+type fakeCluster struct {
+	c    *fake.Clientset
+	mu   sync.Mutex
+	ends map[string]jobEnd // by role: image-build, image-scan
+	seen map[string]*batchv1.Job
+}
+
+func newFakeCluster(t *testing.T) *fakeCluster {
+	c := fake.NewClientset(&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: "registry"}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1}})
+	if err := build.Prepare(context.Background(), c, []string{"203.0.113.7"}); err != nil {
+		t.Fatal(err)
+	}
+	return &fakeCluster{c: c, ends: map[string]jobEnd{}, seen: map[string]*batchv1.Job{}}
+}
+
+func (f *fakeCluster) play(ctx context.Context) {
+	for ctx.Err() == nil {
+		jobs, _ := f.c.BatchV1().Jobs(build.Namespace).List(ctx, metav1.ListOptions{})
+		for i := range jobs.Items {
+			j := jobs.Items[i]
+			if (j.Spec.Suspend != nil && *j.Spec.Suspend) || len(j.Status.Conditions) > 0 {
+				continue
+			}
+			f.mu.Lock()
+			_, done := f.seen[j.Name]
+			end := f.ends[j.Labels["hatchyard.dev/role"]]
+			if !done {
+				f.seen[j.Name] = j.DeepCopy()
+			}
+			f.mu.Unlock()
+			if done || end.hold {
+				continue
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: j.Name + "-pod", Namespace: build.Namespace,
+				Labels: map[string]string{"hatchyard.dev/build": j.Name}},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "kaniko",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: testDigest + "\n"}}}}}}
+			f.c.CoreV1().Pods(build.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+			cond := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+			if end.fail {
+				cond = batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: end.reason}
+			}
+			j.Status.Conditions = []batchv1.JobCondition{cond}
+			f.c.BatchV1().Jobs(build.Namespace).UpdateStatus(ctx, &j, metav1.UpdateOptions{})
+		}
+		time.Sleep(3 * time.Millisecond)
+	}
+}
+
+func (f *fakeCluster) job(name string) *batchv1.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.seen[name]
+}
+
+func (f *fakeCluster) jobsOfRole(role string) []*batchv1.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*batchv1.Job
+	for _, j := range f.seen {
+		if j.Labels["hatchyard.dev/role"] == role {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+type harness struct {
+	t   *testing.T
+	gw  *fakeGateway
+	api *fakeAPIs
+	kc  *fakeCluster
+	st  *store.Store
+	svc *Service
+	srv *httptest.Server
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	h := &harness{t: t, gw: newFakeGateway(), api: &fakeAPIs{app: siteApp(""), ahead: map[string]int{}}, kc: newFakeCluster(t)}
+	st, err := store.Open(filepath.Join(t.TempDir(), "gw.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h.st = st
+	h.srv = httptest.NewServer(h.api.handler(t)) // 127.0.0.1
+	t.Cleanup(h.srv.Close)
+	h.svc = h.newService()
+	return h
+}
+
+func (h *harness) newService() *Service {
+	svc, err := New(h.gw, h.st, h.kc.c, Config{Domain: "example.com", GiteaURL: h.srv.URL, ArgoURL: h.srv.URL,
+		HookURL: "http://hatchyard.hatchyard.svc.cluster.local/hooks/builds", HTTP: h.srv.Client(),
+		Poll: 5 * time.Millisecond, LogEvery: 5 * time.Millisecond, HookEvery: time.Hour, Idle: 10 * time.Millisecond})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// The hook keeper leaves yard/site alone unless a test asks for it:
+	// its first build would race the test's own.
+	svc.hooked["yard/site"] = time.Now()
+	return svc
+}
+
+// start runs the cluster and the queue until the test ends; the returned
+// func stops the queue alone (a gateway restart).
+func (h *harness) start(svc *Service) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go h.kc.play(ctx)
+	qctx, qcancel := context.WithCancel(ctx)
+	go func() { svc.Run(qctx); close(done) }()
+	h.t.Cleanup(func() { cancel(); <-done })
+	return func() { qcancel(); <-done }
+}
+
+// deliver posts a push webhook for yard/site signed with secret.
+func (h *harness) deliver(handler http.Handler, path, secret, event string, payload any) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(payload)
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write(body)
+	mux := http.NewServeMux()
+	mux.Handle(gateway.BuildHookPattern, handler)
+	req := httptest.NewRequest("POST", path, strings.NewReader(string(body)))
+	req.Header.Set("X-Gitea-Signature", hex.EncodeToString(m.Sum(nil)))
+	req.Header.Set("X-Gitea-Event", event)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func push(ref, after string) map[string]any {
+	return map[string]any{"ref": ref, "after": after, "repository": map[string]any{"full_name": "yard/site"}}
+}
+
+// secretFor is the repository's webhook secret, making the key.
+func (h *harness) secretFor(repo string) string {
+	key, err := h.svc.webhookKey(context.Background(), true)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return repoSecret(key, repo)
+}
+
+// waitFinal waits for a build to end.
+func (h *harness) waitFinal(id int64) string {
+	h.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		b, err := h.st.GetBuild(id)
+		if err == nil && b.Final() {
+			return b.State
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	b, _ := h.st.GetBuild(id)
+	h.t.Fatalf("build %d did not end: %+v", id, b)
+	return ""
+}
+
+func (h *harness) statuses() []map[string]string {
+	h.api.mu.Lock()
+	defer h.api.mu.Unlock()
+	return append([]map[string]string(nil), h.api.statuses...)
+}

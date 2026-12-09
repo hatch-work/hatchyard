@@ -57,6 +57,10 @@ func (g *Gateway) Handler() http.Handler {
 	// The in-cluster registry's token realm: basic auth as its pull user,
 	// pull-only tokens. No gateway key: containerd cannot send one.
 	mux.Handle("GET "+registryauth.TokenPath, g.registryTokenHandler())
+	// The build queue's Gitea webhook: no key, a per-repository signature.
+	if g.buildHook != nil {
+		mux.Handle(BuildHookPattern, g.buildHook)
+	}
 	if g.api != nil {
 		mux.Handle("/api/", g.authenticate(g.api))
 	}

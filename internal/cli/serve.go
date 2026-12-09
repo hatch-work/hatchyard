@@ -149,6 +149,19 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube tools could not be registered: %v", err))
 		}
+		// The build queue: domain mode only (it needs the stack's Gitea
+		// and ArgoCD by name), with the gateway's Role in hatchyard-build.
+		if *domain != "" && *ipAddr == "" {
+			q, err := newBuildQueue(g, st, *kubeAPI, *kubeToken, caFile, *domain, policy.Scans.BlockOn)
+			if err != nil {
+				return fail(io, err)
+			}
+			if err := g.RegisterBundle(ctx, q.Bundle()); err != nil {
+				return fail(io, fmt.Errorf("the built-in builds tools could not be registered: %v", err))
+			}
+			g.SetBuildHook(q.Handler())
+			go q.Run(ctx)
+		}
 	}
 
 	ln, err := net.Listen("tcp", *listen)

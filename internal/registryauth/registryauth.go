@@ -65,10 +65,10 @@ type Access struct {
 }
 
 var (
-	// repoRe is a repository name in the registry: lowercase path
-	// components, at least <team>/<app>.
-	// repoRe is exactly <team>/<app>: two lowercase components.
-	repoRe     = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	// repoRe is exactly <team>/<app>: two lowercase path components in
+	// the registry's own grammar (separators ., _, __ or dashes), so a
+	// component's image <team>/<app>--c-<component> can have a token.
+	repoRe     = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 	seedRe     = regexp.MustCompile(`^[A-Za-z0-9]{32,128}$`)
 	allActions = []string{"pull", "push"}
 )

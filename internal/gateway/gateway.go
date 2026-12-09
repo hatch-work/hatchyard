@@ -96,6 +96,8 @@ type Gateway struct {
 	setup setupState
 	// The templates template installs may use (templates.go).
 	templates map[string]*templates.Template
+	// buildHook is the build queue's webhook handler (builds.go), or nil.
+	buildHook http.Handler
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

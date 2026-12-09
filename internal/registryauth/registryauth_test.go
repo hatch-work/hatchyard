@@ -182,3 +182,16 @@ func TestHandler(t *testing.T) {
 		t.Errorf("refused %d, want 4 audited", refused)
 	}
 }
+
+func TestValidRepository(t *testing.T) {
+	for _, ok := range []string{"yard/site", "yard/site--c-web", "a.b/c__d", "team/app-1"} {
+		if !ValidRepository(ok) {
+			t.Errorf("%s refused", ok)
+		}
+	}
+	for _, bad := range []string{"site", "a/b/c", "Yard/site", "yard/-site", "yard/site-", "yard/a___b", "yard/a..b", "yard/site:1"} {
+		if ValidRepository(bad) {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

@@ -1,0 +1,607 @@
+package builds
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/hatch-work/hatchyard/internal/cluster"
+	"github.com/hatch-work/hatchyard/internal/engine/build"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+var metaGet = metav1.GetOptions{}
+
+var (
+	commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	repoRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+	refRe    = regexp.MustCompile(`^refs/[A-Za-z0-9_./-]{1,200}$`)
+	// jwtRe is the shape of a registry token: a build that resumes after a
+	// restart no longer knows the tokens the first run minted.
+	jwtRe = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
+)
+
+// platformNames are the stack's own names and namespaces: never a deploy
+// target (pipeline.py's PLATFORM and PLATFORM_PREFIX).
+var (
+	platformNames = []string{"gitea", "argocd", "argo-rollouts", "rollouts", "jenkins", "registry", "traefik", "cert-manager",
+		"default", "hatchyard", "vault", "monitoring", "uptime-kuma"}
+	platformPrefixes = []string{"kube-", "hatchyard", "argocd", "argo-", "gitea", "jenkins", "traefik", "cert-manager"}
+	nsRe             = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+)
+
+func isPlatform(name string) bool {
+	for _, n := range platformNames {
+		if name == n {
+			return true
+		}
+	}
+	for _, p := range platformPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// stop ends a build early: state and a message in plain words, and the
+// commit status to set (state "" sets none).
+type stop struct {
+	state, message, status string
+}
+
+func (e *stop) Error() string { return e.message }
+
+func failed(format string, args ...any) *stop {
+	return &stop{state: model.BuildFailed, message: fmt.Sprintf(format, args...), status: "failure"}
+}
+
+// errGone is a gateway that is stopping: the build is left running for the
+// next start to pick up.
+var errGone = errors.New("the gateway is stopping")
+
+// run takes one build from where it is to its end.
+func (s *Service) run(ctx context.Context, b model.Build) {
+	r := &runner{s: s, b: b}
+	err := r.do(ctx)
+	if errors.Is(err, errGone) || ctx.Err() != nil {
+		return
+	}
+	end := &stop{state: model.BuildSucceeded, message: r.done, status: "success"}
+	var st *stop
+	switch {
+	case errors.As(err, &st):
+		end = st
+	case err != nil:
+		end = failed("%s", err.Error())
+	}
+	bg := context.WithoutCancel(ctx)
+	if r.job != "" {
+		_ = build.DeleteJob(bg, s.kube, r.job)
+	}
+	// The commit status is set before the build shows as ended, so whoever
+	// waits on the build finds Gitea already up to date.
+	if cur, err := s.st.GetBuild(b.ID); err != nil || cur.State != model.BuildRunning {
+		return
+	}
+	r.b.State = end.state
+	if end.status != "" && (b.Planned || r.planned) {
+		r.status(bg, end.status, end.message)
+	}
+	if ended, ferr := s.st.FinishBuild(b.ID, end.state, end.message); ferr == nil && ended {
+		s.log.Info("build queue: build ended", "build", b.ID, "repo", b.Repo, "state", end.state)
+	}
+	// Two components may end at once, each seeing the other still open:
+	// the summary is set again from what is stored now.
+	if r.b.Component != "" && (b.Planned || r.planned) {
+		if tok, err := s.secret(bg, "gitea", "ci-token"); err == nil {
+			_ = r.summary(bg, tok)
+		}
+	}
+}
+
+type runner struct {
+	s *Service
+	b model.Build
+	// job is the current phase's Job, deleted when the build ends.
+	job string
+	// prefix is the log of the phases that have ended.
+	prefix string
+	// secrets are taken out of everything stored.
+	secrets []string
+	// done is the success message.
+	done    string
+	planned bool
+}
+
+func (r *runner) do(ctx context.Context) error {
+	if !r.b.Planned {
+		if err := r.plan(ctx); err != nil {
+			return err
+		}
+		r.planned = true
+	}
+	if r.b.Image == "" || r.b.App == "" {
+		return failed("this build has no image or application; start it again")
+	}
+	// A cancel is honoured between phases, and inside a Job's phase.
+	if st := r.cancelled(); st != nil {
+		return st
+	}
+	if r.b.Phase == "" || r.b.Phase == model.PhasePlan || r.b.Phase == model.PhaseBuild {
+		if err := r.buildPhase(ctx); err != nil {
+			return err
+		}
+	} else if old, err := r.s.st.BuildLog(r.b.ID); err == nil {
+		r.prefix = old
+	}
+	if r.b.Phase != model.PhaseDeploy {
+		if st := r.cancelled(); st != nil {
+			return st
+		}
+		if err := r.scanPhase(ctx); err != nil {
+			return err
+		}
+	}
+	if st := r.cancelled(); st != nil {
+		return st
+	}
+	return r.deployPhase(ctx)
+}
+
+// cancelled reads the build again and returns the end of a cancelled
+// build, or nil when no cancel was asked for.
+func (r *runner) cancelled() *stop {
+	b, err := r.s.st.GetBuild(r.b.ID)
+	if err != nil || !b.CancelRequested {
+		return nil
+	}
+	msg := b.Message
+	if !strings.HasPrefix(msg, "the build was cancelled") {
+		msg = "the build was cancelled"
+	}
+	return &stop{state: model.BuildCancelled, message: msg, status: "error"}
+}
+
+func (r *runner) note(msg string) { _ = r.s.st.SetBuildMessage(r.b.ID, msg) }
+
+func (r *runner) scrub(text string) string {
+	text = build.Scrub(text, []string{cloneUser}, r.secrets...)
+	return jwtRe.ReplaceAllString(text, "[secret]")
+}
+
+func (r *runner) storeLog(text string) {
+	_ = r.s.st.SetBuildLog(r.b.ID, r.scrub(r.prefix+text))
+}
+
+// status sets the commit status of this build in Gitea (and, for a
+// component, the summary of every component of the commit). A failure to
+// set it goes into the log only.
+func (r *runner) status(ctx context.Context, state, desc string) {
+	tok, err := r.s.secret(ctx, "gitea", "ci-token")
+	if err == nil {
+		name := statusContext
+		if r.b.Component != "" {
+			name += "-" + r.b.Component
+		}
+		err = r.s.gitea.postStatus(ctx, tok, r.b.Repo, r.b.Commit, state, name, desc)
+		if err == nil && r.b.Component != "" {
+			err = r.summary(ctx, tok)
+		}
+	}
+	if err != nil {
+		r.s.log.Warn("build queue: could not set the commit status", "build", r.b.ID, "error", err.Error())
+	}
+}
+
+// summary sets hatchyard/build for a commit with several components: red
+// when one failed, pending while one is open, green when all succeeded.
+func (r *runner) summary(ctx context.Context, tok string) error {
+	all, err := r.s.st.BuildsForCommit(r.b.Repo, r.b.Commit)
+	if err != nil {
+		return err
+	}
+	latest := map[string]model.Build{}
+	for _, b := range all { // oldest first: the last one of a component wins
+		if b.ID == r.b.ID {
+			b.State = r.b.State // this build's end is not stored yet
+		}
+		if b.Component != "" {
+			latest[b.Component] = b
+		}
+	}
+	var bad []string
+	open, ok := 0, 0
+	for c, b := range latest {
+		switch b.State {
+		case model.BuildFailed, model.BuildCancelled:
+			bad = append(bad, c)
+		case model.BuildSucceeded:
+			ok++
+		default:
+			open++
+		}
+	}
+	state, desc := "success", fmt.Sprintf("all %d components built", len(latest))
+	switch {
+	case len(bad) > 0:
+		state, desc = "failure", strings.Join(bad, ", ")+" did not build"
+	case open > 0:
+		state, desc = "pending", fmt.Sprintf("%d of %d components built", ok, len(latest))
+	}
+	return r.s.gitea.postStatus(ctx, tok, r.b.Repo, r.b.Commit, state, statusContext, desc)
+}
+
+// plan reads .hatchyard/pipeline.yaml of the commit and fills in what
+// this build makes; a commit with several components gets one build each.
+func (r *runner) plan(ctx context.Context) error {
+	r.note("reading " + PipelineFile)
+	if err := r.s.st.SetBuildPhase(r.b.ID, model.PhasePlan, "", false); err != nil {
+		return err
+	}
+	tok, err := r.s.secret(ctx, "gitea", "argocd-token")
+	if err != nil {
+		return failed("%s", err.Error())
+	}
+	text, _, err := r.s.gitea.rawFile(ctx, tok, r.b.Repo, PipelineFile, r.b.Commit)
+	if err != nil {
+		return &stop{state: model.BuildFailed, message: "could not read " + PipelineFile + " from Gitea: " + err.Error()}
+	}
+	var targets []Target
+	if r.b.Trigger == model.TriggerPush {
+		targets, err = PlanPush(string(text))
+	} else {
+		targets, err = PlanManual(string(text), r.b.Component, r.b.Dockerfile, r.b.Context)
+	}
+	if err != nil {
+		// The file cannot be used: the commit says why, nothing builds.
+		r.planned = true
+		return failed("%s", err.Error())
+	}
+	if len(targets) == 0 {
+		return &stop{state: model.BuildSucceeded, message: "nothing to build: " + PipelineFile + " says on_push: audit-only"}
+	}
+	org, repo, _ := strings.Cut(r.b.Repo, "/")
+	type planned struct {
+		t          Target
+		image, app string
+	}
+	var rows []planned
+	for _, t := range targets {
+		img, err := templates.PipelineImage(org, repo, t.Component)
+		if err != nil {
+			return failed("%s", err.Error())
+		}
+		app, err := templates.PipelineApp(org, repo, t.Component)
+		if err != nil {
+			return failed("%s", err.Error())
+		}
+		if t.Component != "" && isPlatform(app) {
+			return failed("component %q would deploy to %q, a name the stack keeps for itself", t.Component, app)
+		}
+		img += ":" + r.b.Commit
+		if err := build.CheckImage(img); err != nil {
+			return failed("%s", err.Error())
+		}
+		rows = append(rows, planned{t, img, app})
+	}
+	first := rows[0]
+	if err := r.s.st.PlanBuild(r.b.ID, first.t.Component, first.t.Dockerfile, first.t.Context, first.image, first.app); err != nil {
+		if errors.Is(err, store.ErrBuildOpen) {
+			return &stop{state: model.BuildCancelled, message: "this commit is already queued or building"}
+		}
+		return err
+	}
+	r.b.Component, r.b.Dockerfile, r.b.Context, r.b.Image, r.b.App, r.b.Planned = first.t.Component, first.t.Dockerfile, first.t.Context, first.image, first.app, true
+	for _, p := range rows[1:] {
+		nb := model.Build{Repo: r.b.Repo, Commit: r.b.Commit, Ref: r.b.Ref, Component: p.t.Component, Dockerfile: p.t.Dockerfile,
+			Context: p.t.Context, Planned: true, Image: p.image, App: p.app, Trigger: r.b.Trigger, RequestedBy: r.b.RequestedBy}
+		id, err := r.s.st.InsertBuild(nb)
+		if err != nil && !errors.Is(err, store.ErrBuildOpen) {
+			return err
+		}
+		other := &runner{s: r.s, b: nb}
+		other.b.ID = id
+		other.status(ctx, "pending", "Hatchyard is building this version")
+	}
+	if len(rows) > 1 {
+		r.s.Wake()
+	}
+	r.status(ctx, "pending", "Hatchyard is building this version")
+	return nil
+}
+
+// jobPhase starts (or picks up) the phase's Job and follows it to its end.
+// makeJob gives the Job for a name, with the registry and git tokens its
+// Secret holds.
+func (r *runner) jobPhase(ctx context.Context, phase string, timeout time.Duration, containers []string,
+	makeJob func(ctx context.Context, name string) (*batchv1.Job, string, string, error)) (*corev1.Pod, bool, string, error) {
+	name := ""
+	if r.b.Phase == phase {
+		name = r.b.Job
+	}
+	startedHere := false
+	var deadline time.Time
+	var lastLog time.Time
+	for {
+		if ctx.Err() != nil {
+			return nil, false, "", errGone
+		}
+		state := build.JobMissing
+		reason := ""
+		if name != "" {
+			var err error
+			state, reason, err = build.JobStatus(ctx, r.s.kube, name)
+			if err != nil {
+				state = build.JobRunning // the API is busy; ask again
+			}
+		}
+		if state == build.JobMissing {
+			if startedHere {
+				return nil, false, "", fmt.Errorf("the %s Job %s disappeared", phase, name)
+			}
+			b, err := r.s.st.GetBuild(r.b.ID)
+			if err != nil {
+				return nil, false, "", err
+			}
+			if b.Attempts >= maxAttempts {
+				return nil, false, "", failed("the %s was started %d times (the gateway restarted while it ran); start the build again", phase, b.Attempts)
+			}
+			name = fmt.Sprintf("qb-%d-%s-%d", r.b.ID, phase, b.Attempts+1)
+			job, reg, git, err := makeJob(ctx, name)
+			if err != nil {
+				return nil, false, "", err
+			}
+			if err := r.s.st.SetBuildPhase(r.b.ID, phase, name, true); err != nil {
+				return nil, false, "", err
+			}
+			r.b.Phase, r.b.Job, r.job = phase, name, name
+			if err := build.StartJob(ctx, r.s.kube, job, reg, git); err != nil {
+				return nil, false, "", fmt.Errorf("%s", r.scrub(err.Error()))
+			}
+			startedHere = true
+			continue
+		}
+		r.job = name
+		if deadline.IsZero() {
+			deadline = time.Now().Add(timeout + jobGrace)
+		}
+		if state == build.JobSucceeded || state == build.JobFailed {
+			pod, _ := build.JobPod(context.WithoutCancel(ctx), r.s.kube, name)
+			text := ""
+			if pod != nil {
+				text = build.PodLogs(ctx, r.s.kube, pod, containers...)
+			}
+			r.storeLog(text)
+			r.prefix = r.scrub(r.prefix + text)
+			_ = build.DeleteJob(context.WithoutCancel(ctx), r.s.kube, name)
+			r.job = ""
+			return pod, state == build.JobFailed, reason, nil
+		}
+		if st := r.cancelled(); st != nil {
+			return nil, false, "", st
+		}
+		if time.Now().After(deadline) {
+			return nil, false, "", &stop{state: model.BuildFailed, message: fmt.Sprintf("the %s ran longer than %s", phase, timeout), status: "error"}
+		}
+		if time.Since(lastLog) >= r.s.cfg.LogEvery {
+			lastLog = time.Now()
+			if pod, err := build.JobPod(ctx, r.s.kube, name); err == nil {
+				r.storeLog(build.PodLogs(ctx, r.s.kube, pod, containers...))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, "", errGone
+		case <-time.After(r.s.cfg.Poll):
+		}
+	}
+}
+
+// buildPhase clones the commit from the stack's Gitea and builds and
+// pushes it with kaniko, in one Job.
+func (r *runner) buildPhase(ctx context.Context) error {
+	if err := build.CheckPrepared(ctx, r.s.kube); err != nil {
+		return &stop{state: model.BuildFailed, message: err.Error(), status: "error"}
+	}
+	if err := r.s.cfg.CheckRegistry(ctx); err != nil {
+		return &stop{state: model.BuildFailed, message: err.Error(), status: "error"}
+	}
+	gitToken, err := r.s.secret(ctx, "gitea", "argocd-token")
+	if err != nil {
+		return &stop{state: model.BuildFailed, message: err.Error(), status: "error"}
+	}
+	r.secrets = append(r.secrets, gitToken)
+	r.note("building the image")
+	org, repo, _ := strings.Cut(r.b.Repo, "/")
+	req, err := build.Validate(build.Request{
+		Repo:         build.GiteaCloneBase + "/" + org + "/" + repo + ".git",
+		Ref:          r.b.Commit,
+		ContextDir:   r.b.Context,
+		Dockerfile:   r.b.Dockerfile,
+		Image:        r.b.Image,
+		Timeout:      r.s.cfg.BuildTimeout,
+		GitToken:     gitToken,
+		GitTokenHost: giteaCloneHost(),
+		GitUser:      cloneUser,
+		Internal:     true,
+	})
+	if err != nil {
+		return failed("%s", err.Error())
+	}
+	repository := imageRepository(r.b.Image)
+	pod, jobFailed, reason, err := r.jobPhase(ctx, model.PhaseBuild, req.Timeout, []string{"clone", "kaniko"},
+		func(ctx context.Context, name string) (*batchv1.Job, string, string, error) {
+			push, err := r.s.gw.MintRegistryToken(ctx, repository, []string{"pull", "push"}, req.Timeout+jobGrace)
+			if err != nil {
+				return nil, "", "", fmt.Errorf("could not get a registry token for the build: %w", err)
+			}
+			r.secrets = append(r.secrets, push)
+			return build.Job(req, name, true), push, gitToken, nil
+		})
+	if err != nil {
+		return err
+	}
+	if jobFailed {
+		if reason == "DeadlineExceeded" {
+			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the build ran longer than %s", req.Timeout), status: "error"}
+		}
+		return failed("the build failed (%s); read the log with builds.log", r.scrub(reason))
+	}
+	if pod == nil {
+		return failed("the build finished, but its pod could not be read")
+	}
+	digest, err := build.PodDigest(pod)
+	if err != nil {
+		return failed("%s", err.Error())
+	}
+	r.b.Digest = digest
+	return r.s.st.SetBuildDigest(r.b.ID, digest)
+}
+
+// scanPhase scans the pushed image by digest with trivy; the install's
+// policy decides what blocks.
+func (r *runner) scanPhase(ctx context.Context) error {
+	if r.b.Digest == "" {
+		b, err := r.s.st.GetBuild(r.b.ID)
+		if err != nil || b.Digest == "" {
+			return failed("the image's digest is not known; start the build again")
+		}
+		r.b.Digest = b.Digest
+	}
+	r.note("scanning the image")
+	repository := imageRepository(r.b.Image)
+	ref := cluster.RegistryHost + "/" + repository + "@" + r.b.Digest
+	timeout := r.s.cfg.ScanTimeout
+	_, jobFailed, reason, err := r.jobPhase(ctx, model.PhaseScan, timeout, []string{"trivy"},
+		func(ctx context.Context, name string) (*batchv1.Job, string, string, error) {
+			pull, err := r.s.gw.MintRegistryToken(ctx, repository, []string{"pull"}, timeout+jobGrace)
+			if err != nil {
+				return nil, "", "", fmt.Errorf("could not get a registry token for the scan: %w", err)
+			}
+			r.secrets = append(r.secrets, pull)
+			return build.ScanJob(name, ref, r.s.cfg.BlockOn, int64(timeout.Seconds())), pull, "", nil
+		})
+	if err != nil {
+		return err
+	}
+	if jobFailed {
+		if reason == "DeadlineExceeded" {
+			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the scan ran longer than %s", timeout), status: "error"}
+		}
+		if _, block := build.Severities(r.s.cfg.BlockOn); block {
+			return failed("not deployed: the image scan found what the policy blocks (scans.block_on: %s), or the scan could not run; read the log with builds.log", r.s.cfg.BlockOn)
+		}
+		return failed("the scan failed (%s); read the log with builds.log", reason)
+	}
+	return nil
+}
+
+// deployPhase hands the image to the repository's ArgoCD application, as
+// the Jenkins pipeline's deploy step does: only an application named for
+// this repository, marked as its own, deploying into a namespace a build
+// may write to; the kustomize image override for this image only, and the
+// deployed commit; then a sync. A build started by a push does not deploy
+// over an application that runs a newer commit.
+func (r *runner) deployPhase(ctx context.Context) error {
+	if err := r.s.st.SetBuildPhase(r.b.ID, model.PhaseDeploy, "", false); err != nil {
+		return err
+	}
+	r.note("handing the image to ArgoCD")
+	argoTok, err := r.s.secret(ctx, "argocd", "ci-token")
+	if err != nil {
+		return failed("built and scanned, but not deployed: %s", err.Error())
+	}
+	name := r.b.App
+	if isPlatform(name) {
+		return failed("built and scanned, but not deployed: %q is a name the stack keeps for itself", name)
+	}
+	app, err := r.s.argo.get(ctx, argoTok, name)
+	if err != nil {
+		return failed("built and scanned, but not deployed: could not read application %s from ArgoCD (%s); create it for %s (annotation %s: %s) with that name",
+			name, err.Error(), r.b.Repo, templates.SourceRepoAnnotation, r.b.Repo)
+	}
+	if app.Metadata.Name != name {
+		return failed("built and scanned, but not deployed: ArgoCD answered for %q, not %q", app.Metadata.Name, name)
+	}
+	if said := app.Metadata.Annotations[templates.SourceRepoAnnotation]; !strings.EqualFold(said, r.b.Repo) {
+		return failed("built and scanned, but not deployed: application %s is not this repository's to deploy to (%s is %q)", name, templates.SourceRepoAnnotation, said)
+	}
+	if ns := app.Spec.Destination.Namespace; !nsRe.MatchString(ns) || isPlatform(ns) {
+		return failed("built and scanned, but not deployed: application %s deploys into %q, which a build may not write to", name, ns)
+	}
+	src := app.Spec.Source
+	if src == nil || src.Chart != "" || (len(src.Helm) > 0 && string(src.Helm) != "null") {
+		return failed("built and scanned, but not deployed: application %s cannot take an image override (a Helm source takes no kustomize image)", name)
+	}
+	deployed := app.Metadata.Annotations["hatchyard.dev/deployed-sha"]
+	if r.b.Trigger == model.TriggerPush && r.superseded(ctx, deployed) {
+		r.done = fmt.Sprintf("built and scanned; not deployed: application %s already runs a newer commit (%s)", name, deployed[:8])
+		return nil
+	}
+	image := strings.TrimSuffix(r.b.Image, ":"+r.b.Commit)
+	ref := image + "@" + r.b.Digest
+	var images []string
+	if src.Kustomize != nil {
+		for _, i := range src.Kustomize.Images {
+			if n, _, _ := strings.Cut(i, "="); n != image {
+				images = append(images, i)
+			}
+		}
+	}
+	images = append(images, image+"="+ref)
+	patch := map[string]any{
+		"metadata": map[string]any{"annotations": map[string]string{"hatchyard.dev/deployed-sha": r.b.Commit}},
+		"spec":     map[string]any{"source": map[string]any{"kustomize": map[string]any{"images": images}}},
+	}
+	if err := r.s.argo.patch(ctx, argoTok, name, patch); err != nil {
+		return failed("built and scanned, but ArgoCD did not accept the image for application %s: %s", name, err.Error())
+	}
+	if _, err := r.s.argo.sync(ctx, argoTok, name); err != nil {
+		return failed("built and scanned, and the image is set, but ArgoCD did not start the sync of application %s: %s", name, err.Error())
+	}
+	r.done = "built, scanned and handed to ArgoCD: application " + name + " is being updated to " + ref
+	return nil
+}
+
+// superseded: the application runs a commit that is a descendant of this
+// one. Any doubt (no token, Gitea not answering) deploys.
+func (r *runner) superseded(ctx context.Context, deployed string) bool {
+	if !commitRe.MatchString(deployed) || deployed == r.b.Commit {
+		return false
+	}
+	tok, err := r.s.secret(ctx, "gitea", "ci-token")
+	if err != nil {
+		return false
+	}
+	ahead, err := r.s.gitea.aheadBy(ctx, tok, r.b.Repo, r.b.Commit, deployed)
+	if err != nil {
+		return false
+	}
+	mine, err := r.s.gitea.aheadBy(ctx, tok, r.b.Repo, deployed, r.b.Commit)
+	return err == nil && ahead > 0 && mine == 0
+}
+
+// giteaCloneHost is the host of build.GiteaCloneBase, the one host the
+// clone token is sent to.
+func giteaCloneHost() string {
+	u, _ := url.Parse(build.GiteaCloneBase)
+	return u.Hostname()
+}
+
+// imageRepository is the <team>/<app> part of a checked image name.
+func imageRepository(image string) string {
+	rest := strings.TrimPrefix(image, cluster.RegistryHost+"/")
+	repo, _, _ := strings.Cut(rest, ":")
+	return repo
+}

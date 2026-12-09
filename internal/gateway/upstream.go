@@ -48,6 +48,9 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 		timeout = DefaultUpstreamTimeout
 	}
 	var head upstreamHead
+	if tool.Handler != nil && tool.MaxWait > timeout {
+		timeout = min(tool.MaxWait, MaxUpstreamWait)
+	}
 	if tool.Handler == nil {
 		if err := json.Unmarshal(tool.Upstream, &head); err != nil || head.Kind == "" {
 			return nil, fmt.Errorf("tool %s has no usable upstream", tool.Name)

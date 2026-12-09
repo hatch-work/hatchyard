@@ -71,7 +71,7 @@ var upDeps = struct {
 	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
 	checkLoopback:      cluster.CheckLoopbackGuard,
 	gatewayExists:      func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
-	ensureGateway:      cluster.EnsureGateway,
+	ensureGateway:      ensureGatewayAndBuilds,
 	waitHealthy:        cluster.WaitHealthy,
 	euid:               os.Geteuid,
 	bootstrapHash:      func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },

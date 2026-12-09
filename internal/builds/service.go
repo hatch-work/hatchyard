@@ -1,0 +1,275 @@
+// Package builds is the gateway's build queue: a push to a repository of
+// the stack's Gitea, or a builds.start call, queues a build; a worker runs
+// it as short-lived Kubernetes Jobs in namespace hatchyard-build (the
+// hardened clone, kaniko and trivy pods of internal/engine/build), pushes
+// the image to the stack's registry, and hands it to the repository's
+// ArgoCD application as the Jenkins pipeline does. Nothing runs between
+// builds. The queue lives in the gateway's store, so a restart picks up
+// what was running.
+package builds
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/hatch-work/hatchyard/internal/engine/build"
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+// Gateway is what the queue uses of the gateway, in-process.
+type Gateway interface {
+	BundleSecret(ctx context.Context, bundle, name string) ([]byte, error)
+	PutBundleSecret(ctx context.Context, bundle, name string, value []byte) error
+	MintRegistryToken(ctx context.Context, repository string, actions []string, ttl time.Duration) (string, error)
+	HasBundle(name string) bool
+	Record(ctx context.Context, c gateway.Call) error
+}
+
+const (
+	// MaxConcurrency is the most builds at once: the build namespace's
+	// quota holds about two.
+	MaxConcurrency = 2
+	// defaultScanTimeout bounds the image scan, as the engine's does.
+	defaultScanTimeout = 15 * time.Minute
+	// jobGrace is how much longer than a Job's own deadline the worker
+	// follows it, for the pod to be scheduled and its result read.
+	jobGrace = 2 * time.Minute
+	// maxAttempts is how many Jobs one phase may start, counting restarts
+	// of the gateway in between.
+	maxAttempts = 3
+	// keepBuilds is how many ended builds the store keeps.
+	keepBuilds = 1000
+	// bundleName is the gateway's own building block for these tools and
+	// secrets.
+	bundleName = "builds"
+	// statusContext is the commit status a build sets in Gitea, the same
+	// as the Jenkins pipeline's, so branch protection and the console's
+	// template installs work with either.
+	statusContext = "hatchyard/build"
+	// cloneUser is the Gitea user of the read-only token the clone uses.
+	cloneUser = "hatchyard-deploy"
+)
+
+// Config tunes a Service. Zero values are the defaults.
+type Config struct {
+	// Domain is the stack's domain; the queue runs in domain mode only.
+	Domain string
+	// BlockOn is the install policy's scans.block_on.
+	BlockOn string
+	// Concurrency is how many builds run at once: 1 or 2, default 2.
+	Concurrency int
+	// Orgs are the Gitea organisations whose repositories build; default
+	// yard, the one CI and ArgoCD see.
+	Orgs []string
+	// GiteaURL and ArgoURL are the APIs; default https://gitea.<domain>
+	// and https://argocd.<domain>.
+	GiteaURL, ArgoURL string
+	// HookURL is where Gitea delivers pushes, without /<org>/<repo>;
+	// default the gateway's Service inside the cluster.
+	HookURL string
+	// HTTP is the client for Gitea and ArgoCD; nil never follows redirects.
+	HTTP *http.Client
+	// Poll is how often a running Job is checked (default 3 s), LogEvery
+	// how often its log is stored (default 10 s), HookEvery how often new
+	// repositories get their webhook (default 30 s), Idle how often an
+	// empty queue is looked at again (default 5 s).
+	Poll, LogEvery, HookEvery, Idle time.Duration
+	// BuildTimeout and ScanTimeout bound the two Jobs; defaults 20 and 15
+	// minutes.
+	BuildTimeout, ScanTimeout time.Duration
+	// CheckRegistry refuses a build when the registry is not ready; nil
+	// reads its StatefulSet.
+	CheckRegistry func(ctx context.Context) error
+	// Logger gets one line per build event; nil is slog.Default.
+	Logger *slog.Logger
+}
+
+// Service is the build queue.
+type Service struct {
+	cfg   Config
+	gw    Gateway
+	st    *store.Store
+	kube  kubernetes.Interface
+	gitea gitea
+	argo  argo
+	log   *slog.Logger
+	wake  chan struct{}
+
+	hookMu sync.Mutex
+	hooked map[string]time.Time // repositories known to have the webhook
+	kick   chan struct{}        // asks the hook keeper to look now
+}
+
+// New makes the queue. It refuses a server without a domain: the queue
+// needs the stack's Gitea and ArgoCD by name.
+func New(gw Gateway, st *store.Store, kube kubernetes.Interface, cfg Config) (*Service, error) {
+	if cfg.Domain == "" {
+		return nil, errors.New("the build queue needs the stack's domain")
+	}
+	if gw == nil || st == nil || kube == nil {
+		return nil, errors.New("the build queue needs the gateway, its store and the cluster")
+	}
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = MaxConcurrency
+	}
+	if cfg.Concurrency > MaxConcurrency {
+		return nil, fmt.Errorf("at most %d builds can run at once: the build namespace's quota holds no more", MaxConcurrency)
+	}
+	if len(cfg.Orgs) == 0 {
+		cfg.Orgs = []string{templates.DefaultOrg}
+	}
+	if cfg.GiteaURL == "" {
+		cfg.GiteaURL = "https://gitea." + cfg.Domain
+	}
+	if cfg.ArgoURL == "" {
+		cfg.ArgoURL = "https://argocd." + cfg.Domain
+	}
+	if cfg.HookURL == "" {
+		cfg.HookURL = "http://hatchyard.hatchyard.svc.cluster.local/hooks/builds"
+	}
+	cfg.HookURL = strings.TrimRight(cfg.HookURL, "/")
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.Poll, 3*time.Second)
+	def(&cfg.LogEvery, 10*time.Second)
+	def(&cfg.HookEvery, 30*time.Second)
+	def(&cfg.Idle, 5*time.Second)
+	def(&cfg.BuildTimeout, build.DefaultTimeout)
+	def(&cfg.ScanTimeout, defaultScanTimeout)
+	if cfg.BlockOn == "" {
+		cfg.BlockOn = "critical"
+	}
+	s := &Service{cfg: cfg, gw: gw, st: st, kube: kube,
+		gitea: gitea{base: cfg.GiteaURL, http: cfg.HTTP}, argo: argo{base: cfg.ArgoURL, http: cfg.HTTP},
+		log: cfg.Logger, wake: make(chan struct{}, 1), hooked: map[string]time.Time{}, kick: make(chan struct{}, 1)}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.cfg.CheckRegistry == nil {
+		s.cfg.CheckRegistry = s.registryReady
+	}
+	return s, nil
+}
+
+// Wake tells the workers a build was queued.
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run works the queue until ctx ends: first the builds that were running
+// when the gateway stopped, then queued builds, at most Concurrency at
+// once. It also keeps the repositories' webhooks. When ctx ends, running
+// builds are left as they are: their Jobs keep going, and the next Run
+// picks them up.
+func (s *Service) Run(ctx context.Context) {
+	sem := make(chan struct{}, s.cfg.Concurrency)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	start := func(b model.Build) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			s.run(ctx, b)
+		}()
+	}
+	resumed, err := s.st.BuildsInState(model.BuildRunning)
+	if err != nil {
+		s.log.Error("build queue: could not read the running builds", "error", err.Error())
+	}
+	for _, b := range resumed {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		s.log.Info("build queue: picking up a build that was running", "build", b.ID)
+		start(b)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.keepHooks(ctx)
+	}()
+	lastPrune := time.Time{}
+	for {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		if time.Since(lastPrune) > time.Hour {
+			lastPrune = time.Now()
+			if _, err := s.st.PruneBuilds(keepBuilds); err != nil {
+				s.log.Warn("build queue: could not prune old builds", "error", err.Error())
+			}
+		}
+		b, ok, err := s.st.ClaimBuild()
+		if err != nil {
+			s.log.Error("build queue: could not take a build", "error", err.Error())
+		}
+		if !ok {
+			<-sem
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.wake:
+			case <-time.After(s.cfg.Idle):
+			}
+			continue
+		}
+		start(b)
+	}
+}
+
+// registryReady refuses a build when the registry's StatefulSet is not
+// ready. The node's mirror is checked by the installer (hatchyard add
+// registry), which the gateway cannot read.
+func (s *Service) registryReady(ctx context.Context) error {
+	sts, err := s.kube.AppsV1().StatefulSets("registry").Get(ctx, "registry", metaGet)
+	if err != nil {
+		return fmt.Errorf("%w (it is not installed or cannot be read)", build.ErrNoRegistry)
+	}
+	if sts.Status.ReadyReplicas < 1 {
+		return fmt.Errorf("%w (it is installed but not ready)", build.ErrNoRegistry)
+	}
+	return nil
+}
+
+// secret reads a building block's secret as text.
+func (s *Service) secret(ctx context.Context, bundle, name string) (string, error) {
+	v, err := s.gw.BundleSecret(ctx, bundle, name)
+	if err != nil || len(v) == 0 {
+		return "", fmt.Errorf("the %s building block's %s is not stored in the gateway; install %s first", bundle, name, bundle)
+	}
+	return string(v), nil
+}
+
+// watched reports whether repo (org/name) is in one of the organisations
+// the queue builds.
+func (s *Service) watched(repo string) bool {
+	org, _, _ := strings.Cut(repo, "/")
+	for _, o := range s.cfg.Orgs {
+		if strings.EqualFold(o, org) {
+			return true
+		}
+	}
+	return false
+}

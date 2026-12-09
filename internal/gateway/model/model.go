@@ -23,6 +23,10 @@ type Tool struct {
 	Upstream json.RawMessage `json:"upstream,omitempty"`
 	// Handler, when set, runs the tool in-process; it is never stored.
 	Handler func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) `json:"-"`
+	// MaxWait lets an in-process tool that waits for something (a build)
+	// run longer than the default call limit, up to the gateway's
+	// MaxUpstreamWait. It is never stored.
+	MaxWait time.Duration `json:"-"`
 }
 
 // HandlerContext is what an in-process tool gets. It is a plain alias so test

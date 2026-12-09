@@ -249,7 +249,7 @@ var installDeps = struct {
 	newHelm:            func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
 	newGateway:         func(url, key string) gatewayAPI { return client.New(url, key) },
 	newInstaller:       func(in *bundles.Installer) bundleOps { return in },
-	ensureGateway:      cluster.EnsureGateway,
+	ensureGateway:      ensureGatewayAndBuilds,
 	gatewaySentryDSN:   func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
 	waitHealthy:        cluster.WaitHealthy,
 	applyTraefikACME:   cluster.ApplyTraefikACME,
