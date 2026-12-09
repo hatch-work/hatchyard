@@ -67,8 +67,9 @@ const (
 )
 
 // stackHosts are the names the stack serves, which the cluster's own DNS
-// sends to Traefik (see pointNamesAtTraefik).
-var stackHosts = []string{"yard", "gitea", "argocd"}
+// sends to Traefik (see pointNamesAtTraefik). Jenkins is installed late,
+// for its tools, but its name must be there from the start.
+var stackHosts = []string{"yard", "gitea", "jenkins", "argocd"}
 
 // secretPattern matches Hatchyard keys, so nothing the test logs shows one.
 var secretPattern = regexp.MustCompile(`hy_[A-Za-z0-9_-]+`)
