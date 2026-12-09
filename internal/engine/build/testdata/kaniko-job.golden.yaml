@@ -159,7 +159,7 @@ spec:
             ephemeral-storage: 10Gi
             memory: 3Gi
           requests:
-            cpu: 500m
+            cpu: 200m
             ephemeral-storage: 2Gi
             memory: 1Gi
         securityContext:
@@ -255,9 +255,9 @@ spec:
             ephemeral-storage: 1Gi
             memory: 512Mi
           requests:
-            cpu: 100m
+            cpu: 20m
             ephemeral-storage: 256Mi
-            memory: 128Mi
+            memory: 64Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -348,7 +348,7 @@ spec:
             ephemeral-storage: 10Gi
             memory: 3Gi
           requests:
-            cpu: 500m
+            cpu: 200m
             ephemeral-storage: 2Gi
             memory: 1Gi
         securityContext:
@@ -446,9 +446,9 @@ spec:
             ephemeral-storage: 1Gi
             memory: 512Mi
           requests:
-            cpu: 100m
+            cpu: 20m
             ephemeral-storage: 256Mi
-            memory: 128Mi
+            memory: 64Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -540,7 +540,7 @@ spec:
             ephemeral-storage: 4Gi
             memory: 2Gi
           requests:
-            cpu: 250m
+            cpu: 100m
             ephemeral-storage: 1Gi
             memory: 512Mi
         securityContext:

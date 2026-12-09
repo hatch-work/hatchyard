@@ -167,9 +167,9 @@ spec:
             ephemeral-storage: 1Gi
             memory: 256Mi
           requests:
-            cpu: 250m
+            cpu: 25m
             ephemeral-storage: 1Gi
-            memory: 256Mi
+            memory: 128Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

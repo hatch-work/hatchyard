@@ -1,6 +1,6 @@
 name: argocd
 version: 3.1.0
-revision: 5
+revision: 6
 summary: "Deploys your applications to the cluster from Git: ArgoCD keeps what runs equal to what the repository says, every deploy is blue/green, and the gateway lets an AI create, sync and watch applications."
 use_when: You want what runs on your stack to always match what your Git repository says.
 tags: [gitops, deploy, blue-green]

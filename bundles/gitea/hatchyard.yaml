@@ -1,6 +1,6 @@
 name: gitea
 version: 1.22.6
-revision: 4
+revision: 5
 summary: Git hosting with pull requests, issues and a package registry.
 use_when: Your team needs a private place on its own server to keep code, review changes and track issues.
 tags: [git, code-hosting, code-review, issues]

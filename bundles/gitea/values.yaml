@@ -38,6 +38,12 @@ strategy:
   type: Recreate
   rollingUpdate: null
 
+# Gitea idles near 100Mi; the limits leave room for big pushes and
+# repository housekeeping.
+resources:
+  requests: { cpu: "20m", memory: "128Mi" }
+  limits: { cpu: "1", memory: "1Gi" }
+
 persistence:
   enabled: true
   size: 10Gi

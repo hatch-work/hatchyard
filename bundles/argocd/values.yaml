@@ -31,19 +31,22 @@ configs:
       url: https://gitea.{{ .Domain }}/yard
       username: hatchyard-deploy
       password: {{ .Shared "gitea" "argocd-token" | quote }}
+# Requests are close to what each part uses when idle, so the building
+# blocks leave room for apps on a small server; the limits cover syncs and
+# renders.
 server:
   ingress:
     enabled: false
   resources:
-    requests: { cpu: "100m", memory: "256Mi" }
+    requests: { cpu: "20m", memory: "64Mi" }
     limits: { cpu: "1", memory: "1Gi" }
 controller:
   resources:
-    requests: { cpu: "250m", memory: "512Mi" }
+    requests: { cpu: "50m", memory: "256Mi" }
     limits: { cpu: "2", memory: "2Gi" }
 repoServer:
   resources:
-    requests: { cpu: "100m", memory: "256Mi" }
+    requests: { cpu: "20m", memory: "128Mi" }
     limits: { cpu: "1", memory: "1Gi" }
 dex:
   enabled: false

@@ -29,14 +29,16 @@ type DeployInput struct {
 	Dir string
 }
 
-// builtSize is what a built component of one size may use. Requests equal
-// limits for memory and ephemeral storage, as the recipe generator does.
-type builtSize struct{ cpu, memory, request, ephemeral string }
+// builtSize is what a built component of one size may use: cpu and memory
+// are its limits, for bursts; request and memRequest are what it asks for,
+// close to what it uses when idle, as the recipe generator does (a tenth of
+// the CPU, half the memory). Ephemeral storage asks for its limit.
+type builtSize struct{ cpu, memory, request, memRequest, ephemeral string }
 
 var builtSizes = map[string]builtSize{
-	"small":  {"250m", "256Mi", "25m", "1Gi"},
-	"medium": {"1", "1Gi", "100m", "2Gi"},
-	"large":  {"2", "2Gi", "250m", "4Gi"},
+	"small":  {"250m", "256Mi", "25m", "128Mi", "1Gi"},
+	"medium": {"1", "1Gi", "100m", "512Mi", "2Gi"},
+	"large":  {"2", "2Gi", "200m", "1Gi", "4Gi"},
 }
 
 // BuiltSize is what a built component of the named size may use: its CPU
@@ -142,7 +144,7 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 				LivenessProbe:  live,
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{
-						corev1.ResourceCPU: resource.MustParse(sz.request), corev1.ResourceMemory: resource.MustParse(sz.memory),
+						corev1.ResourceCPU: resource.MustParse(sz.request), corev1.ResourceMemory: resource.MustParse(sz.memRequest),
 						corev1.ResourceEphemeralStorage: resource.MustParse(sz.ephemeral),
 					},
 					Limits: corev1.ResourceList{

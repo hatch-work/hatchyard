@@ -263,6 +263,13 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		},
 		ReadinessProbe: probe(),
 		LivenessProbe:  probe(),
+		// The gateway idles near 25Mi and a few millicores: it asks for
+		// about that, so it leaves room for apps, and the limits cover
+		// bursts of requests.
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("20m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
 		SecurityContext: &corev1.SecurityContext{
 			RunAsNonRoot:             ptr(true),
 			RunAsUser:                ptr(int64(gatewayUser)),

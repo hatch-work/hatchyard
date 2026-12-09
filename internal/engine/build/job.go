@@ -421,7 +421,7 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 		Env:             env,
 		SecurityContext: nonRoot(),
 		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: q("100m"), corev1.ResourceMemory: q("128Mi"), corev1.ResourceEphemeralStorage: q("256Mi")},
+			Requests: corev1.ResourceList{corev1.ResourceCPU: q("20m"), corev1.ResourceMemory: q("64Mi"), corev1.ResourceEphemeralStorage: q("256Mi")},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("512Mi"), corev1.ResourceEphemeralStorage: q("1Gi")},
 		},
 		VolumeMounts: cloneMounts,
@@ -451,8 +451,10 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 			Privileged:               &f,
 			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}, Add: KanikoCaps},
 		},
+		// A build asks for a little CPU, so it starts even on a busy
+		// server, and uses up to its limit while the server has it free.
 		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: q("500m"), corev1.ResourceMemory: q("1Gi"), corev1.ResourceEphemeralStorage: q("2Gi")},
+			Requests: corev1.ResourceList{corev1.ResourceCPU: q("200m"), corev1.ResourceMemory: q("1Gi"), corev1.ResourceEphemeralStorage: q("2Gi")},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("2"), corev1.ResourceMemory: q("3Gi"), corev1.ResourceEphemeralStorage: q("10Gi")},
 		},
 		TerminationMessagePath:   terminationLog,
@@ -513,7 +515,7 @@ func ScanJob(name, imageRef, blockOn string, deadline int64) *batchv1.Job {
 			// trivy downloads its vulnerability database into /tmp on each
 			// scan, which alone is over 1 GiB unpacked: the pod's scratch
 			// limit (the sum of its containers') must hold all of /tmp.
-			Requests: corev1.ResourceList{corev1.ResourceCPU: q("250m"), corev1.ResourceMemory: q("512Mi"), corev1.ResourceEphemeralStorage: q("1Gi")},
+			Requests: corev1.ResourceList{corev1.ResourceCPU: q("100m"), corev1.ResourceMemory: q("512Mi"), corev1.ResourceEphemeralStorage: q("1Gi")},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("2Gi"), corev1.ResourceEphemeralStorage: q("4Gi")},
 		},
 		VolumeMounts: []corev1.VolumeMount{

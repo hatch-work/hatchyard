@@ -33,7 +33,7 @@ func TestAddRecordsRevision(t *testing.T) {
 		t.Fatalf("installer not fully wired: %+v", in)
 	}
 	got := loadBundles(t, dir)["argocd"]
-	if got.Version != "3.1.0" || got.Revision != 5 {
+	if got.Version != "3.1.0" || got.Revision != 6 {
 		t.Fatalf("recorded %+v", got)
 	}
 	for _, want := range []string{
@@ -74,7 +74,7 @@ func TestAddNotAnsweringIsRecorded(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "Point gitea.example.com at this machine") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Revision != 4 {
+	if got := loadBundles(t, dir)["gitea"]; got.Revision != 5 {
 		t.Fatalf("an installed but not yet answering bundle was not recorded: %+v", got)
 	}
 }

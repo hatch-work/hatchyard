@@ -339,6 +339,30 @@ func configHash(key string, plain, secret map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// minCPURequest is the least CPU an app container asks for.
+var minCPURequest = resource.MustParse("10m")
+
+// Requests is what an app of a size with these limits asks the scheduler
+// for. A size's CPU and memory are its limits, for bursts; an app idles far
+// below them, so asking for the whole size leaves a small server full of
+// reserved but unused room, and the next app cannot start. CPU asks for a
+// tenth of the limit (at least 10m): CPU is shared, and an app that needs
+// more than it asked for still gets it while the server has it free.
+// Memory asks for half: an app's idle working set is well under that, and
+// the server holds back room for it, so the app is not the first evicted
+// when memory runs short.
+func Requests(cpu, mem resource.Quantity) (resource.Quantity, resource.Quantity) {
+	c := *resource.NewMilliQuantity(cpu.MilliValue()/10, resource.DecimalSI)
+	if c.Cmp(minCPURequest) < 0 {
+		c = minCPURequest.DeepCopy()
+	}
+	if c.Cmp(cpu) > 0 {
+		c = cpu.DeepCopy()
+	}
+	m := *resource.NewQuantity(mem.Value()/2, resource.BinarySI)
+	return c, m
+}
+
 func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, secret map[string]string) (corev1.PodTemplateSpec, error) {
 	cpu, err := resource.ParseQuantity(r.CPU)
 	if err != nil {
@@ -352,7 +376,9 @@ func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, 
 	if err != nil {
 		return corev1.PodTemplateSpec{}, fmt.Errorf("ephemeral %q: %v", r.Ephemeral, err)
 	}
-	res := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem, corev1.ResourceEphemeralStorage: eph}
+	limits := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem, corev1.ResourceEphemeralStorage: eph}
+	reqCPU, reqMem := Requests(cpu, mem)
+	requests := corev1.ResourceList{corev1.ResourceCPU: reqCPU, corev1.ResourceMemory: reqMem, corev1.ResourceEphemeralStorage: eph.DeepCopy()}
 
 	c := corev1.Container{
 		Name:            "app",
@@ -360,7 +386,7 @@ func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, 
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         r.Command,
 		Args:            r.Args,
-		Resources:       corev1.ResourceRequirements{Requests: res, Limits: res.DeepCopy()},
+		Resources:       corev1.ResourceRequirements{Requests: requests, Limits: limits},
 		SecurityContext: containerSecurity(r),
 	}
 	for _, p := range r.Ports {

@@ -123,7 +123,7 @@ func moveInstall(t *testing.T, f *fakeInstall, m *fakeMove) string {
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{
 		"gitea":  {Version: "1.22.6", Revision: 3, Rendered: "old-gitea"},
-		"argocd": {Version: "3.1.0", Revision: 5, Rendered: "old-argocd"},
+		"argocd": {Version: "3.1.0", Revision: 6, Rendered: "old-argocd"},
 	})
 	if err := os.WriteFile(filepath.Join(dir, agentKeyFile), []byte(fakeAgentKeyVal+"\n"), 0o600); err != nil {
 		t.Fatal(err)

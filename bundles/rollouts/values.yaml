@@ -24,7 +24,7 @@ controller:
     repository: argoproj/argo-rollouts
     tag: "v1.10.2@sha256:2a395642ea411ae7b09274a560c3934b16134dfe36f5ffaaa6054c8a21a2eecf"
   resources:
-    requests: { cpu: "50m", memory: "64Mi" }
+    requests: { cpu: "10m", memory: "64Mi" }
     limits: { cpu: "500m", memory: "256Mi" }
 dashboard:
   enabled: false

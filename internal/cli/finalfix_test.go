@@ -78,7 +78,7 @@ func TestUpgradeUsesSavedSet(t *testing.T) {
 	if !maps.Equal(f.ops.target.Set, set) {
 		t.Fatalf("target set %v, want %v", f.ops.target.Set, set)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Revision != 4 || !maps.Equal(got.Set, set) {
+	if got := loadBundles(t, dir)["gitea"]; got.Revision != 5 || !maps.Equal(got.Set, set) {
 		t.Fatalf("record %+v", got)
 	}
 }

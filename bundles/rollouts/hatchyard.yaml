@@ -1,6 +1,6 @@
 name: rollouts
 version: 1.10.2
-revision: 1
+revision: 2
 summary: "Blue/green releases for your applications: Argo Rollouts starts the new version beside the old one, waits until it is ready, then switches traffic and keeps the old version ready for a quick switch back."
 use_when: You want each new version started beside the old one, with a quick switch back if it goes wrong.
 tags: [blue-green, releases]
