@@ -74,7 +74,7 @@ func TestAddNotAnsweringIsRecorded(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "Point gitea.example.com at this machine") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Revision != 3 {
+	if got := loadBundles(t, dir)["gitea"]; got.Revision != 4 {
 		t.Fatalf("an installed but not yet answering bundle was not recorded: %+v", got)
 	}
 }

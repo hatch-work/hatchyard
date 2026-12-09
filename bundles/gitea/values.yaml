@@ -32,6 +32,12 @@ containerSecurityContext:
 ingress:
   enabled: false
 
+# One Gitea at a time: its data volume holds locks (the queue's level db)
+# that a second pod cannot take, so a rolling update never becomes ready.
+strategy:
+  type: Recreate
+  rollingUpdate: null
+
 persistence:
   enabled: true
   size: 10Gi
