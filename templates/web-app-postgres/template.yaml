@@ -13,10 +13,10 @@ listing:
   publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
   source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/web-app-postgres/starter
 
-needs_platform: [gitea, jenkins, argocd, rollouts]
+needs_platform: [gitea, registry, argocd, rollouts]
 platform_notes:           # short notes on the template's map
   gitea: your code lives here
-  jenkins: builds every push
+  registry: keeps each build's image
   argocd: deploys what Git says
   rollouts: releases blue/green
 
@@ -46,7 +46,7 @@ wiring:
   web.env.PUBLIC_URL: ${url.web}
 
 ai:
-  tools: [gitea, jenkins, argocd, apps]
+  tools: [gitea, builds, argocd, apps]
   first_prompt_suggestions:
     - Add a name field to the guest book form, store it in the database and deploy.
     - Change the page title and colours, then deploy.

@@ -178,7 +178,8 @@ The tools (grant `builds:read` and `builds:build`):
 
 Where the Jenkins building block is installed, Jenkins builds pushes, as
 before, and the queue leaves Gitea's webhooks alone; `builds.start` still
-works.
+works. Templates no longer need Jenkins: they need Gitea, the registry and
+ArgoCD. Install Jenkins only if you want it.
 
 ### What the gateway may do in the cluster for builds
 

@@ -52,8 +52,8 @@ func TestPlanOnServerWithNoBlocks(t *testing.T) {
 				t.Errorf("%s is app-only but plans building blocks: %s", name, got)
 			}
 		case len(tp.NeedsPlatform) > 0:
-			if got != "gitea registry rollouts argocd jenkins" {
-				t.Errorf("%s: building blocks %q, want gitea registry rollouts argocd jenkins", name, got)
+			if got != "gitea registry rollouts argocd" {
+				t.Errorf("%s: building blocks %q, want gitea registry rollouts argocd", name, got)
 			}
 		}
 	}

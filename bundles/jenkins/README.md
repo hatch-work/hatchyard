@@ -3,7 +3,7 @@
 Optional. Without Jenkins, the gateway's own build queue builds, scans and
 deploys every push to `main` or `master` with short-lived Jobs, and nothing
 runs between builds (see [the build queue](../../docs/builds.md#the-build-queue-your-own-repositories)).
-Install it when you want its source audit
+Templates do not need Jenkins. Install it when you want its source audit
 (gitleaks and semgrep before each build) or Jenkins itself. Once it is
 installed, Jenkins builds pushes and the build queue leaves them to it;
 `builds.start` still works.

@@ -45,7 +45,7 @@ const base = `template: 1
 name: shop
 title: Shop
 summary: A shop.
-needs_platform: [gitea, jenkins, argocd, rollouts]
+needs_platform: [gitea, registry, argocd, rollouts]
 source: { starter: starter }
 inputs:
   title: { default: "My shop" }
@@ -64,7 +64,7 @@ wiring:
 credentials:
   - { type: smtp, for: web, env: { SMTP_HOST: host, SMTP_PASSWORD: password } }
 ai:
-  tools: [gitea, jenkins, argocd, apps]
+  tools: [gitea, builds, argocd, apps]
   first_prompt_suggestions: [Add a product page.]
 `
 
@@ -99,8 +99,8 @@ func TestRules(t *testing.T) {
 		{"unknown field", "title: Shop\n", "title: Shop\nstars: 5\n", templates.RuleSchema, 4},
 		{"bad name", "name: shop", "name: Shop", templates.RuleName, 2},
 		{"folder", "name: shop", "name: store", templates.RuleFolder, 2},
-		{"platform unknown", "[gitea, jenkins, argocd, rollouts]", "[gitea, jenkins, argocd, rollouts, helm]", templates.RulePlatform, 5},
-		{"platform implied", "[gitea, jenkins, argocd, rollouts]", "[gitea, jenkins, argocd]", templates.RulePlatform, 5},
+		{"platform unknown", "[gitea, registry, argocd, rollouts]", "[gitea, registry, argocd, rollouts, helm]", templates.RulePlatform, 5},
+		{"platform implied", "[gitea, registry, argocd, rollouts]", "[gitea, argocd, rollouts]", templates.RulePlatform, 5},
 		{"both sources", "{ starter: starter }", "{ starter: starter, git: https://x.example/a.git }", templates.RuleSource, 6},
 		{"git branch", "{ starter: starter }", "{ git: https://x.example/a.git, ref: main }", templates.RuleSource, 6},
 		{"secret default", "stripe_key: { secret: true }", "stripe_key: { secret: true, default: x }", templates.RuleInput, 9},
@@ -120,7 +120,8 @@ func TestRules(t *testing.T) {
 		{"credential field", "SMTP_PASSWORD: password", "SMTP_PASSWORD: pass", templates.RuleCredential, 22},
 		{"credential type twice", "SMTP_PASSWORD: password } }", "SMTP_PASSWORD: password } }\n  - { type: smtp, for: web, env: { MAIL_HOST: host } }", templates.RuleCredential, 0},
 		{"pipeline", "credentials:", "pipeline: { on_push: [deploy] }\ncredentials:", templates.RulePipeline, 21},
-		{"ai tool", "[gitea, jenkins, argocd, apps]", "[gitea, shell]", templates.RuleAI, 24},
+		{"ai tool", "[gitea, builds, argocd, apps]", "[gitea, shell]", templates.RuleAI, 24},
+		{"builds needs the registry", "[gitea, registry, argocd, rollouts]", "[gitea, argocd, rollouts]", templates.RuleAI, 24},
 		{"todo", "recipe: postgres", "recipe: TODO-pick-a-recipe", templates.RuleTODO, 12},
 	}
 	for _, c := range cases {
@@ -184,12 +185,12 @@ func TestPlanInstallsRequiresFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(kinds(p)[:4], " ")
-	if want := "platform:registry platform:rollouts platform:argocd platform:jenkins"; got != want {
+	got := strings.Join(kinds(p)[:3], " ")
+	if want := "platform:registry platform:rollouts platform:argocd"; got != want {
 		t.Fatalf("steps: got %s, want %s", got, want)
 	}
-	if p.Steps[3].Title != "Install Jenkins (build and scan)" {
-		t.Errorf("title %q", p.Steps[3].Title)
+	if !strings.Contains(p.Steps[0].Title, "registry") {
+		t.Errorf("title %q", p.Steps[0].Title)
 	}
 	// The order holds whatever order needs and requires list them in.
 	order := templates.PlatformOrder([]string{"jenkins", "rollouts"}, map[string][]string{"jenkins": {"registry", "argocd", "gitea"}, "argocd": {"rollouts", "gitea"}})
@@ -209,11 +210,11 @@ func TestWebsitePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(kinds(p), " ")
-	want := "platform:rollouts platform:argocd platform:jenkins namespace repo deploy hosts build"
+	want := "platform:registry platform:rollouts platform:argocd namespace repo deploy hosts build"
 	if got != want {
 		t.Fatalf("steps\n got %s\nwant %s", got, want)
 	}
-	if p.Steps[0].Blocked == "" || p.Steps[1].Blocked != "" {
+	if p.Steps[1].Blocked == "" || p.Steps[0].Blocked != "" || p.Steps[2].Blocked != "" {
 		t.Error("rollouts is not in the catalog, so its step (and only its) must say it is blocked")
 	}
 	if p.Hosts["web"] != "www.acme.example" {
@@ -333,7 +334,7 @@ func TestPlanBlocksOnMissingCredential(t *testing.T) {
 
 func TestRecreateWritesDeployment(t *testing.T) {
 	src := strings.Replace(base, "credentials:", "pipeline: { strategy: recreate }\ncredentials:", 1)
-	src = strings.Replace(src, "[gitea, jenkins, argocd, rollouts]", "[gitea, jenkins, argocd]", 1)
+	src = strings.Replace(src, "[gitea, registry, argocd, rollouts]", "[gitea, registry, argocd]", 1)
 	tp, vs := parse(t, src)
 	if vs != nil {
 		t.Fatal(vs)
@@ -555,7 +556,7 @@ func TestInputCaps(t *testing.T) {
 	if vs == nil {
 		t.Error("a huge file passed")
 	}
-	_, vs = parse(t, strings.Replace(base, "[gitea, jenkins, argocd, apps]", "[gitea, gitea, jenkins, argocd, apps]", 1))
+	_, vs = parse(t, strings.Replace(base, "[gitea, builds, argocd, apps]", "[gitea, gitea, builds, argocd, apps]", 1))
 	if vs == nil {
 		t.Error("a duplicate tool group passed")
 	}

@@ -95,7 +95,7 @@ func TestMapNotes(t *testing.T) {
 	withNote := func(note string) string {
 		return strings.Replace(base, "    config: { database: shop }\n", "    config: { database: shop }\n    note: "+note+"\n", 1)
 	}
-	tp, vs := parse(t, withNote(`"your data"`)+"platform_notes: { gitea: your code lives here, jenkins: builds every push }\n")
+	tp, vs := parse(t, withNote(`"your data"`)+"platform_notes: { gitea: your code lives here, registry: keeps the images }\n")
 	if vs != nil {
 		t.Fatal(vs)
 	}
@@ -107,7 +107,7 @@ func TestMapNotes(t *testing.T) {
 		"markup":         withNote(`"<b>your data</b>"`),
 		"template":       withNote(`"${input.title}"`),
 		"space at end":   withNote(`"your data "`),
-		"not a platform": base + "platform_notes: { registry: images }\n",
+		"not a platform": base + "platform_notes: { jenkins: builds }\n",
 		"bad platform":   base + "platform_notes: { gitea: \"<i>x</i>\" }\n",
 	}
 	for name, src := range cases {

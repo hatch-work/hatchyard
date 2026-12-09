@@ -24,17 +24,16 @@ Building blocks it uses (platform tools are installed first when the workspace d
 
 - [PostgreSQL](../apps/postgres.md): The PostgreSQL database, for apps that require one.
 - [Gitea](../tools/gitea.md): Git hosting with pull requests, issues and a package registry.
-- [Jenkins](../tools/jenkins.md): Builds and checks the code in your Gitea.
+- [Registry](../tools/registry.md): A private container registry inside the cluster, for the images Hatchyard builds from source.
 - [ArgoCD](../tools/argocd.md): Deploys your applications to the cluster from Git.
 - [Argo Rollouts](../tools/rollouts.md): Blue/green releases for your applications.
-- [Registry](../tools/registry.md): A private container registry inside the cluster, for the images Hatchyard builds from source.
 
 ## Setup
 
 Automatic: Hatchyard does the first-run setup.
 
 - **Starter code**: Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed.
-- **Platform tools**: Gitea, Jenkins, ArgoCD, Argo Rollouts, Registry are installed first if the workspace does not have them yet.
+- **Platform tools**: Gitea, Registry, ArgoCD, Argo Rollouts are installed first if the workspace does not have them yet.
 - **PostgreSQL**: No first-run setup: it is ready when it starts.
 
 Asked at install:
@@ -51,7 +50,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea; PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store).
-- **AI tools**: 57 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 51 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -63,7 +62,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-57 tools: 28 read, 29 write.
+51 tools: 24 read, 27 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -1418,160 +1417,6 @@ Example call:
     "arguments": {
       "owner": "<owner>",
       "repo": "<repo>"
-    }
-  }
-}
-```
-
-### Jenkins read (read)
-
-Needs the right `jenkins:read`. 4 tools. The template's own key does not hold this right.
-
-#### `jenkins.jobs_list`
-
-List the jobs Jenkins knows (audit, build) and whether their last run passed.
-
-No inputs.
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "jenkins.jobs_list",
-    "arguments": {}
-  }
-}
-```
-
-#### `jenkins.builds_list`
-
-Recent runs of a job, newest first, with their result.
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `job` | string | required | The job: audit or build |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "jenkins.builds_list",
-    "arguments": {
-      "job": "<job>"
-    }
-  }
-}
-```
-
-#### `jenkins.build_status`
-
-One run of a job: result, how long it took, and what it was building.
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `job` | string | required | The job: audit or build |
-| `number` | integer | required | The run number |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "jenkins.build_status",
-    "arguments": {
-      "job": "<job>",
-      "number": 1
-    }
-  }
-}
-```
-
-#### `jenkins.build_log`
-
-The console output of one run (the gateway returns at most 1 MiB).
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `job` | string | required | The job: audit or build |
-| `number` | integer | required | The run number |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "jenkins.build_log",
-    "arguments": {
-      "job": "<job>",
-      "number": 1
-    }
-  }
-}
-```
-
-### Jenkins build (write)
-
-Needs the right `jenkins:build`. 2 tools. The template's own key does not hold this right.
-
-#### `jenkins.build_start`
-
-Start the build job for a commit and return its queue\_id; the build pushes an image, scans it, and hands it to the repository's ArgoCD application (named &lt;org&gt;-&lt;repo&gt;, with dots and underscores as dashes, and created with source\_repo) when the policy allows.
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `REF` | string | required | refs/heads/&lt;branch&gt; |
-| `REPO_FULL_NAME` | string | required | org/repo on the Gitea |
-| `SHA` | string | required | The commit, 40 hex characters |
-| `context` | string | optional | The build context, a relative directory inside the repository (default the repository root, or .hatchyard/pipeline.yaml) |
-| `dockerfile` | string | optional | The Dockerfile, a relative path inside the repository (default Dockerfile, or .hatchyard/pipeline.yaml) |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "jenkins.build_start",
-    "arguments": {
-      "REF": "<REF>",
-      "REPO_FULL_NAME": "<REPO_FULL_NAME>",
-      "SHA": "<SHA>",
-      "context": "<context>",
-      "dockerfile": "<dockerfile>"
-    }
-  }
-}
-```
-
-#### `jenkins.build_wait`
-
-Wait up to timeout\_seconds (default 50, at most 300) for a started build and return its result, build number and last 50 log lines, or state running, in which case call it again with the same id.
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `job` | string | optional | The job, default build; only with number |
-| `number` | integer | optional | A run number to wait for instead of a queue\_id |
-| `queue_id` | integer | optional | The queue\_id that build\_start returned |
-| `timeout_seconds` | integer | optional | Seconds to wait in this call, default 50, at most 300 |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "jenkins.build_wait",
-    "arguments": {
-      "job": "<job>",
-      "number": 1,
-      "queue_id": 1,
-      "timeout_seconds": 1
     }
   }
 }

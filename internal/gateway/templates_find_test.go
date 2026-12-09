@@ -121,7 +121,7 @@ func TestFindTemplatesSaysWhichPlatformToolsAreInstalled(t *testing.T) {
 	}
 	w := got[0]
 	if w.Name != "website" || w.Title != "Website with a build" || w.UseWhen == "" || w.Summary == "" ||
-		strings.Join(w.NeedsPlatform, ",") != "gitea,jenkins,argocd,rollouts" || strings.Join(w.Installed, ",") != "gitea,argocd" ||
+		strings.Join(w.NeedsPlatform, ",") != "gitea,registry,argocd,rollouts" || strings.Join(w.Installed, ",") != "gitea,argocd" ||
 		strings.Join(w.Tags, ",") != "website,build-step,blue-green" {
 		t.Fatalf("website = %+v", w)
 	}

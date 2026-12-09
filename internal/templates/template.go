@@ -296,7 +296,7 @@ type Upgrade struct {
 var Platform = []string{"gitea", "registry", "rollouts", "argocd", "jenkins"}
 
 // ToolGroups are the gateway tool groups a template may open for the AI.
-var ToolGroups = []string{"gitea", "jenkins", "argocd", "apps"}
+var ToolGroups = []string{"gitea", "builds", "jenkins", "argocd", "apps"}
 
 func (t *Template) component(name string) (Component, bool) {
 	for _, c := range t.Components {

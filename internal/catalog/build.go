@@ -165,7 +165,7 @@ func FromTemplate(t *templates.Template, all map[string]*recipes.Recipe, fsys fs
 	for _, c := range t.Components {
 		size := orName(c.Size, "small")
 		if c.Built() {
-			note := "Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space."
+			note := "Built from your repository by Hatchyard on every push and deployed by ArgoCD, only into this install's own space."
 			if c.Expose != nil {
 				note += " It gets a public address."
 			}

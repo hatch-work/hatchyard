@@ -340,9 +340,9 @@ func Import(ctx context.Context, in ImportInput) (*Imported, error) {
 		}
 	}
 	if anyBuilt {
-		t.NeedsPlatform = []string{"gitea", "jenkins", "argocd", "rollouts"}
+		t.NeedsPlatform = []string{"gitea", "registry", "argocd", "rollouts"}
 		t.Source = &draftSource{Starter: "."}
-		t.AI = map[string]any{"tools": ToolGroups}
+		t.AI = map[string]any{"tools": []string{"gitea", "builds", "argocd", "apps"}}
 		note("The folder holding %s is the starter: it is pushed to the team's Gitea at install, and Hatchyard adds deploy/ to it.", path.Base(in.File))
 	} else {
 		t.AI = map[string]any{"tools": []string{"apps"}}

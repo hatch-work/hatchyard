@@ -748,13 +748,14 @@ func (p *parser) checkComponents(t *Template) {
 }
 
 // Implied lists the platform bundles the components need: every built
-// component needs Gitea, Jenkins and ArgoCD, and blue/green needs Argo
+// component needs Gitea, the registry and ArgoCD (the gateway's build
+// queue builds it; Jenkins is optional), and blue/green needs Argo
 // Rollouts.
 func (t *Template) Implied() []string {
 	need := map[string]bool{}
 	for _, c := range t.Components {
 		if c.Built() {
-			need["gitea"], need["jenkins"], need["argocd"] = true, true, true
+			need["gitea"], need["registry"], need["argocd"] = true, true, true
 			if t.Pipeline.StrategyOrDefault() == "bluegreen" {
 				need["rollouts"] = true
 			}
@@ -789,7 +790,7 @@ func (p *parser) checkPlatform(t *Template) {
 
 var impliedWhy = map[string]string{
 	"gitea":    "a built component's code lives in the team's Gitea",
-	"jenkins":  "Jenkins builds and scans a built component",
+	"registry": "a built component's image is kept in the stack's registry",
 	"argocd":   "ArgoCD deploys a built component",
 	"rollouts": "blue/green deploys run on Argo Rollouts",
 }
@@ -927,7 +928,11 @@ func (p *parser) checkAI(t *Template) {
 			p.at(RuleAI, fmt.Sprintf("%s is not a tool group; use %s", g, strings.Join(ToolGroups, ", ")), "ai", "tools", strconv.Itoa(i))
 		} else if g != "apps" && t.AppStack() {
 			p.at(RuleAppStack, fmt.Sprintf("an app stack opens only the apps tools to the AI, not %s: it runs on no platform tools", g), "ai", "tools", strconv.Itoa(i))
-		} else if g != "apps" && !slices.Contains(t.NeedsPlatform, g) {
+		} else if g == "builds" && !slices.Contains(t.NeedsPlatform, "registry") {
+			// The build queue is part of the gateway, not a building
+			// block; it builds into the registry.
+			p.at(RuleAI, "the AI gets builds tools, so needs_platform must list registry", "ai", "tools", strconv.Itoa(i))
+		} else if g != "apps" && g != "builds" && !slices.Contains(t.NeedsPlatform, g) {
 			p.at(RuleAI, fmt.Sprintf("the AI gets %s tools, so needs_platform must list %s", g, g), "ai", "tools", strconv.Itoa(i))
 		}
 	}

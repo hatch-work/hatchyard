@@ -155,14 +155,14 @@ func TestShippedEntries(t *testing.T) {
 			components: []string{"repository:repository", "web:app"}, images: []string{}, creds: []catalog.Credential{},
 			resources: catalog.Resources{Size: "small", CPU: "250m", Memory: "256Mi"},
 			facts:     catalog.Facts{BuildsFromSource: true, PublicWeb: true},
-			groups:    []string{"gitea", "jenkins", "argocd", "apps"}, platform: []string{"gitea", "jenkins", "argocd", "rollouts"},
+			groups:    []string{"gitea", "argocd", "apps"}, platform: []string{"gitea", "registry", "argocd", "rollouts"},
 		},
 		"template/web-app-postgres": {
 			trust: catalog.TrustVerified, title: "Web app with a database", category: "web-app", headline: "Your own web app, with its own database",
 			components: []string{"repository:repository", "db:database", "web:app"}, images: []string{pgImage}, creds: []catalog.Credential{},
 			resources: catalog.Resources{Size: "small", CPU: "500m", Memory: "512Mi", Storage: "2Gi"},
 			facts:     catalog.Facts{BuildsFromSource: true, KeepsData: true, PublicWeb: true},
-			groups:    []string{"gitea", "jenkins", "argocd", "apps"}, platform: []string{"gitea", "jenkins", "argocd", "rollouts"},
+			groups:    []string{"gitea", "argocd", "apps"}, platform: []string{"gitea", "registry", "argocd", "rollouts"},
 		},
 		"tool/gitea": {
 			trust: catalog.TrustCommunity, title: "Gitea", category: "platform",
