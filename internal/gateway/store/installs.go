@@ -180,6 +180,31 @@ func (s *Store) UpdateInstallRequest(id string, change func(*model.InstallReques
 	return r, tx.Commit()
 }
 
+// ActiveRequests says what the agent has to do or is doing: the apps with
+// a recipe or template request pending or running, and whether a backup
+// request is. An app is not put to sleep under either (gateway/sleep.go).
+func (s *Store) ActiveRequests() (apps map[string]bool, backup bool, err error) {
+	rows, err := s.db.Query(`SELECT kind, app_id FROM install_requests WHERE state IN ('pending', 'running')`)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	apps = map[string]bool{}
+	for rows.Next() {
+		var kind, app string
+		if err := rows.Scan(&kind, &app); err != nil {
+			return nil, false, err
+		}
+		switch {
+		case kind == "backup":
+			backup = true
+		case app != "":
+			apps[app] = true
+		}
+	}
+	return apps, backup, rows.Err()
+}
+
 // ListInstallRequests returns the newest requests first.
 func (s *Store) ListInstallRequests(limit int) ([]model.InstallRequest, error) {
 	rows, err := s.db.Query(`SELECT `+installColumns+` FROM install_requests ORDER BY seq DESC LIMIT ?`, limit)

@@ -316,6 +316,9 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 		g.fillDependencies(&apps[i])
 	}
 	g.withPeers(apps, slices.Clone(apps))
+	for i := range apps {
+		g.fillSleep(&apps[i])
+	}
 	return apps, nil
 }
 
@@ -333,7 +336,16 @@ func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
 	}
 	g.markWithdrawn(&a)
 	g.fillDependencies(&a)
-	return g.peered(a)
+	return g.peeredWithSleep(a)
+}
+
+// peeredWithSleep is peered with the app's sleep in effect filled in.
+func (g *Gateway) peeredWithSleep(a App) (App, error) {
+	a, err := g.peered(a)
+	if err == nil {
+		g.fillSleep(&a)
+	}
+	return a, err
 }
 
 // AppByName reads one app by name.
@@ -347,7 +359,7 @@ func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
 	}
 	g.markWithdrawn(&a)
 	g.fillDependencies(&a)
-	return g.peered(a)
+	return g.peeredWithSleep(a)
 }
 
 // DeleteApp forgets an app and every value kept for it. Only an app with
@@ -597,6 +609,7 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 	now := g.now().UTC()
 	var upgrade string // "moved" or "failed": what the report did to an open upgrade
 	var from AppRevision
+	var hadAsleep bool
 	a, err := g.store.UpdateApp(id, func(a *App) error {
 		var err error
 		from = AppRevision{Version: a.RecipeVersion, Revision: a.RecipeRevision, SHA256: a.RecipeSHA256}
@@ -605,6 +618,14 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		}
 		a.State = st.State
 		a.Message = capText(st.Message, maxAppMessage)
+		// The agent's run owns the app's workloads now: whatever it
+		// does starts or removes them, so the sleep record goes, and a
+		// start counts as a visit (sleep.go).
+		hadAsleep = a.Asleep != nil
+		a.Asleep = nil
+		if st.State == "running" {
+			a.LastRequest = now
+		}
 		if st.Hosts != nil || st.State == "removed" {
 			a.Hosts = append([]string{}, st.Hosts...)
 		}
@@ -624,6 +645,9 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		return App{}, err
 	}
 	g.auditUpgradeEnd(ctx, keyName, a, from, upgrade, st.Message)
+	if hadAsleep || st.State == "running" || st.State == "removed" {
+		g.kickSleeper() // the waker lets go of its addresses
+	}
 	if st.State != "needs-setup" {
 		g.EndSetupSessions(ctx, id, "the app is "+st.State)
 	}

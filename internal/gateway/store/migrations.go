@@ -272,4 +272,14 @@ CREATE INDEX builds_repo ON builds(repo, id DESC);
 -- twice queues one build.
 CREATE UNIQUE INDEX builds_open ON builds(repo, component, commit_sha) WHERE state IN ('queued', 'running');
 `,
+	`
+-- Sleeping apps (lean servers, gateway/sleep.go): the app's own sleep value
+-- set through the API ('' means its recipe's), when a request last reached
+-- it ('' unknown), and while it sleeps or wakes its sleep record
+-- (model.AppAsleep: the phase, since when, and the replicas to start it
+-- again with; '' while it runs).
+ALTER TABLE apps ADD COLUMN sleep_override TEXT NOT NULL DEFAULT '';
+ALTER TABLE apps ADD COLUMN last_request TEXT NOT NULL DEFAULT '';
+ALTER TABLE apps ADD COLUMN asleep_json TEXT NOT NULL DEFAULT '';
+`,
 }

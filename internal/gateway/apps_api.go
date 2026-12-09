@@ -14,6 +14,10 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
 	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
 	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
+	// Sleeping apps (sleep.go): the app's own sleep, and starting one now.
+	// Nothing a person does needs either: a visit wakes an app by itself.
+	mux.HandleFunc("PATCH /api/apps/{id}", g.apiPatchApp)
+	mux.HandleFunc("POST /api/apps/{id}/wake", g.apiWakeApp)
 	// Upgrade to the newer revision of the app's recipe built into the
 	// gateway (apps_upgrade.go).
 	mux.HandleFunc("POST /api/apps/{id}/upgrade", g.apiUpgradeApp)
@@ -63,6 +67,40 @@ func (g *Gateway) apiCreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, a)
+}
+
+// AppPatch is what PATCH /api/apps/{id} may change: the app's own sleep
+// ("30m", "2h", "never", or "" for its recipe's).
+type AppPatch struct {
+	Sleep *string `json:"sleep"`
+}
+
+func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	var in AppPatch
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Sleep == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change: only sleep may be set this way")
+		return
+	}
+	a, err := g.SetAppSleep(r.Context(), key.Name, r.PathValue("id"), *in.Sleep)
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+func (g *Gateway) apiWakeApp(w http.ResponseWriter, r *http.Request) {
+	key, _ := keyFrom(r.Context())
+	a, err := g.WakeApp(r.Context(), key.Name, r.PathValue("id"))
+	if err != nil {
+		writeQueueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
 }
 
 func (g *Gateway) apiListApps(w http.ResponseWriter, r *http.Request) {

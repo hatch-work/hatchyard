@@ -307,16 +307,28 @@ type App struct {
 	// request or a wake starts it), failed, removing or removed.
 	State string `json:"state"`
 	// Sleep is how long the app may go without a request before it
-	// sleeps ("30m", "2h") or "never"; SleepSource says where that comes
-	// from: "recipe" (the recipe's value or the default) or "app" (set for
-	// this app).
-	Sleep       string    `json:"sleep,omitempty"`
-	SleepSource string    `json:"sleep_source,omitempty"`
-	Message     string    `json:"message,omitempty"`
-	Hosts       []string  `json:"hosts"`
-	CreatedBy   string    `json:"created_by,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// sleeps ("30m", "2h") or "never": the value in effect, which the
+	// gateway works out on every answer. SleepSource says where it comes
+	// from: "recipe" (the recipe's sleep:, its category, or the default),
+	// "app" (set for this app through the API), "template" (built from
+	// source: always on) or "stack" (another app of the stack calls it
+	// inside the server, where no request can wake it: always on).
+	Sleep       string `json:"sleep,omitempty"`
+	SleepSource string `json:"sleep_source,omitempty"`
+	// SleepOverride is the app's own sleep value set through the API
+	// ("" means none). The gateway keeps it; answers show Sleep.
+	SleepOverride string `json:"-"`
+	// LastRequest is when the gateway last saw a request reach the app
+	// through Traefik, or the app start running; zero when unknown. A
+	// gateway restart counts as a request, so it is never too early.
+	LastRequest time.Time `json:"last_request,omitzero"`
+	// Asleep is set while the app sleeps or wakes; nil while it runs.
+	Asleep    *AppAsleep `json:"-"`
+	Message   string     `json:"message,omitempty"`
+	Hosts     []string   `json:"hosts"`
+	CreatedBy string     `json:"created_by,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 	// Credentials lists the names of the credential fields stored for the
 	// app ("<need>.<field>"), never their values.
 	Credentials []string `json:"credentials"`
@@ -377,6 +389,21 @@ type AppWire struct {
 	// Port is the giving app's main port, which this app may reach; the
 	// gateway fills it in on every answer.
 	Port int `json:"port,omitempty"`
+}
+
+// AppAsleep is the gateway's record of a sleeping app (gateway/sleep.go):
+// what it stopped and how to start it again.
+type AppAsleep struct {
+	// Phase is "sleeping" (stopped, its addresses answered by the
+	// gateway) or "waking" (started again after a request; its addresses
+	// go back to it once it is ready).
+	Phase string `json:"phase"`
+	// Since is when it went to sleep; WakeStarted when the wake began.
+	Since       time.Time `json:"since"`
+	WakeStarted time.Time `json:"wake_started,omitzero"`
+	// Replicas are its workloads' replicas before it slept, by
+	// "Kind/name": what a wake scales them back to.
+	Replicas map[string]int32 `json:"replicas"`
 }
 
 // AppDependency is one recipe the app requires, and how it is met: a

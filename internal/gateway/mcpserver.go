@@ -67,6 +67,12 @@ func (g *Gateway) Handler() http.Handler {
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
 	return trace(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An app's address that reaches the gateway is the waker's: the
+		// app sleeps (sleep.go). It never reaches the API.
+		if e, ok := g.wakerFor(hostOnly(r.Host)); ok {
+			g.serveWaker(w, r, e)
+			return
+		}
 		if setupHost != "" && hostOnly(r.Host) == setupHost {
 			g.serveSetup(w, r, setupHost)
 			return

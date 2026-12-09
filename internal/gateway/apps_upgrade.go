@@ -114,8 +114,9 @@ func sameVersion(a, b string) bool {
 }
 
 // upgradeStates are the states an app may be upgraded from: on the box,
-// running, waiting for its setup, or failed (an upgrade may be the fix).
-var upgradeStates = map[string]bool{"running": true, "needs-setup": true, "failed": true}
+// running, asleep (the agent starts it first), waiting for its setup, or
+// failed (an upgrade may be the fix).
+var upgradeStates = map[string]bool{"running": true, "sleeping": true, "needs-setup": true, "failed": true}
 
 // UpgradeApp queues the upgrade of app id to the revision of its recipe
 // built into this gateway; see the top of this file. The record moves to

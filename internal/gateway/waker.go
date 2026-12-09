@@ -1,0 +1,178 @@
+package gateway
+
+// The waker: what a visitor of a sleeping app reaches. While an app sleeps
+// or wakes, the waker Ingress routes its addresses to the gateway
+// (sleep.go), and every request on one of them comes here, never to the
+// gateway's API. It only ever:
+//
+//   - starts the app's wake (any request but HEAD and OPTIONS; wakes are
+//     rate limited across apps, and a waking app is not started twice);
+//   - answers 503 with Retry-After: a short page that reloads itself for
+//     a browser's GET, a plain sentence for anything else.
+//
+// It reads nothing from the request but its method, its host and its
+// Accept header, proxies nothing, and names nothing but the app of that
+// host: never another app, a state or an error.
+
+import (
+	"context"
+	"html"
+	"net/http"
+	"strings"
+
+	"golang.org/x/time/rate"
+)
+
+// The waker's limits.
+const (
+	// wakerVisitsPerMin is how many answers one address gets a minute.
+	wakerVisitsPerMin = 120
+	// wakerMaxTracked caps the addresses tracked for wakerVisitsPerMin.
+	wakerMaxTracked = 4096
+	// wakerRetryAfter is the Retry-After of every answer, in seconds, and
+	// how often the page reloads itself.
+	wakerRetryAfter = "5"
+)
+
+// wakerEntry is an app host in the waker's table.
+type wakerEntry struct {
+	ID, Name string
+	// State is the app's state: the waker starts a sleeping app only.
+	State  string
+	Asleep bool
+}
+
+// refreshWakerTable rebuilds the host table from the records: every host
+// of every app on the box, so a request for an app's host that reaches
+// the gateway (the waker's Ingress lets go a moment after the app is
+// ready) is answered by the waker and never by the API.
+func (g *Gateway) refreshWakerTable() {
+	apps, err := g.store.ListApps()
+	if err != nil {
+		return
+	}
+	t := map[string]wakerEntry{}
+	for _, a := range apps {
+		if a.State == "new" || a.State == "removed" {
+			continue
+		}
+		for _, h := range a.Hosts {
+			t[strings.ToLower(h)] = wakerEntry{ID: a.ID, Name: a.Name, State: a.State, Asleep: a.Asleep != nil && a.State == "sleeping"}
+		}
+	}
+	g.sleep.table.Store(&t)
+}
+
+// wakerFor finds the app a host belongs to, while sleeping is on.
+func (g *Gateway) wakerFor(host string) (wakerEntry, bool) {
+	t := g.sleep.table.Load()
+	if t == nil {
+		return wakerEntry{}, false
+	}
+	e, ok := (*t)[host]
+	return e, ok
+}
+
+// visitorLimiter is the address's limiter. When too many addresses are
+// tracked, full ones are dropped; if that frees nothing, an address not
+// tracked yet is held back.
+func (g *Gateway) visitorLimiter(addr string) *rate.Limiter {
+	s := &g.sleep
+	s.vmu.Lock()
+	defer s.vmu.Unlock()
+	if s.visitors == nil {
+		s.visitors = map[string]*rate.Limiter{}
+	}
+	if lim, ok := s.visitors[addr]; ok {
+		return lim
+	}
+	if len(s.visitors) >= wakerMaxTracked {
+		for a, lim := range s.visitors {
+			if lim.Tokens() >= wakerVisitsPerMin {
+				delete(s.visitors, a)
+			}
+		}
+		if len(s.visitors) >= wakerMaxTracked {
+			return rate.NewLimiter(0, 0)
+		}
+	}
+	lim := rate.NewLimiter(rate.Limit(float64(wakerVisitsPerMin)/60), wakerVisitsPerMin)
+	s.visitors[addr] = lim
+	return lim
+}
+
+// wakerHeaders are set on every answer of the waker.
+func wakerHeaders(w http.ResponseWriter) {
+	setupHeaders(w)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	w.Header().Set("X-Frame-Options", "DENY")
+}
+
+// serveWaker answers one request for app host e.
+func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntry) {
+	wakerHeaders(w)
+	if !g.visitorLimiter(clientAddr(r)).Allow() {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "Too many requests. Wait a minute and try again.", http.StatusTooManyRequests)
+		return
+	}
+	starting := e.Asleep || e.State == "running"
+	if e.Asleep && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		g.requestWake(e.ID)
+	}
+	w.Header().Set("Retry-After", wakerRetryAfter)
+	if !starting {
+		http.Error(w, e.Name+" is not available right now. Try again later.", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method != http.MethodGet || !acceptsHTML(r) {
+		http.Error(w, e.Name+" is starting. Try again in a few seconds.", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	name := html.EscapeString(e.Name)
+	_, _ = w.Write([]byte(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="` + wakerRetryAfter + `">
+<meta name="robots" content="noindex">
+<title>Starting ` + name + `…</title>
+<style>body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#1c1c1c;background:#fafaf7}main{max-width:32rem;margin:20vh auto;padding:0 1.5rem}h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:0;color:#555}</style>
+</head><body><main>
+<h1>Starting ` + name + `…</h1>
+<p>Nobody had used it for a while, so it was resting. It is starting now; this page opens it by itself in a few seconds.</p>
+</main></body></html>
+`))
+}
+
+// acceptsHTML reports whether the request is a browser's: it asks for an
+// HTML page.
+func acceptsHTML(r *http.Request) bool {
+	for _, v := range r.Header.Values("Accept") {
+		if strings.Contains(strings.ToLower(v), "text/html") {
+			return true
+		}
+	}
+	return false
+}
+
+// requestWake starts an app's wake in the background, within the limit
+// on wakes. A waking app is not counted again.
+func (g *Gateway) requestWake(id string) {
+	s := &g.sleep
+	s.mu.Lock()
+	on, watching, ctx := s.on, s.watching[id], s.ctx
+	s.mu.Unlock()
+	if !on || watching || !s.wakes.Allow() {
+		return
+	}
+	go func() {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := g.startWake(ctx, id, "a visit"); err != nil {
+			g.sleepLog().Error("wake: could not start an app after a visit", "app", id, "error", err.Error())
+		}
+	}()
+}
