@@ -65,7 +65,28 @@ func scanInstall(row rowScanner) (Install, error) {
 	}
 	in.CreatedAt = parseTS(created)
 	in.BaseVerified = verified == 1
+	if !usableBase(in.BaseDomain, in.URL) {
+		in.BaseDomain, in.BaseVerified = "", false
+	}
 	return in, nil
+}
+
+// usableBase says whether base can be a workspace's base domain: a name
+// that is not made from an IP, and neither the workspace's own domain (the
+// gateway is yard.<domain>) nor a name under it, where its apps already
+// get names and recipes.CheckExtraHost refuses <app>.<base>. Every install
+// read goes through it, so a stored base that is not usable (ordered
+// workspaces once got their own domain as base) counts as unset, without a
+// migration.
+func usableBase(base, gwURL string) bool {
+	if base == "" {
+		return true
+	}
+	if ipBasedHost(base) {
+		return false
+	}
+	own, ipBased := stackDomainOf(gwURL)
+	return ipBased || own == "" || (base != own && !strings.HasSuffix(base, "."+own))
 }
 
 // insertInstall stores a new install inside tx. It needs a team, and

@@ -759,10 +759,10 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(o.AccountID, "order_registered", "order "+o.ID+" install "+rowID)
 	if o.Slug != "" {
-		// The console made the records itself, so the base is verified.
-		if err := s.store.SetInstallBaseDomain(o.TeamID, rowID, o.Slug+"."+domain, true); err != nil {
-			panic(err)
-		}
+		// Its apps get names under <slug>.<domain>, the workspace's own
+		// domain, from the gateway itself. That is no base domain: one
+		// would give every app a second name under the own domain, which
+		// recipes.CheckExtraHost refuses, and no public app would install.
 		s.audit(o.AccountID, "workspace_named", "order "+o.ID+" as "+o.Slug)
 	}
 	w.Header().Set("Content-Type", "application/json")

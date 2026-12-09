@@ -385,7 +385,8 @@ func TestRegisterNamedWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.URL != "https://yard.acme.example.com" || in.BaseDomain != "acme.example.com" || !in.BaseVerified || in.PinIP != "203.0.113.7" {
+	// Its own domain, acme.example.com, is no base domain.
+	if in.URL != "https://yard.acme.example.com" || in.BaseDomain != "" || in.BaseVerified || in.PinIP != "203.0.113.7" {
 		t.Fatalf("install: %+v", in)
 	}
 	if n := e.auditCount("workspace_named", "order "+id+" as acme"); n != 1 {
@@ -644,5 +645,52 @@ func TestOrphanDropletKeptWhileItsOrderHasRecords(t *testing.T) {
 	e.sweep() // past the retention time
 	if e.do.dropletCount() != 1 || len(e.do.deletedTags) != 0 {
 		t.Fatal("an orphan droplet was deleted while its order still has DNS records")
+	}
+}
+
+// A freshly ordered, named workspace installs a public app: its own domain
+// is not a base domain that would give the app a refused second name.
+func TestOrderedWorkspaceInstallsPublicApp(t *testing.T) {
+	e, _ := newNamedEnv(t)
+	e.srv.checkOrderGateway = func(ctx context.Context, _, key string, _ netip.Addr) (string, *checkProblem) {
+		return checkGatewayWith(ctx, e.srv.gatewayClient(e.gw.URL(), key))
+	}
+	acct, id, tok := e.orderAcme()
+	if rec := e.register(tok, "https://yard.acme.example.com", gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	o := e.order(acct, id)
+	// Reach the fake gateway at the workspace's name, without the pin.
+	if _, err := e.store.db.Exec(`UPDATE installs SET pin_ip = '' WHERE id = ?`, o.InstallRow); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.gatewayHTTP = &http.Client{Transport: toFake{strings.TrimPrefix(e.gw.URL(), "http://")}}
+	b := e.browser("192.0.2.71")
+	b.mustSignIn("ops@example.test", "a long test password")
+	code, out := installApp(b, o.InstallRow, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}})
+	if code != http.StatusSeeOther {
+		t.Fatalf("a public app on a freshly ordered workspace: %d: %s", code, out)
+	}
+}
+
+// A workspace already stored with its own domain as its base domain, as
+// ordered workspaces once were, reads as having none; a base of the
+// team's own elsewhere, or none at all, reads as stored.
+func TestOwnDomainBaseReadsAsUnset(t *testing.T) {
+	for _, tc := range []struct {
+		base, url string
+		usable    bool
+	}{
+		{"acme.example.com", "https://yard.acme.example.com", false},
+		{"apps.acme.example.com", "https://yard.acme.example.com", false},
+		{"203.0.113.7.sslip.io", "https://yard.203.0.113.7.sslip.io", false},
+		{"apps.team.example.org", "https://yard.acme.example.com", true},
+		{"notacme.example.com", "https://yard.acme.example.com", true},
+		{"apps.team.example.org", "https://yard.203.0.113.7.sslip.io", true},
+		{"", "https://yard.acme.example.com", true},
+	} {
+		if got := usableBase(tc.base, tc.url); got != tc.usable {
+			t.Errorf("usableBase(%q, %q) = %v, want %v", tc.base, tc.url, got, tc.usable)
+		}
 	}
 }
