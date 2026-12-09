@@ -3,7 +3,7 @@
 Twenty is a customer relationship manager (CRM): one shared place for your
 team's contacts, companies and sales deals, with notes, tasks, custom
 fields, table and board views, and workflows. This recipe installs it with
-its own PostgreSQL database and job queue (`valkey`) next to it.
+a PostgreSQL database and a job queue (`valkey`) for it.
 
 ## After install
 

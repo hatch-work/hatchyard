@@ -3,7 +3,7 @@ name: temporal
 version: "1.29.7"
 revision: 3
 title: Temporal
-summary: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in its own PostgreSQL. Not reachable from the internet.
+summary: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in PostgreSQL. Not reachable from the internet.
 headline: Reliable scheduled jobs for your apps
 use_when: An app you run needs its own workflow engine to run scheduled and background jobs that survive restarts.
 tags: [workflows, scheduler, jobs, queue]

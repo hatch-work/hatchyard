@@ -2,8 +2,7 @@
 
 Ghost is a publishing platform: a fast blog with themes, members who sign
 up with their email, newsletters sent to them, and paid subscriptions if you
-want them. This recipe installs Ghost with its own MySQL database next to
-it.
+want them. This recipe installs Ghost with a MySQL database for it.
 
 ## After install
 

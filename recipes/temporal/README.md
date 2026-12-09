@@ -4,8 +4,8 @@ Temporal is an open-source workflow engine: apps hand it jobs that must run
 later, on a schedule or for a long time (send this post at 9:00, retry this
 upload for an hour), and it makes sure each one runs, even across restarts.
 This recipe is mostly installed for you, by apps that require it (Postiz);
-each app gets its own copy, in its own space, with its own PostgreSQL
-database next to it.
+each app gets a copy for itself, with a PostgreSQL database for its
+data.
 
 - It has no public address and no web page. Only the app it was installed
   with can reach it.

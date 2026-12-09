@@ -4,8 +4,8 @@ Postiz is a social media scheduler: write a post once, see how it will
 look on each network, put it on a shared calendar and let it go out on
 time. It has comments and review for teams, a library for pictures and
 videos, and can help write posts with AI. This recipe installs it with
-its own PostgreSQL database, its own queue (`valkey`) and its own workflow
-engine (`temporal`, with a second PostgreSQL for it) next to it.
+a PostgreSQL database, a queue (`valkey`) and a workflow engine
+(`temporal`) for it.
 
 ## After install
 

@@ -17,7 +17,7 @@ A social media scheduler with a shared calendar, post previews, comments, team r
 - **Postiz**: The app itself, in its own space in your workspace.
 - **PostgreSQL**: The PostgreSQL database, for apps that require one.
 - **Valkey**: An in-memory key-value store and job queue, for apps that require one.
-- **Temporal**: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in its own PostgreSQL.
+- **Temporal**: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in PostgreSQL.
 
 ## Setup
 

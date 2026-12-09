@@ -3,7 +3,7 @@
 <!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
      HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
 
-A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in its own PostgreSQL. Not reachable from the internet.
+A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in PostgreSQL. Not reachable from the internet.
 
 - Kind: App
 - Publisher: [Hatch Work](https://github.com/hatch-work/hatchyard/tree/main/recipes/temporal)

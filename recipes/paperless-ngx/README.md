@@ -2,8 +2,8 @@
 
 Paperless-ngx turns scans and PDFs into a searchable archive: it reads the
 text (OCR), keeps an archived PDF of each document, and learns to file them
-by tag, correspondent and document type. This recipe installs it with its
-own PostgreSQL database and job queue (`valkey`) next to it.
+by tag, correspondent and document type. This recipe installs it with a
+PostgreSQL database and a job queue (`valkey`) for it.
 
 ## After install
 

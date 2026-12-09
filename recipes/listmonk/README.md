@@ -3,7 +3,7 @@
 listmonk is a newsletter and mailing list manager: subscriber lists,
 sign-up forms, templates, campaigns, and open and click counts. It is one
 small program that handles lists of millions. This recipe installs it with
-its own PostgreSQL database next to it.
+a PostgreSQL database for it.
 
 ## After install
 
