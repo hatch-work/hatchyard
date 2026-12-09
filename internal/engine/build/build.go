@@ -19,7 +19,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
@@ -113,6 +112,11 @@ type Builder struct {
 // refused, failed, ran out of time or was blocked by the scan. Each Job,
 // with the Secret it owns, is deleted before Build returns.
 func (b *Builder) Build(ctx context.Context, req Request) (digest string, logs string, err error) {
+	if req.Internal {
+		// Recipes build public repositories; the stack's own Gitea is the
+		// build queue's (internal/builds), with its own checks.
+		return "", "", errors.New("the engine builds public repositories only")
+	}
 	r, err := Validate(req)
 	if err != nil {
 		return "", "", err
@@ -220,23 +224,13 @@ func (b *Builder) outcome(failed bool, reason string, err error, timeout time.Du
 func (b *Builder) run(ctx context.Context, job *batchv1.Job, registryToken, gitToken string, timeout time.Duration) (pod *corev1.Pod, failed bool, reason string, err error) {
 	wctx, cancel := context.WithTimeout(ctx, timeout+startGrace)
 	defer cancel()
-	jobs := b.Client.BatchV1().Jobs(Namespace)
-	created, err := jobs.Create(wctx, job, metav1.CreateOptions{FieldManager: fieldManager})
-	if err != nil {
-		return nil, false, "", fmt.Errorf("could not create Job %s: %w", job.Name, err)
-	}
 	defer func() {
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer ccancel()
-		bg := metav1.DeletePropagationBackground
-		_ = jobs.Delete(cctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &bg})
+		_ = DeleteJob(cctx, b.Client, job.Name)
 	}()
-	if _, err := b.Client.CoreV1().Secrets(Namespace).Create(wctx, CredsSecret(created, registryToken, gitToken), metav1.CreateOptions{FieldManager: fieldManager}); err != nil {
-		return nil, false, "", fmt.Errorf("could not store the credentials of Job %s: %w", job.Name, err)
-	}
-	patch := []byte(`{"spec":{"suspend":false}}`)
-	if _, err := jobs.Patch(wctx, job.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
-		return nil, false, "", fmt.Errorf("could not start Job %s: %w", job.Name, err)
+	if err := StartJob(wctx, b.Client, job, registryToken, gitToken); err != nil {
+		return nil, false, "", err
 	}
 	failed, reason, err = b.wait(wctx, job.Name)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -538,18 +532,7 @@ func NewBuilder(ctx context.Context, c kubernetes.Interface, tokens Tokens, bloc
 
 // pod is the Job's pod: the newest one with its label.
 func (b *Builder) pod(ctx context.Context, name string) (*corev1.Pod, error) {
-	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-	defer cancel()
-	list, err := b.Client.CoreV1().Pods(Namespace).List(ctx, metav1.ListOptions{LabelSelector: labelBuild + "=" + name})
-	if err != nil {
-		return nil, err
-	}
-	if len(list.Items) == 0 {
-		return nil, errors.New("the Job made no pod")
-	}
-	pods := list.Items
-	sort.Slice(pods, func(i, j int) bool { return pods[j].CreationTimestamp.Before(&pods[i].CreationTimestamp) })
-	return &pods[0], nil
+	return JobPod(ctx, b.Client, name)
 }
 
 // logs is the tail of the named containers' logs.

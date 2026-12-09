@@ -62,6 +62,34 @@ type Request struct {
 	// The recipe's URL is untrusted, so a token is used only when Repo's
 	// host is this host; otherwise the build is refused.
 	GitTokenHost string
+	// Internal says Repo is a repository of the stack's own Gitea, cloned
+	// inside the cluster: GiteaCloneBase/<org>/<repo>.git, over plain http
+	// (the traffic stays on the machine, as the registry's does). The pod
+	// gets the label that NetworkPolicy GiteaPolicyName opens Gitea's port
+	// to. The gateway's build queue sets it; recipes never can.
+	Internal bool
+	// GitUser is the user name sent with GitToken; "" is x-access-token.
+	GitUser string
+}
+
+// GiteaCloneBase is the stack's Gitea inside the cluster (the gitea
+// building block's Service gitea-http in namespace gitea).
+const GiteaCloneBase = "http://gitea-http.gitea.svc.cluster.local:3000"
+
+// giteaRepoRe is <org>/<repo>.git as Gitea names them.
+var giteaRepoRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.git$`)
+
+// gitUserRe is a git user name sent with a token.
+var gitUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,38}$`)
+
+// checkInternalRepo accepts GiteaCloneBase/<org>/<repo>.git and nothing
+// else.
+func checkInternalRepo(raw string) error {
+	rest, ok := strings.CutPrefix(raw, GiteaCloneBase+"/")
+	if !ok || !giteaRepoRe.MatchString(rest) || strings.Contains(rest, "..") {
+		return fmt.Errorf("repo %q is not a repository of this stack's Gitea", raw)
+	}
+	return nil
 }
 
 var (
@@ -89,8 +117,15 @@ var internalSuffixes = []string{
 // Validate checks r and returns it with its defaults filled in. Every error
 // names the field and says what to change.
 func Validate(r Request) (Request, error) {
-	if err := checkRepo(r.Repo); err != nil {
+	check := checkRepo
+	if r.Internal {
+		check = checkInternalRepo
+	}
+	if err := check(r.Repo); err != nil {
 		return r, err
+	}
+	if r.GitUser != "" && !gitUserRe.MatchString(r.GitUser) {
+		return r, errors.New("the git user name has characters a user name cannot have")
 	}
 	if !refRe.MatchString(r.Ref) {
 		return r, fmt.Errorf("ref %q is not a commit: give the full 40-character commit id, not a branch or tag", r.Ref)

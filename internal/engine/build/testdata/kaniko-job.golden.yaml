@@ -94,6 +94,29 @@ spec:
   - Ingress
   - Egress
 ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: build-gitea
+  namespace: hatchyard-build
+spec:
+  egress:
+  - ports:
+    - port: 3000
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gitea
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: gitea
+  podSelector:
+    matchLabels:
+      hatchyard.dev/git: gitea
+  policyTypes:
+  - Egress
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -169,6 +192,7 @@ spec:
           export HOME=/tmp
           git config --global protocol.allow never
           git config --global protocol.https.allow always
+          if [ "${ALLOW_HTTP:-}" = 1 ]; then git config --global protocol.http.allow always; fi
           git config --global core.symlinks false
           git config --global init.defaultBranch main
           git config --global advice.detachedHead false
@@ -278,6 +302,197 @@ spec:
           - key: token
             path: token
           secretName: build-0123456789ab-creds
+  ttlSecondsAfterFinished: 600
+status: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    hatchyard.dev/build: qb-7-build-1
+    hatchyard.dev/role: image-build
+  name: qb-7-build-1
+  namespace: hatchyard-build
+spec:
+  activeDeadlineSeconds: 1200
+  backoffLimit: 0
+  suspend: true
+  template:
+    metadata:
+      labels:
+        hatchyard.dev/build: qb-7-build-1
+        hatchyard.dev/git: gitea
+        hatchyard.dev/role: image-build
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --context=dir:///workspace/src
+        - --dockerfile=/workspace/src/Dockerfile
+        - --destination=registry.registry.svc.cluster.local:5000/yard/site:2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812
+        - --digest-file=/dev/termination-log
+        - --insecure-registry=registry.registry.svc.cluster.local:5000
+        - --label=org.opencontainers.image.source=http://gitea-http.gitea.svc.cluster.local:3000/yard/site.git
+        - --label=org.opencontainers.image.revision=2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812
+        - --push-retry=2
+        - --image-fs-extract-retry=2
+        - --verbosity=info
+        env:
+        - name: DOCKER_CONFIG
+          value: /kaniko/.docker
+        image: gcr.io/kaniko-project/executor:v1.23.2@sha256:9e69fd4330ec887829c780f5126dd80edc663df6def362cd22e79bcdf00ac53f
+        name: kaniko
+        resources:
+          limits:
+            cpu: "2"
+            ephemeral-storage: 10Gi
+            memory: 3Gi
+          requests:
+            cpu: 500m
+            ephemeral-storage: 2Gi
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - CHOWN
+            - DAC_OVERRIDE
+            - FOWNER
+            - SETUID
+            - SETGID
+            drop:
+            - ALL
+          privileged: false
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /workspace
+          name: workspace
+        - mountPath: /kaniko/.docker
+          name: docker-config
+          readOnly: true
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+          export HOME=/tmp
+          git config --global protocol.allow never
+          git config --global protocol.https.allow always
+          if [ "${ALLOW_HTTP:-}" = 1 ]; then git config --global protocol.http.allow always; fi
+          git config --global core.symlinks false
+          git config --global init.defaultBranch main
+          git config --global advice.detachedHead false
+          if [ -e "$TOKEN_FILE" ]; then
+            if ! token=$(cat "$TOKEN_FILE"); then
+              echo "the git token is mounted but cannot be read" >&2
+              exit 1
+            fi
+            if [ -z "$token" ]; then
+              echo "the git token is empty" >&2
+              exit 1
+            fi
+            basic=$(printf '%s:%s' "$GIT_USER" "$token" | base64 | tr -d '\n')
+            unset token
+            export GIT_CONFIG_COUNT=2
+            export GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $basic"
+            # The header goes to the repository's host only: no redirects.
+            export GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false
+          fi
+          git init -q "$SRC"
+          cd "$SRC"
+          git remote add origin "$REPO_URL"
+          git fetch -q --depth 1 --no-tags origin "$REF"
+          git checkout -q FETCH_HEAD
+          got=$(git rev-parse HEAD)
+          if [ "$got" != "$REF" ]; then
+            echo "the repository gave commit $got, not $REF" >&2
+            exit 1
+          fi
+          rm -rf .git
+          ctx=$(realpath "$SRC/$CONTEXT_DIR")
+          df=$(realpath "$SRC/$DOCKERFILE")
+          case "$ctx/" in "$SRC"/*) ;; *) echo "the build context is outside the repository" >&2; exit 1 ;; esac
+          case "$df" in "$SRC"/*) ;; *) echo "the Dockerfile is outside the repository" >&2; exit 1 ;; esac
+          if [ ! -d "$ctx" ]; then echo "the build context $CONTEXT_DIR is not a directory in the commit" >&2; exit 1; fi
+          if [ ! -f "$df" ]; then echo "the Dockerfile $DOCKERFILE is not a file in the commit" >&2; exit 1; fi
+          echo "checked out $REF"
+        env:
+        - name: REPO_URL
+          value: http://gitea-http.gitea.svc.cluster.local:3000/yard/site.git
+        - name: REF
+          value: 2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812
+        - name: CONTEXT_DIR
+          value: .
+        - name: DOCKERFILE
+          value: Dockerfile
+        - name: SRC
+          value: /workspace/src
+        - name: TOKEN_FILE
+          value: /git-token/token
+        - name: GIT_USER
+          value: hatchyard-deploy
+        - name: GIT_TERMINAL_PROMPT
+          value: "0"
+        - name: ALLOW_HTTP
+          value: "1"
+        image: alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7
+        name: clone
+        resources:
+          limits:
+            cpu: "1"
+            ephemeral-storage: 1Gi
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            ephemeral-storage: 256Mi
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsGroup: 65532
+          runAsNonRoot: true
+          runAsUser: 65532
+        volumeMounts:
+        - mountPath: /workspace
+          name: workspace
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /git-token
+          name: git-token
+          readOnly: true
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 10
+      volumes:
+      - emptyDir:
+          sizeLimit: 4Gi
+        name: workspace
+      - emptyDir:
+          sizeLimit: 64Mi
+        name: tmp
+      - name: docker-config
+        secret:
+          defaultMode: 256
+          items:
+          - key: config.json
+            path: config.json
+          secretName: qb-7-build-1-creds
+      - name: git-token
+        secret:
+          defaultMode: 288
+          items:
+          - key: token
+            path: token
+          secretName: qb-7-build-1-creds
   ttlSecondsAfterFinished: 600
 status: {}
 ---

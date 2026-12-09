@@ -21,9 +21,20 @@ const (
 	// Namespace is where every build and scan runs. It holds no standing
 	// credential: each build's short-lived registry token and git token
 	// live in a Secret owned by its Job.
-	Namespace = "hatchyard-build"
-	// NetworkPolicyName is the build namespace's one NetworkPolicy.
+	Namespace = cluster.BuildNamespace
+	// NetworkPolicyName is the build namespace's NetworkPolicy for every
+	// pod in it.
 	NetworkPolicyName = "build-egress"
+	// GiteaPolicyName is the NetworkPolicy that also lets a build of the
+	// stack's own Gitea (label LabelGit: gitea) reach Gitea's web port.
+	GiteaPolicyName = "build-gitea"
+	// LabelGit marks a pod that clones from the stack's Gitea. Only Job
+	// sets it, for a Request with Internal.
+	LabelGit = "hatchyard.dev/git"
+	// giteaNamespace and giteaPort are where the gitea building block's
+	// web server listens (Service gitea-http, port 3000).
+	giteaNamespace = "gitea"
+	giteaPort      = 3000
 	// QuotaName is the build namespace's ResourceQuota.
 	QuotaName = "builds"
 
@@ -75,12 +86,16 @@ var KanikoCaps = []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID"
 // context and Dockerfile are inside the checkout. Every input comes from the
 // environment, never from the script text. Symlinks are checked out as
 // plain files, so no path in the repository can point out of it, and only
-// https is allowed as a git transport. A token that is mounted but cannot be
-// read stops the clone with a plain message.
+// https is allowed as a git transport, except that a build of the stack's
+// own Gitea (ALLOW_HTTP=1, set only by Job for an Internal request, whose
+// URL Validate pinned to GiteaCloneBase) may use plain http inside the
+// cluster. A token that is mounted but cannot be read stops the clone with
+// a plain message.
 const cloneScript = `set -eu
 export HOME=/tmp
 git config --global protocol.allow never
 git config --global protocol.https.allow always
+if [ "${ALLOW_HTTP:-}" = 1 ]; then git config --global protocol.http.allow always; fi
 git config --global core.symlinks false
 git config --global init.defaultBranch main
 git config --global advice.detachedHead false
@@ -121,15 +136,31 @@ echo "checked out $REF"
 `
 
 // NamespaceObject is the build namespace: pod security baseline enforced.
-func NamespaceObject() *corev1.Namespace {
-	return &corev1.Namespace{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: Namespace,
-			Labels: map[string]string{
-				"pod-security.kubernetes.io/enforce": "baseline",
-				"app.kubernetes.io/managed-by":       "hatchyard",
-			},
+func NamespaceObject() *corev1.Namespace { return cluster.BuildNamespaceObject() }
+
+// GiteaNetworkPolicy adds one way out for the pods of builds of the stack's
+// own Gitea (label LabelGit: gitea): Gitea's web port, in namespace gitea.
+// NetworkPolicies add up, so these pods keep everything NetworkPolicy
+// gives and nothing else. The label is on the pod, so kaniko's RUN steps
+// can reach that port too: Gitea's web server, which the internet reaches
+// at its public name anyway. The git token is mounted in the clone
+// container only.
+func GiteaNetworkPolicy() *networkingv1.NetworkPolicy {
+	tcp := corev1.ProtocolTCP
+	port := intstr.FromInt32(giteaPort)
+	return &networkingv1.NetworkPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+		ObjectMeta: metav1.ObjectMeta{Name: GiteaPolicyName, Namespace: Namespace},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{LabelGit: "gitea"}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": giteaNamespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "gitea"}},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},
+			}},
 		},
 	}
 }
@@ -303,6 +334,7 @@ func jobFor(name, role string, deadline int64, spec corev1.PodSpec) *batchv1.Job
 	ttl := int32(600)
 	t := true
 	labels := map[string]string{labelRole: role, labelBuild: name}
+	podLabels := map[string]string{labelRole: role, labelBuild: name}
 	return &batchv1.Job{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace, Labels: labels},
@@ -311,7 +343,7 @@ func jobFor(name, role string, deadline int64, spec corev1.PodSpec) *batchv1.Job
 			BackoffLimit:            &zero,
 			ActiveDeadlineSeconds:   &deadline,
 			TTLSecondsAfterFinished: &ttl,
-			Template:                corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: spec},
+			Template:                corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels}, Spec: spec},
 		},
 	}
 }
@@ -365,20 +397,28 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 		volumes = append(volumes, credsVolume("git-token", build, keyGitToken, "token", 0o440))
 	}
 
+	user := gitUser
+	if r.GitUser != "" {
+		user = r.GitUser
+	}
+	env := []corev1.EnvVar{
+		{Name: "REPO_URL", Value: r.Repo},
+		{Name: "REF", Value: r.Ref},
+		{Name: "CONTEXT_DIR", Value: r.ContextDir},
+		{Name: "DOCKERFILE", Value: r.Dockerfile},
+		{Name: "SRC", Value: srcDir},
+		{Name: "TOKEN_FILE", Value: tokenFile},
+		{Name: "GIT_USER", Value: user},
+		{Name: "GIT_TERMINAL_PROMPT", Value: "0"},
+	}
+	if r.Internal {
+		env = append(env, corev1.EnvVar{Name: "ALLOW_HTTP", Value: "1"})
+	}
 	clone := corev1.Container{
-		Name:    "clone",
-		Image:   GitImage,
-		Command: []string{"/bin/sh", "-c", cloneScript},
-		Env: []corev1.EnvVar{
-			{Name: "REPO_URL", Value: r.Repo},
-			{Name: "REF", Value: r.Ref},
-			{Name: "CONTEXT_DIR", Value: r.ContextDir},
-			{Name: "DOCKERFILE", Value: r.Dockerfile},
-			{Name: "SRC", Value: srcDir},
-			{Name: "TOKEN_FILE", Value: tokenFile},
-			{Name: "GIT_USER", Value: gitUser},
-			{Name: "GIT_TERMINAL_PROMPT", Value: "0"},
-		},
+		Name:            "clone",
+		Image:           GitImage,
+		Command:         []string{"/bin/sh", "-c", cloneScript},
+		Env:             env,
 		SecurityContext: nonRoot(),
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: q("100m"), corev1.ResourceMemory: q("128Mi"), corev1.ResourceEphemeralStorage: q("256Mi")},
@@ -427,7 +467,11 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 	spec.InitContainers = []corev1.Container{clone}
 	spec.Containers = []corev1.Container{kaniko}
 	spec.Volumes = volumes
-	return jobFor(build, roleBuild, int64(r.Timeout.Seconds()), spec)
+	job := jobFor(build, roleBuild, int64(r.Timeout.Seconds()), spec)
+	if r.Internal {
+		job.Spec.Template.Labels[LabelGit] = "gitea"
+	}
+	return job
 }
 
 // Severities is what trivy reports for a block_on policy value.

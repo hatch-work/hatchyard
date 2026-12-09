@@ -49,8 +49,20 @@ func renderGolden(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	scan := ScanJob("scan-0123456789ab", "registry.registry.svc.cluster.local:5000/team-a/linkding@sha256:"+strings.Repeat("0f", 32), "critical", 900)
+	internal, err := Validate(Request{
+		Repo:         GiteaCloneBase + "/yard/site.git",
+		Ref:          "2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812",
+		Image:        "registry.registry.svc.cluster.local:5000/yard/site:2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812",
+		GitToken:     "gitea_example",
+		GitTokenHost: "gitea-http.gitea.svc.cluster.local",
+		GitUser:      "hatchyard-deploy",
+		Internal:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	for i, obj := range []any{NamespaceObject(), Quota(), np, Job(goldenRequest(t), "build-0123456789ab", true), scan} {
+	for i, obj := range []any{NamespaceObject(), Quota(), np, GiteaNetworkPolicy(), Job(goldenRequest(t), "build-0123456789ab", true), Job(internal, "qb-7-build-1", true), scan} {
 		b, err := sigsyaml.Marshal(obj)
 		if err != nil {
 			t.Fatal(err)

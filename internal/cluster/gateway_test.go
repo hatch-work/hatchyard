@@ -295,6 +295,59 @@ func TestGatewayManifestsLeastPrivilege(t *testing.T) {
 	}
 }
 
+// The build queue's rights are a Role in the build namespace only, with
+// exactly these verbs: no Secret reads, no policy writes, nothing elsewhere.
+func TestGatewayManifestsBuildRoleLeastPrivilege(t *testing.T) {
+	docs, order := gatewayDocs(t, testGatewayOpts())
+	if order[0] != "Namespace/hatchyard" || order[1] != "Namespace/hatchyard-build" {
+		t.Fatalf("the namespaces must come first: %v", order[:2])
+	}
+	var ns corev1.Namespace
+	decodeDoc(t, docs, "Namespace/hatchyard-build", &ns)
+	if ns.Labels["pod-security.kubernetes.io/enforce"] != "baseline" {
+		t.Fatalf("build namespace labels %v", ns.Labels)
+	}
+	var role rbacv1.Role
+	decodeDoc(t, docs, "Role/hatchyard-gateway-builds", &role)
+	if role.Namespace != BuildNamespace {
+		t.Fatalf("the build role is in %q", role.Namespace)
+	}
+	got := map[string]bool{}
+	for _, r := range role.Rules {
+		if len(r.NonResourceURLs) > 0 || len(r.ResourceNames) > 0 {
+			t.Fatalf("unexpected rule %+v", r)
+		}
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				for _, v := range r.Verbs {
+					got[g+"|"+res+"|"+v] = true
+				}
+			}
+		}
+	}
+	want := map[string]bool{
+		"batch|jobs|create": true, "batch|jobs|get": true, "batch|jobs|list": true, "batch|jobs|patch": true, "batch|jobs|delete": true,
+		"|secrets|create": true, "|pods|get": true, "|pods|list": true, "|pods/log|get": true,
+		"networking.k8s.io|networkpolicies|get": true, "|resourcequotas|get": true,
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("missing %s", k)
+		}
+	}
+	for k := range got {
+		if !want[k] {
+			t.Errorf("extra permission %s", k)
+		}
+	}
+	var rb rbacv1.RoleBinding
+	decodeDoc(t, docs, "RoleBinding/hatchyard-gateway-builds", &rb)
+	if rb.Namespace != BuildNamespace || rb.RoleRef.Kind != "Role" || len(rb.Subjects) != 1 ||
+		rb.Subjects[0].Name != "hatchyard-gateway" || rb.Subjects[0].Namespace != "hatchyard" {
+		t.Fatalf("binding %+v", rb)
+	}
+}
+
 func TestGatewayManifestsRejectsBadInput(t *testing.T) {
 	cases := map[string]func(*GatewayOpts){
 		"bad domain":  func(o *GatewayOpts) { o.Domain = "example.com\nkind: Secret" },

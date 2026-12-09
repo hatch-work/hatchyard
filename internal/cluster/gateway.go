@@ -98,7 +98,17 @@ func objMeta(name, ns string) metav1.ObjectMeta {
 
 func ptr[T any](v T) *T { return &v }
 
-// gatewayObjects builds the gateway's objects, the Namespace first.
+// gatewayNamespaces is how many of gatewayObjects' first objects are
+// namespaces, applied before the rest: the gateway's own, and in domain
+// mode the build namespace, where the build queue's Role is.
+func gatewayNamespaces(o GatewayOpts) int {
+	if o.IP != "" {
+		return 1
+	}
+	return 2
+}
+
+// gatewayObjects builds the gateway's objects, the Namespaces first.
 func gatewayObjects(o GatewayOpts) ([]any, error) {
 	ipMode := o.IP != ""
 	if ipMode {
@@ -336,6 +346,8 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 				}},
 			},
 		}
+		// IP mode has no building blocks yet, so no build queue: no build
+		// namespace and no rights there.
 		objs := []any{ns, sa, role, binding, pvc, cm, dep, svc, policy}
 		return append(objs, portsObjects(o.Image, config.BindIP(config.ModeIP, o.IP, o.Listen))...), nil
 	}
@@ -370,7 +382,8 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		},
 	}
 
-	return []any{ns, sa, role, binding, pvc, cm, dep, svc, ing}, nil
+	objs := append([]any{ns, BuildNamespaceObject(), sa, role, binding}, gatewayBuildObjects()...)
+	return append(objs, pvc, cm, dep, svc, ing), nil
 }
 
 // marshalDocs writes objs as one multi-document YAML stream.
@@ -388,8 +401,9 @@ func marshalDocs(objs []any) ([]byte, error) {
 }
 
 // GatewayManifests returns the gateway's objects as multi-document YAML:
-// the namespace hatchyard (pod security "restricted"), its service account
-// and cluster role, the data volume, the policy, the Deployment, the
+// the namespace hatchyard (pod security "restricted"), the build namespace
+// (baseline) with the gateway's build Role there, its service account and
+// cluster role, the data volume, the policy, the Deployment, the
 // Service, and the Ingress for yard.<domain> and hatchyard-setup.<domain>.
 func GatewayManifests(o GatewayOpts) ([]byte, error) {
 	objs, err := gatewayObjects(o)
@@ -415,11 +429,11 @@ func EnsureGateway(ctx context.Context, k *Kube, o GatewayOpts) (operatorKey str
 	if err != nil {
 		return "", false, err
 	}
-	nsDoc, err := marshalDocs(objs[:1])
+	nsDoc, err := marshalDocs(objs[:gatewayNamespaces(o)])
 	if err != nil {
 		return "", false, err
 	}
-	rest, err := marshalDocs(objs[1:])
+	rest, err := marshalDocs(objs[gatewayNamespaces(o):])
 	if err != nil {
 		return "", false, err
 	}

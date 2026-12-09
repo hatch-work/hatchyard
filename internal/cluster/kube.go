@@ -85,6 +85,10 @@ type Kube struct {
 	podStream func(ctx context.Context, ns, pod string, port int) (io.ReadWriteCloser, error)
 }
 
+// Clientset is the connection's typed client, for packages that build
+// their objects in Go (internal/engine/build.Prepare).
+func (k *Kube) Clientset() kubernetes.Interface { return k.typed }
+
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
 	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second,
 		kindWait: helmKindWait, restartWait: traefikRestartWait, rolloutWait: traefikRolloutWait}
