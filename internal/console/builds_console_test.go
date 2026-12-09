@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -131,5 +132,69 @@ func TestTemplateBuildFollowsTheBuildQueue(t *testing.T) {
 	}
 	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "live at https://guests.example.com") {
 		t.Fatalf("after retry: %s", page)
+	}
+}
+
+// The overview reads builds from the gateway's build queue, and falls back
+// to Jenkins only where Jenkins is installed and the queue has nothing.
+func TestOverviewReadsTheBuildQueue(t *testing.T) {
+	gitea, argocd := toolBundles()[0], toolBundles()[2]
+	jenkins := toolBundles()[1]
+	queue := gateway.Bundle{Name: "builds", Revision: 1, Scopes: map[string][]string{"read": {"builds.list"}, "build": {"builds.start"}}}
+	for _, tc := range []struct {
+		name    string
+		bundles []gateway.Bundle
+		list    string // "full", "empty" or "" (no builds.list tool)
+		jenkins bool   // jenkins.builds_list answers
+		grants  string
+		today   string
+	}{
+		// The queue: api's commit b failed, a docs build passed, api's
+		// newest build runs; web's blocked scan counts as failed.
+		{"queue", []gateway.Bundle{gitea, argocd, queue}, "full", false, "observer,gitea:read,argocd:read,builds:read", "Today: 1 passed, 2 failed or blocked"},
+		{"queue empty, Jenkins", []gateway.Bundle{gitea, jenkins, argocd, queue}, "empty", true, "observer,gitea:read,jenkins:read,argocd:read,builds:read", "Today: 0 passed, 2 failed or blocked"},
+		{"no builds.list, Jenkins", []gateway.Bundle{gitea, jenkins, argocd, queue}, "", true, "observer,gitea:read,jenkins:read,argocd:read,builds:read", "Today: 0 passed, 2 failed or blocked"},
+		// Neither: the scans alone, and no note that builds are missing.
+		{"neither", []gateway.Bundle{gitea, argocd}, "", false, "observer,gitea:read,argocd:read", "Today: 1 passed, 1 failed or blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newInstallEnv(t)
+			now := e.clock.Now()
+			g := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", now)
+			g.bundles = tc.bundles
+			tools := stackTools("alpha", now)
+			if !tc.jenkins {
+				delete(tools, "jenkins.builds_list")
+			}
+			switch tc.list {
+			case "full":
+				tools["builds.list"] = func(map[string]any) any {
+					return map[string]any{"builds": []map[string]any{
+						{"id": 9, "repo": "yard/alpha-api", "commit": strings.Repeat("e", 40), "state": "running", "phase": "build", "created_at": now.Add(-time.Minute)},
+						{"id": 8, "repo": "yard/alpha-docs", "commit": strings.Repeat("9", 40), "state": "succeeded", "created_at": now.Add(-80 * time.Minute), "finished_at": now.Add(-75 * time.Minute)},
+						{"id": 7, "repo": "yard/alpha-api", "commit": strings.Repeat("b", 40), "state": "failed", "created_at": now.Add(-95 * time.Minute), "finished_at": now.Add(-90 * time.Minute)},
+						{"id": 6, "repo": "yard/alpha-api", "commit": strings.Repeat("f", 40), "state": "cancelled", "created_at": now.Add(-100 * time.Minute), "finished_at": now.Add(-99 * time.Minute)},
+					}}
+				}
+			case "empty":
+				tools["builds.list"] = func(map[string]any) any { return map[string]any{"builds": []any{}} }
+			}
+			g.mcp = fakeToolsMCP(tools)
+			e.addAccount("lead@example.test", "the lead's long password", false)
+			a := e.browser("192.0.2.82")
+			a.mustSignIn("lead@example.test", "the lead's long password")
+			a.mustAddInstall("Alpha", g.URL(), gwKeyA)
+			body := a.do("GET", "/", nil).Body.String()
+			if len(g.overviewKeys) != 1 || strings.Join(g.overviewKeys[0].Grants, ",") != tc.grants {
+				t.Fatalf("overview keys %+v", g.overviewKeys)
+			}
+			if !strings.Contains(body, "<title>"+tc.today+"</title>") {
+				i := strings.Index(body, "<title>Today")
+				t.Errorf("want %q, chart says %q", tc.today, body[max(i, 0):min(max(i, 0)+80, len(body))])
+			}
+			if strings.Contains(body, "running builds") || strings.Contains(body, "Couldn&#39;t") {
+				t.Errorf("the overview says something could not be read")
+			}
+		})
 	}
 }

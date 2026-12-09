@@ -63,7 +63,15 @@ func stackFixture(t *testing.T, key, installID, prefix string, now time.Time) *f
 		{At: now.Add(-5 * time.Minute), KeyName: "console-overview-0badc0de", Tool: "gitea.org_list_repos", Status: "ok"},
 		{At: now.Add(-4 * time.Minute), KeyName: "operator", Tool: "/api/keys", Status: "ok"},
 	}
-	g.mcp = fakeToolsMCP(map[string]func(map[string]any) any{
+	g.mcp = fakeToolsMCP(stackTools(prefix, now))
+	return g
+}
+
+// stackTools are the MCP tools of stackFixture's gateway: Gitea, Jenkins
+// and ArgoCD reads.
+func stackTools(prefix string, now time.Time) map[string]func(map[string]any) any {
+	repo := "yard/" + prefix + "-web"
+	return map[string]func(map[string]any) any{
 		"gitea.org_list_repos": func(map[string]any) any {
 			return []map[string]any{
 				{"name": prefix + "-web", "full_name": repo, "updated_at": now.Add(-30 * time.Minute), "owner": map[string]any{"login": "yard"}},
@@ -96,8 +104,7 @@ func stackFixture(t *testing.T, key, installID, prefix string, now time.Time) *f
 				"resources": []map[string]any{{"kind": "Rollout", "health": map[string]any{"status": "Suspended"}}},
 			}})
 		},
-	})
-	return g
+	}
 }
 
 // The overview reads every stack with its own read-only key, survives a

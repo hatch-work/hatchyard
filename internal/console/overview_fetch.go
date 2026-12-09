@@ -23,7 +23,8 @@ import (
 // The overview reads every stack of the team. It never uses an operator key
 // to read: each install gets its own read-only key (the observer grant,
 // which opens only the audit log, scans, apps, bundles and install id, plus
-// the read scopes of Gitea, Jenkins and ArgoCD), made once with the
+// the read scopes of Gitea, Jenkins, ArgoCD and the gateway's build
+// queue, where installed), made once with the
 // operator key and kept sealed.
 const (
 	// overviewFresh is how long a stack's read is used before it is read
@@ -44,9 +45,13 @@ const (
 	overviewCalls = 60
 )
 
-// overviewTools are the bundles the overview reads through MCP, with the
-// scope its key gets on each.
+// overviewTools are the platform tools the overview reads through MCP, with
+// the scope its key gets on each.
 var overviewTools = []string{"gitea", "jenkins", "argocd"}
+
+// overviewReads are the bundles the overview key may read: the platform
+// tools, and the gateway's own build queue.
+var overviewReads = append(slices.Clone(overviewTools), "builds")
 
 // stackSnap is one stack's read, as cached. It holds nothing secret: names,
 // states, short commit ids and plain messages. Addresses that carry the
@@ -171,7 +176,7 @@ func overviewProblemOf(err error) *overviewProblem {
 // these bundles: observer, and the read scope of each tool it reads.
 func overviewGrants(bundles []gateway.Bundle) []string {
 	out := []string{gateway.ObserverGrant}
-	for _, name := range overviewTools {
+	for _, name := range overviewReads {
 		for _, b := range bundles {
 			if b.Name == name {
 				if _, ok := b.Scopes["read"]; ok {
@@ -244,7 +249,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	}
 	// The tools, through MCP with the same key.
 	has := func(b string) bool { return slices.Contains(k.Grants, b+":read") }
-	if has("gitea") || has("jenkins") || has("argocd") {
+	if has("gitea") || has("jenkins") || has("argocd") || has("builds") {
 		sess, err := s.overviewSession(ctx, in, plain)
 		if err != nil {
 			snap.Missing = append(snap.Missing, "repositories, builds and deploys")
@@ -255,10 +260,8 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 					snap.Missing = append(snap.Missing, "repositories")
 				}
 			}
-			if has("jenkins") {
-				if err := readBuilds(ctx, sess, builds, &runs); err != nil {
-					snap.Missing = append(snap.Missing, "running builds")
-				}
+			if err := readAnyBuilds(ctx, sess, has, builds, &runs); err != nil {
+				snap.Missing = append(snap.Missing, "running builds")
 			}
 			if has("argocd") {
 				if err := readDeploys(ctx, sess, snap); err != nil {
@@ -560,6 +563,87 @@ func dailyBuilds(runs []buildRun, scans []gateway.Scan, now time.Time) []snapDay
 		return out[i].Repo < out[j].Repo
 	})
 	return out
+}
+
+// readAnyBuilds reads the recent builds from the gateway's build queue
+// (builds.list). Jenkins is read instead only where it is installed and
+// the queue cannot be read or has no builds: a gateway without the queue,
+// or a server whose repositories still build in Jenkins. With neither,
+// nothing is read and that is no error.
+func readAnyBuilds(ctx context.Context, sess *mcp.ClientSession, has func(string) bool, builds map[string]*snapBuild, runs *[]buildRun) error {
+	if has("builds") {
+		n, err := readQueueBuilds(ctx, sess, builds, runs)
+		if !has("jenkins") || (err == nil && n > 0) {
+			return err
+		}
+	}
+	if has("jenkins") {
+		return readBuilds(ctx, sess, builds, runs)
+	}
+	return nil
+}
+
+// queueRepoRe is a repository name the build queue reports: org/name.
+var queueRepoRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// readQueueBuilds reads the build queue's recent builds, newest first, and
+// says how many it read. The newest build of a repository says whether it
+// is running, passed or failed; every finished build is added to runs for
+// the build chart, a cancelled one counting as neither.
+func readQueueBuilds(ctx context.Context, sess *mcp.ClientSession, builds map[string]*snapBuild, runs *[]buildRun) (int, error) {
+	var list struct {
+		Builds []struct {
+			Repo       string    `json:"repo"`
+			Commit     string    `json:"commit"`
+			State      string    `json:"state"`
+			CreatedAt  time.Time `json:"created_at"`
+			FinishedAt time.Time `json:"finished_at"`
+		} `json:"builds"`
+	}
+	if err := callTool(ctx, sess, "builds.list", map[string]any{"limit": 100}, &list); err != nil {
+		return 0, err
+	}
+	seen := map[string]bool{}
+	for _, run := range list.Builds { // newest first
+		if !queueRepoRe.MatchString(run.Repo) {
+			continue
+		}
+		at := run.FinishedAt
+		if at.IsZero() {
+			at = run.CreatedAt
+		}
+		at = at.UTC()
+		commit := shortCommit(run.Commit)
+		state := "running"
+		switch run.State {
+		case "succeeded":
+			state = "passed"
+		case "failed":
+			state = "failed"
+		case "cancelled":
+			state = "stopped"
+		}
+		if state == "passed" || state == "failed" {
+			*runs = append(*runs, buildRun{Repo: shorten(run.Repo), Commit: commit, At: at, Failed: state == "failed"})
+		}
+		if seen[run.Repo] {
+			continue
+		}
+		seen[run.Repo] = true
+		b := builds[run.Repo]
+		switch {
+		case b == nil:
+			builds[run.Repo] = &snapBuild{Repo: shorten(run.Repo), Commit: commit, At: at, State: state}
+		case strings.EqualFold(b.Commit, commit):
+			// The build of the scanned commit.
+			b.State = state
+		case at.After(b.At):
+			// A newer commit than the last scan: its build is the latest,
+			// and the old scan's counts are not about it.
+			*b = snapBuild{Repo: b.Repo, Commit: commit, At: at, State: state}
+		}
+	}
+	return len(list.Builds), nil
 }
 
 // readBuilds reads the build job's recent runs. Each run's name is
