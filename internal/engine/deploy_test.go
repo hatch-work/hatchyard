@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -459,9 +460,15 @@ func toString(d map[string]any) string {
 	walk = func(v any) {
 		switch x := v.(type) {
 		case map[string]any:
-			for k, y := range x {
+			// Sorted, so tests that look for a run of keys pass every time.
+			ks := make([]string, 0, len(x))
+			for k := range x {
+				ks = append(ks, k)
+			}
+			sort.Strings(ks)
+			for _, k := range ks {
 				b.WriteString(k + "=")
-				walk(y)
+				walk(x[k])
 			}
 		case []any:
 			for _, y := range x {
