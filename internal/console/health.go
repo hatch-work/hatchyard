@@ -59,6 +59,9 @@ type healthReport struct {
 	// install ids whose backups could not be asked.
 	NoBackups      []noBackupRow
 	backupsUnknown []string
+	// BackupsUnknown is how many hosted workspaces due a check could not be
+	// asked about their backups.
+	BackupsUnknown int
 	Errors         []obs.Record
 	// IssuesURL is HATCHYARD_SENTRY_ISSUES_URL: when set, each error links
 	// to the Sentry issues with its trace ID.
@@ -100,6 +103,7 @@ type noBackupRow struct {
 type serverProblems struct {
 	id        string // the console install id, for the sweep and links
 	installID string // the gateway's own install id, for the alert
+	teamID    int64  // the install's team: only its members may follow app links
 	Name      string
 	Email     string
 	// Open are the problems now, oldest first; Cleared those that went away
@@ -117,7 +121,7 @@ type problemRow struct {
 	id, kind, app, recipe string // for the sweep's alert
 	Label                 string // the kind in plain words
 	What                  string // the app's recipe or id, or "Whole server"
-	Link                  string // the app's page, or empty
+	Link                  string // the app's page, or empty; healthPage keeps it only for the viewer's own team
 	Since                 string // "2 hours ago"
 	Cleared               string // "1 hour ago", for a cleared problem
 	Detail                string
@@ -138,7 +142,7 @@ var problemLabels = map[string]string{
 	model.ProblemBackupFailed:  "Backup failing",
 	model.ProblemNodeMemory:    "Server memory low",
 	model.ProblemNodeDisk:      "Server disk low",
-	model.ProblemNodeNotReady:  "Server node not ready",
+	model.ProblemNodeNotReady:  "Part of the server not ready",
 	model.ProblemDataNotReady:  "Database server not ready",
 	model.ProblemBuildPlatform: "Build system problem",
 }
@@ -246,6 +250,20 @@ func (s *Server) requireSiteAdmin(h http.HandlerFunc) http.HandlerFunc {
 func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	rep := s.healthReport(r.Context(), s.now(), s.healthDeadline)
+	// An app's page is limited to its team: a site admin of another team
+	// would get "Page not found", so their rows name the app as text.
+	for i := range rep.Servers {
+		sp := &rep.Servers[i]
+		if st.member != nil && st.member.TeamID == sp.teamID {
+			continue
+		}
+		for j := range sp.Open {
+			sp.Open[j].Link = ""
+		}
+		for j := range sp.Cleared {
+			sp.Cleared[j].Link = ""
+		}
+	}
 	s.render(w, http.StatusOK, "health", page{Title: "Health", Account: st.account, CSRF: st.session.CSRF, Health: &rep})
 }
 
@@ -287,6 +305,10 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 		s.log.ErrorContext(ctx, "health: the installs could not be read", "err", err)
 	}
 	answers := make([]gatewayAnswer, len(installs))
+	due := make([]bool, len(installs))
+	for i, ai := range installs {
+		due[i] = ordered[ai.ID] && now.Sub(ai.CreatedAt) >= backupsDue
+	}
 	sem := make(chan struct{}, healthGatewayParallel)
 	var wg sync.WaitGroup
 	for i, ai := range installs {
@@ -300,8 +322,7 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 				return
 			}
 			defer func() { <-sem }()
-			checkBackups := ordered[ai.ID] && now.Sub(ai.CreatedAt) >= backupsDue
-			answers[i] = s.healthGateway(ctx, &ai.Install, now, checkBackups)
+			answers[i] = s.healthGateway(ctx, &ai.Install, now, due[i])
 		}()
 	}
 	wg.Wait()
@@ -309,7 +330,7 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 	s.health.mu.Lock()
 	for i, ai := range installs {
 		a := answers[i]
-		sp := serverProblems{id: ai.ID, installID: ai.InstallID, Name: ai.Name, Email: ai.Email, Reported: a.reported, Note: a.problemsNote}
+		sp := serverProblems{id: ai.ID, installID: ai.InstallID, teamID: ai.TeamID, Name: ai.Name, Email: ai.Email, Reported: a.reported, Note: a.problemsNote}
 		if a.problem != "" {
 			sp.Note = problemsUnreachable
 		}
@@ -325,8 +346,9 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 		switch {
 		case a.noBackups:
 			rep.NoBackups = append(rep.NoBackups, noBackupRow{id: ai.ID, installID: ai.InstallID, Name: ai.Name, Email: ai.Email, Ready: day(ai.CreatedAt)})
-		case ordered[ai.ID] && !a.backupsChecked:
+		case due[i] && !a.backupsChecked:
 			rep.backupsUnknown = append(rep.backupsUnknown, ai.ID)
+			rep.BackupsUnknown++
 		}
 		if a.problem == "" {
 			s.health.lastOK[ai.ID] = now
@@ -390,7 +412,11 @@ func (s *Server) healthGateway(report context.Context, in *Install, now time.Tim
 		out.problem = "The stored operator key could not be opened."
 		return out
 	}
-	ctx, cancel := context.WithTimeout(report, s.healthTimeout)
+	// The gateway's calls share one bound of twice healthTimeout; the first,
+	// which tells whether it answers at all, has healthTimeout of it.
+	all, cancelAll := context.WithTimeout(report, 2*s.healthTimeout)
+	defer cancelAll()
+	ctx, cancel := context.WithTimeout(all, s.healthTimeout)
 	defer cancel()
 	reqs, err := c.ListInstalls(ctx, healthRequestLimit)
 	if err != nil {
@@ -422,9 +448,7 @@ func (s *Server) healthGateway(report context.Context, in *Install, now time.Tim
 		out.reqs = append(out.reqs, row)
 	}
 
-	pctx, pcancel := context.WithTimeout(report, s.healthTimeout)
-	defer pcancel()
-	ps, err := c.Problems(pctx)
+	ps, err := c.Problems(all)
 	switch code := client.StatusCode(err); {
 	case err == nil:
 		out.problems, out.reported = ps, true
@@ -435,9 +459,7 @@ func (s *Server) healthGateway(report context.Context, in *Install, now time.Tim
 	}
 
 	if checkBackups {
-		bctx, bcancel := context.WithTimeout(report, s.healthTimeout)
-		defer bcancel()
-		if st, err := c.BackupStatus(bctx); err == nil {
+		if st, err := c.BackupStatus(all); err == nil {
 			out.backupsChecked, out.noBackups = true, !st.Configured
 		}
 	}
@@ -521,7 +543,7 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 		for _, p := range sp.Open {
 			current[serverProblemKey(sp.id, p.id)] = healthProblem{
 				"health: a server reports a lasting problem",
-				p.id,
+				sp.installID + ":" + p.id,
 				[]slog.Attr{slog.String("install_id", sp.installID), slog.String("problem_id", p.id), slog.String("kind", p.kind),
 					slog.String("app_id", p.app), slog.String("recipe", p.recipe)},
 				true,

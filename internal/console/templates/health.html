@@ -46,7 +46,8 @@
     <tr><th>Workspace</th><th>Account</th><th>Server ready</th></tr>
     {{range .NoBackups}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Ready}}</td></tr>
     {{end}}
-  </table></div>{{else}}<p class="hint">Every hosted workspace a day old has backups set up.</p>{{end}}
+  </table></div>{{end}}
+  {{if .BackupsUnknown}}<p class="hint">Could not ask {{.BackupsUnknown}} {{if eq .BackupsUnknown 1}}workspace{{else}}workspaces{{end}} about backups.</p>{{else if not .NoBackups}}<p class="hint">Every hosted workspace a day old has backups set up.</p>{{end}}
 </section>
 {{range .Servers}}<section class="card">
   <div class="card-head"><div><h2>Problems on {{.Name}}</h2><p class="card-sub">{{.Email}}. What this server's own health check found. It tries a fix first, and lists a problem only once it has lasted 15 minutes.</p></div>
@@ -58,7 +59,7 @@
     {{end}}
   </table></div>{{else if .Cleared}}<p class="hint">No open problems on this server.</p>{{else}}<p class="hint">No problems on this server.</p>{{end}}
   {{if .Cleared}}<details class="tech">
-    <summary>Cleared today ({{len .Cleared}})</summary>
+    <summary>Cleared in the last day ({{len .Cleared}})</summary>
     <div class="table-wrap"><table>
       <tr><th>Problem</th><th>App</th><th>Cleared</th><th>What the server said</th></tr>
       {{range .Cleared}}<tr><td>{{.Label}}</td><td>{{if .Link}}<a href="{{.Link}}">{{.What}}</a>{{else}}{{.What}}{{end}}</td><td class="health-when">{{.Cleared}}</td><td>{{.Detail}}</td></tr>

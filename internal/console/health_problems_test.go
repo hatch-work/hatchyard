@@ -36,10 +36,10 @@ func TestHealthProblemsShowOpenThenCleared(t *testing.T) {
 	body := a.do("GET", "/admin/health", nil).Body.String()
 	for _, want := range []string{
 		"Problems on Chat stack", "owner@example.test",
-		"App not running", "open-webui", `href="/installs/` + id + `/apps/` + app + `"`, "since 2 hours ago",
+		"App not running", "open-webui", "since 2 hours ago",
 		"chat is failed. The gateway asked the agent to apply it again.",
 		"Server disk low", "since 20 minutes ago", "node-1 reports DiskPressure.",
-		"Cleared today", "Backup failing", "the nightly backup failed twice.",
+		"Cleared in the last day", "Backup failing", "the nightly backup failed twice.",
 		"2 open",
 	} {
 		if !strings.Contains(body, want) {
@@ -52,6 +52,30 @@ func TestHealthProblemsShowOpenThenCleared(t *testing.T) {
 	if strings.Contains(body, "No problems on this server.") {
 		t.Error("a server with problems says it has none")
 	}
+	if strings.Contains(body, `href="/installs/`+id+`/apps/`) {
+		t.Error("a site admin of another team is linked to an app page they cannot open")
+	}
+}
+
+// An app link is drawn only for a workspace of the viewer's own team: the
+// app page is limited to the team, so anyone else would get "Page not found".
+func TestHealthProblemsLinkOnlyOwnTeamApps(t *testing.T) {
+	e, a, g, theirs := problemsEnv(t)
+	admin, err := e.store.AccountByEmail("admin@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := strings.Repeat("9", 32)
+	seedInstall(t, e, admin.ID, ours, "Own stack", g, gwKeyA, "")
+	const app = "812833834b85aa43f6db27bd6c55fe74"
+	g.problems = []gateway.Problem{{ID: "p-1", Kind: gateway.ProblemAppFailed, App: app, Recipe: "open-webui", Since: e.clock.Now(), Detail: "chat is failed."}}
+	body := a.do("GET", "/admin/health", nil).Body.String()
+	if !strings.Contains(body, `href="/installs/`+ours+`/apps/`+app+`"`) {
+		t.Error("the admin's own workspace has no app link")
+	}
+	if strings.Contains(body, `href="/installs/`+theirs+`/apps/`) {
+		t.Error("another team's workspace has an app link")
+	}
 }
 
 func TestHealthProblemsEveryKindHasALabel(t *testing.T) {
@@ -62,7 +86,7 @@ func TestHealthProblemsEveryKindHasALabel(t *testing.T) {
 		gateway.ProblemBackupFailed:  "Backup failing",
 		gateway.ProblemNodeMemory:    "Server memory low",
 		gateway.ProblemNodeDisk:      "Server disk low",
-		gateway.ProblemNodeNotReady:  "Server node not ready",
+		gateway.ProblemNodeNotReady:  "Part of the server not ready",
 		gateway.ProblemDataNotReady:  "Database server not ready",
 		gateway.ProblemBuildPlatform: "Build system problem",
 	}
@@ -82,8 +106,8 @@ func TestHealthProblemsEmpty(t *testing.T) {
 	if !strings.Contains(body, "No problems on this server.") {
 		t.Fatal("the Health page lacks the empty state for a server's problems")
 	}
-	if strings.Contains(body, "Cleared today") {
-		t.Error("an empty server shows a Cleared today list")
+	if strings.Contains(body, "Cleared in the last day") {
+		t.Error("an empty server shows a cleared list")
 	}
 	if strings.Contains(body, "style=") || strings.Contains(body, "<script") {
 		t.Error("the Health page has inline style or script")
@@ -150,13 +174,13 @@ func TestSweepHealthAlertsOncePerProblem(t *testing.T) {
 	p2 := gateway.Problem{ID: "p-2", Kind: gateway.ProblemNodeMemory, Since: t0}
 	set(p1)
 	sweep(0)
-	if c.n() != 1 || c.keys[0] != "p-1" || !strings.Contains(c.msgs[0], "lasting problem") {
+	if c.n() != 1 || c.keys[0] != strings.Repeat("c", 32)+":p-1" || !strings.Contains(c.msgs[0], "lasting problem") {
 		t.Fatalf("after the first sweep: %v %v", c.msgs, c.keys)
 	}
 	sweep(5)
 	set(p1, p2)
 	sweep(10)
-	if c.n() != 2 || c.keys[1] != "p-2" {
+	if c.n() != 2 || c.keys[1] != strings.Repeat("c", 32)+":p-2" {
 		t.Fatalf("p-1 alerted again or p-2 not at all: %v", c.keys)
 	}
 	cleared := t0.Add(12 * time.Minute)
@@ -238,7 +262,7 @@ func TestHealthHostedWorkspaceWithoutBackups(t *testing.T) {
 	if !strings.Contains(sec, "Hosted stack") || !strings.Contains(sec, "hosted@example.test") || !strings.Contains(sec, "1 without backups") {
 		t.Errorf("the Backups not set up section lacks the hosted workspace: %s", sec)
 	}
-	if strings.Contains(sec, "Own stack") || strings.Contains(sec, "Gone stack") {
+	if strings.Contains(sec, "Own stack") || strings.Contains(sec, "Gone stack") || strings.Contains(sec, "Could not ask") {
 		t.Errorf("the section lists a workspace that is not hosted: %s", sec)
 	}
 
@@ -255,5 +279,31 @@ func TestHealthHostedWorkspaceWithoutBackups(t *testing.T) {
 	body = a.do("GET", "/admin/health", nil).Body.String()
 	if !strings.Contains(body, "Every hosted workspace a day old has backups set up.") {
 		t.Error("the page still lists a workspace whose backups are set up")
+	}
+}
+
+// A hosted workspace whose backups could not be asked is counted, not
+// claimed to have backups.
+func TestHealthBackupsUnknownIsSaid(t *testing.T) {
+	e, _ := healthEnv(t)
+	acct := e.addAccount("hosted@example.test", "a long test password", false)
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	hosted := strings.Repeat("1", 32)
+	seedInstall(t, e, acct, hosted, "Hosted stack", g, gwKeyA, "")
+	oid := strings.Repeat("a", 32)
+	seedOrder(t, e, acct, oid, "Hosted order", orderReady, time.Hour)
+	if _, err := e.store.db.Exec(`UPDATE orders SET install_row = ? WHERE id = ?`, hosted, oid); err != nil {
+		t.Fatal(err)
+	}
+	g.srv.Close()
+	e.clock.Advance(25 * time.Hour)
+	a := e.browser("192.0.2.31")
+	a.mustSignIn("admin@example.test", "admin-password-1")
+	body := a.do("GET", "/admin/health", nil).Body.String()
+	if !strings.Contains(body, "Could not ask 1 workspace about backups.") {
+		t.Error("the page does not say a workspace could not be asked")
+	}
+	if strings.Contains(body, "Every hosted workspace a day old has backups set up.") {
+		t.Error("the page claims backups it could not check")
 	}
 }
