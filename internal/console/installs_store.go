@@ -155,35 +155,59 @@ func (s *Store) SetInstallBaseDomain(teamID int64, id, base string, verified boo
 // the old address, and the records kept per address (the apps' and
 // templates' connections, overview keys still to revoke), take the new
 // address; the moved rows' cached overview reads, which hold the old
-// addresses, are dropped. The team's install id gets base as its verified
-// base domain. The audit row is written in the same transaction.
-func (s *Store) MoveInstall(accountID, teamID int64, id, gwID, oldURL, newURL, base string, at time.Time) error {
+// addresses, are dropped. A move never sets a base domain: the workspace's
+// own domain is not one (recipes.CheckExtraHost refuses names under it).
+// A moved row's base domain that is under the old or the new own domain
+// (oldDomain, newDomain) is cleared, and so is the team's when clearBase
+// says it is made from an IP. The audit row is written in the same
+// transaction.
+func (s *Store) MoveInstall(accountID, teamID int64, id, gwID, oldURL, newURL, oldDomain, newDomain string, clearBase bool, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := oneRow(tx.Exec(`UPDATE installs SET url = ?, base_domain = ?, base_verified = 1 WHERE id = ? AND team_id = ? AND url = ?`,
-		newURL, base, id, teamID, oldURL)); err != nil {
+	if err := oneRow(tx.Exec(`UPDATE installs SET url = ? WHERE id = ? AND team_id = ? AND url = ?`, newURL, id, teamID, oldURL)); err != nil {
 		return err
 	}
-	for _, q := range []struct {
-		sql  string
-		args []any
-	}{
+	if clearBase {
+		if _, err := tx.Exec(`UPDATE installs SET base_domain = '', base_verified = 0 WHERE id = ? AND team_id = ?`, id, teamID); err != nil {
+			return err
+		}
+	}
+	for _, q := range []sqlStmt{
 		{`DELETE FROM overview_cache WHERE install_id IN (SELECT id FROM installs WHERE install_id = ? AND url = ?)`, []any{gwID, oldURL}},
 		{`DELETE FROM overview_cache WHERE install_id = ?`, []any{id}},
 		{`UPDATE installs SET url = ? WHERE install_id = ? AND url = ?`, []any{newURL, gwID, oldURL}},
+		clearUnder(gwID, newURL, newDomain),
+		clearUnder(gwID, newURL, oldDomain),
 		{`UPDATE stack_apps SET gateway_url = ? WHERE stack_id = ? AND gateway_url = ?`, []any{newURL, gwID, oldURL}},
 		{`UPDATE template_installs SET stack_url = ? WHERE stack_id = ? AND stack_url = ?`, []any{newURL, gwID, oldURL}},
 		{`UPDATE overview_revokes SET url = ? WHERE url = ?`, []any{newURL, oldURL}},
-		{`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, []any{ts(at), accountID, "install_moved", "install " + id + " stack " + gwID + " to " + base}},
+		{`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, []any{ts(at), accountID, "install_moved", "install " + id + " stack " + gwID + " to " + newDomain}},
 	} {
 		if _, err := tx.Exec(q.sql, q.args...); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// sqlStmt is one statement of a transaction, with its arguments.
+type sqlStmt struct {
+	sql  string
+	args []any
+}
+
+// clearUnder clears the base domain of every row of gateway gwID at url
+// whose base is domain or a name under it; with no domain (an address made
+// from an IP has none to speak of) it changes nothing.
+func clearUnder(gwID, url, domain string) sqlStmt {
+	if domain == "" {
+		return sqlStmt{`SELECT 1`, nil}
+	}
+	return sqlStmt{`UPDATE installs SET base_domain = '', base_verified = 0 WHERE install_id = ? AND url = ?
+		AND (base_domain = ? OR substr(base_domain, -length(?) - 1) = '.' || ?)`, []any{gwID, url, domain, domain, domain}}
 }
 
 // DeleteInstall removes one of the team's installs from the console. The

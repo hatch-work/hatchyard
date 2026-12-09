@@ -83,7 +83,14 @@ func (s *Server) installMove(w http.ResponseWriter, r *http.Request, in *Install
 		again(http.StatusConflict, "A different workspace answers at that address: its install id is not this workspace's.")
 		return
 	}
-	err = s.store.MoveInstall(st.account.ID, in.TeamID, in.ID, in.InstallID, in.URL, gwURL, domain, s.now())
+	// The old address's domain, when it was a name of its own: a base
+	// domain under it, or one made from an IP, is cleared.
+	oldDomain, oldIPBased := stackDomainOf(in.URL)
+	if oldIPBased {
+		oldDomain = ""
+	}
+	clearBase := in.BaseDomain != "" && ipBasedHost(in.BaseDomain)
+	err = s.store.MoveInstall(st.account.ID, in.TeamID, in.ID, in.InstallID, in.URL, gwURL, oldDomain, domain, clearBase, s.now())
 	if errors.Is(err, ErrNotFound) {
 		again(http.StatusConflict, "The workspace changed while its new address was checked. Open its settings again and retry.")
 		return

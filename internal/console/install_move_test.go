@@ -102,7 +102,7 @@ func TestMoveWorkspaceRefusesAnotherGateway(t *testing.T) {
 	}
 }
 
-// A move to the gateway's new name saves the address and the base domain,
+// A move to the gateway's new name saves the address and sets no base domain,
 // clears the overview's cached read, and Connect your AI then shows the
 // MCP address under the new name.
 func TestMoveWorkspaceSucceeds(t *testing.T) {
@@ -120,7 +120,10 @@ func TestMoveWorkspaceSucceeds(t *testing.T) {
 		t.Fatalf("move: %d\n%s", code, body)
 	}
 	in, err := e.store.Install(team, id)
-	if err != nil || in.URL != "https://yard.box.example.test" || in.BaseDomain != "box.example.test" || !in.BaseVerified {
+	// The workspace's own domain is never its base domain: apps already
+	// get names under it, and recipes.CheckExtraHost refuses <app>.<base>
+	// under it.
+	if err != nil || in.URL != "https://yard.box.example.test" || in.BaseDomain != "" || in.BaseVerified {
 		t.Fatalf("after the move: %+v %v", in, err)
 	}
 	if _, err := e.store.OverviewCache(id); err == nil {
@@ -129,5 +132,45 @@ func TestMoveWorkspaceSucceeds(t *testing.T) {
 	keys := owner.do("GET", "/installs/"+id+"/keys", nil).Body.String()
 	if !strings.Contains(keys, "https://yard.box.example.test/mcp") || strings.Contains(keys, calmLine) || strings.Contains(keys, "127.0.0.1") {
 		t.Errorf("after the move, Connect your AI:\n%s", keys)
+	}
+}
+
+// A base domain under the old address, or made from an IP, is cleared by a
+// move; one of the team's own elsewhere is kept.
+func TestMoveWorkspaceClearsStaleBaseDomain(t *testing.T) {
+	for base, kept := range map[string]bool{
+		"old.example.test":      true, // the workspace had no own domain before: nothing is under it
+		"203.0.113.9.sslip.io":  false,
+		"box.example.test":      false, // the new own domain
+		"apps.box.example.test": false, // under the new own domain
+		"apps.team.example.org": true,
+	} {
+		e, owner, g, id := moveSetup(t)
+		team := teamOf(t, e, acctOf(t, e, "owner@example.test"))
+		if err := e.store.SetInstallBaseDomain(team, id, base, true); err != nil {
+			t.Fatal(err)
+		}
+		e.gatewaysGoTo(g)
+		if code, body := owner.move(id, "https://yard.box.example.test"); code != http.StatusOK {
+			t.Fatalf("%s: move %d: %s", base, code, body)
+		}
+		in, _ := e.store.Install(team, id)
+		if got := in.BaseDomain == base && in.BaseVerified; got != kept {
+			t.Errorf("base %s after the move: %q verified=%v, want kept=%v", base, in.BaseDomain, in.BaseVerified, kept)
+		}
+	}
+}
+
+// After a move, a public app installs: the new own domain does not become
+// a base domain the app's extra name would be refused under.
+func TestMoveWorkspaceThenPublicAppInstalls(t *testing.T) {
+	e, owner, g, id := moveSetup(t)
+	e.gatewaysGoTo(g)
+	if code, body := owner.move(id, "https://yard.box.example.test"); code != http.StatusOK {
+		t.Fatalf("move: %d: %s", code, body)
+	}
+	code, out := installApp(owner, id, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}})
+	if code != http.StatusSeeOther {
+		t.Fatalf("a public app after the move: %d: %s", code, out)
 	}
 }
