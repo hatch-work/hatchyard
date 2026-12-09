@@ -1,7 +1,7 @@
 recipe: 1
 name: temporal
 version: "1.29.7"
-revision: 1
+revision: 2
 title: Temporal
 summary: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in its own PostgreSQL. Not reachable from the internet.
 headline: Reliable scheduled jobs for your apps
@@ -50,6 +50,10 @@ requires:
     as: db
     version: ">=16 <18"
     size: inherit
+    # Temporal makes its two databases (temporal and temporal_visibility)
+    # itself, which a login on the shared instance may not do; it keeps a
+    # PostgreSQL of its own.
+    dedicated: true
 sizes:
   # Every Temporal service (frontend, history, matching and its own
   # worker) runs in this one process. It used 60 to 140 MB on a test run and grows
