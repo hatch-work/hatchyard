@@ -147,8 +147,7 @@ func stackAppPreview(c templates.Component, all map[string]*recipes.Recipe) mapA
 		if qr := all[q.Recipe]; qr != nil && qr.Title != "" {
 			qt = qr.Title
 		}
-		shared, words := depWordsIn(all, q.Recipe, q.Dedicated)
-		a.Deps = append(a.Deps, mapDepIn{As: c.Name + "-" + q.As, Title: qt, Shared: shared, Words: words})
+		a.Deps = append(a.Deps, mapDepIn{As: c.Name + "-" + q.As, Title: qt})
 	}
 	return a
 }

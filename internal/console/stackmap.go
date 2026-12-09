@@ -79,10 +79,7 @@ type mapNode struct {
 	Kind2 string // the small line in the box: "PLATFORM · PUBLIC"
 	// Note, when set, takes the small line's place: a few words a
 	// template says about this part ("your data").
-	Note string
-	// Share says, for a dependency, whether it is a database on the
-	// server's shared instance or the app's own, in words.
-	Share string
+	Note  string
 	State string
 	Tone  string
 	// Public is true when the part has a public address.
@@ -227,12 +224,10 @@ type mapAppIn struct {
 	CredsNote  string
 }
 
-// mapDepIn is one requires entry of an app's recipe: Shared when it is a
-// database on the server's shared instance, Words what the app page says
-// of it ("Shared database on this server").
+// mapDepIn is one requires entry of an app's recipe: what the app uses
+// ("PostgreSQL").
 type mapDepIn struct {
-	As, Title, Words string
-	Shared           bool
+	As, Title string
 }
 
 // --- building ---
@@ -269,7 +264,7 @@ func addressName(host string) string {
 
 // appMapState is the state words for an app.
 func appMapState(a mapAppIn) (string, string) {
-	switch a.App.State {
+	switch shownState(a.App.State) {
 	case "running":
 		if a.NeedsSetup {
 			return "needs setup", "warn"
@@ -281,12 +276,6 @@ func appMapState(a mapAppIn) (string, string) {
 		return "removing", "warn"
 	case "failed":
 		return "failed", "bad"
-	case "sleeping":
-		// No visits for a while; the next one wakes it.
-		return "sleeping", "neutral"
-	case "waking":
-		// A visit woke it; it is starting.
-		return "waking", "neutral"
 	case "removed":
 		return "removed", "neutral"
 	case "new":
@@ -620,21 +609,13 @@ func buildStackMap(in mapInput) *stackMap {
 		byKey[node.Key] = node
 		for _, d := range a.Deps {
 			dn := &mapNode{Key: node.Key + ":dep:" + d.As, Kind: "dep", Name: d.Title, Drawn: node.Drawn, Public: false,
-				Role: "Installed with " + name + " for it alone, and removed with it.", Share: d.Words}
-			if d.Words != "" {
-				dn.Note = depNote(d.Shared)
-			}
-			if d.Shared {
-				dn.Role = "A database and a login for " + name + " alone, on the " + d.Title + " shared by the apps of this server."
-			}
+				Role: "Installed with " + name + " for it to use."}
+			// It shows the app's state, which is running while the app
+			// sleeps (shownState): a database shared by the server's apps
+			// never shows down for one of them.
 			dn.State, dn.Tone = node.State, node.Tone
-			switch {
-			case node.State == "needs setup":
+			if node.State == "needs setup" {
 				dn.State, dn.Tone = "waiting", "neutral"
-			case d.Shared && (node.State == "sleeping" || node.State == "waking"):
-				// The shared instance keeps running for the server's
-				// other apps; only an app's own one sleeps with it.
-				dn.State, dn.Tone = "running", "ok"
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."
 			dn.ToolsText = "None."
@@ -646,11 +627,7 @@ func buildStackMap(in mapInput) *stackMap {
 			if node.Drawn {
 				m.Edges = append(m.Edges, mapEdge{From: node.Key, To: dn.Key, Kind: "dep", Label: d.As})
 			}
-			if d.Shared {
-				node.Links = append(node.Links, "Uses a database on the server's shared "+d.Title+" ("+d.As+")")
-			} else {
-				node.Links = append(node.Links, "Uses its own "+d.Title+" ("+d.As+")")
-			}
+			node.Links = append(node.Links, "Uses "+d.Title+" ("+d.As+")")
 		}
 	}
 
@@ -895,9 +872,6 @@ func (n *mapNode) place() {
 func (n *mapNode) tooltip() string {
 	var b strings.Builder
 	b.WriteString(n.Name + " · " + n.State)
-	if n.Share != "" {
-		b.WriteString("\n" + n.Share)
-	}
 	switch {
 	case n.ToolsUnknown:
 		b.WriteString("\nIts AI tools are not known right now.")
@@ -1034,15 +1008,8 @@ func (s *Server) mapApp(r *http.Request, in *Install, a gateway.App) mapAppIn {
 		for _, h := range rec.Hosts {
 			out.Prefixes = append(out.Prefixes, h.Prefix)
 		}
-		// Shared or its own only as the gateway recorded it; an older
-		// gateway says nothing, and neither does the map.
-		recorded := map[string]appDepRow{}
-		for _, d := range s.appDepRowsOf(a) {
-			recorded[d.As] = d
-		}
 		for _, q := range rec.Requires {
-			d := recorded[q.As]
-			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe), Shared: d.Shared, Words: d.Words})
+			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe)})
 		}
 		if b := rec.Source.Build; b != nil {
 			out.BuildRepo = repoOf(b.Git)

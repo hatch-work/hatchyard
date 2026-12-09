@@ -39,9 +39,9 @@ type donutSlice struct {
 
 // appHealth counts apps by the gateway's states into the ring's four
 // parts, always in the same order: running, starting (installing, new,
-// changing or not known), waiting for setup, failing; then sleeping (and
-// waking, starting after a visit), a fifth part only when an app sleeps. Apps being removed or removed are
-// left out.
+// changing or not known), waiting for setup, failing. States count as the
+// customer sees them (shownState). Apps being removed or removed are left
+// out.
 func appHealth(byState map[string]int) []donutSlice {
 	out := []donutSlice{
 		{Label: "Running", Class: "seg-good", Icon: "ok"},
@@ -49,11 +49,8 @@ func appHealth(byState map[string]int) []donutSlice {
 		{Label: "Waiting for setup", Class: "seg-serious", Icon: "setup"},
 		{Label: "Failing", Class: "seg-bad", Icon: "fail"},
 	}
-	sleeping := 0
 	for state, n := range byState {
-		switch state {
-		case "sleeping", "waking":
-			sleeping += n
+		switch shownState(state) {
 		case "removed", "removing":
 		case "running":
 			out[0].Count += n
@@ -64,9 +61,6 @@ func appHealth(byState map[string]int) []donutSlice {
 		default:
 			out[1].Count += n
 		}
-	}
-	if sleeping > 0 {
-		out = append(out, donutSlice{Label: "Sleeping", Class: "seg-calm", Icon: "moon", Count: sleeping})
 	}
 	return out
 }
@@ -136,11 +130,10 @@ func donut(segs []donutSlice) template.HTML {
 		v.Arcs = append(v.Arcs, a)
 		start += length
 	}
-	// Running and sleeping apps are healthy: a sleeping one wakes on the
-	// next visit.
+	// Running apps are healthy.
 	healthy := 0
 	for _, s := range segs {
-		if s.Class == "seg-good" || s.Class == "seg-calm" {
+		if s.Class == "seg-good" {
 			healthy += s.Count
 		}
 	}

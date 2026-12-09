@@ -470,6 +470,7 @@ func healthTone(h string) string {
 }
 
 func appWords(state string) string {
+	state = shownState(state)
 	switch state {
 	case "needs-setup":
 		return "Waiting for setup"

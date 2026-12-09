@@ -54,9 +54,10 @@ func TestRequestPageNoAgentHintNeedsSilence(t *testing.T) {
 	}
 }
 
-// The runner treats a sleeping app as up: it wakes on its next visit.
+// The runner treats a sleeping or waking app as up: it wakes on its next
+// visit. This is the gateway's state, not what the pages show.
 func TestTemplateRunnerSleepingIsUp(t *testing.T) {
-	for _, st := range []string{"running", "sleeping", "needs-setup"} {
+	for _, st := range []string{"running", "sleeping", "waking", "needs-setup"} {
 		if !appUp(st) {
 			t.Errorf("appUp(%q) is false", st)
 		}
@@ -66,10 +67,12 @@ func TestTemplateRunnerSleepingIsUp(t *testing.T) {
 			t.Errorf("appUp(%q) is true", st)
 		}
 	}
-	src := gateway.App{ID: strings.Repeat("1", 32), Name: "listmonk", State: "sleeping", Outputs: []string{"api_token"}}
-	a := gateway.App{ID: strings.Repeat("2", 32), Name: "postiz", Wires: []gateway.AppWire{{To: "listmonk.token", From: src.ID, Value: "api_token"}}}
-	if res, wait := wiresReady(stackRef{app: a.ID}, a, []gateway.App{src, a}); wait {
-		t.Errorf("a sleeping source holds the app back: %+v", res)
+	for _, st := range []string{"sleeping", "waking"} {
+		src := gateway.App{ID: strings.Repeat("1", 32), Name: "listmonk", State: st, Outputs: []string{"api_token"}}
+		a := gateway.App{ID: strings.Repeat("2", 32), Name: "postiz", Wires: []gateway.AppWire{{To: "listmonk.token", From: src.ID, Value: "api_token"}}}
+		if res, wait := wiresReady(stackRef{app: a.ID}, a, []gateway.App{src, a}); wait {
+			t.Errorf("a %s source holds the app back: %+v", st, res)
+		}
 	}
 }
 
@@ -94,7 +97,7 @@ func TestRequestMessageNeedsFirst(t *testing.T) {
 
 // One form of state words: capitalised.
 func TestStateLabel(t *testing.T) {
-	for in, want := range map[string]string{"running": "Running", "sleeping": "Sleeping", "needs-setup": "Needs setup", "failed": "Failed", "": ""} {
+	for in, want := range map[string]string{"running": "Running", "sleeping": "Running", "waking": "Running", "needs-setup": "Needs setup", "failed": "Failed", "": ""} {
 		if got := stateLabel(in); got != want {
 			t.Errorf("stateLabel(%q) = %q, want %q", in, got, want)
 		}
@@ -150,68 +153,60 @@ func TestPlatformInstallBlockRefusedAfterRequirements(t *testing.T) {
 	}
 }
 
-// The app page and the live map say how each requirement is met only from
-// what the gateway records; an older gateway gets nothing.
+// The app page and the live map say what the app uses, from what the
+// gateway records, and never how it is met: shared or its own.
 func TestDatabaseLineFromGateway(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := sleepyApp(t, f, "stats")
 	mapPath := "/installs/" + f.adminIn + "/map"
-	// Absent: nothing, though the recipe requires PostgreSQL.
+	// Absent: no line on the app page, though the recipe requires
+	// PostgreSQL; the map still draws the box from the recipe.
 	body := f.admin.do("GET", path, nil).Body.String()
-	m := f.admin.do("GET", mapPath, nil).Body.String()
-	for _, bad := range []string{"shared PostgreSQL", "Its own PostgreSQL", "Shared database"} {
-		if strings.Contains(body, bad) || strings.Contains(m, bad) {
-			t.Errorf("an older gateway: the pages say %q", bad)
+	if strings.Contains(body, "<dt>Uses</dt>") {
+		t.Error("an older gateway: the app page says what it uses")
+	}
+	noHiddenWords(t, "an older gateway's app page", body)
+	noHiddenWords(t, "an older gateway's map", f.admin.do("GET", mapPath, nil).Body.String())
+	for _, dep := range []gateway.AppDependency{
+		{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"},
+		{As: "db", Recipe: "postgres", Note: "recorded before this change"},
+	} {
+		f.g.changeApp(appID, func(a *gateway.App) { a.Dependencies = []gateway.AppDependency{dep} })
+		body = f.admin.do("GET", path, nil).Body.String()
+		if !strings.Contains(body, "<dt>Uses</dt><dd>PostgreSQL</dd>") || strings.Contains(body, "Recorded before") {
+			t.Errorf("shared=%v: %s", dep.Shared, body)
 		}
-	}
-	if strings.Contains(m, "shared on this server") || strings.Contains(m, ">its own<") {
-		t.Error("an older gateway: the map notes a database")
-	}
-	// Shared.
-	f.g.changeApp(appID, func(a *gateway.App) {
-		a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
-	})
-	body = f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "<dd>Database on the server&#39;s shared PostgreSQL</dd>") {
-		t.Errorf("shared: %s", body)
-	}
-	m = f.admin.do("GET", mapPath, nil).Body.String()
-	if !strings.Contains(m, "shared on this server") || !strings.Contains(m, "Database on the server&#39;s shared PostgreSQL") {
-		t.Error("shared: the map does not say so")
-	}
-	// Its own, with the gateway's reason.
-	f.g.changeApp(appID, func(a *gateway.App) {
-		a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Note: "recorded before this change"}}
-	})
-	body = f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "<dd>Its own PostgreSQL. Recorded before this change.</dd>") || strings.Contains(body, "shared PostgreSQL") {
-		t.Errorf("own with a note: %s", body)
-	}
-	m = f.admin.do("GET", mapPath, nil).Body.String()
-	if !strings.Contains(m, "its own") || !strings.Contains(m, "Its own PostgreSQL. Recorded before this change.") {
-		t.Error("own: the map does not say so")
+		noHiddenWords(t, "the app page", body)
+		m := f.admin.do("GET", mapPath, nil).Body.String()
+		if !strings.Contains(m, "Uses PostgreSQL (db)") || !strings.Contains(m, "PostgreSQL · running") {
+			t.Errorf("shared=%v: the map does not say it uses PostgreSQL, running", dep.Shared)
+		}
+		noHiddenWords(t, "the map", m)
 	}
 }
 
-// Removing an app with a database on the shared instance keeps that
-// database until its data is deleted, and the page says so.
-func TestRemoveWordingSharedDatabase(t *testing.T) {
+// Removing an app whose data outlives it (a database the gateway keeps)
+// says the data is kept until the customer deletes it, in plain words:
+// nothing about a shared database or a locked login.
+func TestRemoveWordingKeepsData(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := sleepyApp(t, f, "stats")
-	const kept = "its database is kept until you delete its data"
-	if body := f.admin.do("GET", path, nil).Body.String(); strings.Contains(body, kept) {
-		t.Error("the shared wording shows for an older gateway")
+	const before = "Removing the app keeps its data until you choose to delete it"
+	if body := f.admin.do("GET", path, nil).Body.String(); strings.Contains(body, before) || !strings.Contains(body, "Removing keeps the app's data for 7 days") {
+		t.Error("an app with nothing kept past 7 days does not say 7 days")
 	}
 	f.g.changeApp(appID, func(a *gateway.App) {
 		a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
 	})
 	body := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "Removing keeps its database on the server's shared PostgreSQL, with its login locked; "+kept+".") {
+	if !strings.Contains(body, before+", so installing it again under the same name brings it back.") || strings.Contains(body, "7 days") {
 		t.Errorf("before removing: %s", body)
 	}
+	noHiddenWords(t, "the app page", body)
 	f.g.changeApp(appID, func(a *gateway.App) { a.State, a.DataKept = "removed", true })
 	body = f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "The app is removed; "+kept+".") {
+	if !strings.Contains(body, "The app is removed. Its data is kept until you delete it.") {
 		t.Errorf("removed: %s", body)
 	}
+	noHiddenWords(t, "the removed app's page", body)
 }

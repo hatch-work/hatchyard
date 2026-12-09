@@ -158,24 +158,16 @@ type appRow struct {
 	// NotInCatalog: its recipe was taken out of the catalog. It keeps
 	// running and can be removed, but not upgraded or installed again.
 	NotInCatalog bool
-	// SleepLine is the plain line under a sleeping app's state, and Sleep
-	// how it sleeps ("Always on"); both are empty when the gateway does
-	// not report sleep. Waking is automatic: nobody wakes an app by hand.
-	SleepLine string
-	Sleep     string
-	// Deps are how the gateway says each requirement of the app is met: a
-	// database on the server's shared instance or its own. Empty when the
-	// gateway does not say (an older one). SharedDB is the title of the
-	// shared instance it has a database on, if any: removing the app keeps
-	// that database until its data is deleted.
-	Deps     []appDepRow
-	SharedDB string
+	// Deps are what the app uses ("PostgreSQL"), as the gateway recorded
+	// them; empty when the gateway does not say (an older one). KeepsData
+	// is true when removing the app keeps its data until it is deleted.
+	Deps      []appDepRow
+	KeepsData bool
 }
 
 // appDepRow is one requirement of an app as the gateway recorded it.
 type appDepRow struct {
-	As, Title, Words string
-	Shared           bool
+	As, Title string
 }
 
 type settingRow struct {
@@ -378,7 +370,7 @@ func (s *Server) appOpen(w http.ResponseWriter, r *http.Request, in *Install) {
 // usable credential.
 func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	row := appRow{ID: a.ID, Name: shorten(a.Name), Recipe: shorten(a.Recipe), RecipeTitle: shorten(s.recipeTitle(a.Recipe)),
-		State: shorten(a.State), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
+		State: shorten(shownState(a.State)), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
 		Created: day(a.CreatedAt), Updated: day(a.UpdatedAt), DataKept: a.DataKept,
 		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token"), Legacy: a.Setup == "legacy"}
 	if a.Template != "" {
@@ -386,11 +378,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	} else if _, known := s.recipes[a.Recipe]; a.NotInCatalog || !known {
 		row.NotInCatalog = true
 	}
-	row.Sleep = sleepSetting(a.Sleep)
-	row.Deps, row.SharedDB = s.appDepRowsOf(a), s.sharedInstance(a)
-	if a.State == "sleeping" {
-		row.SleepLine = sleepingLine(a.Sleep)
-	}
+	row.Deps, row.KeepsData = s.appDepRowsOf(a), dataKeptOnRemove(a)
 	if a.State == "needs-setup" {
 		// Its address is not public yet.
 		row.URLs = nil
@@ -902,7 +890,7 @@ func (s *Server) needFields(r *http.Request, rec *recipes.Recipe, ref string, cu
 func (s *Server) depsText(rec *recipes.Recipe) []string {
 	var out []string
 	for _, q := range rec.Requires {
-		out = append(out, "Also installs "+s.recipeTitle(q.Recipe)+" for this app: its own copy, not shared with other apps, removed with it.")
+		out = append(out, "Also installs "+s.recipeTitle(q.Recipe)+" for this app to use.")
 	}
 	return out
 }

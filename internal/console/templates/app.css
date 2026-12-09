@@ -985,7 +985,6 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .seg-warn { --seg: #fbb315; }
 .seg-serious { --seg: #f18a59; }
 .seg-bad { --seg: #dc3c3d; }
-.seg-calm { --seg: var(--muted-foreground); }
 .chart-empty { color: var(--muted-foreground); margin: 0; padding: 1.5rem 0; }
 .donut-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; }
 .donut { flex: none; }

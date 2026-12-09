@@ -285,15 +285,13 @@ func tone(state string) string {
 // appTone is tone for an app's or a binding's state, where running and
 // active are good news rather than work in progress.
 func appTone(state string) string {
+	state = shownState(state)
 	if state == "running" || state == "active" {
 		return "ok"
 	}
 	switch state {
 	case "needs-setup":
 		return "warn"
-	case "sleeping", "waking":
-		// Asleep on purpose, or starting after a visit.
-		return "neutral"
 	}
 	return tone(state)
 }

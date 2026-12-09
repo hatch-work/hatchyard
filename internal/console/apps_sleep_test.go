@@ -42,189 +42,172 @@ func (g *fakeGateway) changeApp(id string, change func(a *gateway.App)) {
 	}
 }
 
-const sleepLine = "Sleeping since it had no visits for 30 minutes. The next visit wakes it in a few seconds."
+// hiddenWords are how we run the service, which a customer never reads:
+// an app sleeping or waking, a database shared with other apps or one of
+// its own.
+var hiddenWords = []string{"Sleeping", "Waking", "sleeping", "waking", "Sleeps after", "Always on", "wakes it",
+	"shared PostgreSQL", "Shared database", "shared on this server", "Its own", "its own PostgreSQL", "login locked"}
 
-// A sleeping app says so plainly, in a neutral tone, on its page and in
-// the apps list, to every member. Waking is automatic: there is no button
-// and no route for it, and no setting to change when it sleeps.
-func TestSleepingAppPage(t *testing.T) {
-	f := newAppTeam(t)
-	appID, path := sleepyApp(t, f, "stats")
-	for who, b := range map[string]*browser{"admin": f.admin, "contributor": f.con} {
-		body := b.do("GET", path, nil).Body.String()
-		for _, want := range []string{
-			`<span class="pill pill-neutral">Sleeping</span>`, "<strong>Sleeping</strong>", sleepLine,
-			"<dt>Sleep</dt><dd>Sleeps after 30 minutes without visits</dd>",
-		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("%s: the app page lacks %q", who, want)
-			}
-		}
-		for _, bad := range []string{"Wake", "/wake", "/sleep", "recipe&#39;s setting", "set for this app"} {
-			if strings.Contains(body, bad) {
-				t.Errorf("%s: the app page shows %q", who, bad)
-			}
-		}
-	}
-	list := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String()
-	if !strings.Contains(list, `<span class="pill pill-neutral">Sleeping</span>`) {
-		t.Error("the apps list does not say Sleeping in a neutral tone")
-	}
-	// No route wakes an app or sets its sleep.
-	tok := f.admin.csrf(path)
-	for _, p := range []string{path + "/wake", path + "/sleep"} {
-		if rec := f.admin.do("POST", p, url.Values{"csrf": {tok}, "sleep": {"never"}}); rec.Code < 400 {
-			t.Errorf("POST %s: %d", p, rec.Code)
-		}
-	}
-	// Other values, read only.
-	f.g.changeApp(appID, func(a *gateway.App) { a.Sleep, a.SleepSource = "4h", "app" })
-	if body := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(body, "Sleeping since it had no visits for 4 hours.") ||
-		!strings.Contains(body, "Sleeps after 4 hours without visits") {
-		t.Error("an app's 4 hours are not shown")
-	}
-	f.g.changeApp(appID, func(a *gateway.App) { a.State, a.Sleep = "running", "never" })
-	body := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "<dt>Sleep</dt><dd>Always on</dd>") || strings.Contains(body, "Sleeping") {
-		t.Error("an app that never sleeps is not shown as always on")
-	}
-}
-
-// A gateway that does not report sleep (an older one): the console says
-// nothing about sleep.
-func TestOldGatewayShowsNothingAboutSleep(t *testing.T) {
-	f := newAppTeam(t)
-	appID, path := sleepyApp(t, f, "stats")
-	f.g.changeApp(appID, func(a *gateway.App) { a.State, a.Sleep, a.SleepSource = "running", "", "" })
-	body := f.admin.do("GET", path, nil).Body.String()
-	for _, bad := range []string{"Sleep", "sleep", "without visits", "Always on"} {
+// noHiddenWords fails when a page says how we run the service.
+func noHiddenWords(t *testing.T, what, body string) {
+	t.Helper()
+	for _, bad := range hiddenWords {
 		if strings.Contains(body, bad) {
-			t.Errorf("an older gateway's app page shows %q", bad)
+			t.Errorf("%s says %q", what, bad)
 		}
 	}
 }
 
-func TestDepWords(t *testing.T) {
-	e := newInstallEnv(t)
-	for _, c := range []struct {
-		recipe    string
-		dedicated bool
-		shared    bool
-		words     string
-	}{
-		{"postgres", false, true, "Shared database on this server"},
-		{"mysql", false, true, "Shared database on this server"},
-		{"postgres", true, false, "Its own database"},
-		{"immich-postgres", false, false, "Its own database"},
-		{"valkey", false, false, "Its own database"},
-		{"ghost", false, false, "Its own Ghost"},
-	} {
-		shared, words := depWordsIn(e.srv.recipes, c.recipe, c.dedicated)
-		if shared != c.shared || words != c.words {
-			t.Errorf("%s dedicated=%v: %v %q", c.recipe, c.dedicated, shared, words)
+// A sleeping or waking app is, to the customer, a running app: "Running"
+// in the good tone on its page, in the apps list, on the server's page and
+// on the map, for every member, and nothing says it sleeps. Waking is
+// automatic: there is no button and no route for it, and no setting to
+// change when it sleeps.
+func TestSleepingAndWakingShowAsRunning(t *testing.T) {
+	for _, state := range []string{"sleeping", "waking"} {
+		t.Run(state, func(t *testing.T) {
+			f := newAppTeam(t)
+			appID, path := sleepyApp(t, f, "stats")
+			f.g.changeApp(appID, func(a *gateway.App) {
+				a.State = state
+				a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
+			})
+			running := `<span class="pill pill-ok">Running</span>`
+			for who, b := range map[string]*browser{"admin": f.admin, "contributor": f.con} {
+				body := b.do("GET", path, nil).Body.String()
+				for _, want := range []string{running, "<strong>Running</strong>"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s: the app page lacks %q", who, want)
+					}
+				}
+				noHiddenWords(t, who+"'s app page", body)
+				for _, bad := range []string{"Wake", "/wake", "/sleep", "<dt>Sleep</dt>"} {
+					if strings.Contains(body, bad) {
+						t.Errorf("%s: the app page shows %q", who, bad)
+					}
+				}
+			}
+			for _, p := range []string{"/installs/" + f.adminIn + "/apps", "/installs/" + f.adminIn} {
+				body := f.admin.do("GET", p, nil).Body.String()
+				if !strings.Contains(body, running) {
+					t.Errorf("%s does not say Running in the good tone", p)
+				}
+				noHiddenWords(t, p, body)
+			}
+			m := f.admin.do("GET", "/installs/"+f.adminIn+"/map", nil).Body.String()
+			if !strings.Contains(m, "stats · running") {
+				t.Error("the map does not show the app running")
+			}
+			noHiddenWords(t, "the map", m)
+			// No route wakes an app or sets its sleep.
+			tok := f.admin.csrf(path)
+			for _, p := range []string{path + "/wake", path + "/sleep"} {
+				if rec := f.admin.do("POST", p, url.Values{"csrf": {tok}, "sleep": {"never"}}); rec.Code < 400 {
+					t.Errorf("POST %s: %d", p, rec.Code)
+				}
+			}
+		})
+	}
+}
+
+// The Overview counts sleeping and waking apps as running, with no part
+// of their own, and says nothing of sleep.
+func TestOverviewCountsSleepingAsRunning(t *testing.T) {
+	f := newAppTeam(t)
+	appID, _ := sleepyApp(t, f, "stats")
+	_, _ = sleepyApp(t, f, "blog")
+	for i := range f.g.apps {
+		if f.g.apps[i].ID != appID {
+			f.g.changeApp(f.g.apps[i].ID, func(a *gateway.App) { a.State = "waking" })
+		}
+	}
+	body := f.admin.do("GET", "/", nil).Body.String()
+	if !strings.Contains(body, `aria-label="App health: 2 running, 0 starting, 0 waiting for setup, 0 failing. 100% healthy."`) {
+		t.Errorf("the ring does not count them as running: %s", body)
+	}
+	noHiddenWords(t, "the overview", body)
+	// The ring itself: four parts always, sleeping and waking in Running.
+	segs := appHealth(map[string]int{"running": 1, "sleeping": 1, "waking": 2, "installing": 1})
+	if len(segs) != 4 || segs[0].Count != 4 || segs[1].Count != 1 {
+		t.Errorf("ring %+v", segs)
+	}
+	if html := string(donut(segs)); strings.Contains(html, "Sleeping") || strings.Contains(html, "moon") || !strings.Contains(html, ">80%</text>") {
+		t.Errorf("ring %s", html)
+	}
+}
+
+// shownState is the one place sleeping and waking become running; the
+// tone and the label follow it, and the template runner keeps the
+// gateway's states.
+func TestShownState(t *testing.T) {
+	for in, want := range map[string]string{"sleeping": "running", "waking": "running", "running": "running",
+		"needs-setup": "needs-setup", "failed": "failed", "": ""} {
+		if got := shownState(in); got != want {
+			t.Errorf("shownState(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, st := range []string{"sleeping", "waking"} {
+		if appTone(st) != "ok" || stateLabel(st) != "Running" || appWords(st) != "Running" {
+			t.Errorf("%s: tone %q, label %q, words %q", st, appTone(st), stateLabel(st), appWords(st))
+		}
+		if !appUp(st) {
+			t.Errorf("appUp(%q) is false", st)
 		}
 	}
 }
 
-func TestSleepWords(t *testing.T) {
-	for in, want := range map[string]string{"30m": "30 minutes", "1h": "1 hour", "4h": "4 hours", "1h30m": "1 hour 30 minutes",
-		"15m": "15 minutes", "24h": "24 hours", "never": "", "bogus": ""} {
-		if got := sleepWords(in); got != want {
-			t.Errorf("sleepWords(%q) = %q, want %q", in, got, want)
+// The stack map shows a dependency as what the app uses, never shared or
+// its own, and with a sleeping or waking app every box is running: a
+// shared database never shows down because its app sleeps.
+func TestStackMapDepsOfASleepingApp(t *testing.T) {
+	for _, state := range []string{"sleeping", "waking"} {
+		in := mapFixture()
+		in.Apps[0].Deps = []mapDepIn{{As: "db", Title: "PostgreSQL"}, {As: "cache", Title: "Valkey"}}
+		in.Apps[0].App.State, in.Apps[0].App.Sleep = state, "30m"
+		m := buildStackMap(in)
+		app := nodeNamed(m, "chat")
+		if app == nil || app.State != "running" || app.Tone != "ok" {
+			t.Fatalf("%s app node %+v", state, app)
 		}
-	}
-}
-
-// The Overview ring counts sleeping apps as healthy, in a part of their
-// own, and appTone keeps them neutral.
-func TestSleepingIsCalm(t *testing.T) {
-	if appTone("sleeping") != "neutral" {
-		t.Errorf("appTone(sleeping) = %q", appTone("sleeping"))
-	}
-	segs := appHealth(map[string]int{"running": 1, "sleeping": 1, "installing": 2})
-	html := string(donut(segs))
-	for _, want := range []string{"<title>Sleeping: 1 app</title>", "1 sleeping", ">50%</text>", `<use href="#i-moon"/>`} {
-		if !strings.Contains(html, want) {
-			t.Errorf("the ring lacks %q: %s", want, html)
+		if !strings.Contains(strings.Join(app.Links, "\n"), "Uses PostgreSQL (db)") {
+			t.Errorf("%s: app links %q", state, app.Links)
 		}
-	}
-	// No sleeping apps: no part of its own, as before.
-	if html := string(donut(appHealth(map[string]int{"running": 1}))); strings.Contains(html, "Sleeping") {
-		t.Error("an empty Sleeping part is listed")
-	}
-}
-
-// The stack map marks each dependency as shared on the server or the
-// app's own, on the box and in its hover, and a sleeping app is calm.
-func TestStackMapSharedDeps(t *testing.T) {
-	in := mapFixture()
-	in.Apps[0].Deps = []mapDepIn{{As: "db", Title: "PostgreSQL", Shared: true, Words: "Shared database on this server"},
-		{As: "cache", Title: "Valkey", Words: "Its own Valkey"}}
-	in.Apps[0].App.State, in.Apps[0].App.Sleep = "sleeping", "30m"
-	m := buildStackMap(in)
-	db, cache := nodeNamed(m, "PostgreSQL"), nodeNamed(m, "Valkey")
-	if db == nil || cache == nil {
-		t.Fatal("no dependency boxes")
-	}
-	if db.Note != "shared on this server" || !strings.Contains(db.TitleText, "\nShared database on this server") {
-		t.Errorf("shared database: note %q, hover %q", db.Note, db.TitleText)
-	}
-	if cache.Note != "its own" || !strings.Contains(cache.TitleText, "\nIts own Valkey") {
-		t.Errorf("own cache: note %q, hover %q", cache.Note, cache.TitleText)
-	}
-	if !strings.Contains(db.Role, "shared") || strings.Contains(db.Role, "for it alone") {
-		t.Errorf("shared database role %q", db.Role)
-	}
-	app := nodeNamed(m, "chat")
-	if app == nil || app.State != "sleeping" || app.Tone != "neutral" {
-		t.Fatalf("sleeping app node %+v", app)
-	}
-	for _, bad := range []string{"droplet", "bundle"} {
+		for _, name := range []string{"PostgreSQL", "Valkey"} {
+			n := nodeNamed(m, name)
+			if n == nil {
+				t.Fatalf("no %s box", name)
+			}
+			if n.State != "running" || n.Tone != "ok" || n.Note != "" {
+				t.Errorf("%s %s: state %q tone %q note %q", state, name, n.State, n.Tone, n.Note)
+			}
+		}
 		for _, n := range m.Nodes {
-			if strings.Contains(strings.ToLower(n.Role+n.TitleText+strings.Join(n.Links, " ")), bad) {
-				t.Errorf("%s says %q", n.Name, bad)
+			noHiddenWords(t, n.Name+" on the map", n.Role+n.TitleText+n.Note+n.State+strings.Join(n.Links, " "))
+			for _, bad := range []string{"droplet", "bundle", "shared", "alone"} {
+				if strings.Contains(strings.ToLower(n.Role+n.TitleText+strings.Join(n.Links, " ")), bad) {
+					t.Errorf("%s says %q", n.Name, bad)
+				}
 			}
 		}
 	}
 }
 
-// The Marketing kit's preview shows its apps' databases as shared ones.
-func TestTemplatePreviewSharedDeps(t *testing.T) {
+// The Marketing kit's preview shows its apps' databases as plain
+// PostgreSQL boxes: nothing about shared or its own.
+func TestTemplatePreviewDepsArePlain(t *testing.T) {
 	e := newInstallEnv(t)
 	m := templatePreview(e.srv.tmpls["marketing-kit"], e.srv.recipes, map[string]bool{}, true, previewCounts)
-	shared := 0
-	for _, n := range m.Nodes {
-		if n.Kind == "dep" && n.Name == "PostgreSQL" {
-			shared++
-			if n.Note != "shared on this server" || !strings.Contains(n.TitleText, "Shared database on this server") {
-				t.Errorf("%s: note %q, hover %q", n.Key, n.Note, n.TitleText)
+	n := 0
+	for _, d := range m.Nodes {
+		if d.Kind == "dep" && d.Name == "PostgreSQL" {
+			n++
+			if d.Note != "" {
+				t.Errorf("%s: note %q", d.Key, d.Note)
 			}
+			noHiddenWords(t, d.Key, d.TitleText+d.Role)
 		}
 	}
-	if shared == 0 {
+	if n == 0 {
 		t.Fatal("no PostgreSQL in the Marketing kit preview")
-	}
-}
-
-// While an app sleeps, its own database sleeps with it, but the shared
-// one keeps running for the server's other apps.
-func TestStackMapSharedDepNeverSleeps(t *testing.T) {
-	in := mapFixture()
-	in.Apps[0].App.State, in.Apps[0].App.Sleep = "sleeping", "30m"
-	in.Apps[0].Deps = []mapDepIn{{As: "db", Title: "PostgreSQL", Shared: true, Words: "Shared database on this server"},
-		{As: "search", Title: "MySQL", Words: "Its own database"}}
-	m := buildStackMap(in)
-	shared, own := nodeNamed(m, "PostgreSQL"), nodeNamed(m, "MySQL")
-	if shared == nil || own == nil {
-		t.Fatal("no dependency boxes")
-	}
-	if shared.State == "sleeping" || strings.Contains(shared.TitleText, "sleeping") {
-		t.Errorf("the shared database sleeps with its app: %q %q", shared.State, shared.TitleText)
-	}
-	if shared.State != "running" || shared.Tone != "ok" {
-		t.Errorf("shared database state %q %q, want running ok", shared.State, shared.Tone)
-	}
-	if own.State != "sleeping" || own.Tone != "neutral" {
-		t.Errorf("own database state %q %q, want it to sleep with its app", own.State, own.Tone)
 	}
 }

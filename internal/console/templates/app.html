@@ -19,9 +19,7 @@
   <section class="card">
     <h2>Status</h2>
     <dl class="meta">
-      <dt>State</dt><dd><strong>{{stateLabel .State}}</strong>{{if .Message}}: {{.Message}}{{end}}{{with .SleepLine}}<span class="sub">{{.}}</span>{{end}}</dd>
-      {{with .Sleep}}<dt>Sleep</dt><dd>{{.}}</dd>
-      {{end}}
+      <dt>State</dt><dd><strong>{{stateLabel .State}}</strong>{{if .Message}}: {{.Message}}{{end}}</dd>
       <dt>Address</dt><dd>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}{{if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a><span class="sub">It gets a name of its own under Domains and certificates.</span>{{else}}<span class="muted">None yet. It appears once the app is running.</span>{{end}}{{end}}</dd>
       <dt>Last change</dt><dd>{{.Updated}}</dd>
     </dl>
@@ -97,7 +95,7 @@
       <dt>App</dt><dd>{{.RecipeTitle}}</dd>
       <dt>Size</dt><dd>{{.Size}}{{if .SizeNote}} <span class="muted">· {{.SizeNote}}</span>{{end}}</dd>
       <dt>Installed</dt><dd>{{.Created}}</dd>
-      {{range .Deps}}<dt>{{.Title}}</dt><dd>{{.Words}}</dd>
+      {{range .Deps}}<dt>Uses</dt><dd>{{.Title}}</dd>
       {{end}}
       {{range .Settings}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
       {{end}}
@@ -111,7 +109,7 @@
   </section>
   {{if $.CanDeploy}}<section class="card card-danger">
     <h2>Remove</h2>
-    {{if ne .State "removed"}}<p>Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.{{with .SharedDB}} Removing keeps its database on the server's shared {{.}}, with its login locked; its database is kept until you delete its data.{{end}}</p>
+    {{if ne .State "removed"}}<p>{{if .KeepsData}}Removing the app keeps its data until you choose to delete it, so installing it again under the same name brings it back.{{else}}Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.{{end}}</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label class="check"><input type="checkbox" name="purge" value="1"> Delete its data now too</label>
@@ -121,7 +119,7 @@
         <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
       </div>
       <button type="submit" name="action" value="remove" class="btn-danger">Remove</button>
-    </form>{{else if .DataKept}}<p>{{if .SharedDB}}The app is removed; its database is kept until you delete its data.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
+    </form>{{else if .DataKept}}<p>{{if .KeepsData}}The app is removed. Its data is kept until you delete it.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="purge" value="1">
