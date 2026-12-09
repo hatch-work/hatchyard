@@ -86,9 +86,11 @@ func TestAccessLog(t *testing.T) {
 
 	out.Reset()
 	serve(e.h, httptest.NewRequest("GET", testPublicURL+"/healthz", nil))
-	serve(e.h, httptest.NewRequest("GET", testPublicURL+"/static/app.css", nil))
-	if s := out.String(); s != "" {
-		t.Fatalf("/healthz and /static/ were logged: %s", s)
+	for _, p := range []string{"/static/app.css", "/favicon.svg", "/favicon.ico", "/marketplace/assets/x/icon.svg", "/avatars/1.webp"} {
+		serve(e.h, httptest.NewRequest("GET", testPublicURL+p, nil))
+	}
+	if s := out.String(); strings.Contains(s, `"msg":"request"`) {
+		t.Fatalf("/healthz or a static file was logged: %s", s)
 	}
 }
 
@@ -106,7 +108,7 @@ func TestPanicGivesReference(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "Something went wrong on our side. Reference: "+id) {
+	if !strings.Contains(rec.Body.String(), "Something went wrong on our side. Try again in a moment. Reference: "+id) {
 		t.Fatalf("the page does not give the reference %s: %s", id, rec.Body.String())
 	}
 	lines := logLines(t, out)
@@ -128,8 +130,10 @@ func TestPanicGivesReference(t *testing.T) {
 	}
 }
 
-// A page that has started to go out is not followed by a second one.
-func TestPanicAfterWriteIsLoggedOnly(t *testing.T) {
+// A page that has started to go out is not followed by a second one: the
+// panic is logged, the connection is dropped (http.ErrAbortHandler) and the
+// access line records a 500.
+func TestPanicAfterWriteAborts(t *testing.T) {
 	e, out := newObsEnv(t, "")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /half", func(w http.ResponseWriter, r *http.Request) {
@@ -137,12 +141,24 @@ func TestPanicAfterWriteIsLoggedOnly(t *testing.T) {
 		w.Write([]byte("half a page"))
 		panic("later")
 	})
-	rec := serve(e.srv.wrap(mux), httptest.NewRequest("GET", testPublicURL+"/half", nil))
+	rec := httptest.NewRecorder()
+	func() {
+		defer func() {
+			if v := recover(); v != http.ErrAbortHandler {
+				t.Fatalf("recovered %v, want http.ErrAbortHandler", v)
+			}
+		}()
+		e.srv.wrap(mux).ServeHTTP(rec, httptest.NewRequest("GET", testPublicURL+"/half", nil))
+	}()
 	if rec.Body.String() != "half a page" {
 		t.Fatalf("body %q", rec.Body.String())
 	}
-	if errs := linesAt(logLines(t, out), "ERROR"); len(errs) != 1 || errs[0]["path"] != "/half" {
+	lines := logLines(t, out)
+	if errs := linesAt(lines, "ERROR"); len(errs) != 1 || errs[0]["path"] != "/half" {
 		t.Fatalf("want one Error line: %s", out.String())
+	}
+	if w := linesAt(lines, "WARN"); len(w) != 1 || w[0]["msg"] != "request" || w[0]["status"] != float64(500) {
+		t.Fatalf("want one Warn access line with status 500: %s", out.String())
 	}
 }
 
@@ -244,6 +260,53 @@ func TestNoSecretsInLogs(t *testing.T) {
 	} {
 		if strings.Contains(log, secret) {
 			t.Fatalf("the %s reached the log: %s", name, log)
+		}
+	}
+}
+
+// A workspace refusing an action (4xx) is logged at Info; one that answers
+// 5xx or not at all is a Warn. Emails in the error are hidden.
+func TestAppGatewayProblemLevels(t *testing.T) {
+	e, out := newObsEnv(t, "")
+	status := http.StatusConflict
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte(`{"error":"no for someone@example.com"}`))
+	}))
+	defer gw.Close()
+	e.srv.gatewayHTTP = &http.Client{}
+	in := &Install{ID: "0123456789abcdef0123456789abcdef", URL: gw.URL}
+	for _, c := range []struct {
+		status int
+		level  string
+	}{
+		{http.StatusConflict, "INFO"},
+		{http.StatusBadRequest, "INFO"},
+		{http.StatusInternalServerError, "WARN"},
+		{0, "WARN"},
+	} {
+		out.Reset()
+		status = c.status
+		url := gw.URL
+		if c.status == 0 {
+			url = "http://127.0.0.1:1"
+		}
+		_, err := e.srv.gatewayClient(url, "k").InstallID(context.Background())
+		if err == nil {
+			t.Fatalf("%d: no error", c.status)
+		}
+		e.srv.appGatewayProblem(httptest.NewRequest("POST", testPublicURL+"/x", nil), in, err)
+		var got []map[string]any
+		for _, l := range logLines(t, out) {
+			if l["msg"] == "a workspace refused or did not answer an action" {
+				got = append(got, l)
+			}
+		}
+		if len(got) != 1 || got[0]["level"] != c.level || got[0]["install_id"] != in.ID {
+			t.Fatalf("%d: want one %s line: %s", c.status, c.level, out.String())
+		}
+		if strings.Contains(out.String(), "someone@example.com") {
+			t.Fatalf("%d: an email reached the log: %s", c.status, out.String())
 		}
 	}
 }

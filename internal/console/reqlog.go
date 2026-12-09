@@ -93,35 +93,75 @@ func (b boundHandler) WithGroup(name string) slog.Handler {
 
 // accessLog writes one line per request once it is answered: method, route,
 // status, duration, bytes, and (from the context) the trace and request ids.
-// A 5xx is a Warn; the handler that failed has logged why. /healthz and the
-// static files are not logged: they are many and say nothing.
+// A 5xx is a Warn; the handler that failed has logged why. quietPath lists
+// what is not logged.
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/static/") {
+		if quietPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		lw, ok := w.(*logWriter)
+		if !ok {
 			next.ServeHTTP(w, r)
 			return
 		}
 		start := time.Now()
+		defer func() {
+			// A request cut off after a panic (recovery) is logged too,
+			// then the panic goes on to drop the connection.
+			v := recover()
+			s.logAccess(lw, r, start)
+			if v != nil {
+				panic(v)
+			}
+		}()
 		next.ServeHTTP(w, r)
-		lw, ok := w.(*logWriter)
-		if !ok {
-			return
-		}
-		status := lw.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		level := slog.LevelInfo
-		if status >= 500 {
-			level = slog.LevelWarn
-		}
-		s.log.Log(lw.ctx, level, "request",
-			"method", r.Method,
-			"path", lw.routePath(r),
-			"status", status,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"bytes", lw.bytes)
 	})
+}
+
+// quietPath says whether a path is left out of the access log: the health
+// check and the files every page loads are many and say nothing.
+func quietPath(p string) bool {
+	if p == "/healthz" || strings.HasPrefix(p, "/favicon.") {
+		return true
+	}
+	for _, prefix := range []string{"/static/", "/marketplace/assets/", "/avatars/"} {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// logAccess writes the access line for the request lw answered.
+func (s *Server) logAccess(lw *logWriter, r *http.Request, start time.Time) {
+	status := lw.status
+	switch {
+	case lw.aborted:
+		status = http.StatusInternalServerError
+	case status == 0:
+		status = http.StatusOK
+	}
+	level := slog.LevelInfo
+	if status >= 500 {
+		level = slog.LevelWarn
+	}
+	s.log.Log(lw.ctx, level, "request",
+		"method", r.Method,
+		"path", lw.routePath(r),
+		"status", status,
+		"duration_ms", time.Since(start).Milliseconds(),
+		"bytes", lw.bytes)
+}
+
+// errText is err's text for a log line, email and IP addresses hidden: a
+// gateway's error can quote its address or a person's email.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return obs.HidePII(err.Error())
 }
 
 // routePath is what the access log names a request by: the pattern of the

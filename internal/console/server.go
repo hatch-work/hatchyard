@@ -751,6 +751,8 @@ type logWriter struct {
 	status  int
 	bytes   int64
 	pattern string
+	// aborted says the request was cut off after a panic.
+	aborted bool
 }
 
 func (lw *logWriter) WriteHeader(code int) {
@@ -856,7 +858,10 @@ func (s *Server) recovery(next http.Handler) http.Handler {
 			s.logFrom(ctx).Error("a request failed unexpectedly", args...)
 			if lw, ok := w.(*logWriter); ok && lw.wroteHeader() {
 				// Part of the page has gone out; another one cannot follow.
-				return
+				// Drop the connection, so the browser does not take the
+				// half page for a whole one; the access log records a 500.
+				lw.aborted = true
+				panic(http.ErrAbortHandler)
 			}
 			s.render(w, http.StatusInternalServerError, "message", page{Title: "Something went wrong", Message: ourFault(ctx)})
 		}()
@@ -867,7 +872,7 @@ func (s *Server) recovery(next http.Handler) http.Handler {
 // ourFault is what a page says when the console failed: a calm sentence and
 // the request ID, which the logs carry, for the person to quote.
 func ourFault(ctx context.Context) string {
-	msg := "Something went wrong on our side."
+	msg := "Something went wrong on our side. Try again in a moment."
 	if id := requestIDOf(ctx); id != "" {
 		msg += " Reference: " + id
 	}

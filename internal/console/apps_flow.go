@@ -9,6 +9,7 @@ package console
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -240,8 +241,13 @@ func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int
 		return http.StatusBadGateway, msg
 	}
 	// Every caller answers with what this returns and logs nothing, so the
-	// failure is logged here, once.
-	s.logFrom(r.Context()).Warn("a workspace refused or did not answer an action", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", err)
+	// failure is logged here, once: a refusal (4xx) is the workspace saying
+	// no to what was asked, at Info; no answer or a 5xx is a Warn.
+	level := slog.LevelWarn
+	if st := client.StatusCode(err); st >= 400 && st < 500 {
+		level = slog.LevelInfo
+	}
+	s.logFrom(r.Context()).Log(r.Context(), level, "a workspace refused or did not answer an action", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", errText(err))
 	switch client.StatusCode(err) {
 	case http.StatusConflict:
 		return http.StatusConflict, "The gateway refused: " + shorten(strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": "))
@@ -947,7 +953,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	log := s.logFrom(r.Context()).With("install_id", in.ID, "app_id", appID)
 	a, err := cl.App(ctx, appID)
 	if err != nil {
-		log.Warn("a revoked credential's values could not be taken back: the workspace did not show the app", "gateway_status", client.StatusCode(err), "err", err)
+		log.Warn("a revoked credential's values could not be taken back: the workspace did not show the app", "gateway_status", client.StatusCode(err), "err", errText(err))
 		s.renderCredentials(w, r, http.StatusOK, unreached)
 		return
 	}
@@ -962,7 +968,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	for _, n := range needs {
 		for _, f := range fields[n] {
 			if err := cl.DeleteAppCredential(ctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
-				log.Warn("a revoked credential's value could not be deleted from the workspace", "field", n+"."+f, "gateway_status", client.StatusCode(err), "err", err)
+				log.Warn("a revoked credential's value could not be deleted from the workspace", "field", n+"."+f, "gateway_status", client.StatusCode(err), "err", errText(err))
 				failed = true
 			}
 		}
@@ -979,7 +985,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		return
 	}
 	if _, err := cl.QueueInstall(ctx, appInput("upgrade", appID, false, stateOf(r).account.Email)); err != nil {
-		log.Warn("the redeploy after a revoked credential was not queued", "gateway_status", client.StatusCode(err), "err", err)
+		log.Warn("the redeploy after a revoked credential was not queued", "gateway_status", client.StatusCode(err), "err", errText(err))
 		notice += " " + a.Name + " now needs a credential: it keeps the old value only until it restarts, and someone on the team must pick another."
 	} else {
 		notice += " " + a.Name + " is being redeployed without it."
