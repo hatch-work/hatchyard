@@ -265,6 +265,10 @@ type InstallRequest struct {
 	// failure on the box can be followed back to the click. Empty for
 	// requests queued before it was kept.
 	TraceID string `json:"trace_id,omitempty"`
+	// RequestID is the X-Request-ID of the request that queued this one:
+	// the agent's lines about it and its reports carry it too. Empty for
+	// requests queued before it was kept.
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // App is a recipe installed (or to be installed) on this stack: one app,

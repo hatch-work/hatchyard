@@ -109,7 +109,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
 	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, ProblemAfter: *problemAfter, OnAuditError: func(err error) {
-		fmt.Fprintln(io.Stderr, "hatchyard: the audit log could not be written: "+err.Error())
+		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {
 		return fail(io, err)
@@ -178,7 +178,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 				return fail(io, fmt.Errorf("the built-in builds tools could not be registered: %v", err))
 			}
 			g.SetBuildHook(q.Handler())
-			go q.Run(ctx)
+			go obs.KeepRunning(ctx, "the build queue", q.Run)
 		}
 		// Sleeping apps: only where Traefik's request counts can be read
 		// (a server with a domain). SetSleep does nothing in IP mode.
@@ -224,9 +224,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		fmt.Fprintf(io.Stderr, "hatchyard setup proxy listening on %s\n", sln.Addr())
 		go func() { errc <- setupSrv.Serve(pl) }()
 	}
-	go prune(ctx, g, *retain, io)
-	go g.RunSleeper(ctx)
-	go g.RunHealth(ctx)
+	// The background workers: a panic in one is logged with its stack and
+	// the worker starts again; the gateway keeps serving.
+	go obs.KeepRunning(ctx, "the audit log pruner", func(ctx context.Context) { prune(ctx, g, *retain) })
+	go obs.KeepRunning(ctx, "the sleeper", g.RunSleeper)
+	go obs.KeepRunning(ctx, "the health check", g.RunHealth)
 	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
@@ -298,12 +300,12 @@ func bootstrapAgent(ctx context.Context, g *gateway.Gateway, io IO, hash string)
 
 var bootstrapHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func prune(ctx context.Context, g *gateway.Gateway, retainDays int, io IO) {
+func prune(ctx context.Context, g *gateway.Gateway, retainDays int) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
-		if _, err := g.Prune(ctx, retainDays); err != nil {
-			fmt.Fprintln(io.Stderr, "hatchyard: the audit log could not be pruned: "+err.Error())
+		if _, err := g.Prune(ctx, retainDays); err != nil && ctx.Err() == nil {
+			slog.Default().Error("the audit log could not be pruned", "kind", "audit", "err", err.Error())
 		}
 		select {
 		case <-ctx.Done():

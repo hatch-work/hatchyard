@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -281,6 +282,7 @@ func (c *client) do(ctx context.Context, method, path string, body any) (int, []
 	if err != nil {
 		return 0, nil, err
 	}
+	obs.SetRequestHeader(req)
 	req.Header.Set("Accept", "application/json")
 	// ArgoCD refuses a change without a JSON content type (415), even a
 	// DELETE with no body.

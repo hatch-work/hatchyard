@@ -51,8 +51,9 @@ type fakeQueue struct {
 type queueUpdate struct {
 	id string
 	gateway.InstallUpdate
-	// traceparent is the header the report came with.
+	// traceparent and requestID are the headers the report came with.
 	traceparent string
+	requestID   string
 }
 
 func newFakeQueue(t *testing.T) *fakeQueue {
@@ -108,7 +109,7 @@ func (q *fakeQueue) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/installs/")
 		q.mu.Lock()
-		q.updates = append(q.updates, queueUpdate{id, u, r.Header.Get("traceparent")})
+		q.updates = append(q.updates, queueUpdate{id, u, r.Header.Get("traceparent"), r.Header.Get("X-Request-ID")})
 		hb := q.heartbeat
 		final := u.State == "done" || u.State == "failed"
 		conflict := final && q.conflictFinal
@@ -835,7 +836,10 @@ func requestLines(lines []map[string]any, id string) []map[string]any {
 	return out
 }
 
-const agentTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+const (
+	agentTrace     = "4bf92f3577b34da6a3ce929d0e0e4736"
+	agentRequestID = "0123456789abcdef"
+)
 
 func TestAgentLogLinesCarryRequestAndTraceID(t *testing.T) {
 	keepSlogDefault(t)
@@ -850,6 +854,7 @@ func TestAgentLogLinesCarryRequestAndTraceID(t *testing.T) {
 	h.q.heartbeat = hb
 	r := agentRequest("r1", "add", "gitea")
 	r.TraceID = agentTrace
+	r.RequestID = agentRequestID
 	h.q.pending = []gateway.InstallRequest{r}
 	h.q.wantFinals = 1
 	done := make(chan struct{})
@@ -893,12 +898,15 @@ func TestAgentLogLinesCarryRequestAndTraceID(t *testing.T) {
 		t.Fatalf("want the start and the result of r1 logged, got %v", reqLines)
 	}
 	for _, m := range reqLines {
-		if m["request_id"] != "r1" || m["trace_id"] != agentTrace {
+		if m["install_request"] != "r1" || m["trace_id"] != agentTrace || m["request_id"] != agentRequestID || m["kind"] != "building_block_add" {
 			t.Fatalf("request line without its IDs: %v", m)
 		}
 	}
 	for _, m := range lines {
 		if msg := m["msg"].(string); strings.HasPrefix(msg, "waiting for install requests") {
+			if _, ok := m["install_request"]; ok {
+				t.Fatalf("a line outside any request has an install_request: %v", m)
+			}
 			if _, ok := m["request_id"]; ok {
 				t.Fatalf("a line outside any request has a request_id: %v", m)
 			}
@@ -910,6 +918,9 @@ func TestAgentLogLinesCarryRequestAndTraceID(t *testing.T) {
 		trace, ok := obs.ParseTraceparent(u.traceparent)
 		if !ok || trace != agentTrace {
 			t.Fatalf("report %+v sent traceparent %q, want one for %s", u.InstallUpdate, u.traceparent, agentTrace)
+		}
+		if u.requestID != agentRequestID {
+			t.Fatalf("report %+v sent X-Request-ID %q, want %s", u.InstallUpdate, u.requestID, agentRequestID)
 		}
 		if u.State == "running" {
 			running++
@@ -938,19 +949,22 @@ func TestAgentLogsARequestWithoutTraceID(t *testing.T) {
 		t.Fatalf("want the start and the result of r1 logged, got %v", reqLines)
 	}
 	for _, m := range reqLines {
-		if m["request_id"] != "r1" {
+		if m["install_request"] != "r1" {
 			t.Fatalf("request line without its ID: %v", m)
 		}
 		if _, ok := m["trace_id"]; ok {
 			t.Fatalf("a request without a trace ID logged one: %v", m)
 		}
+		if _, ok := m["request_id"]; ok {
+			t.Fatalf("a request without a request ID logged one: %v", m)
+		}
 	}
 	for _, m := range lines {
-		if m["level"] == "ERROR" && m["request_id"] == "r1" {
+		if m["level"] == "ERROR" && m["install_request"] == "r1" {
 			t.Fatalf("error line for a request that went well: %v", m)
 		}
 	}
-	if f := h.q.finalUpdates(); len(f) != 1 || f[0].State != "done" || f[0].traceparent != "" {
+	if f := h.q.finalUpdates(); len(f) != 1 || f[0].State != "done" || f[0].traceparent != "" || f[0].requestID != "" {
 		t.Fatalf("finals %+v", f)
 	}
 }
@@ -962,6 +976,7 @@ func TestAgentLogsAFailedRequestAsOneError(t *testing.T) {
 	h.f.ops.addErr = errors.New("step 3 (install gitea with Helm) failed")
 	r := agentRequest("r1", "add", "gitea")
 	r.TraceID = agentTrace
+	r.RequestID = agentRequestID
 	h.q.pending = []gateway.InstallRequest{r}
 	h.q.wantFinals = 1
 	code, _, errOut := h.run(t)
@@ -972,15 +987,20 @@ func TestAgentLogsAFailedRequestAsOneError(t *testing.T) {
 	// not run) are not counted.
 	var errs []map[string]any
 	for _, m := range jsonLogLines(t, errOut) {
-		if m["level"] == "ERROR" && m["request_id"] != nil {
+		if m["level"] == "ERROR" && m["install_request"] != nil {
 			errs = append(errs, m)
 		}
 	}
 	if len(errs) != 1 {
 		t.Fatalf("%d error lines, want 1: %v", len(errs), errs)
 	}
-	if errs[0]["request_id"] != "r1" || errs[0]["trace_id"] != agentTrace || !strings.Contains(errs[0]["msg"].(string), "failed") {
-		t.Fatalf("error line %v", errs[0])
+	e := errs[0]
+	if e["install_request"] != "r1" || e["trace_id"] != agentTrace || e["request_id"] != agentRequestID || !strings.Contains(e["msg"].(string), "failed") {
+		t.Fatalf("error line %v", e)
+	}
+	// What failed, and why, is on the line.
+	if e["kind"] != "building_block_add" || e["install"] != testInstallID || !strings.Contains(e["err"].(string), "install gitea with Helm") {
+		t.Fatalf("error line without its context: %v", e)
 	}
 	recent := obs.Recent() // newest first
 	if len(recent) == 0 || recent[0].TraceID != agentTrace || recent[0].Component != "agent" {

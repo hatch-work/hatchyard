@@ -51,8 +51,12 @@ type Build struct {
 	App         string `json:"app,omitempty"`
 	Trigger     string `json:"trigger"`
 	RequestedBy string `json:"requested_by,omitempty"`
-	State       string `json:"state"`
-	Phase       string `json:"phase,omitempty"`
+	// RequestID is the X-Request-ID of the request that queued the build
+	// (a push's webhook delivery, or builds.start): the build's log lines
+	// carry it.
+	RequestID string `json:"request_id,omitempty"`
+	State     string `json:"state"`
+	Phase     string `json:"phase,omitempty"`
 	// Job is the Kubernetes Job of the current phase.
 	Job string `json:"job,omitempty"`
 	// Attempts counts the Jobs started for this build, also after a

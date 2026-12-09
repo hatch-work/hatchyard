@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"sort"
@@ -227,7 +228,10 @@ func (b *Builder) run(ctx context.Context, job *batchv1.Job, registryToken, gitT
 	defer func() {
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer ccancel()
-		_ = DeleteJob(cctx, b.Client, job.Name)
+		if err := DeleteJob(cctx, b.Client, job.Name); err != nil {
+			// The Job's TTL deletes it later.
+			slog.Default().WarnContext(ctx, "build: could not delete a finished Job; the cluster deletes it later", "job", job.Name, "err", err.Error())
+		}
 	}()
 	if err := StartJob(wctx, b.Client, job, registryToken, gitToken); err != nil {
 		return nil, false, "", err
@@ -412,7 +416,9 @@ func (b *Builder) wait(ctx context.Context, name string) (failed bool, reason st
 			if why := b.overFull(ctx); why != "" {
 				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 				bg := metav1.DeletePropagationBackground
-				_ = jobs.Delete(cctx, name, metav1.DeleteOptions{PropagationPolicy: &bg})
+				if err := jobs.Delete(cctx, name, metav1.DeleteOptions{PropagationPolicy: &bg}); err != nil {
+					slog.Default().WarnContext(ctx, "build: could not stop a Job on a full disk; the cluster deletes it later", "job", name, "err", err.Error())
+				}
 				cancel()
 				return false, "", fmt.Errorf("%w: stopped %s because %s", ErrDiskFull, name, why)
 			}

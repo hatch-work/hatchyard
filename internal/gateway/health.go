@@ -344,6 +344,9 @@ func (g *Gateway) RunHealth(ctx context.Context) {
 // HealthTick looks once: it runs the detectors, the fixes that are due,
 // and sends the problems that lasted.
 func (g *Gateway) HealthTick(ctx context.Context) {
+	// Each look has a request ID of its own: the requests its fixes queue
+	// carry it to the agent.
+	ctx = obs.WithRequestID(ctx, obs.NewRequestID())
 	now := g.now()
 	g.health.mu.Lock()
 	c := g.health.cluster

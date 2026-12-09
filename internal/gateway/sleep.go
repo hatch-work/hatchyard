@@ -49,6 +49,8 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -387,7 +389,7 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 	defer s.mu.Unlock()
 	apps, err := g.ListApps(ctx)
 	if err != nil {
-		g.sleepLog().Error("sleep: the apps could not be read", "error", err.Error())
+		g.sleepLog().ErrorContext(ctx, "sleep: the apps could not be read", "kind", "sleep", "install", g.installID, "err", err.Error())
 		return
 	}
 	g.reconcileLocked(ctx, apps)
@@ -437,7 +439,7 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 				}
 				return nil
 			}); err != nil {
-				g.sleepLog().Error("sleep: the last request could not be kept", "app", a.Name, "error", err.Error())
+				g.appLog(g.sleepLog(), "sleep", a).ErrorContext(ctx, "sleep: the last request could not be kept", "err", err.Error())
 			}
 		}
 	}
@@ -447,7 +449,11 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 		return // a baseline only: nothing is known about the time before it
 	}
 	active, backups, err := g.store.ActiveRequests()
-	if err != nil || backups {
+	if err != nil {
+		g.sleepLog().ErrorContext(ctx, "sleep: the install queue could not be read, so no app is put to sleep this minute", "kind", "sleep", "install", g.installID, "err", err.Error())
+		return
+	}
+	if backups {
 		return // the agent may be working on these apps' data
 	}
 	for _, a := range apps {
@@ -477,6 +483,7 @@ func (g *Gateway) sleepReconcile(ctx context.Context) {
 	defer s.mu.Unlock()
 	apps, err := g.ListApps(ctx)
 	if err != nil {
+		g.sleepLog().ErrorContext(ctx, "sleep: the apps could not be read", "kind", "sleep", "install", g.installID, "err", err.Error())
 		return
 	}
 	g.reconcileLocked(ctx, apps)
@@ -489,7 +496,7 @@ func (g *Gateway) putToSleep(ctx context.Context, a App, value string) {
 	c, log := g.sleep.opts.Cluster, g.sleepLog()
 	ws, err := c.Workloads(ctx, a.Namespace, a.ID)
 	if err != nil {
-		log.Error("sleep: could not read the app's workloads", "app", a.Name, "error", err.Error())
+		g.appLog(log, "sleep", a).ErrorContext(ctx, "sleep: could not read the app's workloads", "err", err.Error())
 		return
 	}
 	if len(ws) == 0 {
@@ -511,20 +518,22 @@ func (g *Gateway) putToSleep(ctx context.Context, a App, value string) {
 		return nil
 	}); err != nil {
 		if !errors.Is(err, errSleepSkip) {
-			log.Error("sleep: could not record the app asleep", "app", a.Name, "error", err.Error())
+			g.appLog(log, "sleep", a).ErrorContext(ctx, "sleep: could not record the app asleep", "err", err.Error())
 		}
 		return
 	}
 	if err := g.applyWaker(ctx); err != nil {
 		// Its addresses would answer nothing: it stays up.
-		log.Error("sleep: could not route the app's addresses to the waker, so it keeps running", "app", a.Name, "error", err.Error())
-		_, _ = g.store.UpdateApp(a.ID, func(x *App) error {
+		g.appLog(log, "sleep", a).ErrorContext(ctx, "sleep: could not route the app's addresses to the waker, so it keeps running", "err", err.Error())
+		if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
 			if x.State != "sleeping" || x.Asleep == nil || x.Asleep.Phase != phaseSleeping {
 				return errSleepSkip
 			}
 			x.State, x.Message, x.Asleep, x.UpdatedAt = "running", "", nil, g.now().UTC()
 			return nil
-		})
+		}); err != nil && !errors.Is(err, errSleepSkip) {
+			g.appLog(log, "sleep", a).ErrorContext(ctx, "sleep: could not record the app running again after its sleep was undone; the next reconcile looks again", "err", err.Error())
+		}
 		return
 	}
 	for _, w := range ws {
@@ -532,11 +541,11 @@ func (g *Gateway) putToSleep(ctx context.Context, a App, value string) {
 			continue
 		}
 		if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, 0); err != nil {
-			log.Error("sleep: could not stop a workload; trying again next minute", "app", a.Name, "workload", w.Key(), "error", err.Error())
+			g.appLog(log, "sleep", a).ErrorContext(ctx, "sleep: could not stop a workload; trying again next minute", "workload", w.Key(), "err", err.Error())
 		}
 	}
 	g.audit(ctx, "", "apps.sleep", fmt.Sprintf(`{"app":%q,"name":%q,"idle":%q}`, a.ID, a.Name, value), StatusOK, "")
-	log.Info("sleep: put an idle app to sleep", "app", a.Name, "idle", value)
+	g.appLog(log, "sleep", a).InfoContext(ctx, "sleep: put an idle app to sleep", "idle", value)
 }
 
 // startWake starts a sleeping app again: the record to waking, then its
@@ -574,7 +583,7 @@ func (g *Gateway) startWake(ctx context.Context, id, why string) error {
 	g.watchWakeLocked(id)
 	g.refreshWakerTable()
 	g.audit(ctx, "", "apps.wake", fmt.Sprintf(`{"app":%q,"name":%q,"why":%q}`, a.ID, a.Name, capText(why, 200)), StatusOK, "")
-	g.sleepLog().Info("sleep: waking an app", "app", a.Name, "why", why)
+	g.appLog(g.sleepLog(), "wake", a).InfoContext(ctx, "sleep: waking an app", "why", why)
 	return nil
 }
 
@@ -608,13 +617,13 @@ func (g *Gateway) rewake(ctx context.Context, id string, replicas map[string]int
 	}
 	s.seen[id] = now
 	if err := g.applyWaker(ctx); err != nil {
-		g.sleepLog().Warn("wake: the waker could not take the app's addresses yet; trying again next minute", "app", a.Name, "error", err.Error())
+		g.appLog(g.sleepLog(), "wake", a).WarnContext(ctx, "wake: the waker could not take the app's addresses yet; trying again next minute", "err", err.Error())
 	}
 	g.scaleUpLocked(ctx, a)
 	g.watchWakeLocked(id)
 	g.refreshWakerTable()
 	g.audit(ctx, "", "apps.wake", fmt.Sprintf(`{"app":%q,"name":%q,"why":"its wake timed out; the health check starts it again"}`, a.ID, a.Name), StatusOK, "")
-	g.sleepLog().Info("sleep: waking an app again after its wake timed out", "app", a.Name)
+	g.appLog(g.sleepLog(), "wake", a).InfoContext(ctx, "sleep: waking an app again after its wake timed out")
 	return nil
 }
 
@@ -624,7 +633,7 @@ func (g *Gateway) scaleUpLocked(ctx context.Context, a App) {
 	c := g.sleep.opts.Cluster
 	ws, err := c.Workloads(ctx, a.Namespace, a.ID)
 	if err != nil {
-		g.sleepLog().Error("wake: could not read the app's workloads", "app", a.Name, "error", err.Error())
+		g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: could not read the app's workloads", "err", err.Error())
 		return
 	}
 	for _, w := range ws {
@@ -636,7 +645,7 @@ func (g *Gateway) scaleUpLocked(ctx context.Context, a App) {
 			continue
 		}
 		if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, want); err != nil {
-			g.sleepLog().Error("wake: could not start a workload", "app", a.Name, "workload", w.Key(), "error", err.Error())
+			g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: could not start a workload", "workload", w.Key(), "err", err.Error())
 		}
 	}
 }
@@ -658,7 +667,11 @@ func (g *Gateway) watchWakeLocked(id string) {
 		t := time.NewTicker(poll)
 		defer t.Stop()
 		for {
-			if g.advanceWake(ctx, id) {
+			over := true
+			// A panic ends the watch, logged with its stack; the health
+			// check follows a wake that does not end.
+			obs.Safely(ctx, "the wake watch of an app", func() { over = g.advanceWake(ctx, id) })
+			if over {
 				return
 			}
 			select {
@@ -678,12 +691,15 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, _, err := g.store.GetApp(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		g.sleepLog().ErrorContext(ctx, "wake: could not read a waking app; its watch ends and the health check follows it", "kind", "wake", "app", id, "install", g.installID, "err", err.Error())
+	}
 	if err != nil || a.State != "sleeping" || a.Asleep == nil || a.Asleep.Phase != phaseWaking {
 		return true
 	}
 	ws, err := s.opts.Cluster.Workloads(ctx, a.Namespace, a.ID)
 	if err != nil {
-		g.sleepLog().Warn("wake: could not read the app's workloads", "app", a.Name, "error", err.Error())
+		g.appLog(g.sleepLog(), "wake", a).WarnContext(ctx, "wake: could not read the app's workloads", "err", err.Error())
 		return false
 	}
 	ready, below := len(ws) > 0, false
@@ -711,13 +727,16 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 			x.State, x.Message, x.Asleep, x.UpdatedAt = "running", "", nil, now
 			return nil
 		}); err != nil {
+			if !errors.Is(err, errSleepSkip) {
+				g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: could not record the app running again; trying again", "err", err.Error())
+			}
 			return errors.Is(err, errSleepSkip)
 		}
 		if err := g.applyWaker(ctx); err != nil {
-			g.sleepLog().Warn("wake: the app runs, but the waker could not let go of its addresses yet; trying again next minute", "app", a.Name, "error", err.Error())
+			g.appLog(g.sleepLog(), "wake", a).WarnContext(ctx, "wake: the app runs, but the waker could not let go of its addresses yet; trying again next minute", "err", err.Error())
 		}
 		g.refreshWakerTable()
-		g.sleepLog().Info("sleep: an app is awake again", "app", a.Name, "took", now.Sub(a.Asleep.WakeStarted).Round(time.Second).String())
+		g.appLog(g.sleepLog(), "wake", a).InfoContext(ctx, "sleep: an app is awake again", "took", now.Sub(a.Asleep.WakeStarted).Round(time.Second).String())
 		return true
 	case now.Sub(a.Asleep.WakeStarted) > s.opts.WakeTimeout:
 		msg := fmt.Sprintf("It did not start again within %s after a visit (still waiting for %s). Upgrade it to start it again, and look at its log if that fails too.",
@@ -735,12 +754,17 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 			if noted {
 				g.forgetWake(a.ID)
 			}
+			if !errors.Is(err, errSleepSkip) {
+				g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: could not record that the app did not start again; trying again", "err", err.Error())
+			}
 			return errors.Is(err, errSleepSkip)
 		}
-		_ = g.applyWaker(ctx)
+		if err := g.applyWaker(ctx); err != nil {
+			g.appLog(g.sleepLog(), "wake", a).WarnContext(ctx, "wake: the waker could not let go of a failed app's addresses yet; trying again next minute", "err", err.Error())
+		}
 		g.refreshWakerTable()
 		g.audit(ctx, "", "apps.wake", fmt.Sprintf(`{"app":%q,"name":%q}`, a.ID, a.Name), StatusHandlerError, msg)
-		g.sleepLog().Error("wake: an app did not start again", "app", a.Name, "waiting", strings.Join(waiting, ","))
+		g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: an app did not start again", "waiting", strings.Join(waiting, ","), "err", msg)
 		return true
 	case below:
 		g.scaleUpLocked(ctx, a)
@@ -757,20 +781,22 @@ func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 		case a.Asleep == nil:
 		case a.State != "sleeping":
 			// The agent works on it (or did): its run owns the workloads.
-			_, _ = g.store.UpdateApp(a.ID, func(x *App) error {
+			if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
 				if x.Asleep == nil || x.State == "sleeping" {
 					return errSleepSkip
 				}
 				x.Asleep = nil
 				return nil
-			})
+			}); err != nil && !errors.Is(err, errSleepSkip) {
+				g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not clear the sleep record of an app the agent works on; trying again next minute", "err", err.Error())
+			}
 		case a.Asleep.Phase == phaseWaking:
 			// A wake the gateway was watching before it restarted.
 			g.watchWakeLocked(a.ID)
 		default:
 			ws, err := c.Workloads(ctx, a.Namespace, a.ID)
 			if err != nil {
-				log.Warn("sleep: could not read a sleeping app's workloads", "app", a.Name, "error", err.Error())
+				g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not read a sleeping app's workloads", "err", err.Error())
 				continue
 			}
 			added := map[string]int32{}
@@ -782,11 +808,11 @@ func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 					added[w.Key()] = w.Replicas
 				}
 				if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, 0); err != nil {
-					log.Warn("sleep: could not stop a sleeping app's workload", "app", a.Name, "workload", w.Key(), "error", err.Error())
+					g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not stop a sleeping app's workload", "workload", w.Key(), "err", err.Error())
 				}
 			}
 			if len(added) > 0 {
-				_, _ = g.store.UpdateApp(a.ID, func(x *App) error {
+				if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
 					if x.Asleep == nil || x.Asleep.Phase != phaseSleeping {
 						return errSleepSkip
 					}
@@ -794,12 +820,14 @@ func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 						x.Asleep.Replicas[k] = n
 					}
 					return nil
-				})
+				}); err != nil && !errors.Is(err, errSleepSkip) {
+					g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not record the replicas of workloads that started while the app slept; trying again next minute", "err", err.Error())
+				}
 			}
 		}
 	}
 	if err := g.applyWaker(ctx); err != nil {
-		log.Warn("sleep: could not bring the waker up to date; trying again next minute", "error", err.Error())
+		log.WarnContext(ctx, "sleep: could not bring the waker up to date; trying again next minute", "kind", "sleep", "install", g.installID, "err", err.Error())
 	}
 }
 

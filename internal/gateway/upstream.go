@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -277,6 +279,7 @@ func (e HTTPExecutor) Invoke(ctx context.Context, upstream json.RawMessage, secr
 	if err != nil {
 		return nil, fmt.Errorf("the request could not be built")
 	}
+	obs.SetRequestHeader(req)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

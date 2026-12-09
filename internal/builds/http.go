@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // maxAnswer caps what the queue reads of one answer from Gitea or ArgoCD.
@@ -65,6 +67,7 @@ func call(ctx context.Context, h *http.Client, what, method, u, auth string, bod
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
+	obs.SetRequestHeader(req)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

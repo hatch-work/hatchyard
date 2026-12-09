@@ -265,8 +265,9 @@ func (a *agent) logInstallID() {
 }
 
 // logf writes one line of the agent's own to stderr (the journal under
-// systemd), through obs: a request's lines carry its request_id and
-// trace_id from ctx. It is never handed the operator key.
+// systemd), through obs: a request's lines carry its install_request,
+// request_id, trace_id, kind, app and recipe from ctx. It is never handed
+// the operator key.
 func (a *agent) logf(ctx context.Context, level slog.Level, format string, args ...any) {
 	log := a.log
 	if log == nil {
@@ -275,15 +276,29 @@ func (a *agent) logf(ctx context.Context, level slog.Level, format string, args 
 	log.Log(ctx, level, fmt.Sprintf(format, args...))
 }
 
-// requestContext is ctx carrying req's ID and trace ID: the agent's lines
-// about req carry both, and its reports to the gateway send the trace ID
-// as traceparent. A request from an older gateway has no trace ID; one
-// that is not 32 lower-case hex digits is left out, never passed on.
+// requestContext is ctx carrying req's ID (install_request), its trace ID,
+// the request ID of the request that queued it (request_id), and what it
+// is about (kind, app, recipe): the agent's lines about req carry them,
+// and its calls to the gateway, its reports included, send the trace ID
+// as traceparent and the request ID as X-Request-ID. A request from an
+// older gateway has neither; one that is not well formed is left out,
+// never passed on.
 func requestContext(ctx context.Context, req gateway.InstallRequest) context.Context {
 	if _, ok := obs.ParseTraceparent(obs.Traceparent(req.TraceID)); ok {
 		ctx = obs.WithTrace(ctx, req.TraceID)
 	}
-	return obs.WithAttrs(ctx, slog.String("request_id", req.ID))
+	ctx = obs.WithRequestID(ctx, req.RequestID)
+	attrs := []slog.Attr{slog.String("install_request", req.ID), slog.String("kind", gateway.InstallKind(req))}
+	if req.App != "" {
+		attrs = append(attrs, slog.String("app", req.App))
+	}
+	switch {
+	case req.Recipe != "":
+		attrs = append(attrs, slog.String("recipe", req.Recipe))
+	case req.Template != nil:
+		attrs = append(attrs, slog.String("recipe", req.Template.Template))
+	}
+	return obs.WithAttrs(ctx, attrs...)
 }
 
 // scrub takes the operator key and secret-looking tokens out of text the
@@ -303,8 +318,8 @@ func (a *agent) loop(ctx context.Context) {
 	a.logf(ctx, slog.LevelInfo, "waiting for install requests from %s", a.url)
 	b := backoff{}
 	for ctx.Err() == nil {
-		a.maybeSweep(ctx)
-		a.maybeBackup(ctx)
+		obs.Safely(ctx, "the sweep of kept app data", func() { a.maybeSweep(ctx) })
+		obs.Safely(ctx, "the backup round", func() { a.maybeBackup(ctx) })
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break
@@ -317,7 +332,12 @@ func (a *agent) loop(ctx context.Context) {
 		}
 		b.reset()
 		if ok {
-			a.handle(requestContext(ctx, req), req)
+			rctx := requestContext(ctx, req)
+			// A panic is logged with its stack and the request reported
+			// failed; the agent takes the next one.
+			if obs.Safely(rctx, "the request "+req.ID, func() { a.handle(rctx, req) }) {
+				a.finish(rctx, req.ID, "failed", "The agent stopped this request unexpectedly; the agent's log on the box has the details. Queue it again.", true)
+			}
 		}
 	}
 	a.logf(ctx, slog.LevelInfo, "stopping")
@@ -450,6 +470,14 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	tick, stopTick := agentDeps.ticker(agentHeartbeat)
 	quit := make(chan struct{})
 	var wg sync.WaitGroup
+	// stopBeats ends the heartbeats; deferred too, so a panic in the run
+	// does not leave them going.
+	stopBeats := sync.OnceFunc(func() {
+		close(quit)
+		wg.Wait()
+		stopTick()
+	})
+	defer stopBeats()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -486,9 +514,7 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	case req.Action == "remove":
 		err = removeBundle(start, runIO, a.dir, req.Bundle, req.Purge, true, false)
 	}
-	close(quit)
-	wg.Wait()
-	stopTick()
+	stopBeats()
 
 	if err != nil && ctx.Err() != nil {
 		c.flush()
@@ -526,11 +552,11 @@ func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) 
 		cancel()
 		switch {
 		case err == nil:
-			level := slog.LevelInfo
 			if state == "failed" {
-				level = slog.LevelError
+				a.logFailed(ctx, id, msg)
+				return
 			}
-			a.logf(ctx, level, "request %s: %s", id, state)
+			a.logf(ctx, slog.LevelInfo, "request %s: %s", id, state)
 			return
 		case errors.Is(err, client.ErrConflict):
 			a.logf(ctx, slog.LevelWarn, "request %s was already handled elsewhere (the gateway says: %s); it is recorded here as finished", id, strings.TrimSuffix(sentence(err), "."))
@@ -546,6 +572,21 @@ func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) 
 		a.logf(ctx, slog.LevelWarn, "could not report request %s as %s: %s Trying again in %s.", id, state, sentence(err), d)
 		agentDeps.sleep(ctx, d)
 	}
+}
+
+// maxLoggedFailure is how much of a failed request's message its log line
+// carries: the end, where the reason is.
+const maxLoggedFailure = 1000
+
+// logFailed writes the Error line of a request that failed: ctx carries
+// what it was about (requestContext); the line adds the install and the
+// end of the message, scrubbed.
+func (a *agent) logFailed(ctx context.Context, id, msg string) {
+	log := a.log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.ErrorContext(ctx, fmt.Sprintf("request %s: failed", id), "install", a.installID, "err", a.scrub(capTail(msg, maxLoggedFailure)))
 }
 
 // backoff is 2s doubling to 60s.

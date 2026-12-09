@@ -89,10 +89,12 @@ func Setup(o Options) (logger *slog.Logger, shutdown func()) {
 
 	r := &ring{}
 	currentRing.Store(r)
+	logs := newLogRing(logRingSize)
+	currentLogs.Store(logs)
 	s, sinkErr := newSink(o)
 	currentSink.Store(s)
 
-	logger = slog.New(&handler{base: base, inner: base, ring: r, sink: s, component: o.Component})
+	logger = slog.New(&handler{base: base, inner: base, ring: r, logs: logs, sink: s, component: o.Component})
 	slog.SetDefault(logger)
 	if sinkErr != nil {
 		// The error text is not logged: it may quote the DSN.
@@ -122,9 +124,10 @@ type step struct {
 	attrs []slog.Attr
 }
 
-// handler redacts every record, adds the context's trace_id and attrs, writes
-// it with the format handler, and keeps Error+ records in the ring and
-// sends them to Sentry.
+// handler redacts every record, adds the context's trace_id, request_id
+// and attrs, writes it with the format handler, keeps Warn+ records in the
+// log ring and Error+ records in the error ring, and sends Error+ records
+// to Sentry.
 type handler struct {
 	base      slog.Handler // format handler with component and version
 	inner     slog.Handler // base with steps applied
@@ -132,6 +135,7 @@ type handler struct {
 	prefix    string            // current group prefix for flattened keys, "a.b."
 	pre       map[string]string // flattened, redacted attrs from WithAttrs
 	ring      *ring
+	logs      *logRing
 	sink      *sink
 	component string
 }
@@ -173,7 +177,11 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	if traceID != "" {
 		top = append(top, slog.String("trace_id", traceID))
 	}
-	fromCtx := redactAttrs(ctxAttrs(ctx))
+	fromCtx := redactAttrs(dropShadowed(ctxAttrs(ctx), r, h.prefix))
+	requestID := RequestID(ctx)
+	if requestID != "" && !hasKey(fromCtx, "request_id") && !recordHas(r, h.prefix, "request_id") {
+		top = append(top, slog.String("request_id", requestID))
+	}
 	top = append(top, fromCtx...)
 
 	out := h.inner
@@ -198,11 +206,30 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	nr.AddAttrs(recAttrs...)
 	err := out.Handle(ctx, nr)
 
-	if r.Level >= slog.LevelError && (h.ring != nil || h.sink != nil) {
+	keepWarn := r.Level >= slog.LevelWarn && h.logs != nil
+	keepErr := r.Level >= slog.LevelError && (h.ring != nil || h.sink != nil)
+	if keepWarn || keepErr {
 		flat := map[string]string{}
+		if requestID != "" {
+			flat["request_id"] = requestID
+		}
 		flatten(flat, "", fromCtx)
 		maps.Copy(flat, h.pre)
 		flatten(flat, h.prefix, recAttrs)
+		if keepWarn {
+			h.logs.add(LogRecord{
+				Time:      r.Time,
+				Level:     r.Level,
+				Component: h.component,
+				Message:   nr.Message,
+				TraceID:   traceID,
+				RequestID: flat["request_id"],
+				Attrs:     maps.Clone(flat),
+			})
+		}
+		if !keepErr {
+			return err
+		}
 		if h.ring != nil {
 			h.ring.add(Record{
 				Time:      r.Time,
@@ -217,6 +244,50 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 	return err
+}
+
+// dropShadowed leaves out the context's attrs that the record names
+// itself at the top level, so a line never has the same key twice: the
+// record's own value wins.
+func dropShadowed(fromCtx []slog.Attr, r slog.Record, prefix string) []slog.Attr {
+	if len(fromCtx) == 0 || prefix != "" || r.NumAttrs() == 0 {
+		return fromCtx
+	}
+	own := map[string]bool{}
+	r.Attrs(func(a slog.Attr) bool {
+		own[a.Key] = true
+		return true
+	})
+	out := make([]slog.Attr, 0, len(fromCtx))
+	for _, a := range fromCtx {
+		if !own[a.Key] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// recordHas reports whether the record names key itself at the top level.
+func recordHas(r slog.Record, prefix, key string) bool {
+	if prefix != "" {
+		return false
+	}
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		found = a.Key == key
+		return !found
+	})
+	return found
+}
+
+// hasKey reports whether attrs has a top-level attr named key.
+func hasKey(attrs []slog.Attr, key string) bool {
+	for _, a := range attrs {
+		if a.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // flatten adds attrs to m as strings, with grouped keys joined by dots.

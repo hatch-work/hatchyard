@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -114,6 +115,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values) 
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	obs.SetRequestHeader(req)
 	req.Header.Set("Accept", "application/json")
 	if c.secret != "" {
 		req.Header.Set("Authorization", "Basic "+c.secret)

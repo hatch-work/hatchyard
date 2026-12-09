@@ -77,4 +77,5 @@ type (
 	BackupKey         = model.BackupKey
 	BackupSnapshot    = model.BackupSnapshot
 	Problem           = model.Problem
+	LogEntry          = model.LogEntry
 )

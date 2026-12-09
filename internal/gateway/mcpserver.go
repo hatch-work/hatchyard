@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -66,7 +67,7 @@ func (g *Gateway) Handler() http.Handler {
 	}
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
-	return trace(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return trace(requestID(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// An app's address that reaches the gateway is the waker's: the
 		// app sleeps (sleep.go). It never reaches the API.
 		if e, ok := g.wakerFor(hostOnly(r.Host)); ok {
@@ -78,12 +79,13 @@ func (g *Gateway) Handler() http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})))
+	}))))
 }
 
 // recovery turns a panic into a plain 500 and one Error line, with the
-// request's trace ID, that names only the path: not the query string, the
-// caller's address or the panic's value, which may hold anything.
+// request's trace and request IDs and the stack, that names only the path:
+// not the query string, the caller's address or the panic's value, which
+// may hold anything.
 func recovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -91,11 +93,35 @@ func recovery(next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				slog.ErrorContext(r.Context(), "a request failed unexpectedly", "path", r.URL.Path)
+				stack := debug.Stack()
+				if len(stack) > maxPanicStack {
+					stack = stack[:maxPanicStack]
+				}
+				slog.ErrorContext(r.Context(), "a request failed unexpectedly", "kind", "panic", "path", r.URL.Path, "stack", string(stack))
 				http.Error(w, "Something went wrong on the gateway. Try again in a moment.", http.StatusInternalServerError)
 			}
 		}()
 		next.ServeHTTP(w, r)
+	})
+}
+
+// maxPanicStack caps the stack trace a panic line carries.
+const maxPanicStack = 8 << 10
+
+// requestID takes the caller's X-Request-ID when it is exactly 16
+// lower-case hex digits and makes a new one otherwise; an invalid header
+// is ignored, never echoed. The ID rides the request context, so every
+// line logged for the request, and the work it queues, carries it; it
+// comes back in X-Request-ID.
+func requestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get(obs.RequestIDHeader)
+		if !obs.ValidRequestID(id) {
+			id = obs.NewRequestID()
+		}
+		r.Header.Set(obs.RequestIDHeader, id)
+		w.Header().Set(obs.RequestIDHeader, id)
+		next.ServeHTTP(w, r.WithContext(obs.WithRequestID(r.Context(), id)))
 	})
 }
 
@@ -296,12 +322,22 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			switch {
 			case errors.Is(err, context.DeadlineExceeded):
 				g.finish(ctx, id, StatusUpstreamTimeout, "the tool did not answer in time", time.Since(start), 0)
+				g.logToolFailure(ctx, slog.LevelError, name, key, "the tool did not answer in time", 0)
 				return toolError("the tool did not answer in time"), nil
 			case errors.As(err, &ue):
 				g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start), ue.Status)
+				// A 4xx is the tool refusing this call (a name that
+				// does not exist, a bad argument): the caller's to fix,
+				// so a warning. Anything else is the tool failing.
+				level := slog.LevelError
+				if ue.Status >= 400 && ue.Status < 500 {
+					level = slog.LevelWarn
+				}
+				g.logToolFailure(ctx, level, name, key, ue.Error(), ue.Status)
 				return toolError(scrubError(ue.Error())), nil
 			default:
 				g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start), 0)
+				g.logToolFailure(ctx, slog.LevelError, name, key, err.Error(), 0)
 				return toolError(scrubError(err.Error())), nil
 			}
 		}
@@ -310,11 +346,24 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 	}
 }
 
+// logToolFailure writes one line for a failed tool call: the tool, its
+// building block, the calling key's name, the install and the error, scrubbed.
+// The call's arguments are not logged: they may hold anything.
+func (g *Gateway) logToolFailure(ctx context.Context, level slog.Level, tool string, key Key, errText string, upstreamStatus int) {
+	bundle, _, _ := strings.Cut(tool, ".")
+	attrs := []any{"kind", "tool_call", "tool", tool, "bundle", bundle, "caller", key.Name, "install", g.installID, "err", scrubError(errText)}
+	if upstreamStatus != 0 {
+		attrs = append(attrs, "upstream_status", upstreamStatus)
+	}
+	slog.Default().Log(ctx, level, "a tool call failed", attrs...)
+}
+
 // executeSafely turns a panic in a tool into an error, so one bad tool is a
-// failed call and not an outage.
+// failed call and not an outage. The panic is logged with its stack.
 func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMessage) (out json.RawMessage, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			obs.LogPanic(ctx, "the tool "+tool.Name, r)
 			err = fmt.Errorf("the tool failed unexpectedly (%v)", r)
 		}
 	}()

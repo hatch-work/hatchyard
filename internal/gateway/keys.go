@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"sort"
@@ -118,7 +119,12 @@ func (g *Gateway) CreateKeyExpiring(ctx context.Context, name string, grants []s
 	}
 	at := g.now().Add(ttl)
 	if err := g.store.SetKeyExpiry(name, at); err != nil {
-		_ = g.store.RevokeKey(name)
+		if rerr := g.store.RevokeKey(name); rerr != nil {
+			// The key now works without an expiry: an operator must
+			// revoke it by hand.
+			slog.Default().ErrorContext(ctx, "a key whose expiry could not be stored could not be revoked either; revoke it by hand", "kind", "key", "name", name, "install", g.installID, "err", rerr.Error())
+			return "", Key{}, fmt.Errorf("the key's expiry could not be stored, and the key could not be revoked either; revoke the key %s by hand", name)
+		}
 		return "", Key{}, fmt.Errorf("the key's expiry could not be stored, so the key was revoked")
 	}
 	key.ExpiresAt = at
@@ -142,7 +148,10 @@ func (g *Gateway) Authenticate(ctx context.Context, bearer string) (Key, error) 
 	if key.Revoked || (!key.ExpiresAt.IsZero() && !g.now().Before(key.ExpiresAt)) {
 		return key, ErrRevoked
 	}
-	_ = g.store.TouchKey(key.ID)
+	if err := g.store.TouchKey(key.ID); err != nil {
+		// Only the key's last-used time is behind; the call goes on.
+		slog.Default().WarnContext(ctx, "a key's last use could not be recorded", "kind", "key", "err", err.Error())
+	}
 	return key, nil
 }
 

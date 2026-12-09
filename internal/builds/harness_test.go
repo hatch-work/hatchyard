@@ -104,6 +104,8 @@ type fakeAPIs struct {
 	hooks      []map[string]any
 	ahead      map[string]int
 	auth       []string
+	// requestIDs are the X-Request-ID headers the requests came with.
+	requestIDs []string
 }
 
 func (f *fakeAPIs) handler(t *testing.T) http.Handler {
@@ -111,6 +113,7 @@ func (f *fakeAPIs) handler(t *testing.T) http.Handler {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.auth = append(f.auth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		f.requestIDs = append(f.requestIDs, r.Header.Get("X-Request-ID"))
 		body, _ := io.ReadAll(r.Body)
 		p := r.URL.Path
 		reply := func(v any) { json.NewEncoder(w).Encode(v) }

@@ -579,9 +579,9 @@ func (g *Gateway) setupClientOK(s *setupSession, r *http.Request) bool {
 // setup port, where there is no host name to tell it from the operator
 // API. It serves nothing else.
 func (g *Gateway) SetupHandler() http.Handler {
-	return trace(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return trace(requestID(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.serveSetup(w, r, "")
-	})))
+	}))))
 }
 
 // setupHeaders are set on every answer the gateway itself writes on the

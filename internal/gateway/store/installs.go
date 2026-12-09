@@ -25,7 +25,7 @@ func (s *Store) InstallID(newID string) (string, error) {
 	return id, err
 }
 
-const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json, trace_id, recipe_sha256`
+const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json, trace_id, recipe_sha256, request_id`
 
 func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, error) {
 	var r model.InstallRequest
@@ -35,7 +35,7 @@ func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, err
 	var finished, started, beat sql.NullString
 	if err := row.Scan(&r.ID, &r.Nonce, &r.Action, &r.Bundle, &set, &purge, &r.RequestedBy, &r.KeyName, &r.State,
 		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished, &started, &beat,
-		&r.Kind, &r.App, &r.Recipe, &payload, &r.TraceID, &r.RecipeSHA256); err != nil {
+		&r.Kind, &r.App, &r.Recipe, &payload, &r.TraceID, &r.RecipeSHA256, &r.RequestID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r, ErrNotFound
 		}
@@ -107,10 +107,10 @@ func (s *Store) InsertInstallRequest(r model.InstallRequest) error {
 		}
 		payload = string(b)
 	}
-	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Nonce, r.Action, r.Bundle, string(sj), purge, r.RequestedBy, r.KeyName, r.State, fmtTime(r.CreatedAt), fmtTime(r.CreatedAt),
-		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256)
+		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.target") {
 		return ErrOpenRequest
 	}

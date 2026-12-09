@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
 	"strconv"
@@ -241,7 +242,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		ID: randomHex(16), Nonce: randomHex(16), Kind: "bundle",
 		Action: in.Action, Bundle: in.Bundle, Set: in.Set, Purge: in.Purge,
 		RequestedBy: scrubText(in.RequestedBy, maxRequestedBy), KeyName: keyName,
-		State: "pending", CreatedAt: at, UpdatedAt: at, TraceID: obs.TraceID(ctx),
+		State: "pending", CreatedAt: at, UpdatedAt: at, TraceID: obs.TraceID(ctx), RequestID: obs.RequestID(ctx),
 	}
 	if recipeReq.Kind == "recipe" || recipeReq.Kind == "template" {
 		r.Kind, r.App, r.Recipe, r.Template = recipeReq.Kind, recipeReq.App, recipeReq.Recipe, recipeReq.Template
@@ -371,6 +372,9 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 	if u.State != "running" && r.Kind == "recipe" && r.RecipeSHA256 != "" {
 		g.finishUpgrade(ctx, keyName, r.App, r.RecipeSHA256, u.State == "done", u.Message)
 	}
+	if u.State == "failed" {
+		g.logInstallFailure(ctx, r)
+	}
 	switch {
 	case u.State != "running":
 		g.auditInstall(ctx, keyName, "installs.finish", r, "")
@@ -378,6 +382,66 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 		g.auditInstall(ctx, keyName, "installs.heartbeat", r, fmt.Sprintf(`,"heartbeat":%d`, r.Heartbeats))
 	}
 	return g.withInstallID(r), nil
+}
+
+// InstallKind names the work of an install request in a log line: deploy,
+// upgrade, publish or remove for an app or a template install; backup or
+// restore; building_block_add (and _upgrade, _remove) for a building block.
+func InstallKind(r InstallRequest) string {
+	switch r.Kind {
+	case "recipe", "template":
+		if r.Action == "add" {
+			return "deploy"
+		}
+		return r.Action
+	case "backup":
+		if r.Action == "restore" {
+			return "restore"
+		}
+		return "backup"
+	}
+	return "building_block_" + r.Action
+}
+
+// maxLoggedMessage is how much of a failed request's message its log line
+// carries: the end, where the reason is.
+const maxLoggedMessage = 1000
+
+// logInstallFailure writes one Error line for a request the agent reported
+// failed: the kind of work, the app (id, name, recipe) or building block,
+// the request, the install and the agent's message, already scrubbed when
+// it was stored. The line carries the request ID of the agent's report,
+// which is the one of the request that queued it when the agent passes it
+// on.
+func (g *Gateway) logInstallFailure(ctx context.Context, r InstallRequest) {
+	msg := r.Message
+	if len(msg) > maxLoggedMessage {
+		msg = msg[len(msg)-maxLoggedMessage:]
+		for len(msg) > 0 && !utf8.RuneStart(msg[0]) {
+			msg = msg[1:]
+		}
+	}
+	attrs := []any{"kind", InstallKind(r), "install_request", r.ID, "install", g.installID, "err", msg}
+	switch r.Kind {
+	case "recipe", "template":
+		attrs = append(attrs, "app", r.App)
+		if a, _, err := g.store.GetApp(r.App); err == nil {
+			attrs = append(attrs, "app_name", a.Name)
+		}
+		recipe := r.Recipe
+		if r.Template != nil {
+			recipe = r.Template.Template
+		}
+		attrs = append(attrs, "recipe", recipe)
+	case "backup":
+		attrs = append(attrs, "item", r.Set["item"])
+	default:
+		attrs = append(attrs, "building_block", r.Bundle)
+	}
+	if r.RequestID != "" && r.RequestID != obs.RequestID(ctx) {
+		attrs = append(attrs, "queued_by_request", r.RequestID)
+	}
+	slog.Default().ErrorContext(ctx, "an install request failed", attrs...)
 }
 
 // ListInstalls returns the newest requests first.

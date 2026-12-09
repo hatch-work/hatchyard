@@ -17,6 +17,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -133,12 +134,13 @@ func (s *Service) queuePush(ctx context.Context, repo, ref, commit string) (int6
 	if !commitRe.MatchString(commit) || strings.Trim(commit, "0") == "" {
 		return 0, "the push deleted the branch"
 	}
-	id, err := s.st.InsertBuild(model.Build{Repo: repo, Commit: commit, Ref: ref, Trigger: model.TriggerPush, RequestedBy: "gitea"})
+	id, err := s.st.InsertBuild(model.Build{Repo: repo, Commit: commit, Ref: ref, Trigger: model.TriggerPush, RequestedBy: "gitea",
+		RequestID: obs.RequestID(ctx)})
 	if errors.Is(err, store.ErrBuildOpen) {
 		return id, ""
 	}
 	if err != nil {
-		s.log.Error("build queue: could not queue a push", "repo", repo, "error", err.Error())
+		s.log.ErrorContext(ctx, "build queue: could not queue a push", "kind", "build", "repo", repo, "install", s.cfg.InstallID, "err", err.Error())
 		return 0, "the build could not be queued"
 	}
 	_ = s.gw.Record(ctx, gateway.Call{KeyName: "gitea-webhook", Tool: "builds.webhook", Status: gateway.StatusOK,
@@ -220,7 +222,7 @@ func (s *Service) syncHooks(ctx context.Context) error {
 			}
 			created, err := s.ensureHook(ctx, tok, key, rp.FullName)
 			if err != nil {
-				s.log.Warn("build queue: could not give a repository its webhook", "repo", rp.FullName, "error", err.Error())
+				s.log.Warn("build queue: could not give a repository its webhook", "repo", rp.FullName, "err", err.Error())
 				continue
 			}
 			s.hookMu.Lock()
@@ -259,7 +261,12 @@ func (s *Service) ensureHook(ctx context.Context, tok string, key []byte, repo s
 // firstBuild queues a build of the default branch's head for a repository
 // that has never built.
 func (s *Service) firstBuild(ctx context.Context, tok string, rp giteaRepo) {
-	if n, err := s.st.CountBuilds(rp.FullName); err != nil || n > 0 {
+	n, err := s.st.CountBuilds(rp.FullName)
+	if err != nil {
+		s.log.Warn("build queue: could not count a repository's builds, so its first build waits for a push", "repo", rp.FullName, "err", err.Error())
+		return
+	}
+	if n > 0 {
 		return
 	}
 	branch := rp.DefaultBranch
@@ -268,6 +275,7 @@ func (s *Service) firstBuild(ctx context.Context, tok string, rp giteaRepo) {
 	}
 	sha, err := s.gitea.branchHead(ctx, tok, rp.FullName, branch)
 	if err != nil {
+		s.log.Warn("build queue: could not read a new repository's branch, so its first build waits for a push", "repo", rp.FullName, "err", err.Error())
 		return
 	}
 	s.queuePush(ctx, rp.FullName, "refs/heads/"+branch, sha)

@@ -17,10 +17,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
@@ -102,10 +104,37 @@ func (g *Gateway) ReportBackups(ctx context.Context, st BackupStatus) error {
 		it.LastError = scrubText(it.LastError, maxProgress)
 		it.VerifyError = scrubText(it.VerifyError, maxProgress)
 	}
+	prev, _ := g.store.BackupStatus() // none yet, or unreadable: every failure is new
 	if err := g.store.PutBackupStatus(st, g.now()); err != nil {
+		slog.Default().ErrorContext(ctx, "the backup status could not be stored", "kind", "backup", "install", g.installID, "err", err.Error())
 		return fmt.Errorf("the backup status could not be stored: %w", err)
 	}
+	g.logBackupFailures(ctx, prev, st)
 	return nil
+}
+
+// logBackupFailures writes one Error line for each item whose newest try
+// failed and was not in the status before: the agent reports the same
+// status again and again, and a failure is logged once.
+func (g *Gateway) logBackupFailures(ctx context.Context, prev, st BackupStatus) {
+	before := map[string]BackupItem{}
+	for _, it := range prev.Items {
+		before[it.ID] = it
+	}
+	for _, it := range st.Items {
+		if it.LastError == "" {
+			continue
+		}
+		if p, ok := before[it.ID]; ok && p.LastError != "" && p.LastTry.Equal(it.LastTry) {
+			continue
+		}
+		attrs := []any{"kind", "backup", "item", it.ID, "install", g.installID, "err", it.LastError}
+		if app, ok := strings.CutPrefix(it.ID, "app:"); ok {
+			app, _, _ = strings.Cut(app, "/")
+			attrs = append(attrs, "app", app, "app_name", it.Title)
+		}
+		slog.Default().ErrorContext(ctx, "a backup failed", attrs...)
+	}
 }
 
 // BackupStatus is the latest status the agent reported; a stack whose

@@ -38,9 +38,25 @@ type ProjectCluster interface {
 }
 
 // RunTemplate carries out one template request: add (also how it is run
-// again) or remove. The error is already scrubbed. The install's state is
-// reported to the gateway as it goes.
+// again) or remove. The error is already scrubbed, and logged with what
+// the request was about. The install's state is reported to the gateway
+// as it goes.
 func (e *Engine) RunTemplate(ctx context.Context, req gateway.InstallRequest, tmplFS fs.FS) (Result, error) {
+	var app gateway.App
+	res, err := e.runTemplate(ctx, req, tmplFS, &app)
+	if err != nil {
+		recipe := app.Template
+		if req.Template != nil {
+			recipe = req.Template.Template
+		}
+		e.logFailure(ctx, req, app.Name, recipe, err)
+	}
+	return res, err
+}
+
+// runTemplate is RunTemplate; it fills in seen with the install as soon
+// as it is read.
+func (e *Engine) runTemplate(ctx context.Context, req gateway.InstallRequest, tmplFS fs.FS, seen *gateway.App) (Result, error) {
 	r := &run{e: e}
 	if req.Kind != "template" || req.App == "" {
 		return Result{}, errors.New("this is not a template request")
@@ -53,6 +69,7 @@ func (e *Engine) RunTemplate(ctx context.Context, req gateway.InstallRequest, tm
 	if err != nil {
 		return Result{}, fmt.Errorf("could not read install %s from the gateway: %w", req.App, err)
 	}
+	*seen = app
 	if app.Template == "" {
 		return Result{}, fmt.Errorf("%s is not a template install", app.Name)
 	}

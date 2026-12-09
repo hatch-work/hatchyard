@@ -21,6 +21,8 @@ import (
 	"strings"
 
 	"golang.org/x/time/rate"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // The waker's limits.
@@ -171,8 +173,10 @@ func (g *Gateway) requestWake(id string) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if err := g.startWake(ctx, id, "a visit"); err != nil {
-			g.sleepLog().Error("wake: could not start an app after a visit", "app", id, "error", err.Error())
-		}
+		obs.Safely(ctx, "the wake of an app after a visit", func() {
+			if err := g.startWake(ctx, id, "a visit"); err != nil {
+				g.sleepLog().ErrorContext(ctx, "wake: could not start an app after a visit", "kind", "wake", "app", id, "install", g.installID, "err", err.Error())
+			}
+		})
 	}()
 }

@@ -27,6 +27,7 @@ import (
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -219,6 +220,7 @@ func (e *Executor) do(ctx context.Context, method, path, query string, body []by
 	if err != nil {
 		return nil, err
 	}
+	obs.SetRequestHeader(req)
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {

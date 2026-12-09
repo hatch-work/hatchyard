@@ -136,11 +136,13 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 }
 
 // setTrace sends the trace ID of req's context, when it has one, as a W3C
-// traceparent, so the gateway's log lines for this call carry the same ID.
+// traceparent, and its request ID as X-Request-ID, so the gateway's log
+// lines for this call carry the same IDs.
 func setTrace(req *http.Request) {
 	if id := obs.TraceID(req.Context()); id != "" {
 		req.Header.Set("traceparent", obs.Traceparent(id))
 	}
+	obs.SetRequestHeader(req)
 }
 
 // Health checks the open /healthz route.

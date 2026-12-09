@@ -41,3 +41,19 @@ type Problem struct {
 	// Cleared problems are kept for a day.
 	ClearedAt *time.Time `json:"cleared_at"`
 }
+
+// LogEntry is one recent Warn or Error line of the gateway, for the
+// operators (GET /api/logs/recent). Secrets are hidden as in the log
+// itself, and email and IP addresses too. Attrs holds the line's other
+// fields, as text.
+type LogEntry struct {
+	Time      time.Time         `json:"time"`
+	Level     string            `json:"level"` // error or warn
+	Msg       string            `json:"msg"`
+	RequestID string            `json:"request_id"`
+	App       string            `json:"app"`
+	Recipe    string            `json:"recipe"`
+	Kind      string            `json:"kind"`
+	Err       string            `json:"err"`
+	Attrs     map[string]string `json:"attrs"`
+}

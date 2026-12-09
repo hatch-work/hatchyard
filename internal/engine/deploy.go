@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -100,6 +101,24 @@ type Engine struct {
 	// (section 6 of docs/specs/2026-12-05-hatchyard-backups.md); nil
 	// takes none.
 	Snapshots Snapshotter
+	// Logger gets one Error line for each request that fails, with what
+	// it was about; nil is slog.Default. Its lines carry the request's
+	// IDs from ctx.
+	Logger *slog.Logger
+}
+
+func (e *Engine) logger() *slog.Logger {
+	if e.Logger != nil {
+		return e.Logger
+	}
+	return slog.Default()
+}
+
+// logFailure writes the Error line of a failed request: the kind of work,
+// the app's id, name and recipe, and the error, already scrubbed.
+func (e *Engine) logFailure(ctx context.Context, req gateway.InstallRequest, appName, recipe string, err error) {
+	e.logger().ErrorContext(ctx, "the engine could not carry out a request", "kind", gateway.InstallKind(req),
+		"app", req.App, "app_name", appName, "recipe", recipe, "install", req.InstallID, "err", err.Error())
 }
 
 // Snapshotter backs an app up before a change. taken is false, with no
@@ -189,8 +208,23 @@ func (r *run) remember(vals ...string) {
 }
 
 // Run carries out one recipe request: add, upgrade or remove. The error is
-// already scrubbed. The app's state is reported to the gateway as it goes.
+// already scrubbed, and logged with what the request was about. The app's
+// state is reported to the gateway as it goes.
 func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, error) {
+	var app gateway.App
+	res, err := e.runRecipe(ctx, req, &app)
+	if err != nil {
+		recipe := req.Recipe
+		if recipe == "" && app.Recipe != "" {
+			recipe = app.Recipe + "@" + app.RecipeVersion
+		}
+		e.logFailure(ctx, req, app.Name, recipe, err)
+	}
+	return res, err
+}
+
+// runRecipe is Run; it fills in seen with the app as soon as it is read.
+func (e *Engine) runRecipe(ctx context.Context, req gateway.InstallRequest, seen *gateway.App) (Result, error) {
 	r := &run{e: e}
 	if req.Kind != "recipe" || req.App == "" {
 		return Result{}, errors.New("this is not a recipe request")
@@ -199,6 +233,7 @@ func (e *Engine) Run(ctx context.Context, req gateway.InstallRequest) (Result, e
 	if err != nil {
 		return Result{}, fmt.Errorf("could not read app %s from the gateway: %w", req.App, err)
 	}
+	*seen = app
 	// running is the app as it runs now; app becomes the newer revision
 	// when this request upgrades to one.
 	running := app
@@ -329,6 +364,8 @@ func (e *Engine) report(ctx context.Context, r *run, id string, st gateway.AppSt
 		}
 		if try >= ReportTries {
 			r.logf("could not report the app's state (%s) to the gateway after %d tries: %v", st.State, try, err)
+			e.logger().ErrorContext(ctx, "the engine could not report an app's state to the gateway", "kind", "report", "app", id,
+				"state", st.State, "tries", try, "err", r.scrub(err.Error()))
 			return
 		}
 		r.logf("could not report the app's state (%s) to the gateway: %v; trying again in %s", st.State, err, wait)

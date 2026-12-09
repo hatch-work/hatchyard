@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // MaxResponse caps how much of an upstream answer is read back.
@@ -158,6 +159,7 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	if err != nil {
 		return nil, fmt.Errorf("build the request: %v", scrub(err.Error(), secret))
 	}
+	obs.SetRequestHeader(req)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

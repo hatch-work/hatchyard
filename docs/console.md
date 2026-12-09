@@ -561,6 +561,52 @@ comes back has a new one. `install` is the gateway's install id, `app` and
 is null while the problem lasts. The gateway client's `Problems` method
 reads it.
 
+### Recent log lines and request IDs
+
+Every request to the gateway has a request ID: 16 lower-case hex
+characters. A caller may send its own in `X-Request-ID`; anything that is
+not exactly that shape is ignored and a new one is made. The gateway sends
+the ID back in `X-Request-ID`, and every line it logs for the request
+carries it as `request_id`. Work the request starts keeps the same ID: an
+install request (the agent logs it and sends it back on its reports), a
+build, and the calls the gateway makes to Gitea, ArgoCD, Jenkins and the
+other tools. To follow one click from the console to the box, search the
+gateway's and the agent's logs for its `request_id`.
+
+Each failed deploy, upgrade, remove, build, scan, hand-over, backup, sleep,
+wake or tool call is one line at Error with what it was about, as far as
+it applies: `kind`, `app` (the app's id), `app_name`, `recipe`, `install`
+(the gateway's install id), `request_id` and `err`. A panic in a request
+or a background worker is one Error line with `kind` `panic` and the stack;
+the gateway answers 500 or starts the worker again, and keeps running.
+
+`GET /api/logs/recent` (operator key; observer and agent keys are refused)
+returns the gateway's last Error lines, newest first, from memory: the last
+1000 Warn and Error lines are kept, so a restart starts afresh. Add
+`level=warn` for the warnings too, and `limit` (1 to 500, default 100) for
+fewer or more:
+
+```json
+[
+  {
+    "time": "2026-12-09T10:00:00Z",
+    "level": "error",
+    "msg": "an install request failed",
+    "request_id": "0123456789abcdef",
+    "app": "812833834b85aa43f6db27bd6c55fe74",
+    "recipe": "open-webui@0.6.5",
+    "kind": "deploy",
+    "err": "chat did not become ready within 10m0s",
+    "attrs": {"app_name": "chat", "install": "4bdc91a27e60720c6f73f6882e821976", "install_request": "2b97c62f780e241646208c23d66e07f0"}
+  }
+]
+```
+
+Secrets are hidden the same way as in the log itself, and email and IP
+addresses are hidden too. The fields that do not apply to a line are
+empty; `attrs` holds the line's other fields, as text. The gateway
+client's `RecentLogs` method reads it.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

@@ -24,6 +24,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -100,6 +101,9 @@ type Config struct {
 	OnEnd func(b model.Build, platform bool)
 	// Logger gets one line per build event; nil is slog.Default.
 	Logger *slog.Logger
+	// InstallID is the gateway's install id, for the lines about a
+	// failure.
+	InstallID string
 }
 
 // Service is the build queue.
@@ -195,12 +199,12 @@ func (s *Service) Run(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.run(ctx, b)
+			s.run(ctx, b) // recovers a panic of its own
 		}()
 	}
 	resumed, err := s.st.BuildsInState(model.BuildRunning)
 	if err != nil {
-		s.log.Error("build queue: could not read the running builds", "error", err.Error())
+		s.log.Error("build queue: could not read the running builds", "kind", "build", "install", s.cfg.InstallID, "err", err.Error())
 	}
 	for _, b := range resumed {
 		select {
@@ -214,7 +218,7 @@ func (s *Service) Run(ctx context.Context) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.keepHooks(ctx)
+		obs.KeepRunning(ctx, "build queue: the webhook keeper", s.keepHooks)
 	}()
 	lastPrune := time.Time{}
 	for {
@@ -226,12 +230,12 @@ func (s *Service) Run(ctx context.Context) {
 		if time.Since(lastPrune) > time.Hour {
 			lastPrune = time.Now()
 			if _, err := s.st.PruneBuilds(keepBuilds); err != nil {
-				s.log.Warn("build queue: could not prune old builds", "error", err.Error())
+				s.log.Warn("build queue: could not prune old builds", "err", err.Error())
 			}
 		}
 		b, ok, err := s.st.ClaimBuild()
 		if err != nil {
-			s.log.Error("build queue: could not take a build", "error", err.Error())
+			s.log.Error("build queue: could not take a build", "kind", "build", "install", s.cfg.InstallID, "err", err.Error())
 		}
 		if !ok {
 			<-sem

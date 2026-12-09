@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
@@ -122,9 +123,18 @@ func (g *Gateway) RecordScan(ctx context.Context, sc Scan) (Scan, error) {
 	sc.ReceivedAt = time.Now()
 	id, err := g.store.InsertScan(sc)
 	if err != nil {
+		slog.Default().ErrorContext(ctx, "a scan could not be stored", "kind", "scan", "repo", sc.Repo, "commit", sc.Commit, "install", g.installID, "err", err.Error())
 		return sc, fmt.Errorf("the scan could not be stored: %v", err)
 	}
 	sc.ID = id
+	switch sc.Verdict {
+	case "error":
+		// The scanner itself failed: the platform's to look at.
+		slog.Default().ErrorContext(ctx, "a scan failed", "kind", "scan", "repo", sc.Repo, "commit", sc.Commit, "image", sc.Image, "install", g.installID, "err", "the scanner reported an error")
+	case "blocked":
+		// The code's findings stop it: its owner's to fix.
+		slog.Default().WarnContext(ctx, "a scan blocked an image", "kind", "scan", "repo", sc.Repo, "commit", sc.Commit, "image", sc.Image, "install", g.installID, "findings", len(sc.Findings))
+	}
 	return sc, nil
 }
 

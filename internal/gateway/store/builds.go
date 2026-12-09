@@ -17,14 +17,14 @@ const MaxBuildLog = 256 << 10
 var ErrBuildOpen = errors.New("that commit is already queued or building")
 
 const buildColumns = `id, repo, commit_sha, ref, component, dockerfile, context_dir, planned, image, app, trigger,
-	requested_by, state, phase, job, attempts, digest, message, cancel, created_at, started_at, finished_at, updated_at`
+	requested_by, state, phase, job, attempts, digest, message, cancel, created_at, started_at, finished_at, updated_at, request_id`
 
 func scanBuild(row interface{ Scan(...any) error }) (model.Build, error) {
 	var b model.Build
 	var planned, cancel int
 	var created, started, finished, updated sql.NullString
 	err := row.Scan(&b.ID, &b.Repo, &b.Commit, &b.Ref, &b.Component, &b.Dockerfile, &b.Context, &planned, &b.Image, &b.App, &b.Trigger,
-		&b.RequestedBy, &b.State, &b.Phase, &b.Job, &b.Attempts, &b.Digest, &b.Message, &cancel, &created, &started, &finished, &updated)
+		&b.RequestedBy, &b.State, &b.Phase, &b.Job, &b.Attempts, &b.Digest, &b.Message, &cancel, &created, &started, &finished, &updated, &b.RequestID)
 	if err != nil {
 		return b, err
 	}
@@ -39,9 +39,9 @@ func scanBuild(row interface{ Scan(...any) error }) (model.Build, error) {
 func (s *Store) InsertBuild(b model.Build) (int64, error) {
 	at := now()
 	res, err := s.db.Exec(`INSERT INTO builds (repo, commit_sha, ref, component, dockerfile, context_dir, planned, image, app, trigger,
-		requested_by, state, message, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		requested_by, state, message, created_at, updated_at, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.Repo, b.Commit, b.Ref, b.Component, b.Dockerfile, b.Context, boolInt(b.Planned), b.Image, b.App, b.Trigger,
-		b.RequestedBy, model.BuildQueued, b.Message, at, at)
+		b.RequestedBy, model.BuildQueued, b.Message, at, at, b.RequestID)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: builds.") {
 		var id int64
 		if qerr := s.db.QueryRow(`SELECT id FROM builds WHERE repo = ? AND component = ? AND commit_sha = ? AND state IN ('queued', 'running')`,

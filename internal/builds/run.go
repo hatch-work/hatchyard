@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/engine/build"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -78,10 +80,16 @@ func failed(format string, args ...any) *stop {
 // next start to pick up.
 var errGone = errors.New("the gateway is stopping")
 
-// run takes one build from where it is to its end.
+// run takes one build from where it is to its end. Its lines carry the
+// request ID of the request that queued it. A panic in it ends the build
+// as failed, with the stack in the log.
 func (s *Service) run(ctx context.Context, b model.Build) {
+	ctx = obs.WithRequestID(ctx, b.RequestID)
 	r := &runner{s: s, b: b}
-	err := r.do(ctx)
+	var err error
+	if obs.Safely(ctx, "build "+strconv.FormatInt(b.ID, 10), func() { err = r.do(ctx) }) {
+		err = errors.New("the build stopped unexpectedly; the gateway's log has the details. Start it again with builds.start")
+	}
 	if errors.Is(err, errGone) || ctx.Err() != nil {
 		return
 	}
@@ -98,11 +106,16 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	}
 	bg := context.WithoutCancel(ctx)
 	if r.job != "" {
-		_ = build.DeleteJob(bg, s.kube, r.job)
+		r.deleteJob(bg, r.job)
 	}
 	// The commit status is set before the build shows as ended, so whoever
 	// waits on the build finds Gitea already up to date.
-	if cur, err := s.st.GetBuild(b.ID); err != nil || cur.State != model.BuildRunning {
+	cur, gerr := s.st.GetBuild(b.ID)
+	if gerr != nil {
+		s.log.ErrorContext(ctx, "build queue: could not read a build to end it", "build", b.ID, "repo", b.Repo, "install", s.cfg.InstallID, "err", gerr.Error())
+		return
+	}
+	if cur.State != model.BuildRunning {
 		return
 	}
 	r.b.State = end.state
@@ -110,8 +123,15 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	if end.status != "" && (b.Planned || r.planned) {
 		r.status(bg, end.status, end.message)
 	}
-	if ended, ferr := s.st.FinishBuild(b.ID, end.state, end.message); ferr == nil && ended {
-		s.log.Info("build queue: build ended", "build", b.ID, "repo", b.Repo, "state", end.state)
+	if end.state == model.BuildFailed {
+		r.logFailure(ctx, end)
+	}
+	ended, ferr := s.st.FinishBuild(b.ID, end.state, end.message)
+	if ferr != nil {
+		s.log.ErrorContext(ctx, "build queue: could not record how a build ended", "build", b.ID, "repo", b.Repo, "state", end.state, "install", s.cfg.InstallID, "err", ferr.Error())
+	}
+	if ferr == nil && ended {
+		s.log.InfoContext(ctx, "build queue: build ended", "build", b.ID, "repo", b.Repo, "state", end.state)
 		if s.cfg.OnEnd != nil {
 			last := r.b
 			last.Message = end.message
@@ -122,8 +142,34 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	// the summary is set again from what is stored now.
 	if r.b.Component != "" && (b.Planned || r.planned) {
 		if tok, err := s.secret(bg, "gitea", "ci-token"); err == nil {
-			_ = r.summary(bg, tok)
+			if err := r.summary(bg, tok); err != nil {
+				s.log.WarnContext(ctx, "build queue: could not set the commit's summary status", "build", b.ID, "repo", b.Repo, "err", err.Error())
+			}
 		}
+	}
+}
+
+// logFailure writes one Error line for a failed build: what it was
+// (kind build, scan or handover, by the phase it failed in), the build,
+// its repository, commit, ArgoCD application and the message.
+func (r *runner) logFailure(ctx context.Context, end *stop) {
+	kind := "build"
+	switch r.phase {
+	case model.PhaseScan:
+		kind = "scan"
+	case model.PhaseDeploy:
+		kind = "handover"
+	}
+	r.s.log.ErrorContext(ctx, "build queue: a build failed", "kind", kind, "build", r.b.ID, "repo", r.b.Repo, "commit", r.b.Commit,
+		"component", r.b.Component, "argocd_app", r.b.App, "phase", r.phase, "platform", end.platform || end.status == "error",
+		"install", r.s.cfg.InstallID, "err", end.message)
+}
+
+// deleteJob deletes a phase's Job; a failure only leaves it for the
+// cluster's TTL, so it is a warning.
+func (r *runner) deleteJob(ctx context.Context, name string) {
+	if err := build.DeleteJob(ctx, r.s.kube, name); err != nil {
+		r.s.log.WarnContext(ctx, "build queue: could not delete a build's Job; the cluster deletes it later", "build", r.b.ID, "job", name, "err", err.Error())
 	}
 }
 
@@ -139,6 +185,8 @@ type runner struct {
 	// done is the success message.
 	done    string
 	planned bool
+	// phase is the phase this run is in, for the failure's log line.
+	phase string
 }
 
 func (r *runner) do(ctx context.Context) error {
@@ -190,7 +238,13 @@ func (r *runner) cancelled() *stop {
 	return &stop{state: model.BuildCancelled, message: msg, status: "error"}
 }
 
-func (r *runner) note(msg string) { _ = r.s.st.SetBuildMessage(r.b.ID, msg) }
+// note stores what the build is doing. A failure to store it only leaves
+// an older message, so it is a warning.
+func (r *runner) note(msg string) {
+	if err := r.s.st.SetBuildMessage(r.b.ID, msg); err != nil {
+		r.s.log.Warn("build queue: could not store a build's message", "build", r.b.ID, "err", err.Error())
+	}
+}
 
 func (r *runner) scrub(text string) string {
 	text = build.Scrub(text, []string{cloneUser}, r.secrets...)
@@ -198,7 +252,9 @@ func (r *runner) scrub(text string) string {
 }
 
 func (r *runner) storeLog(text string) {
-	_ = r.s.st.SetBuildLog(r.b.ID, r.scrub(r.prefix+text))
+	if err := r.s.st.SetBuildLog(r.b.ID, r.scrub(r.prefix+text)); err != nil {
+		r.s.log.Warn("build queue: could not store a build's log", "build", r.b.ID, "err", err.Error())
+	}
 }
 
 // status sets the commit status of this build in Gitea (and, for a
@@ -217,7 +273,7 @@ func (r *runner) status(ctx context.Context, state, desc string) {
 		}
 	}
 	if err != nil {
-		r.s.log.Warn("build queue: could not set the commit status", "build", r.b.ID, "error", err.Error())
+		r.s.log.WarnContext(ctx, "build queue: could not set the commit status", "build", r.b.ID, "err", err.Error())
 	}
 }
 
@@ -262,6 +318,7 @@ func (r *runner) summary(ctx context.Context, tok string) error {
 // plan reads .hatchyard/pipeline.yaml of the commit and fills in what
 // this build makes; a commit with several components gets one build each.
 func (r *runner) plan(ctx context.Context) error {
+	r.phase = model.PhasePlan
 	r.note("reading " + PipelineFile)
 	if err := r.s.st.SetBuildPhase(r.b.ID, model.PhasePlan, "", false); err != nil {
 		return err
@@ -322,7 +379,8 @@ func (r *runner) plan(ctx context.Context) error {
 	r.b.Component, r.b.Dockerfile, r.b.Context, r.b.Image, r.b.App, r.b.Planned = first.t.Component, first.t.Dockerfile, first.t.Context, first.image, first.app, true
 	for _, p := range rows[1:] {
 		nb := model.Build{Repo: r.b.Repo, Commit: r.b.Commit, Ref: r.b.Ref, Component: p.t.Component, Dockerfile: p.t.Dockerfile,
-			Context: p.t.Context, Planned: true, Image: p.image, App: p.app, Trigger: r.b.Trigger, RequestedBy: r.b.RequestedBy}
+			Context: p.t.Context, Planned: true, Image: p.image, App: p.app, Trigger: r.b.Trigger, RequestedBy: r.b.RequestedBy,
+			RequestID: r.b.RequestID}
 		id, err := r.s.st.InsertBuild(nb)
 		if err != nil && !errors.Is(err, store.ErrBuildOpen) {
 			return err
@@ -343,6 +401,7 @@ func (r *runner) plan(ctx context.Context) error {
 // Secret holds.
 func (r *runner) jobPhase(ctx context.Context, phase string, timeout time.Duration, containers []string,
 	makeJob func(ctx context.Context, name string) (*batchv1.Job, string, string, error)) (*corev1.Pod, bool, string, error) {
+	r.phase = phase
 	name := ""
 	if r.b.Phase == phase {
 		name = r.b.Job
@@ -403,7 +462,7 @@ func (r *runner) jobPhase(ctx context.Context, phase string, timeout time.Durati
 			}
 			r.storeLog(text)
 			r.prefix = r.scrub(r.prefix + text)
-			_ = build.DeleteJob(context.WithoutCancel(ctx), r.s.kube, name)
+			r.deleteJob(context.WithoutCancel(ctx), name)
 			r.job = ""
 			return pod, state == build.JobFailed, reason, nil
 		}
@@ -539,6 +598,7 @@ func (r *runner) scanPhase(ctx context.Context) error {
 // deployed commit; then a sync. A build started by a push does not deploy
 // over an application that runs a newer commit.
 func (r *runner) deployPhase(ctx context.Context) error {
+	r.phase = model.PhaseDeploy
 	if err := r.s.st.SetBuildPhase(r.b.ID, model.PhaseDeploy, "", false); err != nil {
 		return err
 	}

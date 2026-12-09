@@ -15,13 +15,17 @@ const hiddenText = "[hidden]"
 var secretKey = regexp.MustCompile(`(?i)secret|token|password|passwd|key|dsn|cookie|authorization|credential|value`)
 
 // idKeys are always kept, value included: they are not secret, and a trace
-// ID (32 hex digits) would otherwise be scrubbed as a hex run.
+// ID, an install ID or an app ID (32 hex digits) would otherwise be
+// scrubbed as a hex run.
 var idKeys = map[string]bool{
-	"trace_id":   true,
-	"install_id": true,
-	"account_id": true,
-	"request_id": true,
-	"order_id":   true,
+	"trace_id":        true,
+	"install_id":      true,
+	"install":         true,
+	"install_request": true,
+	"app":             true,
+	"account_id":      true,
+	"request_id":      true,
+	"order_id":        true,
 }
 
 var (

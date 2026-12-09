@@ -282,4 +282,11 @@ ALTER TABLE apps ADD COLUMN sleep_override TEXT NOT NULL DEFAULT '';
 ALTER TABLE apps ADD COLUMN last_request TEXT NOT NULL DEFAULT '';
 ALTER TABLE apps ADD COLUMN asleep_json TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Request IDs (X-Request-ID): the request that queued an install request
+-- or a build, so the gateway's, the agent's and the build's log lines
+-- about it can be matched. '' for rows from before.
+ALTER TABLE install_requests ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE builds ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
+`,
 }
