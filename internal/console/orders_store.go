@@ -270,6 +270,15 @@ func (s *Store) OrderSizeOf(teamID int64, installRow string) (string, error) {
 	return size, err
 }
 
+// InstallOrdered reports whether the console ordered the server behind
+// the install row: a hosted workspace, which we look after, rather than
+// one the customer runs.
+func (s *Store) InstallOrdered(installRow string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM orders WHERE install_row = ? AND state != ?`, installRow, orderDeleted).Scan(&n)
+	return n > 0, err
+}
+
 // OrderByTokenHash finds the order a registration token belongs to. It is
 // the one customer-facing order lookup without an account id: the token is
 // the caller's only credential, and every write that follows is scoped by

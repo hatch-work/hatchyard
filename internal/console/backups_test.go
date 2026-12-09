@@ -188,3 +188,53 @@ func TestBackupsProblemsAreForSiteAdmins(t *testing.T) {
 		t.Error("the site admin's page has a red pill")
 	}
 }
+
+// Where backups are kept is ours to know: only site admins see the target.
+func TestBackupsTargetIsForSiteAdmins(t *testing.T) {
+	f := newAppTeam(t)
+	path := "/installs/" + f.adminIn + "/backups"
+	f.g.backups = gateway.BackupStatus{Configured: true, Target: "bucket b at storage.example.test", KeyFingerprint: "ab12"}
+	if body := f.admin.do("GET", path, nil).Body.String(); strings.Contains(body, "storage.example.test") || !strings.Contains(body, "backs itself up every hour") {
+		t.Errorf("the customer sees the target:\n%s", body)
+	}
+	if _, err := f.e.store.db.Exec(`UPDATE accounts SET admin = 1 WHERE id = ?`, f.adminID); err != nil {
+		t.Fatal(err)
+	}
+	if body := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(body, "to bucket b at storage.example.test (shown to site admins only)") {
+		t.Error("a site admin does not see the target")
+	}
+}
+
+// Backups not set up: on a workspace the console ordered it is our job,
+// so the customer reads when they start; on one they run themselves it
+// needs their input, in the attention tone, never the error style.
+func TestBackupsNotSetUpHostedOrSelfHosted(t *testing.T) {
+	f := newAppTeam(t)
+	path := "/installs/" + f.adminIn + "/backups"
+	body := f.admin.do("GET", path, nil).Body.String()
+	if !strings.Contains(body, `<p class="callout callout-warn" role="status"><strong>Needs your input.</strong> Backups are not set up on this workspace yet.`) ||
+		!strings.Contains(body, "hatchyard backup setup") || strings.Contains(body, `class="error"`) {
+		t.Errorf("self-hosted, not set up:\n%s", body)
+	}
+	now := ts(f.e.clock.Now())
+	if _, err := f.e.store.db.Exec(`INSERT INTO orders (id, account_id, team_id, name, state, token_expires_at, region, size, image, install_row, created_at, updated_at)
+		VALUES (?, ?, ?, 'Hosted box', 'ready', ?, 'nyc3', 's-2vcpu-4gb', 'ubuntu-24-04-x64', ?, ?, ?)`,
+		strings.Repeat("e", 32), f.adminID, teamOf(t, f.e, f.adminID), now, f.adminIn, now, now); err != nil {
+		t.Fatal(err)
+	}
+	body = f.admin.do("GET", path, nil).Body.String()
+	if !strings.Contains(body, "Backups start within a day of setup.") {
+		t.Errorf("hosted, not set up:\n%s", body)
+	}
+	for _, bad := range []string{"not set up", "Needs your input", "lose its data", "hatchyard backup setup", "For site admins"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("hosted: the customer reads %q", bad)
+		}
+	}
+	if _, err := f.e.store.db.Exec(`UPDATE accounts SET admin = 1 WHERE id = ?`, f.adminID); err != nil {
+		t.Fatal(err)
+	}
+	if body := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(body, "For site admins: backups are not set up on this workspace yet.") {
+		t.Error("hosted: a site admin does not see the real state")
+	}
+}

@@ -42,9 +42,12 @@ type backupsView struct {
 	// fingerprint; KeyOther that the one it holds is another key; KeyLost
 	// that the key was taken from the stack just now but could not be
 	// kept.
-	KeyKept    bool
-	KeyOther   bool
-	KeyLost    bool
+	KeyKept  bool
+	KeyOther bool
+	KeyLost  bool
+	// Hosted says the console ordered the workspace's server: setting up
+	// its backups is our job, not the customer's.
+	Hosted     bool
 	NextRun    string
 	LastCheck  string
 	CheckError string
@@ -99,6 +102,12 @@ func (s *Server) backupsPage(w http.ResponseWriter, r *http.Request, in *Install
 	}
 	p.Backups = s.backupsViewOf(in, status, admin, s.canDeploy(r))
 	p.Backups.KeyLost = lost
+	if hosted, err := s.store.InstallOrdered(in.ID); err == nil {
+		p.Backups.Hosted = hosted
+	}
+	if p.Backups.Hosted && !p.Backups.Configured {
+		s.log.WarnContext(r.Context(), "backups: a hosted workspace has no backups set up", "install_id", in.ID)
+	}
 	s.logBackupProblems(r.Context(), in, p.Backups)
 	s.render(w, http.StatusOK, "backups", p)
 }

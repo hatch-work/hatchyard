@@ -1,10 +1,11 @@
 {{define "content"}}
-{{with .Backups}}{{if not .Read}}{{else if not .Configured}}<section class="card card-narrow">
-  <div class="empty">
-    <p><strong>Backups are not set up on this workspace yet.</strong> Until they are, a broken disk or a mistaken delete can lose its data for good.</p>
-    <p class="hint">Whoever looks after this workspace for you runs <code>hatchyard backup setup --target &lt;file&gt;</code> once, with a storage bucket and its access key. After that the workspace backs itself up every hour.</p>
-  </div>
-</section>{{else}}<p class="lead">The workspace backs itself up every hour to {{.Target}}, keeps the backups for months, and once a week checks that one can really be put back.{{if .NextRun}} The next backup runs at {{.NextRun}}.{{end}}</p>
+{{with .Backups}}{{if not .Read}}{{else if and (not .Configured) .Hosted}}<section class="card card-narrow">
+  <p>Backups start within a day of setup.</p>
+  {{if and $.Account $.Account.Admin}}<p class="hint">For site admins: backups are not set up on this workspace yet. Run <code>hatchyard backup setup --target &lt;file&gt;</code> on its server.</p>{{end}}
+</section>{{else if not .Configured}}<section class="card card-narrow">
+  <p class="callout callout-warn" role="status"><strong>Needs your input.</strong> Backups are not set up on this workspace yet. Until they are, a broken disk or a mistaken delete can lose its data for good.</p>
+  <p class="hint">Whoever looks after this workspace for you runs <code>hatchyard backup setup --target &lt;file&gt;</code> once, with a storage bucket and its access key. After that the workspace backs itself up every hour.</p>
+</section>{{else}}<p class="lead">The workspace backs itself up every hour{{if and $.Account $.Account.Admin}} to {{.Target}} (shown to site admins only){{end}}, keeps the backups for months, and once a week checks that one can really be put back.{{if .NextRun}} The next backup runs at {{.NextRun}}.{{end}}</p>
 <section class="card">
   <div class="card-head"><h2>What is backed up</h2>{{if .CanBackup}}<form method="post" action="/installs/{{$.Install.ID}}/backups/now">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
