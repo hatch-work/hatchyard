@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -54,6 +55,12 @@ const (
 	gatewayMasterBytes = 32
 	gatewayKeyBytes    = 32
 	gatewayKeyPrefix   = "hy_"
+	// The waker of sleeping apps: one Ingress the gateway writes in its
+	// own namespace (internal/tools/kube/sleep.go), the policy that holds
+	// the gateway to it, and Traefik's request counts it reads.
+	gatewayWaker       = "hatchyard-waker"
+	gatewaySleepPolicy = "hatchyard-gateway-sleep"
+	traefikMetricsURL  = "http://traefik-metrics.kube-system.svc:9100/metrics"
 )
 
 // healthPoll is how often WaitHealthy asks the gateway.
@@ -171,6 +178,15 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"patch"}},
 			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, Verbs: []string{"get", "list"}},
 		},
+	}
+
+	if !ipMode {
+		// Sleeping apps: scale an app's workloads, and nothing else about
+		// them (the scale subresource holds only the replica count). The
+		// policy below allows it only in an app's own namespace.
+		role.Rules = append(role.Rules, rbacv1.PolicyRule{
+			APIGroups: []string{"apps"}, Resources: []string{"deployments/scale", "statefulsets/scale"}, Verbs: []string{"patch"},
+		})
 	}
 
 	binding := &rbacv1.ClusterRoleBinding{
@@ -382,8 +398,96 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		},
 	}
 
-	objs := append([]any{ns, BuildNamespaceObject(), sa, role, binding}, gatewayBuildObjects()...)
+	// Sleeping apps: where the gateway reads Traefik's request counts, and
+	// the class of its waker Ingress.
+	dep.Spec.Template.Spec.Containers[0].Env = append(dep.Spec.Template.Spec.Containers[0].Env,
+		corev1.EnvVar{Name: "HATCHYARD_TRAEFIK_METRICS", Value: traefikMetricsURL},
+		corev1.EnvVar{Name: "HATCHYARD_INGRESS_CLASS", Value: class},
+	)
+	sleepObjs := sleepObjects()
+	// The policy goes in before the grants it limits.
+	objs := []any{ns, BuildNamespaceObject(), sa}
+	objs = append(objs, sleepObjs[:2]...)
+	objs = append(objs, role, binding)
+	objs = append(objs, sleepObjs[2:]...)
+	objs = append(objs, gatewayBuildObjects()...)
 	return append(objs, pvc, cm, dep, svc, ing), nil
+}
+
+// sleepObjects are what lets the gateway put idle apps to sleep, and
+// holds it to that: a ValidatingAdmissionPolicy and its binding (first),
+// then a Role and its binding in the gateway's namespace for the waker
+// Ingress. The policy, for requests of the gateway's service account only:
+//
+//   - a workload's replicas may change only in a namespace named app-...,
+//     made by Hatchyard and labelled with an app's id: never the shared
+//     databases (hatchyard-data), a building block or the cluster's own;
+//   - an Ingress may be written only as the waker, hatchyard/hatchyard-waker,
+//     whose every route goes to the gateway's own Service.
+func sleepObjects() []any {
+	sa := "system:serviceaccount:" + gatewayNamespace + ":" + gatewayName
+	fail := admissionv1.Fail
+	rule := func(group string, ops []admissionv1.OperationType, resources ...string) admissionv1.NamedRuleWithOperations {
+		return admissionv1.NamedRuleWithOperations{RuleWithOperations: admissionv1.RuleWithOperations{
+			Operations: ops,
+			Rule:       admissionv1.Rule{APIGroups: []string{group}, APIVersions: []string{"v1"}, Resources: resources},
+		}}
+	}
+	policy := &admissionv1.ValidatingAdmissionPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicy"},
+		ObjectMeta: objMeta(gatewaySleepPolicy, ""),
+		Spec: admissionv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: &fail,
+			MatchConstraints: &admissionv1.MatchResources{ResourceRules: []admissionv1.NamedRuleWithOperations{
+				rule("apps", []admissionv1.OperationType{admissionv1.Update}, "deployments/scale", "statefulsets/scale"),
+				rule("networking.k8s.io", []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}, "ingresses"),
+			}},
+			MatchConditions: []admissionv1.MatchCondition{{
+				Name:       "is-the-gateway",
+				Expression: "request.userInfo.username == '" + sa + "'",
+			}},
+			Validations: []admissionv1.Validation{
+				{
+					Expression: "request.resource.resource == 'ingresses' || (namespaceObject.metadata.name.startsWith('app-') && " +
+						"has(namespaceObject.metadata.labels) && 'hatchyard.dev/app-id' in namespaceObject.metadata.labels && " +
+						"'app.kubernetes.io/managed-by' in namespaceObject.metadata.labels && " +
+						"namespaceObject.metadata.labels['app.kubernetes.io/managed-by'] == 'hatchyard')",
+					Message: "The gateway may stop and start workloads only in an app's own namespace.",
+				},
+				{
+					Expression: "request.resource.resource != 'ingresses' || (object.metadata.namespace == '" + gatewayNamespace + "' && " +
+						"object.metadata.name == '" + gatewayWaker + "' && !has(object.spec.defaultBackend) && has(object.spec.rules) && " +
+						"object.spec.rules.all(r, has(r.http) && r.http.paths.all(p, has(p.backend.service) && " +
+						"p.backend.service.name == '" + gatewayService + "')))",
+					Message: "The gateway may write only its waker Ingress, and only with routes to itself.",
+				},
+			},
+		},
+	}
+	policyBinding := &admissionv1.ValidatingAdmissionPolicyBinding{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicyBinding"},
+		ObjectMeta: objMeta(gatewaySleepPolicy, ""),
+		Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName:        gatewaySleepPolicy,
+			ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
+		},
+	}
+	wakerRole := &rbacv1.Role{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role"},
+		ObjectMeta: objMeta(gatewayWaker, gatewayNamespace),
+		Rules: []rbacv1.PolicyRule{
+			// create cannot name its object; the policy does.
+			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, ResourceNames: []string{gatewayWaker}, Verbs: []string{"get", "patch", "delete"}},
+		},
+	}
+	wakerBinding := &rbacv1.RoleBinding{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding"},
+		ObjectMeta: objMeta(gatewayWaker, gatewayNamespace),
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: gatewayWaker},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: gatewayName, Namespace: gatewayNamespace}},
+	}
+	return []any{policy, policyBinding, wakerRole, wakerBinding}
 }
 
 // marshalDocs writes objs as one multi-document YAML stream.

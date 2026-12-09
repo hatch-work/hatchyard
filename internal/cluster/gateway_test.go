@@ -282,6 +282,8 @@ func TestGatewayManifestsLeastPrivilege(t *testing.T) {
 		"|pods/log|get":                   true,
 		"apps|deployments|patch":          true,
 		"networking.k8s.io|ingresses|get": true, "networking.k8s.io|ingresses|list": true,
+		// Sleeping apps, held to app namespaces by hatchyard-gateway-sleep.
+		"apps|deployments/scale|patch": true, "apps|statefulsets/scale|patch": true,
 	}
 	for k := range want {
 		if !got[k] {
@@ -381,6 +383,8 @@ func gatewayHarness(t *testing.T, objs ...*corev1.Secret) *harness {
 	add("", "ServiceAccount", meta.RESTScopeNamespace)
 	add("", "PersistentVolumeClaim", meta.RESTScopeNamespace)
 	add("networking.k8s.io", "Ingress", meta.RESTScopeNamespace)
+	add("admissionregistration.k8s.io", "ValidatingAdmissionPolicy", meta.RESTScopeRoot)
+	add("admissionregistration.k8s.io", "ValidatingAdmissionPolicyBinding", meta.RESTScopeRoot)
 	h.kube.mapper = m
 	return h
 }
@@ -415,6 +419,8 @@ func TestEnsureGatewayAppliesEverything(t *testing.T) {
 		"clusterroles/hatchyard-gateway", "clusterrolebindings/hatchyard-gateway",
 		"persistentvolumeclaims/hatchyard-data", "configmaps/hatchyard-policy",
 		"deployments/hatchyard-gateway", "services/hatchyard", "ingresses/hatchyard",
+		"validatingadmissionpolicies/hatchyard-gateway-sleep", "validatingadmissionpolicybindings/hatchyard-gateway-sleep",
+		"roles/hatchyard-waker", "rolebindings/hatchyard-waker",
 	} {
 		a, ok := got[key]
 		if !ok {

@@ -332,6 +332,25 @@ type traefikValues struct {
 	Persistence           traefikPersistence         `json:"persistence"`
 	Ports                 traefikPorts               `json:"ports"`
 	PodSecurityContext    traefikPodSecurity         `json:"podSecurityContext"`
+	Metrics               traefikMetrics             `json:"metrics"`
+}
+
+// traefikMetrics turns on Traefik's request counts per service, on its
+// metrics port behind a Service of its own (traefik-metrics, port 9100,
+// inside the cluster only). The gateway reads them to tell which apps
+// nobody uses (internal/gateway/sleep_metrics.go).
+type traefikMetrics struct {
+	Prometheus traefikPrometheus `json:"prometheus"`
+}
+
+type traefikPrometheus struct {
+	EntryPoint        string                   `json:"entryPoint"`
+	AddServicesLabels bool                     `json:"addServicesLabels"`
+	Service           traefikMetricsServiceOpt `json:"service"`
+}
+
+type traefikMetricsServiceOpt struct {
+	Enabled bool `json:"enabled"`
 }
 
 type traefikResolver struct {
@@ -400,8 +419,9 @@ type helmChartConfigValues struct {
 }
 
 // TraefikACME returns the HelmChartConfig kube-system/traefik that makes
-// k3s's bundled Traefik get Let's Encrypt certificates over HTTP-01 and
-// redirect http to https.
+// k3s's bundled Traefik get Let's Encrypt certificates over HTTP-01,
+// redirect http to https, and count requests per service for the gateway
+// (sleeping apps).
 func TraefikACME(email string) ([]byte, error) {
 	if err := config.ValidateEmail(email); err != nil {
 		return nil, err
@@ -423,6 +443,9 @@ func TraefikACME(email string) ([]byte, error) {
 		// from re-opening acme.json's mode on every restart, which Traefik
 		// refuses (it needs 600).
 		PodSecurityContext: traefikPodSecurity{FSGroup: 65532, FSGroupChangePolicy: "OnRootMismatch"},
+		Metrics: traefikMetrics{Prometheus: traefikPrometheus{
+			EntryPoint: "metrics", AddServicesLabels: true, Service: traefikMetricsServiceOpt{Enabled: true},
+		}},
 	}
 	return traefikHelmChartConfig(values)
 }

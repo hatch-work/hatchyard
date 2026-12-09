@@ -85,6 +85,9 @@ func TestTraefikACMEIsStructured(t *testing.T) {
 		{[]string{"ports", "web", "http", "redirections", "entryPoint", "scheme"}, "https"},
 		{[]string{"ports", "web", "http", "redirections", "entryPoint", "permanent"}, true},
 		{[]string{"podSecurityContext", "fsGroup"}, float64(65532)},
+		{[]string{"metrics", "prometheus", "entryPoint"}, "metrics"},
+		{[]string{"metrics", "prometheus", "addServicesLabels"}, true},
+		{[]string{"metrics", "prometheus", "service", "enabled"}, true},
 	}
 	for _, c := range checks {
 		if got := dig(t, v, c.path...); got != c.want {

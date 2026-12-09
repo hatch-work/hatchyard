@@ -56,6 +56,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	ipAddr := fs.String("ip", envOr("HATCHYARD_IP", ""), "IP mode: the server's address, for a server with no domain (or HATCHYARD_IP)")
 	setupListen := fs.String("setup-listen", envOr("HATCHYARD_SETUP_LISTEN", ""), "IP mode: the setup proxy's own listener, whose connections start with a PROXY line from the port forwarder (or HATCHYARD_SETUP_LISTEN)")
 	setupURL := fs.String("setup-url", envOr("HATCHYARD_SETUP_URL", ""), "IP mode: the setup proxy's address for links, such as http://127.0.0.1:8081 (or HATCHYARD_SETUP_URL)")
+	traefikMetrics := fs.String("traefik-metrics", envOr("HATCHYARD_TRAEFIK_METRICS", ""), "Traefik's metrics address, such as http://traefik-metrics.kube-system.svc:9100/metrics (or HATCHYARD_TRAEFIK_METRICS); with it, apps nobody uses go to sleep")
+	ingressClass := fs.String("ingress-class", envOr("HATCHYARD_INGRESS_CLASS", "traefik"), "the Ingress class of the waker of sleeping apps (or HATCHYARD_INGRESS_CLASS)")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
@@ -162,6 +164,14 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			g.SetBuildHook(q.Handler())
 			go q.Run(ctx)
 		}
+		// Sleeping apps: only where Traefik's request counts can be read
+		// (a server with a domain). SetSleep does nothing in IP mode.
+		if *traefikMetrics != "" {
+			g.SetSleep(gateway.SleepOptions{
+				Cluster:  kube.Sleep{E: kx, IngressClass: *ingressClass},
+				Requests: gateway.TraefikRequests(*traefikMetrics, nil),
+			})
+		}
 	}
 
 	ln, err := net.Listen("tcp", *listen)
@@ -199,6 +209,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		go func() { errc <- setupSrv.Serve(pl) }()
 	}
 	go prune(ctx, g, *retain, io)
+	go g.RunSleeper(ctx)
 	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
