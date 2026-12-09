@@ -1,7 +1,14 @@
 # MySQL
 
 The MySQL database, from its 8.4 long-term support line. Apps that require
-it, such as Ghost, install their own copy; you rarely need it on its own.
+it, such as Ghost, get a database and a login of their own on the server's
+one shared MySQL, which Hatchyard runs from this recipe the first time an
+app needs it; a recipe that says `dedicated: true` installs its own copy
+instead. You rarely need it on its own.
+
+On the shared MySQL, root has a password Hatchyard keeps on the server and
+may sign in only from inside its own container; each app's login has rights
+on its own database only.
 
 - It has no public address. Only the app it was installed with can reach it.
 - The app's password is generated at install and passed only to that app.

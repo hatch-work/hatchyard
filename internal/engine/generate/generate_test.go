@@ -15,6 +15,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/engine/generate"
 	"github.com/hatch-work/hatchyard/internal/podsecurity"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/shareddb"
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 )
 
@@ -114,6 +115,15 @@ func cases(t *testing.T) []struct {
 				"db": socialDB.Exports, "queue": socialQueue.Exports, "flow": flow.Exports,
 			},
 		}), generate.App{Deps: []*recipes.Resolved{socialDB, socialQueue, flowDB, flow}}},
+		// Lean servers: the app reads the shared instance's address and
+		// may reach its port; the shared instances themselves.
+		{"open-webui-shared-db", resolve(t, s["open-webui"], recipes.Inputs{
+			App: "chat", Size: "medium",
+			Creds: map[string]map[string]string{"openai": {"key": "sk-test-placeholder"}},
+			Deps:  map[string]map[string]recipes.Export{"db": sharedExports(t, s)},
+		}), generate.App{Shared: []string{"postgres"}}},
+		{"postgres-shared", sharedInstance(t, shareddb.Postgres, s), generate.App{Dependency: true}},
+		{"mysql-shared", sharedInstance(t, shareddb.MySQL, s), generate.App{Dependency: true}},
 		{"linkding-build", resolve(t, e["linkding"], recipes.Inputs{
 			App: "links", Image: "registry.yard.example.com/links@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 		}), generate.App{}},

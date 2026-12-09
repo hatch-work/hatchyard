@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"sort"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/engine/generate"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
 
 // Cluster is what the engine does to the cluster. *cluster.Kube is one.
@@ -39,6 +41,14 @@ type Cluster interface {
 	// AppRequest sends one HTTP request to a ready pod of the app, for
 	// its bootstrap.
 	AppRequest(ctx context.Context, ns, appID, app string, port int, call cluster.HTTPCall, maxBody int64) (cluster.AppAnswer, error)
+
+	// The shared database instances (shared.go): their namespace, each
+	// one's administrator values, SQL run inside one (ErrNoSharedInstance
+	// when it was never made), and taking away an app's way to them.
+	EnsureDataNamespace(ctx context.Context) error
+	SharedAdmin(ctx context.Context, instance string) (shareddb.Admin, error)
+	ExecShared(ctx context.Context, instance string, cmd []string, stdin io.Reader) error
+	RemoveSharedAccess(ctx context.Context, appID string) error
 }
 
 // Gateway is what the engine asks of the gateway. App comes through the
@@ -141,6 +151,8 @@ type node struct {
 type run struct {
 	e      *Engine
 	values []string
+	// shared are the app's databases on shared instances (shared.go).
+	shared []sharedUse
 }
 
 func (e *Engine) now() time.Time {
@@ -338,6 +350,12 @@ func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool
 		r.logf("Removing %s; its data is kept %d days…", app.Name, cluster.RetainDays)
 	}
 	kept, err := e.Cluster.RemoveApp(ctx, app.Namespace, app.ID, purge, e.now())
+	var keptShared bool
+	if err == nil {
+		// After the app's pods are gone: its databases on the shared
+		// instances are locked (kept) or dropped (purge).
+		keptShared, err = e.removeShared(ctx, r, app, purge)
+	}
 	if err != nil {
 		msg := r.scrub(err.Error())
 		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
@@ -347,10 +365,16 @@ func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool
 	switch {
 	case purge:
 		msg = "removed with its data"
+	case keptShared && !kept:
+		msg = "removed; its database is kept until you delete its data"
+	case keptShared:
+		msg += ", and its database until you delete its data"
+		// Shared databases have no day of their own: they stay until a
+		// remove with delete data.
 	case !kept:
 		msg = "removed; there was nothing on the box"
 	}
-	e.report(ctx, r, app.ID, gateway.AppStatus{State: "removed", Message: msg, Hosts: []string{}, Purged: purge, DataKept: kept})
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "removed", Message: msg, Hosts: []string{}, Purged: purge, DataKept: kept || keptShared})
 	r.logf("%s is %s.", app.Name, msg)
 	return nil
 }
@@ -480,6 +504,7 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		if n.resolved == top {
 			place.Deps = deps
 			place.Reach, place.ReachedBy = wirePeers(app)
+			place.Shared = sharedPeers(r.shared, n.resolved.App)
 			if manualWait {
 				closed, err := generate.Generate(n.resolved, place)
 				if err != nil {
@@ -575,6 +600,10 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "namespace ready", Placed: true})
 	if err := e.Cluster.KeepAppData(ctx, app.Namespace, app.ID); err != nil {
+		return Result{}, err
+	}
+	// Its databases on the shared instances, before the app starts.
+	if err := e.provisionShared(ctx, r, app, all, ips); err != nil {
 		return Result{}, err
 	}
 
@@ -678,6 +707,22 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 	}
 	deps := map[string]map[string]recipes.Export{}
 	for _, q := range rec.Requires {
+		if depth == 0 {
+			// Only the app's own requirements are recorded shared or not;
+			// a dependency's are always its own instances.
+			in, shared, err := sharedInstance(app, q.As)
+			if err != nil {
+				return nil, err
+			}
+			if shared {
+				exports, err := e.sharedDatabase(ctx, r, all, app, secrets, name, q, in)
+				if err != nil {
+					return nil, err
+				}
+				deps[q.As] = exports
+				continue
+			}
+		}
 		dep, ok := all[q.Recipe]
 		if !ok {
 			return nil, fmt.Errorf("%s requires %s, which is not built into hatchyard on this box", rec.Name, q.Recipe)

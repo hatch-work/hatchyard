@@ -159,7 +159,16 @@ requires:
     size: inherit
     env: { DATABASE_URL: "${dep.db.url}" }
 ```
-Each app gets its own instance of what it requires, in the app's namespace, installed as the app `<app>-d-<as>`. `as` may not be `preview`, `env`, `v`, `h` or `d`, which Hatchyard uses in the app's own object names (`<app>-preview`, `<app>-env`, `<app>-v-<volume>`, `<app>-h-<port>`). The dependency's recipe says what it offers:
+A requirement of the plain `postgres` or `mysql` recipe is, by default, a database of the app's own on the server's one shared instance of that engine (PostgreSQL 17, MySQL 8.4), in the namespace `hatchyard-data`. The app gets its own database, its own login with rights on that database only, and its own dump in backups; it reads the same values (`${dep.db.url}`, `host`, `port`, `user`, `password`, `database`) as from an instance of its own, so nothing else in the recipe changes. The login owns its database, so the app may create tables, schemas and trusted extensions (such as `pgcrypto` or `uuid-ossp`), but not other databases or logins. Add `dedicated: true` to the requirement when the app needs more than that, for example when it creates its own databases, as Temporal does:
+
+```yaml
+requires:
+  - { recipe: postgres, as: db, version: ">=16 <18", dedicated: true }
+```
+
+An app whose `version` range the shared instance does not meet gets an instance of its own too, and the console says why. The choice is made when the app is installed and kept: an app installed before shared databases keeps its own instance.
+
+Every other requirement, and a dedicated one, is an instance of the app's own, in the app's namespace, installed as the app `<app>-d-<as>`. `as` may not be `preview`, `env`, `v`, `h` or `d`, which Hatchyard uses in the app's own object names (`<app>-preview`, `<app>-env`, `<app>-v-<volume>`, `<app>-h-<port>`). The dependency's recipe says what it offers:
 
 ```yaml
 exports:

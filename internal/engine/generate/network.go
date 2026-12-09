@@ -217,6 +217,13 @@ func networkPolicy(r *recipes.Resolved, labels, selector map[string]string, app 
 	for i := range reachTo {
 		egress = append(egress, networkingv1.NetworkPolicyEgressRule{To: reachTo[i : i+1], Ports: reachPorts[i]})
 	}
+	for _, s := range app.Shared {
+		rule, err := sharedEgress(s)
+		if err != nil {
+			return nil, err
+		}
+		egress = append(egress, rule)
+	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: meta(r.App, r.Namespace, labels),

@@ -134,6 +134,16 @@ func AppItems(app model.App, all map[string]*recipes.Recipe) ([]Item, error) {
 			out = append(out, recipeItem(r, app.Namespace, name, id, title))
 		}
 		for _, q := range r.Requires {
+			if depth == 0 {
+				it, shared, err := sharedItem(app, q.As, id+"/"+q.As, title+" ("+q.As+")", all)
+				if err != nil {
+					return err
+				}
+				if shared {
+					out = append(out, it)
+					continue
+				}
+			}
 			dep, ok := all[q.Recipe]
 			if !ok {
 				return fmt.Errorf("the recipe %s that app %s requires is not built into hatchyard on this box", q.Recipe, app.Name)

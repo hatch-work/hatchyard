@@ -17,6 +17,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
 
 const (
@@ -52,6 +53,11 @@ type fakeCluster struct {
 	requests []cluster.HTTPCall
 	// failKind makes an apply holding an object of that kind fail.
 	failKind string
+	// The shared database instances (shared_test.go).
+	admin         shareddb.Admin
+	execs         []execCall
+	execErr       error
+	accessRemoved []string
 }
 
 func (c *fakeCluster) AppRequest(ctx context.Context, ns, appID, app string, port int, call cluster.HTTPCall, maxBody int64) (cluster.AppAnswer, error) {

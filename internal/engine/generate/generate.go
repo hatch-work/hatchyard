@@ -67,6 +67,11 @@ type App struct {
 	// peer is named by its namespace's app id label, which only the engine
 	// sets, so a later app of the same name is not let in.
 	Reach, ReachedBy []Peer
+	// Shared names the shared database instances (shareddb: "postgres",
+	// "mysql") the app holds a database on. Its NetworkPolicy may reach
+	// each one's port in the data namespace; the instance's side is
+	// SharedAccess.
+	Shared []string
 }
 
 // Peer is another app, by id, and the port the traffic goes to.

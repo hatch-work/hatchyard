@@ -1,0 +1,265 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql
+  namespace: hatchyard-data
+---
+apiVersion: v1
+data:
+  MYSQL_ROOT_HOST: 127.0.0.1
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql-env
+  namespace: hatchyard-data
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql
+  namespace: hatchyard-data
+stringData:
+  MYSQL_ROOT_PASSWORD: SharedAdminPassword0123456789abc
+  secret.password: SharedAdminPassword0123456789abc
+type: Opaque
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql-v-data
+  namespace: hatchyard-data
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql
+  namespace: hatchyard-data
+spec:
+  ports:
+  - name: mysql
+    port: 3306
+    protocol: TCP
+    targetPort: mysql
+  selector:
+    hatchyard.dev/app: mysql
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql
+  namespace: hatchyard-data
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: mysql
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 2c5c8498c0a97431b9623f6095b1ad226e5ba29a4b6c571f22b90a747b6e8ded
+      labels:
+        app.kubernetes.io/instance: mysql
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: mysql
+        app.kubernetes.io/version: 8.4.13
+        hatchyard.dev/app: mysql
+        hatchyard.dev/recipe: mysql
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - mysqld
+        - --datadir=/var/lib/mysql/data
+        - --performance-schema=OFF
+        - --disable-log-bin
+        - --innodb-buffer-pool-size=384M
+        env:
+        - name: MYSQL_ROOT_HOST
+          valueFrom:
+            configMapKeyRef:
+              key: MYSQL_ROOT_HOST
+              name: mysql-env
+        - name: MYSQL_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: MYSQL_ROOT_PASSWORD
+              name: mysql
+        image: docker.io/library/mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: mysql
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 3306
+          name: mysql
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: mysql
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "1"
+            ephemeral-storage: 2Gi
+            memory: 1Gi
+          requests:
+            cpu: "1"
+            ephemeral-storage: 2Gi
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 18
+          periodSeconds: 10
+          tcpSocket:
+            port: mysql
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/mysql
+          name: data-data
+        - mountPath: /tmp
+          name: tmp-0
+        - mountPath: /var/run/mysqld
+          name: tmp-1
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 999
+        runAsNonRoot: true
+        runAsUser: 999
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: mysql
+      volumes:
+      - name: data-data
+        persistentVolumeClaim:
+          claimName: mysql-v-data
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-0
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-1
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: mysql
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/version: 8.4.13
+    hatchyard.dev/app: mysql
+    hatchyard.dev/recipe: mysql
+  name: mysql
+  namespace: hatchyard-data
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: mysql
+  policyTypes:
+  - Ingress
+  - Egress

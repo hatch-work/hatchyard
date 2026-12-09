@@ -1,7 +1,7 @@
 recipe: 1
 name: postiz
 version: "2.26.2"
-revision: 2
+revision: 3   # temporal keeps its own PostgreSQL (dedicated), which changes this recipe digest
 title: Postiz
 summary: A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
 headline: Plan and schedule your social media posts

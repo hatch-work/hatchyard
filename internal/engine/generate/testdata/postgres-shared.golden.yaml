@@ -1,0 +1,274 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres
+  namespace: hatchyard-data
+---
+apiVersion: v1
+data:
+  PGDATA: /var/lib/postgresql/data/pgdata
+  POSTGRES_DB: postgres
+  POSTGRES_USER: postgres
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres-env
+  namespace: hatchyard-data
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres
+  namespace: hatchyard-data
+stringData:
+  POSTGRES_PASSWORD: SharedAdminPassword0123456789abc
+  secret.password: SharedAdminPassword0123456789abc
+type: Opaque
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres-v-data
+  namespace: hatchyard-data
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres
+  namespace: hatchyard-data
+spec:
+  ports:
+  - name: postgres
+    port: 5432
+    protocol: TCP
+    targetPort: postgres
+  selector:
+    hatchyard.dev/app: postgres
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres
+  namespace: hatchyard-data
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      hatchyard.dev/app: postgres
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hatchyard.dev/config-hash: 209cf9bd4218dc761c11caadc570bdea978ec799fa0512e0d509fec437eb2eab
+      labels:
+        app.kubernetes.io/instance: postgres
+        app.kubernetes.io/managed-by: hatchyard
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/version: "17.12"
+        hatchyard.dev/app: postgres
+        hatchyard.dev/recipe: postgres
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - -c
+        - max_connections=200
+        env:
+        - name: PGDATA
+          valueFrom:
+            configMapKeyRef:
+              key: PGDATA
+              name: postgres-env
+        - name: POSTGRES_DB
+          valueFrom:
+            configMapKeyRef:
+              key: POSTGRES_DB
+              name: postgres-env
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_PASSWORD
+              name: postgres
+        - name: POSTGRES_USER
+          valueFrom:
+            configMapKeyRef:
+              key: POSTGRES_USER
+              name: postgres-env
+        image: docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: postgres
+          timeoutSeconds: 5
+        name: app
+        ports:
+        - containerPort: 5432
+          name: postgres
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 10
+          tcpSocket:
+            port: postgres
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "1"
+            ephemeral-storage: 2Gi
+            memory: 1Gi
+          requests:
+            cpu: "1"
+            ephemeral-storage: 2Gi
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 6
+          periodSeconds: 10
+          tcpSocket:
+            port: postgres
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/postgresql/data
+          name: data-data
+        - mountPath: /tmp
+          name: tmp-0
+        - mountPath: /var/run/postgresql
+          name: tmp-1
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 999
+        runAsNonRoot: true
+        runAsUser: 999
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: postgres
+      volumes:
+      - name: data-data
+        persistentVolumeClaim:
+          claimName: postgres-v-data
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-0
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: tmp-1
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: postgres
+    app.kubernetes.io/managed-by: hatchyard
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/version: "17.12"
+    hatchyard.dev/app: postgres
+    hatchyard.dev/recipe: postgres
+  name: postgres
+  namespace: hatchyard-data
+spec:
+  egress:
+  - to:
+    - podSelector: {}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  ingress:
+  - from:
+    - podSelector: {}
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: postgres
+  policyTypes:
+  - Ingress
+  - Egress

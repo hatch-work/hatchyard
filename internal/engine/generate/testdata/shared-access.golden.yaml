@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: hatchyard
+    hatchyard.dev/app: postgres
+    hatchyard.dev/app-id: 0123456789abcdef0123456789abcdef
+  name: postgres-app-0123456789abcdef0123456789abcdef
+  namespace: hatchyard-data
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          hatchyard.dev/app-id: 0123456789abcdef0123456789abcdef
+      podSelector:
+        matchLabels:
+          hatchyard.dev/app: chat
+    ports:
+    - port: 5432
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      hatchyard.dev/app: postgres
+  policyTypes:
+  - Ingress
