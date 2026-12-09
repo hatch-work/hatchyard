@@ -7,16 +7,18 @@ package console
 // Certificates are automatic: Traefik asks Let's Encrypt for one (HTTP-01,
 // on port 80) for every host an Ingress names, so a domain works as soon
 // as its DNS points at the server and the app's next deploy names it. The
-// one place the console shows the server's IP is the DNS record a team
-// admin has to create, on the app's domains page and the
-// stack's settings.
+// DNS records the console asks for are CNAME records (or, at a bare domain,
+// ALIAS or ANAME records) pointing at the workspace's own name, never at an
+// IP: the console shows no server's IP to anyone. A workspace whose only
+// name is made from its IP gets no custom domains until it has a name.
 //
 // The console resolves names and probes certificates itself. Both only
-// ever touch the public name being added: the DNS check reads its
-// addresses, and the certificate probe dials it on 443 through a dial
-// guard that refuses every address but a public one (no loopback, private
-// network, link-local or metadata address, whatever the console's
-// settings), and never follows anything.
+// ever touch the public name being added: the DNS check reads its CNAME
+// chain and addresses and compares them, on the server only, with the
+// workspace's own name and addresses; the certificate probe dials it on
+// 443 through a dial guard that refuses every address but a public one (no
+// loopback, private network, link-local or metadata address, whatever the
+// console's settings), and never follows anything.
 
 import (
 	"context"
@@ -209,11 +211,12 @@ func (s *Server) lookup(ctx context.Context, host string) ([]netip.Addr, error) 
 	return addrs, err
 }
 
-// stackAddrs are the server's public addresses: the IP DigitalOcean
-// reported for an ordered server, else what the gateway's name resolves to.
+// stackAddrs are the server's public addresses: the public IP
+// DigitalOcean reported for an ordered server, else what the gateway's name
+// resolves to. They are only ever compared, never shown.
 func (s *Server) stackAddrs(ctx context.Context, in *Install) []netip.Addr {
 	var addrs []netip.Addr
-	if ip, err := netip.ParseAddr(in.PinIP); err == nil {
+	if ip, err := netip.ParseAddr(in.PinIP); err == nil && addrClass(ip.Unmap()) == addrPublic {
 		addrs = []netip.Addr{ip.Unmap()}
 	} else if u, err := url.Parse(in.URL); err == nil {
 		addrs, _ = s.lookup(ctx, u.Hostname())
@@ -330,12 +333,13 @@ type domainRow struct {
 }
 
 // dnsRecord is what a new domain needs in DNS, and what a check found.
+// It names no address: the record points at the workspace's own name.
 type dnsRecord struct {
 	Host     string
-	Type     string // A, or AAAA for a server with only an IPv6 address
+	Type     string // CNAME, or "ALIAS or ANAME" at a bare domain
 	Name     string // the record's name: the host, or *.<base>
-	Value    string // the server's IP
-	IPv6     string // the server's IPv6 address, when it has one too
+	Value    string // the workspace's own name the record points at
+	Apex     bool   // a bare domain (example.org), which cannot have a CNAME
 	TXTName  string // _hatchyard-verify.<host or base>
 	TXTValue string // the team's token
 	Verified bool   // the team already proved it owns the name
@@ -343,25 +347,7 @@ type dnsRecord struct {
 	Checked  bool
 	AOK      bool
 	TXTOK    bool
-	// Found is what the name resolves to now: public addresses only. A
-	// private answer (a split-horizon or internal zone) is never shown.
-	Found   []string
-	Problem string
-	// AskAdmin says the address was left out: only team admins see it.
-	AskAdmin bool
-}
-
-// forViewer is rec as the signed-in member may see it. The A record's value
-// is the workspace's address, so only team admins get it (and what the
-// name resolves to now); anyone else sees the names and the TXT proof and
-// is asked to have a team admin finish.
-func (s *Server) forViewer(r *http.Request, rec *dnsRecord) *dnsRecord {
-	if rec == nil || s.canAdmin(r) {
-		return rec
-	}
-	c := *rec
-	c.Value, c.IPv6, c.Found, c.AskAdmin = "", "", nil, true
-	return &c
+	Problem  string
 }
 
 // domainsInfo is what the domains page and the stack settings draw.
@@ -379,29 +365,71 @@ type domainsInfo struct {
 	Max      int
 	// BaseVerified, on the settings, says the base domain is in use.
 	BaseVerified bool
+	// NoName says the workspace's only name is made from its IP, so it
+	// cannot take custom domains yet.
+	NoName bool
 }
+
+// noNameLine is what a workspace without a name of its own shows where
+// custom domains would be.
+const noNameLine = "Custom domains are available once this workspace has its own name."
 
 // verifyName is the TXT record that proves a team owns name.
 func verifyName(name string) string { return "_hatchyard-verify." + name }
 
-// recordFor is what pointing name at the stack takes, with the team's TXT
-// proof for host, or nil when the console does not know the stack's public
-// address.
-func (s *Server) recordFor(ctx context.Context, in *Install, teamID int64, host, name string) *dnsRecord {
-	rec := &dnsRecord{Host: host, Name: name, Wildcard: strings.HasPrefix(name, "*.")}
-	for _, a := range s.stackAddrs(ctx, in) {
-		switch {
-		case a.Is4() && rec.Value == "":
-			rec.Type, rec.Value = "A", a.String()
-		case a.Is6() && rec.IPv6 == "":
-			rec.IPv6 = a.String()
+// apexDomain says whether host is a bare domain such as example.org, which
+// cannot have a CNAME record.
+func apexDomain(host string) bool { return strings.Count(host, ".") == 1 }
+
+// appTarget is the name a custom domain of app a points at: the app's own
+// name under the workspace's domain, or the domain itself.
+func appTarget(a gateway.App, domain string) string {
+	for _, h := range a.Hosts {
+		if strings.HasSuffix(h, "."+domain) && len(h) <= 253 && hostShownRe.MatchString(h) && !ipBasedHost(h) {
+			return h
 		}
 	}
-	if rec.Value == "" && rec.IPv6 != "" {
-		rec.Type, rec.Value, rec.IPv6 = "AAAA", rec.IPv6, ""
+	return domain
+}
+
+// cnameTarget is the workspace name a record points at: preferred when it
+// resolves only to the workspace's addresses, else the gateway's own name,
+// which always does. "" when the workspace has no name of its own.
+func (s *Server) cnameTarget(ctx context.Context, in *Install, preferred string, server []netip.Addr) string {
+	u, err := url.Parse(in.URL)
+	if err != nil || ipBasedHost(u.Hostname()) {
+		return ""
 	}
-	if rec.Value == "" {
+	if addrs, err := s.lookup(ctx, preferred); err == nil && len(addrs) > 0 {
+		ok := true
+		for _, a := range addrs {
+			ok = ok && slices.Contains(server, a)
+		}
+		if ok {
+			return preferred
+		}
+	}
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+}
+
+// recordFor is what pointing name at the stack takes: a CNAME record to
+// the workspace's own name (preferred, when it resolves there), with the
+// team's TXT proof for host, or nil when the workspace has no name of its
+// own or the console does not know its public address.
+func (s *Server) recordFor(ctx context.Context, in *Install, teamID int64, host, name, preferred string) *dnsRecord {
+	if _, ipBased := stackDomainOf(in.URL); ipBased {
 		return nil
+	}
+	server := s.stackAddrs(ctx, in)
+	if len(server) == 0 {
+		return nil
+	}
+	rec := &dnsRecord{Host: host, Name: name, Type: "CNAME", Wildcard: strings.HasPrefix(name, "*.")}
+	if rec.Value = s.cnameTarget(ctx, in, preferred, server); rec.Value == "" {
+		return nil
+	}
+	if !rec.Wildcard && apexDomain(host) {
+		rec.Type, rec.Apex = "ALIAS or ANAME", true
 	}
 	tok, err := s.store.TeamDomainToken(teamID, s.now())
 	if err != nil {
@@ -412,6 +440,25 @@ func (s *Server) recordFor(ctx context.Context, in *Install, teamID int64, host,
 		panic(err)
 	}
 	return rec
+}
+
+// canonicalName is where name's CNAME chain ends, lower-case and without
+// the trailing dot, with a timeout. Tests replace it (Server.lookupCNAME).
+func (s *Server) canonicalName(ctx context.Context, name string) (string, error) {
+	var cn string
+	var err error
+	if s.lookupCNAME != nil {
+		cn, err = s.lookupCNAME(ctx, name)
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
+		defer cancel()
+		res := s.resolver
+		if res == nil {
+			res = net.DefaultResolver
+		}
+		cn, err = res.LookupCNAME(ctx, name)
+	}
+	return strings.ToLower(strings.TrimSuffix(cn, ".")), err
 }
 
 // lookupTXTRecords reads a name's TXT records, with a timeout. Tests
@@ -429,25 +476,32 @@ func (s *Server) lookupTXTRecords(ctx context.Context, name string) ([]string, e
 	return res.LookupTXT(ctx, name)
 }
 
-// pointsHere looks name up and says whether every address it has is the
-// server's. Let's Encrypt may use any of them, so one elsewhere (an old
-// AAAA record, say) is a mismatch. Only public answers go into found.
-func (s *Server) pointsHere(ctx context.Context, in *Install, name string) (ok, resolved bool, found []string) {
+// pointsHere looks name up and says whether it reaches this workspace:
+// its CNAME chain ends at the record's target or another name under the
+// workspace's domain, or every address it has is the server's (an ALIAS
+// record, or a chain through some other name). Let's Encrypt may use any
+// address, so one elsewhere (an old AAAA record, say) is a mismatch. The
+// addresses are compared here and never shown.
+func (s *Server) pointsHere(ctx context.Context, in *Install, name, target string) (ok, resolved bool) {
 	addrs, err := s.lookup(ctx, name)
 	if err != nil || len(addrs) == 0 {
-		return false, false, nil
+		return false, false
+	}
+	domain, ipBased := stackDomainOf(in.URL)
+	if cn, err := s.canonicalName(ctx, name); err == nil && cn != name && !ipBased && domain != "" &&
+		(cn == target || cn == domain || strings.HasSuffix(cn, "."+domain)) {
+		return true, true
 	}
 	server := s.stackAddrs(ctx, in)
-	ok = true
+	if len(server) == 0 {
+		return false, true
+	}
 	for _, a := range addrs {
 		if !slices.Contains(server, a) {
-			ok = false
-		}
-		if addrClass(a) == addrPublic && !slices.Contains(found, a.String()) {
-			found = append(found, a.String())
+			return false, true
 		}
 	}
-	return ok, true, found
+	return true, true
 }
 
 // checkDNS checks a record: the name (or for a wildcard, a random name
@@ -461,8 +515,8 @@ func (s *Server) checkDNS(ctx context.Context, in *Install, rec *dnsRecord) bool
 		rand.Read(b)
 		probe = "hy" + hex.EncodeToString(b) + "." + rec.Host
 	}
-	ok, resolved, found := s.pointsHere(ctx, in, probe)
-	rec.AOK, rec.Found = ok, found
+	ok, resolved := s.pointsHere(ctx, in, probe, rec.Value)
+	rec.AOK = ok
 	rec.TXTOK = rec.Verified
 	if !rec.TXTOK {
 		txts, _ := s.lookupTXTRecords(ctx, rec.TXTName)
@@ -477,9 +531,9 @@ func (s *Server) checkDNS(ctx context.Context, in *Install, rec *dnsRecord) bool
 	case !resolved && rec.Wildcard:
 		problems = append(problems, "Names under "+rec.Host+" do not resolve yet: create the wildcard record "+rec.Name+".")
 	case !resolved:
-		problems = append(problems, rec.Host+" does not resolve yet: create its "+rec.Type+" record.")
+		problems = append(problems, rec.Host+" does not resolve yet: create its "+rec.Type+" record pointing at "+rec.Value+".")
 	case !ok:
-		problems = append(problems, rec.Name+" points somewhere else. Change its records so they point only at this workspace's address (remove any other A or AAAA record for it).")
+		problems = append(problems, rec.Name+" points somewhere else. Point it at "+rec.Value+" with a "+rec.Type+" record, and remove any A or AAAA record for it.")
 	}
 	if !rec.TXTOK {
 		problems = append(problems, "The TXT record "+rec.TXTName+" with your team's token is not there yet; it proves the name is yours.")
@@ -507,10 +561,12 @@ func (s *Server) renderDomains(w http.ResponseWriter, r *http.Request, in *Insta
 	row := rowOf(*in)
 	ar := s.appRowOf(r, in, a)
 	info := &domainsInfo{CanEdit: s.canDeploy(r) && ar.Ours, Record: rec, Host: typed, Max: recipes.MaxExtraHosts}
-	if !info.CanEdit {
-		info.Record = nil // the address and the token are only for those who can add a domain
+	if _, ipBased := stackDomainOf(in.URL); ipBased {
+		info.NoName = true
 	}
-	info.Record = s.forViewer(r, info.Record)
+	if !info.CanEdit || info.NoName {
+		info.Record = nil // the token is only for those who can add a domain
+	}
 	for _, h := range a.Hosts {
 		if len(h) > 253 || !hostShownRe.MatchString(h) {
 			continue
@@ -603,6 +659,10 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 	action := r.PostForm.Get("action")
 	switch action {
 	case "add", "check":
+		if _, ipBased := stackDomainOf(in.URL); ipBased {
+			again(http.StatusConflict, noNameLine+" Nothing was changed.", nil)
+			return
+		}
 	case "remove":
 		if !slices.Contains(a.ExtraHosts, host) {
 			again(http.StatusBadRequest, "That is not a domain of this app's own. Nothing was changed.", nil)
@@ -648,7 +708,8 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 		again(http.StatusTooManyRequests, msg, nil)
 		return
 	}
-	rec := s.recordFor(ctx, in, st.member.TeamID, host, host)
+	domain, _ := stackDomainOf(in.URL)
+	rec := s.recordFor(ctx, in, st.member.TeamID, host, host, appTarget(a, domain))
 	if rec == nil {
 		again(http.StatusConflict, "The console does not know this workspace's public address, so it cannot say which record to create or check it. A domain needs a workspace with a public address, reachable on ports 80 and 443. Nothing was changed.", nil)
 		return
@@ -734,12 +795,17 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 	st := stateOf(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 3*dnsTimeout)
 	defer cancel()
+	domain, ipBased := stackDomainOf(in.URL)
+	if ipBased && (r.PostForm.Get("action") == "check" || cleanDomain(r.PostForm.Get("base")) != "") {
+		s.renderInstallEdit(w, r, http.StatusConflict, in, noNameLine+" Nothing was changed.", in.Name)
+		return
+	}
 	if r.PostForm.Get("action") == "check" {
 		if in.BaseDomain == "" {
 			s.renderInstallEdit(w, r, http.StatusBadRequest, in, "Save a base domain first. Nothing was changed.", in.Name)
 			return
 		}
-		rec := s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain)
+		rec := s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain, domain)
 		if rec == nil {
 			s.renderInstallEdit(w, r, http.StatusConflict, in, "The console does not know this workspace's public address, so it cannot check the records. Nothing was changed.", in.Name)
 			return

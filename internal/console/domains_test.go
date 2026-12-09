@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,28 +17,61 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
-// serverIP is the fake stack's public address in these tests.
-const serverIP = "93.184.216.34"
+// serverIP is the fake stack's public address in these tests (a public
+// one: the console ignores documentation ranges), and wsDomain its domain.
+const (
+	serverIP = "93.184.216.34"
+	wsDomain = "ws.example.test"
+)
 
-// fakeNames answers the console's lookups, TXT lookups and certificate
-// probes. A name with no entry of its own resolves through a "*.<parent>"
-// entry, as a wildcard record does.
+// fakeNames answers the console's lookups, CNAME lookups, TXT lookups and
+// certificate probes. A name with no entry of its own resolves through a
+// "*.<parent>" entry, as a wildcard record does, and a CNAME is followed
+// as a resolver follows it.
 type fakeNames struct {
 	mu     sync.Mutex
 	names  map[string][]string
+	cnames map[string]string
 	txts   map[string][]string
 	certs  map[string]bool
 	probed []string
 }
 
+// entry is host's own entry in m, or its parent's wildcard entry.
+func entry[V any](m map[string]V, host string) (V, bool) {
+	if v, ok := m[host]; ok {
+		return v, true
+	}
+	if _, parent, cut := strings.Cut(host, "."); cut {
+		v, ok := m["*."+parent]
+		return v, ok
+	}
+	var zero V
+	return zero, false
+}
+
+// canonical follows host's CNAME chain to its end. d.mu is held.
+func (d *fakeNames) canonical(host string) string {
+	for i := 0; i < 8; i++ {
+		next, ok := entry(d.cnames, host)
+		if !ok {
+			break
+		}
+		host = next
+	}
+	return host
+}
+
 func (d *fakeNames) install(s *Server) {
+	s.lookupCNAME = func(_ context.Context, host string) (string, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.canonical(host) + ".", nil
+	}
 	s.lookupIP = func(_ context.Context, host string) ([]netip.Addr, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		addrs, ok := d.names[host]
-		if _, parent, cut := strings.Cut(host, "."); !ok && cut {
-			addrs = d.names["*."+parent]
-		}
+		addrs, _ := entry(d.names, d.canonical(host))
 		var out []netip.Addr
 		for _, a := range addrs {
 			out = append(out, netip.MustParseAddr(a))
@@ -69,6 +103,22 @@ func (d *fakeNames) set(host string, addrs ...string) {
 	d.mu.Unlock()
 }
 
+// cname points host at target with a CNAME record, in place of any
+// address records it had; "" removes it.
+func (d *fakeNames) cname(host, target string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cnames == nil {
+		d.cnames = map[string]string{}
+	}
+	delete(d.names, host)
+	if target == "" {
+		delete(d.cnames, host)
+		return
+	}
+	d.cnames[host] = target
+}
+
 func (d *fakeNames) txt(name string, values ...string) {
 	d.mu.Lock()
 	d.txts[name] = values
@@ -81,17 +131,33 @@ func (d *fakeNames) probes() []string {
 	return slices.Clone(d.probed)
 }
 
+// nameWorkspace gives the test's one workspace the name yard.<wsDomain>,
+// as the console names one, with its connection still pinned to the fake
+// gateway. Without a name of its own a workspace takes no custom domain.
+func nameWorkspace(t *testing.T, e *testEnv, g *fakeGateway) {
+	t.Helper()
+	port := g.URL()[strings.LastIndex(g.URL(), ":"):]
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ?, pin_ip = '127.0.0.1'`, "http://yard."+wsDomain+port); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newDomainTeam(t *testing.T) (*appTeam, *fakeNames, string) {
 	t.Helper()
 	f := newAppTeam(t)
-	d := &fakeNames{names: map[string][]string{"127.0.0.1": {serverIP}}, txts: map[string][]string{}, certs: map[string]bool{"status.example.test": true}}
+	// The workspace is named yard.ws.example.test, with ws.example.test and
+	// a wildcard under it, as the console names one; the connection stays
+	// pinned to the fake gateway.
+	nameWorkspace(t, f.e, f.g)
+	d := &fakeNames{names: map[string][]string{"yard." + wsDomain: {serverIP}, wsDomain: {serverIP}, "*." + wsDomain: {serverIP}},
+		txts: map[string][]string{}, certs: map[string]bool{"status." + wsDomain: true}}
 	d.install(f.e.srv)
 	code, appID := installApp(f.admin, f.adminIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}})
 	if code != http.StatusSeeOther {
 		t.Fatalf("install: %d %s", code, appID)
 	}
 	f.g.mu.Lock()
-	f.g.apps[0].State, f.g.apps[0].Placed, f.g.apps[0].Hosts = "running", true, []string{"status.example.test"}
+	f.g.apps[0].State, f.g.apps[0].Placed, f.g.apps[0].Hosts = "running", true, []string{"status.ws.example.test"}
 	f.g.mu.Unlock()
 	return f, d, appID
 }
@@ -124,7 +190,7 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 	// The page lists the hosts with their certificates, and no IP.
 	page := f.dev.do("GET", base, nil)
 	body := page.Body.String()
-	if page.Code != http.StatusOK || !strings.Contains(body, "status.example.test") || !strings.Contains(body, "Certificate issued") {
+	if page.Code != http.StatusOK || !strings.Contains(body, "status.ws.example.test") || !strings.Contains(body, "Certificate issued") {
 		t.Fatalf("domains page: %d\n%s", page.Code, body)
 	}
 	if strings.Contains(body, serverIP) {
@@ -134,7 +200,7 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 
 	// Names the console refuses, before the gateway hears of them.
 	for _, bad := range []string{"", "localhost", "metadata.google.internal", "169.254.169.254", "10.0.0.1.sslip.io",
-		"*.acme.org", "hatchyard.acme.org", "status.example.test", "a b.acme.org", "acme", "x.test", "console.example.test"} {
+		"*.acme.org", "hatchyard.acme.org", "status.ws.example.test", "a b.acme.org", "acme", "x.test", "console.example.test"} {
 		if code, _ := p.post("add", bad); code != http.StatusBadRequest {
 			t.Errorf("add %q: %d, want 400", bad, code)
 		}
@@ -143,11 +209,11 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 		t.Fatal("a refused name reached the gateway")
 	}
 
-	// Add: the A record (its value, the address, only for team admins),
-	// the TXT record with the team's token, and Check DNS.
+	// Add: a CNAME record to the app's own name in the workspace, the TXT
+	// record with the team's token, and Check DNS. No address anywhere.
 	token := teamToken(t, f)
 	code, body := p.post("add", "Status.Acme.org.")
-	if code != http.StatusOK || strings.Contains(body, serverIP) || !strings.Contains(body, "Ask a team admin to set up this domain.") || !strings.Contains(body, "_hatchyard-verify.status.acme.org") ||
+	if code != http.StatusOK || ipv4Re.MatchString(body) || !strings.Contains(body, "<td>CNAME</td><td><code>status.acme.org</code></td><td><code>status."+wsDomain+"</code>") || !strings.Contains(body, "_hatchyard-verify.status.acme.org") ||
 		!strings.Contains(body, token) || !strings.Contains(body, `value="check"`) {
 		t.Fatalf("add: %d\n%s", code, body)
 	}
@@ -178,7 +244,10 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 		t.Fatalf("check without proof: %d\n%s", code, body)
 	}
 
-	// Both: the domain is kept on the app and the app deployed.
+	// Both, the name now a CNAME chain to the app's name in the
+	// workspace: the domain is kept on the app and the app deployed.
+	d.cname("status.acme.org", "edge.acme.org")
+	d.cname("edge.acme.org", "status."+wsDomain)
 	d.txt("_hatchyard-verify.status.acme.org", "some other record", token)
 	code, body = p.post("check", "status.acme.org")
 	if code != http.StatusOK || !strings.Contains(body, "is added to status") {
@@ -200,7 +269,7 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 
 	// Once served, its certificate is probed; until issued it waits.
 	f.g.mu.Lock()
-	f.g.apps[0].Hosts = []string{"status.example.test", "status.acme.org"}
+	f.g.apps[0].Hosts = []string{"status.ws.example.test", "status.acme.org"}
 	f.g.mu.Unlock()
 	if body = f.dev.do("GET", base, nil).Body.String(); !strings.Contains(body, "Waiting for the certificate") {
 		t.Fatalf("no waiting certificate:\n%s", body)
@@ -238,16 +307,16 @@ func TestAppDomainAddCheckAndRemove(t *testing.T) {
 	}
 	// Only a domain of the app's own can be removed, and only one being
 	// removed retried.
-	if code, _ := p.post("remove", "status.example.test"); code != http.StatusBadRequest {
+	if code, _ := p.post("remove", "status.ws.example.test"); code != http.StatusBadRequest {
 		t.Fatalf("remove a platform host: %d", code)
 	}
-	if code, _ := p.post("retry", "status.example.test"); code != http.StatusBadRequest {
+	if code, _ := p.post("retry", "status.ws.example.test"); code != http.StatusBadRequest {
 		t.Fatalf("retry a platform host: %d", code)
 	}
 
 	// Adding it back means proving it again: without the TXT record, no.
 	f.g.mu.Lock()
-	f.g.apps[0].Hosts = []string{"status.example.test"}
+	f.g.apps[0].Hosts = []string{"status.ws.example.test"}
 	f.g.mu.Unlock()
 	d.txt("_hatchyard-verify.status.acme.org")
 	if code, body = p.post("check", "status.acme.org"); len(f.g.hostSets) != 2 {
@@ -382,7 +451,7 @@ func TestBaseDomain(t *testing.T) {
 	}
 	token := teamToken(t, f)
 	code, body := post(url.Values{"base": {"Apps.Acme.org"}})
-	if code != http.StatusOK || !strings.Contains(body, "*.apps.acme.org") || !strings.Contains(body, serverIP) || strings.Contains(body, "Ask a team admin") ||
+	if code != http.StatusOK || ipv4Re.MatchString(body) || !strings.Contains(body, "<td>CNAME</td><td><code>*.apps.acme.org</code></td><td><code>"+wsDomain+"</code>") ||
 		!strings.Contains(body, "_hatchyard-verify.apps.acme.org") || !strings.Contains(body, token) || !strings.Contains(body, "Not in use yet") {
 		t.Fatalf("set base: %d\n%s", code, body)
 	}
@@ -410,8 +479,8 @@ func TestBaseDomain(t *testing.T) {
 	if hs := install("web1"); len(hs) != 0 {
 		t.Fatalf("a half-checked base domain gave %v", hs)
 	}
-	// Both.
-	d.set("*.apps.acme.org", serverIP)
+	// Both, the wildcard a CNAME to the workspace's name.
+	d.cname("*.apps.acme.org", wsDomain)
 	if code, body = post(url.Values{"action": {"check"}}); code != http.StatusOK || !strings.Contains(body, "New apps also get") {
 		t.Fatalf("check: %d\n%s", code, body)
 	}
@@ -547,39 +616,95 @@ func TestPublicOnly(t *testing.T) {
 	}
 }
 
-// The A record's value is the workspace's address: a team admin sees it,
-// a developer does not, on the domains page, after adding or checking a
-// name, and on the settings with a base domain. Every response also went
-// through the response scanner.
-func TestOnlyTeamAdminsSeeTheAddress(t *testing.T) {
+// ipv4Re finds anything written like an IPv4 address.
+var ipv4Re = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
+
+// The records a domain needs name no address, for anyone: a CNAME to the
+// app's own name in the workspace, or at a bare domain an ALIAS or ANAME
+// with the www. fallback. A CNAME chain to the workspace verifies; a name
+// pointing elsewhere does not, and what it points at is never shown.
+func TestDomainRecordsAreCNAMEs(t *testing.T) {
 	f, d, appID := newDomainTeam(t)
 	token := teamToken(t, f)
-	d.set("status.acme.org", "198.51.100.9") // somewhere else, public
-	dev := domainPoster{f.dev, "/installs/" + f.devIn + "/apps/" + appID + "/domains", ""}
-	dev.tok = f.dev.csrf(dev.base)
-	for _, action := range []string{"add", "check"} {
-		code, body := dev.post(action, "status.acme.org")
-		if code != http.StatusOK || strings.Contains(body, serverIP) || strings.Contains(body, "198.51.100.9") ||
-			!strings.Contains(body, "Ask a team admin to set up this domain.") || !strings.Contains(body, token) {
-			t.Errorf("a developer's %s: %d, shows the address or lacks the ask:\n%s", action, code, body)
+	for _, who := range []*browser{f.dev, f.admin} {
+		in := f.devIn
+		if who == f.admin {
+			in = f.adminIn
+		}
+		p := domainPoster{who, "/installs/" + in + "/apps/" + appID + "/domains", ""}
+		p.tok = who.csrf(p.base)
+		code, body := p.post("add", "www.acme.org")
+		if code != http.StatusOK || ipv4Re.MatchString(body) || !strings.Contains(body, "<td>CNAME</td><td><code>www.acme.org</code></td><td><code>status."+wsDomain+"</code>") {
+			t.Errorf("add www: %d\n%s", code, body)
+		}
+		code, body = p.post("add", "acme.org")
+		if code != http.StatusOK || ipv4Re.MatchString(body) ||
+			!strings.Contains(body, "Use your DNS provider's ALIAS or ANAME (or CNAME flattening) record pointing at status."+wsDomain+"; if your provider has none, use www.acme.org instead.") {
+			t.Errorf("add apex: %d\n%s", code, body)
 		}
 	}
-	if body := f.dev.do("GET", dev.base, nil).Body.String(); strings.Contains(body, serverIP) {
-		t.Error("a developer's domains page shows the address")
-	}
-	settings := "/installs/" + f.devIn + "/edit"
-	if rec := f.dev.do("POST", "/installs/"+f.devIn+"/domain", url.Values{"csrf": {f.dev.csrf(settings)}, "base": {"apps.acme.org"}}); rec.Code != http.StatusForbidden {
-		t.Errorf("a developer set the base domain: %d", rec.Code)
-	}
-	f.admin.do("POST", "/installs/"+f.adminIn+"/domain", url.Values{"csrf": {f.admin.csrf(settings)}, "base": {"apps.acme.org"}})
-	if body := f.dev.do("GET", settings, nil).Body.String(); strings.Contains(body, serverIP) || !strings.Contains(body, "Only a team admin can rename this workspace or set its domain.") {
-		t.Error("a developer's settings show the address")
-	}
 
-	admin := domainPoster{f.admin, "/installs/" + f.adminIn + "/apps/" + appID + "/domains", ""}
-	admin.tok = f.admin.csrf(admin.base)
-	if code, body := admin.post("add", "status.acme.org"); code != http.StatusOK || !strings.Contains(body, serverIP) || strings.Contains(body, "Ask a team admin") {
-		t.Errorf("a team admin's add: %d, lacks the address:\n%s", code, body)
+	p := domainPoster{f.dev, "/installs/" + f.devIn + "/apps/" + appID + "/domains", ""}
+	p.tok = f.dev.csrf(p.base)
+	d.txt("_hatchyard-verify.www.acme.org", token)
+	// A CNAME to a name elsewhere, which resolves elsewhere: not verified,
+	// and neither its name's address nor the server's is shown.
+	d.set("other.example.net", "198.51.100.9")
+	d.cname("www.acme.org", "other.example.net")
+	code, body := p.post("check", "www.acme.org")
+	if code != http.StatusOK || !strings.Contains(body, "points somewhere else") || ipv4Re.MatchString(body) || len(f.g.hostSets) != 0 {
+		t.Fatalf("check elsewhere: %d\n%s", code, body)
+	}
+	// A CNAME chain to the workspace's name: verified.
+	d.cname("www.acme.org", "www-acme.cdn.example.net")
+	d.cname("www-acme.cdn.example.net", "status."+wsDomain)
+	if code, body = p.post("check", "www.acme.org"); code != http.StatusOK || !strings.Contains(body, "is added to status") || ipv4Re.MatchString(body) || len(f.g.hostSets) != 1 {
+		t.Fatalf("check chain: %d\n%s", code, body)
+	}
+	// An ALIAS at a bare domain shows only addresses: they match.
+	d.txt("_hatchyard-verify.acme.org", token)
+	d.set("acme.org", serverIP)
+	if code, body = p.post("check", "acme.org"); code != http.StatusOK || !strings.Contains(body, "is added to status") || len(f.g.hostSets) != 2 {
+		t.Fatalf("check alias: %d\n%s", code, body)
+	}
+	for _, page := range []string{p.base, "/installs/" + f.adminIn + "/edit"} {
+		if body := f.admin.do("GET", page, nil).Body.String(); ipv4Re.MatchString(body) {
+			t.Errorf("%s shows an IPv4 address", page)
+		}
+	}
+}
+
+// A workspace whose only name is made from its IP takes no custom domain:
+// its domains page and settings say so in one line, and adding or
+// checking one is refused, with no address shown.
+func TestNoCustomDomainsWithoutAName(t *testing.T) {
+	f, d, appID := newDomainTeam(t)
+	port := f.g.URL()[strings.LastIndex(f.g.URL(), ":"):]
+	for _, q := range []string{`UPDATE installs SET url = ?`, `UPDATE stack_apps SET gateway_url = ?`} {
+		if _, err := f.e.store.db.Exec(q, "http://yard.203.0.113.7.sslip.io"+port); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.set("www.acme.org", serverIP)
+	base := "/installs/" + f.adminIn + "/apps/" + appID + "/domains"
+	for _, page := range []string{base, "/installs/" + f.adminIn + "/edit"} {
+		body := f.admin.do("GET", page, nil).Body.String()
+		if !strings.Contains(body, noNameLine) || strings.Contains(body, `name="base"`) || strings.Contains(body, `value="add"`) || ipv4Re.MatchString(body) {
+			t.Errorf("%s:\n%s", page, body)
+		}
+	}
+	p := domainPoster{f.admin, base, f.admin.csrf(base)}
+	for _, action := range []string{"add", "check"} {
+		if code, body := p.post(action, "www.acme.org"); code != http.StatusConflict || !strings.Contains(body, noNameLine) || ipv4Re.MatchString(body) {
+			t.Errorf("%s: %d\n%s", action, code, body)
+		}
+	}
+	rec := f.admin.do("POST", "/installs/"+f.adminIn+"/domain", url.Values{"csrf": {p.tok}, "base": {"apps.acme.org"}})
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), noNameLine) {
+		t.Errorf("base domain: %d", rec.Code)
+	}
+	if len(f.g.hostSets) != 0 {
+		t.Fatal("a domain reached the gateway")
 	}
 }
 

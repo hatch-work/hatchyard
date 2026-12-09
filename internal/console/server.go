@@ -254,11 +254,13 @@ type Server struct {
 	// resolver is the DNS resolver for gateway names; nil means the
 	// system's. Only tests set it.
 	resolver *net.Resolver
-	// lookupIP and probeCert replace the DNS lookup and the certificate
-	// probe of the domain pages. Only tests set them.
-	lookupIP  func(ctx context.Context, host string) ([]netip.Addr, error)
-	probeCert func(ctx context.Context, host string) bool
-	lookupTXT func(ctx context.Context, name string) ([]string, error)
+	// lookupIP, lookupCNAME, lookupTXT and probeCert replace the DNS
+	// lookups and the certificate probe of the domain pages. Only tests
+	// set them.
+	lookupIP    func(ctx context.Context, host string) ([]netip.Addr, error)
+	lookupCNAME func(ctx context.Context, host string) (string, error)
+	probeCert   func(ctx context.Context, host string) bool
+	lookupTXT   func(ctx context.Context, name string) ([]string, error)
 	// overviewTimeout bounds one stack's read on the overview
 	// (overviewStackTimeout; tests shorten it).
 	overviewTimeout time.Duration

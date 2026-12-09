@@ -101,20 +101,11 @@ func newScanner() *scanner {
 	}
 }
 
-// ipShownPath are the pages that may show a server's IP: the stack's
-// settings (and saving its base domain), whose DNS
-// records cannot be made without it, and Connect your AI (an sslip.io MCP
-// address holds the IP, and the page says so). No listing is among them.
-var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/(edit|domain|keys)$`)
-
-// domainsPath is an app's domains page. It names no address made from the
-// IP, except, for a team admin only, the A record's value in the records a
-// new domain needs: adminRecord is that card, and it says it is for team
-// admins.
-var (
-	domainsPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/apps/[0-9a-f]{32}/domains$`)
-	adminRecord = regexp.MustCompile(`(?s)<section class="card">\s*<h2>Point [^<]* at this workspace</h2>.*?to team admins only, because the record cannot be made without it\..*?</section>`)
-)
+// ipShownPath is Connect your AI, the one page that may hold a server's IP
+// (an sslip.io MCP address holds it, and the page says so). The DNS records
+// a domain needs are CNAMEs to the workspace's name, so no domains page or
+// setting is among them.
+var ipShownPath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/keys$`)
 
 // openRoute is the redirect route to a platform tool or an app; its 302
 // (empty body) carries the address in Location, and nothing else on it may.
@@ -452,9 +443,6 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	}
 	if !ipShownPath.MatchString(path) && !(openRoute.MatchString(path) && status == http.StatusFound && len(body) == 0) && !strings.HasPrefix(path, "/api/") {
 		shown := techDetails.ReplaceAllString(text, "")
-		if domainsPath.MatchString(path) {
-			shown = adminRecord.ReplaceAllString(shown, "")
-		}
 		for ip := range sc.serverIPs {
 			// A loopback address names the machine itself, never a server:
 			// tests pin installs to it, and the installer mentions it.
@@ -559,10 +547,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},
 		{"server IP on the overview", "GET", stack, "<dd>yard.203.0.113.99.sslip.io</dd>", 1},
 		{"server IP in technical details", "GET", stack, `<details class="tech"><code>203.0.113.99</code></details>`, 0},
-		{"server IP in a team admin's DNS record", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<section class="card">
-    <h2>Point app.example.com at this workspace</h2>
-    <p>The A record's value is this workspace's address: it is shown here, to team admins only, because the record cannot be made without it.</p><code>203.0.113.99</code></section>`, 0},
-		{"server IP in a DNS record for anyone else", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<section class="card"><h2>Point app.example.com at this workspace</h2><code>203.0.113.99</code></section>`, 1},
+		{"server IP in a DNS record", "GET", stack + "/edit", `<td>A</td><td><code>*.apps.example.com</code></td><td><code>203.0.113.99</code></td>`, 1},
+		{"server IP in a DNS record for anyone", "POST", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<section class="card"><h2>Point app.example.com at this workspace</h2><code>203.0.113.99</code></section>`, 1},
 		{"server IP in an app's domains list", "GET", stack + "/apps/0123456789abcdef0123456789abcdef/domains", `<a href="https://chat.203.0.113.99.sslip.io">`, 1},
 		{"server IP in the MCP address", "GET", stack + "/keys", "https://yard.203.0.113.99.sslip.io/mcp", 0},
 		{"server IP on an order", "GET", "/servers/0123456789abcdef0123456789abcdef", "203.0.113.99", 1},

@@ -38,6 +38,7 @@ func TestWorkspaceRoleMatrix(t *testing.T) {
 	roles := []string{"admin", "developer", "contributor"}
 	for _, row := range rows {
 		f := newWorkspaceTeam(t)
+		nameWorkspace(t, f.e, f.g)
 		// No name resolves: setting a base domain must not reach real DNS.
 		(&fakeNames{names: map[string][]string{}, txts: map[string][]string{}, certs: map[string]bool{}}).install(f.e.srv)
 		f.g.mu.Lock()
@@ -84,6 +85,8 @@ func TestWorkspaceRoleMatrix(t *testing.T) {
 
 func TestNonAdminsSeeNoAdminControls(t *testing.T) {
 	f := newWorkspaceTeam(t)
+	nameWorkspace(t, f.e, f.g)
+	(&fakeNames{names: map[string][]string{"yard." + wsDomain: {serverIP}}, txts: map[string][]string{}, certs: map[string]bool{}}).install(f.e.srv)
 	// An unchecked base domain puts a "Check DNS" to-do on the overview.
 	if err := f.e.store.SetInstallBaseDomain(f.team, f.id, "apps.example.test", false); err != nil {
 		t.Fatal(err)

@@ -557,22 +557,25 @@ func (s *Server) renderInstallEditNotice(w http.ResponseWriter, r *http.Request,
 }
 
 // renderSettings draws the stack's settings: its name, and for team admins
-// its base domain with the records it needs (the wildcard A
-// record, one other place the server's IP is shown, and the team's TXT
-// proof). checked is a record just checked, with what the check found.
+// its base domain with the records it needs (a wildcard CNAME record to the
+// workspace's own name, and the team's TXT proof), or, on a workspace whose
+// only name is made from its IP, one line saying domains come with a name.
+// checked is a record just checked, with what the check found.
 func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, notice, name string, checked *dnsRecord) {
 	st := stateOf(r)
 	row := rowOf(*in)
 	p := page{Title: "Workspace settings", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name,
 		TeamAdmin: s.canAdmin(r)}
 	if p.TeamAdmin {
-		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain, BaseVerified: in.BaseVerified, Record: checked}
-		if in.BaseDomain != "" && checked == nil {
+		domain, ipBased := stackDomainOf(in.URL)
+		p.Domains = &domainsInfo{CanEdit: true, Host: in.BaseDomain, BaseVerified: in.BaseVerified, Record: checked, NoName: ipBased}
+		if ipBased {
+			p.Domains.Record = nil
+		} else if in.BaseDomain != "" && checked == nil {
 			ctx, cancel := context.WithTimeout(r.Context(), dnsTimeout)
 			defer cancel()
-			p.Domains.Record = s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain)
+			p.Domains.Record = s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain, domain)
 		}
-		p.Domains.Record = s.forViewer(r, p.Domains.Record)
 	}
 	s.render(w, status, "install_edit", p)
 }

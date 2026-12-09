@@ -33,7 +33,10 @@
   </section>{{end}}
 </div>
 <div>
-  {{if .CanEdit}}<section class="card">
+  {{if and .CanEdit .NoName}}<section class="card">
+    <h2>Add a domain</h2>
+    <p class="hint">Custom domains are available once this workspace has its own name.</p>
+  </section>{{else if .CanEdit}}<section class="card">
     <h2>Add a domain</h2>
     <p>Use a name you own, such as status.example.org or example.org. It goes to the app's first public address. A workspace may add up to 10 domains a day, and one name may be added or removed up to 3 times a day, because Let's Encrypt limits how many certificates one address may ask for.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains" class="form" autocomplete="off">
@@ -48,15 +51,14 @@
   </section>
   {{with .Record}}<section class="card">
     <h2>Point {{.Host}} at this workspace</h2>
-    <p>Create {{if .Verified}}this record{{else}}these records{{end}} at your DNS provider, then check {{if .Verified}}it{{else}}them{{end}} here. {{if .AskAdmin}}Ask a team admin to set up this domain: the A record's value is this workspace's address, which only team admins see.{{else}}The A record's value is this workspace's address: it is shown here, to team admins only, because the record cannot be made without it.{{end}}{{if not .Verified}} The TXT record holds your team's token and proves the name is yours.{{end}}</p>
+    <p>Create {{if .Verified}}this record{{else}}these records{{end}} at your DNS provider, then check {{if .Verified}}it{{else}}them{{end}} here. The {{.Type}} record points the name at this workspace's own name, {{.Value}}.{{if not .Verified}} The TXT record holds your team's token and proves the name is yours.{{end}}</p>
+    {{if .Apex}}<p class="callout callout-warn">{{.Host}} is a bare domain, and a bare domain cannot have a CNAME record. Use your DNS provider's ALIAS or ANAME (or CNAME flattening) record pointing at {{.Value}}; if your provider has none, use www.{{.Host}} instead.</p>{{end}}
     <div class="table-wrap"><table>
       <tr><th>Type</th><th>Name</th><th>Value</th>{{if .Checked}}<th>Found</th>{{end}}</tr>
-      <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td>{{if .AskAdmin}}<span class="muted">Ask a team admin to set up this domain.</span>{{else}}<code>{{.Value}}</code>{{end}}</td>{{if .Checked}}<td>{{if .AOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>
-      {{if .IPv6}}<tr><td>AAAA</td><td><code>{{.Name}}</code></td><td><code>{{.IPv6}}</code></td>{{if .Checked}}<td></td>{{end}}</tr>{{end}}
+      <tr><td>{{.Type}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td>{{if .Checked}}<td>{{if .AOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>
       {{if not .Verified}}<tr><td>TXT</td><td><code>{{.TXTName}}</code></td><td><code>{{.TXTValue}}</code></td>{{if .Checked}}<td>{{if .TXTOK}}<span class="pill pill-ok">yes</span>{{else}}<span class="pill pill-warn">not yet</span>{{end}}</td>{{end}}</tr>{{end}}
     </table></div>
-    <p class="help">Remove any other A or AAAA record for the name. A new record usually works within minutes; some providers take up to an hour.</p>
-    {{if .Checked}}{{if not .AOK}}{{if .Found}}<p class="hint">It points somewhere else right now ({{range $i, $f := .Found}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}}).</p>{{end}}{{end}}{{end}}
+    <p class="help">Remove any A or AAAA record for the name: it needs only the record above. A new record usually works within minutes; some providers take up to an hour.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{$.App.ID}}/domains" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="host" value="{{.Host}}">
