@@ -10,12 +10,12 @@ import "net/http"
 // platformURLs maps a platform tool's name to its public addresses on the
 // stack: https://<host>.<domain> for each host of each catalog bundle that is
 // not cluster-only. The domain is the stack's own, from its gateway address
-// (yard.<domain>), even when that name is made from the server's IP. A
-// stack with no usable domain gets no links.
+// (yard.<domain>). A stack whose address is made from the server's IP has
+// no domain to speak of and gets no links.
 func (s *Server) platformURLs(in Install) map[string][]string {
 	out := map[string][]string{}
-	domain, _ := stackDomainOf(in.URL)
-	if domain == "" {
+	domain, ipBased := stackDomainOf(in.URL)
+	if domain == "" || ipBased {
 		return out
 	}
 	for _, n := range s.catalog.Names() {
@@ -60,15 +60,15 @@ func (s *Server) stackToolLinks(sr stackRead) []ovToolLink {
 }
 
 // openPath is the console's own address that sends a member to a platform
-// tool. Pages link to it and never to the tool's host, which for a stack
-// without a domain of its own holds the server's IP.
+// tool. Pages link to it rather than to the tool's host.
 func openPath(installID, bundle string) string {
 	return "/installs/" + installID + "/open/" + bundle
 }
 
 // openTool sends the member to the first public address of a platform tool:
-// 302 with a Location header and no body (so the address is in no page). It
-// is 404 for a tool with no public host and for a stack with no domain.
+// 302 with a Location header and no body. It is 404 for a tool with no
+// public host and for a stack whose address is made from the server's IP:
+// it never sends anyone to an IP-based name.
 func (s *Server) openTool(w http.ResponseWriter, r *http.Request, in *Install) {
 	urls := s.platformURLs(*in)[r.PathValue("bundle")]
 	if len(urls) == 0 {

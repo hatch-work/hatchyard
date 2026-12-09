@@ -35,10 +35,9 @@ func TestPlatformURLs(t *testing.T) {
 		t.Errorf("the registry has no public address: %v", got["registry"])
 	}
 
-	// An ordered server's name carries its IP; the links use it all the same.
-	ip := e.srv.platformURLs(Install{URL: "https://yard.203.0.113.7.sslip.io"})
-	if !reflect.DeepEqual(ip["gitea"], []string{"https://gitea.203.0.113.7.sslip.io"}) {
-		t.Errorf("sslip: %v", ip["gitea"])
+	// A name that carries the server's IP gets no links at all.
+	if ip := e.srv.platformURLs(Install{URL: "https://yard.203.0.113.7.sslip.io"}); len(ip) != 0 {
+		t.Errorf("sslip: %v", ip)
 	}
 
 	for _, bad := range []string{"", "not a url", "http://127.0.0.1:9", "https://%zz"} {
@@ -152,8 +151,8 @@ func TestOverviewToolLinksForEveryTeamMember(t *testing.T) {
 }
 
 // On a stack with no domain of its own the tools' hosts hold the server's IP.
-// No page may show it (the test-wide scanner checks every response too); the
-// links go through the console's /open/ route.
+// No page shows it or links to it (the test-wide scanner checks every
+// response too), and the console's /open/ route sends nobody there.
 func TestPlatformLinksOnIPStackHideTheIP(t *testing.T) {
 	e := newInstallEnv(t)
 	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
@@ -162,23 +161,19 @@ func TestPlatformLinksOnIPStackHideTheIP(t *testing.T) {
 	domainInstallAt(t, e, acct, id, "yard.127.0.0.1.sslip.io", g, gwKeyA)
 	b := e.browser("192.0.2.153")
 	b.mustSignIn("ip@example.test", "a long test password")
-	for _, tc := range []struct{ path, want string }{
-		{"/installs/" + id + "/map", `href="/installs/` + id + `/open/gitea"`},
-		{"/installs/" + id + "/market", `href="/installs/` + id + `/open/jenkins" rel="noreferrer">Open Jenkins</a>`},
-		{"/", `<a href="/installs/` + id + `/open/gitea" rel="noreferrer">Gitea</a>`},
-	} {
-		rec := b.do("GET", tc.path, nil)
+	for _, p := range []string{"/installs/" + id + "/map", "/installs/" + id + "/market", "/"} {
+		rec := b.do("GET", p, nil)
 		body := rec.Body.String()
-		if rec.Code != http.StatusOK || !strings.Contains(body, tc.want) {
-			t.Errorf("%s: %d, lacks %q", tc.path, rec.Code, tc.want)
+		if rec.Code != http.StatusOK || strings.Contains(body, "/open/gitea") || strings.Contains(body, "/open/jenkins") {
+			t.Errorf("%s: %d, or it links to a tool at an IP-based name", p, rec.Code)
 		}
 		if strings.Contains(body, "127.0.0.1") || strings.Contains(body, "sslip.io") {
-			t.Errorf("%s shows the server's address", tc.path)
+			t.Errorf("%s shows the server's address", p)
 		}
 	}
-	// The route itself still reaches the tool, with the address only in the header.
+	// The route itself is a 404: it never sends anyone to an IP-based name.
 	rec := b.do("GET", "/installs/"+id+"/open/gitea", nil)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://gitea.127.0.0.1.sslip.io" {
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Location") != "" {
 		t.Errorf("open on an IP stack: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 }

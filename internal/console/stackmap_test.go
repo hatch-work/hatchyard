@@ -389,12 +389,8 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 	if strings.Contains(body, "domain of its own") {
 		t.Error("the map nags about a domain")
 	}
-	for _, want := range []string{
-		`href="/installs/` + id + `/open/gitea" rel="noreferrer">Open Gitea</a>`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the map lacks %q", want)
-		}
+	if strings.Contains(body, "/open/gitea") {
+		t.Error("the map links to a tool at an IP-based name")
 	}
 	// The page links nowhere outside but Docs, and its own content not to
 	// the settings (the profile menu has Workspace settings).
