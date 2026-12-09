@@ -301,7 +301,8 @@ func TestItemPageIsShort(t *testing.T) {
 		}
 	}
 	// The item itself, without the site's frame (whose footer links the
-	// project's source code): no source link, no extra characters, no code
+	// project's source code): only the "Code on GitHub" links the owner asked
+	// for, no extra characters, no code
 	// styling, no pills but Verified and read/write.
 	// The stack map is the same canvas the Map page draws, so it is left out.
 	item := between(body, `<div class="mkt-item"`, `</main>`)
@@ -635,6 +636,23 @@ func TestEmptySearchWayOut(t *testing.T) {
 		b := anon.do("GET", p, nil).Body.String()
 		if !strings.Contains(b, "Nothing matches “zzzz”") || !strings.Contains(between(b, `class="mkt-empty"`, `</div>`), `href="/marketplace">Clear search and filters</a>`) {
 			t.Errorf("%s: an empty search does not offer a way out", p)
+		}
+	}
+}
+
+// Each app's page links its upstream code, and a setup's page links the code
+// of every app it is built from.
+func TestMarketLinksUpstreamCode(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	b := e.browser("192.0.2.31")
+	app := b.do("GET", "/marketplace/apps/ghost", nil).Body.String()
+	if !strings.Contains(app, `<a class="mkt-src" href="https://github.com/TryGhost/Ghost" rel="noopener noreferrer">Code on GitHub</a>`) {
+		t.Error("the Ghost page does not link its code on GitHub")
+	}
+	kit := b.do("GET", "/marketplace/templates/marketing-kit", nil).Body.String()
+	for _, u := range []string{"https://github.com/TryGhost/Ghost", "https://github.com/umami-software/umami", "https://github.com/knadh/listmonk"} {
+		if !strings.Contains(kit, `href="`+u+`"`) {
+			t.Errorf("the Marketing kit page does not link %s", u)
 		}
 	}
 }

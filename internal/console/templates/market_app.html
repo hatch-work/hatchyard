@@ -16,6 +16,7 @@ GitHub (docs/marketplace, made by marketdocs.go). */}}
   <div class="mkt-hero-text">
     <div class="mkt-hero-title"><h1>{{.Title}}</h1>{{if .Verified}}{{template "verified"}}{{end}}</div>
     <p class="listing-by">by {{if .Publisher}}{{.Publisher}}{{else}}Community{{end}}</p>
+    {{if .SourceURL}}<p class="mkt-src-row"><a class="mkt-src" href="{{.SourceURL}}" rel="noopener noreferrer">{{sourceLabel .SourceURL}}</a></p>{{end}}
     <p class="mkt-hero-sum">{{.Summary}}</p>
   </div>
 </header>
@@ -80,5 +81,5 @@ GitHub (docs/marketplace, made by marketdocs.go). */}}
 {{/* One row of "What you get": icon (or its initial), name, one sentence. */}}
 {{define "mktrow"}}<li>
   {{if .Icon}}<img class="app-icon" src="{{.Icon}}" alt="" width="32" height="32" loading="lazy">{{else}}<span class="app-icon app-icon-letter" aria-hidden="true">{{initial .Title}}</span>{{end}}
-  <div><p class="mkt-part-name">{{if .Href}}<a href="{{.Href}}">{{.Title}}</a>{{else}}<strong>{{.Title}}</strong>{{end}}</p>{{if .Text}}<p class="muted">{{.Text}}</p>{{end}}</div>
+  <div><p class="mkt-part-name">{{if .Href}}<a href="{{.Href}}">{{.Title}}</a>{{else}}<strong>{{.Title}}</strong>{{end}}</p>{{if .Text}}<p class="muted">{{.Text}}</p>{{end}}{{if .Source}}<p class="mkt-src-row"><a class="mkt-src" href="{{.Source}}" rel="noopener noreferrer">{{sourceLabel .Source}}</a></p>{{end}}</div>
 </li>{{end}}

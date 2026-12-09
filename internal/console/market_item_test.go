@@ -109,12 +109,13 @@ func TestAppPageSaysWhatYouGet(t *testing.T) {
 		"The PostgreSQL database, for apps that require one.",
 		`href="/installs/` + id + `/apps/new?recipe=open-webui">Install Open WebUI</a>`, "None. It offers your AI no tools.",
 		`href="` + marketDocsBase + `apps/open-webui.md">Docs</a>`, "At install it asks for a name, a size",
+		`href="https://github.com/open-webui/open-webui" rel="noopener noreferrer">Code on GitHub</a>`, // the owner asked for it
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the open-webui page lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"What it can access", "Pinned by digest", "/app/backend/data", `href="https://github.com/open-webui/open-webui"`} {
+	for _, bad := range []string{"What it can access", "Pinned by digest", "/app/backend/data"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the open-webui page still has %q", bad)
 		}

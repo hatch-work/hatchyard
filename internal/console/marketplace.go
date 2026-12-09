@@ -332,6 +332,9 @@ type getRow struct {
 	Text  string
 	// Tool is set for a platform tool: its bundle name.
 	Tool string
+	// Source is the upstream project's code (listing.source_url), shown as
+	// a link beside the part.
+	Source string
 }
 
 type setupFact struct {
@@ -480,7 +483,7 @@ func getRowsOf(it marketItem, v *itemView) []getRow {
 		self := i == 0 && it.Kind() != kindTemplate
 		switch {
 		case c.Recipe != nil && !self:
-			r.Text = firstSentence(c.Recipe.Summary)
+			r.Text, r.Source = firstSentence(c.Recipe.Summary), recipeSource(c.Recipe)
 		case c.Note != "":
 			r.Text = firstSentence(c.Note)
 		default:
@@ -489,6 +492,22 @@ func getRowsOf(it marketItem, v *itemView) []getRow {
 		out = append(out, r)
 	}
 	return out
+}
+
+// recipeSource is a recipe's upstream code address, or "" when it lists none.
+func recipeSource(r *recipes.Recipe) string {
+	if r == nil || r.Listing == nil {
+		return ""
+	}
+	return r.Listing.SourceURL
+}
+
+// sourceLabel names a code link by where it goes.
+func sourceLabel(u string) string {
+	if strings.HasPrefix(u, "https://github.com/") {
+		return "Code on GitHub"
+	}
+	return "Source code"
 }
 
 // templateRowsOf is a template's "What you get": its own parts, then the
@@ -501,7 +520,7 @@ func (s *Server) templateRowsOf(ti templateItem, v *itemView) (parts, blocks []g
 			r.Icon, r.Href = v.Components[i].Icon, v.Components[i].Href
 		}
 		if c.Recipe != nil {
-			r.Text = firstSentence(c.Recipe.Summary)
+			r.Text, r.Source = firstSentence(c.Recipe.Summary), recipeSource(c.Recipe)
 			blocks = append(blocks, r)
 			continue
 		}
@@ -511,8 +530,8 @@ func (s *Server) templateRowsOf(ti templateItem, v *itemView) (parts, blocks []g
 	for _, n := range s.templatePlatform(ti) {
 		r := getRow{Title: platformTitle(n), Tool: n, Href: "/marketplace/tools/" + url.PathEscape(n)}
 		if m, _, err := s.catalog.Get(n); err == nil {
-			r.Text = firstSentence(m.Summary)
-			r.Icon = s.listingInfoOf(m.Listing, "tools/"+n+"/", false).Icon
+			li := s.listingInfoOf(m.Listing, "tools/"+n+"/", false)
+			r.Text, r.Icon, r.Source = firstSentence(m.Summary), li.Icon, li.SourceURL
 		}
 		blocks = append(blocks, r)
 	}
