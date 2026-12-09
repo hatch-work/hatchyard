@@ -18,7 +18,7 @@ A small web app backed by its own PostgreSQL database, with its code in Git, a b
 Parts of this template:
 
 - **Starter repository**: The starter code, pushed to your Gitea.
-- **Your app**: Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space.
+- **Your app**: Built from your repository on your server and deployed by ArgoCD, only into this install's own space.
 
 Building blocks it uses (platform tools are installed first when the workspace does not have them yet):
 
@@ -46,7 +46,7 @@ Asked at install:
 
 Worked out from the template, not taken from the publisher's word.
 
-- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed; PostgreSQL (database): Its own copy for this install, not shared, removed with it; Your app (app): Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space. It gets a public address.
+- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed; PostgreSQL (database): Its own copy for this install, not shared, removed with it; Your app (app): Built from your repository on your server and deployed by ArgoCD, only into this install's own space. It gets a public address.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
@@ -67,7 +67,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
-Least privilege: the key Hatchyard makes to set Web app with a database up may only `argocd:deploy`, `argocd:read`, `gitea:read`, `gitea:write`, and it stops working within 2 hours. Each group below says whether that key holds its right.
+Least privilege: the key Hatchyard makes to set Web app with a database up may only `argocd:deploy`, `argocd:read`, `builds:build`, `builds:read`, `gitea:read`, `gitea:write`, and it stops working within 2 hours. Each group below says whether that key holds its right.
 
 ### Gitea read (read)
 
