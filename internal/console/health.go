@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
@@ -49,6 +51,14 @@ type healthReport struct {
 	FailedOrders   []orderRow
 	FailedRequests []requestRow
 	Unreachable    []gatewayRow
+	// Servers is each install's own problems, as its gateway's health
+	// check reports them, in the order of the installs.
+	Servers []serverProblems
+	// NoBackups are hosted workspaces whose backups are still not set up
+	// backupsDue after their server was ready; backupsUnknown the console
+	// install ids whose backups could not be asked.
+	NoBackups      []noBackupRow
+	backupsUnknown []string
 	Errors         []obs.Record
 	// IssuesURL is HATCHYARD_SENTRY_ISSUES_URL: when set, each error links
 	// to the Sentry issues with its trace ID.
@@ -70,6 +80,122 @@ type gatewayRow struct {
 	// not since the console started.
 	LastReached string
 }
+
+// backupsDue is how long after its server is ready a hosted workspace may
+// go without backups set up: customers are told "Backups start within a
+// day of setup".
+const backupsDue = 24 * time.Hour
+
+// noBackupRow is a hosted workspace with no backups set up.
+type noBackupRow struct {
+	id        string // the console install id, for the sweep
+	installID string // the gateway's own install id, for the alert
+	Name      string
+	Email     string
+	Ready     string // when its server was ready
+}
+
+// serverProblems is one install's problems from its gateway's health check
+// (GET /api/health/problems).
+type serverProblems struct {
+	id        string // the console install id, for the sweep and links
+	installID string // the gateway's own install id, for the alert
+	Name      string
+	Email     string
+	// Open are the problems now, oldest first; Cleared those that went away
+	// in the last day, newest first.
+	Open    []problemRow
+	Cleared []problemRow
+	// Reported is true when the gateway answered with its problems. When
+	// false, Note says why there is no list.
+	Reported bool
+	Note     string
+}
+
+// problemRow is one problem as the Health page draws it.
+type problemRow struct {
+	id, kind, app, recipe string // for the sweep's alert
+	Label                 string // the kind in plain words
+	What                  string // the app's recipe or id, or "Whole server"
+	Link                  string // the app's page, or empty
+	Since                 string // "2 hours ago"
+	Cleared               string // "1 hour ago", for a cleared problem
+	Detail                string
+}
+
+const (
+	// problemsNotYet is a gateway older than GET /api/health/problems.
+	problemsNotYet = "This server doesn't report problems yet."
+	// problemsUnreachable is a gateway the console could not reach.
+	problemsUnreachable = "Could not read the problems: the console cannot reach this server's gateway (see above)."
+)
+
+// problemLabels are the plain words for each problem kind.
+var problemLabels = map[string]string{
+	model.ProblemAppFailed:     "App not running",
+	model.ProblemAppNotReady:   "App not answering",
+	model.ProblemWakeTimeout:   "App slow to start",
+	model.ProblemBackupFailed:  "Backup failing",
+	model.ProblemNodeMemory:    "Server memory low",
+	model.ProblemNodeDisk:      "Server disk low",
+	model.ProblemNodeNotReady:  "Server node not ready",
+	model.ProblemDataNotReady:  "Database server not ready",
+	model.ProblemBuildPlatform: "Build system problem",
+}
+
+// problemLabel is a problem kind in plain words; a kind newer than this
+// console is named as it is.
+func problemLabel(kind string) string {
+	if l, ok := problemLabels[kind]; ok {
+		return l
+	}
+	return "Other problem (" + shorten(kind) + ")"
+}
+
+// problemRowOf is a gateway's problem as the page draws it for install id.
+func problemRowOf(p model.Problem, id string, now time.Time) problemRow {
+	row := problemRow{id: p.ID, kind: p.Kind, app: p.App, recipe: p.Recipe, Label: problemLabel(p.Kind),
+		Since: agoText(now, p.Since), Detail: shorten(obs.HidePII(p.Detail))}
+	switch {
+	case p.Recipe != "":
+		row.What = shorten(p.Recipe)
+	case p.App != "":
+		row.What = shorten(p.App)
+	default:
+		row.What = "Whole server"
+	}
+	if p.App != "" && linkableRequestID(p.App) != "" {
+		row.Link = "/installs/" + id + "/apps/" + p.App
+	}
+	if p.ClearedAt != nil {
+		row.Cleared = agoText(now, *p.ClearedAt)
+	}
+	return row
+}
+
+// agoText is how long before now t was, such as "20 minutes ago".
+func agoText(now, t time.Time) string {
+	d := now.Sub(t)
+	plural := func(n int, unit string) string {
+		if n == 1 {
+			return "1 " + unit + " ago"
+		}
+		return fmt.Sprintf("%d %ss ago", n, unit)
+	}
+	switch {
+	case d < time.Minute:
+		return "under a minute ago"
+	case d < time.Hour:
+		return plural(int(d/time.Minute), "minute")
+	case d < 48*time.Hour:
+		return plural(int(d/time.Hour), "hour")
+	default:
+		return plural(int(d/(24*time.Hour)), "day")
+	}
+}
+
+// serverProblemKey is the sweep's key for problem pid of console install id.
+func serverProblemKey(id, pid string) string { return "problem:" + id + ":" + pid }
 
 // healthState is what the Health page and its sweep remember between runs.
 // It lives in memory: a restart starts it afresh.
@@ -131,6 +257,9 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOffText(), NamesDomain: s.workspaceDomain()}
+	// ordered are the console install ids of hosted workspaces: those
+	// with an order that is not deleted.
+	ordered := map[string]bool{}
 	orders, err := s.store.AllOrders()
 	if err != nil {
 		s.log.ErrorContext(ctx, "health: the orders could not be read", "err", err)
@@ -140,6 +269,9 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 		row := orderRowOf(o)
 		row.Email = ao.Email
 		row.Reason = obs.HidePII(row.Reason)
+		if o.InstallRow != "" && o.State != orderDeleting && o.State != orderDeleted && o.DeletedAt.IsZero() {
+			ordered[o.InstallRow] = true
+		}
 		switch {
 		case o.waiting() && now.Sub(o.CreatedAt) > stuckAfter:
 			row.Created = day(o.CreatedAt)
@@ -168,7 +300,8 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 				return
 			}
 			defer func() { <-sem }()
-			answers[i] = s.healthGateway(ctx, &ai.Install, now)
+			checkBackups := ordered[ai.ID] && now.Sub(ai.CreatedAt) >= backupsDue
+			answers[i] = s.healthGateway(ctx, &ai.Install, now, checkBackups)
 		}()
 	}
 	wg.Wait()
@@ -176,6 +309,25 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 	s.health.mu.Lock()
 	for i, ai := range installs {
 		a := answers[i]
+		sp := serverProblems{id: ai.ID, installID: ai.InstallID, Name: ai.Name, Email: ai.Email, Reported: a.reported, Note: a.problemsNote}
+		if a.problem != "" {
+			sp.Note = problemsUnreachable
+		}
+		for _, p := range a.problems {
+			row := problemRowOf(p, ai.ID, now)
+			if p.ClearedAt == nil {
+				sp.Open = append(sp.Open, row)
+			} else {
+				sp.Cleared = append(sp.Cleared, row)
+			}
+		}
+		rep.Servers = append(rep.Servers, sp)
+		switch {
+		case a.noBackups:
+			rep.NoBackups = append(rep.NoBackups, noBackupRow{id: ai.ID, installID: ai.InstallID, Name: ai.Name, Email: ai.Email, Ready: day(ai.CreatedAt)})
+		case ordered[ai.ID] && !a.backupsChecked:
+			rep.backupsUnknown = append(rep.backupsUnknown, ai.ID)
+		}
 		if a.problem == "" {
 			s.health.lastOK[ai.ID] = now
 			for _, q := range a.reqs {
@@ -214,14 +366,25 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 type gatewayAnswer struct {
 	reqs    []requestRow
 	problem string // empty when the gateway answered
+	// problems is its health check's list when reported is true;
+	// problemsNote says why not otherwise.
+	problems     []model.Problem
+	reported     bool
+	problemsNote string
+	// backupsChecked is true when its backups were asked and answered;
+	// noBackups when they were not set up.
+	backupsChecked bool
+	noBackups      bool
 }
 
 // problemNotInTime is a gateway the report's deadline ran out on.
 const problemNotInTime = "Did not answer in time."
 
 // healthGateway reads one gateway's recent install requests and returns its
-// failures of the last day, or a plain reason it could not be read.
-func (s *Server) healthGateway(report context.Context, in *Install, now time.Time) (out gatewayAnswer) {
+// failures of the last day, or a plain reason it could not be read, and its
+// health check's problems. With checkBackups it also asks whether its
+// backups are set up.
+func (s *Server) healthGateway(report context.Context, in *Install, now time.Time, checkBackups bool) (out gatewayAnswer) {
 	c, ok := s.installClient(in)
 	if !ok {
 		out.problem = "The stored operator key could not be opened."
@@ -258,6 +421,26 @@ func (s *Server) healthGateway(report context.Context, in *Install, now time.Tim
 		row.TraceID = q.TraceID
 		out.reqs = append(out.reqs, row)
 	}
+
+	pctx, pcancel := context.WithTimeout(report, s.healthTimeout)
+	defer pcancel()
+	ps, err := c.Problems(pctx)
+	switch code := client.StatusCode(err); {
+	case err == nil:
+		out.problems, out.reported = ps, true
+	case code == http.StatusForbidden || code == http.StatusNotFound:
+		out.problemsNote = problemsNotYet
+	default:
+		out.problemsNote = "Could not read the problems: " + shorten(obs.HidePII(err.Error()))
+	}
+
+	if checkBackups {
+		bctx, bcancel := context.WithTimeout(report, s.healthTimeout)
+		defer bcancel()
+		if st, err := c.BackupStatus(bctx); err == nil {
+			out.backupsChecked, out.noBackups = true, !st.Configured
+		}
+	}
 	return out
 }
 
@@ -283,6 +466,9 @@ type healthProblem struct {
 	msg   string
 	key   string
 	attrs []slog.Attr
+	// now alerts at once: the gateway reports a problem only once it
+	// has lasted.
+	now bool
 }
 
 // sweepHealthOnce notes which problems are present at now. A problem seen
@@ -298,6 +484,7 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 			"health: an ordered server is stuck while being set up",
 			o.ID,
 			[]slog.Attr{slog.String("order_id", o.ID), slog.String("state", o.State)},
+			false,
 		}
 	}
 	for _, g := range rep.Unreachable {
@@ -309,6 +496,36 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 			"health: the console has not reached a gateway for 15 minutes",
 			g.installID,
 			[]slog.Attr{slog.String("install_id", g.installID)},
+			false,
+		}
+	}
+	for _, b := range rep.NoBackups {
+		current["no-backups:"+b.id] = healthProblem{
+			"health: a hosted workspace has no backups a day after its server was ready",
+			b.installID,
+			[]slog.Attr{slog.String("install_id", b.installID)},
+			true,
+		}
+	}
+	for _, id := range rep.backupsUnknown {
+		unknown["no-backups:"+id] = true
+	}
+	// Each open problem a gateway reports is alerted once, keyed by its id.
+	// A gateway whose list was not read leaves its problems as they were.
+	unknownServer := map[string]bool{}
+	for _, sp := range rep.Servers {
+		if !sp.Reported {
+			unknownServer[serverProblemKey(sp.id, "")] = true
+			continue
+		}
+		for _, p := range sp.Open {
+			current[serverProblemKey(sp.id, p.id)] = healthProblem{
+				"health: a server reports a lasting problem",
+				p.id,
+				[]slog.Attr{slog.String("install_id", sp.installID), slog.String("problem_id", p.id), slog.String("kind", p.kind),
+					slog.String("app_id", p.app), slog.String("recipe", p.recipe)},
+				true,
+			}
 		}
 	}
 
@@ -320,13 +537,13 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 			s.health.since[key] = now
 			first = now
 		}
-		if now.Sub(first) >= alertAfter && !s.health.alerted[key] {
+		if (p.now || now.Sub(first) >= alertAfter) && !s.health.alerted[key] {
 			s.health.alerted[key] = true
 			due = append(due, p)
 		}
 	}
 	for key := range s.health.since {
-		if _, still := current[key]; !still && !unknown[key] {
+		if _, still := current[key]; !still && !unknown[key] && !unknownServer[problemServer(key)] {
 			delete(s.health.since, key)
 			delete(s.health.alerted, key)
 		}
@@ -335,6 +552,17 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	for _, p := range due {
 		s.capture(ctx, p.msg, p.key, p.attrs...)
 	}
+}
+
+// problemServer is the serverProblemKey prefix of a problem's key, or "" for any
+// other key.
+func problemServer(key string) string {
+	if !strings.HasPrefix(key, "problem:") {
+		return ""
+	}
+	rest := strings.TrimPrefix(key, "problem:")
+	id, _, _ := strings.Cut(rest, ":")
+	return serverProblemKey(id, "")
 }
 
 // healthStatus is a section's status: a count and the word for it, drawn

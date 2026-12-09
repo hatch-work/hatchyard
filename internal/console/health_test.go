@@ -280,11 +280,13 @@ func TestSentryIssuesURLMustBeHTTPS(t *testing.T) {
 type captureLog struct {
 	mu   sync.Mutex
 	msgs []string
+	keys []string
 }
 
-func (c *captureLog) capture(_ context.Context, msg, _ string, _ ...slog.Attr) {
+func (c *captureLog) capture(_ context.Context, msg, key string, _ ...slog.Attr) {
 	c.mu.Lock()
 	c.msgs = append(c.msgs, msg)
+	c.keys = append(c.keys, key)
 	c.mu.Unlock()
 }
 

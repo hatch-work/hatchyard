@@ -40,6 +40,33 @@
   </table></div>{{else}}<p class="hint">The console reached every server.</p>{{end}}
 </section>
 <section class="card">
+  <div class="card-head"><div><h2>Backups not set up</h2><p class="card-sub">Hosted workspaces whose backups are still not set up a day after their server was ready. Customers are told backups start within a day of setup.</p></div>
+    {{template "health-state" (healthStat (len .NoBackups) "without backups")}}</div>
+  {{if .NoBackups}}<div class="table-wrap"><table>
+    <tr><th>Workspace</th><th>Account</th><th>Server ready</th></tr>
+    {{range .NoBackups}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Ready}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">Every hosted workspace a day old has backups set up.</p>{{end}}
+</section>
+{{range .Servers}}<section class="card">
+  <div class="card-head"><div><h2>Problems on {{.Name}}</h2><p class="card-sub">{{.Email}}. What this server's own health check found. It tries a fix first, and lists a problem only once it has lasted 15 minutes.</p></div>
+    {{if .Reported}}{{template "health-state" (healthStat (len .Open) "open")}}{{end}}</div>
+  {{if not .Reported}}<p class="hint">{{.Note}}</p>
+  {{else}}{{if .Open}}<div class="table-wrap"><table>
+    <tr><th>Problem</th><th>App</th><th>Since</th><th>What the server says</th></tr>
+    {{range .Open}}<tr><td><strong>{{.Label}}</strong></td><td>{{if .Link}}<a href="{{.Link}}">{{.What}}</a>{{else}}{{.What}}{{end}}</td><td class="health-when">since {{.Since}}</td><td>{{.Detail}}</td></tr>
+    {{end}}
+  </table></div>{{else if .Cleared}}<p class="hint">No open problems on this server.</p>{{else}}<p class="hint">No problems on this server.</p>{{end}}
+  {{if .Cleared}}<details class="tech">
+    <summary>Cleared today ({{len .Cleared}})</summary>
+    <div class="table-wrap"><table>
+      <tr><th>Problem</th><th>App</th><th>Cleared</th><th>What the server said</th></tr>
+      {{range .Cleared}}<tr><td>{{.Label}}</td><td>{{if .Link}}<a href="{{.Link}}">{{.What}}</a>{{else}}{{.What}}{{end}}</td><td class="health-when">{{.Cleared}}</td><td>{{.Detail}}</td></tr>
+      {{end}}
+    </table></div>
+  </details>{{end}}{{end}}
+</section>
+{{end}}<section class="card">
   <div class="card-head"><div><h2>Workspace names</h2><p class="card-sub">Whether each ordered workspace gets its own name under your domain.</p></div></div>
   {{if .NamesOff}}<p class="hint">{{.NamesOff}}</p>{{else if .NamesDomain}}<p class="hint">On: <code>{{.NamesDomain}}</code></p>{{else}}<p class="hint">Not set up</p>{{end}}
 </section>

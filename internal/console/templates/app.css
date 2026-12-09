@@ -1988,6 +1988,7 @@ div.stack-item { color: var(--foreground); }
 .health-ok { color: var(--muted-foreground); }
 .health-ok svg { color: var(--ok); }
 .health-bad { color: var(--destructive); }
+.health-when { white-space: nowrap; color: var(--muted-foreground); }
 
 /* Avatar photo upload, under the style and colour form on the account page. */
 .avatar-photo-form { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }

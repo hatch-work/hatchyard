@@ -84,6 +84,12 @@ type fakeGateway struct {
 	// backups is GET /api/backups; backupKey the key waiting to be taken.
 	backups   gateway.BackupStatus
 	backupKey *gateway.BackupKey
+	// problems is GET /api/health/problems; problemsStatus, when set, is
+	// the status that route answers instead, and noProblems leaves the
+	// route out, like a gateway older than it.
+	problems       []gateway.Problem
+	problemsStatus int
+	noProblems     bool
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -156,6 +162,24 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		writeJSON(w, g.backupKey)
 		g.backupKey = nil
+	}))
+	mux.HandleFunc("GET /api/health/problems", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.noProblems {
+			http.NotFound(w, r)
+			return
+		}
+		if g.problemsStatus != 0 {
+			w.WriteHeader(g.problemsStatus)
+			json.NewEncoder(w).Encode(map[string]string{"error": "the health check is not available"})
+			return
+		}
+		out := g.problems
+		if out == nil {
+			out = []gateway.Problem{}
+		}
+		writeJSON(w, out)
 	}))
 	mux.HandleFunc("GET /api/installs", authed(func(w http.ResponseWriter, r *http.Request) {
 		if l := r.URL.Query().Get("limit"); l != "20" && l != "100" {
