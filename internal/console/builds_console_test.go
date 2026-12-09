@@ -198,3 +198,22 @@ func TestOverviewReadsTheBuildQueue(t *testing.T) {
 		})
 	}
 }
+
+// A template's built component is built on the person's server, by the
+// gateway's build queue: no page says Jenkins builds it.
+func TestBuildWordsSayYourServer(t *testing.T) {
+	e := newInstallEnv(t)
+	var notes []string
+	for _, c := range (templateItem{t: buildsTemplate(t, e), all: e.srv.recipes}).Components() {
+		notes = append(notes, c.Note)
+	}
+	if got := strings.Join(notes, " "); !strings.Contains(got, "Built from your repository on your server") || strings.Contains(got, "Jenkins") {
+		t.Errorf("component notes %q", got)
+	}
+	home := e.browser("192.0.2.71").do("GET", "/", nil).Body.String()
+	for _, bad := range []string{"<em>Jenkins</em>", "Jenkins, on every push"} {
+		if strings.Contains(home, bad) {
+			t.Errorf("the homepage says a template builds with Jenkins: %q", bad)
+		}
+	}
+}

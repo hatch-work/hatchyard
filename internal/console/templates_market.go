@@ -104,7 +104,7 @@ func (i templateItem) Components() []component {
 	for _, c := range i.t.Components {
 		switch {
 		case c.Built():
-			note := "Built from your repository by Jenkins and deployed by ArgoCD, only into this install's own space."
+			note := "Built from your repository on your server and deployed by ArgoCD, only into this install's own space."
 			if c.Expose != nil {
 				note += " It gets a public address."
 			}
