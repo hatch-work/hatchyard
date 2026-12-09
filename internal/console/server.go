@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -554,7 +555,15 @@ func (s *Server) PrepareSetup() error {
 // Handler is the console's whole HTTP surface.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	s.routes(mux.HandleFunc)
+	s.routes(func(pattern string, h func(http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			// The access log names the request by its route.
+			if lw, ok := w.(*logWriter); ok {
+				lw.pattern = pattern
+			}
+			h(w, r)
+		})
+	})
 	h := s.wrap(mux)
 	if responseHook != nil {
 		h = responseHook(s, h)
@@ -702,36 +711,66 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	})
 }
 
-// wrap puts every response behind the trace ID, the security headers, the
-// public-address redirect, panic recovery, the session lookup and the CSRF
-// check, in that order.
+// wrap puts every response behind the trace and request IDs, the access
+// log, the security headers, the public-address redirect, panic recovery,
+// the session lookup and the CSRF check, in that order.
 func (s *Server) wrap(h http.Handler) http.Handler {
-	return s.trace(s.headers(s.canonicalHost(s.recovery(s.sessionAndCSRF(h)))))
+	return s.trace(s.accessLog(s.headers(s.canonicalHost(s.recovery(s.sessionAndCSRF(h))))))
 }
 
-// trace gives every request a trace ID: the one in a well-formed incoming
-// traceparent header, or a new one. It is in the request's context, so log
-// lines and calls to gateways carry it, and in the X-Trace-Id response
-// header, so a person reporting a problem can quote it.
+// trace gives every request a trace ID and a request ID. The trace ID is the
+// one in a well-formed incoming traceparent header, or a new one; the
+// request ID is a well-formed incoming X-Request-ID (16 lower-case hex
+// characters), or a new one. Both are in the request's context, so log lines
+// and calls to gateways carry them, and in the X-Trace-Id and X-Request-ID
+// response headers, so a person reporting a problem can quote them.
 func (s *Server) trace(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := obs.ParseTraceparent(r.Header.Get("traceparent"))
 		if !ok {
 			id = obs.NewTraceID()
 		}
+		reqID := r.Header.Get(requestIDHeader)
+		if !validRequestID(reqID) {
+			reqID = newRequestID()
+		}
 		w.Header().Set("X-Trace-Id", id)
-		ctx := obs.WithTrace(r.Context(), id)
+		w.Header().Set(requestIDHeader, reqID)
+		ctx := withRequestID(obs.WithTrace(r.Context(), id), reqID)
 		next.ServeHTTP(&logWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
 	})
 }
 
 // logWriter carries the request's log context with its ResponseWriter, so
-// helpers that get only the writer, such as message, log with the trace ID
-// and the account.
+// helpers that get only the writer, such as message, log with the trace ID,
+// the request ID and the account. It also notes what the access log needs:
+// the status, the bytes written and the route that served the request.
 type logWriter struct {
 	http.ResponseWriter
-	ctx context.Context
+	ctx     context.Context
+	status  int
+	bytes   int64
+	pattern string
 }
+
+func (lw *logWriter) WriteHeader(code int) {
+	if lw.status == 0 && code >= 200 {
+		lw.status = code
+	}
+	lw.ResponseWriter.WriteHeader(code)
+}
+
+func (lw *logWriter) Write(b []byte) (int, error) {
+	if lw.status == 0 {
+		lw.status = http.StatusOK
+	}
+	n, err := lw.ResponseWriter.Write(b)
+	lw.bytes += int64(n)
+	return n, err
+}
+
+// wroteHeader says whether the answer's status line has gone out.
+func (lw *logWriter) wroteHeader() bool { return lw.status != 0 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (lw *logWriter) Unwrap() http.ResponseWriter { return lw.ResponseWriter }
@@ -794,21 +833,45 @@ func (s *Server) headers(next http.Handler) http.Handler {
 	})
 }
 
-// recovery turns a panic into a plain 500 page and one Error line that names
-// only the path. The panic's value is never logged: it may hold anything.
+// recovery turns a panic into a plain 500 page that gives the request ID as
+// a reference, and one Error line with the path, the request ID and the
+// stack. A panic that is an error (handlers panic on a database failure) is
+// logged with its text, secrets and personal details hidden; any other
+// panic value is never logged: it may hold anything.
 func (s *Server) recovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if v := recover(); v != nil {
-				if v == http.ErrAbortHandler {
-					panic(v)
-				}
-				s.log.ErrorContext(logCtx(w), "a request failed unexpectedly", "path", loggablePath(r.URL.Path))
-				s.render(w, http.StatusInternalServerError, "message", page{Title: "Something went wrong", Message: "Something went wrong on our side. Try again in a moment."})
+			v := recover()
+			if v == nil {
+				return
 			}
+			if v == http.ErrAbortHandler {
+				panic(v)
+			}
+			ctx := logCtx(w)
+			args := []any{"path", loggablePath(r.URL.Path), "stack", string(debug.Stack())}
+			if err, ok := v.(error); ok {
+				args = append(args, "err", obs.HidePII(err.Error()))
+			}
+			s.logFrom(ctx).Error("a request failed unexpectedly", args...)
+			if lw, ok := w.(*logWriter); ok && lw.wroteHeader() {
+				// Part of the page has gone out; another one cannot follow.
+				return
+			}
+			s.render(w, http.StatusInternalServerError, "message", page{Title: "Something went wrong", Message: ourFault(ctx)})
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// ourFault is what a page says when the console failed: a calm sentence and
+// the request ID, which the logs carry, for the person to quote.
+func ourFault(ctx context.Context) string {
+	msg := "Something went wrong on our side."
+	if id := requestIDOf(ctx); id != "" {
+		msg += " Reference: " + id
+	}
+	return msg
 }
 
 // loggablePath is a request path that is safe to write to a log: an invite
@@ -838,6 +901,9 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 		r = withState(r, st)
 		if st.account != nil {
 			r = withLogAttrs(w, r, slog.Int64("account_id", st.account.ID))
+		}
+		if st.member != nil {
+			r = withLogAttrs(w, r, slog.Int64("team_id", st.member.TeamID))
 		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -1130,10 +1196,11 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 	}
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base", p); err != nil {
-		s.log.ErrorContext(logCtx(w), fmt.Sprintf("the %s page could not be drawn", name), "err", err)
+		// Nothing of the page has been sent: it is drawn into buf first.
+		s.logFrom(logCtx(w)).Error(fmt.Sprintf("the %s page could not be drawn", name), "template", name, "err", err)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
-		io.WriteString(w, "Something went wrong on our side. Try again in a moment.\n")
+		io.WriteString(w, ourFault(logCtx(w))+"\n")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

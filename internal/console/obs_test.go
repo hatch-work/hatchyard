@@ -60,6 +60,17 @@ func linesAt(lines []map[string]any, level string) []map[string]any {
 	return out
 }
 
+// withoutAccess drops the access log's lines.
+func withoutAccess(lines []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, l := range lines {
+		if l["msg"] != "request" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func serve(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -249,7 +260,7 @@ func TestServerErrorPageLogsError(t *testing.T) {
 		if rec.Code != c.status {
 			t.Fatalf("%s: status %d", c.path, rec.Code)
 		}
-		lines := logLines(t, out)
+		lines := withoutAccess(logLines(t, out))
 		got := linesAt(lines, c.level)
 		if len(got) != 1 || got[0]["status"] != float64(c.status) || got[0]["trace_id"] != rec.Header().Get("X-Trace-Id") || got[0]["detail"] != c.why {
 			t.Fatalf("%s: want one %s line with status %d, the trace ID and why: %s", c.path, c.level, c.status, out.String())

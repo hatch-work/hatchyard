@@ -533,10 +533,10 @@ func (s *Server) frontPartial(w http.ResponseWriter, r *http.Request, st *reqSta
 	w.Header().Add("Vary", "Cookie")
 	var buf bytes.Buffer
 	if err := s.pages["marketplace"].ExecuteTemplate(&buf, "grid", v); err != nil {
-		s.log.ErrorContext(logCtx(w), "the marketplace grid could not be drawn", "err", err)
+		s.logFrom(logCtx(w)).Error("the marketplace grid could not be drawn", "template", "marketplace/grid", "err", err)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
-		fmt.Fprint(w, "Something went wrong on our side. Try again in a moment.\n")
+		fmt.Fprint(w, ourFault(logCtx(w))+"\n")
 		return
 	}
 	if st.session == nil && w.Header().Get("Set-Cookie") == "" {

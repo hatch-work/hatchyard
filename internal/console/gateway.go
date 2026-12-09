@@ -173,9 +173,10 @@ func addrClass(ip netip.Addr) addrKind {
 	return addrPublic
 }
 
-// gatewayClient is a client for one gateway address and operator key.
+// gatewayClient is a client for one gateway address and operator key. Its
+// calls carry the request ID of their context (requestIDTransport).
 func (s *Server) gatewayClient(url, key string) *client.Client {
-	return client.New(url, key, client.WithHTTPClient(s.gatewayHTTP))
+	return client.New(url, key, client.WithHTTPClient(requestIDClient(s.gatewayHTTP)))
 }
 
 // installGateway is the client for a stored install: pinned to its IP when it
@@ -193,7 +194,7 @@ func (s *Server) installGateway(in *Install, key string) *client.Client {
 // checks ip. An ordered server's address comes from DigitalOcean, so a wrong
 // or forged DNS answer for its name cannot send the key elsewhere.
 func (s *Server) pinnedGatewayClient(url, key string, ip netip.Addr) *client.Client {
-	return client.New(url, key, client.WithHTTPClient(s.pinnedHTTP(ip)))
+	return client.New(url, key, client.WithHTTPClient(requestIDClient(s.pinnedHTTP(ip))))
 }
 
 func (s *Server) pinnedHTTP(ip netip.Addr) *http.Client {

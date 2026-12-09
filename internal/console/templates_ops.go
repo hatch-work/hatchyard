@@ -60,6 +60,7 @@ func (s *Server) templateOpsOf(in *Install) (templateOps, bool) {
 		h = *s.pinnedHTTP(ip)
 	}
 	h.Timeout = toolTimeout
+	h.Transport = withRequestIDHeader(h.Transport)
 	return liveOps{Client: c, url: strings.TrimRight(in.URL, "/"), http: &h}, true
 }
 

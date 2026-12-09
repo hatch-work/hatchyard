@@ -419,7 +419,7 @@ func (s *Server) overviewSession(ctx context.Context, in *Install, key string) (
 		base = s.pinnedHTTP(ip)
 	}
 	hc := *base
-	hc.Transport = bearerTransport{key: key, base: base.Transport}
+	hc.Transport = bearerTransport{key: key, base: withRequestIDHeader(base.Transport)}
 	mc := mcp.NewClient(&mcp.Implementation{Name: "hatchyard-console", Version: "0"}, nil)
 	return mc.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpURL(in.URL), HTTPClient: &hc, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
 }
