@@ -1,6 +1,9 @@
 package console
 
 import (
+	"html/template"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +87,45 @@ func TestAgentHintsHostedOrSelfHosted(t *testing.T) {
 			if body := a.do("GET", "/installs/"+id+"/requests/pend1", nil).Body.String(); !strings.Contains(body, "For site admins: "+hint) {
 				t.Error("hosted: a site admin does not see the agent hint")
 			}
+		}
+	}
+}
+
+// An action the workspace refuses for its key: on a server we host the
+// customer reads that we are on it; on one they run, the key words stay.
+func TestHostedActionRefusedKey(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		// queueProblem: a building block from the Platform section.
+		e, a, g, id := marketSetup(t)
+		if hosted {
+			markHosted(t, e, acctOf(t, e, "alice@example.test"), id)
+		}
+		g.bundles = nil
+		g.refuse = http.StatusUnauthorized
+		tok := a.csrf("/installs/" + id + "/market")
+		body := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"gitea"}}).Body.String()
+		if got := strings.Contains(body, template.HTMLEscapeString(hostedActionProblem)); got != hosted {
+			t.Errorf("queue, hosted=%v: the calm words shown %v:\n%s", hosted, got, body)
+		}
+		if got := strings.Contains(body, "no longer accepts the stored operator key"); got == hosted {
+			t.Errorf("queue, hosted=%v: the key words shown %v", hosted, got)
+		}
+
+		// appGatewayProblem: an app's upgrade.
+		f := newAppTeam(t)
+		_, path := sleepyApp(t, f, "stats")
+		if hosted {
+			markHosted(t, f.e, f.adminID, f.adminIn)
+		}
+		f.g.mu.Lock()
+		f.g.refuse = http.StatusUnauthorized
+		f.g.mu.Unlock()
+		body = f.admin.do("POST", path+"/requests", url.Values{"csrf": {f.admin.csrf(path)}, "action": {"upgrade"}}).Body.String()
+		if got := strings.Contains(body, template.HTMLEscapeString(hostedActionProblem)); got != hosted {
+			t.Errorf("app, hosted=%v: the calm words shown %v:\n%s", hosted, got, body)
+		}
+		if got := strings.Contains(body, "no longer accepts the stored operator key"); got == hosted {
+			t.Errorf("app, hosted=%v: the key words shown %v", hosted, got)
 		}
 	}
 }

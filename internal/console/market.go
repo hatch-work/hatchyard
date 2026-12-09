@@ -253,7 +253,7 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 				continue // a request for it is already waiting or running
 			}
 			if err != nil {
-				status, msg := queueProblem(err, b)
+				status, msg := s.queueProblem(r, in, err, b)
 				again(status, platformTitle(b)+" could not be queued, and "+platformTitle(bundle)+" needs it first. "+msg+" "+alreadyQueued(done, bundle))
 				return
 			}
@@ -263,7 +263,7 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	}
 	req, err := c.QueueInstall(ctx, queueInput(action, bundle, set, purge, st.account.Email))
 	if err != nil {
-		status, msg := queueProblem(err, bundle)
+		status, msg := s.queueProblem(r, in, err, bundle)
 		if len(done) > 0 {
 			msg += " " + alreadyQueued(done, bundle)
 		}
@@ -288,7 +288,10 @@ func alreadyQueued(done []string, bundle string) string {
 }
 
 // queueProblem is the plain sentence for a gateway that refused a request.
-func queueProblem(err error, bundle string) (int, string) {
+func (s *Server) queueProblem(r *http.Request, in *Install, err error, bundle string) (int, string) {
+	if msg, ok := s.hostedKeyProblem(r, in, err); ok {
+		return http.StatusBadGateway, msg
+	}
 	switch client.StatusCode(err) {
 	case http.StatusConflict:
 		return http.StatusConflict, "A request for " + bundle + " is already waiting or running on this install. Wait for it to finish, then try again."

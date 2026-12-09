@@ -55,7 +55,7 @@ func (s *Server) appSetup(w http.ResponseWriter, r *http.Request, in *Install) {
 	sess, err := c.CreateSetupSession(ctx, a.ID, string(token), st.account.Email)
 	clear(token)
 	if err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		again(status, "The setup page could not be opened. "+msg)
 		return
 	}

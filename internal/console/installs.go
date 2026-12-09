@@ -496,7 +496,7 @@ func (s *Server) hosted(ctx context.Context, in *Install) bool {
 
 // problemText is the sentence an action's answer gives when the workspace
 // could not be reached or read: gatewayReadProblem, but on a hosted
-// workspace a refused key is ours to fix, so it is the calm sentence too.
+// workspace a refused key is ours to fix, so it is hostedActionProblem.
 // The problem goes to the server log.
 func (s *Server) problemText(r *http.Request, in *Install, errs ...error) string {
 	t := gatewayReadProblem(errs...)
@@ -506,17 +506,33 @@ func (s *Server) problemText(r *http.Request, in *Install, errs ...error) string
 		}
 	}
 	if t == keyRefused && s.hosted(r.Context(), in) {
-		return settingUpProblem
+		return hostedActionProblem
 	}
 	return t
 }
 
-// keyUnreadableText is s.keyUnreadableText(r, in) for an action's answer; on a hosted
-// workspace the key is ours to fix, so it is the calm sentence. It logs.
+// hostedActionProblem is what a customer reads when an action on a
+// workspace we host did not go through because of its key: ours to fix.
+const hostedActionProblem = "That didn't go through. We've been told and are looking at it; please try again in a few minutes."
+
+// hostedKeyProblem is hostedActionProblem, and true, when err is the
+// workspace refusing the console's key on a workspace we host. It logs
+// the problem with the install id. On one the customer runs it is false:
+// the caller keeps its own words.
+func (s *Server) hostedKeyProblem(r *http.Request, in *Install, err error) (string, bool) {
+	if err == nil || gatewayProblem(err) != problemKey || !s.hosted(r.Context(), in) {
+		return "", false
+	}
+	s.log.WarnContext(r.Context(), "an action on a hosted workspace was refused its key", "install_id", in.ID, "err", err)
+	return hostedActionProblem, true
+}
+
+// keyUnreadableText is keyUnreadable for an action's answer; on a hosted
+// workspace the key is ours to fix, so it is hostedActionProblem. It logs.
 func (s *Server) keyUnreadableText(r *http.Request, in *Install) string {
 	s.log.WarnContext(r.Context(), "the stored operator key could not be opened", "install_id", in.ID)
 	if s.hosted(r.Context(), in) {
-		return settingUpProblem
+		return hostedActionProblem
 	}
 	return keyUnreadable
 }

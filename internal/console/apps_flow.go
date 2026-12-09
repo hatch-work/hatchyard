@@ -235,7 +235,10 @@ func appInput(action, appID string, purge bool, email string) gateway.InstallInp
 }
 
 // appGatewayProblem is the sentence for a gateway that refused an app call.
-func appGatewayProblem(err error) (int, string) {
+func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int, string) {
+	if msg, ok := s.hostedKeyProblem(r, in, err); ok {
+		return http.StatusBadGateway, msg
+	}
 	switch client.StatusCode(err) {
 	case http.StatusConflict:
 		return http.StatusConflict, "The gateway refused: " + shorten(strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": "))
@@ -246,13 +249,13 @@ func appGatewayProblem(err error) (int, string) {
 }
 
 // pushProblem is the sentence for a plan that could not be made.
-func pushProblem(err error, missing []string) (int, string) {
+func (s *Server) pushProblem(r *http.Request, in *Install, err error, missing []string) (int, string) {
 	var unusable errUnusable
 	switch {
 	case errors.As(err, &unusable):
 		return http.StatusConflict, "The credential for " + unusable.need + " cannot be used any more. Pick another under Update credentials."
 	case err != nil:
-		return appGatewayProblem(err)
+		return s.appGatewayProblem(r, in, err)
 	}
 	return http.StatusConflict, "This app has nothing usable for " + strings.Join(missing, ", ") + ". Pick it under Update credentials, or wait for its owner to approve."
 }
@@ -315,7 +318,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		if _, err := c.QueueInstall(ctx, appInput("add", a.ID, false, st.account.Email)); err != nil {
 			// The app and its values are on the stack; only the request is
 			// missing. Keep them and say so.
-			_, msg := appGatewayProblem(err)
+			_, msg := s.appGatewayProblem(r, in, err)
 			s.renderApp(w, r, in, c, a, http.StatusBadGateway, "The app is recorded and its credentials are in the workspace, but the install was not queued. "+msg+" Use Install again below.", "")
 			return
 		}
@@ -380,7 +383,7 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 	a, err := c.CreateApp(ctx, gateway.AppInput{Name: o.name, Recipe: o.rec.Name, Size: o.size, Config: o.cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
 		ExtraHosts: extra, Wires: o.wires})
 	if err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		return recorded{}, status, msg + " Nothing was installed."
 	}
 	for _, h := range extra {
@@ -452,11 +455,11 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 		}
 	}
 	if err != nil {
-		status, msg := pushProblem(err, missing)
+		status, msg := s.pushProblem(r, in, err, missing)
 		return fail(status, msg)
 	}
 	if _, err := execPush(ctx, c, a.ID, &plan); err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		return fail(status, msg)
 	}
 	if err := s.store.SetAppCreds(m.TeamID, in.InstallID, a.ID, credRows(chosen, m.AccountID, s.now())); err != nil {
@@ -568,11 +571,11 @@ func (s *Server) pushCurrent(ctx context.Context, r *http.Request, in *Install, 
 	plan, missing, err := s.planPush(ctx, st.member.TeamID, appRef(in.InstallID, a.ID), rec, a, chosen, nil)
 	if err != nil || len(missing) > 0 {
 		plan.wipe()
-		status, msg := pushProblem(err, missing)
+		status, msg := s.pushProblem(r, in, err, missing)
 		return status, msg + " Nothing was sent or queued."
 	}
 	if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		return status, msg + " " + pushedSoFar(done) + "Nothing was queued."
 	}
 	return 0, ""
@@ -591,7 +594,7 @@ func (s *Server) queueApp(w http.ResponseWriter, r *http.Request, in *Install, c
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	if _, err := c.QueueInstall(ctx, appInput(action, a.ID, purge, st.account.Email)); err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		again(status, msg+" Nothing was queued.")
 		return
 	}
@@ -702,13 +705,13 @@ func (s *Server) appCredentials(w http.ResponseWriter, r *http.Request, in *Inst
 	if err != nil || len(stillMissing) > 0 {
 		plan.wipe()
 		rollback()
-		status, msg := pushProblem(err, stillMissing)
+		status, msg := s.pushProblem(r, in, err, stillMissing)
 		again(status, msg+" Nothing was changed.")
 		return
 	}
 	if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
 		rollback()
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		extra := "The workspace got none of the new values."
 		if len(done) > 0 {
 			extra = "The workspace already took the new values for " + strings.Join(done, ", ") + "; the app uses them the next time it is deployed or restarts. The console still lists the old credentials. Try again to finish."
@@ -781,7 +784,7 @@ func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) 
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	if err := c.DeleteApp(ctx, a.ID); err != nil && client.StatusCode(err) != http.StatusNotFound {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		s.renderApp(w, r, in, c, a, status, msg+" Nothing was deleted.", "")
 		return
 	}

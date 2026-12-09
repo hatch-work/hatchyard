@@ -69,7 +69,7 @@ func (s *Server) appLogin(w http.ResponseWriter, r *http.Request, in *Install) {
 			again(http.StatusGone, "The admin login was shown once already. It is in the vault of the person who saw it.")
 			return
 		}
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		again(status, msg)
 		return
 	}

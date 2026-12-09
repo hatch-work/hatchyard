@@ -298,7 +298,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		panic(err)
 	}
 	if c, ok := s.installClient(in); !ok {
-		v.Blocked = s.keyUnreadableText(r, in)
+		v.Blocked = s.keyUnreadableNote(r, in).Text
 	} else {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
 		defer cancel()
@@ -309,7 +309,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName, false)
 		switch {
 		case err != nil:
-			v.Blocked = s.problemText(r, in, err)
+			v.Blocked = s.reachNoteOf(r, in, err).Text
 		default:
 			v.Blocked = blocked
 			if p != nil {
@@ -435,7 +435,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	// the steps.
 	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Template: t.Name, CreatedBy: "console:" + normalizeEmail(st.account.Email)})
 	if err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		again(status, msg+" Nothing was installed.")
 		return
 	}
@@ -477,7 +477,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		err = errors.New("missing")
 	}
 	if err != nil {
-		status, msg := pushProblem(err, missing)
+		status, msg := s.pushProblem(r, in, err, missing)
 		fail(status, msg)
 		return
 	}
@@ -488,7 +488,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	clear(inputs)
 	if _, err := execPush(ctx, c, a.ID, &push); err != nil {
-		status, msg := appGatewayProblem(err)
+		status, msg := s.appGatewayProblem(r, in, err)
 		fail(status, msg)
 		return
 	}
