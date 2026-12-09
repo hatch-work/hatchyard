@@ -80,6 +80,7 @@
       <label for="set-{{.}}">{{.}}</label>
       <input id="set-{{.}}" type="text" name="set.{{.}}" autocomplete="off">
     </div>
+    {{end}}{{if .First}}<p class="help">{{.First}}</p>
     {{end}}<button type="submit" name="action" value="add" class="btn-block">Install</button>
   </form>{{end}}
   </div>

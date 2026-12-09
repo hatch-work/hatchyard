@@ -125,7 +125,7 @@ func newSweepWorld(t *testing.T) *sweepWorld {
 	a.mustSignIn("first@example.test", "the first account's password")
 	id := a.mustAddInstall("First's box", g.URL(), gwKeyA)
 	tok := a.csrf("/installs/" + id + "/market")
-	if rec := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"jenkins"}}); rec.Code != http.StatusSeeOther {
+	if rec := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"registry"}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("queue: %d %s", rec.Code, rec.Body.String())
 	}
 	rid := g.requests[0].ID

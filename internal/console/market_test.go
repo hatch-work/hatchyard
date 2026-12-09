@@ -69,6 +69,8 @@ func TestInstallFormOnlyDeclaredSetKeys(t *testing.T) {
 
 func TestQueueRequestCallsGatewayWithRequestedBy(t *testing.T) {
 	_, a, g, id := marketSetup(t)
+	// What Jenkins needs is there, so it is queued alone.
+	g.bundles = append(g.bundles, gateway.Bundle{Name: "rollouts"}, gateway.Bundle{Name: "argocd"}, gateway.Bundle{Name: "registry"})
 	tok := a.csrf("/installs/" + id + "/market")
 	rec := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"jenkins"}, "set.skip_orgs": {"acme"}})
 	loc := rec.Header().Get("Location")

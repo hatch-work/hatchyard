@@ -136,6 +136,29 @@ func (s *Server) blocksProblem(r *http.Request, in *Install, blocks []string) st
 	return ""
 }
 
+// blocksFirst are the building blocks the Platform section installs before
+// bundle: what it requires at any depth that have does not hold, in the
+// order Deploy installs them (templates.PlatformOrder, from the same
+// catalog requires).
+func (s *Server) blocksFirst(bundle string, have func(string) bool) []string {
+	var out []string
+	for _, b := range templates.PlatformOrder([]string{bundle}, s.blockRequires()) {
+		if b != bundle && !have(b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// firstWords says in plain words what installing bundle installs first:
+// "Installing Gitea first, then Jenkins."; "" when nothing is.
+func firstWords(first []string, bundle string) string {
+	if len(first) == 0 {
+		return ""
+	}
+	return "Installing " + blockNames(first) + " first, then " + platformTitle(bundle) + "."
+}
+
 // blockSteps are the runner's steps for the plan's blocks, first.
 func blockSteps(p *templates.Plan) []templateStep {
 	var out []templateStep

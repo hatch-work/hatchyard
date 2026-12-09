@@ -31,6 +31,9 @@ type toolRow struct {
 	Installed bool
 	Revision  int
 	SetKeys   []string
+	// First says what installing it installs first, when it needs
+	// building blocks the workspace lacks.
+	First string
 	// Title and URL are for the Open link of an installed tool.
 	Title, URL string
 	listingInfo
@@ -125,9 +128,13 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 		if installed && len(urls[n]) > 0 {
 			link = openPath(in.ID, n)
 		}
-		p.Tools = append(p.Tools, toolRow{URL: link, Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
+		tr := toolRow{URL: link, Name: n, Version: m.Version, Summary: m.Summary, Requires: strings.Join(m.Requires, ", "),
 			Installed: installed, Revision: rev, SetKeys: keys, Title: platformTitle(n),
-			listingInfo: s.listingInfoOf(m.Listing, "tools/"+n+"/", s.catalog.Verified(n))})
+			listingInfo: s.listingInfoOf(m.Listing, "tools/"+n+"/", s.catalog.Verified(n))}
+		if !installed {
+			tr.First = firstWords(s.blocksFirst(n, func(b string) bool { _, ok := have[b]; return ok }), n)
+		}
+		p.Tools = append(p.Tools, tr)
 	}
 	s.render(w, status, "market", p)
 }
@@ -213,8 +220,10 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 		return
 	}
 	have := false
+	there := map[string]bool{}
 	for _, b := range installed {
 		have = have || b.Name == bundle
+		there[b.Name] = true
 	}
 	if action == "add" && have {
 		again(http.StatusConflict, bundle+" is already installed on this install. Use Upgrade or Remove.")
@@ -223,6 +232,33 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	if action != "add" && !have {
 		again(http.StatusConflict, bundle+" is not installed on this install, so there is nothing to "+action+".")
 		return
+	}
+	// What it requires and the workspace lacks goes first, in Deploy's
+	// order. The installer takes requests one at a time, oldest first, so
+	// each is installed before the next starts.
+	if action == "add" {
+		var done []string
+		for _, b := range s.blocksFirst(bundle, func(b string) bool { return there[b] }) {
+			_, err := c.QueueInstall(ctx, queueInput("add", b, nil, false, st.account.Email))
+			if client.StatusCode(err) == http.StatusConflict {
+				continue // a request for it is already waiting or running
+			}
+			if err != nil {
+				_, msg := queueProblem(err, b)
+				status := client.StatusCode(err)
+				if status == 0 {
+					status = http.StatusBadGateway
+				}
+				already := "Nothing was queued."
+				if len(done) > 0 {
+					already = "Already queued: " + blockNames(done) + ". " + platformTitle(bundle) + " was not queued."
+				}
+				again(status, platformTitle(b)+" could not be queued, and "+platformTitle(bundle)+" needs it first. "+msg+" "+already)
+				return
+			}
+			s.audit(st.account.ID, "install_request_queued", "install "+in.ID+" add "+b+" before "+bundle)
+			done = append(done, b)
+		}
 	}
 	req, err := c.QueueInstall(ctx, queueInput(action, bundle, set, purge, st.account.Email))
 	if err != nil {
