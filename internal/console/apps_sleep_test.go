@@ -234,3 +234,26 @@ func TestTemplatePreviewSharedDeps(t *testing.T) {
 		t.Fatal("no PostgreSQL in the Marketing kit preview")
 	}
 }
+
+// While an app sleeps, its own database sleeps with it, but the shared
+// one keeps running for the server's other apps.
+func TestStackMapSharedDepNeverSleeps(t *testing.T) {
+	in := mapFixture()
+	in.Apps[0].App.State, in.Apps[0].App.Sleep = "sleeping", "30m"
+	in.Apps[0].Deps = []mapDepIn{{As: "db", Title: "PostgreSQL", Shared: true, Words: "Shared database on this server"},
+		{As: "search", Title: "MySQL", Words: "Its own database"}}
+	m := buildStackMap(in)
+	shared, own := nodeNamed(m, "PostgreSQL"), nodeNamed(m, "MySQL")
+	if shared == nil || own == nil {
+		t.Fatal("no dependency boxes")
+	}
+	if shared.State == "sleeping" || strings.Contains(shared.TitleText, "sleeping") {
+		t.Errorf("the shared database sleeps with its app: %q %q", shared.State, shared.TitleText)
+	}
+	if shared.State != "running" || shared.Tone != "ok" {
+		t.Errorf("shared database state %q %q, want running ok", shared.State, shared.Tone)
+	}
+	if own.State != "sleeping" || own.Tone != "neutral" {
+		t.Errorf("own database state %q %q, want it to sleep with its app", own.State, own.Tone)
+	}
+}

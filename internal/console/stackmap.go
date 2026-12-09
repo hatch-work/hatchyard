@@ -618,8 +618,13 @@ func buildStackMap(in mapInput) *stackMap {
 				dn.Role = "A database and a login for " + name + " alone, on the " + d.Title + " shared by the apps of this server."
 			}
 			dn.State, dn.Tone = node.State, node.Tone
-			if node.State == "needs setup" {
+			switch {
+			case node.State == "needs setup":
 				dn.State, dn.Tone = "waiting", "neutral"
+			case d.Shared && node.State == "sleeping":
+				// The shared instance keeps running for the server's
+				// other apps; only an app's own one sleeps with it.
+				dn.State, dn.Tone = "running", "ok"
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."
 			dn.ToolsText = "None."
