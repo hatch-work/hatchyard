@@ -37,5 +37,5 @@ func newBuildQueue(g *gateway.Gateway, st *store.Store, api, tokenFile, caFile, 
 			return nil, fmt.Errorf("HATCHYARD_BUILD_CONCURRENCY must be 1 or %d", builds.MaxConcurrency)
 		}
 	}
-	return builds.New(g, st, client, builds.Config{Domain: domain, BlockOn: blockOn, Concurrency: conc})
+	return builds.New(g, st, client, builds.Config{Domain: domain, BlockOn: blockOn, Concurrency: conc, OnEnd: g.NoteBuildEnd})
 }

@@ -499,6 +499,68 @@ uptime monitor that sends `GET` does count, and keeps the app awake.
 Sleeping is on for servers with a domain; on a server reached by its IP
 address apps are not served, so nothing sleeps.
 
+## Server problems (operators only)
+
+This section is for the people who run Hatchyard. Nothing here is shown to
+customers: they only ever see their apps running, starting or asleep.
+
+Each gateway runs a health check every minute and keeps a list of the
+problems that last on its server:
+
+| Kind | What the gateway sees | What it tries first |
+| --- | --- | --- |
+| `app_failed` | An app is failed. | Asks the agent to apply the app again. |
+| `app_not_ready` | An app runs, but a workload is not ready (crash-looping, say) for 5 minutes. | Asks the agent to apply the app again. |
+| `wake_timeout` | A sleeping app did not start again within 10 minutes of a visit. | Starts it again, once. |
+| `backup_failed` | A backup item failed twice in a row. | After the first failure, asks for one more backup of the item. |
+| `node_memory`, `node_disk` | A node reports MemoryPressure or DiskPressure (the kubelet's own limits, about 90% used). | Nothing. |
+| `node_not_ready` | A node is not Ready. | Nothing. |
+| `data_not_ready` | A shared database instance in `hatchyard-data` is not ready. | Nothing. |
+| `build_platform` | A build failed for a reason of the platform: its Job could not be started, it ran too long, its pod was evicted, or the hand-over to ArgoCD gave up. It lasts until a build of the same repository works, or a day. | Nothing. |
+
+"Apply again" is an upgrade request to the revision the app runs, queued
+under the key name `hatchyard-health`: at most once an hour for each app,
+once for each problem, and never while a person's own install, upgrade or
+remove for the app waits or runs. What the gateway tried is written in the
+problem's detail.
+
+Left out, because they reach the customer elsewhere: their own build
+failing (their Dockerfile, their tests), a scan their policy blocks, their
+DNS or their own domain. Apps built from source (template installs) are
+left out too: whether they run is their code's.
+
+A problem that is still there 15 minutes after it was first seen is sent
+to Sentry once, when the gateway has a Sentry DSN, tagged with the install
+id, app id, recipe and kind and nothing else. It clears when the gateway
+no longer sees it. Set `HATCHYARD_PROBLEM_AFTER` (such as `30m`) on the
+gateway to change the 15 minutes. The list is kept in memory, so a
+restart of the gateway starts it afresh.
+
+`GET /api/health/problems` (operator key; observer and agent keys are
+refused) returns the open problems, oldest first, then those cleared in
+the last day:
+
+```json
+[
+  {
+    "id": "p-3f2a1b0c9d8e-1796810400",
+    "kind": "app_failed",
+    "install": "4bdc91a27e60720c6f73f6882e821976",
+    "app": "812833834b85aa43f6db27bd6c55fe74",
+    "recipe": "open-webui",
+    "since": "2026-12-09T10:00:00Z",
+    "detail": "chat is failed. The gateway asked the agent to apply it again at 2026-12-09 10:00 UTC (request 2b97c62f780e241646208c23d66e07f0).",
+    "cleared_at": null
+  }
+]
+```
+
+`id` stays the same while the problem lasts; a problem that clears and
+comes back has a new one. `install` is the gateway's install id, `app` and
+`recipe` are empty when the problem is not about one app, and `cleared_at`
+is null while the problem lasts. The gateway client's `Problems` method
+reads it.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

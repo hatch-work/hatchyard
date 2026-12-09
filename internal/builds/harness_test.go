@@ -23,6 +23,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/engine/build"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
@@ -191,6 +192,8 @@ type jobEnd struct {
 	fail   bool
 	reason string
 	hold   bool // never ends
+	// podReason is the pod's status reason, such as Evicted.
+	podReason string
 }
 
 // fakeCluster plays the cluster: each started Job gets a pod (kaniko
@@ -230,7 +233,7 @@ func (f *fakeCluster) play(ctx context.Context) {
 			}
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: j.Name + "-pod", Namespace: build.Namespace,
 				Labels: map[string]string{"hatchyard.dev/build": j.Name}},
-				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "kaniko",
+				Status: corev1.PodStatus{Reason: end.podReason, ContainerStatuses: []corev1.ContainerStatus{{Name: "kaniko",
 					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: testDigest + "\n"}}}}}}
 			f.c.CoreV1().Pods(build.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 			cond := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
@@ -270,6 +273,31 @@ type harness struct {
 	st  *store.Store
 	svc *Service
 	srv *httptest.Server
+	// ended records what OnEnd was told.
+	ended endRecorder
+}
+
+// endRecorder keeps each build's end as OnEnd tells it: whether a failure
+// was the platform's.
+type endRecorder struct {
+	mu       sync.Mutex
+	platform map[int64]bool
+}
+
+func (e *endRecorder) note(b model.Build, platform bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.platform == nil {
+		e.platform = map[int64]bool{}
+	}
+	e.platform[b.ID] = platform
+}
+
+func (e *endRecorder) of(id int64) (platform, told bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	platform, told = e.platform[id]
+	return platform, told
 }
 
 func newHarness(t *testing.T) *harness {
@@ -291,7 +319,7 @@ func (h *harness) newService() *Service {
 	svc, err := New(h.gw, h.st, h.kc.c, Config{Domain: "example.com", GiteaURL: h.srv.URL, ArgoURL: h.srv.URL,
 		HookURL: "http://hatchyard.hatchyard.svc.cluster.local/hooks/builds", HTTP: h.srv.Client(),
 		Poll: 5 * time.Millisecond, LogEvery: 5 * time.Millisecond, HookEvery: time.Hour, Idle: 10 * time.Millisecond,
-		HandoverWait: 300 * time.Millisecond})
+		HandoverWait: 300 * time.Millisecond, OnEnd: h.ended.note})
 	if err != nil {
 		h.t.Fatal(err)
 	}

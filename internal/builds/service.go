@@ -94,6 +94,10 @@ type Config struct {
 	// CheckRegistry refuses a build when the registry is not ready; nil
 	// reads its StatefulSet.
 	CheckRegistry func(ctx context.Context) error
+	// OnEnd, when set, is told how each build ended, and whether a failure
+	// was the platform's rather than the code's (the gateway's health
+	// check, Gateway.NoteBuildEnd).
+	OnEnd func(b model.Build, platform bool)
 	// Logger gets one line per build event; nil is slog.Default.
 	Logger *slog.Logger
 }

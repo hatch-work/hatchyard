@@ -61,6 +61,11 @@ func isPlatform(name string) bool {
 // commit status to set (state "" sets none).
 type stop struct {
 	state, message, status string
+	// platform says the build failed for a reason of the platform, not
+	// of the code it builds: a Job that could not be started, a timeout,
+	// an eviction, a hand-over to ArgoCD that gave up. A commit status of
+	// "error" says the same.
+	platform bool
 }
 
 func (e *stop) Error() string { return e.message }
@@ -86,7 +91,10 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	case errors.As(err, &st):
 		end = st
 	case err != nil:
+		// Not a stop of the build's own: the cluster, the store or a
+		// token failed it.
 		end = failed("%s", err.Error())
+		end.platform = true
 	}
 	bg := context.WithoutCancel(ctx)
 	if r.job != "" {
@@ -104,6 +112,11 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	}
 	if ended, ferr := s.st.FinishBuild(b.ID, end.state, end.message); ferr == nil && ended {
 		s.log.Info("build queue: build ended", "build", b.ID, "repo", b.Repo, "state", end.state)
+		if s.cfg.OnEnd != nil {
+			last := r.b
+			last.Message = end.message
+			s.cfg.OnEnd(last, end.state == model.BuildFailed && (end.platform || end.status == "error"))
+		}
 	}
 	// Two components may end at once, each seeing the other still open:
 	// the summary is set again from what is stored now.
@@ -359,7 +372,9 @@ func (r *runner) jobPhase(ctx context.Context, phase string, timeout time.Durati
 				return nil, false, "", err
 			}
 			if b.Attempts >= maxAttempts {
-				return nil, false, "", failed("the %s was started %d times (the gateway restarted while it ran); start the build again", phase, b.Attempts)
+				st := failed("the %s was started %d times (the gateway restarted while it ran); start the build again", phase, b.Attempts)
+				st.platform = true
+				return nil, false, "", st
 			}
 			name = fmt.Sprintf("qb-%d-%s-%d", r.b.ID, phase, b.Attempts+1)
 			job, reg, git, err := makeJob(ctx, name)
@@ -460,6 +475,9 @@ func (r *runner) buildPhase(ctx context.Context) error {
 		if reason == "DeadlineExceeded" {
 			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the build ran longer than %s", req.Timeout), status: "error"}
 		}
+		if evicted(pod) {
+			return &stop{state: model.BuildFailed, message: "the build's pod was evicted: the server ran short of memory or disk; start the build again", status: "error"}
+		}
 		return failed("the build failed (%s); read the log with builds.log", r.scrub(reason))
 	}
 	if pod == nil {
@@ -487,7 +505,7 @@ func (r *runner) scanPhase(ctx context.Context) error {
 	repository := imageRepository(r.b.Image)
 	ref := cluster.RegistryHost + "/" + repository + "@" + r.b.Digest
 	timeout := r.s.cfg.ScanTimeout
-	_, jobFailed, reason, err := r.jobPhase(ctx, model.PhaseScan, timeout, []string{"trivy"},
+	pod, jobFailed, reason, err := r.jobPhase(ctx, model.PhaseScan, timeout, []string{"trivy"},
 		func(ctx context.Context, name string) (*batchv1.Job, string, string, error) {
 			pull, err := r.s.gw.MintRegistryToken(ctx, repository, []string{"pull"}, timeout+jobGrace)
 			if err != nil {
@@ -502,6 +520,9 @@ func (r *runner) scanPhase(ctx context.Context) error {
 	if jobFailed {
 		if reason == "DeadlineExceeded" {
 			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the scan ran longer than %s", timeout), status: "error"}
+		}
+		if evicted(pod) {
+			return &stop{state: model.BuildFailed, message: "the scan's pod was evicted: the server ran short of memory or disk; start the build again", status: "error"}
 		}
 		if _, block := build.Severities(r.s.cfg.BlockOn); block {
 			return failed("not deployed: the image scan found what the policy blocks (scans.block_on: %s), or the scan could not run; read the log with builds.log", r.s.cfg.BlockOn)
@@ -597,9 +618,11 @@ func (r *runner) handOver(ctx context.Context, argoTok, name string, patch any) 
 			return failed("built and scanned, but ArgoCD did not accept the image for application %s: %s", name, err.Error())
 		}
 		if time.Now().After(deadline) {
-			return failed("built and scanned, but not deployed: ArgoCD could not reach the repository of application %s for %s, and refuses changes to the application until it can. "+
+			st := failed("built and scanned, but not deployed: ArgoCD could not reach the repository of application %s for %s, and refuses changes to the application until it can. "+
 				"Check that ArgoCD reaches Gitea at the application's repoURL (its name, certificate and the credential for it), then start the build again with builds.start. ArgoCD said: %s",
 				name, r.s.cfg.HandoverWait, err.Error())
+			st.platform = true
+			return st
 		}
 		r.note("ArgoCD cannot reach the repository of application " + name + " yet; trying again")
 		if st := r.cancelled(); st != nil {
@@ -643,4 +666,10 @@ func imageRepository(image string) string {
 	rest := strings.TrimPrefix(image, cluster.RegistryHost+"/")
 	repo, _, _ := strings.Cut(rest, ":")
 	return repo
+}
+
+// evicted reports whether the kubelet evicted the pod (the node ran short
+// of memory or disk): the platform's failure, not the build's.
+func evicted(pod *corev1.Pod) bool {
+	return pod != nil && pod.Status.Reason == "Evicted"
 }

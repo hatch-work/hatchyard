@@ -56,35 +56,48 @@ func (s Sleep) Workloads(ctx context.Context, ns, appID string) ([]gateway.Workl
 		if err != nil {
 			return nil, err
 		}
-		var list struct {
-			Items []struct {
-				Metadata struct {
-					Name       string `json:"name"`
-					Generation int64  `json:"generation"`
-				} `json:"metadata"`
-				Spec struct {
-					Replicas *int32 `json:"replicas"`
-				} `json:"spec"`
-				Status struct {
-					ObservedGeneration int64 `json:"observedGeneration"`
-					Replicas           int32 `json:"replicas"`
-					ReadyReplicas      int32 `json:"readyReplicas"`
-					UpdatedReplicas    int32 `json:"updatedReplicas"`
-				} `json:"status"`
-			} `json:"items"`
+		ws, err := parseWorkloads(kind, data)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(data, &list); err != nil {
-			return nil, fmt.Errorf("the cluster's answer was not understood")
+		out = append(out, ws...)
+	}
+	return out, nil
+}
+
+// parseWorkloads reads a list of Deployments or StatefulSets: each one's
+// replicas, and whether every replica it asks for is ready on its newest
+// version.
+func parseWorkloads(kind string, data []byte) ([]gateway.Workload, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name       string `json:"name"`
+				Generation int64  `json:"generation"`
+			} `json:"metadata"`
+			Spec struct {
+				Replicas *int32 `json:"replicas"`
+			} `json:"spec"`
+			Status struct {
+				ObservedGeneration int64 `json:"observedGeneration"`
+				Replicas           int32 `json:"replicas"`
+				ReadyReplicas      int32 `json:"readyReplicas"`
+				UpdatedReplicas    int32 `json:"updatedReplicas"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("the cluster's answer was not understood")
+	}
+	out := make([]gateway.Workload, 0, len(list.Items))
+	for _, it := range list.Items {
+		want := int32(1)
+		if it.Spec.Replicas != nil {
+			want = *it.Spec.Replicas
 		}
-		for _, it := range list.Items {
-			want := int32(1)
-			if it.Spec.Replicas != nil {
-				want = *it.Spec.Replicas
-			}
-			st := it.Status
-			ready := want == 0 || (st.ObservedGeneration >= it.Metadata.Generation && st.ReadyReplicas >= want && st.UpdatedReplicas >= want)
-			out = append(out, gateway.Workload{Kind: kind, Name: it.Metadata.Name, Replicas: want, Ready: ready})
-		}
+		st := it.Status
+		ready := want == 0 || (st.ObservedGeneration >= it.Metadata.Generation && st.ReadyReplicas >= want && st.UpdatedReplicas >= want)
+		out = append(out, gateway.Workload{Kind: kind, Name: it.Metadata.Name, Replicas: want, Ready: ready})
 	}
 	return out, nil
 }

@@ -58,10 +58,23 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	setupURL := fs.String("setup-url", envOr("HATCHYARD_SETUP_URL", ""), "IP mode: the setup proxy's address for links, such as http://127.0.0.1:8081 (or HATCHYARD_SETUP_URL)")
 	traefikMetrics := fs.String("traefik-metrics", envOr("HATCHYARD_TRAEFIK_METRICS", ""), "Traefik's metrics address, such as http://traefik-metrics.kube-system.svc:9100/metrics (or HATCHYARD_TRAEFIK_METRICS); with it, apps nobody uses go to sleep")
 	ingressClass := fs.String("ingress-class", envOr("HATCHYARD_INGRESS_CLASS", "traefik"), "the Ingress class of the waker of sleeping apps (or HATCHYARD_INGRESS_CLASS)")
+	problemAfter := fs.Duration("problem-after", 0, "how long a problem must last before the health check sends it to Sentry, such as 15m (or HATCHYARD_PROBLEM_AFTER; default 15m)")
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *problemAfter == 0 {
+		if v := os.Getenv("HATCHYARD_PROBLEM_AFTER"); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < time.Minute {
+				return fail(io, errors.New("HATCHYARD_PROBLEM_AFTER must be a time of at least a minute, such as 15m"))
+			}
+			*problemAfter = d
+		}
+	}
+	if *problemAfter != 0 && *problemAfter < time.Minute {
+		return fail(io, errors.New("--problem-after must be at least a minute, such as 15m"))
 	}
 	policy, err := config.LoadPolicy(*policyPath)
 	if err != nil {
@@ -95,7 +108,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, ProblemAfter: *problemAfter, OnAuditError: func(err error) {
 		fmt.Fprintln(io.Stderr, "hatchyard: the audit log could not be written: "+err.Error())
 	}})
 	if err != nil {
@@ -148,6 +161,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		ax.URLs = kx.IngressURLs
 		// The setup proxy checks an app's namespace in the cluster first.
 		g.SetSetupNamespaceCheck(kx.AppNamespaceOwned)
+		// The health check reads app workloads, node conditions and the
+		// shared database instances.
+		g.SetHealthCluster(kube.Health{E: kx})
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube tools could not be registered: %v", err))
 		}
@@ -210,6 +226,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 	go prune(ctx, g, *retain, io)
 	go g.RunSleeper(ctx)
+	go g.RunHealth(ctx)
 	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():

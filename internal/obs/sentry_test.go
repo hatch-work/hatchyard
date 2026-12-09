@@ -224,6 +224,29 @@ func TestSentryCaptureKeyFingerprint(t *testing.T) {
 	}
 }
 
+// CaptureTags sets the tags as given (an app id of 32 hex digits stays
+// whole), drops empty ones, and groups by the key.
+func TestSentryCaptureTags(t *testing.T) {
+	tr := newFakeTransport()
+	setupSentry(t, tr)
+
+	app := "0123456789abcdef0123456789abcdef"
+	CaptureTags(context.Background(), "gateway: an app stays failed", "3f2a1b", map[string]string{
+		"install_id": "inst-1", "app_id": app, "recipe": "open-webui", "kind": "app_failed", "empty": "",
+	})
+	e := tr.waitEvents(t, 1)[0]
+	if e.Message != "gateway: an app stays failed" || e.Tags["app_id"] != app || e.Tags["install_id"] != "inst-1" ||
+		e.Tags["recipe"] != "open-webui" || e.Tags["kind"] != "app_failed" || e.Level != sentry.LevelWarning {
+		t.Fatalf("event = %q %v %s", e.Message, e.Tags, e.Level)
+	}
+	if _, ok := e.Tags["empty"]; ok {
+		t.Fatalf("an empty tag was sent: %v", e.Tags)
+	}
+	if !slices.Equal(e.Fingerprint, []string{"gateway: an app stays failed", "3f2a1b"}) {
+		t.Fatalf("fingerprint = %v", e.Fingerprint)
+	}
+}
+
 func TestBlockingTransportDoesNotBlockLogging(t *testing.T) {
 	tr := newFakeTransport()
 	tr.block = make(chan struct{})

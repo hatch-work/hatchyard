@@ -58,6 +58,11 @@ type Options struct {
 	// AuditRetainDays is how many days of audit log Prune keeps; 0 means
 	// DefaultRetainDays (90).
 	AuditRetainDays int
+	// ProblemAfter is how long a problem must last before the health
+	// check sends it to Sentry; 0 means DefaultProblemAfter (15m).
+	ProblemAfter time.Duration
+	// HealthEvery is how often RunHealth looks; 0 means one minute.
+	HealthEvery time.Duration
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
@@ -100,6 +105,8 @@ type Gateway struct {
 	buildHook http.Handler
 	// Sleeping apps and their waker (sleep.go, waker.go).
 	sleep sleepState
+	// The health check's problems (health.go).
+	health healthState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -121,6 +128,7 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	}
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
 	g.executors["http"] = HTTPExecutor{}
+	g.health.init()
 	if err := g.initInstalls(); err != nil {
 		return nil, err
 	}

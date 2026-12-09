@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -577,6 +578,46 @@ func (g *Gateway) startWake(ctx context.Context, id, why string) error {
 	return nil
 }
 
+// rewake starts again an app whose wake timed out (the health check's fix,
+// health.go): the record back to waking with the replicas it had before
+// it slept, its addresses on the waker, its workloads scaled up, and a
+// watch. It does nothing unless the app is still failed and sleeping is on.
+func (g *Gateway) rewake(ctx context.Context, id string, replicas map[string]int32) error {
+	s := &g.sleep
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return errors.New("sleeping apps are off on this server")
+	}
+	now := g.now().UTC()
+	a, err := g.store.UpdateApp(id, func(x *App) error {
+		if x.State != "failed" || x.Asleep != nil {
+			return errSleepSkip
+		}
+		x.State = "sleeping"
+		x.Asleep = &AppAsleep{Phase: phaseWaking, Since: now, WakeStarted: now, Replicas: maps.Clone(replicas)}
+		x.Message = "Starting again."
+		x.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errSleepSkip) {
+			return errors.New("the app is no longer failed")
+		}
+		return err
+	}
+	s.seen[id] = now
+	if err := g.applyWaker(ctx); err != nil {
+		g.sleepLog().Warn("wake: the waker could not take the app's addresses yet; trying again next minute", "app", a.Name, "error", err.Error())
+	}
+	g.scaleUpLocked(ctx, a)
+	g.watchWakeLocked(id)
+	g.refreshWakerTable()
+	g.audit(ctx, "", "apps.wake", fmt.Sprintf(`{"app":%q,"name":%q,"why":"its wake timed out; the health check starts it again"}`, a.ID, a.Name), StatusOK, "")
+	g.sleepLog().Info("sleep: waking an app again after its wake timed out", "app", a.Name)
+	return nil
+}
+
 // scaleUpLocked puts each of a waking app's workloads back to its
 // replicas, where it is below them.
 func (g *Gateway) scaleUpLocked(ctx context.Context, a App) {
@@ -681,6 +722,9 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 	case now.Sub(a.Asleep.WakeStarted) > s.opts.WakeTimeout:
 		msg := fmt.Sprintf("It did not start again within %s after a visit (still waiting for %s). Upgrade it to start it again, and look at its log if that fails too.",
 			s.opts.WakeTimeout, strings.Join(waiting, ", "))
+		// The health check is told first, so it never takes the failed
+		// app for one to apply again.
+		noted := g.noteWakeTimeout(a.ID, a.Asleep.Replicas, strings.Join(waiting, ", "))
 		if _, err := g.store.UpdateApp(id, func(x *App) error {
 			if x.State != "sleeping" || x.Asleep == nil || x.Asleep.Phase != phaseWaking {
 				return errSleepSkip
@@ -688,6 +732,9 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 			x.State, x.Message, x.Asleep, x.UpdatedAt = "failed", msg, nil, now
 			return nil
 		}); err != nil {
+			if noted {
+				g.forgetWake(a.ID)
+			}
 			return errors.Is(err, errSleepSkip)
 		}
 		_ = g.applyWaker(ctx)

@@ -171,6 +171,30 @@ func CaptureKey(ctx context.Context, msg, key string, attrs ...slog.Attr) {
 	s.send(ev)
 }
 
+// CaptureTags is CaptureKey with tags set as given, such as the ids of a
+// gateway problem (install_id, app_id, recipe, kind). Tag values must be
+// ids and names, never free text: they are sent as they are, with only
+// email and IP addresses hidden. Without a DSN it does nothing.
+func CaptureTags(ctx context.Context, msg, key string, tags map[string]string) {
+	s := currentSink.Load()
+	if s == nil {
+		return
+	}
+	flat := map[string]string{}
+	flatten(flat, "", redactAttrs(ctxAttrs(ctx)))
+	msg = scrubSecrets(msg)
+	ev := s.event(sentry.LevelWarning, msg, TraceID(ctx), flat)
+	for k, v := range tags {
+		if v != "" {
+			ev.Tags[k] = v
+		}
+	}
+	if key != "" {
+		ev.Fingerprint = []string{msg, key}
+	}
+	s.send(ev)
+}
+
 // beforeSend is the last check on every event: it drops the request body,
 // cookies, headers, query string and environment, keeps only the user's ID,
 // and hides email and IP addresses and long secret-looking runs.

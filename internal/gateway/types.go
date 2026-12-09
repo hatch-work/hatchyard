@@ -76,4 +76,5 @@ type (
 	BackupItem        = model.BackupItem
 	BackupKey         = model.BackupKey
 	BackupSnapshot    = model.BackupSnapshot
+	Problem           = model.Problem
 )

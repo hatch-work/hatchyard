@@ -44,6 +44,8 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("PATCH /api/installs/{id}", g.apiReportInstall)
 	g.registerAppRoutes(mux)
 	g.registerBackupAPI(mux)
+	// Operator keys only: not an observer route.
+	mux.HandleFunc("GET /api/health/problems", g.apiProblems)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "there is no such route")
 	})

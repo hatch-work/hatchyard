@@ -1,0 +1,43 @@
+package model
+
+import "time"
+
+// Problem kinds (Problem.Kind).
+const (
+	ProblemAppFailed     = "app_failed"
+	ProblemAppNotReady   = "app_not_ready"
+	ProblemWakeTimeout   = "wake_timeout"
+	ProblemBackupFailed  = "backup_failed"
+	ProblemNodeMemory    = "node_memory"
+	ProblemNodeDisk      = "node_disk"
+	ProblemNodeNotReady  = "node_not_ready"
+	ProblemDataNotReady  = "data_not_ready"
+	ProblemBuildPlatform = "build_platform"
+)
+
+// Problem is one lasting problem the gateway found on its server, for the
+// operators (GET /api/health/problems). It is never shown to a customer.
+// It names no secret and holds no customer data beyond ids, recipe names
+// and, in Detail, the names the operators need to find the problem.
+type Problem struct {
+	// ID is stable for as long as the problem lasts; a problem that clears
+	// and comes back gets a new one.
+	ID string `json:"id"`
+	// Kind is one of the Problem* kinds. An app's problem may change kind
+	// while it lasts (a wake that timed out, then a failed app).
+	Kind string `json:"kind"`
+	// Install is the gateway's install id, or "" when it is not known.
+	Install string `json:"install"`
+	// App is the app's id, or "" when the problem is not about one app.
+	App string `json:"app"`
+	// Recipe is the app's recipe, or "".
+	Recipe string `json:"recipe"`
+	// Since is when the gateway first saw the problem.
+	Since time.Time `json:"since"`
+	// Detail says what is wrong, in plain words for operators, and what
+	// the gateway tried to fix it.
+	Detail string `json:"detail"`
+	// ClearedAt is when the problem went away; null while it lasts.
+	// Cleared problems are kept for a day.
+	ClearedAt *time.Time `json:"cleared_at"`
+}

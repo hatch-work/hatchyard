@@ -205,6 +205,25 @@ func (s *Store) ActiveRequests() (apps map[string]bool, backup bool, err error) 
 	return apps, backup, rows.Err()
 }
 
+// OpenInstallRequests returns the requests waiting or running, oldest
+// first.
+func (s *Store) OpenInstallRequests() ([]model.InstallRequest, error) {
+	rows, err := s.db.Query(`SELECT ` + installColumns + ` FROM install_requests WHERE state IN ('pending', 'running') ORDER BY seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.InstallRequest
+	for rows.Next() {
+		r, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ListInstallRequests returns the newest requests first.
 func (s *Store) ListInstallRequests(limit int) ([]model.InstallRequest, error) {
 	rows, err := s.db.Query(`SELECT `+installColumns+` FROM install_requests ORDER BY seq DESC LIMIT ?`, limit)
