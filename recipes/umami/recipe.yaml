@@ -1,7 +1,7 @@
 recipe: 1
 name: umami
 version: "3.5.1"
-revision: 1
+revision: 2
 title: Umami
 summary: Simple, privacy-friendly website analytics without cookies, with its data in Postgres.
 headline: See who visits your website, without tracking them
@@ -9,6 +9,7 @@ search_terms: [Google Analytics, Plausible, web analytics]
 use_when: You want visitor counts, top pages and referrers for your sites, kept in your own workspace and without cookie banners.
 tags: [analytics, privacy, website, statistics]
 category: analytics
+sleep: never  # a site's visitors send it page views at any time; a sleeping one would lose them
 homepage: https://umami.is
 license: MIT
 maintainers: [hatch-work]

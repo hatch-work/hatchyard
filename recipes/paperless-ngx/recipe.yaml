@@ -1,7 +1,7 @@
 recipe: 1
 name: paperless-ngx
 version: "3.5.1"
-revision: 2
+revision: 3
 title: Paperless-ngx
 summary: A document archive that reads your scans and PDFs, makes their text searchable, and files them by tags, correspondents and types.
 headline: Scan your paperwork once and find it in seconds
@@ -9,6 +9,7 @@ search_terms: [document scanner, Evernote, paperless office]
 use_when: You want letters, bills and receipts scanned into one searchable archive in your own workspace, sorted for you.
 tags: [documents, ocr, scanning, archive, pdf]
 category: documents
+sleep: never  # reads new files from its consume folder and mailboxes, and runs OCR, in the background
 homepage: https://docs.paperless-ngx.com
 license: GPL-3.0-only
 maintainers: [hatch-work]

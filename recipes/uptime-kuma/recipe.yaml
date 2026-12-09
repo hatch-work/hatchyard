@@ -1,7 +1,7 @@
 recipe: 1
 name: uptime-kuma
 version: "2.5.13"
-revision: 3
+revision: 4
 title: Uptime Kuma
 summary: Self-hosted status pages and uptime checks.
 headline: Know when your websites go down
@@ -9,6 +9,7 @@ search_terms: [UptimeRobot]
 use_when: You want to be told when a site or service stops answering, and to show a public status page.
 tags: [uptime, status-page, alerts]
 category: monitoring
+sleep: never  # checks your sites every minute and sends alerts, with nobody on its page
 homepage: https://github.com/louislam/uptime-kuma
 license: MIT
 maintainers: [hatch-work]

@@ -1,7 +1,7 @@
 recipe: 1
 name: postiz
 version: "2.26.2"
-revision: 3   # temporal keeps its own PostgreSQL (dedicated), which changes this recipe digest
+revision: 4   # sleep: never, and temporal (which it requires) changed
 title: Postiz
 summary: A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
 headline: Plan and schedule your social media posts
@@ -9,6 +9,7 @@ search_terms: [Buffer, Hootsuite, social media scheduler]
 use_when: You want to write posts once, plan them on a calendar and have them go out to your social accounts on time, from your own workspace.
 tags: [social-media, scheduling, marketing, calendar, content]
 category: web-app
+sleep: never  # publishes scheduled posts at their time, with nobody on its page
 homepage: https://postiz.com
 license: AGPL-3.0-only
 maintainers: [hatch-work]

@@ -1,7 +1,7 @@
 recipe: 1
 name: listmonk
 version: "6.2.0"
-revision: 1
+revision: 2
 title: listmonk
 summary: A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
 headline: Send newsletters to your own mailing list
@@ -9,6 +9,7 @@ search_terms: [Mailchimp, newsletter, mailing list]
 use_when: You want to collect subscribers and send them newsletters and announcements, keeping the list in your own workspace.
 tags: [newsletter, email, mailing-list, campaigns, marketing]
 category: email
+sleep: never  # sends campaigns and scheduled mail in the background
 homepage: https://listmonk.app
 license: AGPL-3.0-only
 maintainers: [hatch-work]

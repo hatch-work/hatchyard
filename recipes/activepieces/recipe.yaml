@@ -1,7 +1,7 @@
 recipe: 1
 name: activepieces
 version: "0.94.0-hotfix.1"
-revision: 1
+revision: 2
 title: Activepieces
 summary: A no-code automation builder with hundreds of ready-made connectors, AI steps and webhooks, with its data in Postgres and its job queue in Valkey.
 headline: Automate tasks across your apps, no code needed
@@ -9,6 +9,7 @@ search_terms: [Zapier, workflow automation, no-code automation]
 use_when: You want routine work between your apps, such as saving form answers to a sheet and posting a message, to run on its own, built by clicking.
 tags: [automation, workflows, no-code, webhooks, integrations, ai]
 category: automation
+sleep: never  # runs flows on schedules and from webhooks, with nobody on its page
 homepage: https://www.activepieces.com
 # MIT for the community edition this recipe runs; the enterprise features
 # in the same repository are under a commercial licence. See README.md.

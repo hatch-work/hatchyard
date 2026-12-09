@@ -1,7 +1,7 @@
 recipe: 1
 name: twenty
 version: "2.67.0"
-revision: 1
+revision: 2
 title: Twenty
 summary: A customer relationship manager for contacts, companies and deals, with custom fields, views, tasks, notes and workflows, with its data in Postgres and its job queue in Valkey.
 headline: Keep track of customers, contacts and deals
@@ -9,6 +9,7 @@ search_terms: [Salesforce, HubSpot, crm]
 use_when: Your team wants one shared list of customers, contacts and sales deals, with notes and tasks, kept in your own workspace.
 tags: [crm, sales, contacts, customers, pipeline]
 category: crm
+sleep: never  # its queue worker syncs mail and calendars and runs workflows in the background
 homepage: https://twenty.com
 # AGPL-3.0 for most of it; files marked as enterprise are under a
 # commercial licence and need a paid key. See README.md.
