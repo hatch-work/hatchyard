@@ -476,6 +476,29 @@ the new session's cookie too. Close a setup tab when you are done with it.
 A host per session (`hatchyard-setup-<id>.<domain>`) would remove this, but
 needs a certificate per host; that is later work.
 
+## Sleeping apps
+
+To keep a server's memory for the apps people use, an app nobody visits
+for its sleep time (30 minutes for most apps) is stopped, and the next
+visit starts it again: the visitor sees "Starting <app>…" for a few
+seconds to a minute, and the page opens the app by itself. Nothing has to
+be pressed, so the console has no button for it. The gateway reports the
+app as **sleeping** while it is stopped, with its sleep time and where it
+comes from (its recipe, or always on); the console shows them read-only.
+
+Some apps are always on: websites (category website, cms or web-app),
+apps that work with nobody on their page (they say `sleep: never` in their
+recipe, see [writing-a-recipe.md](writing-a-recipe.md)), apps built from
+source, databases, and apps another app of the stack calls. A shared
+database never sleeps; an app's own database sleeps with its app.
+
+What counts as a visit: any request to the app's addresses except `HEAD`
+and `OPTIONS`. The server's own health checks do not count. An outside
+uptime monitor that sends `GET` does count, and keeps the app awake.
+
+Sleeping is on for servers with a domain; on a server reached by its IP
+address apps are not served, so nothing sleeps.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

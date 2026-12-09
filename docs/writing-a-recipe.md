@@ -184,6 +184,23 @@ One of `http: { port: <port name>, path: /... }`, `tcp: { port: <port name> }` o
 
 Some hosts belong to Hatchyard and no recipe or app may take them: `yard` (the gateway), the platform tools (`gitea`, `jenkins`, `argocd`, `rollouts`, `registry`, `console`), common service names (`www`, `api`, `admin`, `mail`, `auth`, `login`, `sso` and a few more) and anything starting with `hatchyard`. The same goes for recipe names, since an app's name is its default host. At install, Hatchyard also refuses a host another app already serves.
 
+### `sleep`
+Optional. How long the app may go without a visit before Hatchyard stops it to free its memory: a time from `5m` to `24h` (such as `30m` or `2h`), or `never`. The next visit starts it again: the visitor sees a short "Starting <app>…" page that opens the app by itself once it is ready, usually within a minute. Nobody has to press anything.
+
+Leave it out and the app sleeps after `30m`, except where Hatchyard keeps it on by itself:
+
+1. an app with no public port (a database, a cache): no visit could ever wake it;
+2. `sleep:` in the recipe, when it says something;
+3. category `website`, `cms` or `web-app`: websites are always on;
+4. an app whose own database or cache (a `requires` it installs for itself, not a shared one) says `never`;
+5. otherwise `30m`.
+
+A built-from-source app (a template) never sleeps, and neither does an app another app of the same stack calls inside the server, since that call cannot wake it.
+
+Write `sleep: never` when the app works with nobody on its page: it sends mail or reminders on a schedule, runs jobs or workflows, receives webhooks from other services, checks other sites, collects visits for other sites, or syncs with phones and browser extensions that expect it to answer at once. Say why in a comment on the same line, for example `sleep: never  # sends scheduled newsletters`. `hatchyard recipe check` refuses any other value. Changing `sleep:` is a recipe change, so bump `revision`.
+
+How a visit is counted: Traefik counts every request to the app's addresses, and the gateway reads those counts once a minute. `HEAD` and `OPTIONS` requests do not count, and the server's own health checks never pass Traefik, so neither keeps an app awake. An outside uptime monitor that sends `GET` requests does keep it awake; point it at the app with `HEAD`, or set the app to `never`. A stopped app's data stays on its volumes, and backups, upgrades and removal work as usual: the agent starts a sleeping app before it upgrades it, removes it or dumps its database, and skips the hourly dump of an app nobody used since its last good backup.
+
 ### `upgrade`
 `strategy: bluegreen | recreate`. The default is `bluegreen` without volumes and `recreate` with one, because two copies writing one volume can corrupt it. Saying `bluegreen` with a volume also needs `sharedVolume: safe`, your promise that the program tolerates two copies on one volume for a few minutes. `auto: none | patch | minor` says which new revisions apply on their own. `notes` (optional, at most 300 characters) says in plain words what to do before upgrading to this revision, such as taking a backup; the console shows an update with notes as "read before you upgrade".
 
