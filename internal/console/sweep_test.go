@@ -309,7 +309,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 			if rec.Code != want {
 				t.Errorf("signed out %s: status %d, want %d", p, rec.Code, want)
 			}
-		} else if rec.Code != http.StatusNotFound && (rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin") {
+		} else if rec.Code != http.StatusNotFound && (rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/signin")) {
 			t.Errorf("signed out %s: status %d location %q, want a redirect to /signin or 404", p, rec.Code, rec.Header().Get("Location"))
 		}
 		after := dbSnapshot(t, e.store.db)

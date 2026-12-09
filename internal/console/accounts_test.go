@@ -338,8 +338,8 @@ func TestNonAdmin403OnAdminPages(t *testing.T) {
 	}
 	// Signed out: redirected to sign in, not shown anything.
 	anon := e.browser("192.0.2.71")
-	if rec := anon.do("GET", "/admin", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin" {
-		t.Fatalf("anon admin: %d", rec.Code)
+	if rec := anon.do("GET", "/admin", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin?next=%2Fadmin" {
+		t.Fatalf("anon admin: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
 

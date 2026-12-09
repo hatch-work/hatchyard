@@ -3,7 +3,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
     <label for="token">Setup token</label>
-    <input id="token" name="token" type="password" autocomplete="off" required aria-describedby="token-help">
+    <input id="token" name="token" type="password" autocomplete="off" required autofocus aria-describedby="token-help">
     <p class="help" id="token-help">Find it in the console's log. A restart makes a new one.</p>
   </div>
   <input type="hidden" name="email" value="{{.Email}}" autocomplete="username">

@@ -228,7 +228,7 @@ func TestSearchQueryHintLimitAndEscaping(t *testing.T) {
 	}
 	// Signed out, search is the sign-in page.
 	anon := f.e.browser("192.0.2.189")
-	if rec := anon.do("GET", "/search?q=alpha", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin" {
+	if rec := anon.do("GET", "/search?q=alpha", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin?next=%2Fsearch%3Fq%3Dalpha" {
 		t.Errorf("signed out: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 }

@@ -3,12 +3,12 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
     <label for="email">Email</label>
-    <input id="email" name="email" type="email" autocomplete="username" required value="{{.Email}}"{{if .EmailLocked}} readonly{{end}}>
+    <input id="email" name="email" type="email" autocomplete="username" required value="{{.Email}}"{{if .EmailLocked}} readonly{{else}} autofocus{{end}}>
     {{if .EmailLocked}}<p class="help">This invite is for this email only.</p>{{end}}
   </div>
   <div class="field">
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help">
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required{{if .EmailLocked}} autofocus{{end}} aria-describedby="password-help">
     <p class="help" id="password-help">At least 12 characters.</p>
   </div>
   <button type="submit">Create my account</button>

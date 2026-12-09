@@ -933,11 +933,23 @@ func (s *Server) csrfOK(r *http.Request, st *reqState) bool {
 func (s *Server) requireSignedIn(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if stateOf(r).session == nil {
-			http.Redirect(w, r, "/signin", http.StatusSeeOther)
+			http.Redirect(w, r, signInFor(r), http.StatusSeeOther)
 			return
 		}
 		h(w, r)
 	}
+}
+
+// signInFor is the sign-in page for a signed-out request: a page opened
+// with GET is passed on as next, so signing in comes back to it; anything
+// else (a form post whose session ran out) goes to the plain page.
+func signInFor(r *http.Request) string {
+	if r.Method == http.MethodGet {
+		if next := safeNext(r.URL.RequestURI()); next != "" && next != "/" {
+			return "/signin?next=" + url.QueryEscape(next)
+		}
+	}
+	return "/signin"
 }
 
 // requireSession sends a browser that is not signed in to the sign-in page,

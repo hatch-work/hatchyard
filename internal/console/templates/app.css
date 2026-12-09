@@ -827,7 +827,12 @@ a.stack-item:hover { background: var(--muted); }
 .auth { min-height: 100vh; }
 .auth-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100vh; }
 .auth-side { display: flex; flex-direction: column; min-width: 0; }
-.auth-top { display: flex; align-items: center; padding: 1rem 2rem; height: 60px; }
+.auth-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 2rem; height: 60px; }
+.auth-home { color: var(--muted-foreground); font-size: 0.875rem; text-decoration: none; }
+.auth-home:hover { color: var(--foreground); }
+/* The sign-in pages are mostly keyboard work: a solid ring on the button and
+   links, like the sidebar's, where the soft grey ring is hard to see. */
+.auth a:focus-visible, .auth button:focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; box-shadow: none; }
 .auth-box { width: 100%; max-width: 24rem; margin: auto; padding: 2.5rem 2rem; }
 .auth-card h1 { font-size: 1.875rem; margin: 0 0 0.5rem; }
 .auth-card .lead { margin: 0 0 1.5rem; font-size: 0.875rem; }
@@ -1038,6 +1043,7 @@ div.stack-item { color: var(--foreground); }
   .stat { border-left: 0; border-top: 1px solid var(--border); margin: -1px 0 0; }
 }
 @media (max-width: 480px) {
+  .auth-top { padding: 1rem 1.25rem; }
   .auth-box { padding: 1.5rem 1.25rem; }
   .page-actions, .page-actions .btn { width: 100%; }
   .meta { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }

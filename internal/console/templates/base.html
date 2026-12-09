@@ -108,13 +108,13 @@
 </body>{{else}}<body class="auth">
 <div class="auth-split">
 <div class="auth-side">
-  <header class="auth-top">{{template "wordmark"}}</header>
+  <header class="auth-top">{{template "wordmark"}}<a class="auth-home" href="/">Back to the homepage</a></header>
   <div class="auth-box">
   <main class="auth-card" id="main">
     <h1>{{.Title}}</h1>
     {{block "lead" .}}{{end}}
     {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
-    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if .Error}}<p class="error" role="alert" id="form-error">{{.Error}}</p>{{end}}
     {{template "content" .}}
   </main>
   {{block "authfoot" .}}{{end}}

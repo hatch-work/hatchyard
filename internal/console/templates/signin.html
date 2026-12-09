@@ -4,12 +4,12 @@
   {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">
   {{end}}  <div class="field">
     <label for="email">Email</label>
-    <input id="email" name="email" type="email" autocomplete="username" required value="{{.Email}}">
+    <input id="email" name="email" type="email" autocomplete="username" required{{if not .Email}} autofocus{{end}} value="{{.Email}}"{{if .Error}} aria-describedby="form-error"{{end}}>
   </div>
   <div class="field">
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <input id="password" name="password" type="password" autocomplete="current-password" required{{if .Email}} autofocus{{end}}{{if .Error}} aria-describedby="form-error"{{end}}>
   </div>
   <button type="submit">Sign in</button>
 </form>{{end}}
-{{define "authfoot"}}<p class="auth-foot">New here? Ask an admin of this console for an invite link.</p>{{end}}
+{{define "authfoot"}}<p class="auth-foot">Hatchyard is invite only. Ask your team admin for an invite.</p>{{end}}
