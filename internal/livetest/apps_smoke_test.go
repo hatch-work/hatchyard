@@ -263,7 +263,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 	} else {
 		s.step("back it up and restore it, then wait until it is healthy again", func() string {
 			note := backupAndRestore(ctx, s, runner, items)
-			waitWorkloads(ctx, s, hk, app.Namespace, workloads(all, rec, app.Name))
+			waitWorkloads(ctx, s, hk, app.Namespace, appWorkloads(all, rec, app))
 			if len(res.Hosts) > 0 {
 				checkAddress(ctx, s, hc, rec, res.Hosts)
 			}
@@ -611,6 +611,25 @@ func anyData(tree []*recipes.Recipe) bool {
 		}
 	}
 	return false
+}
+
+// appWorkloads are the workloads of an installed app: its own, then
+// those of each dependency it runs itself. A dependency met by a database
+// on the server's shared instance has no workload in the app's namespace.
+func appWorkloads(all map[string]*recipes.Recipe, rec *recipes.Recipe, app gateway.App) []string {
+	shared := map[string]bool{}
+	for _, d := range app.Dependencies {
+		if d.Shared {
+			shared[d.As] = true
+		}
+	}
+	out := []string{app.Name}
+	for _, q := range rec.Requires {
+		if dep, ok := all[q.Recipe]; ok && !shared[q.As] {
+			out = append(out, workloads(all, dep, recipes.DependencyApp(app.Name, q.As))...)
+		}
+	}
+	return out
 }
 
 // workloads are the names of the app's workloads: the app's own, then its
@@ -1041,7 +1060,7 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 		s.fatalf("The upgrade ran, but the record says %s revision %d, not %s revision %d.", a.RecipeVersion, a.RecipeRevision, rec.Version, rec.Revision)
 	}
 	taken := sb.count() - before
-	waitWorkloads(ctx, s, hk, app.Namespace, workloads(all, rec, app.Name))
+	waitWorkloads(ctx, s, hk, app.Namespace, appWorkloads(all, rec, app))
 	if _, err := ph.request(ctx, app.ID, "remove", true); err != nil {
 		s.fatalf("The purge after the upgrade failed: %v", err)
 	}
