@@ -450,7 +450,7 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 		return stepResult{state: "failed", ref: sp.Ref, detail: as.App + " is not in the workspace any more: its record was deleted. Remove this install, then install the stack again."}
 	}
 	if ref.req == "" {
-		if a.State == "running" || a.State == "needs-setup" {
+		if appUp(a.State) {
 			return appRunning(ref, a) // installed by an earlier turn, or by hand
 		}
 		if res, wait := wiresReady(ref, a, apps); wait {
@@ -489,10 +489,10 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 	}
 	// Done, or no longer in the queue's latest requests: the app's own
 	// state says how it went.
-	switch a.State {
-	case "running", "needs-setup":
+	switch {
+	case appUp(a.State):
 		return appRunning(ref, a)
-	case "failed":
+	case a.State == "failed":
 		return appFailed(ref, a.Name, a.Message)
 	}
 	return stepResult{state: "running", ref: sp.Ref, detail: a.Name + " is starting; waiting for it to answer."}
@@ -508,7 +508,7 @@ func wiresReady(ref stackRef, a gateway.App, apps []gateway.App) (stepResult, bo
 			return appFailed(ref, a.Name, "an app it takes a value from is not in the workspace any more; remove this install, then install the stack again"), true
 		}
 		switch src.State {
-		case "running":
+		case "running", "sleeping": // a sleeping app wakes when the value is used
 		case "failed", "removed", "removing", "needs-setup":
 			return appFailed(ref, a.Name, "it takes a value from "+src.Name+", which is "+src.State+"; fix "+src.Name+" first"), true
 		default:

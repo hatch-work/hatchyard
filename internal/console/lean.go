@@ -5,8 +5,11 @@ package console
 // and databases on the server's shared PostgreSQL or MySQL.
 
 import (
+	"regexp"
+	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -15,14 +18,10 @@ import (
 // database and a login of its own on it.
 var sharedEngines = map[string]bool{"postgres": true, "mysql": true}
 
-// depWords says whether a recipe's requires entry is a database on the
-// server's shared instance, and the words the app page and the map use for
-// it.
-func (s *Server) depWords(recipe string, dedicated bool) (bool, string) {
-	return depWordsIn(s.recipes, recipe, dedicated)
-}
-
-// depWordsIn is depWords with the recipes to read titles from.
+// depWordsIn says whether a recipe's requires entry will be a database on
+// the server's shared instance, and in words: what a new install gets, for
+// a template's preview. The app page and the live map read what the
+// gateway recorded instead (appDepRowsOf).
 func depWordsIn(all map[string]*recipes.Recipe, recipe string, dedicated bool) (bool, string) {
 	if !dedicated && sharedEngines[recipe] {
 		return true, "Shared database on this server"
@@ -95,9 +94,78 @@ func sleepingLine(v string) string {
 }
 
 // stateLabel is an app's state as the pages show it.
+// stateLabel is an app's state as the pages' labels show it, capitalised
+// like every label: "Running", "Sleeping", "Needs setup".
 func stateLabel(state string) string {
-	if state == "sleeping" {
-		return "Sleeping"
+	if state == "" {
+		return ""
 	}
-	return state
+	v := strings.ReplaceAll(state, "-", " ")
+	return strings.ToUpper(v[:1]) + v[1:]
+}
+
+// appUp reports whether an app is up as far as the template runner is
+// concerned: running, waiting for its setup, or sleeping (its next visit
+// wakes it).
+func appUp(state string) bool {
+	return state == "running" || state == "sleeping" || state == "needs-setup"
+}
+
+// needsFirstRe is the installer's refusal of a building block whose
+// requirement is missing: "jenkins needs gitea installed first".
+var needsFirstRe = regexp.MustCompile(`\b([a-z][a-z0-9-]{0,39}) needs ([a-z][a-z0-9-]{0,39}) installed first\b`)
+
+// plainRequestMessage puts the installer's "X needs Y installed first.
+// Run: hatchyard add Y" in plain words with titles and no command; other
+// messages stay as they are.
+func plainRequestMessage(msg string) string {
+	m := needsFirstRe.FindStringSubmatch(msg)
+	if m == nil {
+		return msg
+	}
+	block, need := platformTitle(m[1]), platformTitle(m[2])
+	return need + " did not install, so " + block + " was not installed. Open " + need + "'s request to see why, then install " + block + " again."
+}
+
+// appDepRowsOf is how the gateway says each requirement of the app is met,
+// in words; nil when the gateway does not say (an older one).
+func (s *Server) appDepRowsOf(a gateway.App) []appDepRow {
+	var out []appDepRow
+	for _, d := range a.Dependencies {
+		out = append(out, appDepRow{As: d.As, Title: shorten(s.recipeTitle(d.Recipe)), Shared: d.Shared, Words: s.dependencyWords(d)})
+	}
+	return out
+}
+
+// dependencyWords is one recorded requirement in words: "Database on the
+// server's shared PostgreSQL", or "Its own PostgreSQL" with the gateway's
+// reason when it gives one.
+func (s *Server) dependencyWords(d gateway.AppDependency) string {
+	if d.Shared {
+		inst := d.Instance
+		if inst == "" {
+			inst = d.Recipe
+		}
+		return "Database on the server's shared " + shorten(s.recipeTitle(inst))
+	}
+	w := "Its own " + shorten(s.recipeTitle(d.Recipe))
+	if d.Note != "" {
+		w += ". " + shorten(sentence(d.Note))
+	}
+	return w
+}
+
+// sharedInstance is the title of the shared instance an app has a
+// database on ("PostgreSQL"), or "" when it has none.
+func (s *Server) sharedInstance(a gateway.App) string {
+	for _, d := range a.Dependencies {
+		if d.Shared {
+			inst := d.Instance
+			if inst == "" {
+				inst = d.Recipe
+			}
+			return shorten(s.recipeTitle(inst))
+		}
+	}
+	return ""
 }

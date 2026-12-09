@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -60,7 +61,7 @@ func requestRowOf(q gateway.InstallRequest) requestRow {
 		target = q.Recipe
 	}
 	return requestRow{ID: linkableRequestID(q.ID), Action: shorten(q.Action), Bundle: shorten(target), State: shorten(q.State),
-		Progress: shorten(q.Progress), Message: shorten(q.Message), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)}
+		Progress: shorten(q.Progress), Message: shorten(plainRequestMessage(q.Message)), Created: day(q.CreatedAt), Updated: day(q.UpdatedAt)}
 }
 
 // installClient opens the install's sealed key and returns its gateway client.
@@ -236,24 +237,26 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	// What it requires and the workspace lacks goes first, in Deploy's
 	// order. The installer takes requests one at a time, oldest first, so
 	// each is installed before the next starts.
+	var done []string
 	if action == "add" {
-		var done []string
-		for _, b := range s.blocksFirst(bundle, func(b string) bool { return there[b] }) {
+		first := s.blocksFirst(bundle, func(b string) bool { return there[b] })
+		if b, need, have, small := s.tooSmall(r, in, append(first, bundle)); small {
+			msg := fmt.Sprintf("%s needs a server with at least %d CPUs and %d GB of memory. This workspace's server has %d CPUs and %d GB, so nothing was queued. Install it on a workspace with a larger server.",
+				platformTitle(b), need.cpus, need.gb, have.cpus, have.gb)
+			if b != bundle {
+				msg = "Installing " + platformTitle(bundle) + " installs " + platformTitle(b) + " first. " + msg
+			}
+			again(http.StatusConflict, msg)
+			return
+		}
+		for _, b := range first {
 			_, err := c.QueueInstall(ctx, queueInput("add", b, nil, false, st.account.Email))
 			if client.StatusCode(err) == http.StatusConflict {
 				continue // a request for it is already waiting or running
 			}
 			if err != nil {
-				_, msg := queueProblem(err, b)
-				status := client.StatusCode(err)
-				if status == 0 {
-					status = http.StatusBadGateway
-				}
-				already := "Nothing was queued."
-				if len(done) > 0 {
-					already = "Already queued: " + blockNames(done) + ". " + platformTitle(bundle) + " was not queued."
-				}
-				again(status, platformTitle(b)+" could not be queued, and "+platformTitle(bundle)+" needs it first. "+msg+" "+already)
+				status, msg := queueProblem(err, b)
+				again(status, platformTitle(b)+" could not be queued, and "+platformTitle(bundle)+" needs it first. "+msg+" "+alreadyQueued(done, bundle))
 				return
 			}
 			s.audit(st.account.ID, "install_request_queued", "install "+in.ID+" add "+b+" before "+bundle)
@@ -263,6 +266,9 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	req, err := c.QueueInstall(ctx, queueInput(action, bundle, set, purge, st.account.Email))
 	if err != nil {
 		status, msg := queueProblem(err, bundle)
+		if len(done) > 0 {
+			msg += " " + alreadyQueued(done, bundle)
+		}
 		again(status, msg)
 		return
 	}
@@ -273,6 +279,14 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 		return
 	}
 	http.Redirect(w, r, "/installs/"+in.ID+"/requests/"+url.PathEscape(rid), http.StatusSeeOther)
+}
+
+// alreadyQueued says which blocks were queued before bundle was refused.
+func alreadyQueued(done []string, bundle string) string {
+	if len(done) == 0 {
+		return "Nothing was queued."
+	}
+	return "Already queued: " + blockNames(done) + ". " + platformTitle(bundle) + " was not queued."
 }
 
 // queueProblem is the plain sentence for a gateway that refused a request.
@@ -314,7 +328,8 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 		s.render(w, http.StatusOK, "request", p)
 		return
 	}
-	for _, q := range reqs[:min(len(reqs), maxRequestScan)] {
+	reqs = reqs[:min(len(reqs), maxRequestScan)]
+	for _, q := range reqs {
 		if q.ID != rid {
 			continue
 		}
@@ -332,11 +347,15 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 			if seen.IsZero() {
 				seen = q.CreatedAt
 			}
-			if s.now().Sub(seen) > agentQuiet {
-				if q.State == "running" {
-					rr.Hint = "The agent on the box stopped reporting on this request. Check it with: journalctl -u hatchyard-agent"
-				} else {
-					rr.Hint = "No agent has picked this up yet. On the box, run: sudo hatchyard agent install"
+			quiet := s.now().Sub(seen) > agentQuiet
+			switch {
+			case q.State == "running" && quiet:
+				rr.Hint = "The agent on the box stopped reporting on this request. Check it with: journalctl -u hatchyard-agent"
+			case quiet && !s.agentAlive(reqs):
+				rr.Hint = "No agent has picked this up yet. On the box, run: sudo hatchyard agent install"
+			default:
+				if ahead, ok := requestAhead(reqs, q); ok && q.State == "pending" {
+					rr.Hint = "Waiting for " + ahead + " to finish installing first."
 				}
 			}
 		}
@@ -345,6 +364,49 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 		return
 	}
 	notFound()
+}
+
+// agentAlive reports whether any request shows the agent at work within
+// agentQuiet: a heartbeat, a start, or a request it finished.
+func (s *Server) agentAlive(reqs []gateway.InstallRequest) bool {
+	for _, q := range reqs {
+		at := q.HeartbeatAt
+		if q.StartedAt.After(at) {
+			at = q.StartedAt
+		}
+		if (q.State == "done" || q.State == "failed") && q.UpdatedAt.After(at) {
+			at = q.UpdatedAt
+		}
+		if !at.IsZero() && s.now().Sub(at) <= agentQuiet {
+			return true
+		}
+	}
+	return false
+}
+
+// requestAhead names what an earlier request, waiting or running, is
+// installing: the installer takes them one at a time, oldest first, so q
+// waits for it.
+func requestAhead(reqs []gateway.InstallRequest, q gateway.InstallRequest) (string, bool) {
+	var ahead *gateway.InstallRequest
+	for i := range reqs {
+		e := &reqs[i]
+		if e.ID == q.ID || (e.State != "pending" && e.State != "running") || !e.CreatedAt.Before(q.CreatedAt) {
+			continue
+		}
+		// The one being worked on first, else the newest before q.
+		if ahead == nil || (e.State == "running" && ahead.State != "running") ||
+			(e.State == ahead.State && e.CreatedAt.After(ahead.CreatedAt)) {
+			ahead = e
+		}
+	}
+	if ahead == nil {
+		return "", false
+	}
+	if ahead.Kind == "recipe" {
+		return "another app", true
+	}
+	return platformTitle(ahead.Bundle), true
 }
 
 // queueInput is the request the console queues. requested_by names the

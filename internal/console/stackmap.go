@@ -1007,9 +1007,15 @@ func (s *Server) mapApp(r *http.Request, in *Install, a gateway.App) mapAppIn {
 		for _, h := range rec.Hosts {
 			out.Prefixes = append(out.Prefixes, h.Prefix)
 		}
+		// Shared or its own only as the gateway recorded it; an older
+		// gateway says nothing, and neither does the map.
+		recorded := map[string]appDepRow{}
+		for _, d := range s.appDepRowsOf(a) {
+			recorded[d.As] = d
+		}
 		for _, q := range rec.Requires {
-			shared, words := s.depWords(q.Recipe, q.Dedicated)
-			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe), Shared: shared, Words: words})
+			d := recorded[q.As]
+			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe), Shared: d.Shared, Words: d.Words})
 		}
 		if b := rec.Source.Build; b != nil {
 			out.BuildRepo = repoOf(b.Git)

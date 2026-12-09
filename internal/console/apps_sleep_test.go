@@ -104,25 +104,6 @@ func TestOldGatewayShowsNothingAboutSleep(t *testing.T) {
 	}
 }
 
-// The app page says whether each database the app's recipe brings is a
-// database on the server's shared one or its own.
-func TestAppPageDatabaseLine(t *testing.T) {
-	f := newAppTeam(t)
-	_, path := sleepyApp(t, f, "stats")
-	body := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "<dt>PostgreSQL</dt><dd>Shared database on this server</dd>") {
-		t.Errorf("no shared database line: %s", body)
-	}
-	rec := *f.e.srv.recipes["umami"]
-	rec.Requires = append(rec.Requires[:0:0], rec.Requires...)
-	rec.Requires[0].Dedicated = true
-	f.e.srv.recipes["umami"] = &rec
-	body = f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "<dt>PostgreSQL</dt><dd>Its own database</dd>") || strings.Contains(body, "Shared database") {
-		t.Error("no own database line for a dedicated one")
-	}
-}
-
 func TestDepWords(t *testing.T) {
 	e := newInstallEnv(t)
 	for _, c := range []struct {
@@ -138,7 +119,7 @@ func TestDepWords(t *testing.T) {
 		{"valkey", false, false, "Its own database"},
 		{"ghost", false, false, "Its own Ghost"},
 	} {
-		shared, words := e.srv.depWords(c.recipe, c.dedicated)
+		shared, words := depWordsIn(e.srv.recipes, c.recipe, c.dedicated)
 		if shared != c.shared || words != c.words {
 			t.Errorf("%s dedicated=%v: %v %q", c.recipe, c.dedicated, shared, words)
 		}
@@ -204,16 +185,6 @@ func TestStackMapSharedDeps(t *testing.T) {
 				t.Errorf("%s says %q", n.Name, bad)
 			}
 		}
-	}
-}
-
-// The map page reads shared or own from the app's recipe.
-func TestStackMapPageSharedDep(t *testing.T) {
-	f := newAppTeam(t)
-	sleepyApp(t, f, "stats")
-	body := f.admin.do("GET", "/installs/"+f.adminIn+"/map", nil).Body.String()
-	if !strings.Contains(body, "shared on this server") || !strings.Contains(body, "Shared database on this server") {
-		t.Error("the map does not say the database is shared")
 	}
 }
 

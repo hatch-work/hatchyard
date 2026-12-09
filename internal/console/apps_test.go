@@ -173,7 +173,7 @@ func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 	list := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String()
 	over := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
 	for _, b := range []string{list, over} {
-		if !strings.Contains(b, "/installs/"+f.adminIn+"/apps/"+appID) || !strings.Contains(b, "running") {
+		if !strings.Contains(b, "/installs/"+f.adminIn+"/apps/"+appID) || !strings.Contains(b, ">Running<") {
 			t.Errorf("the app is not linked: %s", b)
 		}
 	}

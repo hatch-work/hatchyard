@@ -117,23 +117,32 @@ func (s *Server) blocksProblem(r *http.Request, in *Install, blocks []string) st
 	if !s.canAddBlocks(r) {
 		return "This template needs " + blockNames(blocks) + ", which this workspace does not have yet. Deploy installs them first, and only admins and developers of your team can install building blocks. Ask one of them to deploy it."
 	}
-	slug, err := s.store.OrderSizeOf(member(r).TeamID, in.ID)
-	if err != nil {
-		return ""
-	}
-	have, ok := parseSizeSlug(slug)
-	if !ok {
-		return ""
-	}
-	for _, b := range blocks {
-		need, ok := blockNeeds[b]
-		if !ok || (have.cpus >= need.cpus && have.gb >= need.gb) {
-			continue
-		}
+	if b, need, have, small := s.tooSmall(r, in, blocks); small {
 		return fmt.Sprintf("This template needs %s, which needs a server with at least %d CPUs and %d GB of memory. This workspace's server has %d CPUs and %d GB, so nothing was started. Deploy the template on a workspace with a larger server.",
 			platformTitle(b), need.cpus, need.gb, have.cpus, have.gb)
 	}
 	return ""
+}
+
+// tooSmall finds the first block the workspace's server is too small for,
+// with the size it needs and the size the server has. Only a server the
+// console ordered has a size it knows; any other is never too small.
+func (s *Server) tooSmall(r *http.Request, in *Install, blocks []string) (string, serverSize, serverSize, bool) {
+	slug, err := s.store.OrderSizeOf(member(r).TeamID, in.ID)
+	if err != nil {
+		return "", serverSize{}, serverSize{}, false
+	}
+	have, ok := parseSizeSlug(slug)
+	if !ok {
+		return "", serverSize{}, serverSize{}, false
+	}
+	for _, b := range blocks {
+		need, ok := blockNeeds[b]
+		if ok && (have.cpus < need.cpus || have.gb < need.gb) {
+			return b, need, have, true
+		}
+	}
+	return "", serverSize{}, serverSize{}, false
 }
 
 // blocksFirst are the building blocks the Platform section installs before
@@ -206,7 +215,7 @@ func (s *Server) stepBlock(ctx context.Context, ops templateOps, p *templates.Pl
 	q, found := requestOf(reqs, sp.Ref)
 	switch {
 	case found && q.State == "failed":
-		why := lastLine(q.Message)
+		why := plainRequestMessage(lastLine(q.Message))
 		if why == "" {
 			why = "the installer gave no reason"
 		}

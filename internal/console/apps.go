@@ -163,14 +163,19 @@ type appRow struct {
 	// not report sleep. Waking is automatic: nobody wakes an app by hand.
 	SleepLine string
 	Sleep     string
-	// Deps are what the app's recipe brings along: each database shared
-	// on the server or its own.
-	Deps []appDepRow
+	// Deps are how the gateway says each requirement of the app is met: a
+	// database on the server's shared instance or its own. Empty when the
+	// gateway does not say (an older one). SharedDB is the title of the
+	// shared instance it has a database on, if any: removing the app keeps
+	// that database until its data is deleted.
+	Deps     []appDepRow
+	SharedDB string
 }
 
-// appDepRow is one thing an app's recipe brings along, in words.
+// appDepRow is one requirement of an app as the gateway recorded it.
 type appDepRow struct {
-	Title, Words string
+	As, Title, Words string
+	Shared           bool
 }
 
 type settingRow struct {
@@ -382,6 +387,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		row.NotInCatalog = true
 	}
 	row.Sleep = sleepSetting(a.Sleep)
+	row.Deps, row.SharedDB = s.appDepRowsOf(a), s.sharedInstance(a)
 	if a.State == "sleeping" {
 		row.SleepLine = sleepingLine(a.Sleep)
 	}
@@ -404,10 +410,6 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	rec, known := s.recipes[a.Recipe]
 	if known {
 		row.ManualSetup = rec.Bootstrap != nil && rec.Bootstrap.Manual
-		for _, q := range rec.Requires {
-			_, words := s.depWords(q.Recipe, q.Dedicated)
-			row.Deps = append(row.Deps, appDepRow{Title: shorten(s.recipeTitle(q.Recipe)), Words: words})
-		}
 		if sz, ok := rec.Sizes[a.Size]; ok {
 			row.SizeNote = cpuText(sz.CPU) + ", " + quantityText(sz.Memory) + " memory"
 			if sz.Storage != "" {

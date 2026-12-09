@@ -111,7 +111,7 @@
   </section>
   {{if $.CanDeploy}}<section class="card card-danger">
     <h2>Remove</h2>
-    {{if ne .State "removed"}}<p>Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.</p>
+    {{if ne .State "removed"}}<p>Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.{{with .SharedDB}} Removing keeps its database on the server's shared {{.}}, with its login locked; its database is kept until you delete its data.{{end}}</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label class="check"><input type="checkbox" name="purge" value="1"> Delete its data now too</label>
@@ -121,7 +121,7 @@
         <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
       </div>
       <button type="submit" name="action" value="remove" class="btn-danger">Remove</button>
-    </form>{{else if .DataKept}}<p>The app is removed and its data is kept for 7 days. Install it again to bring it back.</p>
+    </form>{{else if .DataKept}}<p>{{if .SharedDB}}The app is removed; its database is kept until you delete its data.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="purge" value="1">
