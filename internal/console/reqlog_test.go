@@ -118,7 +118,7 @@ func TestPanicGivesReference(t *testing.T) {
 	}
 	l := errs[0]
 	stack, _ := l["stack"].(string)
-	if l["request_id"] != id || l["path"] != "/boom" || !strings.Contains(stack, "goroutine") || !strings.Contains(stack, "reqlog_test.go") {
+	if l["request_id"] != id || l["path"] != "/boom" || !strings.Contains(stack, "goroutine") || !strings.Contains(stack, "TestPanicGivesReference") {
 		t.Fatalf("Error line %v", l)
 	}
 	if got, _ := l["err"].(string); !strings.Contains(got, "database is locked") || strings.Contains(got, "someone@example.com") {
