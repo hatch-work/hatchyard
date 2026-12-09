@@ -1997,3 +1997,20 @@ div.stack-item { color: var(--foreground); }
 
 /* Avatar photo upload, under the style and colour form on the account page. */
 .avatar-photo-form { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
+
+/* Health page: each server's recent log lines and the reference search. */
+.health-sub { font-size: 0.9375rem; font-weight: 600; margin: 1.25rem 0 0.5rem; }
+.health-logs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.health-logs-head .health-sub { margin: 0; }
+.health-logs-head a { font-size: 0.875rem; white-space: nowrap; }
+.health-log td { vertical-align: top; }
+.health-level { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.75rem; }
+.health-recipe, .health-err { display: block; color: var(--muted-foreground); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.health-err { font-family: var(--font-mono); font-size: 0.75rem; }
+.health-ref { font-size: 0.75rem; white-space: nowrap; }
+.health-find { display: flex; align-items: end; gap: 0.75rem; max-width: 32rem; }
+.health-find .field { flex: 1; }
+.health-find .field > label { font-size: 0.75rem; color: var(--muted-foreground); }
+.health-find input { font-family: var(--font-mono); }
+.health-find button { height: 2.25rem; }
+@media (max-width: 560px) { .health-find { flex-direction: column; align-items: stretch; } }

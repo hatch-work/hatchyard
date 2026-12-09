@@ -70,6 +70,12 @@ type healthReport struct {
 	// NamesDomain is the domain when they are on. Both empty: not set up.
 	NamesOff    string
 	NamesDomain string
+	// Warn is true when each server's log list includes warnings.
+	Warn bool
+	// Find is the reference search, when a valid reference was asked;
+	// FindError the plain words when the one asked was not valid.
+	Find      *refSearch
+	FindError string
 }
 
 // gatewayRow is an install whose gateway the console could not read.
@@ -114,6 +120,11 @@ type serverProblems struct {
 	// false, Note says why there is no list.
 	Reported bool
 	Note     string
+	// Logs are the gateway's recent errors (and warnings with ?warn=1),
+	// newest first, when LogsRead; LogsNote says why not otherwise.
+	Logs     []logRow
+	LogsRead bool
+	LogsNote string
 }
 
 // problemRow is one problem as the Health page draws it.
@@ -249,7 +260,9 @@ func (s *Server) requireSiteAdmin(h http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
-	rep := s.healthReport(r.Context(), s.now(), s.healthDeadline)
+	lq, findErr := healthLogQueryOf(r)
+	rep := s.healthReportLogs(r.Context(), s.now(), s.healthDeadline, lq)
+	rep.FindError = findErr
 	// An app's page is limited to its team: a site admin of another team
 	// would get "Page not found", so their rows name the app as text.
 	for i := range rep.Servers {
@@ -263,8 +276,22 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 		for j := range sp.Cleared {
 			sp.Cleared[j].Link = ""
 		}
+		for j := range sp.Logs {
+			sp.Logs[j].Link = ""
+		}
 	}
-	s.render(w, http.StatusOK, "health", page{Title: "Health", Account: st.account, CSRF: st.session.CSRF, Health: &rep})
+	if rep.Find != nil {
+		for j := range rep.Find.Lines {
+			if st.member == nil || st.member.TeamID != rep.Find.Lines[j].teamID {
+				rep.Find.Lines[j].Link = ""
+			}
+		}
+	}
+	status := http.StatusOK
+	if findErr != "" {
+		status = http.StatusBadRequest
+	}
+	s.render(w, status, "health", page{Title: "Health", Account: st.account, CSRF: st.session.CSRF, Health: &rep})
 }
 
 // healthReport gathers the page: orders from the database, failed install
@@ -272,9 +299,15 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 // once, each for at most healthTimeout, all within deadline), and the recent
 // errors.
 func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.Duration) healthReport {
+	return s.healthReportLogs(ctx, now, deadline, healthLogQuery{})
+}
+
+// healthReportLogs is healthReport that also reads each gateway's recent
+// log as lq asks; the zero healthLogQuery reads none.
+func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline time.Duration, lq healthLogQuery) healthReport {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOffText(), NamesDomain: s.workspaceDomain()}
+	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOffText(), NamesDomain: s.workspaceDomain(), Warn: lq.warn}
 	// ordered are the console install ids of hosted workspaces: those
 	// with an order that is not deleted.
 	ordered := map[string]bool{}
@@ -322,7 +355,7 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 				return
 			}
 			defer func() { <-sem }()
-			answers[i] = s.healthGateway(ctx, &ai.Install, now, due[i])
+			answers[i] = s.healthGateway(ctx, &ai.Install, now, due[i], lq)
 		}()
 	}
 	wg.Wait()
@@ -330,10 +363,13 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 	s.health.mu.Lock()
 	for i, ai := range installs {
 		a := answers[i]
-		sp := serverProblems{id: ai.ID, installID: ai.InstallID, teamID: ai.TeamID, Name: ai.Name, Email: ai.Email, Reported: a.reported, Note: a.problemsNote}
+		sp := serverProblems{id: ai.ID, installID: ai.InstallID, teamID: ai.TeamID, Name: ai.Name, Email: ai.Email, Reported: a.reported, Note: a.problemsNote,
+			LogsRead: a.logsRead, LogsNote: a.logsNote}
 		if a.problem != "" {
 			sp.Note = problemsUnreachable
+			sp.LogsNote = logsUnreachable
 		}
+		sp.Logs = serverLogRows(a.logs, &ai.Install, lq.warn, now)
 		for _, p := range a.problems {
 			row := problemRowOf(p, ai.ID, now)
 			if p.ClearedAt == nil {
@@ -376,6 +412,9 @@ func (s *Server) healthReport(ctx context.Context, now time.Time, deadline time.
 	}
 	s.health.mu.Unlock()
 
+	if lq.ref != "" {
+		rep.Find = findRef(lq.ref, installs, answers, now)
+	}
 	for _, rec := range obs.Recent() {
 		rec.Message = obs.HidePII(rec.Message)
 		rec.Attrs = nil // attrs may hold error text; the page shows the message and trace ID only
@@ -397,6 +436,11 @@ type gatewayAnswer struct {
 	// noBackups when they were not set up.
 	backupsChecked bool
 	noBackups      bool
+	// logs are its recent log lines when logsRead is true; logsNote says
+	// why not otherwise. Empty when the report asked for no log.
+	logs     []model.LogEntry
+	logsRead bool
+	logsNote string
 }
 
 // problemNotInTime is a gateway the report's deadline ran out on.
@@ -406,7 +450,7 @@ const problemNotInTime = "Did not answer in time."
 // failures of the last day, or a plain reason it could not be read, and its
 // health check's problems. With checkBackups it also asks whether its
 // backups are set up.
-func (s *Server) healthGateway(report context.Context, in *Install, now time.Time, checkBackups bool) (out gatewayAnswer) {
+func (s *Server) healthGateway(report context.Context, in *Install, now time.Time, checkBackups bool, lq healthLogQuery) (out gatewayAnswer) {
 	c, ok := s.installClient(in)
 	if !ok {
 		out.problem = "The stored operator key could not be opened."
@@ -462,6 +506,9 @@ func (s *Server) healthGateway(report context.Context, in *Install, now time.Tim
 		if st, err := c.BackupStatus(all); err == nil {
 			out.backupsChecked, out.noBackups = true, !st.Configured
 		}
+	}
+	if lq.level != "" {
+		out.logs, out.logsRead, out.logsNote = readGatewayLog(all, c, lq)
 	}
 	return out
 }

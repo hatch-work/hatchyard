@@ -90,6 +90,13 @@ type fakeGateway struct {
 	problems       []gateway.Problem
 	problemsStatus int
 	noProblems     bool
+	// logs is GET /api/logs/recent (newest first); logsStatus, when set,
+	// is the status it answers instead, noLogs leaves the route out, and
+	// logQueries are the level=..&limit=.. each request asked.
+	logs       []gateway.LogEntry
+	logsStatus int
+	noLogs     bool
+	logQueries []string
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -178,6 +185,28 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		out := g.problems
 		if out == nil {
 			out = []gateway.Problem{}
+		}
+		writeJSON(w, out)
+	}))
+	mux.HandleFunc("GET /api/logs/recent", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.noLogs {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		g.logQueries = append(g.logQueries, "level="+q.Get("level")+"&limit="+q.Get("limit"))
+		if g.logsStatus != 0 {
+			w.WriteHeader(g.logsStatus)
+			json.NewEncoder(w).Encode(map[string]string{"error": "the log is not available"})
+			return
+		}
+		out := []gateway.LogEntry{}
+		for _, e := range g.logs {
+			if q.Get("level") == "warn" || e.Level == "error" {
+				out = append(out, e)
+			}
 		}
 		writeJSON(w, out)
 	}))

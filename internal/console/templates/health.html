@@ -2,7 +2,33 @@
 {{define "health-ok"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>{{end}}
 {{define "health-alert"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.3 3.9 2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>{{end}}
 {{define "health-state"}}{{if eq .N 0}}<span class="health-state health-ok">{{template "health-ok"}}None</span>{{else}}<span class="health-state health-bad">{{template "health-alert"}}{{healthCount .N .Word}}</span>{{end}}{{end}}
+{{define "log-table"}}<div class="table-wrap"><table class="health-log">
+    <tr>{{if .Server}}<th>Server</th>{{end}}<th>When</th><th>Kind</th><th>App</th><th>What happened</th><th>Reference</th></tr>
+    {{range .Rows}}<tr>{{if $.Server}}<td><strong>{{.Server}}</strong></td>{{end}}<td class="health-when">{{.When}}{{if .Warning}} <span class="health-level">warning</span>{{end}}</td><td>{{.Kind}}</td><td>{{if .Link}}<a href="{{.Link}}">{{.App}}</a>{{else}}{{.App}}{{end}}{{if .Recipe}}<span class="health-recipe">{{.Recipe}}</span>{{end}}</td><td>{{.Msg}}{{if .Err}}<span class="health-err">{{.Err}}</span>{{end}}</td><td>{{if .Ref}}<code class="health-ref">{{.Ref}}</code>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{end}}
 {{define "content"}}{{with .Health}}<p class="hint">What needs a look across every account on this console. The console checks again every 5 minutes, and sends an alert when a problem here lasts 15 minutes.</p>
+<section class="card">
+  <div class="card-head"><div><h2>Find a reference</h2><p class="card-sub">A reference is the 16-character request id on an error page or in a log line. This finds it in every server's recent log and in the console's own.</p></div></div>
+  <form class="health-find" method="get" action="/admin/health" role="search">
+    <div class="field"><label for="find-ref">Reference</label>
+      <input id="find-ref" type="text" name="ref" maxlength="64" autocomplete="off" spellcheck="false" placeholder="0123456789abcdef"{{with .Find}} value="{{.Ref}}"{{end}}></div>
+    {{if .Warn}}<input type="hidden" name="warn" value="1">{{end}}
+    <button type="submit" class="secondary">Find</button>
+  </form>
+  {{if .FindError}}<p class="error" role="alert">{{.FindError}}</p>{{end}}
+  {{with .Find}}
+  <h3 class="health-sub">On the servers</h3>
+  {{if .Lines}}{{template "log-table" .Table}}{{else}}<p class="hint">No server's recent log has this reference.</p>{{end}}
+  {{if .Unread}}<p class="hint">Could not search the log of {{range $i, $n := .Unread}}{{if $i}}, {{end}}{{$n}}{{end}}: see each server below.</p>{{end}}
+  <h3 class="health-sub">On the console</h3>
+  {{if .Console}}<div class="table-wrap"><table class="health-log">
+    <tr><th>When</th><th>Part</th><th>What happened</th></tr>
+    {{range .Console}}<tr><td class="health-when">{{.When}}{{if .Warning}} <span class="health-level">warning</span>{{end}}</td><td>{{.Part}}</td><td>{{.Msg}}{{if .Err}}<span class="health-err">{{.Err}}</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">None of the console's recent warnings and errors has this reference. The console keeps only its last 1000 since it started; for older lines, see the console's server log.</p>{{end}}
+  {{end}}
+</section>
 <section class="card">
   <div class="card-head"><div><h2>Servers stuck while being set up</h2><p class="card-sub">Ordered servers still being created, started or installed more than 30 minutes after the order.</p></div>
     {{template "health-state" (healthStat (len .StuckOrders) "stuck")}}</div>
@@ -66,6 +92,11 @@
       {{end}}
     </table></div>
   </details>{{end}}{{end}}
+  <div class="health-logs-head"><h3 class="health-sub">{{if $.Health.Warn}}Recent errors and warnings{{else}}Recent errors{{end}}</h3>
+    {{if $.Health.Warn}}<a href="/admin/health">Errors only</a>{{else}}<a href="/admin/health?warn=1">Include warnings</a>{{end}}</div>
+  {{if not .LogsRead}}<p class="hint">{{.LogsNote}}</p>
+  {{else if .Logs}}{{template "log-table" .LogTable}}
+  {{else}}<p class="hint">No {{if $.Health.Warn}}errors or warnings{{else}}errors{{end}} in the server's recent log.</p>{{end}}
 </section>
 {{end}}<section class="card">
   <div class="card-head"><div><h2>Workspace names</h2><p class="card-sub">Whether each ordered workspace gets its own name under your domain.</p></div></div>
