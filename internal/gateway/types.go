@@ -55,6 +55,7 @@ type (
 	AppInput          = model.AppInput
 	AppWire           = model.AppWire
 	AppPeer           = model.AppPeer
+	AppDependency     = model.AppDependency
 	AppHostsInput     = model.AppHostsInput
 	AppSecrets        = model.AppSecrets
 	AppStatus         = model.AppStatus

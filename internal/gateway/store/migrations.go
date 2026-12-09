@@ -229,4 +229,11 @@ ALTER TABLE install_requests ADD COLUMN recipe_sha256 TEXT NOT NULL DEFAULT '';
 -- Set when the app is recorded and never changed.
 ALTER TABLE apps ADD COLUMN wires_json TEXT NOT NULL DEFAULT '[]';
 `,
+	`
+-- How each recipe the app requires is met (model.AppDependency): a
+-- database on the server's shared instance, or an instance of the app's
+-- own. Set when the app is recorded and never changed; '[]' (every app
+-- recorded before) means an instance of its own for each.
+ALTER TABLE apps ADD COLUMN deps_json TEXT NOT NULL DEFAULT '[]';
+`,
 }

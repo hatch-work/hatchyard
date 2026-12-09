@@ -209,7 +209,7 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
-		ExtraHosts: extra, Wires: wires,
+		ExtraHosts: extra, Wires: wires, Dependencies: g.decideDependencies(r),
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
@@ -313,6 +313,7 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 	}
 	for i := range apps {
 		g.markWithdrawn(&apps[i])
+		g.fillDependencies(&apps[i])
 	}
 	g.withPeers(apps, slices.Clone(apps))
 	return apps, nil
@@ -331,6 +332,7 @@ func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
 		return a, err
 	}
 	g.markWithdrawn(&a)
+	g.fillDependencies(&a)
 	return g.peered(a)
 }
 
@@ -344,6 +346,7 @@ func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
 		return a, err
 	}
 	g.markWithdrawn(&a)
+	g.fillDependencies(&a)
 	return g.peered(a)
 }
 

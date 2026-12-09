@@ -351,6 +351,12 @@ type App struct {
 	// reach its main port inside the cluster. The gateway works them out
 	// from the other apps' wires; nobody sets them.
 	ReachedBy []AppPeer `json:"reached_by,omitempty"`
+	// Dependencies are the recipes the app's recipe requires, in recipe
+	// order, each with how it is met (shared or an instance of its own).
+	// The gateway keeps what it decided at install; an app recorded
+	// before shared databases existed, or a requirement a later revision
+	// added, has an instance of its own (Shared false).
+	Dependencies []AppDependency `json:"dependencies,omitempty"`
 }
 
 // AppWire is one value an app takes from another app on the same stack.
@@ -367,6 +373,24 @@ type AppWire struct {
 	// Port is the giving app's main port, which this app may reach; the
 	// gateway fills it in on every answer.
 	Port int `json:"port,omitempty"`
+}
+
+// AppDependency is one recipe the app requires, and how it is met: a
+// database of the app's own on the server's shared instance (Shared, with
+// Instance "postgres" or "mysql"), or an instance of the app's own in its
+// namespace. The gateway decides when it records the app and keeps the
+// decision: an app never moves between the two by itself.
+type AppDependency struct {
+	// As is the requirement's name in the recipe (requires[].as).
+	As string `json:"as"`
+	// Recipe is the recipe required.
+	Recipe string `json:"recipe"`
+	// Shared says the app has a database on the shared Instance.
+	Shared   bool   `json:"shared"`
+	Instance string `json:"instance,omitempty"`
+	// Note says in plain words why a database is not shared, when it is
+	// one Hatchyard could share.
+	Note string `json:"note,omitempty"`
 }
 
 // AppPeer is another app allowed to reach this app's Port.
