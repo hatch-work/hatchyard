@@ -144,6 +144,10 @@ type Runner struct {
 	// Settings keeps the target, key and stack id between runs, off the
 	// cluster; nil means the root-only file DefaultSettingsFile.
 	Settings Settings
+	// Before, when set, runs before each item of a scheduled round, with
+	// the item's last good backup. It may make the item ready (start a
+	// sleeping app), or skip it this round: its status stays as it was.
+	Before func(ctx context.Context, it Item, lastGood time.Time) (skip bool)
 
 	target Target
 	key    string

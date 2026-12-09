@@ -197,6 +197,8 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 		// Back the app up before an upgrade or remove.
 		eng.Snapshots = engineSnapshots{dir: a.dir, log: func(s string) { fmt.Fprintln(io.Stdout, s) }}
 	}
+	// A sleeping app is started first (agent_sleep.go).
+	_ = a.wakeForRequest(ctx, req, func(s string) { fmt.Fprintln(io.Stdout, s) })
 	var res engine.Result
 	if req.Kind == "template" {
 		res, err = runner.RunTemplate(ctx, req)

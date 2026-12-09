@@ -65,6 +65,7 @@ func (a *agent) maybeBackup(ctx context.Context) {
 		a.logf(ctx, slog.LevelError, "backups: %s", a.scrub(sentence(err)))
 		return
 	}
+	env.sleepAwareRound(log) // sleeping apps (agent_sleep.go)
 	failed := env.runner.Scheduled(ctx, items, &st, env.sched, env.now)
 	env.save(ctx, st, log)
 	if failed > 0 {
@@ -118,8 +119,11 @@ func (a *agent) runBackupRequest(ctx context.Context, io IO, req gateway.Install
 		return err
 	}
 	if req.Action == "restore" {
+		// A database is put back through the running database.
+		env.wakeItemApp(ctx, req.Set["item"], log)
 		return env.restore(ctx, req.Set["item"], req.Set["snapshot"], backup.Source{}, log)
 	}
+	env.sleepAwareRound(log) // a sleeping app is started for its dump
 	return env.backupNow(ctx, req.Set["item"], false, log)
 }
 

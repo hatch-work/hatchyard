@@ -341,6 +341,11 @@ func (e *backupEnv) backupNow(ctx context.Context, id string, accept bool, log f
 	backup.Sync(&st, all)
 	failed := 0
 	for _, it := range items {
+		// A backup asked for now is never skipped: Before may only
+		// start a sleeping app first.
+		if e.runner.Before != nil {
+			e.runner.Before(ctx, it, time.Time{})
+		}
 		log("Backing up " + it.Title + "…")
 		snap, err := e.runner.Backup(ctx, it, "manual")
 		if err := backup.Record(&st, it.ID, snap, err, e.now(), accept); err != nil {

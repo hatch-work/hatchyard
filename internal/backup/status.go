@@ -198,6 +198,15 @@ func (r *Runner) Scheduled(ctx context.Context, items []Item, st *model.BackupSt
 		if ctx.Err() != nil {
 			return failed
 		}
+		if r.Before != nil {
+			var lastGood time.Time
+			if s := find(st, it.ID); s != nil {
+				lastGood = s.LastGood
+			}
+			if r.Before(ctx, it, lastGood) {
+				continue
+			}
+		}
 		r.logf("Backing up %s…", it.Title)
 		snap, err := r.Backup(ctx, it, "scheduled")
 		if err := Record(st, it.ID, snap, err, now(), false); err != nil {
