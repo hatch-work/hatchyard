@@ -141,7 +141,7 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 <style>body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#1c1c1c;background:#fafaf7}main{max-width:32rem;margin:20vh auto;padding:0 1.5rem}h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:0;color:#555}</style>
 </head><body><main>
 <h1>Starting ` + name + `…</h1>
-<p>Nobody had used it for a while, so it was resting. It is starting now; this page opens it by itself in a few seconds.</p>
+<p>This page opens it by itself in a few seconds.</p>
 </main></body></html>
 `))
 }
