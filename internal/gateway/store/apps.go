@@ -198,6 +198,21 @@ func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, 
 	return a, err
 }
 
+// ClearAppDependencies records that an app runs every recipe it requires
+// as an instance of its own, as for an app recorded before shared
+// databases existed. The decision is otherwise never changed after the app
+// is recorded; this mirrors an app an older Hatchyard recorded.
+func (s *Store) ClearAppDependencies(id string) error {
+	res, err := s.db.Exec(`UPDATE apps SET deps_json = '[]' WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // DeleteApp removes an app record and every secret kept under it.
 func (s *Store) DeleteApp(id string) error {
 	tx, err := s.db.Begin()

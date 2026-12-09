@@ -306,7 +306,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 		s.skip("install the previous released revision and upgrade it to this one", why)
 	} else {
 		s.step(fmt.Sprintf("install the previous released revision (%s, released in %s) and upgrade it to %s revision %d", why, from, rec.Version, rec.Revision), func() string {
-			return upgradeFromPrevious(ctx, s, hk, kube, sb, work, rec, all, prev)
+			return upgradeFromPrevious(ctx, s, hk, kube, sb, work, rec, all, prev, from)
 		})
 	}
 }
@@ -1001,13 +1001,21 @@ func backupAndRestore(ctx context.Context, s *smoke, runner *backup.Runner, item
 	return strings.Join(notes, "; ")
 }
 
+// releasesBeforeSharedDatabases are the releases whose gateway gave every
+// app an instance of its own of each database it requires.
+var releasesBeforeSharedDatabases = []string{"v0.1.0", "v0.2.0"}
+
+func prevBeforeSharedDatabases(tag string) bool {
+	return slices.Contains(releasesBeforeSharedDatabases, tag)
+}
+
 // upgradeFromPrevious installs the previous revision with a gateway and
 // engine that carry it, then restarts both with this revision built in and
 // upgrades the app to it through the gateway's upgrade, as a box does once
 // its hatchyard carries the new recipe. A released revision that does not
 // install is a fact of the past: when its install ends in the gateway's
 // failed state, the upgrade must fix it (previousInstall).
-func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube kubernetes.Interface, sb *smokeSnapshots, work string, rec *recipes.Recipe, all map[string]*recipes.Recipe, prevFS fs.FS) string {
+func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube kubernetes.Interface, sb *smokeSnapshots, work string, rec *recipes.Recipe, all map[string]*recipes.Recipe, prevFS fs.FS, relTag string) string {
 	prevAll, err := recipes.LoadAll(prevFS, recipes.BuiltinTypes)
 	if err != nil {
 		s.fatalf("the previous revision does not load: %v", err)
@@ -1015,6 +1023,15 @@ func upgradeFromPrevious(ctx context.Context, s *smoke, hk *cluster.Kube, kube k
 	prev := prevAll[rec.Name]
 	ph := s.newPhase(ctx, hk, prevFS, nil, sb, work, "previous")
 	app := ph.create(ctx, prev)
+	if prevBeforeSharedDatabases(relTag) {
+		// The release that shipped this revision had no shared databases:
+		// its gateway gave the app an instance of its own of each recipe
+		// it requires, and the upgrade keeps that.
+		if err := ph.st.ClearAppDependencies(app.ID); err != nil {
+			s.fatalf("could not record %s as an app of %s: %v", app.Name, relTag, err)
+		}
+		app.Dependencies = nil
+	}
 	res, err := ph.request(ctx, app.ID, "add", false)
 	state := ""
 	if err != nil {

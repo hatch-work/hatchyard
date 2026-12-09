@@ -91,3 +91,23 @@ func TestOneOpenRequestPerAppAndPerBundle(t *testing.T) {
 		t.Fatalf("list: %+v %v", list, err)
 	}
 }
+
+func TestClearAppDependencies(t *testing.T) {
+	s := openTestStore(t)
+	at := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	a := model.App{ID: "a1", Name: "stats", Recipe: "umami", Namespace: "app-stats", CreatedAt: at, UpdatedAt: at,
+		Dependencies: []model.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}}
+	if err := s.InsertApp(a, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearAppDependencies("a1"); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.GetApp("a1")
+	if err != nil || got.Dependencies != nil {
+		t.Fatalf("after clear: %+v %v", got.Dependencies, err)
+	}
+	if err := s.ClearAppDependencies("nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown app: %v", err)
+	}
+}
