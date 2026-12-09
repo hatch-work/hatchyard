@@ -80,7 +80,7 @@ func (s *Server) backupsPage(w http.ResponseWriter, r *http.Request, in *Install
 	p := page{Title: "Backups", Account: st.account, CSRF: st.session.CSRF, Install: &row, Backups: &backupsView{}}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, http.StatusOK, "backups", p)
 		return
 	}
@@ -88,7 +88,7 @@ func (s *Server) backupsPage(w http.ResponseWriter, r *http.Request, in *Install
 	defer cancel()
 	status, err := c.BackupStatus(ctx)
 	if err != nil {
-		p.Error = gatewayReadProblem(err)
+		p.Reach = s.reachNoteOf(r, in, err)
 		s.render(w, http.StatusOK, "backups", p)
 		return
 	}
@@ -99,7 +99,23 @@ func (s *Server) backupsPage(w http.ResponseWriter, r *http.Request, in *Install
 	}
 	p.Backups = s.backupsViewOf(in, status, admin, s.canDeploy(r))
 	p.Backups.KeyLost = lost
+	s.logBackupProblems(r.Context(), in, p.Backups)
 	s.render(w, http.StatusOK, "backups", p)
+}
+
+// logBackupProblems writes what went wrong with a stack's backups to the
+// server log. A failed try is ours to fix (the gateway tries again): the
+// customer sees their last good backup, site admins the detail.
+func (s *Server) logBackupProblems(ctx context.Context, in *Install, v *backupsView) {
+	for _, it := range v.Items {
+		if it.Problem != "" || it.VerifyProblem != "" || it.Late {
+			s.log.WarnContext(ctx, "backups: an item has a problem; the customer sees its last good backup",
+				"install_id", in.ID, "item", it.ID, "problem", it.Problem, "verify_problem", it.VerifyProblem, "late", it.Late)
+		}
+	}
+	if v.CheckError != "" {
+		s.log.WarnContext(ctx, "backups: the weekly check found a problem", "install_id", in.ID, "problem", v.CheckError)
+	}
 }
 
 // keepBackupKey takes the stack's repository key from its gateway, if one

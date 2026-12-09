@@ -19,8 +19,9 @@ func pageText(body string) string {
 }
 
 // downWords are the words of a failure; a customer never reads them about
-// an app or a workspace.
-var downWords = regexp.MustCompile(`(?i)\b(failed|failing|down|error|errors|not reachable|couldn't reach)\b`)
+// an app or a workspace. ("Not reachable" is left out: the catalog says a
+// database is not reachable from the internet, which is a feature.)
+var downWords = regexp.MustCompile(`(?i)\b(failed|failing|down|error|errors|couldn't reach)\b`)
 
 // A failed app shows as setting up, in a calm tone, on its page, in the
 // apps list, on the server's page, on the map and on the Overview, and

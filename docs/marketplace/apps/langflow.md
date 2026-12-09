@@ -35,7 +35,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Langflow (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Langflow (app); PostgreSQL (database): Your app's database, included in your workspace's backups.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Secrets you choose**: `admin_password`, sent write-only and never shown again.
 - **Internet-facing**: Langflow: yes, over HTTPS at `<app name>.<your domain>`; PostgreSQL: no, only reachable inside the workspace.

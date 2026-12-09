@@ -37,7 +37,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Vaultwarden (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Vaultwarden (app); PostgreSQL (database): Your app's database, included in your workspace's backups.
 - **Your credentials**: Outgoing mail (SMTP) `smtp` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Secrets you choose**: `admin_token`, sent write-only and never shown again.
 - **Internet-facing**: Vaultwarden: yes, over HTTPS at `vault.<your domain>`; PostgreSQL: no, only reachable inside the workspace.

@@ -37,7 +37,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Twenty (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it; Valkey (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Twenty (app); PostgreSQL (database): Your app's database, included in your workspace's backups; Valkey (database): Your app's database: set up and kept running for you.
 - **Your credentials**: Outgoing mail (SMTP) `smtp` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Internet-facing**: Twenty: yes, over HTTPS at `crm.<your domain>`; PostgreSQL: no, only reachable inside the workspace; Valkey: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

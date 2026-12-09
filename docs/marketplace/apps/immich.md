@@ -36,7 +36,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Immich (app); PostgreSQL for Immich (database): Its own copy, not shared with other apps, removed with it; Valkey (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Immich (app); PostgreSQL for Immich (database): Your app's database, included in your workspace's backups; Valkey (database): Your app's database: set up and kept running for you.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: Immich: yes, over HTTPS at `photos.<your domain>`; PostgreSQL for Immich: no, only reachable inside the workspace; Valkey: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

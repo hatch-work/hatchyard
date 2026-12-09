@@ -121,8 +121,7 @@ func (i templateItem) Components() []component {
 					role = rec.Category
 				}
 			}
-			out = append(out, component{Name: c.Name, Title: title, Role: role, Recipe: rec,
-				Note: "Its own copy for this install, not shared, removed with it."})
+			out = append(out, component{Name: c.Name, Title: title, Role: role, Recipe: rec, Note: partNote(rec, "This install")})
 		}
 	}
 	return out

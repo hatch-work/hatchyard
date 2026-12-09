@@ -7,10 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 const (
@@ -354,7 +357,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r)}
 	key, err := s.sealer.Open(in.ID, in.SealedKey)
 	if err != nil {
-		p.Error = "The stored operator key for this install could not be opened, so the console cannot reach its gateway. Remove the install and add it again with its operator key."
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, http.StatusOK, "install", p)
 		return
 	}
@@ -364,7 +367,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	bundles, errB := c.ListBundles(ctx)
 	reqs, errR := c.ListInstalls(ctx, overviewRequests)
 	if errB != nil || errR != nil {
-		p.Error = gatewayReadProblem(errB, errR)
+		p.Reach = s.reachNoteOf(r, in, errB, errR)
 	}
 	// An older gateway has no apps; the overview then just shows none.
 	if apps, err := c.ListApps(ctx); err == nil {
@@ -409,12 +412,59 @@ func gatewayReadProblem(errs ...error) string {
 		}
 		switch gatewayProblem(err) {
 		case problemKey:
-			return "The gateway no longer accepts the stored operator key. If the key was changed on the box, remove this install and add it again with the new key."
+			return keyRefused
 		case problemUnreachable:
 			return settingUpProblem
 		}
 	}
 	return settingUpProblem
+}
+
+// keyRefused is what a team reads when its workspace no longer accepts the
+// operator key the console keeps: only they can reconnect it.
+const keyRefused = "The gateway no longer accepts the stored operator key. If the key was changed on the box, remove this install and add it again with the new key."
+
+// reachNote is the line a page shows when the console could not read the
+// workspace behind it. It is calm: a failure to reach the workspace is
+// ours to fix, so the customer reads that it is setting up, never an
+// error, and site admins read the real problem (Detail). NeedsInput is
+// set only when the customer must act (a key to reconnect).
+type reachNote struct {
+	Text, Detail string
+	NeedsInput   bool
+}
+
+// reachNoteOf is the reachNote for the errors of a page's reads; nil
+// errors are skipped. It writes the problem to the server log.
+func (s *Server) reachNoteOf(r *http.Request, in *Install, errs ...error) *reachNote {
+	n := &reachNote{Text: settingUpProblem}
+	var details []string
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		// In plain words, never the raw error: it names the gateway's
+		// address, which may be an IP.
+		switch gatewayProblem(err) {
+		case problemKey:
+			n.Text, n.NeedsInput = keyRefused, true
+			details = append(details, "the gateway refused the operator key")
+		case problemUnreachable:
+			details = append(details, "the gateway did not answer")
+		default:
+			details = append(details, "the gateway answered with status "+strconv.Itoa(client.StatusCode(err)))
+		}
+		s.log.WarnContext(r.Context(), "a workspace could not be read; the customer sees a calm note", "install_id", in.ID, "err", err)
+	}
+	n.Detail = strings.Join(details, "; ") + "."
+	return n
+}
+
+// keyUnreadableNote is the reachNote when the console cannot open the
+// operator key it keeps for the workspace.
+func (s *Server) keyUnreadableNote(r *http.Request, in *Install) *reachNote {
+	s.log.WarnContext(r.Context(), "the stored operator key could not be opened", "install_id", in.ID)
+	return &reachNote{Text: keyUnreadable, NeedsInput: true, Detail: "the console could not open the sealed operator key"}
 }
 
 // settingUpProblem is what a customer reads when the workspace does not

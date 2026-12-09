@@ -125,7 +125,7 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 		TeamAdmin: s.canAdmin(r)}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, status, "keys", p)
 		return
 	}
@@ -134,9 +134,7 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 	bundles, errB := c.ListBundles(ctx)
 	keys, errK := c.ListKeys(ctx)
 	if errB != nil || errK != nil {
-		if p.Error == "" {
-			p.Error = gatewayReadProblem(errB, errK)
-		}
+		p.Reach = s.reachNoteOf(r, in, errB, errK)
 	}
 	if errB == nil {
 		for _, g := range grantChoices(bundles) {

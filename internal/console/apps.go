@@ -627,7 +627,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	p := page{Title: "Apps", Account: st.account, CSRF: st.session.CSRF, Install: &row, CanDeploy: s.canDeploy(r)}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}
@@ -635,7 +635,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	defer cancel()
 	apps, err := c.ListApps(ctx)
 	if err != nil {
-		p.Error = gatewayReadProblem(err)
+		p.Reach = s.reachNoteOf(r, in, err)
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}

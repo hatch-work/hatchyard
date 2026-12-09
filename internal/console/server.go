@@ -964,6 +964,8 @@ type page struct {
 	Account *Account
 	CSRF    string
 	Error   string
+	// Reach is the calm note when the workspace could not be read.
+	Reach   *reachNote
 	Message string
 	Email   string
 	Notice  string

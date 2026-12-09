@@ -45,7 +45,7 @@ Asked at install:
 
 Worked out from the template, not taken from the publisher's word.
 
-- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed; PostgreSQL (database): Its own copy for this install, not shared, removed with it; Your app (app): Built from your repository on your server and deployed by ArgoCD, only into this install's own space. It gets a public address.
+- **Installs**: Starter repository (repository): The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed; PostgreSQL (database): This install's database, included in your workspace's backups; Your app (app): Built from your repository on your server and deployed by ArgoCD, only into this install's own space. It gets a public address.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

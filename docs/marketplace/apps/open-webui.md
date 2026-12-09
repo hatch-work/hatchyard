@@ -37,7 +37,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Open WebUI (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Open WebUI (app); PostgreSQL (database): Your app's database, included in your workspace's backups.
 - **Your credentials**: OpenAI API key `openai.api_key`. You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Internet-facing**: Open WebUI: yes, over HTTPS at `<app name>.<your domain>`; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

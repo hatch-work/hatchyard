@@ -958,7 +958,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		p.Map = buildStackMap(mi)
 		s.render(w, http.StatusOK, "map", p)
 		return
@@ -983,7 +983,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		mi.ScansRead, mi.Scans = true, scans
 	}
 	if errB != nil || errA != nil {
-		p.Error = gatewayReadProblem(errB, errA)
+		p.Reach = s.reachNoteOf(r, in, errB, errA)
 	}
 	p.AppsRead = mi.AppsRead
 	p.Map = buildStackMap(mi)

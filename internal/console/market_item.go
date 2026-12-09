@@ -116,10 +116,22 @@ func (i recipeItem) Components() []component {
 		if dep.Category != "" {
 			role = dep.Category
 		}
-		out = append(out, component{Name: dep.Name, Title: title, Role: role, Recipe: dep,
-			Note: "Its own copy, not shared with other apps, removed with it."})
+		out = append(out, component{Name: dep.Name, Title: title, Role: role, Recipe: dep, Note: partNote(dep, "Your app")})
 	}
 	return out
+}
+
+// partNote is what the customer gets from a part that comes with an app or
+// a template install (whose: "Your app", "This install"): what it is for
+// them, never how we run it (shared, or a copy of its own).
+func partNote(rec *recipes.Recipe, whose string) string {
+	if rec != nil && rec.Category == "database" {
+		if rec.Backup != nil {
+			return whose + "'s database, included in your workspace's backups."
+		}
+		return whose + "'s database: set up and kept running for you."
+	}
+	return "Part of " + strings.ToLower(whose[:1]) + whose[1:] + ": set up and kept running for you."
 }
 
 // marketItemOf finds an item by kind and name.

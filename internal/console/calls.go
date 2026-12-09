@@ -37,7 +37,7 @@ func (s *Server) callsPage(w http.ResponseWriter, r *http.Request, in *Install) 
 	p := page{Title: "Activity", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, http.StatusOK, "calls", p)
 		return
 	}
@@ -45,7 +45,7 @@ func (s *Server) callsPage(w http.ResponseWriter, r *http.Request, in *Install) 
 	defer cancel()
 	calls, err := c.Calls(ctx, gateway.CallFilter{Limit: shownCalls})
 	if err != nil {
-		p.Error = gatewayReadProblem(err)
+		p.Reach = s.reachNoteOf(r, in, err)
 		s.render(w, http.StatusOK, "calls", p)
 		return
 	}
@@ -66,7 +66,7 @@ func (s *Server) scansPage(w http.ResponseWriter, r *http.Request, in *Install) 
 	p := page{Title: "Repositories & builds", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, http.StatusOK, "scans", p)
 		return
 	}
@@ -74,7 +74,7 @@ func (s *Server) scansPage(w http.ResponseWriter, r *http.Request, in *Install) 
 	defer cancel()
 	scans, err := c.LatestScans(ctx)
 	if err != nil {
-		p.Error = gatewayReadProblem(err)
+		p.Reach = s.reachNoteOf(r, in, err)
 		s.render(w, http.StatusOK, "scans", p)
 		return
 	}

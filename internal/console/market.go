@@ -96,7 +96,7 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, status, "market", p)
 		return
 	}
@@ -105,9 +105,7 @@ func (s *Server) renderMarket(w http.ResponseWriter, r *http.Request, in *Instal
 	have := map[string]int{}
 	bundles, err := c.ListBundles(ctx)
 	if err != nil {
-		if p.Error == "" {
-			p.Error = gatewayReadProblem(err)
-		}
+		p.Reach = s.reachNoteOf(r, in, err)
 	} else {
 		p.BundlesRead = true
 		for _, b := range bundles {
@@ -316,7 +314,7 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 	p := page{Title: "Install request", Account: st.account, CSRF: st.session.CSRF, Install: &row}
 	c, ok := s.installClient(in)
 	if !ok {
-		p.Error = keyUnreadable
+		p.Reach = s.keyUnreadableNote(r, in)
 		s.render(w, http.StatusOK, "request", p)
 		return
 	}
@@ -324,7 +322,7 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 	defer cancel()
 	reqs, err := c.ListInstalls(ctx, maxRequestScan)
 	if err != nil {
-		p.Error = gatewayReadProblem(err)
+		p.Reach = s.reachNoteOf(r, in, err)
 		s.render(w, http.StatusOK, "request", p)
 		return
 	}

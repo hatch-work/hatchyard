@@ -36,7 +36,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Activepieces (app); PostgreSQL with vector search (database): Its own copy, not shared with other apps, removed with it; Valkey (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Activepieces (app); PostgreSQL with vector search (database): Your app's database, included in your workspace's backups; Valkey (database): Your app's database: set up and kept running for you.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: Activepieces: yes, over HTTPS at `automate.<your domain>`; PostgreSQL with vector search: no, only reachable inside the workspace; Valkey: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

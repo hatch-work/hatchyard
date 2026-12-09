@@ -49,7 +49,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Postiz (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it; Valkey (database): Its own copy, not shared with other apps, removed with it; Temporal (automation): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Postiz (app); PostgreSQL (database): Your app's database, included in your workspace's backups; Valkey (database): Your app's database: set up and kept running for you; Temporal (automation): Part of your app: set up and kept running for you.
 - **Your credentials**: OpenAI API key `openai.api_key` (optional); X app keys `social.x` (optional); LinkedIn app keys `social.linkedin` (optional); Facebook app keys `social.facebook` (optional); Instagram app keys `social.instagram` (optional); Threads app keys `social.threads` (optional); YouTube app keys `social.youtube` (optional); TikTok app keys `social.tiktok` (optional); Pinterest app keys `social.pinterest` (optional); Reddit app keys `social.reddit` (optional); Mastodon app keys `social.mastodon` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Internet-facing**: Postiz: yes, over HTTPS at `social.<your domain>`; PostgreSQL: no, only reachable inside the workspace; Valkey: no, only reachable inside the workspace; Temporal: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.

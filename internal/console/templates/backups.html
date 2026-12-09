@@ -11,11 +11,11 @@
     <button type="submit" class="btn-secondary">Back up everything now</button>
   </form>{{end}}</div>
   {{if .Items}}<div class="table-wrap"><table>
-    <tr><th>What</th><th>Last good backup</th><th>Last test restore</th>{{if .CanRestore}}<th>Restore</th>{{end}}</tr>
+    <tr><th>What</th><th>Backup</th><th>Last test restore</th>{{if .CanRestore}}<th>Restore</th>{{end}}</tr>
     {{range .Items}}<tr>
       <td><strong>{{.Title}}</strong><span class="sub">{{.How}}</span></td>
-      <td>{{if .Problem}}<span class="pill pill-bad">The last try failed</span><span class="sub">{{.Problem}}</span>{{if .LastGood}}<span class="sub">Last good one: {{.LastGood}}</span>{{end}}{{else if not .LastGood}}<span class="pill pill-plain">None yet</span>{{else if .Late}}<span class="pill pill-warn">{{.LastGood}}</span><span class="sub">Late: backups should run every hour.</span>{{else}}<span class="pill pill-ok">{{.LastGood}}</span>{{end}}</td>
-      <td>{{if .VerifyProblem}}<span class="pill pill-bad">Could not be put back</span><span class="sub">{{.VerifyProblem}}</span>{{else if .LastVerified}}<span class="pill pill-ok">{{.LastVerified}}</span>{{else}}<span class="pill pill-plain">Not yet</span>{{end}}</td>
+      <td>{{if .LastGood}}<span class="pill pill-ok">Last backup: {{.LastGood}}</span>{{else}}<span class="pill pill-plain">None yet</span>{{end}}{{if and $.Account $.Account.Admin}}{{if .Problem}}<span class="sub">For site admins: the last try failed: {{.Problem}}</span>{{end}}{{if .Late}}<span class="sub">For site admins: late, backups should run every hour.</span>{{end}}{{end}}</td>
+      <td>{{if .LastVerified}}<span class="pill pill-ok">{{.LastVerified}}</span>{{else}}<span class="pill pill-plain">Not yet</span>{{end}}{{if and .VerifyProblem $.Account $.Account.Admin}}<span class="sub">For site admins: the test restore did not work: {{.VerifyProblem}}</span>{{end}}</td>
       {{if $.Backups.CanRestore}}<td class="actions">{{if and .Restorable (or .Snapshots .Undos)}}<form method="post" action="/installs/{{$.Install.ID}}/backups/restore" class="form">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="item" value="{{.ID}}">
@@ -42,8 +42,8 @@
 <section class="card card-narrow">
   <h2>The backup key</h2>
   <p>Backups are locked with a key made for this workspace. Without it nobody, not your team and not Hatchyard, can read them. It was shown once to whoever set backups up; keep it in your password manager.</p>
-  {{if .KeyLost}}<p><span class="pill pill-bad">The console could not keep its copy of the key</span></p><p class="hint">The workspace handed the key over once and the console could not save it. The copy shown at setup is now the only one away from the workspace: make sure it is in your password manager.</p>{{end}}
+  {{if .KeyLost}}<p><span class="pill pill-warn">Needs your input</span></p><p class="hint">Keep the backup key shown at setup in your password manager: it is the only copy away from the workspace.</p>{{end}}
   <p class="hint">Key fingerprint: <code>{{.Fingerprint}}</code>. {{if .KeyKept}}This console keeps a sealed copy too.{{else if .KeyOther}}This console keeps a sealed copy of a different key, from an earlier setup.{{else}}This console has no copy of it yet; a team admin opening this page takes one.{{end}}</p>
   {{if .StackID}}<p class="hint">The backups are kept under the workspace id <code>{{.StackID}}</code>. A new workspace set up with the same storage and key finds them with <code>hatchyard backup list --from-stack {{.StackID}}</code>.</p>{{end}}
-  {{if .CheckError}}<p><span class="pill pill-bad">The weekly check of the backups found a problem</span></p><p class="hint">{{.CheckError}}</p>{{else if .LastCheck}}<p class="hint">The backups were last checked for damage at {{.LastCheck}}.</p>{{end}}
+  {{if and .CheckError $.Account $.Account.Admin}}<p class="hint">For site admins: the weekly check of the backups found a problem: {{.CheckError}}</p>{{else if .LastCheck}}<p class="hint">The backups were last checked for damage at {{.LastCheck}}.</p>{{end}}
 </section>{{end}}{{end}}{{end}}

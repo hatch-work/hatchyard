@@ -69,11 +69,31 @@ func TestBackupsPage(t *testing.T) {
 	if stack != "stack-one" {
 		t.Errorf("kept stack id %q", stack)
 	}
-	for _, want := range []string{"Late: backups should run every hour", "The last try failed", "the bucket said no", "Restore</button>", "hatchyard backup restore gateway",
+	for _, want := range []string{"Last backup: ", "Restore</button>", "hatchyard backup restore gateway",
 		"(last good)", "4.0 MB, hourly backup", "before an upgrade", "Copies taken just before a restore", "2.0 KB, before a restore", "--from-stack stack-one", "Choose a backup"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
+	}
+	// A failed or late try is ours to fix: the customer sees the last
+	// good backup, in no red, and not why.
+	for _, bad := range []string{"Late", "last try failed", "the bucket said no", "pill-bad", "For site admins"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the team admin's page shows %q", bad)
+		}
+	}
+	// A site admin sees the detail.
+	if _, err := f.e.store.db.Exec(`UPDATE accounts SET admin = 1 WHERE id = ?`, f.adminID); err != nil {
+		t.Fatal(err)
+	}
+	body = f.admin.do("GET", path, nil).Body.String()
+	for _, want := range []string{"For site admins: late, backups should run every hour.", "For site admins: the last try failed: the bucket said no"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the site admin's page lacks %q", want)
+		}
+	}
+	if _, err := f.e.store.db.Exec(`UPDATE accounts SET admin = 0 WHERE id = ?`, f.adminID); err != nil {
+		t.Fatal(err)
 	}
 	if strings.Contains(body, "evil") {
 		t.Error("an item with a bad id was shown")
@@ -133,5 +153,38 @@ func TestBackupsPage(t *testing.T) {
 	}
 	if rec := f.con.do("POST", "/installs/"+f.conIn+"/backups/now", url.Values{"csrf": {f.con.csrf("/installs/" + f.conIn + "/backups")}}); rec.Code != http.StatusForbidden {
 		t.Fatalf("contributor backup now: %d", rec.Code)
+	}
+}
+
+// A failed test restore or weekly check is ours to fix: the customer sees
+// no red and no detail; a site admin sees the detail.
+func TestBackupsProblemsAreForSiteAdmins(t *testing.T) {
+	f := newAppTeam(t)
+	path := "/installs/" + f.adminIn + "/backups"
+	now := f.e.srv.now()
+	f.g.backups = gateway.BackupStatus{Configured: true, Target: "bucket b", KeyFingerprint: "ab12", CheckError: "pack 7 is damaged",
+		Items: []gateway.BackupItem{{ID: "gitea", Title: "Gitea", How: "Gitea's own dump", LastGood: now.Add(-time.Hour),
+			LastSnapshot: strings.Repeat("a", 64), VerifyError: "the dump would not load", Restorable: true}}}
+	body := f.con.do("GET", "/installs/"+f.conIn+"/backups", nil).Body.String()
+	if !strings.Contains(body, `<span class="pill pill-ok">Last backup: `) {
+		t.Errorf("the customer does not see the last backup:\n%s", body)
+	}
+	for _, bad := range []string{"pill-bad", "pack 7 is damaged", "would not load", "found a problem", "Could not be put back"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the customer sees %q", bad)
+		}
+	}
+	if _, err := f.e.store.db.Exec(`UPDATE accounts SET admin = 1 WHERE id = ?`, f.adminID); err != nil {
+		t.Fatal(err)
+	}
+	body = f.admin.do("GET", path, nil).Body.String()
+	for _, want := range []string{"For site admins: the weekly check of the backups found a problem: pack 7 is damaged",
+		"For site admins: the test restore did not work: the dump would not load"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the site admin does not see %q", want)
+		}
+	}
+	if strings.Contains(body, "pill-bad") {
+		t.Error("the site admin's page has a red pill")
 	}
 }

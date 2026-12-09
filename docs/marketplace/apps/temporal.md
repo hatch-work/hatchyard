@@ -34,7 +34,7 @@ Asked at install:
 
 Worked out from the recipe, not taken from the publisher's word.
 
-- **Installs**: Temporal (app); PostgreSQL (database): Its own copy, not shared with other apps, removed with it.
+- **Installs**: Temporal (app); PostgreSQL (database): Your app's database, included in your workspace's backups.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Internet-facing**: Temporal: no, only reachable inside the workspace; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
