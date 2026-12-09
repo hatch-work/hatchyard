@@ -69,6 +69,7 @@ func (s *Server) templatePlatformTitles(ti templateItem) []string {
 var toolWords = map[string]string{
 	"gitea":   "Read and change the project's code in Gitea: commit, branch, fork.",
 	"jenkins": "Start a build and read its result and log.",
+	"builds":  "See, start and wait for builds, and read their logs.",
 	"argocd":  "Deploy, see what runs, and switch back to an earlier version.",
 	"apps":    "Install and manage the workspace's apps.",
 }

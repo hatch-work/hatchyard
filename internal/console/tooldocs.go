@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
-	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 //go:embed tooldocs/*.json
@@ -104,16 +103,15 @@ func scopeLess(a, b string) bool {
 // bundleToolDefs is a bundle's tool definitions and scopes, from what ships
 // in the binary. "apps" is the gateway's own bundle.
 func (s *Server) bundleToolDefs(name string) ([]docTool, map[string][]string, error) {
-	if name == "apps" {
-		b := gateway.AppsBundle(nil)
+	if b, ok := gatewayOwnBundle(name); ok {
 		var out []docTool
 		for _, t := range b.Tools {
-			out = append(out, docTool{Name: strings.TrimPrefix(t.Name, "apps."), Description: t.Description, InputSchema: t.InputSchema})
+			out = append(out, docTool{Name: strings.TrimPrefix(t.Name, name+"."), Description: t.Description, InputSchema: t.InputSchema})
 		}
 		scopes := map[string][]string{}
 		for sc, names := range b.Scopes {
 			for _, n := range names {
-				scopes[sc] = append(scopes[sc], strings.TrimPrefix(n, "apps."))
+				scopes[sc] = append(scopes[sc], strings.TrimPrefix(n, name+"."))
 			}
 		}
 		return out, scopes, nil
@@ -168,8 +166,11 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 	}
 	sort.Slice(names, func(i, j int) bool { return scopeLess(names[i], names[j]) })
 	title := platformTitle(name)
-	if name == "apps" {
-		title = "Apps" // the gateway's own tools, for the workspace's apps
+	switch name { // the gateway's own tools
+	case "apps":
+		title = "Apps"
+	case "builds":
+		title = "Builds"
 	}
 	placed := map[string]bool{}
 	var out []toolGroup

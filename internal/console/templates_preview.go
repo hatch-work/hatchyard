@@ -18,10 +18,10 @@ import (
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
-// appsToolCount is how many tools the gateway's own apps bundle gives the
-// AI (apps.list, apps.get, apps.install, apps.remove), used when the stack
-// could not be read.
-const appsToolCount = 4
+// ownToolCounts are how many tools the gateway's own tool groups give the
+// AI, used when neither the stack nor the console's counts say: apps.list,
+// get, install and remove; builds.list, get, log, start, wait and cancel.
+var ownToolCounts = map[string]int{"apps": 4, "builds": 6}
 
 // templatePreview is the map of what installing t sets up. have is the
 // bundles registered on the stack and read whether reading them worked.
@@ -37,12 +37,15 @@ func templatePreview(t *templates.Template, all map[string]*recipes.Recipe, have
 		}
 		in.Bundles = append(in.Bundles, b)
 	}
-	if slices.Contains(t.AI.Tools, "apps") {
-		n := toolCounts["apps"]
-		if n == 0 {
-			n = appsToolCount
+	for _, g := range gatewayBundles {
+		if !slices.Contains(t.AI.Tools, g) {
+			continue
 		}
-		in.Bundles = append(in.Bundles, gateway.Bundle{Name: "apps", Tools: make([]gateway.Tool, n)})
+		n := toolCounts[g]
+		if n == 0 {
+			n = ownToolCounts[g]
+		}
+		in.Bundles = append(in.Bundles, gateway.Bundle{Name: g, Tools: make([]gateway.Tool, n)})
 	}
 	if t.AppStack() {
 		// Nothing is built from source: each component is a ready-made app,
@@ -162,8 +165,8 @@ func (s *Server) templatePreviewFor(r *http.Request, in *Install, t *templates.T
 			read = true
 			for _, b := range bundles {
 				have[b.Name] = true
-				if b.Name == "apps" {
-					counts["apps"] = len(b.Tools)
+				if slices.Contains(gatewayBundles, b.Name) {
+					counts[b.Name] = len(b.Tools)
 				}
 			}
 		}
@@ -172,10 +175,10 @@ func (s *Server) templatePreviewFor(r *http.Request, in *Install, t *templates.T
 }
 
 // catalogToolCounts is how many AI tools each catalog bundle gives (the
-// tools its scopes open), and the gateway's own apps bundle.
+// tools its scopes open), and the gateway's own apps and builds tools.
 func (s *Server) catalogToolCounts() map[string]int {
 	counts := map[string]int{}
-	for _, n := range append(s.catalog.Names(), "apps") {
+	for _, n := range append(s.catalog.Names(), gatewayBundles...) {
 		groups, err := s.bundleToolGroups(n, nil)
 		if err != nil {
 			continue
@@ -186,12 +189,23 @@ func (s *Server) catalogToolCounts() map[string]int {
 }
 
 // templatePlatform is every platform tool a template's workspace runs:
-// those it names, and the registry its builds push to when it builds with
-// Jenkins and the catalog has a registry. The map, the page's building
-// blocks, the card's count and the doc all read this one list.
+// those it names, and the registry its builds push to when it builds
+// (with Jenkins or the gateway's build queue) and the catalog has a
+// registry. Jenkins is in the list only when the template names it; the
+// gateway's own tool groups (apps, builds) never are. The map, the page's
+// building blocks, the card's count and the doc all read this one list.
 func templatePlatform(t *templates.Template, inCatalog func(string) bool) []string {
-	need := append([]string(nil), t.NeedsPlatform...)
-	if inCatalog("registry") && slices.Contains(need, "jenkins") && !slices.Contains(need, "registry") {
+	var need []string
+	for _, n := range t.NeedsPlatform {
+		if !slices.Contains(gatewayBundles, n) {
+			need = append(need, n)
+		}
+	}
+	builds := slices.Contains(need, "jenkins") || slices.Contains(t.AI.Tools, "builds")
+	for _, c := range t.Components {
+		builds = builds || c.Built()
+	}
+	if builds && inCatalog("registry") && !slices.Contains(need, "registry") {
 		need = append(need, "registry")
 	}
 	return need

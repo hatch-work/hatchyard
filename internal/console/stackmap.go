@@ -47,14 +47,15 @@ const (
 // platformOrder puts the tools that talk to each other side by side, so
 // the lines between them stay short: the registry next to Jenkins, which
 // sends it images; Jenkins next to Gitea, which sends it pushes; ArgoCD on
-// Gitea's other side.
+// Gitea's other side. Jenkins is drawn only where it is installed: builds
+// run in the gateway's build queue otherwise.
 var platformOrder = []string{"registry", "jenkins", "gitea", "argocd"}
 
 var platformTitles = map[string]string{"registry": "Registry", "jenkins": "Jenkins", "gitea": "Gitea", "argocd": "ArgoCD", "rollouts": "Argo Rollouts"}
 
 // platformRoles says what each platform tool does, in words.
 var platformRoles = map[string]string{
-	"registry": "Keeps the container images Jenkins builds. Reached only inside the workspace.",
+	"registry": "Keeps the container images built from your repositories. Reached only inside the workspace.",
 	"jenkins":  "Builds and scans the code in Gitea on every push, then hands the image to the registry.",
 	"gitea":    "Hosts your Git repositories, pull requests and issues.",
 	"argocd":   "Deploys from the repositories in Gitea and keeps what runs equal to what Git says.",
@@ -434,7 +435,11 @@ func buildStackMap(in mapInput) *stackMap {
 	}
 	gw.CredsNote = "Keys for your AI are on the Connect your AI page."
 	gw.ToolsUnknown = !in.BundlesRead
-	gw.setTools(toolGroups(tools["apps"]))
+	var own []mapToolGroup
+	for _, n := range gatewayBundles {
+		own = append(own, toolGroups(tools[n])...)
+	}
+	gw.setTools(own)
 	m.Nodes = append(m.Nodes, gw)
 
 	// Platform tools: registered bundles, and ones being installed or that
@@ -459,7 +464,9 @@ func buildStackMap(in mapInput) *stackMap {
 			names[n] = true
 		}
 	}
-	delete(names, "apps") // the gateway's own tools
+	for _, n := range gatewayBundles { // the gateway's own tools
+		delete(names, n)
+	}
 	var plat []string
 	for _, n := range platformOrder {
 		if names[n] {
@@ -666,6 +673,17 @@ func buildStackMap(in mapInput) *stackMap {
 			m.Edges = append(m.Edges, mapEdge{From: "gateway", To: n.Key, Kind: "manage", Label: label})
 			label = ""
 			n.Links = append(n.Links, "Your AI sees, installs and removes it with the gateway's app tools")
+		}
+	}
+	if t, ok := tools["builds"]; ok && len(t.Tools) > 0 {
+		// The build queue is in the gateway: a push to Gitea builds and
+		// scans the code, and the image goes to the registry.
+		gw.Links = append(gw.Links, "Builds and scans every push to Gitea in its build queue, and gives your AI "+plural(len(t.Tools), "tool", "tools")+" to see, start and wait for builds")
+		if n := byKey["platform:gitea"]; n != nil {
+			n.Links = append(n.Links, "Gitea tells the gateway's build queue about every push")
+		}
+		if n := byKey["platform:registry"]; n != nil {
+			n.Links = append(n.Links, "The gateway's build queue pushes the images it builds to the registry")
 		}
 	}
 	for _, l := range platformLinks {
