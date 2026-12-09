@@ -200,8 +200,9 @@ const caBundles = "/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bund
 // (cluster.NodeRegistry), then a restart of the node so containerd reads
 // it. The node's containerd also has to reach the registry's token realm,
 // https://yard.<domain>/registry/token: it gets the test's CA, and an
-// /etc/hosts line sending yard.<domain> to Traefik's cluster IP.
-func pointNodeAtRegistry(ctx context.Context, t *testing.T, kube kubernetes.Interface, hk *cluster.Kube, work, caFile, cfgDir string) {
+// /etc/hosts line sending yard.<domain> to Traefik's cluster IP. node is
+// the docker container of the cluster's one node.
+func pointNodeAtRegistry(ctx context.Context, t *testing.T, kube kubernetes.Interface, hk *cluster.Kube, node, work, caFile, cfgDir string) {
 	t.Helper()
 	ip, err := hk.RegistryClusterIP(ctx)
 	if err != nil {
@@ -221,18 +222,18 @@ func pointNodeAtRegistry(ctx context.Context, t *testing.T, kube kubernetes.Inte
 		Path: filepath.Join(work, "registries.yaml"),
 		Log:  func(s string) { t.Log(s) },
 		Restart: func(ctx context.Context) error {
-			if _, err := docker(ctx, "cp", filepath.Join(work, "registries.yaml"), nodeContainer+":/etc/rancher/k3s/registries.yaml"); err != nil {
+			if _, err := docker(ctx, "cp", filepath.Join(work, "registries.yaml"), node+":/etc/rancher/k3s/registries.yaml"); err != nil {
 				return err
 			}
-			if _, err := docker(ctx, "cp", caFile, nodeContainer+":/tmp/live-ca.pem"); err != nil {
+			if _, err := docker(ctx, "cp", caFile, node+":/tmp/live-ca.pem"); err != nil {
 				return err
 			}
 			script := `for f in ` + caBundles + `; do if [ -f "$f" ]; then cat /tmp/live-ca.pem >> "$f" && exit 0; fi; done; echo "no CA bundle on the node" >&2; exit 1`
-			if _, err := docker(ctx, "exec", nodeContainer, "sh", "-c", script); err != nil {
+			if _, err := docker(ctx, "exec", node, "sh", "-c", script); err != nil {
 				return fmt.Errorf("could not add the test's CA to the node: %w", err)
 			}
 			t.Log("Restarting the k3d node so k3s reads registries.yaml; every pod restarts with it.")
-			_, err := docker(ctx, "restart", nodeContainer)
+			_, err := docker(ctx, "restart", node)
 			return err
 		},
 		Ready: func(ctx context.Context) error {
@@ -259,7 +260,7 @@ func pointNodeAtRegistry(ctx context.Context, t *testing.T, kube kubernetes.Inte
 		t.Fatalf("could not read Traefik's Service: %v", err)
 	}
 	line := traefik.Spec.ClusterIP + " yard." + domain
-	if _, err := docker(ctx, "exec", nodeContainer, "sh", "-c", "echo '"+line+"' >> /etc/hosts"); err != nil {
+	if _, err := docker(ctx, "exec", node, "sh", "-c", "echo '"+line+"' >> /etc/hosts"); err != nil {
 		t.Fatalf("could not send yard.%s to Traefik on the node: %v", domain, err)
 	}
 	t.Logf("The node pulls %s from %s:5000, signing in at %s/registry/token.", cluster.RegistryHost, ip, gatewayURL)

@@ -174,7 +174,7 @@ func TestLiveFullStack(t *testing.T) {
 		if !strings.Contains(out, "registry is ready") {
 			t.Fatalf("hatchyard add registry did not say the registry is ready:\n%s", redact(out))
 		}
-		pointNodeAtRegistry(ctx, t, kube, hk, work, caFile, cfgDir)
+		pointNodeAtRegistry(ctx, t, kube, hk, nodeContainer, work, caFile, cfgDir)
 	})
 
 	l.step("install Gitea (hatchyard add gitea)", func() {

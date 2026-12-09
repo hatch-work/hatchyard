@@ -1,0 +1,72 @@
+name: live-templates
+
+# Installs two shipped templates for real, every night, on a fresh k3d
+# cluster on a 4 CPU runner, about the size of a small server: the gateway
+# and the installer agent built from this commit, no building block up
+# front, then the Marketing kit (Ghost, listmonk and Umami, each with its
+# own database) and the Web app (web-app-postgres), through the gateway's
+# install queue and the agent, step by step as the console runs them.
+#
+# It fails when an app does not run within its time, when an install
+# request fails or has to be tried again (a pod left waiting because the
+# node's CPU is promised twice over, or an app whose building block was not
+# installed before it), or when a sleeping app does not wake. The job
+# summary shows each app's time to Running, the CPU and memory the pods ask
+# for against what the node has, and the wake time of a sleeping app (p50,
+# p95 and the longest of 5 wakes). The result is kept as the artifact
+# live-templates.
+#
+# The test is TestLiveTemplates in internal/livetest; run it by hand with
+# the command in the "Templates live test" step, or start this workflow
+# from the Actions tab (Run workflow).
+on:
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-templates-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  templates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
+    env:
+      K3D_VERSION: v5.9.0
+      K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Make room on the disk for the apps' images
+        # The runner ships toolchains this job never uses; the two
+        # templates and their building blocks pull many images.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          rm k3d
+          k3d version
+      - name: Templates live test
+        # The test gives itself 115 minutes and then cleans up; go test's
+        # own limit is a backstop under the job's 135.
+        env:
+          HATCHYARD_TEMPLATES_OUT: ${{ runner.temp }}/live-templates
+        run: go test -tags live -timeout 125m -run '^TestLiveTemplates$' ./internal/livetest/ -v
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-templates
+          path: ${{ runner.temp }}/live-templates/
+          if-no-files-found: warn
+          retention-days: 90
