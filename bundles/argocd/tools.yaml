@@ -36,7 +36,7 @@
       path: { type: string, description: "The folder inside the repository, for example deploy" }
       namespace: { type: string, description: "The namespace to deploy into; the project must allow it" }
       revision: { type: string, description: "Branch or tag, default main" }
-      source_repo: { type: string, description: "The Gitea repository whose pushes the Jenkins pipeline deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named <org>-<repo> (<org>-<repo>-<component> for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch." }
+      source_repo: { type: string, description: "The Gitea repository whose pushes the build pipeline (the build queue, or Jenkins where installed) deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named <org>-<repo> (<org>-<repo>-<component> for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch." }
       project: { type: string, description: "The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace" }
     required: [name, repo_url, path, namespace, project]
   upstream:

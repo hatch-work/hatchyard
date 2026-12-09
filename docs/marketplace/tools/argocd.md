@@ -130,7 +130,7 @@ Create an application that deploys a Git repository's manifests (plain YAML or k
 | `project` | string | required | The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace |
 | `repo_url` | string | required | The https Git URL of the repository with the manifests |
 | `revision` | string | optional | Branch or tag, default main |
-| `source_repo` | string | optional | The Gitea repository whose pushes the Jenkins pipeline deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named &lt;org&gt;-&lt;repo&gt; (&lt;org&gt;-&lt;repo&gt;-&lt;component&gt; for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch. |
+| `source_repo` | string | optional | The Gitea repository whose pushes the build pipeline (the build queue, or Jenkins where installed) deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named &lt;org&gt;-&lt;repo&gt; (&lt;org&gt;-&lt;repo&gt;-&lt;component&gt; for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch. |
 
 Example call:
 

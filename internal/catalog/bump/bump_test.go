@@ -600,7 +600,7 @@ revision: 3
 title: Site
 summary: A site.
 category: website
-needs_platform: [gitea, jenkins, argocd, rollouts]
+needs_platform: [gitea, registry, argocd, rollouts]
 source:
   starter: starter
 components:
