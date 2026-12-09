@@ -215,7 +215,7 @@ func TestEveryShippedToolOnItsPage(t *testing.T) {
 func TestTemplatePageToolsAndKey(t *testing.T) {
 	e := newEnv(t, "")
 	body := e.browser("192.0.2.84").do("GET", "/marketplace/templates/website", nil).Body.String()
-	for _, want := range []string{`data-tool="gitea.repo_change_files"`, `data-tool="jenkins.build_wait"`, `data-tool="argocd.deploy_and_wait"`,
+	for _, want := range []string{`data-tool="gitea.repo_change_files"`, `data-tool="builds.wait"`, `data-tool="argocd.deploy_and_wait"`,
 		`data-tool="apps.install"`, "What it sets up", `class="map"`, "comes with every workspace", "What you get", "Automatic",
 		"Missing platform tools are installed first."} {
 		if !strings.Contains(body, want) {
@@ -506,7 +506,7 @@ func TestTemplatePageListsBuildingBlocks(t *testing.T) {
 		t.Error("a part of the template links away as if it were a building block")
 	}
 	for _, want := range []string{`href="/marketplace/apps/postgres">PostgreSQL</a>`, `href="/marketplace/tools/gitea">Gitea</a>`,
-		`href="/marketplace/tools/jenkins">Jenkins</a>`, `href="/marketplace/tools/argocd">ArgoCD</a>`, `href="/marketplace/tools/rollouts">Argo Rollouts</a>`} {
+		`href="/marketplace/tools/registry">Registry</a>`, `href="/marketplace/tools/argocd">ArgoCD</a>`, `href="/marketplace/tools/rollouts">Argo Rollouts</a>`} {
 		if !strings.Contains(blocks, want) {
 			t.Errorf("the building blocks lack %q", want)
 		}
@@ -528,8 +528,17 @@ func TestTemplatePageListsBuildingBlocks(t *testing.T) {
 // README note that links to the template's doc, with no legend or long
 // hint, and the same parts as a list for narrow screens.
 func TestTemplateMapNotesAndReadme(t *testing.T) {
-	_, a, _, id := marketSetup(t)
+	e, a, _, id := marketSetup(t)
 	anon := a.e.browser("192.0.2.96")
+	var registryNote string
+	for _, it := range e.srv.templates {
+		if ti := it.(templateItem); ti.Name() == "web-app-postgres" {
+			registryNote = templateNote(ti.t, "platform:registry")
+		}
+	}
+	if registryNote == "" {
+		t.Fatal("web-app-postgres gives the registry no note")
+	}
 	for _, b := range []struct {
 		br   *browser
 		path string
@@ -537,7 +546,7 @@ func TestTemplateMapNotesAndReadme(t *testing.T) {
 		body := b.br.do("GET", b.path, nil).Body.String()
 		band := between(body, `<section class="mkt-band"`, `</section>`)
 		svg := between(band, `<svg class="map"`, `</svg>`)
-		for _, want := range []string{`<text class="map-memo"`, ">your code lives here</text>", ">builds every push</text>", ">releases blue/green</text>", ">your data</text>",
+		for _, want := range []string{`<text class="map-memo"`, ">your code lives here</text>", ">builds every push</text>", ">" + html.EscapeString(registryNote) + "</text>", ">releases blue/green</text>", ">your data</text>",
 			`<a class="map-readme" href="` + marketDocsBase + `templates/web-app-postgres.md"`, ">README</text>"} {
 			if !strings.Contains(svg, want) {
 				t.Errorf("%s: the map lacks %q", b.path, want)
@@ -592,7 +601,7 @@ func TestTemplateMapAndPartsAgree(t *testing.T) {
 		if strings.Contains(svg, "PLATFORM ·") || strings.Contains(svg, "SERVICE ·") || strings.Contains(svg, "APP ·") {
 			t.Errorf("%s: a box still has a kind label", it.Name())
 		}
-		if !strings.Contains(svg, ">stores your built images</text>") {
+		if note := templateNote(ti.t, "platform:registry"); note == "" || !strings.Contains(svg, ">"+html.EscapeString(note)+"</text>") {
 			t.Errorf("%s: the registry has no note", it.Name())
 		}
 	}

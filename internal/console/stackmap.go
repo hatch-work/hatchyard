@@ -688,6 +688,12 @@ func buildStackMap(in mapInput) *stackMap {
 		if n := byKey["platform:registry"]; n != nil {
 			n.Links = append(n.Links, "The gateway's build queue pushes the images it builds to the registry")
 		}
+		// Without Jenkins on the map, nothing else draws the line from a
+		// push to an image: draw it between Gitea and the registry.
+		g, r := byKey["platform:gitea"], byKey["platform:registry"]
+		if g != nil && r != nil && byKey["platform:jenkins"] == nil {
+			m.Edges = append(m.Edges, mapEdge{From: g.Key, To: r.Key, Kind: "flow", Label: "builds every push"})
+		}
 	}
 	for _, l := range platformLinks {
 		from, to := byKey["platform:"+l.from], byKey["platform:"+l.to]

@@ -71,7 +71,7 @@ func TestTemplateDeployInstallsMissingBlocks(t *testing.T) {
 	e, a, g, _, id := templateSetup(t)
 	g.bundles = []gateway.Bundle{blockBundles["gitea"]}
 	form := a.do("GET", "/installs/"+id+"/market/templates/web-app-postgres/install", nil).Body.String()
-	for _, want := range []string{"does not have Registry, Argo Rollouts, ArgoCD and Jenkins yet", "about 16 minutes", "Install the image registry"} {
+	for _, want := range []string{"does not have Registry, Argo Rollouts and ArgoCD yet", "about 8 minutes", "Install the image registry"} {
 		if !strings.Contains(form, want) {
 			t.Fatalf("the form lacks %q: %s", want, form)
 		}
@@ -84,8 +84,8 @@ func TestTemplateDeployInstallsMissingBlocks(t *testing.T) {
 	for _, sp := range stepsOf(t, e, loc) {
 		kinds = append(kinds, sp.Kind+":"+sp.Title)
 	}
-	want := []string{"block:Install Registry", "block:Install Argo Rollouts", "block:Install ArgoCD", "block:Install Jenkins"}
-	if len(kinds) < 5 || !slices.Equal(kinds[:4], want) || !strings.HasPrefix(kinds[4], "cluster:") {
+	want := []string{"block:Install Registry", "block:Install Argo Rollouts", "block:Install ArgoCD"}
+	if len(kinds) < 4 || !slices.Equal(kinds[:3], want) || !strings.HasPrefix(kinds[3], "cluster:") {
 		t.Fatalf("steps %v", kinds)
 	}
 
@@ -112,7 +112,7 @@ func TestTemplateDeployInstallsMissingBlocks(t *testing.T) {
 	}
 	g.bundles = append(g.bundles, blockBundles["registry"])
 	e.srv.AdvanceTemplates(ctx)
-	for _, b := range []string{"rollouts", "argocd", "jenkins"} {
+	for _, b := range []string{"rollouts", "argocd"} {
 		if got := queuedBlocks(g); got[len(got)-1] != "add "+b {
 			t.Fatalf("queued %v, want %s next", got, b)
 		}
@@ -120,7 +120,7 @@ func TestTemplateDeployInstallsMissingBlocks(t *testing.T) {
 		e.srv.AdvanceTemplates(ctx)
 	}
 	steps := stepsOf(t, e, loc)
-	for _, sp := range steps[:4] {
+	for _, sp := range steps[:3] {
 		if sp.State != "done" || !strings.Contains(sp.Detail, "is installed and its tools are ready") {
 			t.Fatalf("block step %+v", sp)
 		}
@@ -136,7 +136,7 @@ func TestTemplateDeployInstallsMissingBlocks(t *testing.T) {
 	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "live at https://guests.example.com") {
 		t.Fatalf("page: %s", page)
 	}
-	if len(queuedBlocks(g)) != 4 {
+	if len(queuedBlocks(g)) != 3 {
 		t.Fatalf("blocks queued %v", queuedBlocks(g))
 	}
 }
@@ -145,16 +145,16 @@ func TestTemplateDeployInstallsMissingBlocks(t *testing.T) {
 // before it stay, and Try again queues the failed one again and carries on.
 func TestTemplateBlockFailureAndRetry(t *testing.T) {
 	e, a, g, _, id := templateSetup(t)
-	g.bundles = []gateway.Bundle{blockBundles["gitea"], blockBundles["registry"], blockBundles["rollouts"]}
+	g.bundles = []gateway.Bundle{blockBundles["gitea"], blockBundles["registry"]}
 	loc := installGuests(t, e, a, id)
 	ctx := context.Background()
 	e.srv.AdvanceTemplates(ctx)
-	g.finishBlock(t, "argocd", "done", "")
+	g.finishBlock(t, "rollouts", "done", "")
 	e.srv.AdvanceTemplates(ctx)
-	g.finishBlock(t, "jenkins", "failed", "Applying…\nhatchyard: jenkins did not answer at https://jenkins.example.com within 15m")
+	g.finishBlock(t, "argocd", "failed", "Applying…\nhatchyard: argocd did not answer at https://argocd.example.com within 15m")
 	e.srv.AdvanceTemplates(ctx)
 	page := a.do("GET", loc, nil).Body.String()
-	for _, want := range []string{"Jenkins could not be installed", "did not answer", "stay installed", "Try again from the failed step"} {
+	for _, want := range []string{"ArgoCD could not be installed", "did not answer", "stay installed", "Try again from the failed step"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("the failed page lacks %q: %s", want, page)
 		}
@@ -171,10 +171,10 @@ func TestTemplateBlockFailureAndRetry(t *testing.T) {
 		t.Fatalf("retry: %d", rec.Code)
 	}
 	e.srv.AdvanceTemplates(ctx)
-	if got := queuedBlocks(g); !slices.Equal(got, []string{"add argocd", "add jenkins", "add jenkins"}) {
+	if got := queuedBlocks(g); !slices.Equal(got, []string{"add rollouts", "add argocd", "add argocd"}) {
 		t.Fatalf("queued %v", got)
 	}
-	g.finishBlock(t, "jenkins", "done", "")
+	g.finishBlock(t, "argocd", "done", "")
 	e.srv.AdvanceTemplates(ctx)
 	g.finishRequests("done", "")
 	for range 4 {
@@ -189,20 +189,20 @@ func TestTemplateBlockFailureAndRetry(t *testing.T) {
 // queued again, and another request for it already open is waited for.
 func TestTemplateBlockInstalledElsewhere(t *testing.T) {
 	e, a, g, _, id := templateSetup(t)
-	g.bundles = slices.DeleteFunc(g.bundles, func(b gateway.Bundle) bool { return b.Name == "jenkins" })
+	g.bundles = slices.DeleteFunc(g.bundles, func(b gateway.Bundle) bool { return b.Name == "argocd" })
 	loc := installGuests(t, e, a, id)
 	g.mu.Lock()
-	g.refuse, g.refuseMsg = http.StatusConflict, "a request for jenkins is already waiting or running"
+	g.refuse, g.refuseMsg = http.StatusConflict, "a request for argocd is already waiting or running"
 	g.mu.Unlock()
 	ctx := context.Background()
 	e.srv.AdvanceTemplates(ctx)
-	if sp := stepsOf(t, e, loc)[0]; sp.State != "running" || !strings.Contains(sp.Detail, "another request for Jenkins") {
+	if sp := stepsOf(t, e, loc)[0]; sp.State != "running" || !strings.Contains(sp.Detail, "another request for ArgoCD") {
 		t.Fatalf("step %+v", sp)
 	}
 	g.mu.Lock()
 	g.refuse = 0
 	g.mu.Unlock()
-	g.bundles = append(g.bundles, blockBundles["jenkins"])
+	g.bundles = append(g.bundles, blockBundles["argocd"])
 	e.srv.AdvanceTemplates(ctx)
 	if got := queuedBlocks(g); len(got) != 0 {
 		t.Fatalf("queued %v", got)
@@ -252,28 +252,28 @@ func TestTemplateRemoveBeforeTheClusterPart(t *testing.T) {
 // front, naming the size needed; nothing is made.
 func TestTemplateBlocksRefuseASmallServer(t *testing.T) {
 	e, a, g, _, id := templateSetup(t)
-	g.bundles = []gateway.Bundle{blockBundles["gitea"], blockBundles["registry"], blockBundles["rollouts"], blockBundles["argocd"]}
+	g.bundles = []gateway.Bundle{blockBundles["gitea"], blockBundles["registry"], blockBundles["rollouts"]}
 	acct := acctOf(t, e, "alice@example.test")
 	now := ts(e.clock.Now())
 	if _, err := e.store.db.Exec(`INSERT INTO orders (id, account_id, team_id, name, state, token_expires_at, region, size, image, install_row, created_at, updated_at)
-		VALUES (?, ?, ?, 'Home box', 'ready', ?, 'nyc3', 's-2vcpu-4gb', 'ubuntu-24-04-x64', ?, ?, ?)`,
+		VALUES (?, ?, ?, 'Home box', 'ready', ?, 'nyc3', 's-1vcpu-2gb', 'ubuntu-24-04-x64', ?, ?, ?)`,
 		strings.Repeat("e", 32), acct, teamOf(t, e, acct), now, id, now, now); err != nil {
 		t.Fatal(err)
 	}
 	form := a.do("GET", "/installs/"+id+"/market/templates/web-app-postgres/install", nil).Body.String()
-	if !strings.Contains(form, "at least 4 CPUs and 8 GB of memory") || !strings.Contains(form, "has 2 CPUs and 4 GB") {
+	if !strings.Contains(form, "at least 2 CPUs and 4 GB of memory") || !strings.Contains(form, "has 1 CPU and 2 GB") {
 		t.Fatalf("form: %s", form)
 	}
 	path := "/installs/" + id + "/market/templates/web-app-postgres/install"
 	rec := a.do("POST", path, url.Values{"csrf": {a.csrf(path)}, "name": {"guests"}, "input.site_title": {"Our guest book"}})
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Jenkins, which needs a server with at least 4 CPUs") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ArgoCD, which needs a server with at least 2 CPUs") {
 		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(g.appInputs) != 0 || len(g.queued) != 0 {
 		t.Fatalf("made %+v queued %+v", g.appInputs, g.queued)
 	}
 	// With every block there, the size is not the template's business.
-	g.bundles = append(g.bundles, blockBundles["jenkins"])
+	g.bundles = append(g.bundles, blockBundles["argocd"])
 	installGuests(t, e, a, id)
 }
 

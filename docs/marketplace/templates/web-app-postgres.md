@@ -50,7 +50,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea; PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store).
-- **AI tools**: 51 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 57 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -62,7 +62,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-51 tools: 24 read, 27 write.
+57 tools: 27 read, 30 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -1417,6 +1417,160 @@ Example call:
     "arguments": {
       "owner": "<owner>",
       "repo": "<repo>"
+    }
+  }
+}
+```
+
+### Builds read (read)
+
+Needs the right `builds:read`. 3 tools. The template's own key does not hold this right.
+
+#### `builds.list`
+
+Recent builds, newest first, of one repository or of all: state (queued, running, succeeded, failed, cancelled), commit, image, application and what happened.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `limit` | integer | optional | How many, at most 100 (default 20) |
+| `repo` | string | optional | org/repo on the Gitea; leave out for every repository |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "builds.list",
+    "arguments": {
+      "limit": 1,
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `builds.get`
+
+One build: its state, phase, image digest, application, what happened, and the last 50 lines of its log.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | integer | required | The build's id, from builds.start or builds.list |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "builds.get",
+    "arguments": {
+      "id": 1
+    }
+  }
+}
+```
+
+#### `builds.log`
+
+The log of one build: the clone, kaniko and trivy output (the end of it, at most 256 KiB), with its tokens taken out.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | integer | required | The build's id, from builds.start or builds.list |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "builds.log",
+    "arguments": {
+      "id": 1
+    }
+  }
+}
+```
+
+### Builds build (write)
+
+Needs the right `builds:build`. 3 tools. The template's own key does not hold this right.
+
+#### `builds.start`
+
+Build a commit of a repository on the Gitea by hand: build the image, push it, scan it, and hand it to the repository's ArgoCD application (named &lt;org&gt;-&lt;repo&gt;, with dots and underscores written --d- and --u-, created with source\_repo) when the policy allows. A build started by hand always deploys. Returns the build's id for builds.wait.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `repo` | string | required | org/repo on the Gitea |
+| `commit` | string | optional | The commit, 40 hex characters; default the head of the default branch |
+| `component` | string | optional | One component of .hatchyard/pipeline.yaml; default all of them |
+| `context` | string | optional | The build context, a relative directory (default .hatchyard/pipeline.yaml, or the root) |
+| `dockerfile` | string | optional | The Dockerfile, a relative path in the repository (default .hatchyard/pipeline.yaml, or Dockerfile) |
+| `ref` | string | optional | refs/heads/&lt;branch&gt;, for the record; default the default branch |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "builds.start",
+    "arguments": {
+      "repo": "<repo>",
+      "commit": "<commit>",
+      "component": "<component>",
+      "context": "<context>",
+      "dockerfile": "<dockerfile>",
+      "ref": "<ref>"
+    }
+  }
+}
+```
+
+#### `builds.wait`
+
+Wait up to timeout\_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | integer | required | The build's id |
+| `timeout_seconds` | integer | optional | Seconds to wait in this call, default 50, at most 300 |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "builds.wait",
+    "arguments": {
+      "id": 1,
+      "timeout_seconds": 1
+    }
+  }
+}
+```
+
+#### `builds.cancel`
+
+Cancel a build: a queued one at once, a running one within seconds (its Job is deleted). A build that has ended is left as it is.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | integer | required | The build's id, from builds.start or builds.list |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "builds.cancel",
+    "arguments": {
+      "id": 1
     }
   }
 }

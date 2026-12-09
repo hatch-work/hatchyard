@@ -224,7 +224,7 @@ func TestTemplateCardIcon(t *testing.T) {
 func TestTemplateCardParts(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	body := a.do("GET", "/installs/"+id+"/market", nil).Body.String()
-	if want := "Sets up Starter repository, Your website, Gitea, Jenkins, ArgoCD, Argo Rollouts"; !strings.Contains(body, want) {
+	if want := "Sets up Starter repository, Your website, Gitea, Registry, ArgoCD, Argo Rollouts"; !strings.Contains(body, want) {
 		t.Errorf("the website card lacks %q", want)
 	}
 }

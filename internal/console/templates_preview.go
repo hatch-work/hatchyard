@@ -214,7 +214,7 @@ func templatePlatform(t *templates.Template, inCatalog func(string) bool) []stri
 // defaultPlatformNotes are the map notes of platform tools a template does
 // not name itself, such as the registry its builds push to.
 var defaultPlatformNotes = map[string]string{
-	"registry": "stores your built images",
+	"registry": "keeps the images each build makes",
 }
 
 // templateNote is the short note a template gives the part drawn under key:
