@@ -43,7 +43,7 @@ hatchyard status
 ```
 
 `status` should show all four healthy. There is no build server to add: the
-gateway's own build queue builds each push (see [Builds](builds.md)). `hatchyard demo` gets the stack ready
+gateway's own build queue builds each push (see [Builds](builds.md#the-build-queue-your-own-repositories)). `hatchyard demo` gets the stack ready
 for the sample site: the namespace `site`, the ArgoCD project `yard-site` (the
 repository `yard/site` into `site`, and only Deployments, Rollouts, Services,
 ConfigMaps and PersistentVolumeClaims) and the address `site.example.com`,
@@ -102,7 +102,7 @@ Copy the sample site into a folder the AI can read (see the
    that image on the ArgoCD application and syncs it. Follow it with
    `builds.list` and `builds.wait` (`builds.start` rebuilds a commit by hand).
    A repository can opt out or build from a subfolder with
-   `.hatchyard/pipeline.yaml` (see [Builds](builds.md)).
+   `.hatchyard/pipeline.yaml` (see [Builds](builds.md#the-build-queue-your-own-repositories)).
 5. "What did the scan find?" `builds.log` for the build: the scan is its
    last part. If the policy blocks the image, the AI explains why and nothing
    is deployed (the pull error stays).

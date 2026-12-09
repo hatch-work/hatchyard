@@ -104,6 +104,126 @@ not followed when a token is set), and is deleted with the build's Job. A
 token that is mounted but cannot be read stops the clone with that message.
 It is taken out of the build log, in its plain and base64 forms.
 
+## The build queue: your own repositories
+
+The same Jobs also build the repositories of the stack's own Gitea, in place
+of Jenkins. Nothing runs between builds: the gateway keeps a queue in its
+database and starts a short-lived Job for each build.
+
+How a build starts:
+
+- A push to `main` or `master` of a repository in the `yard` organisation.
+  The gateway gives each such repository a webhook that points at itself
+  (`/hooks/builds/<org>/<repo>`, inside the cluster only). Each repository
+  has its own webhook secret, derived from a key kept in the gateway's
+  encrypted secrets; a delivery is accepted only with a valid signature for
+  the repository its path names, and only when its body names that same
+  repository. Other branches, tags, branch deletes and other events build
+  nothing.
+- `builds.start` from an AI or the CLI, for any commit of such a repository.
+- A repository that gets its webhook after its first push (a template's
+  starter) is built once from its default branch.
+
+What a build does, as the Jenkins pipeline did:
+
+1. It reads `.hatchyard/pipeline.yaml` at that commit (the same strict format:
+   `on_push`, `dockerfile`, `context`, or up to five `components`). A file
+   that cannot be used turns the commit's status red with the reason;
+   `on_push: audit-only` builds nothing. Each component is a build of its own.
+2. The build Job clones that commit from the in-cluster Gitea with a
+   read-only token (user `hatchyard-deploy`) and kaniko builds and pushes
+   `registry.registry.svc.cluster.local:5000/<org>/<repo>[--c-<component>]:<commit>`.
+   The pod spec, images, limits and Secret handling are the ones above.
+3. The scan Job, as above; the install's `scans.block_on` decides.
+4. The deploy: the gateway sets the image (by digest) on the ArgoCD
+   application `<org>-<repo>[-<component>]` and asks ArgoCD to sync, as the
+   Jenkins pipeline did. Only an application whose annotation
+   `hatchyard.dev/source-repo` names this repository, that deploys into a
+   namespace a build may write to (never a platform namespace), and that is
+   not a Helm source. A push build does not deploy over an application that
+   already runs a newer commit; a build started by hand always does.
+5. The commit gets the status `hatchyard/build` (and
+   `hatchyard/build-<component>` per component): pending, then success or
+   failure, or error for a cancel or a timeout.
+
+Each Job is deleted when its phase ends (and `ttlSecondsAfterFinished` deletes
+any Job left behind). The build's log (clone, kaniko and trivy output, the
+last 256 KiB, with every token taken out) and its result and digest stay in
+the gateway's database; the newest 1000 builds are kept.
+
+States are `queued`, `running`, `succeeded`, `failed` and `cancelled`. At most
+two builds run at once (the namespace's quota; set
+`HATCHYARD_BUILD_CONCURRENCY=1` on the gateway for one). The build has the
+20-minute limit above and the scan 15 minutes. When the gateway restarts in
+the middle of a build, it picks the build up where it was: it follows the
+same Job if it still exists, starts the phase again if it does not (at most
+three times), and fails the build after that.
+
+The tools (grant `builds:read` and `builds:build`):
+
+| Tool | What it does |
+|---|---|
+| `builds.list` | recent builds, of one repository or all |
+| `builds.get` | one build, with the last 50 lines of its log |
+| `builds.log` | the whole stored log |
+| `builds.start` | build a commit by hand (default: the head of the default branch) |
+| `builds.wait` | wait up to 300 seconds for a build; call again while it says `running` |
+| `builds.cancel` | cancel a queued or running build; its Job is deleted |
+
+Where the Jenkins building block is installed, Jenkins builds pushes, as
+before, and the queue leaves Gitea's webhooks alone; `builds.start` still
+works.
+
+### What the gateway may do in the cluster for builds
+
+The installer (`hatchyard up` and `hatchyard upgrade`, domain mode) makes the
+namespace `hatchyard-build`, its egress policy (with this server's own
+addresses), the policy that lets build pods reach Gitea, and its quota. The
+gateway only checks they are there and refuses to build if not ("run
+hatchyard upgrade"); it cannot change them. Its Role in `hatchyard-build`
+alone (`hatchyard-gateway-builds`) allows:
+
+| Resource | Verbs |
+|---|---|
+| Jobs | create, get, list, patch, delete |
+| Secrets | create (each Job's own; it cannot read or list them) |
+| Pods, pods/log | get, list; get |
+| NetworkPolicies, ResourceQuotas | get |
+
+It has no rights to create pods directly, to change policies or quotas, or
+to touch any other namespace for builds. The registry token it mints for a
+build covers that build's own repository only. The registry's StatefulSet is
+read through the gateway's existing cluster-wide read access.
+
+### Named risks of the build queue
+
+- The build pods of the queue may reach Gitea's HTTP port inside the cluster
+  (policy `build-gitea`, only for pods labelled `hatchyard.dev/git: gitea`),
+  to clone. A Dockerfile's `RUN` steps run in the same pod and can reach it
+  too. They hold no Gitea token (only the clone container mounts it), so they
+  see what an anonymous user of the in-cluster Gitea sees.
+- The clone token is the read-only token ArgoCD also uses: it reads every
+  repository of the `yard` organisation. It is mounted only in the clone
+  container, never in kaniko, and is taken out of the log.
+- The webhook URL has no gateway key: it is protected by each repository's
+  signature only, and reachable inside the cluster and on the gateway's
+  public address. A delivery without a valid signature is refused before
+  anything is read.
+- A cancel is noticed within a few seconds; the Job is then deleted, which
+  stops its pod.
+
+Not done yet in the queue, compared with the Jenkins pipeline:
+
+- No source audit (gitleaks and semgrep) runs before the build, so the
+  commit gets no `hatchyard/audit` status.
+- The registry's disk is not checked before or during a queue build (the
+  gateway cannot read the node's disk); the namespace's scratch space limit
+  still applies.
+- No pull Secret is written into the app's namespace: on k3s the node pulls
+  from the registry with its own credential. On any other cluster, set a
+  pull Secret up once with `hatchyard add registry`.
+- Scan results are in the build log only, not in the scans list.
+
 ## Where the image goes
 
 The `registry` building block is a container registry inside the cluster with no
