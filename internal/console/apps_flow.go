@@ -239,6 +239,9 @@ func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int
 	if msg, ok := s.hostedKeyProblem(r, in, err); ok {
 		return http.StatusBadGateway, msg
 	}
+	// Every caller answers with what this returns and logs nothing, so the
+	// failure is logged here, once.
+	s.logFrom(r.Context()).Warn("a workspace refused or did not answer an action", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", err)
 	switch client.StatusCode(err) {
 	case http.StatusConflict:
 		return http.StatusConflict, "The gateway refused: " + shorten(strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": "))
@@ -920,6 +923,9 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	unreached := notice + " The workspace is setting up, so its copy of the values stays as it was until someone on the team updates the app's credentials again."
 	sa, err := s.store.StackApp(m.TeamID, stackID, appID)
 	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			s.logFrom(r.Context()).Error("a revoked credential's app could not be read", "app_id", appID, "err", err)
+		}
 		s.renderCredentials(w, r, http.StatusOK, unreached)
 		return
 	}
@@ -938,13 +944,16 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	s.audit(m.AccountID, "app_credential_revoke_sent", "stack "+stackID+" app "+appID+" through install "+in.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
 	defer cancel()
+	log := s.logFrom(r.Context()).With("install_id", in.ID, "app_id", appID)
 	a, err := cl.App(ctx, appID)
 	if err != nil {
+		log.Warn("a revoked credential's values could not be taken back: the workspace did not show the app", "gateway_status", client.StatusCode(err), "err", err)
 		s.renderCredentials(w, r, http.StatusOK, unreached)
 		return
 	}
 	rec, known := s.recipes[a.Recipe]
 	if !known {
+		log.Warn("a revoked credential's values could not be taken back: the app's recipe is not in this console", "recipe", a.Recipe)
 		s.renderCredentials(w, r, http.StatusOK, unreached)
 		return
 	}
@@ -953,6 +962,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	for _, n := range needs {
 		for _, f := range fields[n] {
 			if err := cl.DeleteAppCredential(ctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
+				log.Warn("a revoked credential's value could not be deleted from the workspace", "field", n+"."+f, "gateway_status", client.StatusCode(err), "err", err)
 				failed = true
 			}
 		}
@@ -969,6 +979,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		return
 	}
 	if _, err := cl.QueueInstall(ctx, appInput("upgrade", appID, false, stateOf(r).account.Email)); err != nil {
+		log.Warn("the redeploy after a revoked credential was not queued", "gateway_status", client.StatusCode(err), "err", err)
 		notice += " " + a.Name + " now needs a credential: it keeps the old value only until it restarts, and someone on the team must pick another."
 	} else {
 		notice += " " + a.Name + " is being redeployed without it."

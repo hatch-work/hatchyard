@@ -11,14 +11,14 @@ import (
 func (s *Server) countInstallsOnce(now time.Time) {
 	cutoff := ts(now.Add(-24 * time.Hour))
 	at := ts(now)
-	for _, q := range []string{
+	for i, q := range []string{
 		`INSERT OR IGNORE INTO market_installs (team_id, kind, name, counted_at)
 			SELECT DISTINCT team_id, 'template', template, ? FROM template_installs WHERE state = 'done' AND created_at <= ?`,
 		`INSERT OR IGNORE INTO market_installs (team_id, kind, name, counted_at)
 			SELECT DISTINCT team_id, 'app', recipe, ? FROM stack_apps WHERE recipe != '' AND created_at <= ?`,
 	} {
 		if _, err := s.store.db.Exec(q, at, cutoff); err != nil {
-			s.log.Error("marketplace install count failed", slog.String("error", err.Error()))
+			s.log.Error("marketplace install count failed", slog.Int("query", i), slog.Any("err", err))
 		}
 	}
 }

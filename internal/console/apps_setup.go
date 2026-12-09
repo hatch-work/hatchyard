@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,6 +28,9 @@ func (s *Server) appSetup(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	again := func(status int, msg string) { s.renderApp(w, r, in, c, a, status, msg, "") }
 	sa, err := s.store.StackApp(st.member.TeamID, in.InstallID, a.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		s.logFrom(r.Context()).Error("an app's record could not be read for its setup page", "install_id", in.ID, "app_id", a.ID, "err", err)
+	}
 	if err != nil || (sa.CreatedBy != st.account.ID && st.member.Role != RoleAdmin) {
 		again(http.StatusForbidden, "Only the person who installed this app or a team admin can open its setup page.")
 		return
@@ -41,12 +45,16 @@ func (s *Server) appSetup(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	sealed, err := s.store.SetupToken(st.member.TeamID, in.InstallID, a.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		s.logFrom(r.Context()).Error("an app's setup token could not be read", "install_id", in.ID, "app_id", a.ID, "err", err)
+	}
 	if err != nil || sealed == nil {
 		again(http.StatusConflict, "This app was installed before private setup pages existed, so this console cannot open its setup page. Its setup was never finished, so it holds nothing to keep: remove it and install it again.")
 		return
 	}
 	token, err := s.sealer.raw().Open(sealed, setupAAD(in.InstallID, a.ID))
 	if err != nil {
+		s.logFrom(r.Context()).Error("an app's setup token could not be opened", "install_id", in.ID, "app_id", a.ID, "err", err)
 		again(http.StatusInternalServerError, "This console could not open the token for this app's setup page.")
 		return
 	}

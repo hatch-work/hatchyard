@@ -148,7 +148,7 @@ func (s *Server) revokeOverviewKeys(in *Install, names []string) {
 		}
 		r := overviewRevoke{KeyName: name, URL: in.URL, PinIP: in.PinIP, SealedOp: sealed, Expires: s.now().Add(overviewKeyLife)}
 		if err := s.store.QueueOverviewRevoke(r); err != nil {
-			s.log.ErrorContext(context.Background(), "an overview key could not be queued for revoking", "err", err)
+			s.log.ErrorContext(context.Background(), "an overview key could not be queued for revoking", "install_id", in.ID, "err", err)
 			continue
 		}
 		s.tryOverviewRevoke(r)
@@ -218,7 +218,7 @@ func (s *Server) dropOverview(in *Install) {
 		s.revokeOverviewKeys(in, []string{k.Name})
 	}
 	if err := s.store.DeleteOverview(in.ID); err != nil {
-		s.log.ErrorContext(context.Background(), "an install's overview could not be forgotten", "err", err)
+		s.log.ErrorContext(context.Background(), "an install's overview could not be forgotten", "install_id", in.ID, "err", err)
 	}
 	s.bell.forget(0) // which teams saw the install is not known here
 }

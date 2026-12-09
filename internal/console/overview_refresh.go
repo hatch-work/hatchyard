@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -133,13 +134,13 @@ func (s *Server) readOne(in *Install) {
 	now := s.now()
 	if problem != nil {
 		if err := s.store.PutOverviewProblem(in.ID, problem.msg, now); err != nil {
-			s.log.ErrorContext(context.Background(), "the overview could not note a stack it could not read", "err", err)
+			s.log.ErrorContext(context.Background(), "the overview could not note a stack it could not read", "install_id", in.ID, "err", err)
 		}
 		return
 	}
 	body, _ := json.Marshal(snap)
 	if err := s.store.PutOverviewRead(in.ID, string(body), now); err != nil {
-		s.log.ErrorContext(context.Background(), "the overview could not keep what it read", "err", err)
+		s.log.ErrorContext(context.Background(), "the overview could not keep what it read", "install_id", in.ID, "err", err)
 	}
 }
 
@@ -150,6 +151,8 @@ func (s *Server) readStackSafely(in *Install) (snap *stackSnap, problem *overvie
 	defer cancel()
 	defer func() {
 		if v := recover(); v != nil {
+			// The panic's value is not logged: it may hold anything.
+			s.log.ErrorContext(ctx, "reading a stack for the overview failed unexpectedly", "install_id", in.ID, "stack", string(debug.Stack()))
 			snap, problem = nil, problemOdd
 		}
 	}()

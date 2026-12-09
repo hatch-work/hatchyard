@@ -483,6 +483,7 @@ func hasName(list []string, name string) bool {
 func (s *Server) missingOnStack(ctx context.Context, teamID int64, stackID string, a gateway.App, rec *recipes.Recipe) []string {
 	rows, err := s.store.AppCreds(teamID, stackID, a.ID)
 	if err != nil {
+		s.logFrom(ctx).Error("an app's credentials could not be read; none are shown as missing", "app_id", a.ID, "err", err)
 		return nil
 	}
 	chosen := map[string]string{}
@@ -663,6 +664,7 @@ func (s *Server) goneApps(r *http.Request, in *Install) ([]stackApp, string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
 	defer cancel()
 	if id, err := c.InstallID(ctx); err != nil || id != in.InstallID {
+		s.logFrom(r.Context()).Warn("app clean-up stopped: the workspace did not answer as itself", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", err, "other_install", err == nil)
 		return nil, "The workspace did not answer as itself, so nothing can be cleaned up. Try again later."
 	}
 	mine, err := s.store.StackApps(stateOf(r).member.TeamID, in.InstallID)
