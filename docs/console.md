@@ -233,7 +233,9 @@ to, and the server sets itself up on first boot:
    Hatchyard with the console's own copy of `install.sh`, using its name
    (`<slug>.<workspace domain>`) as the domain and the person's email for
    certificates
-2. it adds Gitea, Argo CD and Jenkins and starts the agent
+2. it starts the agent. It installs no building blocks: a server that runs
+   only ready-made apps never gets any, and deploying a setup that needs
+   them installs them first (see [Templates](#templates))
 3. it sends its gateway address and operator key to the console, once, with a
    one-time registration token that expires after 2 hours
 

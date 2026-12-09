@@ -12,10 +12,6 @@ import (
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
-// orderTools are the tools an ordered server comes with, installed in this
-// order. hatchyard add takes one tool at a time.
-var orderTools = []string{"gitea", "argocd", "jenkins"}
-
 // orderStep is one step the first-boot script reports, and how the status
 // page names it.
 type orderStep struct {
@@ -23,7 +19,12 @@ type orderStep struct {
 	label string
 }
 
-// orderSteps are every step name the script may report, in order.
+// orderSteps are every step name the script may report, in order. An
+// ordered server installs no building blocks: Deploy installs the ones a
+// setup needs when that setup is deployed (templates_blocks.go). The
+// adding_* steps are kept only so a server set up by an older first-boot
+// script, which installed Gitea, Argo CD and Jenkins up front, can still
+// report them while it finishes.
 var orderSteps = []orderStep{
 	{"booting", "Starting the server"},
 	{"naming", "Giving the workspace its address"},
@@ -163,10 +164,7 @@ cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
 {{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
 rm -f /root/hatchyard-install.sh
-{{range .Tools}}
-step adding_{{.}}
-/usr/local/bin/hatchyard add {{.}} || fail
-{{end}}
+
 step starting_agent
 {{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}/usr/local/bin/hatchyard agent install || fail
 
@@ -219,7 +217,6 @@ func renderUserData(in userDataInput) (string, error) {
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
 		Script string
-		Tools  []string
-	}{in, script, orderTools})
+	}{in, script})
 	return b.String(), err
 }

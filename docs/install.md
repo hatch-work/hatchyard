@@ -1,7 +1,10 @@
 # Install Hatchyard
 
-This guide takes you from an empty Linux box to a running gateway with Gitea,
-Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take longer.
+This guide takes you from an empty Linux box to a running gateway. It is
+often a few minutes; DNS changes can take longer. No building block (Gitea,
+Jenkins, ArgoCD and the rest) is installed with it: each is installed when a
+setup that needs it is deployed, or when you add it yourself
+([Add the tools](#add-the-tools)).
 
 ## What you need
 
@@ -12,8 +15,14 @@ Jenkins and ArgoCD behind it. It is often a few minutes; DNS changes can take lo
 
   | You run | CPUs | Memory | Free disk |
   |---|---|---|---|
-  | The gateway and apps (the minimum) | 2 | 4 GB | 10 GB |
-  | Every building block (Gitea, Jenkins, Argo CD), with builds (recommended) | 4 | 8 GB | 25 GB or more |
+  | The gateway and apps, no building blocks (the minimum) | 2 | 4 GB | 10 GB |
+  | Every building block (Gitea, Jenkins, Argo CD), with builds | 4 | 8 GB | 25 GB or more |
+
+  A server that runs only ready-made apps, such as the Marketing kit,
+  Ad studio, Automation hub and Private AI workspace setups, needs no
+  building blocks, so the first size is enough. A setup that builds your
+  own code, such as Website with a build or Web app with a database, needs
+  them, and the second size.
 
   These come from our own server with every building block installed and
   idle: k3s and Linux take about 1.9 GB, Jenkins about 605 MB (1 to 2 GB
@@ -402,7 +411,9 @@ for each door gives each its own cookie jar.
 
 ## Add the tools
 
-Add Gitea first:
+`up` installs no building blocks. Deploying a setup from the console
+installs the ones it needs first, so you only need these commands to add one
+yourself. Add Gitea first:
 
 ```sh
 hatchyard add gitea
@@ -420,14 +431,16 @@ Then add the others. Some tools need others first:
 | Tool | Needs |
 |---|---|
 | `gitea` | nothing |
+| `registry` | nothing |
 | `rollouts` | nothing |
 | `argocd` | `gitea` and `rollouts` |
-| `jenkins` | `gitea` and `argocd` |
+| `jenkins` | `gitea`, `argocd` and `registry` |
 
 So the order is:
 
 ```sh
 hatchyard add gitea
+hatchyard add registry
 hatchyard add rollouts
 hatchyard add argocd
 hatchyard add jenkins

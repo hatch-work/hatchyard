@@ -8,7 +8,7 @@ It is free to self-host. You can also order a ready server from the hosted conso
 
 ## Get started
 
-On a fresh Ubuntu 22.04 or 24.04 server with ports 80 and 443 open: 2 CPUs and 4 GB of memory at least for the gateway and apps, and 4 CPUs and 8 GB to run every building block with builds. Leave 10 GB of disk free, or 25 GB with builds. `up` checks all of this before it installs anything.
+On a fresh Ubuntu 22.04 or 24.04 server with ports 80 and 443 open: 2 CPUs and 4 GB of memory at least for the gateway and apps, and 4 CPUs and 8 GB to run every building block with builds. Leave 10 GB of disk free, or 25 GB with builds. `up` checks all of this before it installs anything. It installs no building blocks: each is installed when a setup that needs it is deployed from the console, or when you run `hatchyard add`, so a server that runs only ready-made apps never has any.
 
 ```sh
 curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh | sh -s -- --domain example.com --email you@example.com

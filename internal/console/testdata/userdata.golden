@@ -76,15 +76,6 @@ HATCHYARD_INSTALL_SH_END
 HATCHYARD_VERSION='v1.2.3' sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
 rm -f /root/hatchyard-install.sh
 
-step adding_gitea
-/usr/local/bin/hatchyard add gitea || fail
-
-step adding_argocd
-/usr/local/bin/hatchyard add argocd || fail
-
-step adding_jenkins
-/usr/local/bin/hatchyard add jenkins || fail
-
 step starting_agent
 /usr/local/bin/hatchyard agent install || fail
 

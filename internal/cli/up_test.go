@@ -233,7 +233,7 @@ func TestUpAlreadyInstalled(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
-	want := "Hatchyard is already installed for example.com. To add tools, run: hatchyard add gitea"
+	want := "Hatchyard is already installed for example.com. Building blocks are installed when a setup that needs them is deployed; to add one yourself, run: hatchyard add gitea"
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
@@ -279,7 +279,7 @@ func TestUpPrintsKeyOnce(t *testing.T) {
 		"This key is shown once. It is also saved, readable only by root, at " + keyPath + ".",
 		"export HATCHYARD_OPERATOR_KEY_FILE=" + keyPath,
 		"export HATCHYARD_GATEWAY=https://yard.example.com",
-		"hatchyard add gitea",
+		"No building blocks are installed: a setup that needs them installs them when it is deployed. To add one yourself, run: hatchyard add gitea",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stdout lacks %q:\n%s", want, out)

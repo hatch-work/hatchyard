@@ -181,7 +181,7 @@ func runUp(args []string, io IO) int {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)
 			return 0
 		}
-		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. To add tools, run: hatchyard add gitea. To bring in a newer version's settings, run: hatchyard upgrade\n", in.Domain)
+		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. Building blocks are installed when a setup that needs them is deployed; to add one yourself, run: hatchyard add gitea. To bring in a newer version's settings, run: hatchyard upgrade\n", in.Domain)
 		return 0
 	}
 	if !errors.Is(err, config.ErrNotInstalled) {
@@ -406,7 +406,7 @@ func runUp(args []string, io IO) int {
 		}
 		return 0
 	}
-	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. To add your first tool, run: hatchyard add gitea\n", url)
+	fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. No building blocks are installed: a setup that needs them installs them when it is deployed. To add one yourself, run: hatchyard add gitea\n", url)
 	return 0
 }
 

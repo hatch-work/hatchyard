@@ -5,7 +5,7 @@
 </section>{{else}}<section class="card card-narrow">
 <form method="post" action="/servers" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <p>We create a server for you at DigitalOcean{{with .Order}} ({{.Size}} in {{.Region}}){{end}}, install Hatchyard with Gitea, Argo CD and Jenkins on it, and add it to your installs here. It takes about 15 minutes, and there is nothing else for you to do.</p>
+  <p>We create a server for you at DigitalOcean{{with .Order}} ({{.Size}} in {{.Region}}){{end}}, install Hatchyard on it, and add it to your installs here. It takes about 15 minutes, and there is nothing else for you to do. Building blocks such as Gitea, Argo CD and Jenkins are not installed now: when you deploy a setup that needs them, Deploy installs them first.</p>
   <div class="field">
     <label for="server-name">Name</label>
     <input id="server-name" name="name" value="{{.Name}}" maxlength="100" required>

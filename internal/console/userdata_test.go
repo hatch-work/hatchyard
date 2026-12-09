@@ -68,9 +68,6 @@ func TestUserDataSteps(t *testing.T) {
 		"169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address",
 		"step installing_hatchyard",
 		`HATCHYARD_VERSION='v1.2.3' sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL"`,
-		"step adding_gitea", "hatchyard add gitea || fail",
-		"step adding_argocd", "hatchyard add argocd || fail",
-		"step adding_jenkins", "hatchyard add jenkins || fail",
 		"step starting_agent", "hatchyard agent install || fail",
 		"step registering", "/etc/hatchyard/operator.key", "post /api/register)",
 	} {
@@ -82,6 +79,11 @@ func TestUserDataSteps(t *testing.T) {
 			t.Fatalf("%q is out of order", want)
 		}
 		last = i
+	}
+	// No building block is installed up front: Deploy installs the ones a
+	// setup needs, when it is deployed.
+	if strings.Contains(got, "hatchyard add") || strings.Contains(got, "step adding_") {
+		t.Fatal("the first-boot script installs building blocks up front")
 	}
 	for _, line := range strings.Split(got, "\n") {
 		if name, ok := strings.CutPrefix(line, "step "); ok {
