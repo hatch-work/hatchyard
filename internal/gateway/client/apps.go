@@ -45,6 +45,20 @@ func (c *Client) SetAppExtraHosts(ctx context.Context, id string, hosts []string
 	return out, err
 }
 
+// WakeApp starts a sleeping app now; it is a no-op for an app that runs.
+func (c *Client) WakeApp(ctx context.Context, id string) error {
+	return c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/wake", nil, nil)
+}
+
+// SetAppSleep sets how long an app may go without a request before it
+// sleeps: a time such as "30m" or "2h", "never", or "" to go back to its
+// recipe's value.
+func (c *Client) SetAppSleep(ctx context.Context, id, sleep string) error {
+	return c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), struct {
+		Sleep string `json:"sleep"`
+	}{sleep}, nil)
+}
+
 // UpgradeApp queues the upgrade of an app to the newer revision of its
 // recipe built into the gateway. in.To and in.SHA256, when set, are what
 // the caller expects to get; the gateway refuses when its revision is not

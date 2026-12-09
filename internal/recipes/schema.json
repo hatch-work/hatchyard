@@ -15,6 +15,7 @@
     "summary": { "$ref": "#/$defs/text" },
     "headline": { "type": "string", "description": "A plain outcome phrase, at most 60 characters, such as \"Your own photo library\". Required for a verified recipe." },
     "search_terms": { "type": "array", "description": "Up to 3 names people may search for, each at most 40 characters. Used by search only, never shown.", "items": { "type": "string" } },
+    "sleep": { "type": "string", "description": "How long the app may sit idle before it is stopped (5m to 24h, such as 30m or 2h), or never for apps that work in the background. Default 30m." },
     "use_when": { "type": "string", "description": "One plain sentence, at most 160 characters, on when to pick this app. Required for a verified recipe." },
     "tags": { "type": "array", "description": "At most 8 tags of ^[a-z][a-z0-9-]{0,23}$.", "items": { "type": "string" } },
     "category": { "type": "string", "description": "One of: ai, analytics, automation, backup, chat, cms, database, dev-tools, documents, email, files, finance, media, monitoring, notes, photos, project-management, search, security, web-app, website." },
@@ -149,7 +150,8 @@
           "as": { "type": "string" },
           "version": { "type": ["string", "number"] },
           "size": { "enum": ["inherit", "small", "medium", "large"] },
-          "env": { "$ref": "#/$defs/env" }
+          "env": { "$ref": "#/$defs/env" },
+          "dedicated": { "type": "boolean", "description": "Keep a database of its own instance instead of one on the server's shared instance." }
         }
       }
     },

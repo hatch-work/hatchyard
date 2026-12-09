@@ -31,6 +31,11 @@ const Format = 1
 
 // Recipe is a decoded recipe.yaml.
 type Recipe struct {
+	// Sleep is how long the app may go without a request before it is
+	// stopped to free its memory; the next request starts it again. Empty
+	// means DefaultSleep; "never" is for apps that work in the background
+	// (ParseSleep).
+	Sleep    string `yaml:"sleep"`
 	Format   int    `yaml:"recipe"`
 	Name     string `yaml:"name"`
 	Version  string `yaml:"version"`
@@ -258,6 +263,10 @@ type Require struct {
 	Version string            `yaml:"version"`
 	Size    string            `yaml:"size"`
 	Env     map[string]string `yaml:"env"`
+	// Dedicated keeps a database recipe (postgres, mysql) as an instance of
+	// the app's own. Without it the app gets a database and a login of its
+	// own on the server's shared instance of that engine (lean servers).
+	Dedicated bool `yaml:"dedicated"`
 }
 
 // Health is one of HTTP, TCP or Exec, with how long the first start may

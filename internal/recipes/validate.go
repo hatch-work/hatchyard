@@ -154,6 +154,9 @@ func (p *parser) checkRules(r *Recipe) {
 	p.checkListing(r)
 	p.checkBootstrap(r)
 	p.checkUpdate(r)
+	if _, _, err := ParseSleep(r.Sleep); err != nil {
+		p.at(RuleDuration, err.Error(), "sleep")
+	}
 }
 
 // checkUpdate checks the update: block the update bot reads.

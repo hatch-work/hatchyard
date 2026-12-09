@@ -299,13 +299,20 @@ type App struct {
 	Config       map[string]string `json:"config"`
 	// State is new (recorded, never deployed), installing, running,
 	// needs-setup (deployed but private: its first-run setup is not done),
-	// failed, removing or removed.
-	State     string    `json:"state"`
-	Message   string    `json:"message,omitempty"`
-	Hosts     []string  `json:"hosts"`
-	CreatedBy string    `json:"created_by,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// sleeping (stopped after no requests for its sleep time; the next
+	// request or a wake starts it), failed, removing or removed.
+	State string `json:"state"`
+	// Sleep is how long the app may go without a request before it
+	// sleeps ("30m", "2h") or "never"; SleepSource says where that comes
+	// from: "recipe" (the recipe's value or the default) or "app" (set for
+	// this app).
+	Sleep       string    `json:"sleep,omitempty"`
+	SleepSource string    `json:"sleep_source,omitempty"`
+	Message     string    `json:"message,omitempty"`
+	Hosts       []string  `json:"hosts"`
+	CreatedBy   string    `json:"created_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 	// Credentials lists the names of the credential fields stored for the
 	// app ("<need>.<field>"), never their values.
 	Credentials []string `json:"credentials"`
