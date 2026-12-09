@@ -54,6 +54,10 @@ type fakeTools struct {
 	// pipeline deploys a newer commit. history is main's commits, oldest first.
 	pushDuring bool
 	history    []string
+	// queue: the gateway's build queue reports instead of Jenkins: no
+	// hatchyard/audit status, a failure on hatchyard/build-web only, and a
+	// pass on hatchyard/build only.
+	queue bool
 }
 
 func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[string]any) (map[string]any, error) {
@@ -99,7 +103,14 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 		return map[string]any{"commit": map[string]any{"sha": f.head}}, nil
 	case "gitea.repo_get_combined_status_by_ref":
 		var st []any
-		if args["ref"] == f.head && f.buildRes != "" {
+		if args["ref"] == f.head && f.queue {
+			switch f.buildRes {
+			case "FAILURE":
+				st = append(st, map[string]any{"context": "hatchyard/build-web", "status": "failure", "description": "the build failed (kaniko exited 1); read the log with builds.log"})
+			case "SUCCESS":
+				st = append(st, map[string]any{"context": "hatchyard/build", "status": "success"})
+			}
+		} else if args["ref"] == f.head && f.buildRes != "" {
 			st = append(st, map[string]any{"context": "hatchyard/audit", "status": "success"})
 			res := map[string]string{"SUCCESS": "success", "FAILURE": "failure"}[f.buildRes]
 			st = append(st, map[string]any{"context": "hatchyard/build", "status": res, "description": "Not built: the Dockerfile has no FROM line"})

@@ -1,6 +1,9 @@
 package console
 
 import (
+	"context"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -93,5 +96,40 @@ func TestStackMapBuildsAreTheGateways(t *testing.T) {
 		if e.Label == "webhook" {
 			t.Errorf("a webhook line without Jenkins: %+v", e)
 		}
+	}
+}
+
+// With builds in the gateway's build queue there is no hatchyard/audit
+// status: the build step follows hatchyard/build-<component> and
+// hatchyard/build alone, its key may read and start builds, and a failed
+// build points at the builds tools.
+func TestTemplateBuildFollowsTheBuildQueue(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	g.bundles = append(g.bundles, gateway.Bundle{Name: "builds", Revision: 1, Scopes: map[string][]string{"read": {"builds.list"}, "build": {"builds.start"}}})
+	f.queue, f.buildRes = true, "FAILURE"
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	for range 3 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	keys := runKeys(g)
+	if len(keys) == 0 || !slices.Contains(keys[0].Grants, "builds:read") || !slices.Contains(keys[0].Grants, "builds:build") {
+		t.Fatalf("keys %+v", keys)
+	}
+	page := a.do("GET", loc, nil).Body.String()
+	if !strings.Contains(page, "did not pass") || !strings.Contains(page, "builds.list") || !strings.Contains(page, "builds.log") || strings.Contains(page, "jenkins.") {
+		t.Fatalf("failed page: %s", page)
+	}
+	f.buildRes = "SUCCESS"
+	if rec := a.do("POST", loc+"/retry", url.Values{"csrf": {a.csrf(loc)}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("retry: %d", rec.Code)
+	}
+	for range 4 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "live at https://guests.example.com") {
+		t.Fatalf("after retry: %s", page)
 	}
 }

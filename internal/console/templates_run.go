@@ -51,10 +51,12 @@ const (
 const maxStarterBytes = 4 << 20
 
 // The install's own key may only do what its steps need: make and fill its
-// repository, make its ArgoCD applications and read their state. A
-// removing install's key may delete applications and nothing else.
+// repository, make its ArgoCD applications and read their state, and read
+// and start its builds in the gateway's build queue (a grant the gateway
+// does not offer is left out). A removing install's key may delete
+// applications and nothing else.
 var (
-	templateInstallGrants = []string{"argocd:deploy", "argocd:read", "gitea:read", "gitea:write"}
+	templateInstallGrants = []string{"argocd:deploy", "argocd:read", "builds:build", "builds:read", "gitea:read", "gitea:write"}
 	templateRemoveGrants  = []string{"argocd:admin", "argocd:read"}
 )
 
@@ -695,12 +697,14 @@ func statusOf(out map[string]any, context string) (string, string) {
 	return "", ""
 }
 
-// stepBuild follows the pipeline the push started: no build is started
-// here. It reads the head commit of main once (ref "sha:<commit>"), so a
-// retry after a fix follows the newest push; waits for that commit's
-// hatchyard/audit and hatchyard/build statuses in Gitea; then (ref
-// "built:<commit>") for the ArgoCD application to run that commit
-// (hatchyard.dev/deployed-sha) Healthy and Synced.
+// stepBuild follows the build the push started: no build is started here.
+// It reads the head commit of main once (ref "sha:<commit>"), so a retry
+// after a fix follows the newest push; waits for that commit's build
+// status in Gitea, hatchyard/build-<component> where the build queue sets
+// one per component, else hatchyard/build; then (ref "built:<commit>") for
+// the ArgoCD application to run that commit (hatchyard.dev/deployed-sha)
+// Healthy and Synced. A failed hatchyard/audit (set where Jenkins audits
+// the code) stops it too; the step never waits for one.
 func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
 	b := stepOf(p, templates.StepBuild, nth(steps, sp), func(st templates.Step) *templates.BuildStep { return st.Build })
 	d := stepOf(p, templates.StepDeploy, nth(steps, sp), func(st templates.Step) *templates.DeployStep { return st.Deploy })
@@ -715,7 +719,7 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 		if err != nil || sha == "" {
 			return stepResult{state: "running", detail: "Gitea could not be read just now; trying again."}
 		}
-		return stepResult{state: "running", detail: "Waiting for the pipeline to check the code…", ref: "sha:" + sha}
+		return stepResult{state: "running", detail: "Waiting for the build to start…", ref: "sha:" + sha}
 	case strings.HasPrefix(sp.Ref, "sha:"):
 		sha := strings.TrimPrefix(sp.Ref, "sha:")
 		out, err := ops.CallTool(ctx, key, "gitea.repo_get_combined_status_by_ref", map[string]any{"owner": owner, "repo": repo, "ref": sha})
@@ -723,22 +727,23 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 			return stepResult{state: "running", ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}
 		}
 		audit, auditWhy := statusOf(out, "hatchyard/audit")
-		build, buildWhy := statusOf(out, "hatchyard/build")
+		build, buildWhy := statusOf(out, "hatchyard/build-"+b.Component)
+		if build == "" {
+			build, buildWhy = statusOf(out, "hatchyard/build")
+		}
 		switch {
 		case audit == "failure" || audit == "error":
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The security check of the code did not pass (" + shorten(strings.TrimSuffix(auditWhy, ".")) +
 				"). Ask your AI to read it with scans.latest and fix it, push the fix, then try again."}
 		case build == "failure" || build == "error":
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + shorten(strings.TrimSuffix(buildWhy, ".")) +
-				"). Ask your AI to read the build log with jenkins.builds_list and jenkins.build_log, fix it and push, then try again."}
+				"). Ask your AI to find the build with builds.list and read its log with builds.log, fix it and push, then try again."}
 		case build == "success":
 			return stepResult{state: "running", ref: "built:" + sha, detail: "Built and scanned. Waiting for ArgoCD to run " + b.Component + "…"}
 		case build != "":
 			return stepResult{state: "running", ref: sp.Ref, detail: "Building, scanning and releasing…"}
-		case audit == "success":
-			return stepResult{state: "running", ref: sp.Ref, detail: "The code passed its check; waiting for the build to start…"}
 		}
-		return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for the pipeline to check the code…"}
+		return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for the build to start…"}
 	case strings.HasPrefix(sp.Ref, "built:"):
 		sha := strings.TrimPrefix(sp.Ref, "built:")
 		out, err := ops.CallTool(ctx, key, "argocd.app_get", map[string]any{"name": d.App})
@@ -763,7 +768,7 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 		}
 		return stepResult{state: "running", ref: sp.Ref, detail: detail}
 	}
-	return stepResult{state: "running", detail: "Waiting for the pipeline to check the code…"}
+	return stepResult{state: "running", detail: "Waiting for the build to start…"}
 }
 
 // descendsFrom reports whether ancestor is among the last 50 commits of
