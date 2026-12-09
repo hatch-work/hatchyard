@@ -2,10 +2,11 @@
 
 // Package livetest installs Hatchyard for real, end to end, the way a
 // person and their AI would use it: a k3d cluster on this machine, the
-// gateway built from this checkout, then the registry, Gitea, Argo Rollouts,
-// ArgoCD and Jenkins from their bundles. An AI's client key then creates the
-// demo site's repository and ArgoCD application over MCP, pushes the site,
-// waits for Jenkins to audit, build and scan it (jenkins.build_wait), and
+// gateway built from this checkout, then the registry, Gitea, Argo Rollouts
+// and ArgoCD from their bundles (no Jenkins: the gateway's build queue
+// builds). An AI's client key then creates the demo site's repository and
+// ArgoCD application over MCP, pushes the site, waits for the build queue
+// to build, scan and hand it over (builds.wait), and
 // for ArgoCD to deploy it (argocd.deploy_and_wait), and the site must answer
 // over HTTPS. Then a key holding every group calls every tool of every
 // installed bundle (tools_test.go): reads on the demo's real data, changes
@@ -67,7 +68,7 @@ const (
 
 // stackHosts are the names the stack serves, which the cluster's own DNS
 // sends to Traefik (see pointNamesAtTraefik).
-var stackHosts = []string{"yard", "gitea", "jenkins", "argocd"}
+var stackHosts = []string{"yard", "gitea", "argocd"}
 
 // secretPattern matches Hatchyard keys, so nothing the test logs shows one.
 var secretPattern = regexp.MustCompile(`hy_[A-Za-z0-9_-]+`)
@@ -197,11 +198,6 @@ func TestLiveFullStack(t *testing.T) {
 		trustCAInArgo(ctx, t, kube, caFile)
 	})
 
-	l.step("install Jenkins (hatchyard add jenkins) and let it trust the test's CA", func() {
-		run(ctx, t, work, env, bin, "add", "jenkins")
-		trustCAInJenkins(ctx, t, kube, hk, caFile)
-	})
-
 	l.step("get the stack ready for the demo site (hatchyard demo)", func() {
 		run(ctx, t, work, env, bin, "demo")
 	})
@@ -214,14 +210,14 @@ func TestLiveFullStack(t *testing.T) {
 	var ai *aiClient
 	l.step("make the AI's client key (docs/demo.md, step 3) and check it sees the demo's tools", func() {
 		keyOut := run(ctx, t, work, env, bin, "keys", "create", "--name", aiName,
-			"--grant", "gitea:read,write", "--grant", "jenkins:read,build", "--grant", "argocd:read,deploy", "--grant", "scans:read")
+			"--grant", "gitea:read,write", "--grant", "builds:read,build", "--grant", "argocd:read,deploy")
 		key := secretPattern.FindString(keyOut)
 		if key == "" {
 			t.Fatal("keys create did not print a key")
 		}
 		ai = newAI(t, caFile, key)
 		ai.mustSee(ctx, "gitea.create_org_repo", "gitea.repo_change_files", "gitea.repo_get_combined_status_by_ref",
-			"argocd.app_create", "argocd.deploy_and_wait", "jenkins.build_wait", "jenkins.builds_list", "scans.latest")
+			"argocd.app_create", "argocd.deploy_and_wait", "builds.wait", "builds.list", "builds.log")
 	})
 
 	l.step("the AI creates the repository yard/site and its ArgoCD application yard-site over MCP", func() {
@@ -234,10 +230,10 @@ func TestLiveFullStack(t *testing.T) {
 		sha = pushSite(ctx, t, ai, root, marker)
 	})
 
-	l.step("Jenkins audits, builds and scans the push (followed with jenkins.build_wait)", func() {
-		l.onFailure(func() { logJenkinsRun(t, ai, "audit"); logJenkinsRun(t, ai, "build") })
-		waitPipeline(ctx, t, ai, sha)
-		logScan(ctx, t, ai)
+	l.step("the build queue builds, scans and hands over the push (followed with builds.wait)", func() {
+		l.onFailure(func() { logBuild(t, ai) })
+		id := waitPipeline(ctx, t, ai, sha)
+		logScan(ctx, t, ai, id)
 	})
 
 	l.step("ArgoCD deploys the new image (argocd.deploy_and_wait)", func() {
@@ -249,10 +245,18 @@ func TestLiveFullStack(t *testing.T) {
 		checkSite(ctx, t, caFile, marker)
 	})
 
+	l.step("install Jenkins for its tools (hatchyard add jenkins), and let it trust the test's CA; from now on Jenkins builds pushes", func() {
+		run(ctx, t, work, env, bin, "add", "jenkins")
+		trustCAInJenkins(ctx, t, kube, hk, caFile)
+	})
+
 	var tools *sweep
 	l.step("call every tool of every installed bundle with a key holding every group: reads on real data, changes and deletes on throwaway resources", func() {
-		keyOut := run(ctx, t, work, env, bin, "keys", "create", "--name", toolsName,
-			"--grant", toolsGrants[0], "--grant", toolsGrants[1], "--grant", toolsGrants[2])
+		args := []string{"keys", "create", "--name", toolsName}
+		for _, g := range toolsGrants {
+			args = append(args, "--grant", g)
+		}
+		keyOut := run(ctx, t, work, env, bin, args...)
 		key := secretPattern.FindString(keyOut)
 		if key == "" {
 			t.Fatal("keys create did not print a key")
@@ -286,7 +290,7 @@ func TestLiveFullStack(t *testing.T) {
 
 	l.step("hatchyard logs shows every call, allowed and successful", func() {
 		checkLogged(ctx, t, work, env, bin, clientName, toolName)
-		checkLogged(ctx, t, work, env, bin, aiName, "gitea.create_org_repo", "argocd.app_create", "gitea.repo_change_files", "jenkins.build_wait", "argocd.deploy_and_wait")
+		checkLogged(ctx, t, work, env, bin, aiName, "gitea.create_org_repo", "argocd.app_create", "gitea.repo_change_files", "builds.wait", "argocd.deploy_and_wait")
 	})
 
 	l.step("the gateway's activity API (the console dashboard's) has a successful row and numbers for every tool the sweep called", func() {

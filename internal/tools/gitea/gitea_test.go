@@ -453,7 +453,8 @@ func TestGiteaWebhookInCluster(t *testing.T) {
 	allowed, _ := values["gitea"].(map[string]any)["config"].(map[string]any)["webhook"].(map[string]any)["ALLOWED_HOST_LIST"].(string)
 	hosts := strings.Split(allowed, ",")
 	slices.Sort(hosts)
-	if want := []string{"external", u.Hostname()}; !slices.Equal(hosts, want) {
+	// The gateway's build queue delivers to its own Service.
+	if want := []string{"external", "hatchyard.hatchyard.svc.cluster.local", u.Hostname()}; !slices.Equal(hosts, want) {
 		t.Errorf("webhook.ALLOWED_HOST_LIST = %q, want exactly %v", allowed, want)
 	}
 }

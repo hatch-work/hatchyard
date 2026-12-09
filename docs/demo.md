@@ -35,14 +35,15 @@ export HATCHYARD_GATEWAY=https://yard.example.com
 
 ```sh
 hatchyard add gitea
+hatchyard add registry
 hatchyard add rollouts
 hatchyard add argocd
-hatchyard add jenkins
 hatchyard demo
 hatchyard status
 ```
 
-`status` should show all four healthy. `hatchyard demo` gets the stack ready
+`status` should show all four healthy. There is no build server to add: the
+gateway's own build queue builds each push (see [Builds](builds.md)). `hatchyard demo` gets the stack ready
 for the sample site: the namespace `site`, the ArgoCD project `yard-site` (the
 repository `yard/site` into `site`, and only Deployments, Rollouts, Services,
 ConfigMaps and PersistentVolumeClaims) and the address `site.example.com`,
@@ -57,7 +58,7 @@ moves the application to `yard-site` and serves the address; then delete
 
 ```sh
 hatchyard keys create --name claude \
-  --grant gitea:read,write --grant jenkins:read,build --grant argocd:read,deploy --grant scans:read
+  --grant gitea:read,write --grant builds:read,build --grant argocd:read,deploy
 ```
 
 Copy the key; it is shown once.
@@ -70,8 +71,8 @@ Follow [Connect your AI](connect-your-ai.md). In short:
 claude mcp add --transport http hatchyard https://yard.example.com/mcp --header "Authorization: Bearer hy_..."
 ```
 
-Ask Claude to list its Hatchyard tools. You should see the `gitea.`, `jenkins.`,
-`argocd.` and `scans.` tools your key allows.
+Ask Claude to list its Hatchyard tools. You should see the `gitea.`, `builds.`
+and `argocd.` tools your key allows.
 
 ## 5. Give the prompts, in order
 
@@ -93,18 +94,18 @@ Copy the sample site into a folder the AI can read (see the
    `gitea.repo_create_file` for each file. For the first few minutes the
    application shows an image pull error. That is expected: the manifests name
    an image that no build has made yet. It goes away in step 4.
-4. "Is it building?" Nothing to start: the push in step 3 already did. Jenkins
-   audits the commit, and when the audit passes, builds the image from the
-   repository's Dockerfile, pushes it to the cluster's registry as
+4. "Is it building?" Nothing to start: the push in step 3 already did. The
+   gateway's build queue builds the image from the repository's Dockerfile in
+   a short-lived Job, pushes it to the cluster's registry as
    `registry.registry.svc.cluster.local:5000/yard/site:<commit>` (with a token that
-   only allows that one image) and scans it. When the policy allows,
-   its deploy step sets that image on the ArgoCD application and syncs it. Follow
-   it with `jenkins.builds_list`, `jenkins.build_status` and `jenkins.build_log`
-   (`jenkins.build_start` is still there to rebuild a commit by hand). A
-   repository can opt out or build from a subfolder with
-   `.hatchyard/pipeline.yaml` (see the Jenkins building block's README).
-5. "What did the scan find?" `scans.latest` for `yard/site`. If the policy blocks
-   the image, the AI explains why and nothing is deployed (the pull error stays).
+   only allows that one image) and scans it. When the policy allows, it sets
+   that image on the ArgoCD application and syncs it. Follow it with
+   `builds.list` and `builds.wait` (`builds.start` rebuilds a commit by hand).
+   A repository can opt out or build from a subfolder with
+   `.hatchyard/pipeline.yaml` (see [Builds](builds.md)).
+5. "What did the scan find?" `builds.log` for the build: the scan is its
+   last part. If the policy blocks the image, the AI explains why and nothing
+   is deployed (the pull error stays).
 6. "Is the application healthy?" `argocd.app_get` until it shows Healthy; the
    pull error is gone.
 7. Open `https://site.example.com` in a browser. The page answers over HTTPS.
@@ -138,9 +139,9 @@ FROM nginx:1.21.0@sha256:47ae43cdfc7064d28800bc42e79a429540c7c80168e8c8952778c0d
 ```
 
 (On 2026-12-04 this image had 27 critical and 138 high findings.) Push it and
-watch Jenkins: the Report stage blocks the build with "Not deployed: N critical
-vulnerabilities", and nothing new reaches the cluster. The check shows up in
-`hatchyard logs` as a scan with the blocked answer. Then revert the commit
+follow it with `builds.wait`: the build ends failed with "not deployed: the
+image scan found what the policy blocks", and nothing new reaches the
+cluster. `builds.log` shows the findings. Then revert the commit
 (`git revert HEAD && git push`) and the next build deploys again.
 
 ## 7. Recording checklist
@@ -154,6 +155,6 @@ vulnerabilities", and nothing new reaches the cluster. The check shows up in
 - Take 1: steps 1 and 2 (install and add). Cut the waiting; keep the start of
   each and the final "ready" lines.
 - Take 2: steps 3 and 4 (key and connect). Blur or skip the key.
-- Take 3: steps 1 to 6 in one go. Cut the Jenkins wait down to a few seconds, but
+- Take 3: steps 1 to 6 in one go. Cut the build wait down to a few seconds, but
   keep the scan answer in full.
 - Take 4: step 7, the browser showing the site, then `hatchyard logs`.

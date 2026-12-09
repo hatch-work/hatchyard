@@ -41,7 +41,7 @@ const (
 )
 
 // toolsGrants is every group of every bundle that has tools.
-var toolsGrants = []string{"gitea:read,write,admin", "argocd:read,deploy,admin", "jenkins:read,build"}
+var toolsGrants = []string{"gitea:read,write,admin", "argocd:read,deploy,admin", "jenkins:read,build", "builds:read,build"}
 
 // sweep calls tools and remembers which answered, for the audit check.
 type sweep struct {
@@ -86,8 +86,47 @@ func callEveryTool(ctx context.Context, t *testing.T, l *live, ai *aiClient, sha
 	s.gitea(ctx)
 	s.argoThrowaway(ctx, image)
 	s.jenkinsFinish(ctx, queueID)
+	s.queueTools(ctx, sha)
 	t.Logf("Called %d tools, each with success.", len(s.ok))
 	return s
+}
+
+// --- the gateway's build queue ---
+
+// queueTools reads the demo's build, then starts a build of the same
+// commit by hand and cancels it: builds.cancel must end it as cancelled
+// and its Job must go.
+func (s *sweep) queueTools(ctx context.Context, sha string) {
+	t := s.t
+	id := buildOf(ctx, s.ai, sha)
+	if id == 0 {
+		t.Fatalf("builds.list has no build of the demo's commit %.12s", sha)
+	}
+	s.ok["builds.list"] = true
+	got := s.mustCall(ctx, "builds.get", map[string]any{"id": id})
+	if b, _ := got["build"].(map[string]any); b["state"] != "succeeded" {
+		t.Fatalf("builds.get of the demo's build %d: %v", id, got)
+	}
+	s.mustCall(ctx, "builds.log", map[string]any{"id": id})
+	started := s.mustCall(ctx, "builds.start", map[string]any{"repo": siteOrg + "/" + siteRepo, "commit": sha})
+	n, _ := started["id"].(float64)
+	if n == 0 {
+		t.Fatalf("builds.start returned no id: %v", started)
+	}
+	s.mustCall(ctx, "builds.cancel", map[string]any{"id": int64(n)})
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		out := s.mustCall(ctx, "builds.wait", map[string]any{"id": int64(n), "timeout_seconds": 60})
+		if out["state"] == "finished" {
+			if out["result"] != "cancelled" {
+				t.Fatalf("build %d, cancelled at once, ended %v: %v", int64(n), out["result"], out["message"])
+			}
+			return
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			t.Fatalf("build %d had not stopped 3 minutes after builds.cancel: %v", int64(n), out)
+		}
+	}
 }
 
 // --- ArgoCD, read ---
@@ -254,6 +293,10 @@ func (s *sweep) jenkinsFinish(ctx context.Context, queueID int) {
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			t.Fatalf("The build started with jenkins.build_start had not finished 15 minutes later: %v", out)
 		}
+	}
+	list := s.mustCall(ctx, "jenkins.builds_list", map[string]any{"job": "build"})
+	if runs, _ := list["builds"].([]any); len(runs) == 0 {
+		t.Fatalf("jenkins.builds_list lists no run of the build job, though build #%d finished: %v", number, list)
 	}
 	st := s.mustCall(ctx, "jenkins.build_status", map[string]any{"job": "build", "number": number})
 	if st["result"] != "SUCCESS" {

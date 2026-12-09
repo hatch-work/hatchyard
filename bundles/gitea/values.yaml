@@ -64,8 +64,9 @@ gitea:
       ENABLED: true
     webhook:
       # Webhooks may reach public hosts and, inside the cluster, only the
-      # Jenkins service the setup job points the yard webhook at.
-      ALLOWED_HOST_LIST: "external,jenkins.jenkins.svc.cluster.local"
+      # Jenkins service the setup job points the yard webhook at and the
+      # gateway's build queue (one webhook per repository).
+      ALLOWED_HOST_LIST: "external,jenkins.jenkins.svc.cluster.local,hatchyard.hatchyard.svc.cluster.local"
 
 # One pod with SQLite on its volume: no bundled databases or caches.
 redis-cluster:

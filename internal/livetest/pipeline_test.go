@@ -114,139 +114,114 @@ func orNone(s string) string {
 }
 
 // waitPipeline follows the push the way docs/demo.md's prompt 4 does: the
-// push starts the audit (Gitea's webhook), the audit starts the build, and
-// each reports to Gitea as the commit statuses hatchyard/audit and
-// hatchyard/build. Once the build has started, it is followed with
-// jenkins.build_wait until the commit's build status is final.
-func waitPipeline(ctx context.Context, t *testing.T, ai *aiClient, sha string) {
+// push reaches the gateway's build queue through the repository's webhook,
+// builds.list shows the build of the pushed commit, and builds.wait
+// follows it until it ends. The commit's status hatchyard/build must then
+// be success.
+func waitPipeline(ctx context.Context, t *testing.T, ai *aiClient, sha string) int64 {
 	t.Helper()
-	statuses := func() (audit, auditWhy, build, buildWhy string, err error) {
-		_, out, err := ai.call(ctx, "gitea.repo_get_combined_status_by_ref", map[string]any{"owner": siteOrg, "repo": siteRepo, "ref": sha})
-		if err != nil {
-			return "", "", "", "", err
-		}
-		audit, auditWhy = statusOf(out, "hatchyard/audit")
-		build, buildWhy = statusOf(out, "hatchyard/build")
-		return audit, auditWhy, build, buildWhy, nil
-	}
-	failed := func(s string) bool { return s == "failure" || s == "error" }
-
-	// 1. The audit, until the build starts.
-	deadline := time.Now().Add(15 * time.Minute)
-	last := ""
-audit:
-	for {
-		audit, auditWhy, build, buildWhy, err := statuses()
-		if err != nil {
-			t.Logf("could not read the commit's statuses yet: %v", err)
-		} else {
-			if now := "audit " + orNone(audit) + ", build " + orNone(build); now != last {
-				t.Logf("commit %.12s: %s", sha, now)
-				last = now
-			}
-			switch {
-			case failed(audit):
-				t.Fatalf("The audit of the pushed commit did not pass: %s. The audit job's log is below.", auditWhy)
-			case failed(build):
-				t.Fatalf("The build of the pushed commit failed before it ran: %s. The build job's log is below.", buildWhy)
-			case build != "":
-				break audit
-			}
+	// 1. The queue takes the push.
+	var id int64
+	deadline := time.Now().Add(10 * time.Minute)
+	for id == 0 {
+		id = buildOf(ctx, ai, sha)
+		if id != 0 {
+			break
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			t.Fatalf("15 minutes after the push, Jenkins had not started building it (%s). Either Gitea's webhook did not reach Jenkins, or the audit is stuck; the newest audit and build logs are below.", last)
+			t.Fatalf("10 minutes after the push, the build queue had no build of commit %.12s: the gateway did not give yard/site its webhook, or Gitea's delivery did not reach the gateway.", sha)
 		}
 		sleep(ctx, 10*time.Second)
 	}
+	t.Logf("commit %.12s: build %d queued", sha, id)
 
-	// 2. The build, with jenkins.build_wait.
-	deadline = time.Now().Add(20 * time.Minute)
+	// 2. The build, with builds.wait.
+	deadline = time.Now().Add(30 * time.Minute)
 	for {
-		number := newestRun(ctx, ai, "build")
-		if number > 0 {
-			_, out, err := ai.call(ctx, "jenkins.build_wait", map[string]any{"job": "build", "number": number, "timeout_seconds": 120})
+		_, out, err := ai.call(ctx, "builds.wait", map[string]any{"id": id, "timeout_seconds": 120})
+		switch {
+		case err != nil:
+			t.Logf("builds.wait: %v", err)
+		case out["state"] == "finished":
+			t.Logf("build %d finished: %v: %v", id, out["result"], out["message"])
+			if out["result"] != "succeeded" {
+				tailText, _ := out["log_tail"].(string)
+				t.Fatalf("The build of the pushed commit ended %v: %v. The end of its log:\n%s", out["result"], out["message"], redact(tailText))
+			}
+			_, st, err := ai.call(ctx, "gitea.repo_get_combined_status_by_ref", map[string]any{"owner": siteOrg, "repo": siteRepo, "ref": sha})
 			if err != nil {
-				t.Logf("jenkins.build_wait: %v", err)
-			} else if out["state"] == "finished" {
-				t.Logf("build #%d finished: %v", number, out["result"])
-				if out["result"] != "SUCCESS" {
-					tailText, _ := out["log_tail"].(string)
-					t.Logf("the end of build #%d's log:\n%s", number, redact(tailText))
-				}
+				t.Fatalf("could not read the commit's statuses: %v", err)
 			}
-		}
-		audit, _, build, buildWhy, err := statuses()
-		if err == nil {
-			if now := "audit " + orNone(audit) + ", build " + orNone(build); now != last {
-				t.Logf("commit %.12s: %s", sha, now)
-				last = now
+			if s, why := statusOf(st, "hatchyard/build"); s != "success" {
+				t.Fatalf("The build succeeded, but the commit's hatchyard/build status is %s (%s).", orNone(s), why)
 			}
-			switch {
-			case build == "success":
-				return
-			case failed(build):
-				t.Fatalf("Jenkins did not build, scan and deploy the pushed commit: %s. The build job's log is below.", buildWhy)
-			}
+			return id
+		default:
+			t.Logf("build %d: %v, %v", id, out["phase"], out["message"])
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			t.Fatalf("20 minutes after it started, the build of the pushed commit had not finished (%s). The build job's log is below.", last)
+			t.Fatalf("30 minutes after it was queued, build %d had not finished. Its log is below.", id)
 		}
-		sleep(ctx, 5*time.Second)
 	}
 }
 
-// newestRun is the newest run number of a Jenkins job, from
-// jenkins.builds_list, or 0.
-func newestRun(ctx context.Context, ai *aiClient, job string) int {
-	_, out, err := ai.call(ctx, "jenkins.builds_list", map[string]any{"job": job})
+// buildOf is the newest build of a commit of the demo site, from
+// builds.list, or 0.
+func buildOf(ctx context.Context, ai *aiClient, sha string) int64 {
+	_, out, err := ai.call(ctx, "builds.list", map[string]any{"repo": siteOrg + "/" + siteRepo})
 	if err != nil {
 		return 0
 	}
 	builds, _ := out["builds"].([]any)
-	if len(builds) == 0 {
-		return 0
+	for _, b := range builds {
+		m, _ := b.(map[string]any)
+		if m["commit"] == sha {
+			n, _ := m["id"].(float64)
+			return int64(n)
+		}
 	}
-	b, _ := builds[0].(map[string]any)
-	n, _ := b["number"].(float64)
-	return int(n)
+	return 0
 }
 
-// logJenkinsRun logs the end of a job's newest run, through the gateway as
-// an AI reads it (jenkins.build_log). It never fails the test.
-func logJenkinsRun(t *testing.T, ai *aiClient, job string) {
+// logBuild logs the end of the newest build of the demo site, through the
+// gateway as an AI reads it (builds.log). It never fails the test.
+func logBuild(t *testing.T, ai *aiClient) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	number := newestRun(ctx, ai, job)
-	if number == 0 {
-		t.Logf("---- Jenkins has no run of the %s job.", job)
+	_, out, err := ai.call(ctx, "builds.list", map[string]any{"repo": siteOrg + "/" + siteRepo, "limit": 1})
+	builds, _ := out["builds"].([]any)
+	if err != nil || len(builds) == 0 {
+		t.Logf("---- the build queue has no build of %s/%s (%v).", siteOrg, siteRepo, err)
 		return
 	}
-	text, _, err := ai.call(ctx, "jenkins.build_log", map[string]any{"job": job, "number": number})
+	b, _ := builds[0].(map[string]any)
+	_, out, err = ai.call(ctx, "builds.log", map[string]any{"id": b["id"]})
 	if err != nil {
-		t.Logf("---- could not read the log of %s #%d: %v", job, number, err)
+		t.Logf("---- could not read the log of build %v: %v", b["id"], err)
 		return
 	}
+	text, _ := out["log"].(string)
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) > 80 {
 		lines = lines[len(lines)-80:]
 	}
-	t.Logf("---- the last %d lines of Jenkins %s #%d:\n%s", len(lines), job, number, redact(strings.Join(lines, "\n")))
+	t.Logf("---- build %v (%v: %v), the last %d lines of its log:\n%s", b["id"], b["state"], b["message"], len(lines), redact(strings.Join(lines, "\n")))
 }
 
-// logScan logs what scans.latest says about the site, as the demo's prompt
-// 5 asks. The build passed, so the policy let it through.
-func logScan(ctx context.Context, t *testing.T, ai *aiClient) {
+// logScan logs the scan part of the build's log, as the demo's prompt 5
+// asks. The build passed, so the policy let it through.
+func logScan(ctx context.Context, t *testing.T, ai *aiClient, id int64) {
 	t.Helper()
-	text := ""
-	waitFor(ctx, t, 2*time.Minute, "scans.latest to have the site's scan", func() error {
-		var err error
-		text, _, err = ai.call(ctx, "scans.latest", map[string]any{"repo": siteOrg + "/" + siteRepo})
-		return err
-	})
-	if len(text) > 400 {
-		text = text[:400] + "…"
+	out := ai.mustCall(ctx, "builds.log", map[string]any{"id": id})
+	text, _ := out["log"].(string)
+	_, scan, ok := strings.Cut(text, "== trivy ==")
+	if !ok {
+		t.Fatalf("build %d's log has no scan (no == trivy == part)", id)
 	}
-	t.Logf("scans.latest for %s/%s: %s", siteOrg, siteRepo, redact(text))
+	if len(scan) > 400 {
+		scan = scan[:400] + "…"
+	}
+	t.Logf("the scan of build %d: %s", id, redact(scan))
 }
 
 // waitDeploy is the demo's prompt 6: argocd.deploy_and_wait until the
