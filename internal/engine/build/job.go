@@ -510,8 +510,11 @@ func ScanJob(name, imageRef, blockOn string, deadline int64) *batchv1.Job {
 		},
 		SecurityContext: nonRoot(),
 		Resources: corev1.ResourceRequirements{
+			// trivy downloads its vulnerability database into /tmp on each
+			// scan, which alone is over 1 GiB unpacked: the pod's scratch
+			// limit (the sum of its containers') must hold all of /tmp.
 			Requests: corev1.ResourceList{corev1.ResourceCPU: q("250m"), corev1.ResourceMemory: q("512Mi"), corev1.ResourceEphemeralStorage: q("1Gi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("2Gi"), corev1.ResourceEphemeralStorage: q("1Gi")},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("2Gi"), corev1.ResourceEphemeralStorage: q("4Gi")},
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "tmp", MountPath: "/tmp"},
