@@ -8,6 +8,7 @@ package console
 
 import (
 	"regexp"
+	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
@@ -96,6 +97,71 @@ func requestTone(state string) string {
 		return "neutral"
 	}
 	return "warn"
+}
+
+// templateLabel is a template install's state as a customer sees it: it
+// is running, setting up (or being removed), removed, or it stopped and
+// needs them to press Try again. Never "failed".
+func templateLabel(state string) string {
+	switch state {
+	case "done":
+		return "Running"
+	case "failed":
+		return "Needs your input"
+	case "removed":
+		return "Removed"
+	}
+	return "Setting up"
+}
+
+// templateTone is the pill tone of templateLabel: never the red of a
+// failure.
+func templateTone(state string) string {
+	switch state {
+	case "done":
+		return "ok"
+	case "removed":
+		return "neutral"
+	}
+	return "warn"
+}
+
+// runStepLabel is one template step's state as a customer sees it.
+func runStepLabel(state string) string {
+	switch state {
+	case "done":
+		return "Done"
+	case "waiting":
+		return "Waiting"
+	case "failed":
+		return "Needs your input"
+	}
+	return "Setting up"
+}
+
+// runStepTone is the pill tone of runStepLabel.
+func runStepTone(state string) string {
+	switch state {
+	case "done":
+		return "ok"
+	case "waiting":
+		return "neutral"
+	}
+	return "warn"
+}
+
+// ownCodeStep reports whether a template step is about the customer's
+// own code (building and scanning it): its words stay theirs to read,
+// failures included, since only they can fix their code. Every other
+// step (the workspace's space, building blocks, apps, removal) is ours:
+// its progress and failure details are for site admins and the log.
+func ownCodeStep(kind string) bool { return kind == runBuild }
+
+// customerFixable reports whether a step's failure is one only the
+// customer can fix even though the step is ours: an address they chose
+// that another of their apps already serves. Its words stay theirs.
+func customerFixable(detail string) bool {
+	return strings.Contains(detail, "is already served by another app or tool")
 }
 
 // appUp reports whether an app is up as far as the template runner is

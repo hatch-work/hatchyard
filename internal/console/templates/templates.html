@@ -7,7 +7,7 @@
     {{range .TmplRows}}<tr>
       <td><a href="/installs/{{$.Install.ID}}/templates/{{.ID}}"><strong>{{.Name}}</strong></a></td>
       <td>{{.Template}}</td>
-      <td><span class="pill pill-{{tone .State}}">{{.State}}</span></td>
+      <td><span class="pill pill-{{templateTone .State}}">{{templateLabel .State}}</span></td>
     </tr>
     {{end}}
   </table></div>{{else}}<div class="empty">

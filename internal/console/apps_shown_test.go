@@ -21,7 +21,7 @@ func pageText(body string) string {
 // downWords are the words of a failure; a customer never reads them about
 // an app or a workspace. ("Not reachable" is left out: the catalog says a
 // database is not reachable from the internet, which is a feature.)
-var downWords = regexp.MustCompile(`(?i)\b(failed|failing|down|error|errors|couldn't reach)\b`)
+var downWords = regexp.MustCompile(`(?i)\b(failed|failing|down|error|errors|couldn't reach|cannot reach)\b`)
 
 // A failed app shows as setting up, in a calm tone, on its page, in the
 // apps list, on the server's page, on the map and on the Overview, and
@@ -136,5 +136,13 @@ func TestNoServerIPOnPages(t *testing.T) {
 				t.Errorf("%s shows %q", p, ip)
 			}
 		}
+	}
+}
+
+// makeSiteAdmin makes an account a site admin of the console.
+func makeSiteAdmin(t *testing.T, e *testEnv, email string) {
+	t.Helper()
+	if _, err := e.store.db.Exec(`UPDATE accounts SET admin = 1 WHERE email = ?`, email); err != nil {
+		t.Fatal(err)
 	}
 }

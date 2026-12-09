@@ -1,10 +1,11 @@
-{{define "pill"}}<span class="pill pill-{{tone .Tmpl.State}}">{{.Tmpl.State}}</span>{{end}}
+{{define "pill"}}<span class="pill pill-{{templateTone .Tmpl.State}}">{{templateLabel .Tmpl.State}}</span>{{end}}
 {{define "content"}}
 <section class="card card-narrow">
   <h2>{{if .Tmpl.Title}}{{.Tmpl.Title}}: {{end}}{{.Tmpl.InstallName}}</h2>
   {{if .Tmpl.Done}}<p class="callout">{{.Tmpl.Done}}</p>{{end}}
   {{if .Tmpl.Reason}}<p class="callout callout-warn">{{.Tmpl.Reason}}</p>{{end}}
-  <ol class="steps">{{range .Tmpl.Steps}}<li><span class="pill pill-{{tone .State}}">{{.State}}</span> <strong>{{.Title}}</strong>{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}{{if .Href}}<span class="sub"><a href="{{.Href}}">Open the app's page</a></span>{{end}}</li>
+  {{if .Tmpl.OpReason}}<p class="hint">For site admins: {{.Tmpl.OpReason}}</p>{{end}}
+  <ol class="steps">{{range .Tmpl.Steps}}<li><span class="pill pill-{{.Tone}}">{{.Label}}</span> <strong>{{.Title}}</strong>{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}{{if .OpDetail}}<span class="sub">For site admins: {{.OpDetail}}</span>{{end}}{{if .Href}}<span class="sub"><a href="{{.Href}}">Open the app's page</a></span>{{end}}</li>
   {{end}}</ol>
   {{if .Tmpl.Running}}<p class="hint">This page refreshes every 5 seconds. You can leave it: the steps go on without it.</p>{{end}}
   {{if .CanDeploy}}{{if .Tmpl.Failed}}<form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/retry" class="btn-row">

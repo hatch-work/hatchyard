@@ -77,6 +77,9 @@ type requestRow struct {
 	Created  string
 	Updated  string
 	Hint     string // plain advice for a request nobody is working on
+	// OpHint is advice about the box's agent on a workspace we host: for
+	// site admins only.
+	OpHint string
 	// The Health page only: the stack it ran on and its trace ID.
 	Stack   string
 	TraceID string
@@ -383,6 +386,9 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 			p.Bundles = append(p.Bundles, bundleRow{Name: shorten(b.Name), Revision: b.Revision})
 		}
 	}
+	// The installer agent is the customer's to look after only on a
+	// server they run.
+	p.Hosted = s.hosted(r.Context(), in)
 	if errR == nil {
 		p.RequestsRead = true
 		var last time.Time
@@ -447,7 +453,11 @@ func (s *Server) reachNoteOf(r *http.Request, in *Install, errs ...error) *reach
 		// address, which may be an IP.
 		switch gatewayProblem(err) {
 		case problemKey:
-			n.Text, n.NeedsInput = keyRefused, true
+			// Only a team that runs its own server holds the key; on one
+			// we host, the key is ours to fix.
+			if !s.hosted(r.Context(), in) {
+				n.Text, n.NeedsInput = keyRefused, true
+			}
 			details = append(details, "the gateway refused the operator key")
 		case problemUnreachable:
 			details = append(details, "the gateway did not answer")
@@ -464,7 +474,51 @@ func (s *Server) reachNoteOf(r *http.Request, in *Install, errs ...error) *reach
 // operator key it keeps for the workspace.
 func (s *Server) keyUnreadableNote(r *http.Request, in *Install) *reachNote {
 	s.log.WarnContext(r.Context(), "the stored operator key could not be opened", "install_id", in.ID)
-	return &reachNote{Text: keyUnreadable, NeedsInput: true, Detail: "the console could not open the sealed operator key"}
+	n := &reachNote{Text: keyUnreadable, NeedsInput: true, Detail: "the console could not open the sealed operator key."}
+	if s.hosted(r.Context(), in) {
+		n.Text, n.NeedsInput = settingUpProblem, false
+	}
+	return n
+}
+
+// hosted reports whether the console ordered the workspace's server: then
+// we look after it, and its keys and agent are ours to fix, not the
+// customer's. When the order record cannot be read it logs and says
+// hosted, so the customer gets the calm words.
+func (s *Server) hosted(ctx context.Context, in *Install) bool {
+	ordered, err := s.store.InstallOrdered(in.TeamID, in.ID)
+	if err != nil {
+		s.log.WarnContext(ctx, "could not tell whether a workspace is hosted; showing the hosted words", "install_id", in.ID, "err", err)
+		return true
+	}
+	return ordered
+}
+
+// problemText is the sentence an action's answer gives when the workspace
+// could not be reached or read: gatewayReadProblem, but on a hosted
+// workspace a refused key is ours to fix, so it is the calm sentence too.
+// The problem goes to the server log.
+func (s *Server) problemText(r *http.Request, in *Install, errs ...error) string {
+	t := gatewayReadProblem(errs...)
+	for _, err := range errs {
+		if err != nil {
+			s.log.WarnContext(r.Context(), "a workspace could not be reached for an action", "install_id", in.ID, "err", err)
+		}
+	}
+	if t == keyRefused && s.hosted(r.Context(), in) {
+		return settingUpProblem
+	}
+	return t
+}
+
+// keyUnreadableText is s.keyUnreadableText(r, in) for an action's answer; on a hosted
+// workspace the key is ours to fix, so it is the calm sentence. It logs.
+func (s *Server) keyUnreadableText(r *http.Request, in *Install) string {
+	s.log.WarnContext(r.Context(), "the stored operator key could not be opened", "install_id", in.ID)
+	if s.hosted(r.Context(), in) {
+		return settingUpProblem
+	}
+	return keyUnreadable
 }
 
 // settingUpProblem is what a customer reads when the workspace does not

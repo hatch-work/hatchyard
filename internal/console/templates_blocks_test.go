@@ -154,9 +154,23 @@ func TestTemplateBlockFailureAndRetry(t *testing.T) {
 	g.finishBlock(t, "argocd", "failed", "Applying…\nhatchyard: argocd did not answer at https://argocd.example.com within 15m")
 	e.srv.AdvanceTemplates(ctx)
 	page := a.do("GET", loc, nil).Body.String()
-	for _, want := range []string{"ArgoCD could not be installed", "did not answer", "stay installed", "Try again from the failed step"} {
+	// A building block is ours to fix: the customer reads what to do, not
+	// what the workspace said; site admins read it.
+	for _, want := range []string{"Needs your input", "Press Try again to go on", "Try again from the failed step"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("the failed page lacks %q: %s", want, page)
+		}
+	}
+	for _, bad := range []string{"did not answer", "argocd.example.com", "pill-bad", ">failed<"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("the customer's failed page shows %q", bad)
+		}
+	}
+	makeSiteAdmin(t, e, "alice@example.test")
+	page = a.do("GET", loc, nil).Body.String()
+	for _, want := range []string{"For site admins: ArgoCD could not be installed", "did not answer", "stay installed"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the site admin's failed page lacks %q: %s", want, page)
 		}
 	}
 	if strings.Contains(page, `http-equiv="refresh"`) {
@@ -229,6 +243,7 @@ func TestTemplateRemoveBeforeTheClusterPart(t *testing.T) {
 	// Forgetting fails once; Try again goes on removing, not installing.
 	g.appDeleteRefuse = http.StatusBadGateway
 	e.srv.AdvanceTemplates(ctx)
+	makeSiteAdmin(t, e, "alice@example.test")
 	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "did not forget the install") {
 		t.Fatalf("page %s", page)
 	}
@@ -243,7 +258,7 @@ func TestTemplateRemoveBeforeTheClusterPart(t *testing.T) {
 		t.Fatalf("state %q", state)
 	}
 	page := a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "removed") || len(g.queued) != queued || len(g.appDeletes) != 1 {
+	if !strings.Contains(page, "Removed") || len(g.queued) != queued || len(g.appDeletes) != 1 {
 		t.Fatalf("queued %+v deletes %v page %s", g.queued[queued:], g.appDeletes, page)
 	}
 }

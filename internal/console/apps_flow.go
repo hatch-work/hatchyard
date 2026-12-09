@@ -297,7 +297,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusInternalServerError, keyUnreadable)
+		again(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
@@ -398,7 +398,7 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 	}
 	fp, ok := s.keyFingerprint(in)
 	if !ok {
-		return fail(http.StatusInternalServerError, keyUnreadable)
+		return fail(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 	}
 	err = s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
 		AppName: a.Name, Recipe: o.rec.Name, CreatedBy: m.AccountID, CreatedAt: s.now()})
@@ -914,7 +914,7 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	}
 	// Only the connection the app was made through hears about it: the
 	// stack id, address and operator key must all match the team's record.
-	unreached := notice + " The console could not reach the workspace, so its copy of the values stays there until someone on the team updates the app's credentials."
+	unreached := notice + " The workspace is setting up, so its copy of the values stays as it was until someone on the team updates the app's credentials again."
 	sa, err := s.store.StackApp(m.TeamID, stackID, appID)
 	if err != nil {
 		s.renderCredentials(w, r, http.StatusOK, unreached)

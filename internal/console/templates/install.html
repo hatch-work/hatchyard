@@ -24,7 +24,7 @@
       <tr><th>Tool</th><th>Revision</th></tr>
       {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
       {{end}}
-    </table></div>{{else if .BundlesRead}}<p class="hint">No platform tools are installed on this workspace yet.</p>{{else}}<p class="hint">Not known right now: the console cannot reach this workspace.</p>{{end}}
+    </table></div>{{else if .BundlesRead}}<p class="hint">No platform tools are installed on this workspace yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
   </section>
   <section class="card">
     <h2>Recent install requests</h2>
@@ -42,7 +42,7 @@
       <dt>Domain</dt><dd>{{template "stackdomain" .Install}}</dd>
       {{if .Install.BaseDomain}}<dt>New apps</dt><dd>&lt;app&gt;.{{.Install.BaseDomain}}</dd>
       {{end}}<dt>Added</dt><dd>{{.Install.Added}}</dd>
-      <dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>
+      {{if or (not .Hosted) (and .Account .Account.Admin)}}<dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>{{end}}
     </dl>
     {{if .Install.IPBased}}<p class="hint">This workspace has no domain of its own yet, so its addresses are not shown. {{if .TeamAdmin}}<a href="/installs/{{.Install.ID}}/edit">Add your own domain</a> to show them.{{else}}Ask a team admin to add a domain so they are shown.{{end}}</p>{{end}}
     {{template "techdetails" .}}

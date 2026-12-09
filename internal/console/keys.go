@@ -179,14 +179,14 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusInternalServerError, keyUnreadable)
+		again(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
 	defer cancel()
 	bundles, err := c.ListBundles(ctx)
 	if err != nil {
-		again(http.StatusBadGateway, gatewayReadProblem(err))
+		again(http.StatusBadGateway, s.problemText(r, in, err))
 		return
 	}
 	// The allowed list is computed here, from what the gateway has installed,
@@ -221,7 +221,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 			again(http.StatusBadRequest, "The gateway did not make the key: "+shorten(err.Error()))
 			return
 		}
-		again(http.StatusBadGateway, gatewayReadProblem(err))
+		again(http.StatusBadGateway, s.problemText(r, in, err))
 		return
 	}
 	s.audit(st.account.ID, "key_created", "install "+in.ID+" key "+name)
@@ -247,14 +247,14 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusInternalServerError, keyUnreadable)
+		again(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
 	defer cancel()
 	keys, err := c.ListKeys(ctx)
 	if err != nil {
-		again(http.StatusBadGateway, gatewayReadProblem(err))
+		again(http.StatusBadGateway, s.problemText(r, in, err))
 		return
 	}
 	var target *gateway.Key
@@ -283,7 +283,7 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, in *Install) 
 			again(http.StatusNotFound, "There is no live key called "+name+" on this gateway.")
 			return
 		}
-		again(http.StatusBadGateway, gatewayReadProblem(err))
+		again(http.StatusBadGateway, s.problemText(r, in, err))
 		return
 	}
 	s.audit(st.account.ID, "key_revoked", "install "+in.ID+" key "+name)

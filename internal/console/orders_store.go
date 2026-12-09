@@ -273,9 +273,9 @@ func (s *Store) OrderSizeOf(teamID int64, installRow string) (string, error) {
 // InstallOrdered reports whether the console ordered the server behind
 // the install row: a hosted workspace, which we look after, rather than
 // one the customer runs.
-func (s *Store) InstallOrdered(installRow string) (bool, error) {
+func (s *Store) InstallOrdered(teamID int64, installRow string) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM orders WHERE install_row = ? AND state != ?`, installRow, orderDeleted).Scan(&n)
+	err := s.db.QueryRow(`SELECT count(*) FROM orders WHERE team_id = ? AND install_row = ? AND state != ?`, teamID, installRow, orderDeleted).Scan(&n)
 	return n > 0, err
 }
 

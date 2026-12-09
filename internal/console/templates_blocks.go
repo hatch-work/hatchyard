@@ -203,7 +203,7 @@ func (s *Server) stepBlock(ctx context.Context, ops templateOps, p *templates.Pl
 			return stepResult{state: "running", detail: "Waiting for another request for " + name + " to finish."}
 		}
 		if err != nil {
-			return stepResult{state: "failed", detail: "The workspace did not take the request to install " + name + ": " + shorten(sentence(err.Error())) +
+			return stepResult{state: "failed", detail: "The workspace did not take the request to install " + name + ": " + plainErr(err) +
 				" Try again; if it says the same, install " + name + " from the Platform section to see more."}
 		}
 		return stepResult{state: "running", ref: q.ID, detail: "Queued; waiting for the workspace's installer to pick up " + name + "."}

@@ -141,9 +141,24 @@ func TestAppStackInstallsAppByApp(t *testing.T) {
 	g.finishRequests("failed", "line one\nhatchyard: the image could not be pulled")
 	g.setApp("promo-stats", "failed", "")
 	e.srv.AdvanceTemplates(ctx)
+	// An app is ours to fix: the customer reads what to do, never the
+	// workspace's message; a site admin reads it.
 	page = a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "promo-stats did not install: The image could not be pulled") || !strings.Contains(page, "nothing was rolled back") {
+	if !strings.Contains(page, `<span class="pill pill-warn">Needs your input</span>`) || !strings.Contains(page, "Press Try again to go on") {
 		t.Fatalf("failed page: %s", page)
+	}
+	for _, bad := range []string{"image could not be pulled", "did not install", "pill-bad"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("the customer's failed page shows %q", bad)
+		}
+	}
+	makeSiteAdmin(t, e, "alice@example.test")
+	page = a.do("GET", loc, nil).Body.String()
+	if !strings.Contains(page, "For site admins: promo-stats did not install: The image could not be pulled") || !strings.Contains(page, "nothing was rolled back") {
+		t.Fatalf("the site admin's failed page: %s", page)
+	}
+	if _, err := e.store.db.Exec(`UPDATE accounts SET admin = 0 WHERE email = ?`, "alice@example.test"); err != nil {
+		t.Fatal(err)
 	}
 	if len(g.appDeletes) != 0 || len(g.queuedFor(g.apps[2].ID)) != 0 {
 		t.Fatalf("deleted %v; queued %+v", g.appDeletes, g.queued)
@@ -192,7 +207,7 @@ func TestAppStackInstallsAppByApp(t *testing.T) {
 	e.srv.AdvanceTemplates(ctx)
 	e.srv.AdvanceTemplates(ctx)
 	page = a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "removed") || len(g.appDeletes) != 3 {
+	if !strings.Contains(page, "Removed") || len(g.appDeletes) != 3 {
 		t.Fatalf("not removed; deletes %v: %s", g.appDeletes, page)
 	}
 }

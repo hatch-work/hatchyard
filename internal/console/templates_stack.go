@@ -235,14 +235,14 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 	again := func(status int, msg string) { s.renderTemplateNew(w, r, in, t, status, msg, r.PostForm) }
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusInternalServerError, keyUnreadable)
+		again(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(2+3*len(t.Components))*gatewayTimeout)
 	defer cancel()
 	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, false)
 	if err != nil {
-		again(http.StatusBadGateway, gatewayReadProblem(err)+" Nothing was installed.")
+		again(http.StatusBadGateway, s.problemText(r, in, err)+" Nothing was installed.")
 		return
 	}
 	if blocked != "" {
@@ -461,7 +461,7 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 			return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for another change to " + a.Name + " to finish."}
 		}
 		if err != nil {
-			return appFailed(ref, a.Name, "the workspace did not take its install request: "+err.Error())
+			return appFailed(ref, a.Name, "the workspace did not take its install request: "+plainErr(err))
 		}
 		ref.req = q.ID
 		return stepResult{state: "running", ref: ref.String(), detail: "Queued; waiting for the workspace's installer to pick up " + a.Name + "."}

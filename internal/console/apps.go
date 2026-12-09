@@ -397,7 +397,9 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		if r != nil {
 			ctx = r.Context()
 		}
-		s.log.WarnContext(ctx, "app failed; the customer sees it as setting up", "app_id", a.ID, "state", a.State, "message", a.Message)
+		// On every render: Debug, so a failed app does not flood the log.
+		// The gateway's health check alerts the operators.
+		s.log.DebugContext(ctx, "app failed; the customer sees it as setting up", "app_id", a.ID, "state", a.State, "message", a.Message)
 	}
 	if a.State == "needs-setup" {
 		// Its address is not public yet.
@@ -527,7 +529,7 @@ func (s *Server) loadApp(w http.ResponseWriter, r *http.Request, in *Install) (*
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		s.message(w, http.StatusInternalServerError, "The console cannot reach this workspace", keyUnreadable)
+		s.message(w, http.StatusInternalServerError, "This workspace is setting up", s.keyUnreadableText(r, in))
 		return nil, gateway.App{}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
@@ -538,7 +540,7 @@ func (s *Server) loadApp(w http.ResponseWriter, r *http.Request, in *Install) (*
 		return nil, gateway.App{}, false
 	}
 	if err != nil {
-		s.message(w, http.StatusBadGateway, "The console cannot read this app", gatewayReadProblem(err))
+		s.message(w, http.StatusBadGateway, "This app cannot be shown yet", s.problemText(r, in, err))
 		return nil, gateway.App{}, false
 	}
 	if a.ID != appID {
@@ -656,7 +658,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 func (s *Server) goneApps(r *http.Request, in *Install) ([]stackApp, string) {
 	c, ok := s.installClient(in)
 	if !ok {
-		return nil, keyUnreadable
+		return nil, s.keyUnreadableText(r, in)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
 	defer cancel()

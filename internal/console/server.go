@@ -964,6 +964,9 @@ type page struct {
 	Account *Account
 	CSRF    string
 	Error   string
+	// Hosted says the console ordered the workspace's server: its agent
+	// and keys are ours to look after.
+	Hosted bool
 	// Reach is the calm note when the workspace could not be read.
 	Reach   *reachNote
 	Message string

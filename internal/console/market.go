@@ -73,7 +73,7 @@ func (s *Server) installClient(in *Install) (*client.Client, bool) {
 	return s.installGateway(in, string(key)), true
 }
 
-const keyUnreadable = "The stored operator key for this install could not be opened, so the console cannot reach its gateway. Remove the install and add it again with its operator key."
+const keyUnreadable = "The stored operator key for this install could not be opened. Remove the install and add it again with its operator key."
 
 // --- the marketplace ---
 
@@ -208,14 +208,14 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusInternalServerError, keyUnreadable)
+		again(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	installed, err := c.ListBundles(ctx)
 	if err != nil {
-		again(http.StatusBadGateway, gatewayReadProblem(err))
+		again(http.StatusBadGateway, s.problemText(r, in, err))
 		return
 	}
 	have := false
@@ -346,11 +346,22 @@ func (s *Server) requestPage(w http.ResponseWriter, r *http.Request, in *Install
 				seen = q.CreatedAt
 			}
 			quiet := s.now().Sub(seen) > agentQuiet
+			// The agent on the box is the customer's to look after only on
+			// a server they run; on one we host it is ours, so the hint
+			// goes to site admins and the log.
+			agentHint := ""
 			switch {
 			case q.State == "running" && quiet:
-				rr.Hint = "The agent on the box stopped reporting on this request. Check it with: journalctl -u hatchyard-agent"
+				agentHint = "The agent on the box stopped reporting on this request. Check it with: journalctl -u hatchyard-agent"
 			case quiet && !s.agentAlive(reqs):
-				rr.Hint = "No agent has picked this up yet. On the box, run: sudo hatchyard agent install"
+				agentHint = "No agent has picked this up yet. On the box, run: sudo hatchyard agent install"
+			}
+			switch {
+			case agentHint != "" && s.hosted(r.Context(), in):
+				rr.OpHint = agentHint
+				s.log.WarnContext(r.Context(), "a request waits on the agent of a hosted workspace", "install_id", in.ID, "request", q.ID, "hint", agentHint)
+			case agentHint != "":
+				rr.Hint = agentHint
 			default:
 				if ahead, ok := requestAhead(reqs, q); ok && q.State == "pending" {
 					rr.Hint = "Waiting for " + ahead + " to finish installing first."

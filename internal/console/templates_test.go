@@ -277,7 +277,7 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 		t.Fatalf("queued %+v", g.queued)
 	}
 	page := a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "running") || !strings.Contains(page, `http-equiv="refresh"`) {
+	if !strings.Contains(page, "Setting up") || !strings.Contains(page, `http-equiv="refresh"`) {
 		t.Fatalf("progress page: %s", page)
 	}
 	// Nothing more happens until the agent finished; the state is in the
@@ -322,7 +322,7 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 		}
 	}
 	list := a.do("GET", "/installs/"+id+"/templates", nil).Body.String()
-	if !strings.Contains(list, "guests") || !strings.Contains(list, "done") {
+	if !strings.Contains(list, "guests") || !strings.Contains(list, `<span class="pill pill-ok">Running</span>`) {
 		t.Fatalf("list: %s", list)
 	}
 
@@ -348,7 +348,7 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 	}
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
-	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "removed") || len(g.appDeletes) != 1 {
+	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "Removed") || len(g.appDeletes) != 1 {
 		t.Fatalf("not removed; deletes %v", g.appDeletes)
 	}
 	// A removed install frees its name.
@@ -376,7 +376,7 @@ func TestTemplateRemoveKeepsTheData(t *testing.T) {
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
 	page := a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "removed") || !strings.Contains(page, "Kept: its data in the workspace for 7 days") {
+	if !strings.Contains(page, "Removed") || !strings.Contains(page, "Kept: its data in the workspace for 7 days") {
 		t.Fatalf("page: %s", page)
 	}
 }

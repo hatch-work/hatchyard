@@ -9,6 +9,7 @@
   </dl>
   {{if and .Request.Message (or (ne .Request.State "failed") (and .Account .Account.Admin))}}<p class="callout">{{.Request.Message}}</p>{{end}}
   {{if .Request.Hint}}<p class="callout callout-warn">{{.Request.Hint}}</p>{{end}}
+  {{if and .Request.OpHint .Account .Account.Admin}}<p class="hint">For site admins: {{.Request.OpHint}}</p>{{end}}
   {{if .Refresh}}<p class="hint">This page refreshes every 5 seconds.</p>{{end}}
 </section>{{end}}
 <div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}">Back to {{.Install.Name}}</a><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Marketplace</a></div>{{end}}

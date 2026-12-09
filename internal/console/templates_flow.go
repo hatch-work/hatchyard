@@ -44,14 +44,18 @@ type templateView struct {
 	// words, and BlocksTime roughly how long that takes.
 	Blocks, BlocksTime string
 	// One install's progress.
-	ID      string
-	State   string
-	Reason  string
-	Steps   []templateStepRow
-	Done    string
-	Running bool
-	Failed  bool
-	Removed bool
+	ID     string
+	State  string
+	Reason string
+	// OpReason is why the install stopped when the failed step is ours to
+	// fix, for site admins only; Reason is shown only for the customer's
+	// own code.
+	OpReason string
+	Steps    []templateStepRow
+	Done     string
+	Running  bool
+	Failed   bool
+	Removed  bool
 	// AppStack: the template is a set of ready-made apps, each installed
 	// as an app of its own (templates_stack.go).
 	AppStack bool
@@ -66,6 +70,10 @@ type templateInput struct {
 
 type templateStepRow struct {
 	Title, State, Detail string
+	// Label and Tone are State as a customer sees it (runStepLabel);
+	// OpDetail is the runner's own words on a step that is ours to fix,
+	// set for site admins only.
+	Label, Tone, OpDetail string
 	// Href is the page of the app an app stack's step installs.
 	Href string
 }
@@ -290,7 +298,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		panic(err)
 	}
 	if c, ok := s.installClient(in); !ok {
-		v.Blocked = keyUnreadable
+		v.Blocked = s.keyUnreadableText(r, in)
 	} else {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
 		defer cancel()
@@ -301,7 +309,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName, false)
 		switch {
 		case err != nil:
-			v.Blocked = gatewayReadProblem(err)
+			v.Blocked = s.problemText(r, in, err)
 		default:
 			v.Blocked = blocked
 			if p != nil {
@@ -400,14 +408,14 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	c, ok := s.installClient(in)
 	if !ok {
-		again(http.StatusInternalServerError, keyUnreadable)
+		again(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*gatewayTimeout)
 	defer cancel()
 	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, true)
 	if err != nil {
-		again(http.StatusBadGateway, gatewayReadProblem(err)+" Nothing was installed.")
+		again(http.StatusBadGateway, s.problemText(r, in, err)+" Nothing was installed.")
 		return
 	}
 	if blocked != "" {
@@ -440,7 +448,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	fail := func(status int, msg string) { again(status, msg+" "+s.undoCreate(r, in, c, a, bound)) }
 	fp, ok := s.keyFingerprint(in)
 	if !ok {
-		fail(http.StatusInternalServerError, keyUnreadable)
+		fail(http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
 	if err := s.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: in.InstallID, AppID: a.ID, URL: in.URL, KeySHA256: fp,
@@ -606,7 +614,7 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	if err != nil {
 		panic(err)
 	}
-	v := templateView{ID: ti.ID, Template: ti.Template, InstallName: ti.Name, State: ti.State, Reason: ti.Reason,
+	v := templateView{ID: ti.ID, Template: ti.Template, InstallName: ti.Name, State: ti.State,
 		Running: ti.State == "running" || ti.State == "removing", Failed: ti.State == "failed", Removed: ti.State == "removed"}
 	if t, ok := s.shippedTemplate(ti.Template); ok {
 		v.Title = templateItem{t: t}.Title()
@@ -614,8 +622,24 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	var p templates.Plan
 	planOK := json.Unmarshal([]byte(ti.PlanJSON), &p) == nil
 	v.AppStack = planOK && len(p.StackApps()) > 0
+	admin := st.account != nil && st.account.Admin
+	reasonOurs := ti.State == "failed"
 	for _, sp := range steps {
-		row := templateStepRow{Title: sp.Title, State: sp.State, Detail: sp.Detail}
+		row := templateStepRow{Title: sp.Title, State: sp.State, Label: runStepLabel(sp.State), Tone: runStepTone(sp.State)}
+		switch {
+		case ownCodeStep(sp.Kind) || sp.State == "done" || customerFixable(sp.Detail):
+			row.Detail = sp.Detail
+			if sp.State == "failed" {
+				reasonOurs = false
+			}
+		default:
+			if sp.State == "failed" {
+				row.Detail = "Press Try again to go on, or remove the install."
+			}
+			if admin {
+				row.OpDetail = sp.Detail
+			}
+		}
 		if id := parseStackRef(sp.Ref).app; sp.Kind == runApp && isInstallID(id) {
 			row.Href = "/installs/" + in.ID + "/apps/" + id
 		}
@@ -623,6 +647,12 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	}
 	if ti.State == "done" && planOK {
 		v.Done = p.Done
+	}
+	switch {
+	case !reasonOurs:
+		v.Reason = ti.Reason
+	case admin:
+		v.OpReason = ti.Reason
 	}
 	s.render(w, status, "template_run", page{Title: ti.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
 		Tmpl: &v, Refresh: v.Running, CanDeploy: s.canDeploy(r)})

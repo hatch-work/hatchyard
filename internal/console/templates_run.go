@@ -228,6 +228,8 @@ func (s *Server) stopTemplate(ctx context.Context, ti templateInstall, ops templ
 	}
 	if err := s.store.SetTemplateState(ti.ID, ti.State, "failed", reason, s.now()); err == nil {
 		s.audit(ti.AccountID, "template_install_failed", "stack "+ti.StackID+" install "+ti.ID)
+		// Once, as it stops: the customer sees what to do, the log why.
+		s.log.WarnContext(ctx, "template install stopped on a failed step", "install_id", ti.InstallRow, "template_install", ti.ID, "reason", reason)
 	}
 	if ops != nil {
 		s.dropKey(ctx, ti, ops)
@@ -340,7 +342,19 @@ func nth(steps []templateStep, sp templateStep) int {
 }
 
 func toolProblem(what string, err error) stepResult {
-	return stepResult{state: "failed", detail: what + ": " + shorten(sentence(err.Error()))}
+	return stepResult{state: "failed", detail: what + ": " + plainErr(err)}
+}
+
+// plainErr is an error from the workspace in plain words, for a step's
+// detail (which site admins read): what the gateway answered, but never
+// the raw text of a connection error, which names the gateway's address
+// and may name an IP.
+func plainErr(err error) string {
+	msg := err.Error()
+	if client.StatusCode(err) == 0 && (strings.Contains(msg, "://") || ipLike.MatchString(msg) || strings.Contains(msg, "could not be reached")) {
+		return "the workspace did not answer."
+	}
+	return shorten(sentence(msg))
 }
 
 func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, ops templateOps, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
@@ -607,7 +621,7 @@ func (s *Server) stepRepo(ctx context.Context, ti *templateInstall, ops template
 	out, err := ops.CallTool(ctx, key, "gitea.repo_change_files", map[string]any{"owner": rs.Org, "repo": rs.Name,
 		"body": map[string]any{"files": changes, "branch": "main", "message": message}})
 	if err != nil {
-		return stepResult{state: "failed", ref: sp.Ref, detail: "Gitea did not take the starter code: " + shorten(sentence(err.Error()))}
+		return stepResult{state: "failed", ref: sp.Ref, detail: "Gitea did not take the starter code: " + plainErr(err)}
 	}
 	sha := commitOf(out, "sha")
 	if sha == "" {

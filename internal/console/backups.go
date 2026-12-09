@@ -102,8 +102,9 @@ func (s *Server) backupsPage(w http.ResponseWriter, r *http.Request, in *Install
 	}
 	p.Backups = s.backupsViewOf(in, status, admin, s.canDeploy(r))
 	p.Backups.KeyLost = lost
-	if hosted, err := s.store.InstallOrdered(in.ID); err == nil {
-		p.Backups.Hosted = hosted
+	p.Backups.Hosted = s.hosted(r.Context(), in)
+	if lost {
+		s.log.WarnContext(r.Context(), "backups: the console could not keep its copy of the backup key", "install_id", in.ID)
 	}
 	if p.Backups.Hosted && !p.Backups.Configured {
 		s.log.WarnContext(r.Context(), "backups: a hosted workspace has no backups set up", "install_id", in.ID)
@@ -262,14 +263,14 @@ func (s *Server) backupRestore(w http.ResponseWriter, r *http.Request, in *Insta
 	// The snapshot must be one the stack lists for this item now.
 	c, ok := s.installClient(in)
 	if !ok {
-		s.message(w, http.StatusBadGateway, "The workspace cannot be reached", keyUnreadable)
+		s.message(w, http.StatusBadGateway, "This workspace is setting up", s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	status, err := c.BackupStatus(ctx)
 	if err != nil {
-		s.message(w, http.StatusBadGateway, "The workspace cannot be reached", gatewayReadProblem(err)+" Nothing was queued.")
+		s.message(w, http.StatusBadGateway, "This workspace is setting up", s.problemText(r, in, err)+" Nothing was queued.")
 		return
 	}
 	listed := false
@@ -315,7 +316,7 @@ func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install
 	st := stateOf(r)
 	c, ok := s.installClient(in)
 	if !ok {
-		s.message(w, http.StatusBadGateway, "The workspace cannot be reached", keyUnreadable)
+		s.message(w, http.StatusBadGateway, "This workspace is setting up", s.keyUnreadableText(r, in))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
