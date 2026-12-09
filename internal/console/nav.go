@@ -282,10 +282,9 @@ func tone(state string) string {
 	return "neutral"
 }
 
-// appTone is tone for an app's or a binding's state, where running and
-// active are good news rather than work in progress.
+// appTone is tone for a binding's state, where running and active are
+// good news rather than work in progress. An app's state takes shownTone.
 func appTone(state string) string {
-	state = shownState(state)
 	if state == "running" || state == "active" {
 		return "ok"
 	}
@@ -307,7 +306,7 @@ func stylesheetURL() string {
 	return "/static/app.css"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "shownTone": shownTone, "requestLabel": requestLabel, "requestTone": requestTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
 	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
 	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial, "sourceLabel": sourceLabel,
 	"partCount": func(n int) string { return plainCount(n, "part", "parts") }}

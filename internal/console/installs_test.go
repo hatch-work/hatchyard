@@ -607,10 +607,17 @@ func TestAddInstallChecksAndSeals(t *testing.T) {
 		t.Fatalf("overview status %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Home box", "gitea", "plane", "the box ran out of disk", "pending", "done", "failed",
+	// Request states in plain words; a failure is ours to fix, so it
+	// shows as setting up and its message is not shown.
+	for _, want := range []string{"Home box", "gitea", "plane", "Queued", "Done", "Setting up",
 		day(now.Add(-2 * time.Hour))} {
 		if !strings.Contains(body, want) {
 			t.Errorf("overview lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"the box ran out of disk", "pill-bad"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("overview shows %q", bad)
 		}
 	}
 	if strings.Contains(body, "No agent has picked up a request yet") {
@@ -1077,7 +1084,7 @@ func TestOverviewCapsGatewayData(t *testing.T) {
 	}
 	g.requests = nil
 	for range 40 {
-		g.requests = append(g.requests, gateway.InstallRequest{ID: "r", Action: "add", Bundle: "gitea", State: "failed", Message: long,
+		g.requests = append(g.requests, gateway.InstallRequest{ID: "r", Action: "add", Bundle: "gitea", State: "done", Message: long,
 			CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()})
 	}
 	body := a.do("GET", "/installs/"+id, nil).Body.String()

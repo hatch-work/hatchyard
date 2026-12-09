@@ -128,11 +128,11 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	for _, want := range []string{
 		"Needs attention", "yard/alpha-web", "yard/bravo-api", "yard/charlie-web",
 		"A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
-		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha is waiting for its setup.",
+		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha needs your input to finish its setup.",
 		"gitea.repo_create_file", "AI key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
 		// The charts: three stacks of one running app and one waiting for
 		// setup; today each built two repositories, both failed or blocked.
-		`aria-label="App health: 3 running, 0 starting, 3 waiting for setup, 0 failing. 50% healthy."`,
+		`aria-label="App health: 3 running, 0 setting up, 3 needs your input. 50% healthy."`,
 		"<title>Today: 0 passed, 6 failed or blocked</title>",
 		`<a class="see-all" href="/apps">See all apps</a>`, `<a class="see-all" href="/builds">See all builds</a>`,
 		`<a class="see-all" href="/activity">See all activity</a>`, "Recent activity",
@@ -201,13 +201,19 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview: %d", rec.Code)
 	}
+	// A stack that does not answer is ours to fix: the customer sees it
+	// as setting up, with the data last read, and not why.
 	for _, want := range []string{
-		"Couldn&#39;t reach Bravo, showing data from 2026-12-04 09:00 UTC",
-		"Couldn&#39;t reach Charlie, showing data from 2026-12-04 09:00 UTC",
+		`<span class="pill pill-warn">Setting up</span>`, "Showing data from 2026-12-04 09:00 UTC",
 		"yard/charlie-web", "yard/bravo-web", "yard/alpha-web",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("with a slow and a down stack the overview does not show %q", want)
+		}
+	}
+	for _, bad := range []string{"Couldn&#39;t reach", "Couldn't reach", "not reachable"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("with a slow and a down stack the overview says %q", bad)
 		}
 	}
 	if c, err := e.store.OverviewCache(charlieID); err != nil || c.Problem == "" || c.ReadAt != now {
@@ -217,7 +223,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	// Filters: by stack, then by repository.
 	body = a.do("GET", "/?stack=Alpha", nil).Body.String()
 	if !strings.Contains(body, "deploy of yard/alpha-web on Alpha") || strings.Contains(body, "on Bravo") || strings.Contains(body, "Couldn&#39;t reach Bravo") ||
-		!strings.Contains(body, "<title>Today: 0 passed, 2 failed or blocked</title>") || !strings.Contains(body, "1 running, 0 starting, 1 waiting for setup") {
+		!strings.Contains(body, "<title>Today: 0 passed, 2 failed or blocked</title>") || !strings.Contains(body, "1 running, 0 setting up, 1 needs your input") {
 		t.Error("the stack filter does not keep to Alpha")
 	}
 	body = a.do("GET", "/?repo=yard/alpha-api", nil).Body.String()
@@ -225,7 +231,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	if !strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
 		!strings.Contains(body, "<title>Today: 0 passed, 1 failed or blocked</title>") ||
 		// Apps belong to no repository: the ring still counts all of them.
-		!strings.Contains(body, `aria-label="App health: 3 running, 0 starting, 3 waiting for setup, 0 failing. 50% healthy."`) {
+		!strings.Contains(body, `aria-label="App health: 3 running, 0 setting up, 3 needs your input. 50% healthy."`) {
 		t.Error("the repository filter does not keep to yard/alpha-api")
 	}
 	// An unknown filter value is ignored, not reflected.
@@ -242,7 +248,8 @@ func TestOverviewKeyReplacedAndOldGateway(t *testing.T) {
 	now := e.clock.Now()
 	g := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", now)
 	old := newFakeGateway(t, gwKeyB, "b0000000000000000000000000000002")
-	e.addAccount("lead@example.test", "the lead's long password", false)
+	// A site admin: the note on a stack that did not answer is theirs.
+	e.addAccount("lead@example.test", "the lead's long password", true)
 	a := e.browser("192.0.2.81")
 	a.mustSignIn("lead@example.test", "the lead's long password")
 	a.mustAddInstall("Alpha", g.URL(), gwKeyA)
@@ -250,7 +257,7 @@ func TestOverviewKeyReplacedAndOldGateway(t *testing.T) {
 	old.keyRefuse = `grant "observer" must look like <building block>:<scope>`
 
 	body := a.do("GET", "/", nil).Body.String()
-	if !strings.Contains(body, "Couldn&#39;t reach Old, so nothing from it is shown yet: its gateway is older than this console") {
+	if !strings.Contains(body, "For site admins: Couldn&#39;t reach Old, so nothing from it is shown yet: its gateway is older than this console") {
 		t.Errorf("no plain note for the old gateway")
 	}
 	if len(old.calls) != 0 {
@@ -304,7 +311,7 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 	devBody := dev.do("GET", "/", nil).Body.String()
 	conBody := con.do("GET", "/", nil).Body.String()
 	for who, body := range map[string]string{"admin": adminBody, "developer": devBody, "contributor": conBody} {
-		if !strings.Contains(body, "yard/alpha-web") || !strings.Contains(body, "alpha-wiki on Alpha is waiting for its setup.") {
+		if !strings.Contains(body, "yard/alpha-web") || !strings.Contains(body, "alpha-wiki on Alpha needs your input to finish its setup.") {
 			t.Errorf("the %s does not see the team's stack", who)
 		}
 		if strings.Contains(body, "<form") && strings.Contains(body, `method="post" action="/installs/`) {

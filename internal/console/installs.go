@@ -411,11 +411,16 @@ func gatewayReadProblem(errs ...error) string {
 		case problemKey:
 			return "The gateway no longer accepts the stored operator key. If the key was changed on the box, remove this install and add it again with the new key."
 		case problemUnreachable:
-			return "The console could not reach this install's gateway just now. Check that the gateway is running, then reload this page."
+			return settingUpProblem
 		}
 	}
-	return "The gateway answered in a way this console does not understand. Update the gateway if it is older than this console, then reload this page."
+	return settingUpProblem
 }
+
+// settingUpProblem is what a customer reads when the workspace does not
+// answer, or answers in a way the console does not understand: both are
+// ours to fix, so it says what they can expect, not what is wrong.
+const settingUpProblem = "This workspace is setting up, so some of it cannot be shown yet. Reload this page in a minute."
 
 // --- editing and removing ---
 

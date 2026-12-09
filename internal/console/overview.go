@@ -170,10 +170,13 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		// Every stack listed is the team's, so every member may open it.
 		stk := ovStack{Name: row.Name, Domain: row.Domain, Link: "/installs/" + sr.In.ID}
 		switch {
+		// A workspace the console cannot reach is ours to fix: the
+		// customer sees it as setting up; site admins see why (Unreached)
+		// and so does the server log.
 		case sr.Problem != "" && sr.Snap != nil:
-			stk.State, stk.Tone, stk.Read = "Couldn't reach", "warn", "Showing data from "+day(sr.ReadAt)
+			stk.State, stk.Tone, stk.Read = "Setting up", "warn", "Showing data from "+day(sr.ReadAt)
 		case sr.Problem != "":
-			stk.State, stk.Tone, stk.Read = "Couldn't reach", "bad", "Nothing read from it yet"
+			stk.State, stk.Tone, stk.Read = "Setting up", "warn", "Nothing read from it yet"
 		default:
 			stk.State, stk.Tone, stk.Read = "Connected", "ok", "Read "+day(sr.ReadAt)
 		}
@@ -183,6 +186,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		stk.Tools = s.stackToolLinks(sr)
 		v.Stacks = append(v.Stacks, stk)
 		if sr.Problem != "" {
+			s.log.WarnContext(r.Context(), "overview: a workspace did not answer; the customer sees it as setting up", "install_id", sr.In.ID, "problem", sr.Problem)
 			if sr.Snap != nil {
 				v.Unreached = append(v.Unreached, "Couldn't reach "+sr.In.Name+", showing data from "+day(sr.ReadAt)+": "+sr.Problem)
 			} else {
@@ -242,11 +246,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				if a.ID != "" {
 					link += "/" + a.ID
 				}
-				if a.State == "needs-setup" {
-					v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " is waiting for its setup.", Link: link, LinkText: "Finish setup"})
-				} else {
-					v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: a.Name + " did not install on " + sr.In.Name + ".", Link: link, LinkText: "Open the app"})
-				}
+				v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " needs your input to finish its setup.", Link: link, LinkText: "Finish setup"})
 			}
 			for _, c := range sn.Calls {
 				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, Avatar: aiAvatar, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
@@ -296,7 +296,9 @@ func deployNeedsAttention(d snapDeploy) bool {
 	return healthTone(d.Health) == "bad" || d.BlueGreen == "switch failed"
 }
 
-func appNeedsAttention(state string) bool { return state == "needs-setup" || state == "failed" }
+// appNeedsAttention reports whether an app asks the customer to act: only
+// when it needs their input. A failed app is ours to fix (shownState).
+func appNeedsAttention(state string) bool { return shownState(state) == shownNeedsInput }
 
 // snapNeedsAttention reports whether a stack's read has anything for
 // Needs attention.
@@ -470,17 +472,10 @@ func healthTone(h string) string {
 }
 
 func appWords(state string) string {
-	state = shownState(state)
-	switch state {
-	case "needs-setup":
-		return "Waiting for setup"
-	case "new":
-		return "Not installed yet"
-	}
 	if state == "" {
 		return "Not known"
 	}
-	return strings.ToUpper(state[:1]) + state[1:]
+	return stateLabel(state)
 }
 
 func callWords(status string) string {

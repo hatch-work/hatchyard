@@ -40,12 +40,14 @@ func TestDonutAppHealth(t *testing.T) {
 	html := string(donut(segs))
 	noBadNumbers(t, html)
 	arcs := arcRe.FindAllStringSubmatch(html, -1)
-	if len(arcs) != 4 {
-		t.Fatalf("%d arcs, want 4: %s", len(arcs), html)
+	// A failed app is ours to fix: it counts as setting up, and the ring
+	// has no failing part.
+	if len(arcs) != 3 {
+		t.Fatalf("%d arcs, want 3: %s", len(arcs), html)
 	}
 	circ := 2 * math.Pi * donutR
-	counts := []float64{9, 2, 1, 1}
-	classes := []string{"seg-good", "seg-warn", "seg-serious", "seg-bad"}
+	counts := []float64{9, 3, 1}
+	classes := []string{"seg-good", "seg-warn", "seg-serious"}
 	start := 0.0
 	for i, a := range arcs {
 		if a[1] != classes[i] {
@@ -64,15 +66,20 @@ func TestDonutAppHealth(t *testing.T) {
 	}
 	for _, want := range []string{
 		`role="img"`,
-		`aria-label="App health: 9 running, 2 starting, 1 waiting for setup, 1 failing. 69% healthy."`,
+		`aria-label="App health: 9 running, 3 setting up, 1 needs your input. 69% healthy."`,
 		`>69%</text>`, ">healthy</text>",
-		"<title>Running: 9 apps</title>", "<title>Waiting for setup: 1 app</title>",
-		`<table class="sr-only">`, "<td>Running</td><td>9</td>", "<td>Failing</td><td>1</td>",
-		`<use href="#i-ok"/>`, `<use href="#i-wait"/>`, `<use href="#i-setup"/>`, `<use href="#i-fail"/>`,
-		"Running</span><b>9</b>", "Starting</span><b>2</b>",
+		"<title>Running: 9 apps</title>", "<title>Needs your input: 1 app</title>",
+		`<table class="sr-only">`, "<td>Running</td><td>9</td>", "<td>Setting up</td><td>3</td>",
+		`<use href="#i-ok"/>`, `<use href="#i-wait"/>`, `<use href="#i-setup"/>`,
+		"Running</span><b>9</b>", "Setting up</span><b>3</b>",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the donut lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"Failing", "failing", `<use href="#i-fail"/>`, "seg-bad"} {
+		if strings.Contains(html, bad) {
+			t.Errorf("the donut shows %q", bad)
 		}
 	}
 	if strings.Contains(html, "style=") || strings.Contains(html, "<script") {

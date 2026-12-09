@@ -72,7 +72,7 @@ func TestSearchFindsEachKindInItsGroup(t *testing.T) {
 			t.Errorf("group %s lacks %s:\n%s", id, want, g)
 		}
 	}
-	for _, want := range []string{"alpha-status", "alpha-wiki", "yard/alpha-web", "yard/alpha-api", "<strong>Alpha</strong>", "Waiting for setup"} {
+	for _, want := range []string{"alpha-status", "alpha-wiki", "yard/alpha-web", "yard/alpha-api", "<strong>Alpha</strong>", "Needs your input"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("searching alpha does not find %q", want)
 		}

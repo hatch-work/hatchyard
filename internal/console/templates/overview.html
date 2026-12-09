@@ -16,8 +16,8 @@
   </div>
   <div class="filters-go"><button type="submit" class="secondary">Show</button>{{if .Filtered}}<a class="btn btn-ghost" href="/">Clear</a>{{end}}</div>
 </form>
-{{range .Unreached}}<p class="callout callout-warn" role="status">{{.}}</p>
-{{end}}<div class="ov-charts">
+{{if and $.Account $.Account.Admin}}{{range .Unreached}}<p class="callout callout-warn" role="status">For site admins: {{.}}</p>
+{{end}}{{end}}<div class="ov-charts">
 <section class="card" aria-labelledby="h-health">
   <div class="card-head"><div><h2 id="h-health">App health</h2><p class="card-sub">{{if .Repo}}Apps are not tied to a repository, so this shows every app{{if .Stack}} on {{.Stack}}{{end}}.{{else}}Every app{{if .Stack}} on {{.Stack}}{{else}} in your workspaces{{end}}, right now.{{end}}</p></div><a class="see-all" href="/apps">See all apps</a></div>
   {{.Health}}
@@ -31,7 +31,7 @@
 </div>
 <div class="ov-lists">
 <section class="card" id="attention" aria-labelledby="h-attn">
-  <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Failed builds, blocked scans, unhealthy deploys, apps waiting for setup{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
+  <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Failed builds, blocked scans, unhealthy deploys, apps that need your input{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
   {{if .Attention}}<ul class="attn-list">
     {{range .Attention}}<li><span class="pill pill-icon pill-{{.Tone}}">{{if eq .Tone "bad"}}{{template "icon" "fail"}}Fix{{else}}{{template "icon" "alert"}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
     {{end}}

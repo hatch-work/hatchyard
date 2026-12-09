@@ -163,6 +163,10 @@ type appRow struct {
 	// is true when removing the app keeps its data until it is deleted.
 	Deps      []appDepRow
 	KeepsData bool
+	// OpState and OpMessage are the gateway's own state and message, set
+	// only for a site admin: what went wrong is for us to fix, not for
+	// the customer to read.
+	OpState, OpMessage string
 }
 
 // appDepRow is one requirement of an app as the gateway recorded it.
@@ -370,7 +374,7 @@ func (s *Server) appOpen(w http.ResponseWriter, r *http.Request, in *Install) {
 // usable credential.
 func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	row := appRow{ID: a.ID, Name: shorten(a.Name), Recipe: shorten(a.Recipe), RecipeTitle: shorten(s.recipeTitle(a.Recipe)),
-		State: shorten(shownState(a.State)), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
+		State: shorten(a.State), Message: shorten(a.Message), URLs: appURLs(a), Size: shorten(a.Size),
 		Created: day(a.CreatedAt), Updated: day(a.UpdatedAt), DataKept: a.DataKept,
 		NeedsSetup: a.State == "needs-setup", Login: a.Login, HasTools: hasName(a.Outputs, "api_token"), Legacy: a.Setup == "legacy"}
 	if a.Template != "" {
@@ -379,6 +383,22 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		row.NotInCatalog = true
 	}
 	row.Deps, row.KeepsData = s.appDepRowsOf(a), dataKeptOnRemove(a)
+	// The gateway's own state and message are for site admins and the
+	// server log: a customer sees only the state as shownState puts it,
+	// and a message only when it tells them what to do (its setup).
+	if r != nil {
+		if acct := stateOf(r).account; acct != nil && acct.Admin {
+			row.OpState, row.OpMessage = row.State, row.Message
+		}
+	}
+	row.Message = ""
+	if shownState(a.State) == shownSettingUp && a.State == "failed" {
+		ctx := context.Background()
+		if r != nil {
+			ctx = r.Context()
+		}
+		s.log.WarnContext(ctx, "app failed; the customer sees it as setting up", "app_id", a.ID, "state", a.State, "message", a.Message)
+	}
 	if a.State == "needs-setup" {
 		// Its address is not public yet.
 		row.URLs = nil

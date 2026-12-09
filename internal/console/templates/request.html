@@ -1,13 +1,13 @@
-{{define "pill"}}{{if .Request}}<span class="pill pill-{{tone .Request.State}}">{{.Request.State}}</span>{{end}}{{end}}
+{{define "pill"}}{{if .Request}}<span class="pill pill-{{requestTone .Request.State}}">{{requestLabel .Request.State}}</span>{{end}}{{end}}
 {{define "content"}}
 {{if .Request}}<section class="card card-narrow">
   <h2>{{.Request.Action}} {{.Request.Bundle}}</h2>
   <dl class="meta">
-    <dt>State</dt><dd><strong>{{.Request.State}}</strong>{{if .Request.Progress}}: {{.Request.Progress}}{{end}}</dd>
+    <dt>State</dt><dd><strong>{{requestLabel .Request.State}}</strong>{{if .Request.Progress}}: {{.Request.Progress}}{{end}}</dd>
     <dt>Asked</dt><dd>{{.Request.Created}}</dd>
     <dt>Last change</dt><dd>{{.Request.Updated}}</dd>
   </dl>
-  {{if .Request.Message}}<p class="callout">{{.Request.Message}}</p>{{end}}
+  {{if and .Request.Message (or (ne .Request.State "failed") (and .Account .Account.Admin))}}<p class="callout">{{.Request.Message}}</p>{{end}}
   {{if .Request.Hint}}<p class="callout callout-warn">{{.Request.Hint}}</p>{{end}}
   {{if .Refresh}}<p class="hint">This page refreshes every 5 seconds.</p>{{end}}
 </section>{{end}}

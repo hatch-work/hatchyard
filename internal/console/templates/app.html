@@ -1,4 +1,4 @@
-{{define "pill"}}{{if .App}}<span class="pill pill-{{appTone .App.State}}">{{stateLabel .App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-bad">needs a credential</span>{{end}}{{end}}{{end}}
+{{define "pill"}}{{if .App}}<span class="pill pill-{{shownTone .App.State}}">{{stateLabel .App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-warn">needs a credential</span>{{end}}{{end}}{{end}}
 {{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{break}}{{else}}{{if .Open}}<a class="btn btn-arrow" href="{{.Open}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{end}}{{end}}{{end}}{{end}}
 {{define "content"}}
 {{with .Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
@@ -19,7 +19,7 @@
   <section class="card">
     <h2>Status</h2>
     <dl class="meta">
-      <dt>State</dt><dd><strong>{{stateLabel .State}}</strong>{{if .Message}}: {{.Message}}{{end}}</dd>
+      <dt>State</dt><dd><strong>{{stateLabel .State}}</strong>{{if .OpState}}<span class="sub">For site admins: the workspace says {{.OpState}}{{with .OpMessage}}: {{.}}{{end}}</span>{{end}}</dd>
       <dt>Address</dt><dd>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}{{if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a><span class="sub">It gets a name of its own under Domains and certificates.</span>{{else}}<span class="muted">None yet. It appears once the app is running.</span>{{end}}{{end}}</dd>
       <dt>Last change</dt><dd>{{.Updated}}</dd>
     </dl>
@@ -62,7 +62,7 @@
     <h2>Recent requests</h2>
     {{if $.Requests}}<div class="table-wrap"><table>
       <tr><th>Asked</th><th>Action</th><th>State</th><th>Last change</th></tr>
-      {{range $.Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td><span class="pill pill-{{tone .State}}">{{.State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
+      {{range $.Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td><span class="pill pill-{{requestTone .State}}">{{requestLabel .State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if and .Message (or (ne .State "failed") (and $.Account $.Account.Admin))}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
       {{end}}
     </table></div>{{else if $.RequestsRead}}<p class="hint">No requests for this app yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
   </section>

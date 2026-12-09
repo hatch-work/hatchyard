@@ -122,13 +122,13 @@ func TestOverviewCountsSleepingAsRunning(t *testing.T) {
 		}
 	}
 	body := f.admin.do("GET", "/", nil).Body.String()
-	if !strings.Contains(body, `aria-label="App health: 2 running, 0 starting, 0 waiting for setup, 0 failing. 100% healthy."`) {
+	if !strings.Contains(body, `aria-label="App health: 2 running, 0 setting up, 0 needs your input. 100% healthy."`) {
 		t.Errorf("the ring does not count them as running: %s", body)
 	}
 	noHiddenWords(t, "the overview", body)
-	// The ring itself: four parts always, sleeping and waking in Running.
+	// The ring itself: three parts always, sleeping and waking in Running.
 	segs := appHealth(map[string]int{"running": 1, "sleeping": 1, "waking": 2, "installing": 1})
-	if len(segs) != 4 || segs[0].Count != 4 || segs[1].Count != 1 {
+	if len(segs) != 3 || segs[0].Count != 4 || segs[1].Count != 1 {
 		t.Errorf("ring %+v", segs)
 	}
 	if html := string(donut(segs)); strings.Contains(html, "Sleeping") || strings.Contains(html, "moon") || !strings.Contains(html, ">80%</text>") {
@@ -141,14 +141,14 @@ func TestOverviewCountsSleepingAsRunning(t *testing.T) {
 // gateway's states.
 func TestShownState(t *testing.T) {
 	for in, want := range map[string]string{"sleeping": "running", "waking": "running", "running": "running",
-		"needs-setup": "needs-setup", "failed": "failed", "": ""} {
+		"needs-setup": "needs-input", "failed": "setting-up", "": ""} {
 		if got := shownState(in); got != want {
 			t.Errorf("shownState(%q) = %q, want %q", in, got, want)
 		}
 	}
 	for _, st := range []string{"sleeping", "waking"} {
-		if appTone(st) != "ok" || stateLabel(st) != "Running" || appWords(st) != "Running" {
-			t.Errorf("%s: tone %q, label %q, words %q", st, appTone(st), stateLabel(st), appWords(st))
+		if shownTone(st) != "ok" || stateLabel(st) != "Running" || appWords(st) != "Running" {
+			t.Errorf("%s: tone %q, label %q, words %q", st, shownTone(st), stateLabel(st), appWords(st))
 		}
 		if !appUp(st) {
 			t.Errorf("appUp(%q) is false", st)

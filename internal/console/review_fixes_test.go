@@ -97,7 +97,7 @@ func TestRequestMessageNeedsFirst(t *testing.T) {
 
 // One form of state words: capitalised.
 func TestStateLabel(t *testing.T) {
-	for in, want := range map[string]string{"running": "Running", "sleeping": "Running", "waking": "Running", "needs-setup": "Needs setup", "failed": "Failed", "": ""} {
+	for in, want := range map[string]string{"running": "Running", "sleeping": "Running", "waking": "Running", "needs-setup": "Needs your input", "failed": "Setting up", "": ""} {
 		if got := stateLabel(in); got != want {
 			t.Errorf("stateLabel(%q) = %q, want %q", in, got, want)
 		}

@@ -262,32 +262,26 @@ func addressName(host string) string {
 	return first + " (on your workspace's address)"
 }
 
-// appMapState is the state words for an app.
+// appMapState is the state words for an app, as the customer sees it
+// (shownState): running, setting up or needs your input; never failed.
+// An app a template will add is not deployed yet.
 func appMapState(a mapAppIn) (string, string) {
-	switch shownState(a.App.State) {
-	case "running":
-		if a.NeedsSetup {
-			return "needs setup", "warn"
-		}
-		return "running", "ok"
-	case "installing":
-		return "installing", "warn"
-	case "removing":
-		return "removing", "warn"
-	case "failed":
-		return "failed", "bad"
-	case "removed":
-		return "removed", "neutral"
-	case "new":
-		if a.NeedsSetup {
-			return "needs setup", "warn"
-		}
+	if a.App.State == "new" && !a.NeedsSetup {
 		return "not deployed yet", "neutral"
 	}
-	if a.NeedsSetup {
-		return "needs setup", "warn"
+	if a.App.State == "removed" {
+		return "removed", "neutral"
 	}
-	return shorten(a.App.State), tone(a.App.State)
+	if a.NeedsSetup {
+		return "needs your input", "warn"
+	}
+	switch shownState(a.App.State) {
+	case shownRunning:
+		return "running", "ok"
+	case shownNeedsInput:
+		return "needs your input", "warn"
+	}
+	return "setting up", "warn"
 }
 
 // scopeOrder is the order the scopes of a bundle are listed in; any other
@@ -418,7 +412,8 @@ func buildStackMap(in mapInput) *stackMap {
 	if in.Reached {
 		gw.State, gw.Tone = "online", "ok"
 	} else {
-		gw.State, gw.Tone = "not reachable", "bad"
+		// Ours to fix: the customer sees it as setting up.
+		gw.State, gw.Tone = "setting up", "warn"
 	}
 	gw.Tools = total
 	gw.ToolsText = plural(total, "AI tool", "AI tools") + " in all"
@@ -488,14 +483,12 @@ func buildStackMap(in mapInput) *stackMap {
 		q, asked := latest[n]
 		switch {
 		case asked && (q.State == "pending" || q.State == "running"):
-			node.State, node.Tone = "installing", "warn"
-			if q.Action == "remove" {
-				node.State = "removing"
-			}
+			node.State, node.Tone = "setting up", "warn"
 		case registered:
 			node.State, node.Tone = "running", "ok"
 		case asked && q.State == "failed":
-			node.State, node.Tone = "failed", "bad"
+			// Ours to fix: the customer sees it as setting up.
+			node.State, node.Tone = "setting up", "warn"
 		default:
 			node.State, node.Tone = "not known", "neutral"
 		}
@@ -614,7 +607,7 @@ func buildStackMap(in mapInput) *stackMap {
 			// sleeps (shownState): a database shared by the server's apps
 			// never shows down for one of them.
 			dn.State, dn.Tone = node.State, node.Tone
-			if node.State == "needs setup" {
+			if node.State == "needs your input" {
 				dn.State, dn.Tone = "waiting", "neutral"
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."

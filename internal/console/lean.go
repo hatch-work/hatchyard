@@ -8,33 +8,94 @@ package console
 
 import (
 	"regexp"
-	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
-// shownState is an app's gateway state as a customer sees it. A customer
-// pays for an app that is up: an app the gateway put to sleep, or is
-// waking after a visit, is up as far as they are concerned, so both show
-// as running. Every page, count and map reads app states through this;
-// the template runner keeps the gateway's states (appUp).
+// The app states a customer sees. A customer pays for an app that is up;
+// they see only what they get and what they must do:
+//
+//   - running: it is up. A sleeping app, or one waking after a visit, is
+//     up as far as they are concerned.
+//   - setting-up: it is being installed, changed or removed, or something
+//     went wrong that is ours to fix. Failures and their details go to
+//     the server log and to site admins, never to the customer.
+//   - needs-input: only they can go on, such as its first-run setup.
+//
+// A removed app, which they removed, shows as removed.
+const (
+	shownRunning    = "running"
+	shownSettingUp  = "setting-up"
+	shownNeedsInput = "needs-input"
+	shownRemoved    = "removed"
+)
+
+// shownState is an app's gateway state as a customer sees it. Every page,
+// count and map reads app states through this; the template runner and
+// health checks keep the gateway's states (appUp).
 func shownState(s string) string {
 	switch s {
-	case "sleeping", "waking":
-		return "running"
+	case "":
+		return ""
+	case "running", "sleeping", "waking":
+		return shownRunning
+	case "needs-setup":
+		return shownNeedsInput
+	case "removed":
+		return shownRemoved
 	}
-	return s
+	return shownSettingUp
 }
 
-// stateLabel is an app's state as the pages' labels show it, capitalised
-// like every label: "Running", "Needs setup".
+// stateLabel is an app's state as the pages' labels show it: "Running",
+// "Setting up", "Needs your input" or "Removed".
 func stateLabel(state string) string {
-	state = shownState(state)
-	if state == "" {
-		return ""
+	switch shownState(state) {
+	case shownRunning:
+		return "Running"
+	case shownNeedsInput:
+		return "Needs your input"
+	case shownRemoved:
+		return "Removed"
+	case shownSettingUp:
+		return "Setting up"
 	}
-	v := strings.ReplaceAll(state, "-", " ")
-	return strings.ToUpper(v[:1]) + v[1:]
+	return ""
+}
+
+// shownTone is the pill tone of an app's state as a customer sees it:
+// never the red of a failure.
+func shownTone(state string) string {
+	switch shownState(state) {
+	case shownRunning:
+		return "ok"
+	case shownNeedsInput, shownSettingUp:
+		return "warn"
+	}
+	return "neutral"
+}
+
+// requestLabel is an install request's state as a customer sees it: a
+// failed request is ours to fix, so it shows as setting up.
+func requestLabel(state string) string {
+	switch state {
+	case "done":
+		return "Done"
+	case "pending":
+		return "Queued"
+	}
+	return "Setting up"
+}
+
+// requestTone is the pill tone of requestLabel.
+func requestTone(state string) string {
+	switch state {
+	case "done":
+		return "ok"
+	case "pending":
+		return "neutral"
+	}
+	return "warn"
 }
 
 // appUp reports whether an app is up as far as the template runner is

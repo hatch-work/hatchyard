@@ -11,7 +11,7 @@
     <div class="card-head"><h2>Apps</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/apps">See all apps</a></div>
     {{if .Apps}}<div class="table-wrap"><table>
       <tr><th>Name</th><th>App</th><th>State</th></tr>
-      {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}{{if .NotInCatalog}}<span class="sub">No longer in the catalog; it keeps running.</span>{{end}}</td><td><span class="pill pill-{{appTone .State}}">{{stateLabel .State}}</span></td></tr>
+      {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}{{if .NotInCatalog}}<span class="sub">No longer in the catalog; it keeps running.</span>{{end}}</td><td><span class="pill pill-{{shownTone .State}}">{{stateLabel .State}}</span></td></tr>
       {{end}}
     </table></div>{{else if .AppsRead}}<div class="empty">
       <p>No apps are installed on this workspace yet.</p>
@@ -30,7 +30,7 @@
     <h2>Recent install requests</h2>
     {{if .Requests}}<div class="table-wrap"><table>
       <tr><th>Asked</th><th>Action</th><th>What</th><th>State</th><th>Last change</th></tr>
-      {{range .Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td>{{.Bundle}}</td><td><span class="pill pill-{{tone .State}}">{{.State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
+      {{range .Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td>{{.Bundle}}</td><td><span class="pill pill-{{requestTone .State}}">{{requestLabel .State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if and .Message (or (ne .State "failed") (and $.Account $.Account.Admin))}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
       {{end}}
     </table></div>{{else if .RequestsRead}}<p class="hint">No install requests yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
   </section>

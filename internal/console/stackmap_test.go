@@ -127,7 +127,7 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	if n := nodes["Gateway"]; n.Tools != 14 || n.State != "online" {
 		t.Errorf("gateway %+v", n)
 	}
-	if n := nodes["plane"]; n.State != "installing" {
+	if n := nodes["plane"]; n.State != "setting up" {
 		t.Errorf("plane is %q", n.State)
 	}
 	if n := nodes["Registry"]; n.Public || n.State != "running" {
@@ -136,7 +136,7 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	if n := nodes["chat"]; !n.Public || len(n.Addresses) != 1 || n.Addresses[0] != "chat (on your workspace's address)" || n.Creds[0] != "Team OpenAI (OpenAI API key)" {
 		t.Errorf("chat %+v", n)
 	}
-	if n := nodes["status"]; n.State != "installing" || len(n.Addresses) != 1 || n.Addresses[0] != "status (once it runs)" {
+	if n := nodes["status"]; n.State != "setting up" || len(n.Addresses) != 1 || n.Addresses[0] != "status (once it runs)" {
 		t.Errorf("status %+v", n)
 	}
 	if n := nodes["Jenkins"]; !strings.Contains(n.Scan, "1 repository scanned") || !strings.Contains(n.Scan, "clean") {
@@ -147,7 +147,7 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	in.Apps[0].NeedsSetup = true
 	m = buildStackMap(in)
 	for _, n := range m.Nodes {
-		if n.Name == "chat" && n.State != "needs setup" || n.Name == "PostgreSQL" && n.State != "waiting" {
+		if n.Name == "chat" && n.State != "needs your input" || n.Name == "PostgreSQL" && n.State != "waiting" {
 			t.Errorf("%s is %q", n.Name, n.State)
 		}
 	}
@@ -250,7 +250,9 @@ func TestStackMapUnreachableGateway(t *testing.T) {
 	id := b.mustAddInstall("Solo", g.URL(), gwKeyA)
 	g.srv.Close()
 	rec := b.do("GET", "/installs/"+id+"/map", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not reachable") || strings.Contains(rec.Body.String(), "127.0.0.1") {
+	// Ours to fix: the customer sees the gateway setting up, not down.
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Gateway · setting up") || strings.Contains(body, "not reachable") ||
+		strings.Contains(body, "127.0.0.1") {
 		t.Fatalf("unreachable map: %d", rec.Code)
 	}
 }
