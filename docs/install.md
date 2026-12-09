@@ -560,6 +560,60 @@ Each name gets its own certificate. A wildcard DNS record is fine, but there
 is no wildcard certificate: that would need a DNS challenge, which Hatchyard
 does not use.
 
+## Move a server to a new domain
+
+A server installed with one domain (for example an sslip.io name such as
+`203.0.113.10.sslip.io`) can move to another one, such as `example.com`.
+
+1. In DNS, point the new names at the server: `yard.example.com`, a wildcard
+   `*.example.com` for the apps, and, if you prefer named records to the
+   wildcard, one for each tool (`gitea.example.com`, `argocd.example.com`...).
+   Use an A record (AAAA for IPv6) whose value is the server's public address.
+2. On the server, run:
+
+   ```sh
+   sudo hatchyard move --domain example.com
+   ```
+
+   Add `--email you@example.com` to change the email used for certificates.
+
+`move` first checks that the new domain differs from the current one, that
+the new names point at this server, and that no app already uses a name
+under the new domain as a domain of its own. If a check fails, it says which
+record to add or what to change, and nothing is changed.
+
+Then it moves everything that carries the domain: the gateway (its address,
+its certificate and the domain it knows), each tool (Gitea's address and SSH
+name, ArgoCD's and Jenkins' addresses, the registry's sign-in address), the
+repository addresses ArgoCD reads from Gitea, the demo site, and every app,
+which is deployed again so it answers under the new domain. Certificates for
+the new names are made automatically. At the end it restarts the installer
+agent and saves the new domain in `hatchyard.yaml`.
+
+The old addresses stop answering. Change the address in:
+
+- every AI client: the new MCP address is `https://yard.example.com/mcp`
+  (keys do not change);
+- `HATCHYARD_GATEWAY` in your shell, if you set it;
+- the console, if this server is connected to one;
+- your Git checkouts of Gitea repositories:
+  `git remote set-url origin https://gitea.example.com/<owner>/<repo>.git`.
+
+**If it stops part way** (a tool does not start, the certificate takes too
+long), run the same command again: `hatchyard.yaml` notes the move
+(`movingFrom`) until it is finished, and a second run carries on, skipping
+what already moved. `hatchyard status` says when a move is not finished.
+
+**What `move` does not change:**
+
+- Template installs keep their old names, because their plan comes from the
+  console. Deploy each again from the console once it shows the new address.
+- Addresses you typed into a tool yourself, such as a Gitea webhook or push
+  mirror, a Jenkins job or an ArgoCD repository added by hand, keep the old
+  name. Change them in the tool.
+- Tools connected with `hatchyard connect --url` keep the address you gave.
+- A server in IP mode cannot move to a domain yet.
+
 ## When an address does not answer yet
 
 You may see "does not answer" from `hatchyard up`, `hatchyard add` or

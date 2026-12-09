@@ -49,6 +49,9 @@ func runStatus(args []string, io IO) int {
 	if env.cfg.ListenPublicly() {
 		fmt.Fprintln(io.Stdout, publicWarning(env.cfg.IP)+"\n")
 	}
+	if env.cfg.MovingFrom != "" {
+		fmt.Fprintf(io.Stdout, "The move from %s to %s is not finished. Finish it with: %s\n\n", env.cfg.MovingFrom, env.cfg.Domain, moveCommand(env.cfg.Domain))
+	}
 	ok := true
 	unreachable := false // a tool or the gateway does not answer
 

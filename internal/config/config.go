@@ -33,7 +33,11 @@ type Install struct {
 	// open on 127.0.0.1 or on IP. Empty means ListenLocal.
 	Listen string `yaml:"listen,omitempty"`
 	// Domain is the stack's domain; empty in IP mode.
-	Domain     string `yaml:"domain"`
+	Domain string `yaml:"domain"`
+	// MovingFrom is the domain hatchyard move is moving the stack away
+	// from, while that move is not finished; Domain is then the new one.
+	// Running hatchyard move again with the new domain finishes it.
+	MovingFrom string `yaml:"movingFrom,omitempty"`
 	Email      string `yaml:"email"`
 	Kubeconfig string `yaml:"kubeconfig"`
 	// IngressClass is the cluster's ingress class, chosen at up. Empty in
@@ -219,8 +223,13 @@ func (in *Install) checkMode() error {
 		if in.IP != "" || in.Listen != "" {
 			return errors.New("ip and listen are only for mode: ip")
 		}
+		if in.MovingFrom != "" {
+			if err := ValidateDomain(in.MovingFrom); err != nil {
+				return fmt.Errorf("movingFrom: %v", err)
+			}
+		}
 	case ModeIP:
-		if in.Domain != "" {
+		if in.Domain != "" || in.MovingFrom != "" {
 			return errors.New("mode: ip takes no domain")
 		}
 		ip, err := ValidateIP(in.IP)
