@@ -22,6 +22,9 @@ import (
 
 var metaGet = metav1.GetOptions{}
 
+// maxMessage caps a build's stored message; clip keeps its start and end.
+const maxMessage = 1500
+
 var (
 	commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	repoRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
@@ -95,6 +98,7 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 		return
 	}
 	r.b.State = end.state
+	end.message = clip(end.message, maxMessage)
 	if end.status != "" && (b.Planned || r.planned) {
 		r.status(bg, end.status, end.message)
 	}
@@ -564,14 +568,49 @@ func (r *runner) deployPhase(ctx context.Context) error {
 		"metadata": map[string]any{"annotations": map[string]string{"hatchyard.dev/deployed-sha": r.b.Commit}},
 		"spec":     map[string]any{"source": map[string]any{"kustomize": map[string]any{"images": images}}},
 	}
-	if err := r.s.argo.patch(ctx, argoTok, name, patch); err != nil {
-		return failed("built and scanned, but ArgoCD did not accept the image for application %s: %s", name, err.Error())
+	if err := r.handOver(ctx, argoTok, name, patch); err != nil {
+		return err
 	}
 	if _, err := r.s.argo.sync(ctx, argoTok, name); err != nil {
 		return failed("built and scanned, and the image is set, but ArgoCD did not start the sync of application %s: %s", name, err.Error())
 	}
 	r.done = "built, scanned and handed to ArgoCD: application " + name + " is being updated to " + ref
 	return nil
+}
+
+// handOver patches the application. ArgoCD tests the application's
+// repository from its repo server on every change and refuses the change
+// while it cannot reach it; the build is ready in a minute, sooner than a
+// new install's certificate or a CA ArgoCD was just given may be usable
+// there. So a refusal for that reason is tried again, every
+// HandoverWait/6 (at most 10 s), for HandoverWait; any other refusal ends
+// the build at once.
+func (r *runner) handOver(ctx context.Context, argoTok, name string, patch any) error {
+	deadline := time.Now().Add(r.s.cfg.HandoverWait)
+	every := min(r.s.cfg.HandoverWait/6, 10*time.Second)
+	for {
+		err := r.s.argo.patch(ctx, argoTok, name, patch)
+		if err == nil {
+			return nil
+		}
+		if !repoUnreachable(err) {
+			return failed("built and scanned, but ArgoCD did not accept the image for application %s: %s", name, err.Error())
+		}
+		if time.Now().After(deadline) {
+			return failed("built and scanned, but not deployed: ArgoCD could not reach the repository of application %s for %s, and refuses changes to the application until it can. "+
+				"Check that ArgoCD reaches Gitea at the application's repoURL (its name, certificate and the credential for it), then start the build again with builds.start. ArgoCD said: %s",
+				name, r.s.cfg.HandoverWait, err.Error())
+		}
+		r.note("ArgoCD cannot reach the repository of application " + name + " yet; trying again")
+		if st := r.cancelled(); st != nil {
+			return st
+		}
+		select {
+		case <-ctx.Done():
+			return errGone
+		case <-time.After(every):
+		}
+	}
 }
 
 // superseded: the application runs a commit that is a descendant of this

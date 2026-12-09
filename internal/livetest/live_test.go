@@ -195,7 +195,7 @@ func TestLiveFullStack(t *testing.T) {
 
 	l.step("install ArgoCD (hatchyard add argocd) and let it trust the test's CA for Gitea", func() {
 		run(ctx, t, work, env, bin, "add", "argocd")
-		trustCAInArgo(ctx, t, kube, caFile)
+		trustCAInArgo(ctx, t, kube, hk, caFile)
 	})
 
 	l.step("get the stack ready for the demo site (hatchyard demo)", func() {

@@ -17,6 +17,9 @@ import (
 // maxAnswer caps what the queue reads of one answer from Gitea or ArgoCD.
 const maxAnswer = 4 << 20
 
+// maxErrorText caps the text of an error answer kept in a build's message.
+const maxErrorText = 1000
+
 // noRedirects never follows a redirect, so a token is sent to the host it
 // was meant for only.
 var noRedirects = &http.Client{
@@ -79,11 +82,7 @@ func call(ctx context.Context, h *http.Client, what, method, u, auth string, bod
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := strings.TrimSpace(string(data))
-		if r := []rune(msg); len(r) > 300 {
-			msg = string(r[:300])
-		}
-		return &apiError{what: what, status: resp.StatusCode, body: msg}
+		return &apiError{what: what, status: resp.StatusCode, body: clip(answerText(data), maxErrorText)}
 	}
 	if out == nil {
 		return nil
@@ -128,9 +127,7 @@ func (g gitea) rawFile(ctx context.Context, token, repo, file, ref string) (data
 
 // postStatus sets a commit status; description is cut to Gitea's limit.
 func (g gitea) postStatus(ctx context.Context, token, repo, sha, state, contextName, description string) error {
-	if r := []rune(description); len(r) > 250 {
-		description = string(r[:249]) + "…"
-	}
+	description = clip(description, 250)
 	body := map[string]string{"state": state, "context": contextName, "description": description}
 	return call(ctx, g.http, "Gitea", "POST", g.url(repoPath(repo)+"/statuses/"+url.PathEscape(sha), nil), "token "+token, body, nil)
 }
@@ -267,4 +264,78 @@ func (a argo) sync(ctx context.Context, token, name string) (already bool, err e
 		return true, nil
 	}
 	return false, err
+}
+
+// repoUnreachable: ArgoCD refused a change of the application because its
+// repo server could not reach the application's repository just then
+// (ArgoCD tests the repository on every change of an application). The
+// repository's name, certificate or credential is not usable from inside
+// ArgoCD yet: a certificate still being issued, a trusted CA not yet
+// mounted, Gitea restarting.
+func repoUnreachable(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.status == http.StatusBadRequest && strings.Contains(ae.body, "repository not accessible")
+}
+
+// answerText is the readable part of an error answer: the "message" (or
+// "error") of a JSON answer, as Gitea and ArgoCD send it, so the stored
+// text has no JSON escapes; else the answer as it came.
+func answerText(data []byte) string {
+	var j struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(data, &j) == nil {
+		if m := strings.TrimSpace(j.Message); m != "" {
+			return m
+		}
+		if m := strings.TrimSpace(j.Error); m != "" {
+			return m
+		}
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+}
+
+// clipMark stands where clip took text out.
+const clipMark = " [...] "
+
+// clip shortens text to at most max characters. It keeps the start (what
+// was being done) and the end (where an upstream error names its cause)
+// and takes out the middle, at spaces where it can, marked with clipMark.
+func clip(text string, max int) string {
+	r := []rune(text)
+	if len(r) <= max {
+		return text
+	}
+	keep := max - len([]rune(clipMark))
+	if keep < 2 {
+		return string(r[:max])
+	}
+	head, tail := r[:keep/2], r[len(r)-(keep-keep/2):]
+	// Cut at a space when one is near, so no word is cut in two.
+	if i := lastIndex(head, ' '); i >= len(head)*4/5 {
+		head = head[:i]
+	}
+	if i := index(tail, ' '); i >= 0 && i <= len(tail)/5 {
+		tail = tail[i+1:]
+	}
+	return strings.TrimRight(string(head), " ") + clipMark + strings.TrimLeft(string(tail), " ")
+}
+
+func index(r []rune, c rune) int {
+	for i, x := range r {
+		if x == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastIndex(r []rune, c rune) int {
+	for i := len(r) - 1; i >= 0; i-- {
+		if r[i] == c {
+			return i
+		}
+	}
+	return -1
 }

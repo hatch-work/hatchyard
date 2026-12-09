@@ -297,7 +297,15 @@ func nodeAndGatewayReady(ctx context.Context, kube kubernetes.Interface, hc *htt
 // argocd-tls-certs-cm, which its repo server reads to clone over HTTPS. On
 // a real install Gitea's certificate is Let's Encrypt's and nothing is
 // needed.
-func trustCAInArgo(ctx context.Context, t *testing.T, kube kubernetes.Interface, caFile string) {
+//
+// The repo server sees the ConfigMap as files in /app/config/tls, and the
+// kubelet brings a change of a ConfigMap into a running pod only on its
+// next sync, up to a minute or two later. Until then ArgoCD cannot reach
+// Gitea, and refuses every change of an application (it tests the
+// repository on each). So this waits until the CA is in the pod, as
+// trustCAInJenkins checks Jenkins from inside: a CA problem is named here,
+// not as a failed hand-over later.
+func trustCAInArgo(ctx context.Context, t *testing.T, kube kubernetes.Interface, hk *cluster.Kube, caFile string) {
 	t.Helper()
 	ca, err := os.ReadFile(caFile)
 	if err != nil {
@@ -321,6 +329,21 @@ func trustCAInArgo(ctx context.Context, t *testing.T, kube kubernetes.Interface,
 	if _, err := cms.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("could not add the test's CA to ArgoCD's argocd-tls-certs-cm: %v", err)
 	}
+	file := "/app/config/tls/gitea." + domain
+	waitFor(ctx, t, 4*time.Minute, "ArgoCD's repo server to have the test's CA in "+file, func() error {
+		pod, err := hk.PodFor(ctx, "argocd", "app.kubernetes.io/component=repo-server")
+		if err != nil {
+			return err
+		}
+		var got bytes.Buffer
+		if err := hk.Exec(ctx, "argocd", pod, "repo-server", []string{"cat", file}, nil, &got); err != nil {
+			return err
+		}
+		if strings.TrimSpace(got.String()) != strings.TrimSpace(string(ca)) {
+			return errors.New("the file is not the test's CA yet")
+		}
+		return nil
+	})
 }
 
 // trustCAInJenkins makes the Jenkins controller trust the test's CA: its

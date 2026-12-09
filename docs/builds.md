@@ -142,6 +142,12 @@ What a build does, as the Jenkins pipeline did:
    namespace a build may write to (never a platform namespace), and that is
    not a Helm source. A push build does not deploy over an application that
    already runs a newer commit; a build started by hand always does.
+   ArgoCD tests the application's repository (at its `repoURL`, the public
+   Gitea name) on every change, and refuses the image while it cannot reach
+   it, for example while a new install's certificate is being issued. The
+   gateway then tries again for up to 3 minutes before the build fails; the
+   build's message keeps the start and the end of ArgoCD's answer, where
+   the cause is.
 5. The commit gets the status `hatchyard/build` (and
    `hatchyard/build-<component>` per component): pending, then success or
    failure, or error for a cancel or a timeout.

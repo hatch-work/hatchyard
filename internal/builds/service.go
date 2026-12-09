@@ -88,6 +88,9 @@ type Config struct {
 	// BuildTimeout and ScanTimeout bound the two Jobs; defaults 20 and 15
 	// minutes.
 	BuildTimeout, ScanTimeout time.Duration
+	// HandoverWait is how long the hand-over to ArgoCD tries again while
+	// ArgoCD cannot reach the application's repository; default 3 minutes.
+	HandoverWait time.Duration
 	// CheckRegistry refuses a build when the registry is not ready; nil
 	// reads its StatefulSet.
 	CheckRegistry func(ctx context.Context) error
@@ -150,6 +153,7 @@ func New(gw Gateway, st *store.Store, kube kubernetes.Interface, cfg Config) (*S
 	def(&cfg.Idle, 5*time.Second)
 	def(&cfg.BuildTimeout, build.DefaultTimeout)
 	def(&cfg.ScanTimeout, defaultScanTimeout)
+	def(&cfg.HandoverWait, 3*time.Minute)
 	if cfg.BlockOn == "" {
 		cfg.BlockOn = "critical"
 	}

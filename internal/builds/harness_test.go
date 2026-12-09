@@ -94,10 +94,15 @@ type fakeAPIs struct {
 	statuses []map[string]string
 	app      map[string]any
 	patches  []map[string]any
-	syncs    int
-	hooks    []map[string]any
-	ahead    map[string]int
-	auth     []string
+	// refuse is how many patches ArgoCD refuses next, with refusal as
+	// its error; patchTries counts every patch asked for.
+	refuse     int
+	refusal    string
+	patchTries int
+	syncs      int
+	hooks      []map[string]any
+	ahead      map[string]int
+	auth       []string
 }
 
 func (f *fakeAPIs) handler(t *testing.T) http.Handler {
@@ -152,6 +157,13 @@ func (f *fakeAPIs) handler(t *testing.T) http.Handler {
 			json.Unmarshal([]byte(in.Patch), &patch)
 			if in.PatchType != "merge" {
 				t.Errorf("patch type %q", in.PatchType)
+			}
+			f.patchTries++
+			if f.refuse > 0 {
+				f.refuse--
+				w.WriteHeader(400)
+				reply(map[string]any{"error": f.refusal, "code": 3, "message": f.refusal})
+				return
 			}
 			f.patches = append(f.patches, patch)
 		case p == "/api/v1/applications/yard-site/sync":
@@ -278,7 +290,8 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) newService() *Service {
 	svc, err := New(h.gw, h.st, h.kc.c, Config{Domain: "example.com", GiteaURL: h.srv.URL, ArgoURL: h.srv.URL,
 		HookURL: "http://hatchyard.hatchyard.svc.cluster.local/hooks/builds", HTTP: h.srv.Client(),
-		Poll: 5 * time.Millisecond, LogEvery: 5 * time.Millisecond, HookEvery: time.Hour, Idle: 10 * time.Millisecond})
+		Poll: 5 * time.Millisecond, LogEvery: 5 * time.Millisecond, HookEvery: time.Hour, Idle: 10 * time.Millisecond,
+		HandoverWait: 300 * time.Millisecond})
 	if err != nil {
 		h.t.Fatal(err)
 	}
