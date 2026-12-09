@@ -150,6 +150,42 @@ func (s *Store) SetInstallBaseDomain(teamID int64, id, base string, verified boo
 	return oneRow(s.db.Exec(`UPDATE installs SET base_domain = ?, base_verified = ? WHERE id = ? AND team_id = ?`, base, boolInt(verified), id, teamID))
 }
 
+// MoveInstall records, in one transaction, that the gateway with install
+// id gwID moved from oldURL to newURL: every install row of that gateway at
+// the old address, and the records kept per address (the apps' and
+// templates' connections, overview keys still to revoke), take the new
+// address; the moved rows' cached overview reads, which hold the old
+// addresses, are dropped. The team's install id gets base as its verified
+// base domain. The audit row is written in the same transaction.
+func (s *Store) MoveInstall(accountID, teamID int64, id, gwID, oldURL, newURL, base string, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := oneRow(tx.Exec(`UPDATE installs SET url = ?, base_domain = ?, base_verified = 1 WHERE id = ? AND team_id = ? AND url = ?`,
+		newURL, base, id, teamID, oldURL)); err != nil {
+		return err
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DELETE FROM overview_cache WHERE install_id IN (SELECT id FROM installs WHERE install_id = ? AND url = ?)`, []any{gwID, oldURL}},
+		{`DELETE FROM overview_cache WHERE install_id = ?`, []any{id}},
+		{`UPDATE installs SET url = ? WHERE install_id = ? AND url = ?`, []any{newURL, gwID, oldURL}},
+		{`UPDATE stack_apps SET gateway_url = ? WHERE stack_id = ? AND gateway_url = ?`, []any{newURL, gwID, oldURL}},
+		{`UPDATE template_installs SET stack_url = ? WHERE stack_id = ? AND stack_url = ?`, []any{newURL, gwID, oldURL}},
+		{`UPDATE overview_revokes SET url = ? WHERE url = ?`, []any{newURL, oldURL}},
+		{`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, []any{ts(at), accountID, "install_moved", "install " + id + " stack " + gwID + " to " + base}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // DeleteInstall removes one of the team's installs from the console. The
 // gateway and its box are not touched.
 func (s *Store) DeleteInstall(teamID int64, id string) error {

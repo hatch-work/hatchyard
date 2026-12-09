@@ -45,6 +45,18 @@
   </form>{{end}}{{end}}{{end}}
   {{if not .TeamAdmin}}<p class="hint">Only a team admin can rename this workspace or set its domain. Ask one of them.</p>{{end}}
   {{template "techdetails" .}}
+  {{if and .Account .Account.Admin}}<details class="tech">
+    <summary>Moved to a new address (site admins)</summary>
+    <form method="post" action="/installs/{{.Install.ID}}/address" class="form" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="field">
+        <label for="move-url">New gateway address</label>
+        <input id="move-url" name="url" type="url" required maxlength="2048" placeholder="https://yard.example.com" spellcheck="false" autocapitalize="off" aria-describedby="move-url-help">
+        <p class="help" id="move-url-help">For a server moved to a new domain with hatchyard move. The console saves it only once this workspace answers there with its own key.</p>
+      </div>
+      <button type="submit" class="btn-secondary">Save the new address</button>
+    </form>
+  </details>{{end}}
 </section>
 {{if .TeamAdmin}}<details class="advanced">
   <summary>Advanced</summary>
