@@ -243,3 +243,74 @@ func TestShippedAppStacks(t *testing.T) {
 		t.Errorf("activepieces brings %v", a.Brings)
 	}
 }
+
+// An app of a stack that upgrades blue/green (Umami in the marketing kit)
+// runs on Argo Rollouts. On a workspace without it, the plan installs Argo
+// Rollouts first, before any app, so Umami's first try works; on one that
+// has it, nothing extra is planned.
+func TestAppStackInstallsRolloutsFirst(t *testing.T) {
+	tp := shipped(t)["marketing-kit"]
+	cat := catalog(t)
+	if cat["umami"].Strategy() != "bluegreen" {
+		t.Fatal("umami no longer upgrades blue/green; pick another app for this test")
+	}
+	p, err := tp.Plan(templates.PlanInput{Name: "promo", Catalog: cat, Vault: []string{"smtp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := p.Steps[0]
+	if first.Kind != templates.StepPlatform || first.Bundle != "rollouts" || first.Blocked != "" {
+		t.Fatalf("first step %+v, want installing rollouts", first)
+	}
+	var kinds []string
+	for _, s := range p.Steps {
+		kinds = append(kinds, string(s.Kind))
+		if s.Kind == templates.StepPlatform && s.Bundle != "rollouts" {
+			t.Errorf("an extra building block %s", s.Bundle)
+		}
+	}
+	if i, j := slices.Index(kinds, string(templates.StepPlatform)), slices.Index(kinds, string(templates.StepApp)); i < 0 || j < i {
+		t.Fatalf("steps %v: rollouts must come before every app", kinds)
+	}
+
+	p, err = tp.Plan(templates.PlanInput{Name: "promo", Catalog: cat, Vault: []string{"smtp"}, Installed: []string{"rollouts"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.Steps {
+		if s.Kind == templates.StepPlatform {
+			t.Errorf("with rollouts installed, the plan still installs %s", s.Bundle)
+		}
+	}
+
+	// A stack whose apps all upgrade by recreate needs no building block.
+	plain, vs := parse(t, stack)
+	if vs != nil {
+		t.Fatal(vs)
+	}
+	p, err = plain.Plan(templates.PlanInput{Name: "shop", Catalog: cat, Vault: []string{"smtp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.Steps {
+		if s.Kind == templates.StepPlatform {
+			t.Errorf("listmonk and ghost upgrade by recreate, yet the plan installs %s", s.Bundle)
+		}
+	}
+}
+
+func TestRecipeBlocks(t *testing.T) {
+	cat := catalog(t)
+	if got := cat["umami"].Blocks(cat); !slices.Equal(got, []string{recipes.RolloutsBlock}) {
+		t.Errorf("umami needs %v", got)
+	}
+	if got := cat["ghost"].Blocks(cat); len(got) != 0 {
+		t.Errorf("ghost needs %v", got)
+	}
+	// Through a requires: an app that recreates but requires one that
+	// upgrades blue/green needs Rollouts too.
+	top := &recipes.Recipe{Name: "top", Upgrade: recipes.Upgrade{Strategy: "recreate"}, Requires: []recipes.Require{{Recipe: "umami", As: "stats"}}}
+	if got := top.Blocks(cat); !slices.Equal(got, []string{recipes.RolloutsBlock}) {
+		t.Errorf("an app requiring umami needs %v", got)
+	}
+}

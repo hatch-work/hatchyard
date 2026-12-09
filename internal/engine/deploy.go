@@ -101,6 +101,10 @@ type Engine struct {
 	// (section 6 of docs/specs/2026-12-05-hatchyard-backups.md); nil
 	// takes none.
 	Snapshots Snapshotter
+	// Blocks installs a building block the cluster lacks, before an app
+	// that runs on it is applied (Argo Rollouts for an app that upgrades
+	// blue/green); nil installs none, and such an app's install stops.
+	Blocks BlockInstaller
 	// Logger gets one Error line for each request that fails, with what
 	// it was about; nil is slog.Default. Its lines carry the request's
 	// IDs from ctx.
@@ -148,6 +152,52 @@ func (e *Engine) snapshotFirst(ctx context.Context, r *run, app gateway.App, rea
 		r.logf("Backed up %s.", app.Name)
 	}
 	return nil
+}
+
+// BlockInstaller installs one building block (a platform bundle, such as
+// rollouts) and returns once it is installed and ready. Installed is false,
+// with no error, when it was there already.
+type BlockInstaller interface {
+	EnsureBlock(ctx context.Context, name string) (installed bool, err error)
+}
+
+// blocksOf are the building blocks the nodes need on the cluster: Argo
+// Rollouts when one of them upgrades blue/green, since its objects then
+// hold an Argo Rollout.
+func blocksOf(nodes []*node) []string {
+	for _, n := range nodes {
+		if n.resolved.Strategy == "bluegreen" {
+			return []string{recipes.RolloutsBlock}
+		}
+	}
+	return nil
+}
+
+// ensureBlocks installs the building blocks the nodes need and the cluster
+// lacks, and waits until each is ready, before anything of the app is
+// applied: an app is never started before what it runs on.
+func (e *Engine) ensureBlocks(ctx context.Context, r *run, what string, nodes []*node) error {
+	if e.Blocks == nil {
+		return nil
+	}
+	for _, b := range blocksOf(nodes) {
+		installed, err := e.Blocks.EnsureBlock(ctx, b)
+		if err != nil {
+			return fmt.Errorf("%s needs %s on the server, which could not be installed: %w", what, blockTitle(b), err)
+		}
+		if installed {
+			r.logf("Installed %s first: %s upgrades blue/green, which runs on it.", blockTitle(b), what)
+		}
+	}
+	return nil
+}
+
+// blockTitle is a building block's name for people.
+func blockTitle(b string) string {
+	if b == recipes.RolloutsBlock {
+		return "Argo Rollouts"
+	}
+	return b
 }
 
 // Result is what a finished deploy reports.
@@ -518,6 +568,10 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 			return Result{}, err
 		}
 	}
+	// The building blocks it runs on, installed and ready first.
+	if err := e.ensureBlocks(ctx, r, app.Name, nodes); err != nil {
+		return Result{}, err
+	}
 
 	// Generate.
 	ips, err := e.Cluster.NodeIPs(ctx)
@@ -653,7 +707,7 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		r.logf("Applying %s (%s %s)…", n.resolved.App, n.recipe.Name, n.recipe.Version)
 		if err := e.Cluster.Apply(ctx, app.Namespace, manifests); err != nil {
 			if strings.Contains(err.Error(), "does not know the kind Rollout") {
-				return Result{}, fmt.Errorf("%s upgrades blue/green, which needs Argo Rollouts on the cluster, and it is not installed", n.recipe.Name)
+				return Result{}, fmt.Errorf("%s upgrades blue/green, which runs on Argo Rollouts, and the server does not have it yet. Install Argo Rollouts from the building blocks, then try again", n.recipe.Name)
 			}
 			return Result{}, err
 		}

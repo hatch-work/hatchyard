@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -233,5 +234,60 @@ func TestAppStackNeedsItsCredentials(t *testing.T) {
 	body := a.do("GET", "/installs/"+id+"/market/templates/private-ai-workspace/install", nil).Body.String()
 	if !strings.Contains(body, "Open WebUI (chat): ") || !strings.Contains(body, "chat needs one") {
 		t.Fatalf("form: %s", body)
+	}
+}
+
+// On a fresh workspace with no building blocks, the marketing kit's Umami
+// upgrades blue/green, which runs on Argo Rollouts: the run installs Argo
+// Rollouts first and waits until the workspace lists it, ready, before it
+// queues any app, so Umami's first try works.
+func TestAppStackInstallsRolloutsFirst(t *testing.T) {
+	e, a, g, _, id := templateSetup(t)
+	g.bundles = nil
+	ctx := context.Background()
+
+	form := a.do("GET", "/installs/"+id+"/market/templates/marketing-kit/install", nil).Body.String()
+	if !strings.Contains(form, "Argo Rollouts") {
+		t.Fatalf("the form does not say Argo Rollouts comes first: %s", form)
+	}
+	res := installMarketingKit(t, a, id, url.Values{"name": {"promo"}, "secret.mail.admin_password": {"correct-horse-battery"}})
+	if res.code != http.StatusSeeOther {
+		t.Fatalf("install: %d %s", res.code, res.body)
+	}
+	steps := stepsOf(t, e, res.loc)
+	var kinds []string
+	for _, sp := range steps {
+		kinds = append(kinds, sp.Kind)
+	}
+	if want := []string{runBlock, runApp, runApp, runApp}; !slices.Equal(kinds, want) || steps[0].Title != "Install Argo Rollouts" {
+		t.Fatalf("steps %v (%q), want Argo Rollouts first, then the apps", kinds, steps[0].Title)
+	}
+
+	e.srv.AdvanceTemplates(ctx)
+	if got := queuedBlocks(g); !slices.Equal(got, []string{"add rollouts"}) || len(g.queued) != 1 {
+		t.Fatalf("queued %+v, want only Argo Rollouts", g.queued)
+	}
+	// Installed but not listed yet: no app goes ahead.
+	g.mu.Lock()
+	g.requests[0].State = "done"
+	g.mu.Unlock()
+	e.srv.AdvanceTemplates(ctx)
+	if len(g.queued) != 1 {
+		t.Fatalf("an app was queued before Argo Rollouts was ready: %+v", g.queued)
+	}
+	g.bundles = append(g.bundles, blockBundles["rollouts"])
+	e.srv.AdvanceTemplates(ctx)
+	mailID := g.apps[0].ID
+	if q := g.queuedFor(mailID); len(q) != 1 || q[0].Kind != "recipe" {
+		t.Fatalf("mail not queued after Argo Rollouts: %+v", g.queued)
+	}
+	g.finishRequests("done", "")
+	g.setApp("promo-mail", "running", "", "lists.example.com")
+	e.srv.AdvanceTemplates(ctx)
+	if statsID := g.apps[1].ID; len(g.queuedFor(statsID)) != 1 {
+		t.Fatalf("stats not queued: %+v", g.queued)
+	}
+	if got := queuedBlocks(g); len(got) != 1 {
+		t.Fatalf("building blocks queued again: %v", got)
 	}
 }

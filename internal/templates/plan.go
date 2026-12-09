@@ -444,17 +444,9 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		}
 	}
 
-	// 1. Platform pieces and what they require, each after what it needs.
-	for _, b := range PlatformOrder(append(slices.Clone(t.NeedsPlatform), t.Implied()...), in.Requires) {
-		if slices.Contains(in.Installed, b) {
-			continue
-		}
-		s := Step{Kind: StepPlatform, Bundle: b, Title: "Install " + PlatformTitle(b)}
-		if in.Available != nil && !slices.Contains(in.Available, b) {
-			s.Blocked = PlatformTitle(b) + " is not in this release's catalog yet"
-		}
-		p.Steps = append(p.Steps, s)
-	}
+	// 1. Platform pieces and what they require, each after what it needs:
+	// the template's own, and those its recipe components need.
+	p.Steps = append(p.Steps, platformSteps(append(append(slices.Clone(t.NeedsPlatform), t.Implied()...), t.recipeBlocks(in.Catalog)...), in)...)
 
 	// 2. Credentials, before anything that reads them.
 	for _, cr := range t.Credentials {
@@ -537,6 +529,44 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	p.Steps = append(append(append(p.Steps, deploys...), hostSteps...), builds...)
 	p.Done = t.doneText(p)
 	return p, nil
+}
+
+// platformSteps are the StepPlatform steps for the building blocks need
+// names that in.Installed lacks, with what they require, each after what it
+// needs (PlatformOrder). They come before every step that needs them, and
+// the console's runner waits for each to be installed and ready before it
+// goes on.
+func platformSteps(need []string, in PlanInput) []Step {
+	var out []Step
+	for _, b := range PlatformOrder(need, in.Requires) {
+		if slices.Contains(in.Installed, b) {
+			continue
+		}
+		s := Step{Kind: StepPlatform, Bundle: b, Title: "Install " + PlatformTitle(b)}
+		if in.Available != nil && !slices.Contains(in.Available, b) {
+			s.Blocked = PlatformTitle(b) + " is not in this release's catalog yet"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// recipeBlocks are the building blocks the template's recipe components
+// need on the cluster (recipes.Recipe.Blocks): Argo Rollouts when one of
+// them, or a recipe it requires, upgrades blue/green.
+func (t *Template) recipeBlocks(catalog map[string]*recipes.Recipe) []string {
+	var out []string
+	for _, c := range t.Components {
+		if c.Built() {
+			continue
+		}
+		for _, b := range catalog[c.Recipe].Blocks(catalog) {
+			if !slices.Contains(out, b) {
+				out = append(out, b)
+			}
+		}
+	}
+	return out
 }
 
 // recipeApps is the recipe components of an install, in template order.

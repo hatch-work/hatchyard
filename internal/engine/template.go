@@ -196,6 +196,10 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 			return Result{}, err
 		}
 	}
+	// The building blocks its components run on, installed and ready first.
+	if err := e.ensureBlocks(ctx, r, app.Name, nodes); err != nil {
+		return Result{}, err
+	}
 
 	// Generate: the namespace's guards, the recipe components, the env
 	// Secrets and the Ingresses. Every object carries the install's id.

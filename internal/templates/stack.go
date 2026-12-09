@@ -8,7 +8,8 @@ import (
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
-// planAppStack plans an app stack: the credentials each app's recipe asks
+// planAppStack plans an app stack: the building blocks its apps need that
+// the workspace lacks, the credentials each app's recipe asks
 // for and the stack does not wire, then one StepApp per component in the
 // order written, which is the install order. Each app brings its own copy
 // of what its recipe requires, installed before it in its own space, as a
@@ -24,6 +25,10 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 			len(in.Taken.Apps), t.titleOrName(), len(t.Components), in.MaxApps)
 	}
 	p := &Plan{Template: t.Name, Name: in.Name, Hosts: map[string]string{}, Tools: slices.Clone(t.AI.Tools), Prompts: slices.Clone(t.AI.Prompts)}
+	// First the building blocks the apps need on the cluster and the
+	// workspace lacks (Argo Rollouts for an app that upgrades blue/green),
+	// so no app is installed before what it runs on is ready.
+	p.Steps = append(p.Steps, platformSteps(t.recipeBlocks(in.Catalog), in)...)
 	var apps []Step
 	for _, c := range t.Components {
 		app := StackApp(in.Name, c.Name)

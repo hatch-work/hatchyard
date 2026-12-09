@@ -196,6 +196,8 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 	if eng, ok := runner.(engineRunner); ok {
 		// Back the app up before an upgrade or remove.
 		eng.Snapshots = engineSnapshots{dir: a.dir, log: func(s string) { fmt.Fprintln(io.Stdout, s) }}
+		// Install what the app runs on before it, under the lock held here.
+		eng.Blocks = agentBlocks{dir: a.dir, io: io}
 	}
 	// A sleeping app is started first (agent_sleep.go).
 	_ = a.wakeForRequest(ctx, req, func(s string) { fmt.Fprintln(io.Stdout, s) })
@@ -221,6 +223,45 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 		fmt.Fprintln(io.Stdout, "The app is ready.")
 	}
 	return nil
+}
+
+// agentBlocks installs the building blocks an app runs on (such as Argo
+// Rollouts for one that upgrades blue/green) before the engine applies
+// it, the way hatchyard add does. The caller holds the installer lock
+// (runRecipe), so it is not taken again.
+type agentBlocks struct {
+	dir string
+	io  IO
+}
+
+// EnsureBlock installs the building block name unless the box has it
+// recorded, and returns once it is installed and ready (the installer
+// waits for that) and recorded, here and in the gateway.
+func (b agentBlocks) EnsureBlock(ctx context.Context, name string) (bool, error) {
+	env, err := openInstall(b.dir)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := env.cfg.Bundles[name]; ok {
+		return false, nil
+	}
+	if env.cfg.IPMode() {
+		return false, errIPModeNotYet("Adding a building block (" + name + ")")
+	}
+	env.held = true // runRecipe holds the installer lock
+	m, _, err := env.catalog.Get(name)
+	if err != nil {
+		return false, err
+	}
+	ops, err := env.installer(b.io, true)
+	if err != nil {
+		return false, err
+	}
+	fmt.Fprintf(b.io.Stdout, "Installing %s first, which the app runs on…\n", name)
+	if err := env.addAndRecord(ctx, ops, m, env.target(env.savedSet(name, nil))); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // maybeSweep deletes expired kept app data once a day.

@@ -322,6 +322,39 @@ func (r *Recipe) Strategy() string {
 	return "bluegreen"
 }
 
+// RolloutsBlock is the building block (platform bundle) that runs
+// blue/green upgrades: an app that upgrades blue/green is an Argo Rollout,
+// a kind the cluster only knows once Argo Rollouts is installed.
+const RolloutsBlock = "rollouts"
+
+// Blocks are the building blocks the cluster must have before r can be
+// installed: RolloutsBlock when r, or any recipe it requires (read from
+// all, at any depth), upgrades blue/green. None for an app whose whole
+// tree upgrades by recreate.
+func (r *Recipe) Blocks(all map[string]*Recipe) []string {
+	seen := map[string]bool{}
+	var blueGreen func(x *Recipe) bool
+	blueGreen = func(x *Recipe) bool {
+		if x == nil || seen[x.Name] {
+			return false
+		}
+		seen[x.Name] = true
+		if x.Strategy() == "bluegreen" {
+			return true
+		}
+		for _, q := range x.Requires {
+			if blueGreen(all[q.Recipe]) {
+				return true
+			}
+		}
+		return false
+	}
+	if blueGreen(r) {
+		return []string{RolloutsBlock}
+	}
+	return nil
+}
+
 // Tools is "none" or an OpenAPI document imported as MCP tools.
 type Tools struct {
 	None    bool

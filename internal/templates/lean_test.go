@@ -12,7 +12,8 @@ import (
 // A server starts with no building blocks: none is installed up front. On
 // such a server every shipped template that runs on building blocks plans
 // all of them it needs, with what their bundles require, each before what
-// needs it; an app-only setup plans none.
+// needs it; an app-only setup plans only what its apps run on (Argo
+// Rollouts for an app that upgrades blue/green).
 func TestPlanOnServerWithNoBlocks(t *testing.T) {
 	bc, err := bundles.NewCatalog(bundlesfs.FS)
 	if err != nil {
@@ -48,8 +49,16 @@ func TestPlanOnServerWithNoBlocks(t *testing.T) {
 		got := strings.Join(blocks, " ")
 		switch {
 		case tp.AppStack():
-			if got != "" {
-				t.Errorf("%s is app-only but plans building blocks: %s", name, got)
+			// Only what its apps run on: Argo Rollouts when one of them
+			// upgrades blue/green.
+			want := ""
+			for _, c := range tp.Components {
+				if len(catalog(t)[c.Recipe].Blocks(catalog(t))) > 0 {
+					want = "rollouts"
+				}
+			}
+			if got != want {
+				t.Errorf("%s is app-only and plans building blocks %q, want %q", name, got, want)
 			}
 		case len(tp.NeedsPlatform) > 0:
 			if got != "gitea registry rollouts argocd" {

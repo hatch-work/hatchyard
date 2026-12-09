@@ -6,7 +6,9 @@ package console
 // asks for each app's secret settings and credentials; installing checks
 // it all and records every app (recordApp: the app record, the sealed
 // reveal and setup tokens, the bindings, the values), then the runner
-// queues each app's install in turn (runApp) and waits for it to run. No
+// installs the building blocks the apps need that the workspace lacks
+// (runBlock, such as Argo Rollouts for an app that upgrades blue/green),
+// then queues each app's install in turn (runApp) and waits for it. No
 // namespace, repository, ArgoCD or build: each app gets its own space,
 // first-run setup, admin login, address, backups and upgrades from the
 // ordinary app path, and has its own page under Apps.
@@ -324,16 +326,19 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 	http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
 }
 
-// stackInstallSteps are the runner's steps for an app stack: one runApp
-// per app, in the plan's order, each knowing its app's id.
+// stackInstallSteps are the runner's steps for an app stack: first the
+// building blocks the apps need that the workspace lacks (blockSteps: each
+// done only once it is installed and ready), then one runApp per app, in
+// the plan's order, each knowing its app's id.
 func stackInstallSteps(p *templates.Plan, ids []string) []templateStep {
-	var out []templateStep
+	out := blockSteps(p)
+	n := 0
 	for _, st := range p.Steps {
 		if st.Kind != templates.StepApp {
 			continue
 		}
-		n := len(out)
-		out = append(out, templateStep{Idx: n, Kind: runApp, Title: st.Title, State: "waiting", Ref: stackRef{app: ids[n]}.String()})
+		out = append(out, templateStep{Idx: len(out), Kind: runApp, Title: st.Title, State: "waiting", Ref: stackRef{app: ids[n]}.String()})
+		n++
 	}
 	return out
 }
