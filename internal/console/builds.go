@@ -27,10 +27,11 @@ func gatewayOwnBundle(name string) (gateway.Bundle, bool) {
 	return gateway.Bundle{}, false
 }
 
-// buildsBundle is the build queue's tools as the gateway registers them,
-// for the marketplace's counts and tool pages. The gateway keeps the
-// handlers; the console needs only the names, scopes, descriptions and
-// inputs, kept here equal to the gateway's.
+// buildsBundle is the build queue's tools as the gateway registers them
+// (builds.Service.Bundle), for the marketplace's counts and tool pages.
+// The console keeps this copy, without handlers, so it does not link the
+// gateway's Kubernetes client; TestBuildsBundleMatchesTheGateway keeps it
+// equal to the gateway's.
 func buildsBundle() gateway.Bundle {
 	schema := func(s string) json.RawMessage { return json.RawMessage(s) }
 	id := `{"type":"object","properties":{"id":{"type":"integer","description":"The build's id, from builds.start or builds.list"}},"required":["id"]}`
@@ -43,17 +44,17 @@ func buildsBundle() gateway.Bundle {
 				InputSchema: schema(id)},
 			{Name: "builds.log", Description: "The log of one build: the clone, kaniko and trivy output (the end of it, at most 256 KiB), with its tokens taken out.",
 				InputSchema: schema(id)},
-			{Name: "builds.start", Description: "Build a commit of a repository on the Gitea by hand: build the image, push it, scan it, and hand it to the repository's ArgoCD application when the policy allows. Returns the build's id for builds.wait.",
+			{Name: "builds.start", Description: "Build a commit of a repository on the Gitea by hand: build the image, push it, scan it, and hand it to the repository's ArgoCD application (named <org>-<repo>, with dots and underscores written --d- and --u-, created with source_repo) when the policy allows. A build started by hand always deploys. Returns the build's id for builds.wait.",
 				InputSchema: schema(`{"type":"object","properties":{` +
 					`"repo":{"type":"string","description":"org/repo on the Gitea"},` +
 					`"commit":{"type":"string","description":"The commit, 40 hex characters; default the head of the default branch"},` +
 					`"ref":{"type":"string","description":"refs/heads/<branch>, for the record; default the default branch"},` +
 					`"component":{"type":"string","description":"One component of .hatchyard/pipeline.yaml; default all of them"},` +
-					`"dockerfile":{"type":"string","description":"The Dockerfile, a relative path in the repository"},` +
-					`"context":{"type":"string","description":"The build context, a relative directory"}},"required":["repo"]}`)},
+					`"dockerfile":{"type":"string","description":"The Dockerfile, a relative path in the repository (default .hatchyard/pipeline.yaml, or Dockerfile)"},` +
+					`"context":{"type":"string","description":"The build context, a relative directory (default .hatchyard/pipeline.yaml, or the root)"}},"required":["repo"]}`)},
 			{Name: "builds.wait", Description: "Wait up to timeout_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id.",
 				InputSchema: schema(`{"type":"object","properties":{"id":{"type":"integer","description":"The build's id"},"timeout_seconds":{"type":"integer","description":"Seconds to wait in this call, default 50, at most 300"}},"required":["id"]}`)},
-			{Name: "builds.cancel", Description: "Cancel a build: a queued one at once, a running one within seconds. A build that has ended is left as it is.",
+			{Name: "builds.cancel", Description: "Cancel a build: a queued one at once, a running one within seconds (its Job is deleted). A build that has ended is left as it is.",
 				InputSchema: schema(id)},
 		},
 		Scopes: map[string][]string{
