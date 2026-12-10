@@ -3,9 +3,12 @@ package console
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -356,5 +359,154 @@ func TestFitInputOf(t *testing.T) {
 	}
 	if fi.Apps[1].Word != "Running" {
 		t.Errorf("a sleeping app reads %q", fi.Apps[1].Word)
+	}
+}
+
+// With no links at all, every app stays in the flow, in column 2.
+func TestFitNoLinksKeepsEveryApp(t *testing.T) {
+	in := fitInput{Workspace: "Hatch", Keys: 1}
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		in.Apps = append(in.Apps, fitOf(n, "App "+n, "r"+n, shownRunning, false))
+	}
+	v := buildFit(in)
+	if len(v.Nodes) != 5 || len(v.Lone) != 0 || v.Note != fitNoteNoLinks {
+		t.Fatalf("nodes %d, lone %d, note %q", len(v.Nodes), len(v.Lone), v.Note)
+	}
+	for _, n := range v.Nodes {
+		if n.Col != 2 {
+			t.Errorf("%s in column %d", n.Name, n.Col)
+		}
+	}
+	in.Small = true
+	if v := buildFit(in); v.MoreLone != 0 || len(v.Nodes) != 5 {
+		t.Errorf("small: more %d, nodes %d", v.MoreLone, len(v.Nodes))
+	}
+}
+
+// An app visitors reach never leaves the flow; only the private apps with
+// no link count against the limit.
+func TestFitPublicAppsStayInFlow(t *testing.T) {
+	in := fiveApps()
+	in.Apps = append(in.Apps,
+		fitOf("p1", "Public one", "rp1", shownRunning, true), fitOf("p2", "Public two", "rp2", shownRunning, true),
+		fitOf("q1", "Quiet one", "rq1", shownRunning, false), fitOf("q2", "Quiet two", "rq2", shownRunning, false),
+		fitOf("q3", "Quiet three", "rq3", shownRunning, false))
+	v := buildFit(in)
+	if len(v.Lone) != 0 || len(v.Nodes) != 10 {
+		t.Errorf("three private: lone %d, nodes %d", len(v.Lone), len(v.Nodes))
+	}
+	in.Apps = append(in.Apps, fitOf("q4", "Quiet four", "rq4", shownRunning, false))
+	v = buildFit(in)
+	var lone []string
+	for _, n := range v.Lone {
+		lone = append(lone, n.Name)
+	}
+	if !slices.Equal(lone, []string{"Quiet four", "Quiet one", "Quiet three", "Quiet two"}) || len(v.Nodes) != 7 {
+		t.Errorf("lone %v, nodes %d", lone, len(v.Nodes))
+	}
+	for _, name := range []string{"Public one", "Public two"} {
+		if n := fitNodeNamed(v, name); n == nil || n.Col != 2 {
+			t.Errorf("%s not in column 2: %+v", name, n)
+		}
+	}
+	if n := len(edgesOf(v, "visit")); n != 3 {
+		t.Errorf("%d visit edges", n)
+	}
+}
+
+// MCP clients are drawn only when an app in the picture is running.
+func TestFitMCPOnlyWithRunningApps(t *testing.T) {
+	v := buildFit(fitInput{Workspace: "Hatch", Keys: 2, Apps: []fitApp{
+		fitOf("a", "Alpha", "ra", shownSettingUp, false), fitOf("b", "Beta", "rb", shownNeedsInput, false),
+	}})
+	if len(v.Entries) != 0 || len(edgesOf(v, "mcp")) != 0 || slices.Contains(v.Words, fitWordsMCP) {
+		t.Errorf("entries %+v words %q", v.Entries, v.Words)
+	}
+}
+
+// A long name is clipped to the node; the words keep it whole.
+func TestFitClipsLongNames(t *testing.T) {
+	long := "A rather long application name"
+	v := buildFit(fitInput{Workspace: "Hatch", Apps: []fitApp{fitOf("a", long, "ra", shownRunning, true)}})
+	s := v.Nodes[0].Short
+	if utf8.RuneCountInString(s) > fitNameMax || !strings.HasSuffix(s, "…") || v.Nodes[0].Name != long {
+		t.Errorf("short %q name %q", s, v.Nodes[0].Name)
+	}
+	if !slices.Contains(v.Words, "Visitors reach "+long+" at a.example.com.") {
+		t.Errorf("words %q", v.Words)
+	}
+	if got := fitClip("listmonk"); got != "listmonk" {
+		t.Errorf("short name clipped: %q", got)
+	}
+}
+
+var fitNumRe = regexp.MustCompile(`-?\d+`)
+
+// 40 apps with chains, a cycle and lone apps: everything inside the view
+// box, labels clear of the nodes, the same in any order.
+func TestFitManyAppsInsideTheView(t *testing.T) {
+	in := fitInput{Workspace: "Hatch", Keys: 3, BuildsCode: true, Repos: []string{"hatch/app07"},
+		BuildsFrom: map[string]string{"app07": "hatch/app07"}, Says: map[wireKey]templates.WireSays{}}
+	states := []string{shownRunning, shownSettingUp, shownNeedsInput}
+	long := templates.WireSays{Uses: strings.Repeat("w", templates.MaxSays), UsedBy: "is used by"}
+	for i := range 40 {
+		id := fmt.Sprintf("app%02d", i)
+		var from []string
+		switch {
+		case i < 20 && i%4 != 3: // chains of four: 0 uses 1 uses 2 uses 3
+			from = []string{fmt.Sprintf("app%02d", i+1)}
+		case i == 23: // a cycle with 22
+			from = []string{"app22"}
+		case i == 22:
+			from = []string{"app23", "app19"}
+		}
+		in.Apps = append(in.Apps, fitOf(id, "App number "+id+" with a long name", "r"+id, states[i%3], i%5 == 0, from...))
+		for _, f := range from {
+			in.Says[wireKey{Taker: "r" + id, Giver: "r" + f}] = long
+		}
+	}
+	v := buildFit(in)
+	inside := func(what string, x, y int) {
+		if x < 0 || y < 0 || x > v.W || y > v.H {
+			t.Errorf("%s at %d,%d outside %dx%d", what, x, y, v.W, v.H)
+		}
+	}
+	for _, n := range append(slices.Clone(v.Entries), v.Nodes...) {
+		inside(n.Name, n.X, n.Y)
+		inside(n.Name, n.X+fitNodeW, n.Y+fitNodeH)
+		if utf8.RuneCountInString(n.Short) > fitNameMax {
+			t.Errorf("%s drawn as %q", n.Name, n.Short)
+		}
+	}
+	for _, e := range v.Edges {
+		nums := fitNumRe.FindAllString(e.Path, -1)
+		for k := 0; k+1 < len(nums); k += 2 {
+			x, _ := strconv.Atoi(nums[k])
+			y, _ := strconv.Atoi(nums[k+1])
+			inside(e.Kind+" path", x, y)
+		}
+		inside(e.Kind+" label", e.LX, e.LY)
+		if e.Kind == "uses" {
+			// The label's middle is in a gap between columns, wide enough
+			// for MaxSays characters.
+			if (e.LX-fitPad)%fitColW < fitNodeW && e.LX > fitPad {
+				t.Errorf("label at %d sits over a column of nodes", e.LX)
+			}
+		}
+	}
+	if len(v.Lone) == 0 || len(edgesOf(v, "uses")) == 0 || len(edgesOf(v, "code")) != 1 {
+		t.Errorf("lone %d, uses %d, code %d", len(v.Lone), len(edgesOf(v, "uses")), len(edgesOf(v, "code")))
+	}
+	again := in
+	again.Apps = slices.Clone(in.Apps)
+	slices.Reverse(again.Apps)
+	if !reflect.DeepEqual(v, buildFit(again)) {
+		t.Error("layout depends on input order")
+	}
+	if fmt.Sprintf("%#v", v) != fmt.Sprintf("%#v", buildFit(in)) {
+		t.Error("two runs differ")
+	}
+	if fitColW-fitNodeW < 200 {
+		t.Errorf("gap %d is too narrow for a label", fitColW-fitNodeW)
 	}
 }

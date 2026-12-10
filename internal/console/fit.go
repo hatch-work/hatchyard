@@ -28,13 +28,21 @@ import (
 // The picture's geometry, in SVG units. A node is its mark (24 square),
 // with the name beside it and the state word under the name.
 const (
-	fitColW    = 240 // one column, node and gap
+	fitColW    = 384 // one column: a node and the gap after it
 	fitRowH    = 64  // one row
-	fitNodeW   = 176 // a node's width: where edges leave and arrive
+	fitNodeW   = 160 // a node's width: where edges leave and arrive
 	fitNodeH   = 40  // a node's height: name and state word
 	fitPad     = 16  // around the picture
 	fitMarkMid = 12  // edges meet a node level with its mark's middle
 	fitBend    = 40  // how far a line between nodes of one column bows out
+	// fitLabelUp lifts a link's label above its line. The gap between
+	// columns (fitColW - fitNodeW, 224) holds a label of MaxSays (40)
+	// characters, about 220 units at 11px.
+	fitLabelUp = 6
+	// fitNameMax is the most characters of a name that fit beside the
+	// mark (fitNodeW less the mark and its gap, about 7 units each); a
+	// longer name is clipped with an ellipsis (Short).
+	fitNameMax = 18
 	// fitLoneMax is how many apps with no link stay in the flow; more
 	// leave it for "On their own".
 	fitLoneMax = 3
@@ -118,6 +126,10 @@ type fitNode struct {
 	// the email for Twenty".
 	UsesWords []string
 	WorksWith []string
+	// Short is the name as drawn: clipped to the node's width with an
+	// ellipsis, since the page cannot measure text. Name stays whole for
+	// the title and the words.
+	Short string
 }
 
 // fitEdge is one line: Kind "uses" (solid, labelled), "visit" (grey),
@@ -220,15 +232,17 @@ func buildFit(in fitInput) *fitView {
 		}
 		return r
 	}
+	// An app visitors reach stays in the flow too, and with no links at
+	// all every app does: the picture is then the apps in column 2.
 	var flow, lone []int
 	for i := range apps {
-		if linked[i] || repo(i) != "" {
+		if linked[i] || repo(i) != "" || fitPublic(apps[i]) {
 			flow = append(flow, i)
 		} else {
 			lone = append(lone, i)
 		}
 	}
-	if len(lone) <= fitLoneMax {
+	if len(lone) <= fitLoneMax || len(links) == 0 {
 		flow = append(flow, lone...)
 		lone = nil
 	}
@@ -271,14 +285,14 @@ func buildFit(in fitInput) *fitView {
 	node := map[int]int{} // app -> index in v.Nodes
 	for d := 0; d <= maxDepth; d++ {
 		for _, i := range byCol[d] {
-			n := fitNode{fitApp: apps[i], Col: 2 + d, Row: row[i]}
+			n := fitNode{fitApp: apps[i], Col: 2 + d, Row: row[i], Short: fitClip(apps[i].Name)}
 			n.X, n.Y = fitXY(n.Col, n.Row)
 			node[i] = len(v.Nodes)
 			v.Nodes = append(v.Nodes, n)
 		}
 	}
 	for _, i := range lone {
-		v.Lone = append(v.Lone, fitNode{fitApp: apps[i]})
+		v.Lone = append(v.Lone, fitNode{fitApp: apps[i], Short: fitClip(apps[i].Name)})
 	}
 
 	// Each link's words, from both sides.
@@ -296,14 +310,14 @@ func buildFit(in fitInput) *fitView {
 	}
 
 	// 6. Entries and their lines.
-	entry := func(id, name, kind string) int {
-		n := fitNode{fitApp: fitApp{ID: id, Name: name, Kind: kind}, Col: 1, Row: len(v.Entries) + 1}
+	entry := func(id, name, short, word, kind string) int {
+		n := fitNode{fitApp: fitApp{ID: id, Name: name, Word: word, Kind: kind}, Col: 1, Row: len(v.Entries) + 1, Short: fitClip(short)}
 		n.X, n.Y = fitXY(n.Col, n.Row)
 		v.Entries = append(v.Entries, n)
 		return len(v.Entries) - 1
 	}
 	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return fitPublic(n.fitApp) }) {
-		e := entry("visitors", "Visitors", "visitors")
+		e := entry("visitors", "Visitors", "Visitors", "The internet", "visitors")
 		for _, n := range v.Nodes {
 			if fitPublic(n.fitApp) {
 				v.Edges = append(v.Edges, fitLine("visit", "", v.Entries[e], n))
@@ -317,7 +331,7 @@ func buildFit(in fitInput) *fitView {
 			if r == "" {
 				continue
 			}
-			e := entry("repo:"+r, r, "repo")
+			e := entry("repo:"+r, r, r, "Repository", "repo")
 			for _, i := range flow {
 				if repo(i) == r {
 					v.Edges = append(v.Edges, fitLine("code", "", v.Entries[e], v.Nodes[node[i]]))
@@ -325,10 +339,13 @@ func buildFit(in fitInput) *fitView {
 			}
 		}
 	}
-	e := entry("mcp", "MCP clients · "+plural(in.Keys, "API key", "API keys"), "mcp")
-	for _, n := range v.Nodes {
-		if n.State == shownRunning {
-			v.Edges = append(v.Edges, fitLine("mcp", "", v.Entries[e], n))
+	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return n.State == shownRunning }) {
+		keys := plural(in.Keys, "API key", "API keys")
+		e := entry("mcp", "MCP clients · "+keys, "MCP clients", keys, "mcp")
+		for _, n := range v.Nodes {
+			if n.State == shownRunning {
+				v.Edges = append(v.Edges, fitLine("mcp", "", v.Entries[e], n))
+			}
 		}
 	}
 	for _, l := range links {
@@ -450,8 +467,8 @@ func fitXY(col, row int) (x, y int) {
 }
 
 // fitLine is a line from node a to node b: a horizontal cubic curve from
-// a's right edge to b's left edge, level with their marks, its label at
-// the middle. A line back to an earlier column leaves a's left edge for
+// a's right edge to b's left edge, level with their marks, its label in
+// the first gap. A line back to an earlier column leaves a's left edge for
 // b's right edge; one within a column bows out to the left.
 func fitLine(kind, label string, a, b fitNode) fitEdge {
 	y1, y2 := a.Y+fitMarkMid, b.Y+fitMarkMid
@@ -470,10 +487,60 @@ func fitLine(kind, label string, a, b fitNode) fitEdge {
 		c1, c2 = x1-fitBend, x2-fitBend
 	}
 	e := fitEdge{Kind: kind, Label: label, Path: fmt.Sprintf("M %d %d C %d %d, %d %d, %d %d", x1, y1, c1, y1, c2, y2, x2, y2)}
-	// A cubic's middle point: (P0 + 3 C1 + 3 C2 + P3) / 8.
-	e.LX = (x1 + 3*c1 + 3*c2 + x2) / 8
-	e.LY = (y1 + 3*y1 + 3*y2 + y2) / 8
+	// The label sits above the line in the first gap it crosses, never
+	// over a column of nodes: half a gap from where the line leaves (the
+	// middle of a line that crosses one gap). Within a column, at the
+	// middle of the bow.
+	t := int64(fitHalf)
+	if b.Col != a.Col {
+		gap := fitColW - fitNodeW
+		want := x1 + gap/2
+		if x2 < x1 {
+			want = x1 - gap/2
+		}
+		t = fitSolve(func(t int64) int64 { return fitCubic(t, x1, c1, c2, x2) }, int64(want), x2 > x1)
+	}
+	e.LX = int(fitCubic(t, x1, c1, c2, x2))
+	e.LY = int(fitCubic(t, y1, y1, y2, y2)) - fitLabelUp
 	return e
+}
+
+// A cubic's parameter t is counted in thousandths, in integers, so the
+// same line always gives the same label position.
+const (
+	fitT    = 1000
+	fitHalf = fitT / 2
+)
+
+// fitCubic is a cubic Bézier coordinate at t thousandths, rounded down.
+func fitCubic(t int64, p0, p1, p2, p3 int) int64 {
+	u := fitT - t
+	sum := int64(p0)*u*u*u + 3*int64(p1)*t*u*u + 3*int64(p2)*t*t*u + int64(p3)*t*t*t
+	return sum / (fitT * fitT * fitT)
+}
+
+// fitSolve finds the t where the monotonic f reaches want: rising says
+// whether f grows with t.
+func fitSolve(f func(int64) int64, want int64, rising bool) int64 {
+	lo, hi := int64(0), int64(fitT)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if (f(mid) < want) == rising {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+// fitClip is name cut to fitNameMax characters, the last an ellipsis.
+func fitClip(name string) string {
+	r := []rune(name)
+	if len(r) <= fitNameMax {
+		return name
+	}
+	return strings.TrimRight(string(r[:fitNameMax-1]), " ") + "…"
 }
 
 // fitCapital is s with its first letter capital: "Sends email through".

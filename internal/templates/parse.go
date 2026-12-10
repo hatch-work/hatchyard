@@ -422,7 +422,7 @@ func (p *parser) checkSays(t *Template, i int, loc []string) {
 		for _, side := range []struct{ key, words string }{{"uses", c.Says[k].Uses}, {"used_by", c.Says[k].UsedBy}} {
 			switch {
 			case side.words == "":
-				at(fmt.Sprintf("%s's says for %s needs %s: how the link reads from that side, such as \"sends email through\"", c.Name, k, side.key))
+				at(fmt.Sprintf("%s's says for %s needs %s: how the link reads from that side, such as \"sends email through\"", c.Name, k, side.key), side.key)
 			case strings.TrimSpace(side.words) != side.words:
 				at(fmt.Sprintf("%s's says for %s: %s is a few plain words, with no space at either end", c.Name, k, side.key), side.key)
 			case utf8.RuneCountInString(side.words) > MaxSays:
