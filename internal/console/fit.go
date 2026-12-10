@@ -45,6 +45,9 @@ const (
 	// fitLabelIn is how far into the gap a label at its line's start
 	// begins: the gap then still holds MaxSays characters.
 	fitLabelIn = 4
+	// fitLabelDown is how far under its line a label sits when the line
+	// climbs (its baseline, so the 11px text clears the line).
+	fitLabelDown = 14
 	// fitNameMax is the most characters of a name that fit beside the
 	// mark (fitNodeW less the mark and its gap, about 7 units each); a
 	// longer name is clipped with an ellipsis (Short).
@@ -389,6 +392,11 @@ func buildFit(in fitInput) *fitView {
 		e := fitLine("uses", l.says.Uses, a, b)
 		if uses[l.t] == 1 && b.Col > a.Col {
 			e.LX, e.LY, e.Anchor = a.X+fitNodeW+fitLabelIn, a.Y+fitMarkMid-fitLabelUp, "start"
+			// A line that climbs to an app above would run through a
+			// label over it: the label goes under the line instead.
+			if b.Y < a.Y {
+				e.LY = a.Y + fitMarkMid + fitLabelDown
+			}
 		}
 		v.Edges = append(v.Edges, e)
 	}
@@ -715,8 +723,10 @@ func (n fitNode) Tone() string {
 // edge, with the entry's small mark (VisitIn, MCPIn), above and below the
 // level where links from other apps arrive.
 const (
-	fitTrunkVisit = 40 // the trunks, left of column 2
-	fitTrunkMCP   = 24
+	// The trunks sit well left of column 2, so a link that bows left
+	// within column 2 (fitBend) never crosses them.
+	fitTrunkVisit = 72
+	fitTrunkMCP   = 56
 	fitStubVisit  = 7 // where the stubs meet a column-2 app, from its top
 	fitStubMCP    = 17
 	fitDeepVisit  = 2 // where the short stubs meet a later app

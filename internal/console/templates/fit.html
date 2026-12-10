@@ -3,7 +3,7 @@ The picture is one SVG image with a title; every position is an SVG attribute (t
 attributes). It is drawn at its own size, never smaller: a wide one scrolls sideways in .fit-pic. Below 640px wide the SVG is hidden and ol.fit-list, the same nodes in order, shows instead.
 "The same, in words" (fitwords) is the version for reading and screen readers. */}}
 {{define "fit"}}<div class="fit{{if .Small}} fit-small{{end}}">
-<div class="fit-pic">
+<div class="fit-pic"{{if not .Small}} tabindex="0" role="region" aria-label="How it fits together, scrolls sideways"{{end}}>
 <svg class="fit" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-labelledby="fit-title" focusable="false" xmlns="http://www.w3.org/2000/svg">
   <title id="fit-title">{{if .Small}}How your apps fit together. The full picture, with the same in words, is on the Apps page.{{else}}How your apps fit together, left to right by flow. The same is in words beside it.{{end}}</title>
   <defs><marker id="fit-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead-strong" d="M 0 1 L 9 5 L 0 9 z"/></marker></defs>

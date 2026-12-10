@@ -2256,6 +2256,7 @@ div.stack-item { color: var(--foreground); }
 /* Drawn at its own size so names stay at 13.5px: a wide picture scrolls
    sideways instead of shrinking. */
 .fit-pic { overflow-x: auto; padding-bottom: 0.25rem; }
+.fit-pic:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 svg.fit { display: block; max-width: none; overflow: visible; font-family: var(--font-sans); }
 /* The Overview's small picture is a preview: it scales to fit its column. */
 .fit-small svg.fit { max-width: 100%; height: auto; }

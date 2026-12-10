@@ -75,6 +75,9 @@ func TestFitViewOnAppsPage(t *testing.T) {
 	if !strings.Contains(sw, `href="/installs/`+f.devIn+`/apps?view=list"`) || !strings.Contains(sw, `href="/installs/`+f.devIn+`/apps?view=fit#fit"`) {
 		t.Errorf("the view switch: %s", sw)
 	}
+	if !strings.Contains(body, `<div class="fit-pic" tabindex="0" role="region" aria-label="How it fits together, scrolls sideways">`) {
+		t.Error("the picture's scroll area is not a labelled region the keyboard can reach")
+	}
 	if !regexp.MustCompile(`<a[^>]*aria-current="page"[^>]*>How it fits together</a>`).MatchString(sw) {
 		t.Errorf("the fit view is not the chosen one: %s", sw)
 	}
@@ -146,6 +149,9 @@ func TestOverviewHasSmallFit(t *testing.T) {
 		t.Error("no link to the full picture")
 	}
 	assertOrder(t, body, `id="h-calls"`, `id="h-fit"`, `data-live id="fit"`, `<svg class="fit"`, `class="rail"`)
+	if strings.Contains(body, `class="fit-pic" tabindex`) {
+		t.Error("the Overview's small picture is a scroll region")
+	}
 	svg := between(body, `<svg class="fit"`, `</svg>`)
 	if svg == "" || strings.Contains(svg, "crm.example.com") {
 		t.Errorf("the small picture: %s", svg)
@@ -182,6 +188,13 @@ func TestFitLabelAtLineStart(t *testing.T) {
 	for _, e := range edgesOf(v, "uses") {
 		if e.Anchor != "start" {
 			t.Errorf("label %q is anchored %q", e.Label, e.Anchor)
+		}
+	}
+	// Website's line climbs to Umami: its label sits under the line.
+	site := fitNodeNamed(v, "Website")
+	for _, e := range edgesOf(v, "uses") {
+		if strings.HasPrefix(e.Path, "M "+strconv.Itoa(site.X+fitNodeW)+" "+strconv.Itoa(site.Y+fitMarkMid)+" ") && e.LY != site.Y+fitMarkMid+fitLabelDown {
+			t.Errorf("Website's label at y %d, want under its line", e.LY)
 		}
 	}
 	twenty := fitNodeNamed(v, "Twenty")
