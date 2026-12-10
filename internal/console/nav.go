@@ -156,9 +156,13 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	if p.Account.Admin {
 		n.Role += " · site admin"
 	}
-	if p.Overview != nil && !p.Overview.Filtered {
+	switch {
+	case p.Install != nil:
+		// Inside a workspace the bell is about that workspace.
+		n.Attention = s.workspaceNeedsAttention(p.Account, p.Install.ID)
+	case p.Overview != nil && !p.Overview.Filtered:
 		n.Attention = len(p.Overview.Attention) > 0
-	} else {
+	default:
 		n.Attention = s.teamNeedsAttention(p.Account)
 	}
 	var current string

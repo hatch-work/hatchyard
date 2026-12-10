@@ -128,7 +128,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	for _, want := range []string{
 		"Needs attention", "yard/alpha-web", "yard/bravo-api", "yard/charlie-web",
 		"A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
-		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha needs your input to finish its setup.",
+		"alpha-wiki on Alpha needs your input to finish its setup.",
 		"gitea.repo_create_file", "API key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
 		// The charts: three stacks of one running app and one waiting for
 		// setup; today each built two repositories, both stopped by a check.
@@ -228,7 +228,8 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	}
 	body = a.do("GET", "/?repo=yard/alpha-api", nil).Body.String()
 	// (yard/alpha-web is still a choice in the filter's list.)
-	if !strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
+	// Deploy health is for site admins only (TestTeamOverviewDeployRowsForSiteAdmins).
+	if strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
 		!strings.Contains(body, "<title>Today: 0 passed, 1 stopped by a check</title>") ||
 		// Apps belong to no repository: the ring still counts all of them.
 		!strings.Contains(body, `aria-label="App health: 3 running, 0 setting up, 3 needs your input, of 6 apps."`) {

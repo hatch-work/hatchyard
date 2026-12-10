@@ -153,6 +153,7 @@ func (s *Server) dedupeStacks(ins []Install, viewer int64) []Install {
 
 func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	st := stateOf(r)
+	siteAdmin := st.account != nil && st.account.Admin
 	q := r.URL.Query()
 	v := &overviewView{Stack: q.Get("stack"), Repo: q.Get("repo"), ReadOnly: st.member.Role == RoleContributor}
 	reads := s.gatherOverview(r.Context(), st.member.TeamID, ins)
@@ -232,7 +233,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 			if !stackRepo(b.Repo) || !buildNeedsAttention(b.State) {
 				continue
 			}
-			row := attentionRow{Tone: "bad", Text: "The build of " + b.Repo + " failed on " + sr.In.Name + "."}
+			row := attentionRow{Tone: "warn", Text: "The build of " + b.Repo + " was stopped by a check on " + sr.In.Name + "."}
 			if b.State == "blocked" {
 				row.Text = fmt.Sprintf("A security scan stopped the deploy of %s on %s: %d secrets, %d high.", b.Repo, sr.In.Name, b.Sum.Secrets, b.Sum.High)
 			}
@@ -245,13 +246,14 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 			if v.Repo != "" && d.Name != argoName(v.Repo) {
 				continue
 			}
-			if !deployNeedsAttention(d) {
+			// Deploy health is ours to look after: only site admins see it.
+			if !siteAdmin || !deployNeedsAttention(d) {
 				continue
 			}
 			if healthTone(d.Health) == "bad" {
-				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: d.Name + " is " + strings.ToLower(d.Health) + " on " + sr.In.Name + "."})
+				v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: d.Name + " is " + strings.ToLower(d.Health) + " on " + sr.In.Name + "."})
 			} else {
-				v.Attention = append(v.Attention, attentionRow{Tone: "bad", Text: "The blue/green switch of " + d.Name + " failed on " + sr.In.Name + "."})
+				v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: "The blue/green switch of " + d.Name + " failed on " + sr.In.Name + "."})
 			}
 		}
 		// Apps belong to no repository: the ring counts them all, and only
@@ -322,19 +324,15 @@ func deployNeedsAttention(d snapDeploy) bool {
 // when it needs their input. A failed app is ours to fix (shownState).
 func appNeedsAttention(state string) bool { return shownState(state) == shownNeedsInput }
 
-// snapNeedsAttention reports whether a stack's read has anything for
-// Needs attention.
+// snapNeedsAttention reports whether a stack's read has anything for a
+// customer's Needs attention. Deploy health is for site admins only, so it
+// never lights the bell.
 func snapNeedsAttention(sn *stackSnap) bool {
 	if sn == nil {
 		return false
 	}
 	for _, b := range sn.Builds {
 		if buildNeedsAttention(b.State) {
-			return true
-		}
-	}
-	for _, d := range sn.Deploys {
-		if deployNeedsAttention(d) {
 			return true
 		}
 	}
@@ -382,6 +380,24 @@ func (s *Server) teamNeedsAttention(a *Account) bool {
 	}
 	s.bell.put(a.TeamID, a.TeamRole, on, now, gen)
 	return on
+}
+
+// workspaceNeedsAttention is the bell inside one workspace: its stored read
+// and the team's to-dos about it, nothing about the team's other
+// workspaces. Both reads are local.
+func (s *Server) workspaceNeedsAttention(a *Account, id string) bool {
+	if a == nil || a.TeamRole == "" {
+		return false
+	}
+	if c, err := s.store.OverviewCache(id); err == nil && snapNeedsAttention(decodeSnap(c.Body)) {
+		return true
+	}
+	in, err := s.store.Install(a.TeamID, id)
+	if err != nil {
+		return false
+	}
+	m := &Membership{TeamID: a.TeamID, Role: a.TeamRole}
+	return len(s.teamAttention(m, []Install{in}, in.Name)) > 0
 }
 
 // bellFor is how long the bell's answer for a team is kept.
@@ -519,7 +535,7 @@ func callWords(status string) string {
 	case "unauthenticated":
 		return "Not signed in"
 	}
-	return strings.ReplaceAll(status, "_", " ")
+	return "Not completed"
 }
 
 // peopleActions are the console audit rows the overview shows, in words.

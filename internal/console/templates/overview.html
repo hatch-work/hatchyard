@@ -1,4 +1,4 @@
-{{define "content"}}{{with .Overview}}<p class="lead">Everything your team runs, across every workspace: how its apps are doing, what it built, what needs a look and what people and your AI did lately.{{if .ReadOnly}} You can look at all of it; changes are for admins and developers.{{end}}</p>
+{{define "content"}}{{with .Overview}}<p class="lead">Everything your team runs, across every workspace: how its apps are doing, what it built, what needs a look and what members and MCP clients did lately.{{if .ReadOnly}} You can look at all of it; changes are for admins and developers.{{end}}</p>
 <form class="filters" method="get" action="/" aria-label="Filter the overview">
   <div class="field">
     <label for="f-stack">Workspace</label>
@@ -30,19 +30,19 @@
 </section>
 </div>
 <div class="ov-lists">
-<section class="card" id="attention" aria-labelledby="h-attn">
-  <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Failed builds, blocked scans, unhealthy deploys, apps that need your input{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
+<section class="card" id="input" aria-labelledby="h-attn">
+  <div class="card-head"><div><h2 id="h-attn">Needs attention</h2><p class="card-sub">Builds stopped by a check, apps that need your input{{if not .ReadOnly}}, and your team's own to-dos{{end}}.</p></div></div>
   {{if .Attention}}<ul class="attn-list">
-    {{range .Attention}}<li><span class="pill pill-icon pill-{{.Tone}}">{{if eq .Tone "bad"}}{{template "icon" "fail"}}Fix{{else}}{{template "icon" "alert"}}Check{{end}}</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
+    {{range .Attention}}<li><span class="pill pill-icon pill-warn">{{template "icon" "alert"}}Check</span><span class="attn-text">{{.Text}}</span>{{if .Link}}<a class="btn btn-ghost" href="{{.Link}}">{{.LinkText}}</a>{{end}}</li>
     {{end}}
   </ul>{{else}}<p class="chart-empty">Nothing needs your attention right now.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="h-activity">
-  <div class="card-head"><div><h2 id="h-activity">Recent activity</h2><p class="card-sub">People and your AI, newest first.</p></div><a class="see-all" href="/activity">See all activity</a></div>
+  <div class="card-head"><div><h2 id="h-activity">Recent activity</h2><p class="card-sub">Members and MCP clients, newest first.</p></div><a class="see-all" href="/activity">See all activity</a></div>
   {{if .Recent}}<ul class="feed">
     {{range .Recent}}<li>{{template "avatar" .Avatar}}<span class="feed-main">{{if .AI}}<code>{{.What}}</code>{{else}}{{.What}}{{end}}{{if .Detail}} <span class="sub">{{.Detail}}</span>{{end}}<small>{{if .AI}}<span class="pill pill-info">AI</span> {{end}}{{.Who}}{{if .Stack}} · {{.Stack}}{{end}} · {{.When}}</small></span><span class="pill pill-{{.Tone}}">{{.Result}}</span></li>
     {{end}}
-  </ul>{{else}}<p class="chart-empty">Nothing yet. What people and your AI do shows here.</p>{{end}}
+  </ul>{{else}}<p class="chart-empty">Nothing yet. What members and MCP clients do shows here.</p>{{end}}
 </section>
 </div>
 <section class="card" aria-labelledby="h-stacks">
