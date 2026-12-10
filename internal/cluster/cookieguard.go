@@ -196,15 +196,53 @@ func runsCookieGuard(live *unstructured.Unstructured) bool {
 		return false
 	}
 	vc, _, _ := unstructured.NestedString(live.Object, "spec", "valuesContent")
+	return guardAnnotation(vc) == cookieguard.Hash()
+}
+
+// guardAnnotation is the plugin version Traefik settings (valuesContent)
+// run the cookie guard with; "" when they do not run it.
+func guardAnnotation(valuesContent string) string {
 	var v struct {
 		Deployment struct {
 			PodAnnotations map[string]string `json:"podAnnotations"`
 		} `json:"deployment"`
 	}
-	if vc == "" || sigsyaml.Unmarshal([]byte(vc), &v) != nil {
-		return false
+	if valuesContent == "" || sigsyaml.Unmarshal([]byte(valuesContent), &v) != nil {
+		return ""
 	}
-	return v.Deployment.PodAnnotations[cookieGuardAnnotation] == cookieguard.Hash()
+	return v.Deployment.PodAnnotations[cookieGuardAnnotation]
+}
+
+// CookieZoneInForce is the zone the cookie filter runs with in the cluster,
+// or "" when it is off: Hatchyard's Traefik settings run the guard and
+// Hatchyard's Middleware says the zone. The installer gives it to the
+// gateway, which reports it (GET /api/install).
+func CookieZoneInForce(ctx context.Context, k *Kube) (string, error) {
+	hcc := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "helm.cattle.io/v1", "kind": "HelmChartConfig",
+		"metadata": map[string]any{"name": traefikName, "namespace": traefikNamespace}}}
+	live := k.liveTraefikConfig(ctx, hcc)
+	if live == nil {
+		return "", nil
+	}
+	vc, _, _ := unstructured.NestedString(live.Object, "spec", "valuesContent")
+	if guardAnnotation(vc) == "" {
+		return "", nil
+	}
+	mapping, err := k.mapper.RESTMapping(schema.GroupKind{Group: middlewareGV.Group, Kind: "Middleware"}, middlewareGV.Version)
+	if err != nil {
+		return "", nil
+	}
+	mw, err := k.dyn.Resource(mapping.Resource).Namespace(traefikNamespace).Get(ctx, cookieGuardName, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("could not read the Middleware %s/%s: %s", traefikNamespace, cookieGuardName, apiReason(err))
+	case mw.GetLabels()[ManagedByLabel] != "hatchyard":
+		return "", nil
+	}
+	zone, _, _ := unstructured.NestedString(mw.Object, "spec", "plugin", cookieGuardName, "zone")
+	return zone, nil
 }
 
 // errCookieGuardOff is the start of the error when the cookie filter could
@@ -298,7 +336,10 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 
 // undoCookieGuard gives Traefik back the settings live had (or, with none,
 // ApplyTraefikACME's without the guard), waits for it, then removes the
-// guard's ConfigMap and Middleware.
+// guard's ConfigMap and Middleware. Settings that ran an older guard are
+// not given back: they name the ConfigMap and Middleware this removes, and
+// an entry point naming a missing middleware breaks every route on it.
+// Traefik gets the settings without the guard instead.
 func (k *Kube) undoCookieGuard(ctx context.Context, applied, live *unstructured.Unstructured, email string, dns *DNSChallenge) error {
 	prev, _, _ := unstructured.NestedString(func() map[string]any {
 		if live == nil {
@@ -306,7 +347,7 @@ func (k *Kube) undoCookieGuard(ctx context.Context, applied, live *unstructured.
 		}
 		return live.Object
 	}(), "spec", "valuesContent")
-	if prev == "" {
+	if prev == "" || guardAnnotation(prev) != "" {
 		data, err := TraefikACME(email, dns, nil)
 		if err != nil {
 			return err

@@ -485,6 +485,13 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}
+	if onK3s && !ipMode {
+		// The cookie zone the gateway reports: the one in force now. It
+		// changes below only if the filter's step changes it.
+		if z, err := installDeps.cookieZoneInForce(ctx, kube); err == nil {
+			opts.CookieZone = z
+		}
+	}
 	log("Gateway image: " + image)
 	log("Updating the Hatchyard gateway…")
 	// The key is never shown here: the gateway already has an operator key.
@@ -514,8 +521,17 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	if onK3s && !ipMode {
 		// The cookie filter, once the gateway answers: that request through
 		// Traefik is the check that routing still works with it on.
-		if err := turnCookieGuard(ctx, installDeps.applyCookieGuard, installDeps.waitHealthy, kube, env.cfg.Email, dns, zone, env.cfg.Domain, env.cfg.MovingFrom, url, log); err != nil {
-			return fail(io, fmt.Errorf("%s The gateway was updated. Fix this, then run again: hatchyard upgrade", sentence(err)))
+		gerr := turnCookieGuard(ctx, installDeps.applyCookieGuard, installDeps.waitHealthy, kube, env.cfg.Email, dns, zone, env.cfg.Domain, env.cfg.MovingFrom, url, log)
+		if inForce, ok := cookieZoneAfter(ctx, kube, zone, gerr); ok {
+			if err := gatewayCookieZone(ctx, installDeps.ensureGateway, installDeps.waitHealthy, kube, &opts, inForce, url, log); err != nil {
+				if gerr == nil {
+					return fail(io, fmt.Errorf("%s The cookie filter is set, but the gateway does not report it yet. Run again: hatchyard upgrade", sentence(err)))
+				}
+				log("The gateway could not be given the cookie zone in force: " + sentence(err))
+			}
+		}
+		if gerr != nil {
+			return fail(io, fmt.Errorf("%s The gateway was updated. Fix this, then run again: hatchyard upgrade", sentence(gerr)))
 		}
 	}
 	if env.cfg.ListenPublicly() {

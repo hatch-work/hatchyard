@@ -62,6 +62,14 @@ type Options struct {
 	// AuditVisibleDays is how many days of audit log the API shows
 	// (audit.visible_days), 1 to the retained days; 0 means all of them.
 	AuditVisibleDays int
+	// CookieZone is the cookie zone in force on this server
+	// (HATCHYARD_COOKIE_ZONE): the shared parent domain whose cookies
+	// Traefik drops. Empty means the cookie filter is off. The installer
+	// sets it only once the filter is on.
+	CookieZone string
+	// Version is the Hatchyard release the gateway runs, such as v0.3.12,
+	// or dev for a local build: hatchyard version's value.
+	Version string
 	// ArchiveDir is where Prune writes the rows it removes, as usage
 	// metadata (archive.go): <data dir>/archive. Empty means rows older
 	// than the retained days are deleted without an archive (tests and

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -17,6 +18,14 @@ func upZoneArgs(dir string, extra ...string) []string {
 
 func TestUpTurnsTheCookieFilterOnWhenAsked(t *testing.T) {
 	f := installFakeUp(t)
+	// As the cluster does: the operator key is made once; applying the
+	// gateway again finds its record.
+	ensure := upDeps.ensureGateway
+	upDeps.ensureGateway = func(ctx context.Context, k *cluster.Kube, o cluster.GatewayOpts) (string, bool, error) {
+		key, created, err := ensure(ctx, k, o)
+		f.key, f.created = "", false
+		return key, created, err
+	}
 	dir := t.TempDir()
 	code, _, errOut := run(t, upZoneArgs(dir, "--cookie-zone", "example.com")...)
 	if code != 0 {
@@ -34,6 +43,10 @@ func TestUpTurnsTheCookieFilterOnWhenAsked(t *testing.T) {
 	in, err := config.LoadInstall(dir)
 	if err != nil || in.CookieZone != "example.com" {
 		t.Fatalf("saved %+v, %v", in, err)
+	}
+	// Once the filter is on, the gateway is given its zone to report.
+	if !strings.HasSuffix(calls, "applyCookieGuard,ensureGateway,waitHealthy") || f.gatewayOpts.CookieZone != "example.com" {
+		t.Fatalf("calls %s, gateway zone %q", calls, f.gatewayOpts.CookieZone)
 	}
 }
 
@@ -112,16 +125,25 @@ func TestUpgradeTurnsTheCookieFilterOnKeepsItAndTurnsItOff(t *testing.T) {
 	if code != 0 || len(f.guards) != 1 || !reflect.DeepEqual(f.guards[0], want) {
 		t.Fatalf("on: exit %d stderr %q guards %+v", code, errOut, f.guards)
 	}
-	if got := strings.Join(f.order, ","); got != "traefik,ensureGateway,cookieGuard" {
-		t.Fatalf("order %s: the filter must come once the gateway answers", got)
+	// The gateway is given the zone in force once the filter is on.
+	if got := strings.Join(f.order, ","); got != "traefik,ensureGateway,cookieGuard,ensureGateway" {
+		t.Fatalf("order %s: the filter must come once the gateway answers, then the gateway its zone", got)
+	}
+	if f.gatewayOpts.CookieZone != "example.com" {
+		t.Fatalf("gateway zone %q", f.gatewayOpts.CookieZone)
 	}
 	if in, _ := config.LoadInstall(dir); in.CookieZone != "example.com" {
 		t.Fatalf("on: saved %q", in.CookieZone)
 	}
 
+	f.order = nil
 	code, _, errOut = run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
 	if code != 0 || len(f.guards) != 2 || !reflect.DeepEqual(f.guards[1], want) {
 		t.Fatalf("again: exit %d stderr %q guards %+v", code, errOut, f.guards)
+	}
+	// The zone in force is given from the start: no second restart.
+	if got := strings.Join(f.order, ","); got != "traefik,ensureGateway,cookieGuard" || f.gatewayOpts.CookieZone != "example.com" {
+		t.Fatalf("again: order %s, gateway zone %q", got, f.gatewayOpts.CookieZone)
 	}
 
 	code, _, errOut = run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir, "--cookie-zone", "none")
@@ -130,6 +152,9 @@ func TestUpgradeTurnsTheCookieFilterOnKeepsItAndTurnsItOff(t *testing.T) {
 	}
 	if in, _ := config.LoadInstall(dir); in.CookieZone != "" {
 		t.Fatalf("off: saved %q", in.CookieZone)
+	}
+	if f.gatewayOpts.CookieZone != "" {
+		t.Fatalf("off: gateway zone %q", f.gatewayOpts.CookieZone)
 	}
 }
 
@@ -151,6 +176,10 @@ func TestUpgradeCookieFilterFailure(t *testing.T) {
 	code, _, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
 	if code == 0 || !strings.Contains(errOut, "Traefik is back as it was") {
 		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	// The rollback leaves the filter off, and so does the gateway's report.
+	if f.gatewayOpts.CookieZone != "" || f.ensureCalls != 1 {
+		t.Fatalf("gateway zone %q after %d applies", f.gatewayOpts.CookieZone, f.ensureCalls)
 	}
 }
 

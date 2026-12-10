@@ -554,8 +554,12 @@ the gateway client's `QueueMaxSize`, or `QueuePolicy` for both settings):
 
 `set` may hold `max_size` (small, medium or large), `retain_days`,
 `visible_days` (see [Connect your AI](connect-your-ai.md)), or any of them,
-and nothing else. The gateway tells the console the current biggest size in
-`GET /api/install`, as `max_size`, next to `retain_days` and `visible_days`.
+and nothing else (`cookie_zone` goes in a request of its own; see
+[Cookies for the parent domain](#cookies-for-the-parent-domain)). The gateway
+tells the console the current biggest size in `GET /api/install`, as
+`max_size`, next to `retain_days`, `visible_days`, `cookie_zone` and
+`version`, the Hatchyard release the gateway runs (such as `v0.3.12`, or `dev`
+for a local build).
 
 For your own tracking, an operator key reads what one app is given and uses:
 
@@ -857,6 +861,21 @@ be turned on; Traefik is back as it was.", followed by the reason and what it
 read. Your sites keep working without the filter; fix the cause it names,
 then run `sudo hatchyard upgrade` again.
 
+A console turns the filter on for a server it runs with a policy request in
+the install queue (operator key; the gateway client's `QueueCookieZone`),
+with `cookie_zone` alone in `set`:
+
+```json
+{ "kind": "policy", "action": "set", "set": { "cookie_zone": "example.com" }, "requested_by": "console:order" }
+```
+
+The gateway refuses a zone that is not a parent of the server's domain, and
+`cookie_zone` together with other settings. The agent turns the filter on
+with the same checks, saves the zone in `hatchyard.yaml` only once it is on,
+and restarts the gateway, which then reports the zone in force in
+`GET /api/install` as `cookie_zone` (`""` while the filter is off, also after
+a rollback). `none` turns the filter off and saves that.
+
 Its limits:
 
 - A page's JavaScript can still set such a cookie with `document.cookie`
@@ -987,7 +1006,7 @@ under the same lock as your own hatchyard commands. Each request has a kind:
 | `recipe` | `add`, `upgrade`, `publish`, `remove` | deploys, upgrades, publishes or removes an app |
 | `template` | `add`, `remove` | prepares or removes a template install's namespace and parts |
 | `backup` | `now`, `restore` | backs up now, or puts a snapshot back |
-| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "90"}`, 1 to 3650) and shows (`visible_days`, 1 to the days kept), the biggest size an app may have (`set: {max_size: "small"}`), or any of them together, as `hatchyard upgrade --retain-days`, `--visible-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md) |
+| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "90"}`, 1 to 3650) and shows (`visible_days`, 1 to the days kept), the biggest size an app may have (`set: {max_size: "small"}`), or any of them together, as `hatchyard upgrade --retain-days`, `--visible-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md). Or, alone in its request, the cookie filter (`set: {cookie_zone: "example.com"}`, a parent of the server's domain, or `none` to turn it off), as `hatchyard upgrade --cookie-zone` does: on failure Traefik is put back and the request fails with "The cookie filter could not be turned on; Traefik is back as it was." and the reason; see [Cookies for the parent domain](#cookies-for-the-parent-domain) |
 
 To run a console yourself, see [The Hatchyard console](console.md).
 

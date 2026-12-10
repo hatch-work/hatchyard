@@ -360,7 +360,7 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 	case "backup":
 		a.logf(ctx, slog.LevelInfo, "request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
 	case "policy":
-		a.logf(ctx, slog.LevelInfo, "request %s: policy retain_days %q, visible_days %q, max_size %q", req.ID, req.Set[gateway.PolicyRetainDays], req.Set[gateway.PolicyVisibleDays], req.Set[gateway.PolicyMaxSize])
+		a.logf(ctx, slog.LevelInfo, "request %s: policy retain_days %q, visible_days %q, max_size %q, cookie_zone %q", req.ID, req.Set[gateway.PolicyRetainDays], req.Set[gateway.PolicyVisibleDays], req.Set[gateway.PolicyMaxSize], req.Set[gateway.PolicyCookieZone])
 	default:
 		a.logf(ctx, slog.LevelInfo, "request %s: %s %s", req.ID, req.Action, req.Bundle)
 	}
@@ -544,6 +544,10 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 		}
 		fmt.Fprintln(runIO.Stderr, "hatchyard: "+err.Error())
 		c.flush()
+		var rf *requestFailure
+		if errors.As(err, &rf) {
+			return "failed", rf.msg, false
+		}
 		return "failed", c.tail(), false
 	}
 	c.flush()

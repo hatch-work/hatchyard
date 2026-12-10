@@ -430,9 +430,28 @@ func (c *Client) QueuePolicySettings(ctx context.Context, p PolicySettings, requ
 	return c.QueueInstall(ctx, gateway.InstallInput{Kind: "policy", Action: gateway.PolicyAction, Set: set, RequestedBy: requestedBy})
 }
 
+// QueueCookieZone queues a {kind: policy} request with cookie_zone alone:
+// the installer agent turns the cookie filter on for zone, the shared
+// parent domain of this server's domain (such as example.com for
+// acme.example.com), so Traefik drops cookies apps set for it. zone none
+// turns the filter off. When Traefik does not work with the filter, the
+// agent puts it back and the request fails with "The cookie filter could
+// not be turned on; Traefik is back as it was." and the reason. Install
+// reports the zone in force once the request is done. A second open
+// policy request is ErrConflict.
+func (c *Client) QueueCookieZone(ctx context.Context, zone, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueueInstall(ctx, gateway.InstallInput{
+		Kind: "policy", Action: gateway.PolicyAction,
+		Set:         map[string]string{gateway.PolicyCookieZone: zone},
+		RequestedBy: requestedBy,
+	})
+}
+
 // Install reads GET /api/install: the stack's id, the biggest app size,
-// and the days of tool call records kept and shown. A gateway from
-// before a field leaves it at its zero value; MaxSize reads it as large.
+// the days of tool call records kept and shown, the cookie zone in force
+// ("" when the cookie filter is off), and the release the gateway runs
+// (dev for a local build). A gateway from before a field leaves it at its
+// zero value; MaxSize reads it as large.
 func (c *Client) Install(ctx context.Context) (gateway.InstallInfo, error) {
 	var out gateway.InstallInfo
 	err := c.do(ctx, "GET", "/api/install", nil, &out)

@@ -470,6 +470,10 @@ func runUp(args []string, io IO) int {
 		if err := turnCookieGuard(ctx, upDeps.applyCookieGuard, upDeps.waitHealthy, kube, *email, dns, zone, *domain, "", url, log); err != nil {
 			return fail(io, fmt.Errorf("%s Hatchyard is installed and the gateway answers. Fix this, then turn the filter on with: hatchyard upgrade", sentence(err)))
 		}
+		// The filter is on: the gateway reports its zone from now on.
+		if err := gatewayCookieZone(ctx, upDeps.ensureGateway, upDeps.waitHealthy, kube, &opts, zone, url, log); err != nil {
+			return fail(io, fmt.Errorf("%s The cookie filter is on, but the gateway does not report it yet. Run: hatchyard upgrade", sentence(err)))
+		}
 	}
 	// 9. The gateway must know the agent key saved here; when it says it
 	// does not (revoked, or its hash lost), make a new one.

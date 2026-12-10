@@ -48,7 +48,7 @@ func (a *agent) checkPolicy(req gateway.InstallRequest) string {
 		return fmt.Sprintf("The action %q is not one a policy request has (set), so nothing was run.", req.Action)
 	}
 	if req.Template != nil || req.App != "" || req.Purge || req.Bundle != gateway.PolicyBundle {
-		return "A policy request changes how long tool call records are kept and shown and the biggest size an app may have, and nothing else; nothing was run."
+		return "A policy request changes how long tool call records are kept and shown, the biggest size an app may have, or the cookie filter, and nothing else; nothing was run."
 	}
 	if _, err := policyRequestChange(req); err != nil {
 		return sentence(err) + " Nothing was run."
@@ -59,6 +59,16 @@ func (a *agent) checkPolicy(req gateway.InstallRequest) string {
 // policyRequestChange is what a policy request changes.
 func policyRequestChange(req gateway.InstallRequest) (policyChange, error) {
 	var c policyChange
+	if zone, ok := cookieZoneOf(req); ok {
+		// Checked against the server's domain when it runs.
+		if len(req.Set) != 1 {
+			return c, errors.New("cookie_zone must be alone in its request, without retain_days, visible_days or max_size")
+		}
+		if zone != config.CookieZoneOff && config.ValidateDomain(zone) != nil {
+			return c, fmt.Errorf("cookie_zone must be a domain, such as example.com, or none")
+		}
+		return c, nil
+	}
 	if len(req.Set) == 0 {
 		return c, errors.New("a policy request takes retain_days, visible_days, max_size or any of them")
 	}
@@ -88,7 +98,7 @@ func policyRequestChange(req gateway.InstallRequest) (policyChange, error) {
 			}
 			c.MaxSize = v
 		default:
-			return c, errors.New("a policy request takes only retain_days, visible_days and max_size")
+			return c, errors.New("a policy request takes only retain_days, visible_days and max_size, or cookie_zone alone")
 		}
 	}
 	if c.RetainDays > 0 && c.VisibleDays > c.RetainDays {
@@ -103,6 +113,9 @@ func (a *agent) runPolicyRequest(ctx context.Context, io IO, req gateway.Install
 	change, err := policyRequestChange(req)
 	if err != nil {
 		return "", err
+	}
+	if zone, ok := cookieZoneOf(req); ok {
+		return runCookieZoneRequest(ctx, io, a.dir, zone)
 	}
 	return setPolicy(ctx, io, a.dir, change)
 }

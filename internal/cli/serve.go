@@ -63,6 +63,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	traefikMetrics := fs.String("traefik-metrics", envOr("HATCHYARD_TRAEFIK_METRICS", ""), "Traefik's metrics address, such as http://traefik-metrics.kube-system.svc:9100/metrics (or HATCHYARD_TRAEFIK_METRICS); with it, apps nobody uses go to sleep")
 	ingressClass := fs.String("ingress-class", envOr("HATCHYARD_INGRESS_CLASS", "traefik"), "the Ingress class of the waker of sleeping apps (or HATCHYARD_INGRESS_CLASS)")
 	wildcardZone := fs.String("wildcard-zone", envOr("HATCHYARD_WILDCARD_ZONE", ""), "the stack's domain when wildcard certificates (DNS-01) are on, so the waker of sleeping apps uses that certificate (or HATCHYARD_WILDCARD_ZONE)")
+	cookieZoneF := fs.String("cookie-zone", envOr("HATCHYARD_COOKIE_ZONE", ""), "the cookie zone in force, which GET /api/install reports: the shared parent domain whose cookies Traefik drops (or HATCHYARD_COOKIE_ZONE); empty when the cookie filter is off. The installer sets it")
 	problemAfter := fs.Duration("problem-after", 0, "how long a problem must last before the health check sends it to Sentry, such as 15m (or HATCHYARD_PROBLEM_AFTER; default 15m)")
 	maxApps := fs.Int("max-apps", 0, fmt.Sprintf("the most apps the workspace holds, a ceiling only against runaway installs (or HATCHYARD_MAX_APPS; default %d)", gateway.DefaultMaxApps))
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
@@ -129,6 +130,14 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err := config.ValidateMaxSize(*maxSize); err != nil {
 		return fail(io, fmt.Errorf("--max-size %v", err))
 	}
+	if *cookieZoneF != "" {
+		// Reported only: a zone that does not fit is left out, with a
+		// warning, rather than keep the gateway from starting.
+		if err := config.ValidateCookieZone(*cookieZoneF, *domain); err != nil {
+			logger.Warn(fmt.Sprintf("--cookie-zone %s is left out: %v", *cookieZoneF, err), "kind", "install")
+			*cookieZoneF = ""
+		}
+	}
 	if *keyFile == "" {
 		return fail(io, errors.New("the gateway needs its master key: pass --master-key-file or set HATCHYARD_MASTER_KEY_FILE"))
 	}
@@ -151,7 +160,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, CookieZone: *cookieZoneF, Version: Version, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
 		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {

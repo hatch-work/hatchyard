@@ -146,6 +146,10 @@ type fakeInstall struct {
 	// guards is the cookie guard of each cookie-filter step (nil: off).
 	guards   []*cluster.CookieGuard
 	guardErr error
+	// inForce is the cookie zone the fake cluster runs: set by a cookie
+	// filter step that goes well, kept by one that fails (the rollback).
+	inForce    string
+	inForceErr error
 	// traefikIP counts IP-mode Traefik applies.
 	traefikIP  int
 	traefikErr error
@@ -191,7 +195,16 @@ func installFakes(t *testing.T) *fakeInstall {
 	installDeps.applyCookieGuard = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, routes func(context.Context) error, log func(string)) error {
 		f.order = append(f.order, "cookieGuard")
 		f.guards = append(f.guards, guard)
+		if f.guardErr == nil {
+			f.inForce = ""
+			if guard != nil {
+				f.inForce = guard.Zone
+			}
+		}
 		return f.guardErr
+	}
+	installDeps.cookieZoneInForce = func(ctx context.Context, k *cluster.Kube) (string, error) {
+		return f.inForce, f.inForceErr
 	}
 	installDeps.applyTraefikIPMode = func(ctx context.Context, k *cluster.Kube, log func(string)) error {
 		f.order = append(f.order, "traefikIP")

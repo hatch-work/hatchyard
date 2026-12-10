@@ -415,6 +415,13 @@ func moveServer(start ctxFunc, io IO, dir, to, email string, zoneF zoneFlag) err
 			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
 		}
 	}
+	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
+		// The cookie zone the gateway reports: the one in force now, until
+		// the filter's step below changes it.
+		if z, err := installDeps.cookieZoneInForce(ctx, kube); err == nil {
+			opts.CookieZone = z
+		}
+	}
 	log("Moving the gateway to yard." + to + "…")
 	_, created, err := installDeps.ensureGateway(ctx, kube, opts)
 	if created {
@@ -430,8 +437,17 @@ func moveServer(start ctxFunc, io IO, dir, to, email string, zoneF zoneFlag) err
 	// The cookie filter for the new domain, checked through the gateway's
 	// new address.
 	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
-		if err := turnCookieGuard(ctx, installDeps.applyCookieGuard, installDeps.waitHealthy, kube, env.cfg.Email, dns, zone, to, from, url, log); err != nil {
-			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
+		gerr := turnCookieGuard(ctx, installDeps.applyCookieGuard, installDeps.waitHealthy, kube, env.cfg.Email, dns, zone, to, from, url, log)
+		if inForce, ok := cookieZoneAfter(ctx, kube, zone, gerr); ok {
+			if err := gatewayCookieZone(ctx, installDeps.ensureGateway, installDeps.waitHealthy, kube, &opts, inForce, url, log); err != nil {
+				if gerr == nil {
+					return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
+				}
+				log("The gateway could not be given the cookie zone in force: " + sentence(err))
+			}
+		}
+		if gerr != nil {
+			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(gerr), rerun)
 		}
 	}
 

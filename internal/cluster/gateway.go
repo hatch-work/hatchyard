@@ -99,6 +99,10 @@ type GatewayOpts struct {
 	// gateway's names and the waker of sleeping apps use the domain's one
 	// wildcard certificate. Empty means one certificate per name.
 	Wildcard string
+	// CookieZone is the cookie zone in force (HATCHYARD_COOKIE_ZONE), for
+	// GET /api/install to report: set only once the cookie filter is on.
+	// Empty means it is off.
+	CookieZone string
 }
 
 var gatewayLabels = map[string]string{
@@ -316,6 +320,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 	}
 	if o.SentryDSN != "" {
 		container.Env = append(container.Env, corev1.EnvVar{Name: "HATCHYARD_SENTRY_DSN", Value: o.SentryDSN})
+	}
+	if o.CookieZone != "" && !ipMode {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "HATCHYARD_COOKIE_ZONE", Value: o.CookieZone})
 	}
 	if ipMode {
 		// No domain, so no host names: the setup proxy gets a listener of

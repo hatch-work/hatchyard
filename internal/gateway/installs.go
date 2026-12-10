@@ -160,7 +160,7 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 	case "backup":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
 	case "policy":
-		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"visible_days":%q,"max_size":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyVisibleDays], r.Set[PolicyMaxSize], r.State, extra)
+		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"visible_days":%q,"max_size":%q,"cookie_zone":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyVisibleDays], r.Set[PolicyMaxSize], r.Set[PolicyCookieZone], r.State, extra)
 	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
@@ -484,7 +484,7 @@ func (g *Gateway) logInstallFailure(ctx context.Context, r InstallRequest) {
 	case "backup":
 		attrs = append(attrs, "item", r.Set["item"])
 	case "policy":
-		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays], "visible_days", r.Set[PolicyVisibleDays], "max_size", r.Set[PolicyMaxSize])
+		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays], "visible_days", r.Set[PolicyVisibleDays], "max_size", r.Set[PolicyMaxSize], "cookie_zone", r.Set[PolicyCookieZone])
 	default:
 		attrs = append(attrs, "building_block", r.Bundle)
 	}
@@ -537,10 +537,24 @@ type InstallInfo struct {
 	// keeps; VisibleDays how many of them it shows.
 	RetainDays  int `json:"retain_days"`
 	VisibleDays int `json:"visible_days"`
+	// CookieZone is the cookie zone in force: the shared parent domain
+	// whose cookies Traefik drops, or "" when the cookie filter is off.
+	CookieZone string `json:"cookie_zone"`
+	// Version is the Hatchyard release the gateway runs, such as v0.3.12,
+	// or dev for a local build.
+	Version string `json:"version"`
+}
+
+// version is the release the gateway runs; dev when none was given.
+func (g *Gateway) version() string {
+	if g.opts.Version == "" {
+		return "dev"
+	}
+	return g.opts.Version
 }
 
 func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays()})
+	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Version: g.version()})
 }
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {

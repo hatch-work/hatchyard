@@ -234,6 +234,9 @@ var installDeps = struct {
 	// applyCookieGuard turns the cookie filter on or off, checked
 	// (cluster.ApplyCookieGuard).
 	applyCookieGuard cookieGuardFunc
+	// cookieZoneInForce is the zone the cookie filter runs with in the
+	// cluster, "" when off (cluster.CookieZoneInForce).
+	cookieZoneInForce func(ctx context.Context, k *cluster.Kube) (string, error)
 	// checkLoopback is cluster.CheckLoopbackGuard (IP mode, listen local).
 	checkLoopback func(ctx context.Context) error
 	isTerminal    func() bool
@@ -258,6 +261,7 @@ var installDeps = struct {
 	applyTraefikACME:   cluster.ApplyTraefikACME,
 	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
 	applyCookieGuard:   cluster.ApplyCookieGuard,
+	cookieZoneInForce:  cluster.CookieZoneInForce,
 	checkLoopback:      cluster.CheckLoopbackGuard,
 	isTerminal:         stdinIsTerminal,
 	stdin:              func() io.Reader { return os.Stdin },

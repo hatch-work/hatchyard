@@ -4,9 +4,17 @@ package gateway
 // policy.yaml, run by the installer agent on the box. The only settings a
 // request may change are audit.retain_days, how many days of tool call
 // records the gateway keeps, audit.visible_days, how many of those days
-// it shows, and apps.max_size, the biggest size an app may be given. The console sends one when a team's plan changes. The
-// agent saves the new values in policy.yaml and re-applies the gateway,
-// which restarts with them; the gateway itself never writes the policy.
+// it shows, and apps.max_size, the biggest size an app may be given. The
+// console sends one when a team's plan changes. The agent saves the new
+// values in policy.yaml and re-applies the gateway, which restarts with
+// them; the gateway itself never writes the policy.
+//
+// cookie_zone is the other setting, alone in its request: the shared
+// parent domain whose cookies Traefik drops (the cookie filter), or none
+// to turn the filter off. The agent turns the filter on with the checks
+// and rollback hatchyard upgrade --cookie-zone has, saves the zone in
+// hatchyard.yaml only once it is on, and restarts the gateway with the
+// zone in force, which GET /api/install reports.
 
 import (
 	"bytes"
@@ -34,10 +42,15 @@ const (
 	// PolicyMaxSize is a set key of a policy request: the biggest size an
 	// app may be given, small, medium or large.
 	PolicyMaxSize = "max_size"
+	// PolicyCookieZone is a set key of a policy request, alone in it: the
+	// cookie zone, a parent domain of this server's domain such as
+	// example.com for acme.example.com, or none (config.CookieZoneOff) to
+	// turn the cookie filter off.
+	PolicyCookieZone = "cookie_zone"
 )
 
 // policyTakes is what a refusal says a policy request takes.
-const policyTakes = `a policy request takes retain_days, visible_days, max_size or any of them together in set, such as {"retain_days": "90", "visible_days": "7"} or {"max_size": "small"}, and nothing else`
+const policyTakes = `a policy request takes retain_days, visible_days, max_size or any of them together in set, such as {"retain_days": "90", "visible_days": "7"} or {"max_size": "small"}, and nothing else; or cookie_zone alone, such as {"cookie_zone": "example.com"} or {"cookie_zone": "none"}`
 
 // retainDaysRe is a whole number with no sign, no leading zero and at most
 // four digits; the range is checked after.
@@ -57,6 +70,9 @@ func (g *Gateway) checkPolicyRequest(in InstallInput) error {
 	}
 	if len(in.Set) == 0 {
 		return refuse(http.StatusBadRequest, "%s", policyTakes)
+	}
+	if zone, ok := in.Set[PolicyCookieZone]; ok {
+		return g.checkCookieZone(in.Set, zone)
 	}
 	// The days in effect once the request is done: a key it does not set
 	// stays as it is, and visible_days not set at all follows retain_days.
@@ -83,6 +99,23 @@ func (g *Gateway) checkPolicyRequest(in InstallInput) error {
 	}
 	if visible > retain {
 		return refuse(http.StatusBadRequest, "visible_days (%d) must not be more than retain_days (%d): tool call records cannot be shown longer than they are kept. Set visible_days to %d or fewer in the same request", visible, retain, retain)
+	}
+	return nil
+}
+
+// checkCookieZone checks a policy request that sets cookie_zone: it must
+// be alone, since turning the filter on restarts Traefik and is undone on
+// its own when that fails, and it must be none or a parent of this
+// server's domain (config.ValidateCookieZone).
+func (g *Gateway) checkCookieZone(set map[string]string, zone string) error {
+	if len(set) != 1 {
+		return refuse(http.StatusBadRequest, "cookie_zone must be alone in its request: turning the cookie filter on restarts Traefik, and is undone if Traefik does not work with it, so it is not mixed with retain_days, visible_days or max_size. Send those in a request of their own")
+	}
+	if zone == config.CookieZoneOff {
+		return nil
+	}
+	if err := config.ValidateCookieZone(zone, g.opts.Domain); err != nil {
+		return refuse(http.StatusBadRequest, "cookie_zone: %s. Send a parent of the server's domain, or none to turn the cookie filter off", err.Error())
 	}
 	return nil
 }

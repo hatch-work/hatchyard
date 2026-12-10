@@ -853,3 +853,26 @@ func TestGatewayManifestsWildcard(t *testing.T) {
 		t.Fatal("a wildcard for another domain was taken")
 	}
 }
+
+// The gateway gets the cookie zone in force as HATCHYARD_COOKIE_ZONE, only
+// when there is one and only in domain mode.
+func TestGatewayManifestsCookieZone(t *testing.T) {
+	envOf := func(o GatewayOpts) map[string]string {
+		docs, _ := gatewayDocs(t, o)
+		var dep appsv1.Deployment
+		decodeDoc(t, docs, "Deployment/hatchyard-gateway", &dep)
+		out := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			out[e.Name] = e.Value
+		}
+		return out
+	}
+	if _, ok := envOf(testGatewayOpts())["HATCHYARD_COOKIE_ZONE"]; ok {
+		t.Fatal("the gateway gets a cookie zone when none is in force")
+	}
+	o := testGatewayOpts()
+	o.Domain, o.CookieZone = "acme.example.com", "example.com"
+	if got := envOf(o)["HATCHYARD_COOKIE_ZONE"]; got != "example.com" {
+		t.Fatalf("HATCHYARD_COOKIE_ZONE = %q", got)
+	}
+}
