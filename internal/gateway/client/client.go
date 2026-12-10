@@ -61,6 +61,35 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.Message }
 
+// refusal is a 409 that carries a reason code (gateway.ReasonNoRoom,
+// gateway.ReasonAppLimit). It is ErrConflict too.
+type refusal struct {
+	reason, msg string
+}
+
+func (e *refusal) Error() string { return ErrConflict.Error() + ": " + e.msg }
+func (e *refusal) Unwrap() error { return ErrConflict }
+
+// Reason is the reason code of a gateway's refusal (gateway.ReasonNoRoom,
+// gateway.ReasonAppLimit), or "" for any other error.
+func Reason(err error) string {
+	var e *refusal
+	if errors.As(err, &e) {
+		return e.reason
+	}
+	return ""
+}
+
+// RefusalText is the gateway's own sentence of a refusal, without the
+// "conflict: " this client puts before it.
+func RefusalText(err error) string {
+	var e *refusal
+	if errors.As(err, &e) {
+		return e.msg
+	}
+	return strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")
+}
+
 // StatusCode is the HTTP status of a gateway's refusal (401 for a key it does
 // not accept, for example), or 0 when the error did not come from a gateway
 // answer: the gateway could not be reached, or the error is from elsewhere.
@@ -113,7 +142,8 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := strings.TrimSpace(string(data))
 		var e struct {
-			Error string `json:"error"`
+			Error  string `json:"error"`
+			Reason string `json:"reason"`
 		}
 		if json.Unmarshal(data, &e) == nil && e.Error != "" {
 			msg = e.Error
@@ -125,6 +155,9 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 		case http.StatusNotFound:
 			return resp.StatusCode, fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
+			if e.Reason != "" {
+				return resp.StatusCode, &refusal{reason: e.Reason, msg: msg}
+			}
 			return resp.StatusCode, fmt.Errorf("%w: %s", ErrConflict, msg)
 		}
 		return resp.StatusCode, &apiError{Status: resp.StatusCode, Message: msg}

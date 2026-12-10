@@ -140,6 +140,11 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	}
 	p, err := t.Plan(pin)
 	if err != nil {
+		var limit *templates.AppLimitError
+		if errors.As(err, &limit) {
+			_, msg := s.capacityProblem(r, in, gateway.ReasonAppLimit, sentence(err.Error()), limit.What, nil)
+			return nil, msg, nil
+		}
 		return nil, sentence(err.Error()), nil
 	}
 	for _, st := range p.Steps {

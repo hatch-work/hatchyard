@@ -21,8 +21,7 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 		return nil, vs
 	}
 	if in.MaxApps > 0 && len(in.Taken.Apps)+len(t.Components) > in.MaxApps {
-		return nil, fmt.Errorf("this workspace holds %d apps, and %s would add %d, past its limit of %d apps, which guards against runaway installs. An operator can raise it",
-			len(in.Taken.Apps), t.titleOrName(), len(t.Components), in.MaxApps)
+		return nil, &AppLimitError{Have: len(in.Taken.Apps), Adds: len(t.Components), Max: in.MaxApps, What: t.titleOrName()}
 	}
 	p := &Plan{Template: t.Name, Name: in.Name, Hosts: map[string]string{}, Tools: slices.Clone(t.AI.Tools), Prompts: slices.Clone(t.AI.Prompts)}
 	// First the building blocks the apps need on the cluster and the
@@ -107,6 +106,19 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 	p.Steps = append(p.Steps, apps...)
 	p.Done = t.stackDone(apps)
 	return p, nil
+}
+
+// AppLimitError is an app stack that would take the workspace past its
+// ceiling on apps (PlanInput.MaxApps), a guard against runaway installs.
+type AppLimitError struct {
+	Have, Adds, Max int
+	// What is the stack's title.
+	What string
+}
+
+func (e *AppLimitError) Error() string {
+	return fmt.Sprintf("this workspace holds %d apps, and %s would add %d, past its limit of %d apps, which guards against runaway installs. An operator can raise it",
+		e.Have, e.What, e.Adds, e.Max)
 }
 
 // AppWire is one value an app of a stack takes from an app installed

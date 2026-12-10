@@ -271,7 +271,14 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 	}
 	if err := c.CheckRoom(ctx, room); err != nil {
 		if st := client.StatusCode(err); st != http.StatusNotFound && st != http.StatusMethodNotAllowed {
-			status, msg := s.appGatewayProblem(r, in, err)
+			var names []string
+			for _, o := range orders {
+				names = append(names, o.name+" ("+o.rec.Name+")")
+			}
+			status, msg, ok := s.roomProblem(r, in, err, room.What, names)
+			if !ok {
+				status, msg = s.appGatewayProblem(r, in, err)
+			}
 			again(status, msg+" Nothing was installed.")
 			return
 		}

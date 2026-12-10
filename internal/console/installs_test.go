@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -64,15 +65,20 @@ type fakeGateway struct {
 	appRefuse int // when set, POST /api/apps answers this status
 	// appRefuseName, when set, refuses POST /api/apps for that name only.
 	appRefuseName string
-	// roomRefuse, when set, refuses POST /api/apps/room with this (409);
-	// rooms are the room checks asked. noRoomRoute answers 405 for the
-	// route, as a gateway from before room checks does.
+	// roomRefuse, when set, refuses POST /api/apps/room with this (409),
+	// for roomReason (default no_room); rooms are the room checks asked.
+	// noRoomRoute answers 405 for the route, as a gateway from before room
+	// checks does.
 	roomRefuse  string
+	roomReason  string
 	rooms       []gateway.RoomInput
 	noRoomRoute bool
-	secretPuts  []secretPut
-	secretDels  []string // <app>/<name>
-	appDeletes  []string
+	// appRefuseReason, when set, refuses POST /api/apps with 409, this
+	// reason code and appRefuseText.
+	appRefuseReason, appRefuseText string
+	secretPuts                     []secretPut
+	secretDels                     []string // <app>/<name>
+	appDeletes                     []string
 	// putFailAfter, when set to n, lets n-1 more secret PUTs through and
 	// fails the next ones; appDeleteRefuse fails DELETE /api/apps/{id}.
 	putFailAfter    int
@@ -328,7 +334,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.rooms = append(g.rooms, in)
 		if g.roomRefuse != "" {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"error": g.roomRefuse})
+			json.NewEncoder(w).Encode(map[string]string{"error": g.roomRefuse, "reason": cmp.Or(g.roomReason, gateway.ReasonNoRoom)})
 			return
 		}
 		writeJSON(w, map[string]bool{"fits": true})
@@ -338,6 +344,11 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		json.NewDecoder(r.Body).Decode(&in)
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.appRefuseReason != "" {
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(map[string]string{"error": g.appRefuseText, "reason": g.appRefuseReason})
+			return
+		}
 		if g.appRefuse != 0 || (g.appRefuseName != "" && in.Name == g.appRefuseName) {
 			w.WriteHeader(max(g.appRefuse, http.StatusConflict))
 			json.NewEncoder(w).Encode(map[string]string{"error": "refused by the fake"})

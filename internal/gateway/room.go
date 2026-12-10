@@ -48,27 +48,27 @@ const (
 	maxRoomWhat = 100
 )
 
-// The first words of the refusals that are complete, calm sentences for
-// an admin: the console shows them as they are.
+// The reasons a 409 answer carries in its "reason" field, so a caller
+// tells these refusals apart without reading the sentence
+// (client.Reason).
 const (
-	NoRoomStart     = "This server doesn't have room for "
-	AppLimitStart   = "This workspace has reached its limit of "
-	StackLimitStart = "This workspace holds "
+	// ReasonNoRoom: the server has no room for the new apps.
+	ReasonNoRoom = "no_room"
+	// ReasonAppLimit: the new apps would take the workspace past its
+	// ceiling on apps.
+	ReasonAppLimit = "app_limit"
 )
 
-// PlainRefusal reports whether msg is one of the gateway's refusals that
-// reads as it is (no room, the app limit), with nothing to add.
-func PlainRefusal(msg string) bool {
-	for _, s := range []string{NoRoomStart, AppLimitStart, StackLimitStart} {
-		if strings.HasPrefix(msg, s) {
-			return true
-		}
-	}
-	return false
-}
+// AppLimitRaise is the last sentence of the ceiling refusals, which a
+// caller may replace with words of its own.
+const AppLimitRaise = "An operator can raise it."
 
-// IsNoRoom reports whether msg is the gateway's refusal for want of room.
-func IsNoRoom(msg string) bool { return strings.Contains(msg, NoRoomStart) }
+// The first words of the room and ceiling refusals.
+const (
+	noRoomStart     = "This server doesn't have room for "
+	appLimitStart   = "This workspace has reached its limit of "
+	stackLimitStart = "This workspace holds "
+)
 
 // ServerRoom is what the room check reads from the cluster.
 type ServerRoom struct {
@@ -114,7 +114,7 @@ func (g *Gateway) maxApps() int {
 
 // appLimitRefusal refuses one more app at the ceiling.
 func (g *Gateway) appLimitRefusal() error {
-	return refuse(http.StatusConflict, "%s%d apps, which guards against runaway installs. An operator can raise it.", AppLimitStart, g.maxApps())
+	return refuseFor(ReasonAppLimit, http.StatusConflict, "%s%d apps, which guards against runaway installs. %s", appLimitStart, g.maxApps(), AppLimitRaise)
 }
 
 // readRoom reads the server's room, or nil when the gateway cannot: the
@@ -295,8 +295,8 @@ func (g *Gateway) checkRoom(room *ServerRoom, what string, parts []roomPart, app
 	default:
 		free = memWords(freeMem) + " of memory is free"
 	}
-	return refuse(http.StatusConflict, "%s%s (it needs about %s CPU and %s of memory; %s). Remove an app you no longer use, or move to a bigger server.",
-		NoRoomStart, what, cpuWords(need.cpuM), memWords(need.memB), free)
+	return refuseFor(ReasonNoRoom, http.StatusConflict, "%s%s (it needs about %s CPU and %s of memory; %s). Remove an app you no longer use, or move to a bigger server.",
+		noRoomStart, what, cpuWords(need.cpuM), memWords(need.memB), free)
 }
 
 // cpuWords is millicores as cores in plain words: 0.05, 0.3, 1.5.
@@ -370,8 +370,8 @@ func (g *Gateway) CheckRoom(ctx context.Context, in RoomInput) error {
 		return fmt.Errorf("the apps could not be counted: %w", err)
 	}
 	if len(existing)+len(parts) > g.maxApps() {
-		return refuse(http.StatusConflict, "%s%d apps, and %s would add %d, past its limit of %d apps, which guards against runaway installs. An operator can raise it.",
-			StackLimitStart, len(existing), what, len(parts), g.maxApps())
+		return refuseFor(ReasonAppLimit, http.StatusConflict, "%s%d apps, and %s would add %d, past its limit of %d apps, which guards against runaway installs. %s",
+			stackLimitStart, len(existing), what, len(parts), g.maxApps(), AppLimitRaise)
 	}
 	return g.checkRoom(room, what, parts, existing)
 }

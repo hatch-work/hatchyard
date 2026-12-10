@@ -39,16 +39,33 @@ const (
 	maxInstallsList = 100
 )
 
-// queueError is a refusal with the HTTP status that goes with it.
+// queueError is a refusal with the HTTP status that goes with it, and a
+// reason code for the refusals a caller tells apart (ReasonNoRoom).
 type queueError struct {
 	status int
 	msg    string
+	reason string
 }
 
 func (e *queueError) Error() string { return e.msg }
 
 func refuse(status int, format string, args ...any) error {
 	return &queueError{status: status, msg: fmt.Sprintf(format, args...)}
+}
+
+// refuseFor is refuse with a reason code, sent as the answer's "reason".
+func refuseFor(reason string, status int, format string, args ...any) error {
+	return &queueError{status: status, msg: fmt.Sprintf(format, args...), reason: reason}
+}
+
+// RefusalReason is the reason code of a gateway refusal (ReasonNoRoom,
+// ReasonAppLimit), or "".
+func RefusalReason(err error) string {
+	var qe *queueError
+	if errors.As(err, &qe) {
+		return qe.reason
+	}
+	return ""
 }
 
 // catalogNames lists the bundles in the binary's embedded catalog: every
@@ -462,6 +479,10 @@ func (g *Gateway) ListInstalls(ctx context.Context, limit int) ([]InstallRequest
 func writeQueueError(w http.ResponseWriter, err error) {
 	var qe *queueError
 	if errors.As(err, &qe) {
+		if qe.reason != "" {
+			writeJSON(w, qe.status, map[string]string{"error": qe.msg, "reason": qe.reason})
+			return
+		}
 		writeError(w, qe.status, qe.msg)
 		return
 	}

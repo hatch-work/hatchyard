@@ -73,7 +73,7 @@ func TestRoomCountsPendingApps(t *testing.T) {
 	h.createApp(t, "one", "uptime-kuma")
 	h.createApp(t, "two", "uptime-kuma")
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "three", "recipe": "uptime-kuma", "size": "small"})
-	if code != http.StatusConflict || !strings.Contains(raw, NoRoomStart+"three") {
+	if code != http.StatusConflict || !strings.Contains(raw, noRoomStart+"three") {
 		t.Fatalf("third: %d %s", code, raw)
 	}
 	// Once the first two are placed, their pods are in the room's numbers,
@@ -117,7 +117,7 @@ func TestRoomCheckForAStack(t *testing.T) {
 		t.Fatalf("two fit: %d %s", code, raw)
 	}
 	code, raw := stack(4)
-	if code != http.StatusConflict || !strings.Contains(raw, NoRoomStart+"Status kit (it needs about 0.1 CPU and 512 MB of memory;") {
+	if code != http.StatusConflict || !strings.Contains(raw, noRoomStart+"Status kit (it needs about 0.1 CPU and 512 MB of memory;") {
 		t.Fatalf("four do not: %d %s", code, raw)
 	}
 	// The ceiling counts the stack's apps with the ones there.
@@ -135,16 +135,31 @@ func TestRoomCheckForAStack(t *testing.T) {
 	}
 }
 
-func TestPlainRefusal(t *testing.T) {
-	for msg, want := range map[string]bool{
-		NoRoomStart + "x (it needs …).": true,
-		AppLimitStart + "200 apps, …":   true,
-		StackLimitStart + "3 apps, …":   true,
-		"an app named x already exists": false,
-	} {
-		if PlainRefusal(msg) != want {
-			t.Errorf("PlainRefusal(%q) = %v", msg, !want)
-		}
+// The room and ceiling refusals carry a reason code beside the sentence,
+// so a caller tells them apart without reading it; other refusals carry
+// none.
+func TestRoomRefusalsCarryAReason(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.SetRoomCluster(roomOf(4000, 1024, 0, 1000))
+	code, m, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
+	if code != http.StatusConflict || m["reason"] != ReasonNoRoom || !strings.HasPrefix(m["error"].(string), noRoomStart) {
+		t.Fatalf("no room: %d %s", code, raw)
+	}
+	h.g.SetRoomCluster(nil)
+	h.g.opts.MaxApps = 1
+	h.createApp(t, "one", "uptime-kuma")
+	code, m, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "two", "recipe": "uptime-kuma", "size": "small"})
+	if code != http.StatusConflict || m["reason"] != ReasonAppLimit || !strings.HasSuffix(m["error"].(string), AppLimitRaise) {
+		t.Fatalf("limit: %d %s", code, raw)
+	}
+	code, m, raw = h.do(t, h.operator, "POST", "/api/apps/room", map[string]any{"what": "Kit", "apps": []map[string]any{{"recipe": "uptime-kuma"}}})
+	if code != http.StatusConflict || m["reason"] != ReasonAppLimit {
+		t.Fatalf("stack limit: %d %s", code, raw)
+	}
+	h.g.opts.MaxApps = 0
+	code, m, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "one", "recipe": "uptime-kuma", "size": "small"})
+	if code != http.StatusConflict || m["reason"] != nil {
+		t.Fatalf("a name in use: %d %s", code, raw)
 	}
 }
 

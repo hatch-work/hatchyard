@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
@@ -320,7 +321,7 @@ func (r *tmplRun) fillOne(name, recipe string) (tmplFillApp, *fillStop) {
 	fa := tmplFillApp{Name: name, Recipe: recipe}
 	rec := r.recs[recipe]
 	app, err := r.gw.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: recipe, Size: "small", CreatedBy: tmplRequestedBy})
-	if err != nil && gateway.IsNoRoom(err.Error()) {
+	if client.Reason(err) == gateway.ReasonNoRoom {
 		fa.State = "refused: no room"
 		why := "The gateway refused the next app before recording it: " + err.Error()
 		t.Log(why)

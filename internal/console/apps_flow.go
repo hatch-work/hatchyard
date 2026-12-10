@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -241,6 +240,9 @@ func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int
 	if msg, ok := s.hostedKeyProblem(r, in, err); ok {
 		return http.StatusBadGateway, msg
 	}
+	if status, msg, ok := s.roomProblem(r, in, err, "this app", nil); ok {
+		return status, msg
+	}
 	// Every caller answers with what this returns and logs nothing, so the
 	// failure is logged here, once: a refusal (4xx) is the workspace saying
 	// no to what was asked, at Info; no answer or a 5xx is a Warn.
@@ -251,13 +253,7 @@ func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int
 	s.logFrom(r.Context()).Log(r.Context(), level, "a workspace refused or did not answer an action", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", errText(err))
 	switch client.StatusCode(err) {
 	case http.StatusConflict:
-		msg := strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": ")
-		// No room on the server, or the app limit: whole, calm sentences
-		// that say why and what to do, shown as they are.
-		if gateway.PlainRefusal(msg) && utf8.RuneCountInString(msg) <= 2*maxShownField {
-			return http.StatusConflict, msg
-		}
-		return http.StatusConflict, "The gateway refused: " + shorten(msg)
+		return http.StatusConflict, "The gateway refused: " + shorten(strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": "))
 	case http.StatusBadRequest:
 		return http.StatusBadRequest, "The gateway refused: " + shorten(err.Error())
 	}
@@ -402,7 +398,10 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 	a, err := c.CreateApp(ctx, gateway.AppInput{Name: o.name, Recipe: o.rec.Name, Size: o.size, Config: o.cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
 		ExtraHosts: extra, Prefixes: o.prefixes, Wires: o.wires})
 	if err != nil {
-		status, msg := s.appGatewayProblem(r, in, err)
+		status, msg, ok := s.roomProblem(r, in, err, o.name, []string{o.name + " (" + o.rec.Name + ")"})
+		if !ok {
+			status, msg = s.appGatewayProblem(r, in, err)
+		}
 		return recorded{}, status, msg + " Nothing was installed."
 	}
 	for _, h := range extra {
