@@ -229,6 +229,10 @@ type Server struct {
 	dummyMu  sync.Mutex
 	dummy    string
 	onVerify func() // tests: called before each real password check
+	// signIDFails, set only by tests, is asked before each ID token is
+	// signed; its error stands in for a signing failure. No flag or
+	// variable sets it.
+	signIDFails func() error
 
 	gatewayHTTP          *http.Client
 	allowPrivateGateways bool

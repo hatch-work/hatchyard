@@ -115,30 +115,17 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 	now := s.now()
 	v, err := s.store.ExchangeCode(hashToken(code), client.ID, redirect,
 		func(challenge string) bool { return oidc.VerifyPKCE(verifier, challenge) },
-		issued{AccessHash: hashToken(access), RefreshHash: hashToken(refresh)}, now)
+		issued{AccessHash: hashToken(access), RefreshHash: hashToken(refresh)},
+		func(v grantView) (string, error) {
+			return s.idToken(v.Grant, v.Account, v.Member, client.ID, v.Nonce, now)
+		}, now)
 	var denied grantDenied
 	if errors.As(err, &denied) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "a code could not be exchanged", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error")
-		return
-	}
-	id, err := s.idToken(v.Grant, v.Account, v.Member, client.ID, v.Nonce, now)
-	if err != nil {
-		// The tokens just stored must not outlive an answer that never went.
-		if rerr := s.store.RevokeGrant(v.Grant.ID, now); rerr != nil {
-			s.log.ErrorContext(r.Context(), "a grant could not be revoked after its ID token failed", "err", rerr)
-		}
-		if errors.Is(err, oidckeys.ErrCompromised) {
-			w.Header().Set("Retry-After", "60")
-			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-			return
-		}
-		s.log.ErrorContext(r.Context(), "an ID token could not be signed", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error")
+		s.tokenFailed(w, r, "a code could not be exchanged", err)
 		return
 	}
 	writeTokens(w, tokenResponse{
@@ -146,9 +133,22 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 		TokenType:    "Bearer",
 		ExpiresIn:    max(int64(v.AccessExpires.Sub(now).Seconds()), 1),
 		RefreshToken: refresh,
-		IDToken:      id,
+		IDToken:      v.IDToken,
 		Scope:        v.Grant.Scope,
 	})
+}
+
+// tokenFailed answers a store or signing error: 503 while the signing key
+// is being replaced, else 500. Nothing was stored, so nothing is revoked
+// and the client may try again.
+func (s *Server) tokenFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
+	if errors.Is(err, oidckeys.ErrCompromised) {
+		w.Header().Set("Retry-After", "60")
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	s.log.ErrorContext(r.Context(), what, "err", err)
+	writeOAuthError(w, http.StatusInternalServerError, "server_error")
 }
 
 // refreshGrant is grant_type=refresh_token (spec §4.5): a new access
@@ -170,26 +170,26 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request, client OAu
 	pair := tokenPair{Access: newToken(accessPrefix), Refresh: newToken(refreshPrefix), AccessExpires: now.Add(accessLife)}
 	sealed, err := s.sealPair(oldHash, pair)
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "a refresh could not be answered", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error")
+		s.tokenFailed(w, r, "a refresh could not be answered", err)
 		return
 	}
-	res, err := s.store.RefreshGrant(oldHash, client.ID, issued{AccessHash: hashToken(pair.Access), RefreshHash: hashToken(pair.Refresh)}, sealed, now)
+	res, err := s.store.RefreshGrant(oldHash, client.ID, issued{AccessHash: hashToken(pair.Access), RefreshHash: hashToken(pair.Refresh)}, sealed,
+		func(v grantView) (string, error) {
+			return s.idToken(v.Grant, v.Account, v.Member, client.ID, "", now)
+		}, now)
 	var denied grantDenied
 	if errors.As(err, &denied) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "a refresh token could not be used", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error")
+		s.tokenFailed(w, r, "a refresh token could not be used", err)
 		return
 	}
 	v := res.View
 	if res.Replay != nil {
 		if pair, err = s.openPair(oldHash, res.Replay); err != nil {
-			s.log.ErrorContext(r.Context(), "a refresh's first answer could not be opened", "err", err)
-			writeOAuthError(w, http.StatusInternalServerError, "server_error")
+			s.tokenFailed(w, r, "a refresh's first answer could not be opened", err)
 			return
 		}
 	}
@@ -199,27 +199,12 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request, client OAu
 	if v.AccessExpires.Before(expires) {
 		expires = v.AccessExpires
 	}
-	id, err := s.idToken(v.Grant, v.Account, v.Member, client.ID, "", now)
-	if err != nil {
-		// The tokens just stored must not outlive an answer that never went.
-		if rerr := s.store.RevokeGrant(v.Grant.ID, now); rerr != nil {
-			s.log.ErrorContext(r.Context(), "a grant could not be revoked after its ID token failed", "err", rerr)
-		}
-		if errors.Is(err, oidckeys.ErrCompromised) {
-			w.Header().Set("Retry-After", "60")
-			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
-			return
-		}
-		s.log.ErrorContext(r.Context(), "an ID token could not be signed", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error")
-		return
-	}
 	writeTokens(w, tokenResponse{
 		AccessToken:  pair.Access,
 		TokenType:    "Bearer",
 		ExpiresIn:    max(int64(expires.Sub(now).Seconds()), 1),
 		RefreshToken: pair.Refresh,
-		IDToken:      id,
+		IDToken:      v.IDToken,
 		Scope:        v.Grant.Scope,
 	})
 }

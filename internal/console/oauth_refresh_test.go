@@ -4,11 +4,17 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/oidckeys"
 )
 
 // refreshForm is a refresh_token grant of rt.
@@ -449,4 +455,164 @@ func TestPruneDropsDeadGrantsAndTokens(t *testing.T) {
 	if n := e.count("oauth_grants"); n != 0 {
 		t.Error("a revoked grant outlived 7 days")
 	}
+}
+
+// Used refresh tokens are kept for reuse detection, but not forever: the
+// hourly sweep drops those used 30 days ago (ruling Task 6 I1). One pruned
+// so is refused as unknown, without revoking the grant.
+func TestOldUsedRefreshTokensArePruned(t *testing.T) {
+	e := newTokenEnv(t)
+	r1 := e.signInTokens().RefreshToken
+	r2 := e.refresh(r1).RefreshToken
+	e.clock.Advance(29 * 24 * time.Hour)
+	e.refresh(r2)
+	e.clock.Advance(24*time.Hour + time.Second)
+	if err := e.srv.PruneSessions(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM oauth_refresh_tokens WHERE token_hash = ?`, hashToken(r1)).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("a token used 30 days ago was kept")
+	}
+	e.wantRefused("pruned token", r1)
+	if e.grantRevoked(t) || e.audited(t, "oauth_refresh_reuse") != 0 {
+		t.Fatal("a pruned token revoked its grant")
+	}
+	// R2, used a day ago, is still kept: its reuse revokes.
+	e.wantRefused("R2 reused", r2)
+	e.wantAllRevoked("R2 reused")
+	if n := e.audited(t, "oauth_refresh_reuse"); n != 1 {
+		t.Errorf("%d reuse lines, want 1", n)
+	}
+}
+
+// A grant keeps at most the newest usedKeepMax used tokens.
+func TestUsedRefreshTokensCappedPerGrant(t *testing.T) {
+	e := newTokenEnv(t)
+	rt := e.signInTokens().RefreshToken
+	var grantID string
+	if err := e.store.db.QueryRow(`SELECT id FROM oauth_grants`).Scan(&grantID); err != nil {
+		t.Fatal(err)
+	}
+	now := e.clock.Now()
+	const extra = 5
+	tx, err := e.store.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= usedKeepMax+extra; i++ {
+		at := ts(now.Add(-time.Duration(i) * time.Second))
+		if _, err := tx.Exec(`INSERT INTO oauth_refresh_tokens (token_hash, grant_id, created_at, used_at) VALUES (?, ?, ?, ?)`,
+			hashToken(fmt.Sprintf("used-%d", i)), grantID, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.PruneSessions(); err != nil {
+		t.Fatal(err)
+	}
+	var used int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM oauth_refresh_tokens WHERE used_at IS NOT NULL`).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	if used != usedKeepMax {
+		t.Errorf("%d used tokens kept, want %d", used, usedKeepMax)
+	}
+	for i := usedKeepMax + 1; i <= usedKeepMax+extra; i++ {
+		var n int
+		if err := e.store.db.QueryRow(`SELECT count(*) FROM oauth_refresh_tokens WHERE token_hash = ?`, hashToken(fmt.Sprintf("used-%d", i))).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("old token %d was kept", i)
+		}
+	}
+	// The live token is not counted and still works.
+	e.refresh(rt)
+}
+
+// The grant's last day caps the ID token too, and a grace replay past it is
+// refused (review m1).
+func TestGrantEndCapsIDTokenAndReplay(t *testing.T) {
+	e := newTokenEnv(t)
+	rt := e.signInTokens().RefreshToken
+	end := e.clock.Now().Add(grantMax)
+	for range 4 {
+		e.clock.Advance(20 * 24 * time.Hour)
+		rt = e.refresh(rt).RefreshToken
+	}
+	e.clock.Advance(end.Add(-10 * time.Minute).Sub(e.clock.Now()))
+	next := e.refresh(rt)
+	if c := e.idClaims(next.IDToken); c["exp"] != float64(end.Unix()) {
+		t.Errorf("ID token exp %v, want the grant's end %d", c["exp"], end.Unix())
+	}
+	e.clock.Advance(end.Add(-5 * time.Second).Sub(e.clock.Now()))
+	e.refresh(next.RefreshToken)
+	e.clock.Advance(25 * time.Second) // inside the grace window, past the end
+	e.wantRefused("replay past 90 days", next.RefreshToken)
+	e.wantAllRevoked("replay past 90 days")
+	if rows := e.auditRows("oauth_refresh_denied"); len(rows) != 1 || !strings.Contains(rows[0], "reason age") {
+		t.Errorf("denied lines %q", rows)
+	}
+}
+
+// A signing failure is a 500 (or 503 while the key is replaced) that
+// changes nothing: the token stays unused and the grant stands (review m2).
+func TestSigningFailureChangesNothing(t *testing.T) {
+	e := newTokenEnv(t)
+	tb := e.signInTokens()
+	accessBefore := e.count("oauth_access_tokens")
+	e.srv.signIDFails = func() error { return errors.New("signing broke") }
+	wantOAuthError(t, "refresh, signing broken", e.postToken(refreshForm(tb.RefreshToken), "hatch", e.secret), http.StatusInternalServerError, "server_error")
+	code := e.code()
+	wantOAuthError(t, "exchange, signing broken", e.postToken(codeForm(code), "hatch", e.secret), http.StatusInternalServerError, "server_error")
+	e.srv.signIDFails = func() error { return oidckeys.ErrCompromised }
+	rec := e.postToken(refreshForm(tb.RefreshToken), "hatch", e.secret)
+	wantOAuthError(t, "refresh, key being replaced", rec, http.StatusServiceUnavailable, "temporarily_unavailable")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("no Retry-After")
+	}
+	if e.grantRevoked(t) || e.count("oauth_access_tokens") != accessBefore || e.refreshRow(tb.RefreshToken).used.Valid {
+		t.Fatal("a signing failure changed the stored tokens")
+	}
+	e.srv.signIDFails = nil
+	e.refresh(tb.RefreshToken)
+	mustTokens(t, e.postToken(codeForm(code), "hatch", e.secret))
+}
+
+// Two refreshes of one token at once get the same pair: one rotates, the
+// other is the grace replay, and nothing is revoked (review m4).
+func TestConcurrentRefreshesGetOnePair(t *testing.T) {
+	e := newTokenEnv(t)
+	rt := e.signInTokens().RefreshToken
+	const n = 2
+	recs := make([]*httptest.ResponseRecorder, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("POST", testPublicURL+"/api/oauth/token", strings.NewReader(refreshForm(rt).Encode()))
+			req.RemoteAddr = tokenAddr + ":40000"
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetBasicAuth("hatch", url.QueryEscape(e.secret))
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+			recs[i] = rec
+		}()
+	}
+	wg.Wait()
+	a, b := mustTokens(t, recs[0]), mustTokens(t, recs[1])
+	if a.AccessToken != b.AccessToken || a.RefreshToken != b.RefreshToken {
+		t.Fatal("two refreshes of one token got different pairs")
+	}
+	if e.grantRevoked(t) || e.count("oauth_refresh_tokens") != 2 || e.audited(t, "oauth_refresh_reuse") != 0 {
+		t.Fatalf("revoked %v, %d refresh rows", e.grantRevoked(t), e.count("oauth_refresh_tokens"))
+	}
+	e.refresh(a.RefreshToken)
 }

@@ -40,7 +40,14 @@ type grantView struct {
 	Member        Membership
 	AccessExpires time.Time
 	Nonce         string
+	// IDToken is the ID token sign made for this answer, inside the
+	// transaction: if signing fails, nothing is stored or used up.
+	IDToken string
 }
+
+// signer signs the ID token of an answer about to be given. Its error
+// rolls the whole exchange or refresh back and is returned as it is.
+type signer func(v grantView) (string, error)
 
 // grantDenied is a refused exchange. Reason is for the audit log only:
 // the client is told invalid_grant and nothing more.
@@ -66,8 +73,10 @@ func (d grantDenied) Error() string { return "the grant was refused: " + d.Reaso
 //
 // Then the access token (expiring now+15m, or at the membership's end if
 // sooner) and the refresh token are stored and the grant is marked used.
-// A store error is returned as it is: the caller issues nothing.
-func (s *Store) ExchangeCode(codeHash, clientID, redirectURI string, pkceOK func(challenge string) bool, nt issued, now time.Time) (grantView, error) {
+// The ID token is signed last, by sign, before the commit. A store or
+// signing error is returned as it is: the caller issues nothing, and the
+// code stays unused.
+func (s *Store) ExchangeCode(codeHash, clientID, redirectURI string, pkceOK func(challenge string) bool, nt issued, sign signer, now time.Time) (grantView, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return grantView{}, err
@@ -158,6 +167,9 @@ func (s *Store) ExchangeCode(codeHash, clientID, redirectURI string, pkceOK func
 		return grantView{}, err
 	}
 	g.LastUsedAt = now
+	if v.IDToken, err = sign(v); err != nil {
+		return grantView{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return grantView{}, err
 	}
@@ -255,9 +267,12 @@ type refreshResult struct {
 // Otherwise the token is marked used and replaced by nt's refresh token,
 // keeps sealedPair (the new pair, sealed by the caller) for graceWindow,
 // the predecessor's sealed pair is cleared (the token it named is now
-// used), and the new refresh and access tokens are stored. Every denial is
-// a grantDenied; a store error is returned as it is, and is a refusal too.
-func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair []byte, now time.Time) (refreshResult, error) {
+// used), and the new refresh and access tokens are stored. On both answers
+// the ID token is signed by sign before anything is committed, so a signing
+// error changes nothing and the client may simply try again. Every denial
+// is a grantDenied; a store or signing error is returned as it is, and is a
+// refusal too.
+func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair []byte, sign signer, now time.Time) (refreshResult, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return refreshResult{}, err
@@ -315,6 +330,10 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 		if err != nil {
 			return refreshResult{}, err
 		}
+		// The grant may have reached its last day since the first answer.
+		if !now.Before(g.CreatedAt.Add(grantMax)) {
+			return deny("age")
+		}
 		a, m, err := liveMember(tx, g.AccountID, now)
 		var d grantDenied
 		if errors.As(err, &d) {
@@ -325,6 +344,9 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 		}
 		v.Account, v.Member = a, m
 		v.AccessExpires = accessExpires(*g, m, now)
+		if v.IDToken, err = sign(v); err != nil {
+			return refreshResult{}, err
+		}
 		return refreshResult{View: v, Replay: graceSealed}, nil
 	}
 	if !now.Before(g.LastUsedAt.Add(grantIdle)) {
@@ -355,7 +377,8 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 	}
 	// The token just used was the replacement of an earlier one: that one's
 	// grace pair can no longer be asked for, so it goes now (spec, S7).
-	if _, err := tx.Exec(`UPDATE oauth_refresh_tokens SET grace_sealed = NULL, grace_until = NULL WHERE grant_id = ? AND replaced_by = ?`,
+	if _, err := tx.Exec(`UPDATE oauth_refresh_tokens SET grace_sealed = NULL, grace_until = NULL
+		WHERE grace_until IS NOT NULL AND grant_id = ? AND replaced_by = ?`,
 		g.ID, refreshHash); err != nil {
 		return refreshResult{}, err
 	}
@@ -371,6 +394,9 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 		return refreshResult{}, err
 	}
 	g.LastUsedAt = now
+	if v.IDToken, err = sign(v); err != nil {
+		return refreshResult{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return refreshResult{}, err
 	}
@@ -479,12 +505,30 @@ func (s *Store) ClearExpiredGrace(now time.Time) error {
 	return err
 }
 
+// usedKeepMax is how many used refresh tokens a grant keeps, newest first,
+// for reuse detection; older ones go in the hourly sweep (ruling Task 6 I1).
+const usedKeepMax = 3000
+
 // DeleteDeadGrants drops, at now, expired access tokens, grants revoked
 // revokedKeep ago, grants past grantIdle or grantMax (refused at use
 // anyway), and grants that never got a token and whose code is gone (a
 // sign-in that was never finished). Deleting a grant deletes its tokens.
+// It also bounds the used refresh tokens kept for reuse detection: those
+// used grantIdle ago go, and a grant keeps only its usedKeepMax newest. A
+// token pruned so is unknown when presented again: refused, but its grant
+// is not revoked (ruling Task 6 I1).
 func (s *Store) DeleteDeadGrants(now time.Time) error {
 	if _, err := s.db.Exec(`DELETE FROM oauth_access_tokens WHERE expires_at <= ?`, ts(now)); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM oauth_refresh_tokens WHERE used_at IS NOT NULL AND used_at <= ?`, ts(now.Add(-grantIdle))); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM oauth_refresh_tokens WHERE token_hash IN (
+		SELECT token_hash FROM (
+			SELECT token_hash, ROW_NUMBER() OVER (PARTITION BY grant_id ORDER BY used_at DESC, token_hash) AS n
+			FROM oauth_refresh_tokens WHERE used_at IS NOT NULL)
+		WHERE n > ?)`, usedKeepMax); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM oauth_grants WHERE revoked_at <= ? OR last_used_at <= ? OR created_at <= ?

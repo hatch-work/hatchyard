@@ -50,7 +50,8 @@ func (s *Server) userClaims(a Account, m Membership, scope string) oidc.UserClai
 }
 
 // idToken is a signed ID token for clientID about a, issued now and valid
-// 15 minutes, never past the end of the membership m: sub is
+// 15 minutes, never past the end of the membership m nor past g's last day
+// (grantMax after it was made): sub is
 // the account id, auth_time when the person signed in to the console, the
 // nonce echoed when the request had one, and a's claims for g's scope.
 // It fails with oidckeys.ErrCompromised while the signing key is being
@@ -59,6 +60,9 @@ func (s *Server) idToken(g grant, a Account, m Membership, clientID, nonce strin
 	exp := now.Add(idTokenLife)
 	if !m.Expires.IsZero() && m.Expires.Before(exp) {
 		exp = m.Expires
+	}
+	if end := g.CreatedAt.Add(grantMax); end.Before(exp) {
+		exp = end
 	}
 	c := oidc.IDClaims{
 		Issuer:          s.publicURL,
@@ -70,6 +74,11 @@ func (s *Server) idToken(g grant, a Account, m Membership, clientID, nonce strin
 		AuthTime:        g.AuthTime.Unix(),
 		Nonce:           nonce,
 		UserClaims:      s.userClaims(a, m, g.Scope),
+	}
+	if s.signIDFails != nil {
+		if err := s.signIDFails(); err != nil {
+			return "", err
+		}
 	}
 	return s.keys.Sign(c)
 }
