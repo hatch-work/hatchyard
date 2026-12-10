@@ -284,3 +284,19 @@ func TestFitEntryBuses(t *testing.T) {
 		t.Error("a column-2 app is drawn with a short stub")
 	}
 }
+
+// The Apps page's picture is never shrunk (it scrolls); the Overview's
+// small one scales to fit its column.
+func TestFitCSSSizes(t *testing.T) {
+	b, _ := templateFS.ReadFile("templates/app.css")
+	css := string(b)
+	for _, rule := range []string{
+		".fit-pic { overflow-x: auto;",
+		"svg.fit { display: block; max-width: none;",
+		".fit-small svg.fit { max-width: 100%; height: auto; }",
+	} {
+		if !strings.Contains(css, rule) {
+			t.Errorf("app.css lacks %q", rule)
+		}
+	}
+}

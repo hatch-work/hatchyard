@@ -2257,6 +2257,8 @@ div.stack-item { color: var(--foreground); }
    sideways instead of shrinking. */
 .fit-pic { overflow-x: auto; padding-bottom: 0.25rem; }
 svg.fit { display: block; max-width: none; overflow: visible; font-family: var(--font-sans); }
+/* The Overview's small picture is a preview: it scales to fit its column. */
+.fit-small svg.fit { max-width: 100%; height: auto; }
 /* Every word in the picture has a halo of the page ground, so it reads
    over any line that passes under it. */
 svg.fit text { paint-order: stroke; stroke: var(--background); stroke-width: 4px; stroke-linejoin: round; }
