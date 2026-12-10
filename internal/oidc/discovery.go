@@ -16,6 +16,7 @@ type discovery struct {
 	UserinfoEndpoint                  string   `json:"userinfo_endpoint"`
 	JWKSURI                           string   `json:"jwks_uri"`
 	RevocationEndpoint                string   `json:"revocation_endpoint"`
+	EndSessionEndpoint                string   `json:"end_session_endpoint"`
 	ResponseTypes                     []string `json:"response_types_supported"`
 	ResponseModes                     []string `json:"response_modes_supported"`
 	GrantTypes                        []string `json:"grant_types_supported"`
@@ -46,6 +47,7 @@ func DiscoveryDoc(issuer string) ([]byte, error) {
 		UserinfoEndpoint:                  issuer + "/api/oauth/userinfo",
 		JWKSURI:                           issuer + "/api/oauth/jwks",
 		RevocationEndpoint:                issuer + "/api/oauth/revoke",
+		EndSessionEndpoint:                issuer + "/oauth/logout",
 		ResponseTypes:                     []string{"code"},
 		ResponseModes:                     []string{"query"},
 		GrantTypes:                        []string{"authorization_code", "refresh_token"},

@@ -1,0 +1,8 @@
+{{define "content"}}<p>{{.Message}}</p>
+{{if .CSRF}}<form method="post" action="/signout">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="btn-row">
+    <button type="submit">Sign out of Hatchyard</button>
+    {{if .Back}}<a class="btn btn-secondary" href="{{.Back}}">Back to {{.Name}}</a>{{end}}
+  </div>
+</form>{{else}}<div class="btn-row"><a class="btn" href="/signin">Sign in</a></div>{{end}}{{end}}

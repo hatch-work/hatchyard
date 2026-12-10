@@ -221,8 +221,8 @@ func TestJWKSAndDiscoveryServed(t *testing.T) {
 	if d["issuer"] != testPublicURL || d["jwks_uri"] != testPublicURL+"/api/oauth/jwks" {
 		t.Fatalf("discovery: %v", d)
 	}
-	if _, ok := d["end_session_endpoint"]; ok {
-		t.Fatal("discovery advertises logout before its route exists")
+	if d["end_session_endpoint"] != testPublicURL+"/oauth/logout" {
+		t.Fatalf("end_session_endpoint = %v", d["end_session_endpoint"])
 	}
 	// Other pages stay no-store.
 	if rec := b.do("GET", "/signin", nil); rec.Header().Get("Cache-Control") != "no-store" {

@@ -535,7 +535,7 @@ func New(cfg Config) (*Server, error) {
 	for _, page := range []string{"landing", "signin", "signup", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
-		"ended", "oauth", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
+		"ended", "oauth", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse"} {
@@ -741,6 +741,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// session itself, through the Lax sign-in cookie if need be.
 	handle("GET /oauth/authorize", s.oauthAuthorize)
 	handle("GET /oauth/continue", s.oauthContinue)
+	// Sign-out a client starts (oauth_logout.go): GET only, and it ends a
+	// session only for a valid id_token_hint naming this browser's account.
+	handle("GET /oauth/logout", s.logoutPage)
 	// The token endpoint (oauth_token.go): clients prove themselves with
 	// HTTP Basic; there is no session.
 	handle("POST /api/oauth/token", s.tokenEndpoint)

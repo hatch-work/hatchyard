@@ -64,6 +64,9 @@ import (
 //     that made the invite
 //   - invite codes posted to sign-up (the invite field, as pasted and as
 //     the token taken from it): never in any response
+//   - ID tokens sent back as id_token_hint (to /oauth/logout or anywhere
+//     else): never in any response but a POST /api/oauth/token body, the
+//     answer that issues ID tokens
 //   - client keys from the fake gateway: allowed in exactly one response, the
 //     one that created the key (the overview's read-only keys, in none)
 //   - server IPs: every pin_ip in the installs table, and the IP inside
@@ -105,6 +108,7 @@ type scanner struct {
 	inviteHash  map[string]bool
 	inviteSeen  map[string]int  // invite hash -> responses showing the token
 	inviteCodes map[string]bool // invite codes posted to sign-up
+	idHints     map[string]bool // ID tokens sent as id_token_hint
 	clientSeen  map[string]int  // client key -> responses showing it
 	serverIPs   map[string]bool
 	sealedIdx   substrIndex // sealed, indexed for check
@@ -141,6 +145,7 @@ func newScanner() *scanner {
 		inviteHash:  map[string]bool{},
 		inviteSeen:  map[string]int{},
 		inviteCodes: map[string]bool{},
+		idHints:     map[string]bool{},
 		clientSeen:  map[string]int{},
 		serverIPs:   map[string]bool{},
 	}
@@ -273,6 +278,11 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 			if v = strings.TrimSpace(v); len(v) >= 8 {
 				sc.credValues[v] = true
 			}
+		}
+	}
+	for _, v := range r.URL.Query()["id_token_hint"] {
+		if len(v) >= 16 {
+			sc.idHints[v] = true
 		}
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
@@ -636,6 +646,13 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			add("an invite code posted to sign-up")
 		}
 	}
+	if method != http.MethodPost || path != "/api/oauth/token" {
+		for v := range sc.idHints {
+			if strings.Contains(text, v) {
+				add("an ID token sent as id_token_hint")
+			}
+		}
+	}
 	for v := range sc.credValues {
 		if strings.Contains(text, v) || strings.Contains(text, template.HTMLEscapeString(v)) {
 			add("a credential value")
@@ -784,6 +801,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sc.inviteHash[hashToken(teamTok)] = true
 	signUpCode, _ := randomToken()
 	sc.inviteCodes[signUpCode] = true
+	idHint := "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxIn0.c2Nhbm5lci1zZWxmLXRlc3Q"
+	sc.idHints[idHint] = true
 	sealed := []byte("sealed-bytes-for-the-scanner-self-test")
 	sc.sealed[base64.StdEncoding.EncodeToString(sealed)] = true
 	clientKey := "hy_CLIENTKEY" + strings.Repeat("z", 20)
@@ -813,6 +832,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
 		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},
 		{"invite code posted to sign-up", "POST", "/signup", `<input name="invite" value="` + signUpCode + `">`, 1},
+		{"ID token hint on the sign-out page", "GET", "/oauth/logout", `<a href="/x?h=` + idHint + `">`, 1},
+		{"ID token hint in the token answer", "POST", "/api/oauth/token", `{"id_token":"` + idHint + `"}`, 0},
 		{"server IP on the overview", "GET", stack, "<dd>yard.203.0.113.99.sslip.io</dd>", 1},
 		{"server IP in technical details", "GET", stack, `<details class="tech"><code>203.0.113.99</code></details>`, 0},
 		{"server IP in a DNS record", "GET", stack + "/edit", `<td>A</td><td><code>*.apps.example.com</code></td><td><code>203.0.113.99</code></td>`, 1},
@@ -839,7 +860,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		t.Errorf("headers: %d findings, want 1", got)
 	}
 	for _, p := range sc.problems {
-		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret, signUpCode} {
+		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret, signUpCode, idHint} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

@@ -16,7 +16,6 @@ func TestDiscoveryAdvertisesOnlyWhatWeDo(t *testing.T) {
 	if err := json.Unmarshal(b, &d); err != nil {
 		t.Fatal(err)
 	}
-	// end_session_endpoint is advertised once its route ships (spec §3.1).
 	want := map[string]any{
 		"issuer":                                         "https://console.example.com",
 		"authorization_endpoint":                         "https://console.example.com/oauth/authorize",
@@ -24,6 +23,7 @@ func TestDiscoveryAdvertisesOnlyWhatWeDo(t *testing.T) {
 		"userinfo_endpoint":                              "https://console.example.com/api/oauth/userinfo",
 		"jwks_uri":                                       "https://console.example.com/api/oauth/jwks",
 		"revocation_endpoint":                            "https://console.example.com/api/oauth/revoke",
+		"end_session_endpoint":                           "https://console.example.com/oauth/logout",
 		"response_types_supported":                       []any{"code"},
 		"response_modes_supported":                       []any{"query"},
 		"grant_types_supported":                          []any{"authorization_code", "refresh_token"},

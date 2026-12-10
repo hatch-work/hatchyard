@@ -28,6 +28,7 @@ var oidcHatch = NewClient{
 	ID:             "hatch",
 	Name:           "Hatch",
 	RedirectURIs:   []string{hatchCallback},
+	LogoutURIs:     []string{"https://hatch.example.test/"},
 	AfterSignupURI: "https://hatch.example.test/auth/hatchyard/start",
 }
 
