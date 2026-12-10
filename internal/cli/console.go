@@ -338,7 +338,8 @@ The console is configured by environment variables:
 
 // pruneSessions is the console's housekeeping loop. Every minute it reloads
 // the sign-in keys, so a rotate --now from the command line reaches the
-// running console, and removes expired app sign-in requests; at start and every hour it removes expired sessions and
+// running console, removes expired app sign-in requests and writes the
+// summary of failed client sign-ins the audit log did not record; at start and every hour it removes expired sessions and
 // runs the key sweep (rotation, then pruning).
 func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
 	const hourly = 60 // minutes
@@ -346,6 +347,7 @@ func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
 	defer t.Stop()
 	for tick := 0; ; tick++ {
 		srv.ReloadSigningKeys(ctx)
+		srv.FlushClientAuthAudits()
 		if err := srv.PruneAuthRequests(); err != nil {
 			fmt.Fprintln(io.Stderr, "hatchyard console: expired app sign-in requests could not be removed: "+err.Error())
 		}

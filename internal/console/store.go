@@ -683,6 +683,7 @@ CREATE TABLE oauth_access_tokens (
   account_id INTEGER NOT NULL, scope TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE INDEX oauth_access_account ON oauth_access_tokens(account_id);
 CREATE INDEX oauth_access_grant ON oauth_access_tokens(grant_id);
+CREATE INDEX oauth_codes_grant ON oauth_codes(grant_id);
 ALTER TABLE teams ADD COLUMN short_name TEXT;
 CREATE UNIQUE INDEX teams_short_name ON teams(short_name) WHERE short_name IS NOT NULL;
 `,

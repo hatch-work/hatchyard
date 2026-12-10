@@ -348,8 +348,11 @@ type Server struct {
 	onSecretCompare func()
 	// authorizeLimit caps GET /oauth/authorize per address (oauth_authorize.go).
 	authorizeLimit *rateLimit
-	// tokenCalls caps POST /api/oauth/token per address (oauth_token.go).
-	tokenCalls *rateLimit
+	// tokenFails counts failed client authentications at the token
+	// endpoint per address; clientAuthAudits caps their audit lines for all
+	// addresses together (oauth_limits.go).
+	tokenFails       *addrFails
+	clientAuthAudits *authAuditCap
 }
 
 // New checks the configuration and builds the server.
@@ -419,10 +422,11 @@ func New(cfg Config) (*Server, error) {
 		sweepDeadline:   healthSweepDeadline,
 		sentryIssuesURL: cfg.SentryIssuesURL,
 
-		devClients:     cfg.OIDCDevClients,
-		clientFails:    newClientLockout(),
-		authorizeLimit: newRateLimit(authorizePerMinute, time.Minute),
-		tokenCalls:     newRateLimit(tokenPerAddrPerMinute, time.Minute),
+		devClients:       cfg.OIDCDevClients,
+		clientFails:      newClientLockout(),
+		authorizeLimit:   newRateLimit(authorizePerMinute, time.Minute),
+		tokenFails:       newAddrFails(),
+		clientAuthAudits: &authAuditCap{},
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)

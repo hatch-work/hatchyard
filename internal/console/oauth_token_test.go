@@ -452,8 +452,9 @@ func TestAccessTokenNeverOutlivesMembership(t *testing.T) {
 	if expires != ts(end) || tb.ExpiresIn != 300 {
 		t.Errorf("expires %s in %d, want %s in 300", expires, tb.ExpiresIn, ts(end))
 	}
-	if c := e.idClaims(tb.IDToken); c["role"] != "contributor" {
-		t.Errorf("role %v", c["role"])
+	// The ID token ends with the membership too (M7).
+	if c := e.idClaims(tb.IDToken); c["role"] != "contributor" || c["exp"] != float64(end.Unix()) {
+		t.Errorf("role %v exp %v, want contributor %d", c["role"], c["exp"], end.Unix())
 	}
 }
 
@@ -489,7 +490,10 @@ func TestTeamClaimsAlwaysPresent(t *testing.T) {
 	}
 	// Without the scope there are no team keys, and without email or
 	// profile no email or name.
-	b, _ = json.Marshal(e.srv.userClaims(a, Membership{TeamID: 3, TeamName: "x", Role: RoleAdmin}, "openid"))
+	b, err = json.Marshal(e.srv.userClaims(a, Membership{TeamID: 3, TeamName: "x", Role: RoleAdmin}, "openid"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(b) != "{}" {
 		t.Errorf("openid only: %s", b)
 	}
@@ -503,24 +507,81 @@ func TestTokenStoreErrorIs500(t *testing.T) {
 	wantOAuthError(t, "closed store", rec, http.StatusInternalServerError, "server_error")
 }
 
-func TestTokenCallsLimitedPerAddress(t *testing.T) {
+// Hosted Hatch sends every call from one address: calls whose client
+// proved itself are never limited (ruling Task 5 I1).
+func TestManySuccessfulTokenCallsFromOneAddress(t *testing.T) {
 	e := newTokenEnv(t)
-	for i := range tokenPerAddrPerMinute {
-		if rec := e.postToken(url.Values{}, "", ""); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("call %d: %d", i+1, rec.Code)
+	for i := range 1000 {
+		rec := e.postToken(url.Values{"grant_type": {"password"}}, "hatch", e.secret)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("call %d: %d %s", i+1, rec.Code, rec.Body.String())
 		}
 	}
-	rec := e.postToken(codeForm(e.code()), "hatch", e.secret)
+	mustTokens(t, e.postToken(codeForm(e.code()), "hatch", e.secret))
+}
+
+func TestTokenFailuresLimitedPerAddress(t *testing.T) {
+	e := newTokenEnv(t)
+	for i := range tokenFailsPerAddr {
+		wantOAuthError(t, "failure "+strconv.Itoa(i+1), e.postToken(url.Values{}, "hatch", "wrong"), http.StatusUnauthorized, "invalid_client")
+	}
+	rec := e.postToken(url.Values{}, "hatch", "wrong")
 	wantOAuthError(t, "over the limit", rec, http.StatusTooManyRequests, "temporarily_unavailable")
 	if rec.Header().Get("Retry-After") == "" {
 		t.Error("no Retry-After")
 	}
+	wantOAuthError(t, "no credentials over the limit", e.postToken(url.Values{}, "", ""), http.StatusTooManyRequests, "temporarily_unavailable")
+	// The right secret from the same address still gets in.
+	mustTokens(t, e.postToken(codeForm(e.code()), "hatch", e.secret))
 	// Another address is not held back, and a minute later this one is not.
-	code := e.code()
-	mustTokens(t, e.postTokenFrom("198.51.100.21", "application/x-www-form-urlencoded", codeForm(code).Encode(), "hatch", e.secret))
+	wantOAuthError(t, "another address", e.postTokenFrom("198.51.100.21", "application/x-www-form-urlencoded", "", "hatch", "wrong"), http.StatusUnauthorized, "invalid_client")
+	e.clock.Advance(tokenFailWindow)
+	wantOAuthError(t, "a minute later", e.postToken(url.Values{}, "", ""), http.StatusUnauthorized, "invalid_client")
+}
+
+// Failures from many addresses write at most 60 audit lines a minute and
+// one summary line for the rest, and raise the problem once (M2).
+func TestClientAuthAuditCappedAcrossAddresses(t *testing.T) {
+	e := newTokenEnv(t)
+	const addrs = 500
+	for i := range addrs {
+		addr := "198.51." + strconv.Itoa(100+i/250) + "." + strconv.Itoa(i%250)
+		wantOAuthError(t, addr, e.postTokenFrom(addr, "application/x-www-form-urlencoded", "", "hatch", "wrong"), http.StatusUnauthorized, "invalid_client")
+	}
+	if n := e.audited(t, "oauth_client_auth_failed"); n != clientAuthAuditsPerMinute {
+		t.Errorf("%d failure lines in the first minute, want %d", n, clientAuthAuditsPerMinute)
+	}
+	const problem = "wrong client secrets are arriving faster than the audit log records them"
+	if n := strings.Count(e.log.String(), problem); n != 1 {
+		t.Errorf("the problem was raised %d times, want once", n)
+	}
 	e.clock.Advance(time.Minute)
-	if rec := e.postToken(url.Values{}, "", ""); rec.Code != http.StatusUnauthorized {
-		t.Errorf("a minute later: %d", rec.Code)
+	e.srv.FlushClientAuthAudits()
+	e.srv.FlushClientAuthAudits() // a second flush writes nothing more
+	var detail string
+	var rows int
+	if err := e.store.db.QueryRow(`SELECT count(*), max(detail) FROM audit WHERE action = 'oauth_client_auth_failed_unrecorded'`).Scan(&rows, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if want := strconv.Itoa(addrs-clientAuthAuditsPerMinute) + " more failed client sign-ins not recorded"; rows != 1 || detail != want {
+		t.Errorf("summary: %d rows, %q; want 1, %q", rows, detail, want)
+	}
+	// The next minute records again; the summary also comes with the next
+	// failure when no flush ran.
+	wantOAuthError(t, "next minute", e.postTokenFrom("203.0.113.1", "application/x-www-form-urlencoded", "", "hatch", "wrong"), http.StatusUnauthorized, "invalid_client")
+	if n := e.audited(t, "oauth_client_auth_failed"); n != clientAuthAuditsPerMinute+1 {
+		t.Errorf("%d failure lines, want %d", n, clientAuthAuditsPerMinute+1)
+	}
+	for i := range clientAuthAuditsPerMinute + 5 {
+		e.postTokenFrom("203.0.113."+strconv.Itoa(10+i), "application/x-www-form-urlencoded", "", "hatch", "wrong")
+	}
+	e.clock.Advance(time.Minute)
+	e.postTokenFrom("203.0.113.250", "application/x-www-form-urlencoded", "", "hatch", "wrong")
+	if n := e.audited(t, "oauth_client_auth_failed_unrecorded"); n != 2 {
+		t.Errorf("%d summary lines, want 2", n)
+	}
+	if n := strings.Count(e.log.String(), problem); n != 1 {
+		t.Errorf("the problem was raised %d times in one episode, want once", n)
 	}
 }
 

@@ -44,7 +44,9 @@ func (d grantDenied) Error() string { return "the grant was refused: " + d.Reaso
 //     every token it gave (RFC 9700), which also ends the first exchange's
 //     tokens;
 //   - expired, or another client's: "expired" or "client", and nothing
-//     changes (the rightful client may still use it until it expires);
+//     changes (the rightful client may still use it until it expires).
+//     A used code is reuse whichever client presents it: a used code in
+//     another client's hands has leaked, so its grant is revoked;
 //   - otherwise the code is used up now, and a wrong redirect address, a
 //     PKCE verifier pkceOK refuses, a revoked grant, or an account that is
 //     off or no longer a member is a denial that revokes the grant.

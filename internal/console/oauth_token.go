@@ -17,12 +17,6 @@ import (
 // that never say which check failed.
 
 const (
-	// tokenPerAddrPerMinute is how many token calls one address may make in
-	// a minute, counted before the client is checked, so one address cannot
-	// make the console look up clients and write audit lines without end.
-	// Hosted Hatch sends every user's calls from its own address, so this is
-	// far above what it needs; there is no per-client cap (ruling S2).
-	tokenPerAddrPerMinute = 600
 	// accessPrefix and refreshPrefix start the two kinds of token, so a
 	// leaked one is recognised for what it is.
 	accessPrefix  = "hya_"
@@ -45,13 +39,20 @@ func (s *Server) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Pragma", "no-cache")
-	if !s.tokenCalls.take(clientIP(r, s.proxyHops), s.now()) {
-		h.Set("Retry-After", "60")
-		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable")
-		return
-	}
+	// Only failed client authentications count against the address (ruling
+	// Task 5 I1); there is no cap on calls whose client proved itself.
+	ip, at := clientIP(r, s.proxyHops), s.now()
+	reserved := s.tokenFails.reserve(ip, at)
 	client, err := s.authenticateClient(r)
+	if reserved && !errors.Is(err, errClientAuth) {
+		s.tokenFails.release(ip, at)
+	}
 	if errors.Is(err, errClientAuth) {
+		if !reserved {
+			h.Set("Retry-After", "60")
+			writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable")
+			return
+		}
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_client")
 		return
 	}

@@ -404,9 +404,9 @@ func (s *Server) authenticateClient(r *http.Request) (OAuthClient, error) {
 	if locked {
 		return OAuthClient{}, errClientLocked
 	}
-	s.audit(0, "oauth_client_auth_failed", shown)
+	s.auditClientFailure(r.Context(), "oauth_client_auth_failed", shown)
 	if s.clientFails.fail(key, now) {
-		s.audit(0, "oauth_client_locked_out", shown+" locked out from "+ip)
+		s.auditClientFailure(r.Context(), "oauth_client_locked_out", shown+" locked out from "+ip)
 		s.log.ErrorContext(r.Context(), fmt.Sprintf("a sign-in client is locked out from one address for 15 minutes after %d wrong client secrets", clientFailLimit),
 			"client", shown, "address", ip)
 	}
