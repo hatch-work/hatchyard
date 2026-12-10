@@ -52,7 +52,10 @@ type fakeGateway struct {
 	slow time.Duration
 	// down, when set under mu, is the status every answer has, as from a
 	// proxy in front of a gateway that is not up.
-	down       int
+	down int
+	// noAppsAPI, when set under mu, answers 404 for the apps list, like a
+	// gateway from before apps.
+	noAppsAPI  bool
 	keyRefuse  string // when set, POST /api/keys answers 400 with this
 	revoked    []string
 	revokeFail bool  // DELETE /api/keys answers 502
@@ -382,8 +385,12 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 	}))
 	mux.HandleFunc("GET /api/apps", readable(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
-		out := append([]gateway.App{}, g.apps...)
+		out, old := append([]gateway.App{}, g.apps...), g.noAppsAPI
 		g.mu.Unlock()
+		if old {
+			http.NotFound(w, r)
+			return
+		}
 		writeJSON(w, out)
 	}))
 	mux.HandleFunc("GET /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {

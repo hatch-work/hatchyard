@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 // wsApps is how many apps Your apps lists; the rest are a link away.
@@ -181,7 +182,13 @@ func (s *Server) inputItems(r *http.Request, in *Install, tiles []appTile, reach
 		if t.State != shownNeedsInput {
 			continue
 		}
-		out = append(out, inputItem{Todo: t.Todo + " (" + t.Name + ")", Why: t.Why, Href: t.Href + "#setup", Button: "Finish setup"})
+		it := inputItem{Todo: t.Todo + " (" + t.Name + ")", Why: t.Why}
+		// An app with no page of its own (an id the console cannot link)
+		// gets no button.
+		if t.Href != "" {
+			it.Href, it.Button = t.Href+"#setup", "Finish setup"
+		}
+		out = append(out, it)
 	}
 	if reach != nil && reach.NeedsInput {
 		out = append(out, inputItem{Todo: reach.Text, Href: "/installs/" + in.ID + "/edit", Button: "Open settings"})
@@ -227,8 +234,15 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		keys, errK = c.ListKeys(ctx)
 	})
 	wg.Wait()
-	if errA != nil || errK != nil {
+	// A gateway from before the apps API answers 404 for them: its apps
+	// are not known, which is no problem of its own to tell anyone about.
+	// The 404 still says what is wrong when the keys could not be read
+	// either.
+	switch {
+	case errK != nil:
 		p.Reach = s.reachNoteOf(r, in, errA, errK)
+	case errA != nil && client.StatusCode(errA) != http.StatusNotFound:
+		p.Reach = s.reachNoteOf(r, in, errA)
 	}
 	if errK == nil {
 		ws.KeysRead = true

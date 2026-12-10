@@ -158,6 +158,9 @@ func TestOverviewUnreachableIsCalm(t *testing.T) {
 	if !strings.Contains(between(body, `id="h-health"`, "</section>"), "Not known right now") {
 		t.Error("App health does not say it is not known right now")
 	}
+	if input := between(body, `id="input"`, "</section>"); !strings.Contains(input, "Not known right now") || strings.Contains(input, "Nothing needs your input") {
+		t.Errorf("Needs your input claims to know: %s", input)
+	}
 	makeSiteAdmin(t, f.e, "dev@example.test")
 	if body := f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String(); !strings.Contains(body, "For site admins:") {
 		t.Error("a site admin does not see what went wrong")
@@ -175,4 +178,53 @@ func TestOverviewUnreachableIsCalm(t *testing.T) {
 		t.Errorf("Needs your input lacks the refused key: %s", input)
 	}
 	assertCustomerPage(t, "overview", body, "Not known right now")
+}
+
+// A gateway from before the apps API answers 404 for its apps: they are
+// not known, and nobody is told of a problem; the keys still show.
+func TestOverviewOldGatewayHasNoAppsAPI(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.keys = []gateway.Key{{Name: "anas-laptop", Grants: []string{"apps:read"}}}
+	f.g.mu.Lock()
+	f.g.noAppsAPI = true
+	f.g.mu.Unlock()
+	makeSiteAdmin(t, f.e, "dev@example.test")
+	body := f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
+	if !strings.Contains(between(body, `id="h-yours"`, "</section>"), "Not known right now") {
+		t.Error("Your apps does not say it is not known right now")
+	}
+	for _, bad := range []string{settingUpProblem, "For site admins:", "answers as a gateway"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("an old gateway's overview says %q", bad)
+		}
+	}
+	if !strings.Contains(body, `<span class="st st-run keys">`) || !strings.Contains(body, "1 API key active") {
+		t.Error("the key count is missing or not green")
+	}
+	// With no keys the status has no green state.
+	f.g.keys = nil
+	body = f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
+	if !strings.Contains(body, `<span class="st keys">No API keys yet</span>`) {
+		t.Errorf("no keys: %s", between(body, `class="go"`, "</div>"))
+	}
+}
+
+// A running app with no address shown and no way to open it has no Open
+// at all, rather than one "available when setup is done"; an app whose
+// id cannot be linked gets no Finish setup button.
+func TestOverviewOpenAndSetupEdges(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.apps = []gateway.App{
+		{ID: hex32("1"), Name: "crm", Recipe: "twenty", State: "running"},
+		{ID: "not-an-id", Name: "odd", Recipe: "ghost", State: "needs-setup", Message: "Make the owner."},
+	}
+	body := f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
+	crm := regexp.MustCompile(`(?s)<tr[^>]*data-key="` + hex32("1") + `".*?</tr>`).FindString(body)
+	if crm == "" || strings.Contains(crm, "aria-disabled") || strings.Contains(crm, "setup is done") || strings.Contains(crm, ">Open<") {
+		t.Errorf("the running app without an address: %s", crm)
+	}
+	input := between(body, `id="input"`, "</section>")
+	if !strings.Contains(input, "Finish setup: Make the owner (odd)") || strings.Contains(input, `href="#setup"`) || strings.Contains(input, "btn") {
+		t.Errorf("the unlinkable app's item: %s", input)
+	}
 }
