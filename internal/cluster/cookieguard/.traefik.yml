@@ -1,0 +1,8 @@
+displayName: Hatchyard cookie guard
+type: middleware
+import: github.com/hatch-work/cookieguard
+summary: Drops Set-Cookie headers that would set a cookie for every workspace under the shared parent domain.
+testData:
+  zone: example.com
+  domains:
+    - acme.example.com

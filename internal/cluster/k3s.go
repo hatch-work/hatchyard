@@ -338,6 +338,12 @@ type traefikValues struct {
 	// Env is set only with wildcard certificates on: the DNS provider's
 	// token, as a reference to its Secret.
 	Env []corev1.EnvVar `json:"env,omitempty"`
+	// The cookie guard (cookieguard.go), set only when the server has a
+	// zone: the plugin's mount, its static settings and the entry points'
+	// middleware, and its hash on the pods.
+	Volumes             []traefikVolume          `json:"volumes,omitempty"`
+	AdditionalArguments []string                 `json:"additionalArguments,omitempty"`
+	Deployment          *traefikDeploymentValues `json:"deployment,omitempty"`
 }
 
 // traefikMetrics turns on Traefik's request counts per service, on its
@@ -443,8 +449,9 @@ type helmChartConfigValues struct {
 // (sleeping apps). With dns (wildcard certificates on) it also defines the
 // letsencrypt-dns resolver, which gets wildcard certificates over DNS-01,
 // and gives Traefik the provider's token from its Secret. Only the
-// Secret's name is in these settings, never the token.
-func TraefikACME(email string, dns *DNSChallenge) ([]byte, error) {
+// Secret's name is in these settings, never the token. With guard it also
+// runs the cookie guard on every route (cookieguard.go).
+func TraefikACME(email string, dns *DNSChallenge, guard *CookieGuard) ([]byte, error) {
 	if err := config.ValidateEmail(email); err != nil {
 		return nil, err
 	}
@@ -477,6 +484,9 @@ func TraefikACME(email string, dns *DNSChallenge) ([]byte, error) {
 		values.CertificatesResolvers[ingress.WildcardResolver] = dnsResolver(email, dns.Provider)
 		values.Env = []corev1.EnvVar{env}
 	}
+	if guard != nil {
+		addCookieGuard(&values)
+	}
 	return traefikHelmChartConfig(values)
 }
 
@@ -493,11 +503,15 @@ const customTraefikNote = "Note: Traefik already had custom settings on this mac
 // With dns, the token is saved in its Secret first, so Traefik finds it
 // when it restarts; when only the token changed, Traefik is restarted to
 // read it. Without dns, a token Secret left from before is removed.
-func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChallenge, log func(string)) error {
+//
+// With guard, the cookie guard's ConfigMap and Middleware are applied
+// before the settings that name them. Without it, ones left from before
+// are removed once Traefik has restarted without them.
+func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChallenge, guard *CookieGuard, log func(string)) error {
 	if log == nil {
 		log = func(string) {}
 	}
-	data, err := TraefikACME(email, dns)
+	data, err := TraefikACME(email, dns, guard)
 	if err != nil {
 		return err
 	}
@@ -522,6 +536,11 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	if managedByOthers(live) {
 		log(customTraefikNote)
 	}
+	if guard != nil {
+		if err := k.applyCookieGuard(ctx, guard, log); err != nil {
+			return err
+		}
+	}
 	if sameValues(live, u) {
 		// Already in effect: applying again restarts nothing. A run that was
 		// cut off mid-restart may have left Traefik unsettled, so wait that
@@ -536,14 +555,20 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		}
 		if !tokenChanged {
 			log("HTTPS settings in Traefik are unchanged.")
-			return k.waitTraefikSettled(ctx, log)
+			if err := k.waitTraefikSettled(ctx, log); err != nil {
+				return err
+			}
+			return k.cookieGuardDone(ctx, guard)
 		}
 		before := k.traefikGeneration(ctx)
 		if err := k.restartTraefik(ctx); err != nil {
 			return err
 		}
 		log("Waiting for Traefik to restart with the new DNS token…")
-		return k.waitTraefikRollout(ctx, before)
+		if err := k.waitTraefikRollout(ctx, before); err != nil {
+			return err
+		}
+		return k.cookieGuardDone(ctx, guard)
 	}
 	before := k.traefikGeneration(ctx)
 	if err := k.applySystemObject(ctx, u); err != nil {
@@ -558,7 +583,19 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	// Encrypt for certificates before traffic reaches it. Nothing that
 	// needs a certificate may be created until the restart is over.
 	log("Waiting for Traefik to restart with the new settings…")
-	return k.waitTraefikRollout(ctx, before)
+	if err := k.waitTraefikRollout(ctx, before); err != nil {
+		return err
+	}
+	return k.cookieGuardDone(ctx, guard)
+}
+
+// cookieGuardDone removes the cookie guard's objects when Traefik runs
+// without it, now that it has restarted with settings that do not name it.
+func (k *Kube) cookieGuardDone(ctx context.Context, guard *CookieGuard) error {
+	if guard != nil {
+		return nil
+	}
+	return k.dropCookieGuard(ctx)
 }
 
 const (

@@ -228,7 +228,7 @@ var installDeps = struct {
 	gatewaySentryDSN func(ctx context.Context, k *cluster.Kube) (string, error)
 	waitHealthy      func(ctx context.Context, url string, timeout time.Duration) error
 	// applyTraefikACME refreshes Traefik's certificate settings on k3s.
-	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error
+	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, log func(string)) error
 	// applyTraefikIPMode keeps k3s's Traefik off ports 80 and 443 (IP mode).
 	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
 	// checkLoopback is cluster.CheckLoopbackGuard (IP mode, listen local).

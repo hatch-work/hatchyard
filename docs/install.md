@@ -801,6 +801,47 @@ Secret. Delete the token in DigitalOcean too.
 `hatchyard move` keeps wildcard certificates on for the new domain, so the
 token must reach that domain as well.
 
+### Cookies for the parent domain
+
+When a server's domain has a parent shared with other servers, such as
+`acme.example.com` under `example.com`, a browser lets a page at
+`blog.acme.example.com` set a cookie with `Domain=example.com`. The browser
+then sends that cookie to every site under `example.com`, including other
+people's apps. A bad app could use this to plant a cookie, such as a fake
+login session, on someone else's app.
+
+So Traefik drops such cookies on their way out. A `Set-Cookie` header is
+removed from a response when its `Domain` is:
+
+- the parent domain (`example.com`) or a parent of it (`com`);
+- another name under the parent that is not this server's domain or under it,
+  such as `bank.example.com`;
+- on an app's own domain (one not under the parent), a name that is not that
+  domain or a parent of it, which browsers refuse anyway.
+
+Cookies with no `Domain` (the usual kind), cookies for this server's domain
+or a name under it, and every other header pass unchanged.
+
+This is a small Traefik plugin that is part of the `hatchyard` program; it is
+not downloaded from anywhere. `hatchyard up`, `upgrade` and `move` set it up:
+a ConfigMap `traefik-cookieguard` and a Middleware `cookieguard` in
+`kube-system`, which Traefik's `web` and `websecure` entry points run for
+every route. Running them again changes nothing. It is not set up in IP mode,
+for a domain of two labels such as `example.com` (its parent is a top-level
+domain, which browsers already refuse), or for an sslip.io name. On your own
+domain, such as `hatch.example.org`, it also stops apps from setting cookies
+for `example.org`.
+
+Its limits:
+
+- A page's JavaScript can still set such a cookie with `document.cookie`
+  (though not an `HttpOnly` one), and WebSocket handshakes pass through
+  unchanged.
+- The real fix is the [Public Suffix List](https://publicsuffix.org/). Once
+  the parent domain is on it, browsers treat each server's domain as a site of
+  its own and refuse cookies for the parent, from any source. See
+  [Apply to the Public Suffix List](workspace-names.md#6-apply-to-the-public-suffix-list).
+
 ## Move a server to a new domain
 
 A server installed with one domain (for example an sslip.io name such as

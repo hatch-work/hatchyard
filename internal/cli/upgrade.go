@@ -456,7 +456,7 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 	case ipMode:
 	case onK3s:
-		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, log); err != nil {
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, cluster.CookieGuardFor(false, env.cfg.Domain, env.cfg.MovingFrom), log); err != nil {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}

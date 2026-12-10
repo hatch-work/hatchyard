@@ -143,6 +143,8 @@ type fakeInstall struct {
 	traefikMail []string
 	// traefikDNS is the DNS-01 setting of each Traefik apply (nil: off).
 	traefikDNS []*cluster.DNSChallenge
+	// traefikGuard is the cookie guard of each Traefik apply (nil: none).
+	traefikGuard []*cluster.CookieGuard
 	// traefikIP counts IP-mode Traefik applies.
 	traefikIP  int
 	traefikErr error
@@ -179,10 +181,11 @@ func installFakes(t *testing.T) *fakeInstall {
 		return f.ensureKey, f.created, f.ensureErr
 	}
 	installDeps.gatewaySentryDSN = func(ctx context.Context, k *cluster.Kube) (string, error) { return "", nil }
-	installDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error {
+	installDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, log func(string)) error {
 		f.order = append(f.order, "traefik")
 		f.traefikMail = append(f.traefikMail, email)
 		f.traefikDNS = append(f.traefikDNS, dns)
+		f.traefikGuard = append(f.traefikGuard, guard)
 		return f.traefikErr
 	}
 	installDeps.applyTraefikIPMode = func(ctx context.Context, k *cluster.Kube, log func(string)) error {

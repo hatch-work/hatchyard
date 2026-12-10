@@ -38,7 +38,7 @@ const gatewayHealthTimeout = 10 * time.Minute
 var upDeps = struct {
 	connect          func(kubeconfig string) (*cluster.Kube, string, error)
 	ensureK3s        func(ctx context.Context, log func(string)) (string, error)
-	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error
+	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, log func(string)) error
 	// applyTraefikIPMode keeps k3s's Traefik off ports 80 and 443 (IP mode).
 	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
 	// checkLoopback checks that other machines cannot reach this
@@ -332,7 +332,7 @@ func runUp(args []string, io IO) int {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
 	case onK3s:
-		if err := upDeps.applyTraefikACME(ctx, kube, *email, dns, log); err != nil {
+		if err := upDeps.applyTraefikACME(ctx, kube, *email, dns, cluster.CookieGuardFor(false, *domain, ""), log); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
 	}

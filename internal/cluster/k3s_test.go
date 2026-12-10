@@ -49,7 +49,7 @@ func dig(t *testing.T, m map[string]any, path ...string) any {
 }
 
 func TestTraefikACMEIsStructured(t *testing.T) {
-	out, err := TraefikACME("a@b.com", nil)
+	out, err := TraefikACME("a@b.com", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestTraefikACMEIsStructured(t *testing.T) {
 
 func TestTraefikACMERejectsBadEmail(t *testing.T) {
 	for _, e := range []string{"", "not-an-email", "a@b.com\n  storage: /tmp/x", "Me <a@b.com>"} {
-		if _, err := TraefikACME(e, nil); err == nil {
+		if _, err := TraefikACME(e, nil, nil); err == nil {
 			t.Errorf("TraefikACME(%q) gave no error", e)
 		}
 	}
@@ -519,7 +519,7 @@ func traefikHarness(t *testing.T, withKind bool) *harness {
 func TestApplyTraefikACME(t *testing.T) {
 	h := traefikHarness(t, true)
 	var logs []string
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(s string) { logs = append(logs, s) }); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
 	for _, l := range logs {
@@ -546,7 +546,7 @@ func TestApplyTraefikACME(t *testing.T) {
 
 func TestApplyTraefikACMEBadEmail(t *testing.T) {
 	h := traefikHarness(t, true)
-	if err := ApplyTraefikACME(context.Background(), h.kube, "nope", nil, func(string) {}); err == nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "nope", nil, nil, func(string) {}); err == nil {
 		t.Fatal("no error")
 	}
 	if len(h.applies()) != 0 {
@@ -559,7 +559,7 @@ func TestApplyTraefikACMENotK3s(t *testing.T) {
 	h.kube.poll = time.Millisecond
 	h.kube.kindWait = 5 * time.Millisecond
 	var logs []string
-	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(s string) { logs = append(logs, s) })
+	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(s string) { logs = append(logs, s) })
 	if err == nil || !strings.Contains(err.Error(), "k3s") {
 		t.Fatalf("err = %v", err)
 	}
@@ -607,7 +607,7 @@ func TestApplyTraefikACMENotesCustomSettings(t *testing.T) {
 			h := traefikHarness(t, true)
 			existingTraefikConfig(h, c.err, c.managers...)
 			var logs []string
-			if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(s string) { logs = append(logs, s) }); err != nil {
+			if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(s string) { logs = append(logs, s) }); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.applies()) != 1 {
@@ -650,7 +650,7 @@ func TestApplyTraefikACMEWaitsForK3sHelmKind(t *testing.T) {
 	m := &lateMapper{DefaultRESTMapper: testMapper().(*meta.DefaultRESTMapper), missesLeft: 3}
 	h.kube.mapper = m
 	h.kube.poll = time.Millisecond
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(string) {}); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(string) {}); err != nil {
 		t.Fatalf("a k3s whose Helm kinds arrive a moment late: %v", err)
 	}
 	if m.resets < 3 {
@@ -714,7 +714,7 @@ func TestApplyTraefikACMEWaitsForTraefikRestart(t *testing.T) {
 		traefikDeployment(2, 2, 1, 1, 1), // settled
 	)
 	var logs []string
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(s string) { logs = append(logs, s) }); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(n); got < 5 {
@@ -730,7 +730,7 @@ func TestApplyTraefikACMEWaitsForTraefikRestart(t *testing.T) {
 
 func TestApplyTraefikACMESkipsWaitWhenUnchanged(t *testing.T) {
 	h := traefikHarness(t, true)
-	data, err := TraefikACME("a@b.com", nil)
+	data, err := TraefikACME("a@b.com", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +741,7 @@ func TestApplyTraefikACMESkipsWaitWhenUnchanged(t *testing.T) {
 	existingTraefikValues(h, obj["spec"].(map[string]any)["valuesContent"].(string))
 	n := traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
 	var logs []string
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(s string) { logs = append(logs, s) }); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(n); got != 1 {
@@ -755,7 +755,7 @@ func TestApplyTraefikACMESkipsWaitWhenUnchanged(t *testing.T) {
 func TestApplyTraefikACMERolloutTimeout(t *testing.T) {
 	h := traefikHarness(t, true)
 	traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1), traefikDeployment(2, 2, 2, 1, 1))
-	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(string) {})
+	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "rollout status") {
 		t.Fatalf("err = %v", err)
 	}
@@ -766,7 +766,7 @@ func TestApplyTraefikACMENoRestartHappens(t *testing.T) {
 	// rendered the same): carry on after restartWait, without an error.
 	h := traefikHarness(t, true)
 	traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(string) {}); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -775,7 +775,7 @@ func TestApplyTraefikACMENoRestartHappens(t *testing.T) {
 // would apply for a@b.com.
 func sameTraefikValues(t *testing.T, h *harness) {
 	t.Helper()
-	data, err := TraefikACME("a@b.com", nil)
+	data, err := TraefikACME("a@b.com", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -795,7 +795,7 @@ func TestApplyTraefikACMESameValuesWaitsForUnsettledRollout(t *testing.T) {
 		traefikDeployment(2, 2, 2, 1, 1), // new pod up, old pod still there
 		traefikDeployment(2, 2, 1, 1, 1), // settled
 	)
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(string) {}); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(n); got < 2 {
@@ -810,7 +810,7 @@ func TestApplyTraefikACMESameValuesSettledReturnsAtOnce(t *testing.T) {
 	h := traefikHarness(t, true)
 	sameTraefikValues(t, h)
 	n := traefikRestarts(h, traefikDeployment(1, 1, 1, 1, 1))
-	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, func(string) {}); err != nil {
+	if err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", nil, nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(n); got != 1 {

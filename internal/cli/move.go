@@ -401,7 +401,7 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 
 	// 3. Certificates and the gateway.
 	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
-		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, log); err != nil {
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, cluster.CookieGuardFor(false, env.cfg.Domain, env.cfg.MovingFrom), log); err != nil {
 			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
 		}
 	}

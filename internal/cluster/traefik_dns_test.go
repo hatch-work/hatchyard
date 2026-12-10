@@ -55,7 +55,7 @@ func keysOf(m any) []string {
 // Off: exactly the settings Hatchyard wrote before DNS-01 existed. One
 // resolver, HTTP-01, no environment.
 func TestTraefikACMEWithoutDNSIsUnchanged(t *testing.T) {
-	out, err := TraefikACME("a@b.com", nil)
+	out, err := TraefikACME("a@b.com", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestTraefikACMEWithoutDNSIsUnchanged(t *testing.T) {
 }
 
 func TestTraefikACMEWithDNS(t *testing.T) {
-	out, err := TraefikACME("a@b.com", testDNS())
+	out, err := TraefikACME("a@b.com", testDNS(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestTraefikACMEWithDNS(t *testing.T) {
 }
 
 func TestTraefikACMERejectsUnknownProvider(t *testing.T) {
-	if _, err := TraefikACME("a@b.com", &DNSChallenge{Provider: "elsewhere", Token: "x"}); err == nil {
+	if _, err := TraefikACME("a@b.com", &DNSChallenge{Provider: "elsewhere", Token: "x"}, nil); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -262,7 +262,7 @@ func TestApplyTraefikACMEWithDNS(t *testing.T) {
 	h := dnsHarness(t)
 	ctx := context.Background()
 	var logs []string
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(s string) { logs = append(logs, s) }); err != nil {
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), nil, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
 	s, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{})
@@ -308,7 +308,7 @@ func TestApplyTraefikACMENewTokenRestartsTraefik(t *testing.T) {
 	}
 	h := dnsHarness(t, old)
 	ctx := context.Background()
-	want, err := TraefikACME("a@b.com", testDNS())
+	want, err := TraefikACME("a@b.com", testDNS(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestApplyTraefikACMENewTokenRestartsTraefik(t *testing.T) {
 		t.Fatal(err)
 	}
 	existingTraefikValues(h, dig(t, obj, "spec", "valuesContent").(string))
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(string) {}); err != nil {
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{})
@@ -334,7 +334,7 @@ func TestApplyTraefikACMENewTokenRestartsTraefik(t *testing.T) {
 	if _, err := h.typed.AppsV1().Deployments("kube-system").Update(ctx, d, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(string) {}); err != nil {
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	d, _ = h.typed.AppsV1().Deployments("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
@@ -350,7 +350,7 @@ func TestApplyTraefikACMEKeepsForeignSecret(t *testing.T) {
 		Data:       map[string][]byte{"token": []byte("theirs")},
 	}
 	h := dnsHarness(t, foreign)
-	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", testDNS(), func(string) {})
+	err := ApplyTraefikACME(context.Background(), h.kube, "a@b.com", testDNS(), nil, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "did not make it") {
 		t.Fatalf("err = %v", err)
 	}
@@ -367,7 +367,7 @@ func TestApplyTraefikACMEOffRemovesToken(t *testing.T) {
 	}
 	h := dnsHarness(t, ours)
 	ctx := context.Background()
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", nil, func(string) {}); err != nil {
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", nil, nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{}); err == nil {
@@ -377,7 +377,7 @@ func TestApplyTraefikACMEOffRemovesToken(t *testing.T) {
 	foreign := ours.DeepCopy()
 	foreign.Labels = nil
 	h = dnsHarness(t, foreign)
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", nil, func(string) {}); err != nil {
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", nil, nil, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{}); err != nil {
