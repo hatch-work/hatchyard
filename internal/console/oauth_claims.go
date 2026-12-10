@@ -1,0 +1,70 @@
+package console
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/oidc"
+)
+
+// The claims an app gets about a person (spec §4.2), in the ID token and,
+// later, from userinfo.
+
+// idTokenLife is how long an ID token is valid.
+const idTokenLife = 15 * time.Minute
+
+// userClaims are a's claims for the granted scope, with m its membership
+// (the zero Membership when it is in no team):
+//
+//   - email: email, and email_verified, always false until email
+//     confirmation is built;
+//   - profile: name, the email for now;
+//   - hatchyard:team: team_id, team_name, team_short_name and role, each
+//     an explicit null when there is no team (Hatch suspends access only
+//     on an explicit null), and site_admin, always true or false.
+func (s *Server) userClaims(a Account, m Membership, scope string) oidc.UserClaims {
+	granted := strings.Fields(scope)
+	var u oidc.UserClaims
+	if slices.Contains(granted, "email") {
+		verified := false
+		u.Email, u.EmailVerified = a.Email, &verified
+	}
+	if slices.Contains(granted, "profile") {
+		u.Name = a.Email
+	}
+	if slices.Contains(granted, "hatchyard:team") {
+		tc := &oidc.TeamClaims{SiteAdmin: a.Admin}
+		if m.TeamID != 0 {
+			id, name, role := strconv.FormatInt(m.TeamID, 10), m.TeamName, string(m.Role)
+			tc.TeamID, tc.TeamName, tc.Role = &id, &name, &role
+			if m.TeamShortName != "" {
+				short := m.TeamShortName
+				tc.TeamShortName = &short
+			}
+		}
+		u.TeamClaims = tc
+	}
+	return u
+}
+
+// idToken is a signed ID token for clientID about a, issued now: sub is
+// the account id, auth_time when the person signed in to the console, the
+// nonce echoed when the request had one, and a's claims for g's scope.
+// It fails with oidckeys.ErrCompromised while the signing key is being
+// replaced.
+func (s *Server) idToken(g grant, a Account, m Membership, clientID, nonce string, now time.Time) (string, error) {
+	c := oidc.IDClaims{
+		Issuer:          s.publicURL,
+		Subject:         strconv.FormatInt(a.ID, 10),
+		Audience:        clientID,
+		AuthorizedParty: clientID,
+		Expiry:          now.Add(idTokenLife).Unix(),
+		IssuedAt:        now.Unix(),
+		AuthTime:        g.AuthTime.Unix(),
+		Nonce:           nonce,
+		UserClaims:      s.userClaims(a, m, g.Scope),
+	}
+	return s.keys.Sign(c)
+}

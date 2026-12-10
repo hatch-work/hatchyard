@@ -47,6 +47,11 @@ import (
 //   - app sign-in codes, by every code_hash in oauth_codes: allowed only in
 //     the Location header of the one GET /oauth/continue or
 //     /oauth/authorize (prompt=none) that issued the code, never in a body
+//   - app access and refresh tokens (hya_…, hyr_…), by every token_hash in
+//     oauth_access_tokens and oauth_refresh_tokens: allowed only in the
+//     body of the one POST /api/oauth/token answer that issued them, never
+//     in a header; and every sealed grace pair in oauth_refresh_tokens, in
+//     any common encoding
 //   - the setup token and session ids again by hash: every 43-character
 //     token-shaped run in a body is hashed and compared with the stored
 //     hashes, so a token is caught even if no test ever posts it
@@ -105,6 +110,8 @@ type scanner struct {
 	authzIdx    substrIndex     // authzValues, indexed for check
 	codeHashes  map[string]bool // hashes of app sign-in codes
 	codeSeen    map[string]int  // code hash -> Location headers showing it
+	appTokens   map[string]bool // hashes of app access and refresh tokens
+	appSeen     map[string]int  // app token hash -> bodies showing it
 	problems    []string
 	responses   int
 }
@@ -120,6 +127,8 @@ func newScanner() *scanner {
 		authzValues: map[string]bool{},
 		codeHashes:  map[string]bool{},
 		codeSeen:    map[string]int{},
+		appTokens:   map[string]bool{},
+		appSeen:     map[string]int{},
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
 		inviteHash:  map[string]bool{},
@@ -358,6 +367,18 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
+	// App tokens are deleted when their grant is revoked; the scanner keeps
+	// every hash it has seen.
+	var appTokens []string
+	if rows, err := db.Query(`SELECT token_hash FROM oauth_access_tokens UNION ALL SELECT token_hash FROM oauth_refresh_tokens`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				appTokens = append(appTokens, h)
+			}
+		}
+		rows.Close()
+	}
 	if rows, err := db.Query(`SELECT token_hash FROM orders WHERE token_hash IS NOT NULL`); err == nil {
 		for rows.Next() {
 			var h string
@@ -434,9 +455,11 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
-	// The overview's sealed read-only keys, and the OpenID provider's
-	// sealed signing keys.
-	for _, q := range []string{`SELECT sealed_key FROM overview_keys`, `SELECT sealed_op FROM overview_revokes`, `SELECT sealed_private FROM oauth_keys`} {
+	// The overview's sealed read-only keys, the OpenID provider's sealed
+	// signing keys, and the sealed token pairs kept for a refresh's grace
+	// window.
+	for _, q := range []string{`SELECT sealed_key FROM overview_keys`, `SELECT sealed_op FROM overview_revokes`, `SELECT sealed_private FROM oauth_keys`,
+		`SELECT grace_sealed FROM oauth_refresh_tokens WHERE grace_sealed IS NOT NULL`} {
 		rows, err := db.Query(q)
 		if err != nil {
 			continue
@@ -476,6 +499,9 @@ func (sc *scanner) noteStore(s *Server) {
 	for _, h := range codes {
 		sc.codeHashes[h] = true
 	}
+	for _, h := range appTokens {
+		sc.appTokens[h] = true
+	}
 	for _, b := range blobs {
 		for _, enc := range []string{
 			string(b),
@@ -501,6 +527,10 @@ var tokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{43,}`)
 // characters.
 var privateJWK = regexp.MustCompile(`"d"\s*:\s*"[A-Za-z0-9_-]{40,}"`)
 
+// appToken is an app access or refresh token: its prefix and 32 random
+// bytes, base64url. Its hash is of the whole value.
+var appToken = regexp.MustCompile(`hy[ar]_[A-Za-z0-9_-]{43}`)
+
 // keyCreatePath is the one route whose response may show a new client key.
 var keyCreatePath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/keys$`)
 
@@ -509,6 +539,7 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	// text is the body and every header but the cookies; loc is the
 	// Location header, kept apart too because one may hold an app's code.
 	text, loc := string(body), ""
+	headers := ""
 	for name, vs := range h {
 		switch http.CanonicalHeaderKey(name) {
 		case "Set-Cookie":
@@ -518,8 +549,17 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			continue
 		}
 		text += "\n" + strings.Join(vs, "\n")
+		headers += "\n" + strings.Join(vs, "\n")
 	}
 	where := method + " " + loggablePath(path)
+	appHashes := func(s string) []string {
+		var out []string
+		for _, tok := range uniq(appToken.FindAllString(s, -1)) {
+			out = append(out, hashToken(tok))
+		}
+		return out
+	}
+	bodyApp, headerApp := appHashes(string(body)), appHashes(headers+"\n"+loc)
 
 	// Hash every token-shaped window before taking the lock.
 	windows := func(s string) []string {
@@ -596,6 +636,20 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 		sc.codeSeen[ch]++
 		if method != http.MethodGet || (path != "/oauth/continue" && path != "/oauth/authorize") || sc.codeSeen[ch] > 1 {
 			add("an app sign-in code outside the one redirect that issued it")
+		}
+	}
+	for _, th := range headerApp {
+		if sc.appTokens[th] {
+			add("an app token in a header")
+		}
+	}
+	for _, th := range bodyApp {
+		if !sc.appTokens[th] {
+			continue
+		}
+		sc.appSeen[th]++
+		if method != http.MethodPost || path != "/api/oauth/token" || sc.appSeen[th] > 1 {
+			add("an app token outside the one token answer that issued it")
 		}
 	}
 	if privateJWK.MatchString(text) {
@@ -784,6 +838,37 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}
+		}
+	}
+	// App tokens: only in the body of the one token answer that issued
+	// them.
+	access, refresh := newToken(accessPrefix), newToken(refreshPrefix)
+	sc.appTokens[hashToken(access)] = true
+	sc.appTokens[hashToken(refresh)] = true
+	unknown := newToken(accessPrefix)
+	issuedBody := `{"access_token":"` + access + `","refresh_token":"` + refresh + `"}`
+	for _, tc := range []struct {
+		name, method, path string
+		h                  http.Header
+		body               string
+		want               int
+	}{
+		{"tokens in their answer", "POST", "/api/oauth/token", nil, issuedBody, 0},
+		{"tokens in a second answer", "POST", "/api/oauth/token", nil, issuedBody, 1},
+		{"a token on a page", "GET", "/account", nil, "<p>" + newTokenFor(t, sc, accessPrefix) + "</p>", 1},
+		{"a token in a header", "POST", "/api/oauth/token", http.Header{"X-Debug": {newTokenFor(t, sc, refreshPrefix)}}, "", 1},
+		{"a token in a redirect", "GET", "/oauth/continue", http.Header{"Location": {"/x?t=" + newTokenFor(t, sc, accessPrefix)}}, "", 1},
+		{"a token-shaped value never issued", "GET", "/", nil, unknown, 0},
+	} {
+		before := len(sc.problems)
+		sc.check(tc.method, tc.path, http.StatusOK, tc.h, []byte(tc.body))
+		if got := len(sc.problems) - before; got != tc.want {
+			t.Errorf("%s: %d findings, want %d", tc.name, got, tc.want)
+		}
+	}
+	for _, p := range sc.problems {
+		if strings.Contains(p, access) || strings.Contains(p, refresh) {
+			t.Fatal("a finding names the token")
 		}
 	}
 	if responseHook == nil {
@@ -998,4 +1083,12 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	if !strings.Contains(body, "Your new key") || !strings.Contains(body, "http://yard.example.com:") || strings.Contains(body, ask) {
 		t.Errorf("a team admin's new key on a workspace with a domain lacks the address:\n%s", body)
 	}
+}
+
+// newTokenFor is a new app token with prefix that sc knows as issued.
+func newTokenFor(t *testing.T, sc *scanner, prefix string) string {
+	t.Helper()
+	tok := newToken(prefix)
+	sc.appTokens[hashToken(tok)] = true
+	return tok
 }

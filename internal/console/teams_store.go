@@ -29,15 +29,18 @@ var ErrLastTeamAdmin = errors.New("that is the team's last admin")
 
 // Team is a group of accounts that share credentials.
 type Team struct {
-	ID        int64
-	Name      string
+	ID   int64
+	Name string
+	// ShortName is the team's unique short name (shortnames.go), the
+	// team_short_name claim.
+	ShortName string
 	CreatedAt time.Time
 }
 
 // AllTeams lists every team, ordered by name, then id. Only site admins
 // reach the pages that use it.
 func (s *Store) AllTeams() ([]Team, error) {
-	rows, err := s.db.Query(`SELECT id, name, created_at FROM teams ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id, name, COALESCE(short_name, ''), created_at FROM teams ORDER BY name, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +49,7 @@ func (s *Store) AllTeams() ([]Team, error) {
 	for rows.Next() {
 		var t Team
 		var created string
-		if err := rows.Scan(&t.ID, &t.Name, &created); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.ShortName, &created); err != nil {
 			return nil, err
 		}
 		t.CreatedAt = parseTS(created)
@@ -59,7 +62,7 @@ func (s *Store) AllTeams() ([]Team, error) {
 func (s *Store) Team(id int64) (Team, error) {
 	var t Team
 	var created string
-	err := s.db.QueryRow(`SELECT id, name, created_at FROM teams WHERE id = ?`, id).Scan(&t.ID, &t.Name, &created)
+	err := s.db.QueryRow(`SELECT id, name, COALESCE(short_name, ''), created_at FROM teams WHERE id = ?`, id).Scan(&t.ID, &t.Name, &t.ShortName, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Team{}, ErrNotFound
 	}
@@ -79,13 +82,15 @@ func (s *Store) TeamPlan(id int64) (string, error) {
 
 // Membership is an account's place in a team.
 type Membership struct {
-	TeamID    int64
-	TeamName  string
-	AccountID int64
-	Email     string
-	Role      Role
-	Expires   time.Time // zero: no end
-	CreatedAt time.Time
+	TeamID   int64
+	TeamName string
+	// TeamShortName is the team's short name (shortnames.go).
+	TeamShortName string
+	AccountID     int64
+	Email         string
+	Role          Role
+	Expires       time.Time // zero: no end
+	CreatedAt     time.Time
 	// AvatarStyle and AvatarColour are the member's avatar (avatar.go).
 	AvatarStyle  string
 	AvatarColour string
@@ -97,13 +102,13 @@ func (m Membership) Expired(now time.Time) bool {
 	return !m.Expires.IsZero() && !now.Before(m.Expires)
 }
 
-const membershipColumns = `m.team_id, t.name, m.account_id, a.email, m.role, m.expires_at, m.created_at, a.avatar_style, a.avatar_colour, a.avatar_photo`
+const membershipColumns = `m.team_id, t.name, m.account_id, a.email, m.role, m.expires_at, m.created_at, a.avatar_style, a.avatar_colour, a.avatar_photo, COALESCE(t.short_name, '')`
 
 func scanMembership(row rowScanner) (Membership, error) {
 	var m Membership
 	var role, created string
 	var exp sql.NullString
-	if err := row.Scan(&m.TeamID, &m.TeamName, &m.AccountID, &m.Email, &role, &exp, &created, &m.AvatarStyle, &m.AvatarColour, &m.AvatarPhoto); err != nil {
+	if err := row.Scan(&m.TeamID, &m.TeamName, &m.AccountID, &m.Email, &role, &exp, &created, &m.AvatarStyle, &m.AvatarColour, &m.AvatarPhoto, &m.TeamShortName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Membership{}, ErrNotFound
 		}

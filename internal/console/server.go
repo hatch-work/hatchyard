@@ -348,6 +348,8 @@ type Server struct {
 	onSecretCompare func()
 	// authorizeLimit caps GET /oauth/authorize per address (oauth_authorize.go).
 	authorizeLimit *rateLimit
+	// tokenCalls caps POST /api/oauth/token per address (oauth_token.go).
+	tokenCalls *rateLimit
 }
 
 // New checks the configuration and builds the server.
@@ -420,6 +422,7 @@ func New(cfg Config) (*Server, error) {
 		devClients:     cfg.OIDCDevClients,
 		clientFails:    newClientLockout(),
 		authorizeLimit: newRateLimit(authorizePerMinute, time.Minute),
+		tokenCalls:     newRateLimit(tokenPerAddrPerMinute, time.Minute),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -720,6 +723,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// session itself, through the Lax sign-in cookie if need be.
 	handle("GET /oauth/authorize", s.oauthAuthorize)
 	handle("GET /oauth/continue", s.oauthContinue)
+	// The token endpoint (oauth_token.go): clients prove themselves with
+	// HTTP Basic; there is no session.
+	handle("POST /api/oauth/token", s.tokenEndpoint)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {

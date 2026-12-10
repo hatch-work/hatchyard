@@ -666,6 +666,26 @@ CREATE TABLE oauth_codes (
   redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, nonce TEXT NOT NULL DEFAULT '',
   expires_at TEXT NOT NULL, used_at TEXT);
 `,
+	`
+-- App tokens (oauth_token.go, oauth_grants.go). Access and refresh tokens
+-- are stored only as the SHA-256 of the value, each tied to its grant, so
+-- revoking the grant ends them. grace_sealed and grace_until hold the
+-- answer to a just-rotated refresh for its 30-second grace window. And a
+-- team's short name (shortnames.go), filled in by OpenStore for teams made
+-- before it existed.
+CREATE TABLE oauth_refresh_tokens (
+  token_hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL, used_at TEXT, replaced_by TEXT,
+  grace_sealed BLOB, grace_until TEXT);
+CREATE INDEX oauth_refresh_grant ON oauth_refresh_tokens(grant_id);
+CREATE TABLE oauth_access_tokens (
+  token_hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL, scope TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE INDEX oauth_access_account ON oauth_access_tokens(account_id);
+CREATE INDEX oauth_access_grant ON oauth_access_tokens(grant_id);
+ALTER TABLE teams ADD COLUMN short_name TEXT;
+CREATE UNIQUE INDEX teams_short_name ON teams(short_name) WHERE short_name IS NOT NULL;
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -680,6 +700,10 @@ func OpenStore(path string) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if err := s.fillShortNames(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("give teams their short names: %w", err)
 	}
 	return s, nil
 }
@@ -788,6 +812,9 @@ func insertAccount(tx *sql.Tx, email, passwordHash string, admin bool, at time.T
 		}
 		team, err := res.LastInsertId()
 		if err != nil {
+			return 0, err
+		}
+		if err := assignShortName(tx, team, normalizeEmail(email)); err != nil {
 			return 0, err
 		}
 		join = &teamJoin{TeamID: team, Role: RoleAdmin}
@@ -1072,10 +1099,21 @@ func (s *Store) DeleteExpiredSessions(idleBefore, createdBefore time.Time) error
 // Audit records an action. accountID 0 means nobody signed in. detail must
 // never hold key material, passwords or tokens.
 func (s *Store) Audit(accountID int64, action, detail string, at time.Time) error {
+	return auditTo(s.db, accountID, action, detail, at)
+}
+
+// execer is a database or a transaction.
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+// auditTo records an action through ex: the database, or a transaction so
+// the line is kept exactly when the change it describes is.
+func auditTo(ex execer, accountID int64, action, detail string, at time.Time) error {
 	var acct any
 	if accountID != 0 {
 		acct = accountID
 	}
-	_, err := s.db.Exec(`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, ts(at), acct, action, detail)
+	_, err := ex.Exec(`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, ts(at), acct, action, detail)
 	return err
 }
