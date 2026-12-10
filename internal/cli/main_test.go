@@ -34,6 +34,8 @@ func TestMain(m *testing.M) {
 	newConnsEnv = func(string) (*connsEnv, error) {
 		return nil, errors.New("connection counts do not run in tests")
 	}
+	// Nor does hatchyard upgrade ask a real systemd about the agent.
+	agentRestartDeps.service = &fakeAgentService{}
 	os.Exit(m.Run())
 }
 

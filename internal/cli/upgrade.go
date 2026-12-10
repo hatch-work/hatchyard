@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -317,10 +318,11 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		return fail(io, fmt.Errorf("%s Check the kubeconfig at %s, then run again: hatchyard upgrade", sentence(err), env.cfg.Kubeconfig))
 	}
 
-	unlock, err := env.lock()(bundles.InstallLock)
+	lockedUnlock, err := env.lock()(bundles.InstallLock)
 	if err != nil {
 		return fail(io, err)
 	}
+	unlock := sync.OnceFunc(lockedUnlock)
 	defer unlock()
 	ctx, stop := installContext()
 	defer stop()
@@ -410,6 +412,10 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	if newer == 0 {
 		fmt.Fprintln(io.Stdout, "All installed tools are up to date.")
 	}
+	// The agent takes the installer lock for each install, so let it go:
+	// the restart takes it again, waiting for an install the agent started.
+	unlock()
+	restartAgentAfterUpgrade(io, env.dir, log)
 	return 0
 }
 

@@ -467,7 +467,19 @@ hatchyard upgrade
 With no name, this updates the gateway. On a machine where `hatchyard up`
 installed Kubernetes (k3s), it refreshes the HTTPS settings in Traefik, so a
 newer version can bring in setting changes. It also tells you which tools have a
-newer version. To upgrade a tool:
+newer version.
+
+To move to a new Hatchyard version, put the new `hatchyard` program in place of
+the old one (for example `/usr/local/bin/hatchyard`), then run
+`sudo hatchyard upgrade`. When the installer agent runs as a service
+(`hatchyard agent install`) and still runs the old program, the upgrade
+restarts it, so it runs the new one, and says so. If the agent is in the middle
+of an install, the upgrade waits up to 10 minutes for it to finish; if it is
+still busy then, the agent is left alone and the upgrade tells you to run
+`sudo systemctl restart hatchyard-agent` later. On a machine without systemd,
+or where you run `hatchyard agent` yourself, stop the agent and start it again.
+
+To upgrade a tool:
 
 ```sh
 hatchyard upgrade gitea
