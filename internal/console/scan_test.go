@@ -81,6 +81,8 @@ type scanner struct {
 	inviteSeen  map[string]int // invite hash -> responses showing the token
 	clientSeen  map[string]int // client key -> responses showing it
 	serverIPs   map[string]bool
+	sealedIdx   substrIndex // sealed, indexed for check
+	sessionIdx  substrIndex // sessionIDs, indexed for check
 	problems    []string
 	responses   int
 }
@@ -223,7 +225,7 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 		}
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
-		sc.sessionIDs[c.Value] = true
+		sc.noteSessionID(c.Value)
 	}
 }
 
@@ -233,8 +235,16 @@ func (sc *scanner) noteSetCookies(h http.Header) {
 	defer sc.mu.Unlock()
 	for _, c := range resp.Cookies() {
 		if c.Name == sessionCookie && c.Value != "" {
-			sc.sessionIDs[c.Value] = true
+			sc.noteSessionID(c.Value)
 		}
+	}
+}
+
+// noteSessionID adds a session id to the set and its index. sc.mu is held.
+func (sc *scanner) noteSessionID(v string) {
+	if !sc.sessionIDs[v] {
+		sc.sessionIDs[v] = true
+		sc.sessionIdx.add(v)
 	}
 }
 
@@ -376,11 +386,16 @@ func (sc *scanner) noteStore(s *Server) {
 			base64.URLEncoding.EncodeToString(b),
 			base64.RawURLEncoding.EncodeToString(b),
 		} {
-			sc.sealed[enc] = true
+			if !sc.sealed[enc] {
+				sc.sealed[enc] = true
+				sc.sealedIdx.add(enc)
+			}
 		}
 	}
 }
 
+// tokenRun is what tokenRuns finds; TestTokenRunsMatchesRegexp holds them
+// together.
 var tokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{43,}`)
 
 // keyCreatePath is the one route whose response may show a new client key.
@@ -399,7 +414,7 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 
 	// Hash every token-shaped window before taking the lock.
 	var windowHashes []string
-	for _, run := range tokenRun.FindAllString(text, -1) {
+	for _, run := range tokenRuns(text) {
 		for i := 0; i+43 <= len(run); i++ {
 			windowHashes = append(windowHashes, hashToken(run[i:i+43]))
 		}
@@ -435,15 +450,13 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			add("a credential value")
 		}
 	}
-	for v := range sc.sealed {
-		if len(v) >= 16 && strings.Contains(text, v) {
-			add("a sealed operator key")
-		}
+	sc.sealedIdx.sync(sc.sealed)
+	if sc.sealedIdx.containsAny(text, 16) {
+		add("a sealed operator key")
 	}
-	for v := range sc.sessionIDs {
-		if strings.Contains(text, v) {
-			add("a session id")
-		}
+	sc.sessionIdx.sync(sc.sessionIDs)
+	if sc.sessionIdx.containsAny(text, 0) {
+		add("a session id")
 	}
 	if !ipShownPath.MatchString(path) && !(openRoute.MatchString(path) && status == http.StatusFound && len(body) == 0) && !strings.HasPrefix(path, "/api/") {
 		shown := techDetails.ReplaceAllString(text, "")
