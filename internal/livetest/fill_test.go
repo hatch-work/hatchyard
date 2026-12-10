@@ -173,13 +173,8 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 	t.Logf("Waiting for %s to sleep, so its pods do not come and go during the fill.", wakeApp.Name)
 	r.waitAsleep(wakeApp, "before the fill")
 
-	skipped := map[string]bool{}
 	next := 0
 	for i := 1; ; i++ {
-		apps, err := r.gw.ListApps(ctx)
-		if err != nil {
-			t.Fatalf("could not list the gateway's apps: %v", err)
-		}
 		switch {
 		case len(f.Apps) >= fillHardCap:
 			f.Stop, f.StopWhy = stopCap, fmt.Sprintf("The fill installed %d apps, its most.", fillHardCap)
@@ -189,28 +184,10 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 		if f.Stop != "" {
 			break
 		}
-		taken, err := r.takenHosts(apps)
-		if err != nil {
-			t.Fatalf("could not read the addresses in use: %v", err)
-		}
-		recipe := ""
-		for k := range cands {
-			c := cands[(next+k)%len(cands)]
-			if h := fillTakenHost(r.recs[c], taken); h != "" {
-				if !skipped[c] {
-					skipped[c] = true
-					f.Notes = append(f.Notes, fmt.Sprintf("%s: its address %s is in use already, and a second install of a recipe cannot get another one, so the fill leaves it out from then on.", c, h))
-					t.Logf("The fill leaves %s out from now on: %s is in use already, and a second install of a recipe cannot get another address.", c, h)
-				}
-				continue
-			}
-			recipe, next = c, (next+k+1)%len(cands)
-			break
-		}
-		if recipe == "" {
-			f.Stop, f.StopWhy = stopNoAddress, "Every fill recipe's address is in use, and a second install of a recipe cannot get another one; the node still had room."
-			break
-		}
+		// A second app of a recipe gets an address of its own, so the fill
+		// simply takes the recipes in turn.
+		recipe := cands[next%len(cands)]
+		next++
 		a, stop := r.fillOne(fmt.Sprintf("fill-%02d-%s", i, recipe), recipe)
 		f.Apps = append(f.Apps, a)
 		if stop != nil {
@@ -255,55 +232,6 @@ func (r *tmplRun) fillCandidates(f *tmplFill) []string {
 		out = append(out, n)
 	}
 	return out
-}
-
-// takenHosts are the addresses every Ingress and every app record serve.
-func (r *tmplRun) takenHosts(apps []gateway.App) (map[string]bool, error) {
-	out := map[string]bool{}
-	for _, a := range apps {
-		for _, h := range a.Hosts {
-			out[strings.ToLower(h)] = true
-		}
-	}
-	ings, err := r.kube.NetworkingV1().Ingresses("").List(r.ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	for _, in := range ings.Items {
-		for _, rule := range in.Spec.Rules {
-			if rule.Host != "" {
-				out[strings.ToLower(rule.Host)] = true
-			}
-		}
-	}
-	return out, nil
-}
-
-// fillTakenHost is the first address a new app of rec would serve that is
-// taken, or "". The engine gives a recipe's public port the host prefix
-// the recipe names (recipes.Resolve), and refuses a host served already;
-// nothing lets a second install of the recipe pick another prefix. An app
-// whose setup is done by a person stays private until then, so it serves
-// no address yet.
-func fillTakenHost(rec *recipes.Recipe, taken map[string]bool) string {
-	if rec.Bootstrap != nil && rec.Bootstrap.Manual {
-		return ""
-	}
-	prefix := map[string]string{}
-	for _, h := range rec.Hosts {
-		prefix[h.Port] = h.Prefix
-	}
-	for _, p := range rec.Run.Ports {
-		if !p.Public {
-			continue
-		}
-		if pre := prefix[p.Name]; pre != "" && taken[pre+"."+domain] {
-			return pre + "." + domain
-		}
-		// A port with no prefix is served at the app's own name, which
-		// is new.
-	}
-	return ""
 }
 
 // fillStop is why the phase stops at an app.
