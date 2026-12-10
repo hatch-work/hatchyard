@@ -38,6 +38,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/shareddb"
+	recipesfs "github.com/hatch-work/hatchyard/recipes"
 )
 
 const (
@@ -64,7 +65,8 @@ const (
 // fillRecipesEnv names others: light, common recipes that need no build,
 // no special hardware and no credential, and run alone or with the
 // server's shared databases. fillRecipesEnv may name heavier ones that
-// start data instances of their own.
+// start data instances of their own, or that need a credential, which
+// the fill makes up.
 var fillRecipes = []string{"umami", "listmonk", "vaultwarden", "ghost", "uptime-kuma"}
 
 // fillRecipesEnv, when set, names the recipes the fill installs instead
@@ -122,9 +124,13 @@ const (
 type tmplFill struct {
 	Recipes []string `json:"recipes"`
 	// Notes say which recipes were left out, and why.
-	Notes   []string      `json:"notes,omitempty"`
-	Apps    []tmplFillApp `json:"apps"`
-	Seconds int           `json:"seconds"`
+	Notes []string `json:"notes,omitempty"`
+	// FakeCredentials are the recipes that ran on made-up values for the
+	// credentials they cannot do without, so their numbers are of an app
+	// that never reached the service the credential is for.
+	FakeCredentials []string      `json:"fake_credentials,omitempty"`
+	Apps            []tmplFillApp `json:"apps"`
+	Seconds         int           `json:"seconds"`
 
 	// Stop is one of the stop reasons above; StopWhy says it in words.
 	Stop    string `json:"stop"`
@@ -271,7 +277,7 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 	}
 	cands := r.fillCandidates(f, list)
 	if len(cands) == 0 {
-		t.Fatalf("None of the fill recipes (%s) can be installed alone on this checkout:\n%s\nPick recipes that need no credential and nothing with a first-run setup of its own.", strings.Join(list, ", "), strings.Join(f.Notes, "\n"))
+		t.Fatalf("None of the fill recipes (%s) can be installed alone on this checkout:\n%s\nPick recipes whose requirements have no first-run setup or credential of their own.", strings.Join(list, ", "), strings.Join(f.Notes, "\n"))
 	}
 	f.Recipes = cands
 
@@ -308,13 +314,16 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 }
 
 // fillCandidates are the recipes of list this checkout can install alone
-// at size small, with no credential a person must give. What a recipe
+// at size small. A credential the app cannot do without gets made-up
+// values, as in the app smoke test, and the fill names those recipes in
+// FakeCredentials: the app starts and idles, but never reaches the
+// service the credential is for. What a recipe
 // requires is either on the server's shared databases or, as on any
 // install, started by the app itself as data instances of its own (valkey,
 // temporal, a postgres of its own); the gateway and the installer decide
 // which, and the fill measures each instance apart. A requirement the
 // installer cannot start on its own (a first-run setup or a credential of
-// its own) leaves the recipe out.
+// its own) still leaves the recipe out.
 func (r *tmplRun) fillCandidates(f *tmplFill, list []string) []string {
 	var out []string
 	for _, n := range list {
@@ -328,9 +337,10 @@ func (r *tmplRun) fillCandidates(f *tmplFill, list []string) []string {
 			continue
 		}
 		why := ""
+		var fake []string
 		for _, nd := range rec.Needs {
 			if !nd.Optional {
-				why = "it needs a credential (" + nd.Type + ")"
+				fake = append(fake, nd.Type)
 			}
 		}
 		var own []string
@@ -346,6 +356,10 @@ func (r *tmplRun) fillCandidates(f *tmplFill, list []string) []string {
 		if why != "" {
 			f.Notes = append(f.Notes, n+": left out, "+why+".")
 			continue
+		}
+		if len(fake) > 0 {
+			f.FakeCredentials = append(f.FakeCredentials, n)
+			f.Notes = append(f.Notes, fmt.Sprintf("%s: runs on made-up values for %s; it idles without reaching that service.", n, strings.Join(fake, ", ")))
 		}
 		if len(own) > 0 {
 			f.Notes = append(f.Notes, fmt.Sprintf("%s: each copy starts its own %s; the fill counts them with the app and measures each apart.", n, strings.Join(own, ", ")))
@@ -1182,5 +1196,26 @@ func TestFillOwnDataProblem(t *testing.T) {
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("%s: got %q, want %q", dep, got, want)
 		}
+	}
+}
+
+// A recipe whose only blocker is a credential it cannot do without runs
+// on made-up values and is named in FakeCredentials; others are not.
+func TestFillCandidatesFakeCredentials(t *testing.T) {
+	recs, err := recipes.LoadShipped(recipesfs.FS, recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &tmplRun{t: t, recs: recs}
+	f := &tmplFill{}
+	got := r.fillCandidates(f, []string{"open-webui", "umami"})
+	if fmt.Sprint(got) != "[open-webui umami]" {
+		t.Fatalf("candidates: %v, notes %q", got, f.Notes)
+	}
+	if fmt.Sprint(f.FakeCredentials) != "[open-webui]" {
+		t.Fatalf("fake credentials: %v", f.FakeCredentials)
+	}
+	if !strings.Contains(strings.Join(f.Notes, "\n"), "open-webui: runs on made-up values for openai.api_key") {
+		t.Fatalf("notes: %q", f.Notes)
 	}
 }
