@@ -80,3 +80,81 @@ func TestKeyTilesOrderAndWords(t *testing.T) {
 		t.Errorf("tiles %+v", got)
 	}
 }
+
+// changesOn is the Activity page's Workspace changes section for b.
+func changesOn(t *testing.T, b *browser, in string) string {
+	t.Helper()
+	body := b.do("GET", "/installs/"+in+"/calls", nil).Body.String()
+	return between(body, `id="changes"`, `</section>`)
+}
+
+func TestChangesTemplateNameNeverRawSlug(t *testing.T) {
+	f := newAppTeam(t)
+	now := f.e.clock.Now()
+	if err := f.e.store.Audit(f.adminID, "template_install_started", "stack "+gwInstallID+" template ad-studio install t0000000000000001", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.store.Audit(f.adminID, "template_install_started", "stack "+gwInstallID+" template no-such-thing install t0000000000000002", now); err != nil {
+		t.Fatal(err)
+	}
+	got := changesOn(t, f.admin, f.adminIn)
+	for _, want := range []string{"added Ad studio", "added a setup"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Workspace changes lack %q", want)
+		}
+	}
+	for _, slug := range []string{"ad-studio", "no-such-thing"} {
+		if strings.Contains(got, slug) {
+			t.Errorf("Workspace changes show the raw name %q", slug)
+		}
+	}
+}
+
+func TestChangesContributorSeesYou(t *testing.T) {
+	f := newAppTeam(t)
+	con := accountIDOf(t, f.e, "con@example.test")
+	if err := f.e.store.Audit(con, "app_created", "stack "+gwInstallID+" app "+strings.Repeat("c", 32)+" recipe gitea", f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := changesOn(t, f.con, f.conIn); !strings.Contains(got, "You added an app") {
+		t.Errorf("a contributor's own change does not read as You: %q", got)
+	}
+}
+
+func TestChangesTemplateAppsListedOnce(t *testing.T) {
+	f := newAppTeam(t)
+	now := f.e.clock.Now()
+	app := strings.Repeat("d", 32)
+	f.g.apps = []gateway.App{{ID: app, Name: "shop", Recipe: "gitea", State: "running"}}
+	for _, r := range []struct{ action, detail string }{
+		{"app_created", "stack " + gwInstallID + " app " + app + " recipe gitea"},
+		{"app_request_queued", "stack " + gwInstallID + " app " + app + " add"},
+		{"template_install_started", "stack " + gwInstallID + " template ad-studio install t0000000000000003 apps " + app},
+	} {
+		if err := f.e.store.Audit(f.adminID, r.action, r.detail, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := changesOn(t, f.admin, f.adminIn)
+	if n := strings.Count(got, "Boss added"); n != 1 || !strings.Contains(got, "Boss added Ad studio") {
+		t.Errorf("a template install is listed %d times (want once, as Ad studio): %q", n, got)
+	}
+}
+
+// Many changes in another workspace do not push this workspace's out.
+func TestChangesFilteredByWorkspaceInQuery(t *testing.T) {
+	f := newAppTeam(t)
+	now := f.e.clock.Now()
+	if err := f.e.store.Audit(f.adminID, "app_created", "stack "+gwInstallID+" app "+strings.Repeat("e", 32)+" recipe gitea", now); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("5", 32)
+	for i := 0; i < 250; i++ {
+		if err := f.e.store.Audit(f.adminID, "app_created", "stack "+other+" app "+strings.Repeat("f", 32)+" recipe gitea", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := changesOn(t, f.admin, f.adminIn); !strings.Contains(got, "Boss added an app") {
+		t.Errorf("this workspace's change is lost behind another's: %q", got)
+	}
+}

@@ -105,7 +105,10 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 		avatars[m.AccountID] = avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto)
 		ids = append(ids, m.AccountID)
 	}
-	rows, err := s.store.AuditOf(ids, changeActions, 200)
+	if in.InstallID == "" {
+		return nil
+	}
+	rows, err := s.store.AuditOfStack(ids, changeActions, in.InstallID, 200)
 	if err != nil {
 		panic(err)
 	}
@@ -114,8 +117,11 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 		byID[a.ID] = a
 	}
 	// One add or removal is several rows (the app is made, then queued;
-	// removed, then cleared): it is listed once, by its first row.
-	created, removed := map[string]bool{}, map[string]bool{}
+	// removed, then cleared): it is listed once, by its first row. An app a
+	// template install in this window made or removed is listed only as
+	// that install.
+	created, removed, inTemplate := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	tis := map[string]*templateInstall{}
 	for _, a := range rows {
 		f := detailFields(a.Detail)
 		switch {
@@ -123,6 +129,22 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 			created[f["app"]] = true
 		case a.Action == "app_request_queued" && f["_verb"] == "remove":
 			removed[f["app"]] = true
+		case a.Action == "template_install_started" || a.Action == "template_install_remove":
+			for _, id := range strings.Split(f["apps"], ",") {
+				if id != "" {
+					inTemplate[id] = true
+				}
+			}
+			if _, seen := tis[f["install"]]; seen {
+				continue
+			}
+			tis[f["install"]] = nil
+			if ti, err := s.store.TemplateInstall(st.member.TeamID, in.InstallID, f["install"]); err == nil {
+				tis[f["install"]] = &ti
+				if ti.AppID != "" {
+					inTemplate[ti.AppID] = true
+				}
+			}
 		}
 	}
 	now := s.now()
@@ -135,10 +157,13 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 			continue // before they were in this team
 		}
 		f := detailFields(a.Detail)
-		if f["stack"] != in.InstallID || in.InstallID == "" {
+		if f["stack"] != in.InstallID {
 			continue
 		}
 		id, name, verb := f["app"], "", ""
+		if (a.Action == "app_created" || a.Action == "app_request_queued") && inTemplate[id] {
+			continue
+		}
 		switch a.Action {
 		case "app_created":
 			verb = "added"
@@ -164,8 +189,11 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 			if a.Action == "template_install_remove" {
 				verb = "removed"
 			}
-			name = f["template"]
-			if ti, err := s.store.TemplateInstall(st.member.TeamID, in.InstallID, f["install"]); err == nil {
+			name = "a setup"
+			if t := s.tmpls[f["template"]]; t != nil && t.Title != "" {
+				name = t.Title
+			}
+			if ti := tis[f["install"]]; ti != nil {
 				name, id = ti.Name, ti.AppID
 			}
 		}

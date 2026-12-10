@@ -148,6 +148,20 @@ type auditRow struct {
 
 // AuditOf lists the newest rows of the given actions by the given accounts.
 func (s *Store) AuditOf(accountIDs []int64, actions []string, limit int) ([]auditRow, error) {
+	return s.auditOf(accountIDs, actions, "", limit)
+}
+
+// AuditOfStack is AuditOf for one workspace: only rows whose detail starts
+// "stack <stackID> ", picked in the query so other workspaces' rows never
+// crowd this one's out of the limit.
+func (s *Store) AuditOfStack(accountIDs []int64, actions []string, stackID string, limit int) ([]auditRow, error) {
+	if stackID == "" {
+		return nil, nil
+	}
+	return s.auditOf(accountIDs, actions, stackID, limit)
+}
+
+func (s *Store) auditOf(accountIDs []int64, actions []string, stackID string, limit int) ([]auditRow, error) {
 	if len(accountIDs) == 0 || len(actions) == 0 {
 		return nil, nil
 	}
@@ -158,9 +172,16 @@ func (s *Store) AuditOf(accountIDs []int64, actions []string, limit int) ([]audi
 	for _, a := range actions {
 		args = append(args, a)
 	}
-	args = append(args, limit)
 	q := `SELECT at, account_id, action, detail FROM audit WHERE account_id IN (?` + strings.Repeat(", ?", len(accountIDs)-1) +
-		`) AND action IN (?` + strings.Repeat(", ?", len(actions)-1) + `) ORDER BY id DESC LIMIT ?`
+		`) AND action IN (?` + strings.Repeat(", ?", len(actions)-1) + `)`
+	if stackID != "" {
+		// substr, not LIKE, so nothing in the id is read as a pattern.
+		prefix := "stack " + stackID + " "
+		q += ` AND substr(detail, 1, ?) = ?`
+		args = append(args, len(prefix), prefix)
+	}
+	args = append(args, limit)
+	q += ` ORDER BY id DESC LIMIT ?`
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
