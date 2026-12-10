@@ -352,10 +352,11 @@ var minCPURequest = resource.MustParse("10m")
 // reserved but unused room, and the next app cannot start. CPU asks for a
 // tenth of the limit (at least 10m): CPU is shared, and an app that needs
 // more than it asked for still gets it while the server has it free.
-// Memory asks for half: an app's idle working set is well under that, and
-// the server holds back room for it, so the app is not the first evicted
-// when memory runs short.
-func Requests(cpu, mem resource.Quantity) (resource.Quantity, resource.Quantity) {
+// Memory asks for the size's reserve, what the app was measured to use with
+// room to spare, or half the limit when the recipe has none: the server
+// holds that room back, so the app is not the first evicted when memory
+// runs short. A reserve above the limit is cut to the limit.
+func Requests(cpu, mem resource.Quantity, reserve string) (resource.Quantity, resource.Quantity) {
 	c := *resource.NewMilliQuantity(cpu.MilliValue()/10, resource.DecimalSI)
 	if c.Cmp(minCPURequest) < 0 {
 		c = minCPURequest.DeepCopy()
@@ -364,6 +365,12 @@ func Requests(cpu, mem resource.Quantity) (resource.Quantity, resource.Quantity)
 		c = cpu.DeepCopy()
 	}
 	m := *resource.NewQuantity(mem.Value()/2, resource.BinarySI)
+	if q, err := resource.ParseQuantity(reserve); reserve != "" && err == nil && q.Sign() > 0 {
+		m = q
+	}
+	if m.Cmp(mem) > 0 {
+		m = mem.DeepCopy()
+	}
 	return c, m
 }
 
@@ -381,7 +388,7 @@ func podTemplate(r *recipes.Resolved, app App, labels map[string]string, plain, 
 		return corev1.PodTemplateSpec{}, fmt.Errorf("ephemeral %q: %v", r.Ephemeral, err)
 	}
 	limits := corev1.ResourceList{corev1.ResourceCPU: cpu, corev1.ResourceMemory: mem, corev1.ResourceEphemeralStorage: eph}
-	reqCPU, reqMem := Requests(cpu, mem)
+	reqCPU, reqMem := Requests(cpu, mem, r.Reserve)
 	requests := corev1.ResourceList{corev1.ResourceCPU: reqCPU, corev1.ResourceMemory: reqMem, corev1.ResourceEphemeralStorage: eph.DeepCopy()}
 
 	c := corev1.Container{

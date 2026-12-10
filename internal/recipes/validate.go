@@ -465,6 +465,11 @@ func (p *parser) checkSizes(r *Recipe) {
 		if sz.Ephemeral != "" {
 			p.checkQuantity(append(loc, "ephemeral"), "ephemeral of size "+s, sz.Ephemeral, MinEphemeral, MaxEphemeral)
 		}
+		if sz.Reserve != "" {
+			if hi, err := resource.ParseQuantity(sz.Memory); err == nil {
+				p.checkQuantity(append(loc, "reserve"), "reserve of size "+s, sz.Reserve, MinMemory, hi)
+			}
+		}
 		// The bound is per app, not per copy.
 		if n := int64(max(r.Run.Replicas, 1)); n > 1 {
 			for _, b := range []struct {

@@ -1,7 +1,7 @@
 recipe: 1
 name: umami
 version: "3.5.1"
-revision: 2
+revision: 3
 title: Umami
 summary: Simple, privacy-friendly website analytics without cookies, with its data in Postgres.
 headline: See who visits your website, without tracking them
@@ -32,7 +32,7 @@ requires:
     size: inherit
     env: { DATABASE_URL: "${dep.db.url}" }
 sizes:
-  small:  { cpu: 250m, memory: 512Mi }
+  small:  { cpu: 250m, memory: 512Mi, reserve: 192Mi }
   medium: { cpu: 500m, memory: 1Gi }
   large:  { cpu: "1",  memory: 2Gi }
 health:

@@ -115,6 +115,7 @@ type Resolved struct {
 	Replicas     int
 	CPU          string
 	Memory       string
+	Reserve      string // memory the server holds for the app; empty is half of Memory
 	Ephemeral    string // scratch disk: tmp dirs, writable root and logs
 
 	Health          Health
@@ -168,7 +169,7 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 	out := &Resolved{
 		Recipe: r, App: in.App, Namespace: in.Namespace, Domain: in.Domain, Size: in.Size, InstallID: in.InstallID,
 		ReadOnlyRoot: r.Run.ReadOnlyRoot, RunsAsRoot: r.RunsAsRoot(),
-		CPU: size.CPU, Memory: size.Memory, Ephemeral: r.EphemeralOf(in.Size), Health: r.Health, Strategy: r.Strategy(),
+		CPU: size.CPU, Memory: size.Memory, Reserve: size.Reserve, Ephemeral: r.EphemeralOf(in.Size), Health: r.Health, Strategy: r.Strategy(),
 		Ports: append([]Port(nil), r.Run.Ports...),
 	}
 	if r.Run.User != nil {

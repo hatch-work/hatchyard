@@ -233,8 +233,11 @@ type Size struct {
 	Storage string `yaml:"storage"`
 	// Ephemeral is the scratch disk (tmp dirs, writable root, logs) the
 	// container may use; DefaultEphemeral gives it per size.
-	Ephemeral string            `yaml:"ephemeral"`
-	Config    map[string]string `yaml:"config"`
+	Ephemeral string `yaml:"ephemeral"`
+	// Reserve is the memory the server holds for the app: what it was
+	// measured to use, with room to spare. Empty holds half of Memory.
+	Reserve string            `yaml:"reserve"`
+	Config  map[string]string `yaml:"config"`
 }
 
 // SecretSpec is a random value the engine makes once and keeps.

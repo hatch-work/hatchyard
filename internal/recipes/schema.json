@@ -448,6 +448,7 @@
         "memory": { "type": "string" },
         "storage": { "type": "string" },
         "ephemeral": { "type": "string" },
+        "reserve": { "type": "string" },
         "config": { "$ref": "#/$defs/env" }
       }
     }

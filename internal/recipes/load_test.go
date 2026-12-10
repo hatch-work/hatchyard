@@ -142,6 +142,9 @@ func TestRules(t *testing.T) {
 		{"bad pattern", "greeting: { type: string, default: hello }", "greeting: { type: string, pattern: \"(\" }", recipes.RuleConfig, 21, "regular expression"},
 		{"maxLength", "greeting: { type: string, default: hello }", "greeting: { type: string, default: hello, maxLength: 3 }", recipes.RuleConfig, 21, "longer than 3"},
 		{"ephemeral bound", "storage: 1Gi }", "storage: 1Gi, ephemeral: 64Gi }", recipes.RuleBound, 30, "between"},
+		{"reserve above memory", "storage: 1Gi }", "storage: 1Gi, reserve: 64Gi }", recipes.RuleBound, 30, "between"},
+		{"reserve too small", "storage: 1Gi }", "storage: 1Gi, reserve: 1Mi }", recipes.RuleBound, 30, "between"},
+		{"reserve not a quantity", "storage: 1Gi }", "storage: 1Gi, reserve: lots }", recipes.RuleQuantity, 30, "not a Kubernetes quantity"},
 		{"yaml", "license: MIT", "license: [MIT", recipes.RuleYAML, 7, "did not find"},
 	}
 	for _, c := range cases {

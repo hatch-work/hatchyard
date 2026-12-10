@@ -236,7 +236,7 @@ func recipeNeed(r *recipes.Recipe, size string) roomNeed {
 	if err1 != nil || err2 != nil {
 		return roomNeed{}
 	}
-	c, m := generate.Requests(cpu, mem)
+	c, m := generate.Requests(cpu, mem, sz.Reserve)
 	n := int64(max(r.Run.Replicas, 1))
 	return roomNeed{cpuM: c.MilliValue() * n, memB: m.Value() * n}
 }

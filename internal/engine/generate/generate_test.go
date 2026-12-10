@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/engine/generate"
@@ -290,5 +291,25 @@ func TestInternalAppHasNoRoute(t *testing.T) {
 	b, _ := generate.YAML(objs)
 	if strings.Contains(string(b), "kind: Ingress") || strings.Contains(string(b), "traefik\n") {
 		t.Error("postgres is reachable from outside")
+	}
+}
+
+// A size's reserve is the memory request; without one the request is half
+// the limit, and a reserve is never above the limit.
+func TestRequestsReserve(t *testing.T) {
+	cpu, mem := resource.MustParse("500m"), resource.MustParse("1Gi")
+	for _, c := range []struct{ reserve, want string }{
+		{"", "512Mi"},
+		{"256Mi", "256Mi"},
+		{"2Gi", "1Gi"},
+		{"nonsense", "512Mi"},
+	} {
+		gotC, gotM := generate.Requests(cpu, mem, c.reserve)
+		if gotC.MilliValue() != 50 {
+			t.Errorf("reserve %q: cpu %s, want 50m", c.reserve, gotC.String())
+		}
+		if want := resource.MustParse(c.want); gotM.Cmp(want) != 0 {
+			t.Errorf("reserve %q: memory %s, want %s", c.reserve, gotM.String(), c.want)
+		}
 	}
 }

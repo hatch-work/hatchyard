@@ -90,12 +90,12 @@ func TestRoomCountsPendingApps(t *testing.T) {
 
 func TestRoomCountsSharedInstanceOnce(t *testing.T) {
 	h := newAppsHarness(t)
-	// listmonk small asks 128 MiB, and the shared PostgreSQL (medium) it
+	// listmonk small reserves 64 MiB, and the shared PostgreSQL (medium) it
 	// would start asks 512 MiB more.
 	f := roomOf(4000, 1024, 0, 400)
 	h.g.SetRoomCluster(f)
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "news", "recipe": "listmonk", "size": "small"})
-	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.1 CPU and 640 MB of memory") {
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.1 CPU and 576 MB of memory") {
 		t.Fatalf("listmonk with a new shared instance: %d %s", code, raw)
 	}
 	f.room.Shared["postgres"] = true
@@ -179,14 +179,14 @@ func TestRoomWords(t *testing.T) {
 func TestRoomCountsTheBuildingBlockFirst(t *testing.T) {
 	h := newAppsHarness(t)
 	// umami upgrades blue/green, so Argo Rollouts comes first when the
-	// server lacks it: 25m and 256 MiB for umami small, 10m and 64 MiB
+	// server lacks it: 25m and 192 MiB for umami small, 10m and 64 MiB
 	// for the controller. Its database is on the shared instance, there
 	// already.
 	f := roomOf(4000, 1024, 0, 900)
 	f.room.Shared["postgres"] = true
 	h.g.SetRoomCluster(f)
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "stats", "recipe": "umami", "size": "small"})
-	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.04 CPU and 320 MB of memory") {
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.04 CPU and 256 MB of memory") {
 		t.Fatalf("umami with Rollouts first: %d %s", code, raw)
 	}
 }

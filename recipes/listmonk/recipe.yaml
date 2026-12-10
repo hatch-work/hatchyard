@@ -1,7 +1,7 @@
 recipe: 1
 name: listmonk
 version: "6.2.0"
-revision: 3
+revision: 4
 title: listmonk
 summary: A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
 headline: Send newsletters to your own mailing list
@@ -60,7 +60,7 @@ requires:
       LISTMONK_db__database: ${dep.db.database}
 sizes:
   # listmonk itself is small; sending to a big list uses more.
-  small:  { cpu: 250m, memory: 256Mi, storage: 2Gi }
+  small:  { cpu: 250m, memory: 256Mi, reserve: 64Mi, storage: 2Gi }
   medium: { cpu: 500m, memory: 512Mi, storage: 10Gi }
   large:  { cpu: "1",  memory: 1Gi,   storage: 30Gi }
 health:

@@ -1,7 +1,7 @@
 recipe: 1
 name: ghost
 version: "6.81.2"
-revision: 2
+revision: 3
 title: Ghost
 summary: A publishing platform for a blog or newsletter, with members, email newsletters and paid subscriptions, and its data in MySQL.
 headline: Your own blog and newsletter, on your own address
@@ -60,7 +60,7 @@ requires:
       database__connection__password: ${dep.db.password}
       database__connection__database: ${dep.db.database}
 sizes:
-  small:  { cpu: 500m, memory: 1Gi, storage: 2Gi }
+  small:  { cpu: 500m, memory: 1Gi, reserve: 256Mi, storage: 2Gi }
   medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
   large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
 health:
