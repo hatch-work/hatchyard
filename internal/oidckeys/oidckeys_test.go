@@ -573,8 +573,8 @@ func TestFailedRetireNowStopsSigning(t *testing.T) {
 	rows := len(f.st.rows)
 
 	f.st.fail = 2 // the mark and the replacement
-	if err := k.RetireNow(ctx); !errors.Is(err, ErrCompromised) {
-		t.Fatalf("want ErrCompromised, got %v", err)
+	if err := k.RetireNow(ctx); !errors.Is(err, ErrCompromised) || !strings.Contains(err.Error(), "mark key compromised") {
+		t.Fatalf("want ErrCompromised joined with the mark error, got %v", err)
 	}
 	if len(f.st.rows) != rows || !f.st.row(oldKID).RetiredAt.IsZero() || !f.st.row(p.KID).RetiredAt.IsZero() {
 		t.Fatal("a failed RetireNow saved part of the change")
@@ -819,16 +819,79 @@ func TestTwoMasterKeysDoNotFlap(t *testing.T) {
 		if err := b.Reload(ctx); err != nil {
 			t.Fatalf("b: %v", err)
 		}
+		// a's sweep cannot replace a key the store has retired.
+		_, _ = a.RotateIfDue(ctx)
+		_ = a.Rotate(ctx)
 	}
 	if len(f.st.rows) != rows || a.Current().KID != aKID || b.Current().KID != bKID {
 		t.Fatalf("keys churned: %d rows, was %d", len(f.st.rows), rows)
 	}
-	if signedKID(t, a) != aKID {
-		t.Fatal("a lost its key")
+	// The store retired a's key, so a stops signing with it.
+	if _, err := a.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
+		t.Fatalf("a signs with a key the store retired: %v", err)
 	}
 	// a's key is still published (KeepAfter), so its tokens keep verifying.
 	if got := jwksKIDs(t, b); len(got) != 2 || got[1] != aKID {
 		t.Fatalf("b's key set: %v", got)
+	}
+}
+
+// A1: rotate --now on a lost master key leaves only the fresh key published.
+func TestRetireNowAfterRepairUnpublishesEverything(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	f.c.Add(time.Minute)
+	if err := k.Rotate(ctx); err != nil { // an older key, retired normally
+		t.Fatal(err)
+	}
+	f.c.Add(time.Hour)
+	cli, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now, ReplaceUnopenable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := jwksKIDs(t, cli); len(got) != 3 {
+		t.Fatalf("before RetireNow: %v", got)
+	}
+	if err := cli.RetireNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cur := cli.Current().KID
+	if got := jwksKIDs(t, cli); len(got) != 1 || got[0] != cur {
+		t.Fatalf("after RetireNow: %v", got)
+	}
+	r, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := jwksKIDs(t, r); len(got) != 1 || got[0] != cur {
+		t.Fatalf("reload after RetireNow: %v", got)
+	}
+}
+
+// A2: a console on the old master key stops signing with a key the command
+// line retired, though it cannot open the new one.
+func TestConsoleOnOldMasterKeyStopsSigning(t *testing.T) {
+	f := newFixture(t)
+	console := f.keys(t)
+	leaked := console.Current().KID
+	f.c.Add(time.Hour)
+	cli, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now, ReplaceUnopenable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.RetireNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := console.Reload(ctx); !errors.Is(err, ErrOpenKey) {
+		t.Fatalf("want ErrOpenKey, got %v", err)
+	}
+	if _, err := console.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
+		t.Fatalf("console still signs with the retired key: %v", err)
+	}
+	for _, kid := range jwksKIDs(t, console) {
+		if kid == leaked {
+			t.Fatal("console still publishes the retired key")
+		}
 	}
 }
 

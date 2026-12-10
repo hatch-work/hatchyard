@@ -81,12 +81,15 @@ type Sealed struct {
 // key reported compromised whose replacement has not been saved yet: it
 // never signs and is not published.
 //
-// Prune turns the rows no longer needed as of before into tombstones: it
-// clears PublicJWK and Sealed but keeps the KID and times, so CheckUpdate
-// refuses a stale process that tries to write the key back. That covers
-// retired rows whose UnpublishAt is at or before it, and pending rows
-// (ActivatedAt and RetiredAt zero) whose CreatedAt is before it; those also
-// get RetiredAt and UnpublishAt set to before.
+// Prune deletes or tombstones rows with RetiredAt set and UnpublishAt at or
+// before before, and pending rows (ActivatedAt and RetiredAt zero) whose
+// CreatedAt is before it; never a row with RetiredAt zero and ActivatedAt
+// set. A tombstone keeps the KID and times and clears PublicJWK and Sealed
+// (a pruned pending row also gets RetiredAt and UnpublishAt set to before),
+// so CheckUpdate refuses a stale process that tries to write the key back;
+// tombstones are preferred over deletes for that reason.
+//
+// Package oidckeystest has a conformance test for KeyStore implementations.
 type KeyStore interface {
 	Load(ctx context.Context) ([]Sealed, error)
 	Save(ctx context.Context, k Sealed) error
@@ -205,7 +208,11 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 		opts.Rand = rand.Reader
 	}
 	k := &Keys{store: store, sealer: sealer, opts: opts}
-	ls, err := k.loadState(ctx, true)
+	rows, err := store.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("oidckeys: load keys: %w", err)
+	}
+	ls, err := k.loadState(ctx, rows, true)
 	if err != nil {
 		return nil, err
 	}
@@ -216,14 +223,24 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 // Reload rebuilds the keys from the store, so a change made by another
 // process (a RetireNow from the command line) reaches this one. The console
 // runs it every minute. It never writes: if the stored current key cannot be
-// opened it keeps the keys it has and returns ErrOpenKey. A local change made
-// while it ran wins; the next Reload catches up.
+// opened it keeps the keys it has and returns ErrOpenKey, but still applies
+// what the store says about them: if its current key was retired or marked
+// compromised there, Sign stops (ErrCompromised) and the key leaves the
+// JWKS, and keys the store has unpublished leave the JWKS. A local change
+// made while it ran wins; the next Reload catches up.
 func (k *Keys) Reload(ctx context.Context) error {
 	k.mu.RLock()
 	gen := k.gen
 	k.mu.RUnlock()
-	ls, err := k.loadState(ctx, false)
+	rows, err := k.store.Load(ctx)
 	if err != nil {
+		return fmt.Errorf("oidckeys: load keys: %w", err)
+	}
+	ls, err := k.loadState(ctx, rows, false)
+	if err != nil {
+		if errors.Is(err, ErrOpenKey) {
+			k.applyStoreView(rows)
+		}
 		return err
 	}
 	k.mu.Lock()
@@ -238,6 +255,42 @@ func (k *Keys) Reload(ctx context.Context) error {
 	k.st, k.warnings, k.blocked = ls.st, ls.warns, blocked
 	k.gen++
 	return nil
+}
+
+// applyStoreView tightens the in-memory keys to what the store says about
+// them, without writing: used when Reload cannot open the new current key.
+func (k *Keys) applyStoreView(rows []Sealed) {
+	now := k.opts.Now()
+	byKID := make(map[string]Sealed, len(rows))
+	for _, r := range rows {
+		byKID[r.KID] = r
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	cur := k.st.current.row
+	if r, ok := byKID[cur.KID]; ok && (!r.RetiredAt.IsZero() || !r.UnpublishAt.IsZero()) {
+		k.blocked = cur.KID
+	}
+	if p := k.st.pending; p != nil {
+		if r, ok := byKID[p.row.KID]; !ok || !r.RetiredAt.IsZero() || !r.ActivatedAt.IsZero() {
+			k.st.pending = nil
+		}
+	}
+	var kept []entry
+	for _, e := range k.st.retired {
+		r, ok := byKID[e.row.KID]
+		if !ok {
+			continue // deleted by Prune
+		}
+		if !r.UnpublishAt.IsZero() && r.UnpublishAt.Before(e.row.UnpublishAt) {
+			e.row.UnpublishAt = r.UnpublishAt
+		}
+		if now.Before(e.row.UnpublishAt) {
+			kept = append(kept, e)
+		}
+	}
+	k.st.retired = kept
+	k.gen++
 }
 
 // Warnings lists what the last New or Reload found wrong, by kid: keys that
@@ -258,11 +311,7 @@ type loaded struct {
 // loadState reads the store and builds a state. Only New (initial) writes:
 // first-start keys and tidy-ups always, repairs of keys it cannot open only
 // with ReplaceUnopenable.
-func (k *Keys) loadState(ctx context.Context, initial bool) (loaded, error) {
-	rows, err := k.store.Load(ctx)
-	if err != nil {
-		return loaded{}, fmt.Errorf("oidckeys: load keys: %w", err)
-	}
+func (k *Keys) loadState(ctx context.Context, rows []Sealed, initial bool) (loaded, error) {
 	now := k.opts.Now()
 	repair := initial && k.opts.ReplaceUnopenable
 	var (
@@ -553,7 +602,7 @@ func (k *Keys) RotateIfDue(ctx context.Context) (bool, error) {
 	if age < k.opts.MaxAge || now.Sub(k.st.pending.row.CreatedAt) < k.opts.PrePublish {
 		return false, nil
 	}
-	if err := k.activateLocked(ctx, now, *k.st.pending, false, k.opts.KeepAfter); err != nil {
+	if err := k.activateLocked(ctx, now, *k.st.pending, false, k.opts.KeepAfter, false); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -572,12 +621,12 @@ func (k *Keys) Rotate(ctx context.Context) error {
 		return k.replaceCompromisedLocked(ctx, now, &fresh, genErr)
 	}
 	if k.st.pending != nil {
-		return k.activateLocked(ctx, now, *k.st.pending, false, k.opts.KeepAfter)
+		return k.activateLocked(ctx, now, *k.st.pending, false, k.opts.KeepAfter, false)
 	}
 	if genErr != nil {
 		return genErr
 	}
-	return k.activateLocked(ctx, now, fresh, false, k.opts.KeepAfter)
+	return k.activateLocked(ctx, now, fresh, false, k.opts.KeepAfter, false)
 }
 
 // RetireNow is for a compromised key: a new key signs at once, and the old
@@ -592,21 +641,28 @@ func (k *Keys) RetireNow(ctx context.Context) error {
 	defer k.mu.Unlock()
 	cur := k.st.current.row
 	k.blocked = cur.KID
+	var markErr error
 	if cur.UnpublishAt.IsZero() || cur.UnpublishAt.After(now) {
 		m := cur
 		m.UnpublishAt = now
-		if err := k.store.Save(ctx, m); err == nil {
+		if markErr = k.store.Save(ctx, m); markErr == nil {
 			k.st.current.row = m
 			k.gen++
+		} else {
+			markErr = fmt.Errorf("oidckeys: mark key compromised: %w", markErr)
 		}
 		// On error go on: the replacement below may still work, and the
 		// block in memory holds either way.
 	}
-	return k.replaceCompromisedLocked(ctx, now, &fresh, genErr)
+	if err := k.replaceCompromisedLocked(ctx, now, &fresh, genErr); err != nil {
+		return errors.Join(err, markErr)
+	}
+	return nil
 }
 
 // replaceCompromisedLocked makes fresh current, drops any pending key and
-// takes the old key out of the JWKS at once. On failure the block stays.
+// takes the old key, and every older key still published, out of the JWKS
+// at once. On failure the block stays.
 func (k *Keys) replaceCompromisedLocked(ctx context.Context, now time.Time, fresh *entry, genErr error) error {
 	if genErr != nil {
 		return fmt.Errorf("%w: %w", ErrCompromised, genErr)
@@ -614,7 +670,7 @@ func (k *Keys) replaceCompromisedLocked(ctx context.Context, now time.Time, fres
 	if fresh == nil {
 		return ErrCompromised
 	}
-	if err := k.activateLocked(ctx, now, *fresh, true, 0); err != nil {
+	if err := k.activateLocked(ctx, now, *fresh, true, 0, true); err != nil {
 		return fmt.Errorf("%w: %w", ErrCompromised, err)
 	}
 	k.blocked = ""
@@ -624,8 +680,9 @@ func (k *Keys) replaceCompromisedLocked(ctx context.Context, now time.Time, fres
 // activateLocked makes next current in one SaveAll: next activated, any
 // pending key dropped (when dropPending, or unless next is it), and the old
 // key retired with keep (never later than an UnpublishAt it already has).
+// With unpublishAll every retired key still published leaves the JWKS now.
 // Memory changes only when the save worked.
-func (k *Keys) activateLocked(ctx context.Context, now time.Time, next entry, dropPending bool, keep time.Duration) error {
+func (k *Keys) activateLocked(ctx context.Context, now time.Time, next entry, dropPending bool, keep time.Duration, unpublishAll bool) error {
 	next.row.ActivatedAt = now
 	rows := []Sealed{next.row}
 	if p := k.st.pending; p != nil && (dropPending || p.row.KID != next.row.KID) {
@@ -639,11 +696,23 @@ func (k *Keys) activateLocked(ctx context.Context, now time.Time, next entry, dr
 		old.row.UnpublishAt = until
 	}
 	rows = append(rows, old.row)
+	if unpublishAll {
+		for _, e := range k.st.retired {
+			if now.Before(e.row.UnpublishAt) {
+				r := e.row
+				r.UnpublishAt = now
+				rows = append(rows, r)
+			}
+		}
+	}
 	// The package refuses what it can already see is backwards; the store
 	// checks again against what is really stored.
 	prevs := map[string]Sealed{old.row.KID: k.st.current.row}
 	if p := k.st.pending; p != nil {
 		prevs[p.row.KID] = p.row
+	}
+	for _, e := range k.st.retired {
+		prevs[e.row.KID] = e.row
 	}
 	for _, r := range rows {
 		if prev, ok := prevs[r.KID]; ok {
@@ -659,7 +728,7 @@ func (k *Keys) activateLocked(ctx context.Context, now time.Time, next entry, dr
 	old.sk = signingKey{} // a retired key never signs again; drop the private half
 	kept := []entry{old}
 	for _, e := range k.st.retired {
-		if now.Before(e.row.UnpublishAt) {
+		if !unpublishAll && now.Before(e.row.UnpublishAt) {
 			kept = append(kept, e)
 		}
 	}
