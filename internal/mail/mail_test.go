@@ -1,16 +1,21 @@
 package mail_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
 	netmail "net/mail"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +28,7 @@ const secretBody = "SECRET-BODY-TEXT-9f3a one-time link"
 
 func cfgFor(s *mailtest.Server, implicit bool) mail.Config {
 	return mail.Config{
-		Host: s.Host(), Port: s.Port(), User: s.User(), Password: s.Password(),
+		Host: s.Host(), Port: s.Port(), User: s.User(), Password: mail.Secret(s.Password()),
 		From: "console@example.com", ImplicitTLS: implicit,
 		TLSConfig: &tls.Config{RootCAs: s.RootCAs()},
 		Timeout:   5 * time.Second,
@@ -105,9 +110,9 @@ func TestUntrustedCertificateRefused(t *testing.T) {
 func TestWrongPassword(t *testing.T) {
 	s := mailtest.Start(t, mailtest.Options{})
 	c := cfgFor(s, false)
-	c.Password = "wrong-password-value"
+	c.Password = mail.Secret("wrong-password-value")
 	err := mail.New(c).Send(context.Background(), mail.Message{To: "person@example.com", Subject: "Hi", Text: secretBody})
-	if err == nil || strings.Contains(err.Error(), c.Password) || strings.Contains(err.Error(), secretBody) {
+	if err == nil || strings.Contains(err.Error(), string(c.Password)) || strings.Contains(err.Error(), secretBody) {
 		t.Fatalf("want login failure without secrets, got %v", err)
 	}
 }
@@ -116,12 +121,18 @@ func TestHeaderInjectionRejected(t *testing.T) {
 	s := mailtest.Start(t, mailtest.Options{})
 	snd := mail.New(cfgFor(s, false))
 	for name, m := range map[string]mail.Message{
-		"to lf":      {To: "a@example.com\nBcc: b@example.com", Subject: "s", Text: "x"},
-		"to cr":      {To: "a@example.com\rBcc: b@example.com", Subject: "s", Text: "x"},
-		"subject lf": {To: "a@example.com", Subject: "s\r\nBcc: b@example.com", Text: "x"},
-		"two":        {To: "a@example.com, b@example.com", Subject: "s", Text: "x"},
-		"bad":        {To: "not an address", Subject: "s", Text: "x"},
-		"no text":    {To: "a@example.com", Subject: "s"},
+		"to lf":         {To: "a@example.com\nBcc: b@example.com", Subject: "s", Text: "x"},
+		"to cr":         {To: "a@example.com\rBcc: b@example.com", Subject: "s", Text: "x"},
+		"subject lf":    {To: "a@example.com", Subject: "s\r\nBcc: b@example.com", Text: "x"},
+		"two":           {To: "a@example.com, b@example.com", Subject: "s", Text: "x"},
+		"bad":           {To: "not an address", Subject: "s", Text: "x"},
+		"quoted params": {To: `"a> NOTIFY=SUCCESS ORCPT=rfc822;x"@example.com`, Subject: "s", Text: "x"},
+		"quoted comma":  {To: `"a,b"@example.com`, Subject: "s", Text: "x"},
+		"space":         {To: `"a b"@example.com`, Subject: "s", Text: "x"},
+		"non-ascii":     {To: "ü@example.com", Subject: "s", Text: "x"},
+		"display name":  {To: "Name <a@example.com>", Subject: "s", Text: "x"},
+		"long subject":  {To: "a@example.com", Subject: strings.Repeat("é", 201), Text: "x"},
+		"no text":       {To: "a@example.com", Subject: "s"},
 	} {
 		if err := snd.Send(context.Background(), m); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -256,5 +267,66 @@ func TestConfigFromEnv(t *testing.T) {
 		if _, _, err := mail.ConfigFromEnv(get(env)); err == nil {
 			t.Errorf("bad %s accepted", k)
 		}
+	}
+}
+
+func TestSecretNeverFormatted(t *testing.T) {
+	const pw = "tOp-s3cret-pw"
+	cfg := mail.Config{Host: "smtp.example.com", Port: "587", User: "u", Password: mail.Secret(pw), From: "a@example.com"}
+	s := mail.New(cfg)
+	var out []string
+	for _, v := range []any{cfg, &cfg, s} {
+		for _, f := range []string{"%v", "%+v", "%#v", "%s"} {
+			out = append(out, fmt.Sprintf(f, v))
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(b))
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("x", "cfg", cfg, "smtp", s, "pw", cfg.Password)
+	out = append(out, buf.String())
+	for _, o := range out {
+		if strings.Contains(o, pw) {
+			t.Errorf("password in %q", o)
+		}
+	}
+}
+
+func TestCancelMessage(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.Stall})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := mail.New(cfgFor(s, false)).Send(ctx, mail.Message{To: "a@example.com", Subject: "s", Text: "x"})
+	if err == nil || !strings.Contains(err.Error(), "cancelled") || strings.Contains(err.Error(), "in time") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPasswordFileModeAndPort(t *testing.T) {
+	dir := t.TempDir()
+	pwFile := filepath.Join(dir, "pw")
+	if err := os.WriteFile(pwFile, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		mail.EnvHost: "smtp.example.com", mail.EnvPort: "0465", mail.EnvUser: "u",
+		mail.EnvPasswordFile: pwFile, mail.EnvFrom: "a@example.com",
+	}
+	get := func(k string) string { return env[k] }
+	if runtime.GOOS != "windows" {
+		_, _, err := mail.ConfigFromEnv(get)
+		if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+			t.Fatalf("want chmod advice, got %v", err)
+		}
+		if err := os.Chmod(pwFile, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, on, err := mail.ConfigFromEnv(get)
+	if err != nil || !on || cfg.Port != "465" || !cfg.ImplicitTLS {
+		t.Fatalf("%+v %v %v", cfg, on, err)
 	}
 }

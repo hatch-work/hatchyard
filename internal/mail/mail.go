@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -16,6 +17,7 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Message is one email to one person.
@@ -42,6 +44,18 @@ func New(cfg Config) *SMTP { return &SMTP{cfg: cfg, now: time.Now} }
 
 var _ Sender = (*SMTP)(nil)
 
+// String describes the sender without the password.
+func (s *SMTP) String() string { return "mail.SMTP{" + s.cfg.String() + "}" }
+
+// GoString keeps the password out of %#v output.
+func (s *SMTP) GoString() string { return s.String() }
+
+// LogValue keeps the password out of slog output.
+func (s *SMTP) LogValue() slog.Value { return s.cfg.LogValue() }
+
+// maxSubject is the longest subject accepted, in characters.
+const maxSubject = 200
+
 func checkHeaderValue(v string) error {
 	if strings.ContainsAny(v, "\r\n\x00") {
 		return errors.New("line breaks are not allowed in a header")
@@ -56,6 +70,9 @@ func (s *SMTP) build(m Message) (raw []byte, from, to string, err error) {
 		if checkHeaderValue(v) != nil {
 			return nil, "", "", fmt.Errorf("mail not sent: the %s header has a line break", name)
 		}
+	}
+	if utf8.RuneCountInString(m.Subject) > maxSubject {
+		return nil, "", "", fmt.Errorf("mail not sent: the subject is longer than %d characters", maxSubject)
 	}
 	if from, err = parseAddress(s.cfg.From); err != nil {
 		return nil, "", "", errors.New("mail not sent: the sender address is not valid")
@@ -124,6 +141,14 @@ func writeQP(w interface{ Write([]byte) (int, error) }, text string) error {
 	return qw.Close()
 }
 
+// helloName is the domain of the sender address, or "localhost".
+func helloName(from string) string {
+	if i := strings.LastIndex(from, "@"); i >= 0 && i+1 < len(from) {
+		return from[i+1:]
+	}
+	return "localhost"
+}
+
 func messageID(from string) (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -147,6 +172,9 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	defer cancel()
 
 	if err := s.deliver(ctx, raw, from, to); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fmt.Errorf("mail not sent: cancelled before the mail server finished: %w", ctx.Err())
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("mail not sent: the mail server did not answer in time (%s): %w", s.cfg.timeout(), ctx.Err())
 		}
@@ -212,7 +240,7 @@ func (s *SMTP) deliver(ctx context.Context, raw []byte, from, to string) error {
 	}
 	defer c.Close()
 
-	if err := c.Hello("localhost"); err != nil {
+	if err := c.Hello(helloName(from)); err != nil {
 		return fmt.Errorf("mail not sent: the mail server refused the greeting: %w", err)
 	}
 	if !cfg.ImplicitTLS {
@@ -224,7 +252,7 @@ func (s *SMTP) deliver(ctx context.Context, raw []byte, from, to string) error {
 		}
 	}
 	if cfg.User != "" {
-		if err := c.Auth(smtp.PlainAuth("", cfg.User, cfg.Password, cfg.Host)); err != nil {
+		if err := c.Auth(smtp.PlainAuth("", cfg.User, string(cfg.Password), cfg.Host)); err != nil {
 			return fmt.Errorf("mail not sent: the mail server refused the login: %w", err)
 		}
 	}

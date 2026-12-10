@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/mail"
 	"os"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +34,7 @@ type Config struct {
 	Host     string
 	Port     string
 	User     string
-	Password string // never logged; see String and LogValue
+	Password Secret // never logged, printed or encoded
 	From     string // sender address, for example "console@example.com"
 
 	// ImplicitTLS connects with TLS from the first byte (usually port 465).
@@ -97,9 +99,11 @@ func ConfigFromEnv(getenv func(string) string) (Config, bool, error) {
 		}
 		*s.dst = v
 	}
-	if n, err := strconv.Atoi(cfg.Port); err != nil || n < 1 || n > 65535 {
+	n, err := strconv.Atoi(cfg.Port)
+	if err != nil || n < 1 || n > 65535 {
 		return Config{}, false, fmt.Errorf("%s must be a port number from 1 to 65535", EnvPort)
 	}
+	cfg.Port = strconv.Itoa(n)
 	if err := checkHeaderValue(cfg.User); err != nil || strings.ContainsAny(cfg.Host, " \t/\r\n") {
 		return Config{}, false, fmt.Errorf("%s or %s has a character that is not allowed", EnvUser, EnvHost)
 	}
@@ -114,12 +118,17 @@ func ConfigFromEnv(getenv func(string) string) (Config, bool, error) {
 	if err != nil {
 		return Config{}, false, err
 	}
-	cfg.Password = pw
+	cfg.Password = Secret(pw)
 	cfg.ImplicitTLS = cfg.Port == "465"
 	return cfg, true, nil
 }
 
 func readPasswordFile(path string) (string, error) {
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			return "", fmt.Errorf("the SMTP password file %s can be read by other users; run: chmod 600 %s", path, path)
+		}
+	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("the SMTP password file %s does not exist", path)
@@ -134,14 +143,35 @@ func readPasswordFile(path string) (string, error) {
 	return pw, nil
 }
 
-// parseAddress accepts one bare address (no display name) and returns it.
+var (
+	localPartRE = regexp.MustCompile("^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
+	domainRE    = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+)
+
+// parseAddress accepts one plain address such as "person@example.com" and
+// returns it. Display names, quoted local parts, spaces and non-ASCII
+// characters are refused, so the result is safe in headers and SMTP commands.
 func parseAddress(s string) (string, error) {
-	if err := checkHeaderValue(s); err != nil {
-		return "", err
+	bad := errors.New("not a valid email address")
+	if checkHeaderValue(s) != nil {
+		return "", bad
 	}
 	a, err := mail.ParseAddress(s)
-	if err != nil {
-		return "", errors.New("not a valid email address")
+	if err != nil || a.Name != "" || a.Address != s || strings.Count(s, "@") != 1 {
+		return "", bad
 	}
-	return a.Address, nil
+	local, domain, _ := strings.Cut(s, "@")
+	if !localPartRE.MatchString(local) || !domainRE.MatchString(domain) {
+		return "", bad
+	}
+	return s, nil
 }
+
+// Secret is a string that prints, logs and encodes as "[redacted]".
+type Secret string
+
+func (Secret) String() string               { return "[redacted]" }
+func (Secret) GoString() string             { return `"[redacted]"` }
+func (Secret) LogValue() slog.Value         { return slog.StringValue("[redacted]") }
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
+func (Secret) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
