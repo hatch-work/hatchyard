@@ -340,6 +340,21 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		writeJSON(w, out)
 	}))
+	// GET /api/calls/page is g.calls of one bundle since a time, in one
+	// page, like the gateway.
+	mux.HandleFunc("GET /api/calls/page", readable(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		q := r.URL.Query()
+		since, _ := time.Parse(time.RFC3339, q.Get("since"))
+		out := gateway.CallPage{InstallID: g.installID, Calls: []gateway.Call{}}
+		for _, c := range g.calls {
+			if (q.Get("bundle") == "" || c.Bundle == q.Get("bundle")) && !c.At.Before(since) {
+				out.Calls = append(out.Calls, c)
+			}
+		}
+		writeJSON(w, out)
+	}))
 	// GET /api/calls/stats sums g.calls for the key (key or client) since
 	// a time, per tool and per day (UTC), like the gateway.
 	mux.HandleFunc("GET /api/calls/stats", readable(func(w http.ResponseWriter, r *http.Request) {

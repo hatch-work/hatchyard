@@ -142,15 +142,15 @@ func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 		t.Fatalf("app creds %+v", rows)
 	}
 
-	// The app page: status, size, settings, the credential by label only,
-	// the request with a refresh while it is pending.
+	// The app page: status, size in plain words, settings, the credential
+	// by label only, and the freshness line (no meta refresh).
 	page := f.admin.do("GET", "/installs/"+f.adminIn+"/apps/"+appID, nil)
 	body = page.Body.String()
 	if page.Code != http.StatusOK {
 		t.Fatalf("app page: %d", page.Code)
 	}
-	for _, want := range []string{"chat", "Open WebUI", "medium", "1 CPU, 2 GB memory, 10 GB disk", "gpt-5-mini", "Team OpenAI", "openai",
-		`<meta http-equiv="refresh" content="5">`, "<td>add</td>", "Update credentials", "Delete its data now too"} {
+	for _, want := range []string{"chat", "Open WebUI", "Medium", "For a team of up to about 20", "gpt-5-mini", "Team OpenAI", "openai",
+		"refreshes every 5s", "Update credentials", "Delete its data now too"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the app page lacks %q", want)
 		}

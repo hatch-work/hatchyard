@@ -1145,11 +1145,13 @@ type page struct {
 	Waits         []waitRow
 	InUse         []waitRow
 	// Apps from recipes.
-	Recipes      []recipeRow
-	Recipe       *recipeRow
-	Apps         []appRow
-	AppsRead     bool
-	App          *appRow
+	Recipes  []recipeRow
+	Recipe   *recipeRow
+	Apps     []appRow
+	AppsRead bool
+	App      *appRow
+	// AppV is the app page (apppage.go).
+	AppV         *appView
 	ConfigFields []configField
 	NeedFields   []needField
 	Deps         []string

@@ -49,7 +49,7 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 			if !strings.Contains(body, `<span class="st st-setup"><span class="dot" aria-hidden="true"></span>Setting up</span>`) {
 				t.Errorf("the %s does not say Setting up", what)
 			}
-		} else if what == "apps list" {
+		} else if what == "apps list" || what == "app page" {
 			if !strings.Contains(body, listSettingUp) {
 				t.Errorf("the %s does not say Setting up", what)
 			}
@@ -87,7 +87,7 @@ func TestNeedsSetupShowsNeedsYourInput(t *testing.T) {
 	f.g.changeApp(appID, func(a *gateway.App) {
 		a.State, a.Message = "needs-setup", "Open the setup page and create the first admin."
 	})
-	want := `<span class="pill pill-warn">Needs your input</span>`
+	want := `<span class="st st-input"><span class="dot" aria-hidden="true"></span>Needs your input</span>`
 	body := f.admin.do("GET", path, nil).Body.String()
 	if !strings.Contains(body, want) || !strings.Contains(body, "Open the setup page and create the first admin.") {
 		t.Errorf("the app page: %s", body)

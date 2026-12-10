@@ -208,10 +208,11 @@ shown, to anyone. */}}{{define "mcppending"}}<p class="hint">Your AI address is 
 </details>{{end}}{{end}}
 
 {{/* The way back from a page below a section: the trail from the
-section down, and a link to the page one level up. */}}
+section down, and a link to the page one level up; on a page that draws
+its own head and has a freshness line (the app page), that line instead. */}}
 {{define "trail"}}{{if .Nav.Crumbs}}<div class="trail">
 <nav class="crumbs" aria-label="Breadcrumb"><ol>{{range .Nav.Crumbs}}<li>{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>{{end}}</ol></nav>
-{{with .Nav.Back}}<a class="back" href="{{.Href}}"><span aria-hidden="true">&larr;</span> Back to {{.Label}}</a>{{end}}
+{{if and .OwnHead .Fresh .Fresh.URL}}{{template "fresh" .Fresh}}{{else}}{{with .Nav.Back}}<a class="back" href="{{.Href}}"><span aria-hidden="true">&larr;</span> Back to {{.Label}}</a>{{end}}{{end}}
 </div>{{end}}{{end}}
 
 {{/* Line icons for the menu, drawn once per page and used by name. */}}

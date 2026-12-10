@@ -11,6 +11,66 @@
 // after the last key, a select as soon as it changes. Without this script the
 // form still works with its own button and Enter. After a search reloads the
 // page the box gets the cursor back, at the end of its text.
+// [data-copy] buttons put their value on the clipboard and say "Copied" for
+// 2 seconds; without a clipboard they select the text beside them instead.
+(function () {
+  "use strict";
+
+  function selectNear(b) {
+    var el = b.previousElementSibling;
+    if (!el || !window.getSelection || !document.createRange) {
+      return;
+    }
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function copied(b) {
+    if (b.hasAttribute("data-done")) {
+      return;
+    }
+    var text = b.textContent;
+    var label = b.getAttribute("aria-label");
+    b.setAttribute("data-done", "");
+    b.textContent = "Copied";
+    if (label !== null) {
+      b.setAttribute("aria-label", "Copied");
+    }
+    setTimeout(function () {
+      b.removeAttribute("data-done");
+      b.textContent = text;
+      if (label !== null) {
+        b.setAttribute("aria-label", label);
+      }
+    }, 2000);
+  }
+
+  // One listener for the page: live regions swap their buttons.
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest ? e.target.closest("[data-copy]") : null;
+    if (!b) {
+      return;
+    }
+    e.preventDefault();
+    var value = b.getAttribute("data-copy") || "";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(value).then(
+        function () {
+          copied(b);
+        },
+        function () {
+          selectNear(b);
+        }
+      );
+    } else {
+      selectNear(b);
+    }
+  });
+})();
+
 (function () {
   "use strict";
 

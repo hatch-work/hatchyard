@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -34,8 +35,6 @@ import (
 )
 
 const (
-	// appRequests is how many of an app's recent requests its page shows.
-	appRequests = 8
 	// maxApps caps the app rows a page draws, whatever a gateway sends.
 	maxApps = 100
 )
@@ -1040,12 +1039,60 @@ func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in *Install, 
 }
 
 // renderAppWith is renderApp with the admin login shown this once.
+//
+// The page reads the app list, the newest calls, the bundles (and this
+// app's tool calls of the last 7 days) and the backup status at once. The
+// app is drawn from the list when it is in it, so the freshness version
+// (worked out from that same list and the newest calls) is never newer
+// than what the page shows.
 func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string, login *shownLogin) {
 	st := stateOf(r)
 	row := rowOf(*in)
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	var (
+		apps                   []gateway.App
+		calls, toolCalls       []gateway.Call
+		bundle                 *gateway.Bundle
+		backups                gateway.BackupStatus
+		errA, errC, errB, errS error
+		wg                     sync.WaitGroup
+	)
+	wg.Go(func() { apps, errA = c.ListApps(ctx) })
+	wg.Go(func() { calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: freshCalls}) })
+	wg.Go(func() {
+		bs, err := c.ListBundles(ctx)
+		if errB = err; err != nil {
+			return
+		}
+		b, ok := appToolBundle(a, bs)
+		if !ok {
+			return
+		}
+		page, err := c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: s.now().Add(-appToolDays * 24 * time.Hour), Limit: 1000})
+		if errB = err; err == nil {
+			bundle, toolCalls = &b, page.Calls
+		}
+	})
+	wg.Go(func() { backups, errS = c.BackupStatus(ctx) })
+	wg.Wait()
+	if errA == nil {
+		for _, x := range apps {
+			if x.ID == a.ID {
+				a = x
+				break
+			}
+		}
+	}
 	ar := s.appRowOf(r, in, a)
 	p := page{Title: ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
-		CanDeploy: s.canDeploy(r) && ar.Ours, Login: login}
+		CanDeploy: s.canDeploy(r) && ar.Ours, Login: login, OwnHead: true, Wide: true}
+	switch {
+	case errA != nil || errC != nil:
+		p.Fresh = s.freshCached(in)
+	default:
+		p.Fresh = s.freshPut(in, freshHash(apps, calls[:min(len(calls), freshCalls)]))
+	}
 	if p.CanDeploy && ar.NeedsSetup && ar.ManualSetup && ar.CanPublish {
 		// The Finish setup form posts here and is redirected to the
 		// stack's setup host; browsers check that redirect against this
@@ -1104,26 +1151,15 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		}
 		p.ConfigFields = configFields(rec, nil, true)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-	defer cancel()
-	switch a.State {
-	case "installing", "removing":
-		p.Refresh = true
+	var listed []gateway.App
+	if errA == nil {
+		listed = apps
 	}
-	if reqs, err := c.ListInstalls(ctx, maxRequestScan); err == nil {
-		p.RequestsRead = true
-		for _, q := range reqs[:min(len(reqs), maxRequestScan)] {
-			if q.Kind != "recipe" || q.App != a.ID {
-				continue
-			}
-			if len(p.Requests) < appRequests {
-				p.Requests = append(p.Requests, requestRowOf(q))
-			}
-			if q.State == "pending" || q.State == "running" {
-				p.Refresh = true
-			}
-		}
+	var bst *gateway.BackupStatus
+	if errS == nil {
+		bst = &backups
 	}
+	p.AppV = s.appViewOf(r, in, a, listed, ar, bundle, toolCalls, errB == nil, bst)
 	s.render(w, status, "app", p)
 }
 

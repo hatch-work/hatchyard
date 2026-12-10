@@ -1,0 +1,314 @@
+package console
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+// appPageApps gives the fake gateway three apps: crm (a Twenty) running at
+// crm.example.com in size medium, with two MCP tools, calls from two API
+// keys and a backup each of the last three nights; blog (a Ghost) waiting
+// on its setup; stats (an Umami) setting up.
+func appPageApps(f *appTeam) {
+	now := f.e.clock.Now()
+	f.g.mu.Lock()
+	defer f.g.mu.Unlock()
+	f.g.apps = []gateway.App{
+		{ID: hex32("1"), Name: "crm", Recipe: "twenty", RecipeVersion: "2.67.0", State: "running", Size: "medium",
+			Hosts: []string{"crm.example.com"}, LastRequest: now.Add(-3 * time.Minute), CreatedAt: now.Add(-48 * time.Hour)},
+		{ID: hex32("2"), Name: "blog", Recipe: "ghost", State: "needs-setup", Size: "small", Message: "Create the blog's owner account.\nOpen its setup page."},
+		{ID: hex32("3"), Name: "stats", Recipe: "umami", State: "installing", Size: "small"},
+	}
+	f.g.bundles = append(f.g.bundles, gateway.Bundle{Name: "twenty", Tools: []gateway.Tool{
+		{Name: "twenty.find_people", Description: "Find contacts and companies.\nSearches by name or email."},
+		{Name: "twenty.add_contact", Description: "Add a contact."},
+	}})
+	f.g.calls = []gateway.Call{
+		{At: now.Add(-time.Hour), KeyName: "anas-laptop", Tool: "twenty.find_people", Bundle: "twenty", Status: gateway.StatusOK},
+		{At: now.Add(-26 * time.Hour), KeyName: "anas-laptop", Tool: "twenty.find_people", Bundle: "twenty", Status: gateway.StatusOK},
+		{At: now.Add(-50 * time.Hour), KeyName: "ci", Tool: "twenty.add_contact", Bundle: "twenty", Status: gateway.StatusOK},
+		// Not counted: the operator, and a call older than 7 days.
+		{At: now.Add(-2 * time.Hour), KeyName: gateway.OperatorGrant, Tool: "twenty.find_people", Bundle: "twenty", Status: gateway.StatusOK},
+		{At: now.Add(-8 * 24 * time.Hour), KeyName: "ci", Tool: "twenty.add_contact", Bundle: "twenty", Status: gateway.StatusOK},
+	}
+	var snaps []gateway.BackupSnapshot
+	for d := range 3 {
+		snaps = append(snaps, gateway.BackupSnapshot{ID: strings.Repeat("ab", 32), Time: now.Add(-time.Duration(d)*24*time.Hour - 6*time.Hour), Reason: "scheduled"})
+	}
+	f.g.backups = gateway.BackupStatus{Configured: true, Items: []gateway.BackupItem{
+		{ID: "app:" + hex32("1"), Title: "crm", LastGood: snaps[0].Time, Restorable: true, Snapshots: snaps},
+	}}
+}
+
+// ownApp records app id as the team's, added by the admin through this
+// workspace's connection, as installing it from the console does.
+func ownApp(t *testing.T, f *appTeam, gwURL, id, name, recipe string) {
+	t.Helper()
+	m, err := f.e.store.MembershipOf(f.adminID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(gwKeyA))
+	if err := f.e.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: gwInstallID, AppID: id, URL: gwURL, KeySHA256: hex.EncodeToString(sum[:]),
+		AppName: name, Recipe: recipe, CreatedBy: f.adminID, CreatedAt: f.e.clock.Now().Add(-48 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// flat is s with each run of white space one space.
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func TestAppPageV4(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
+	path := "/installs/" + f.devIn + "/apps/" + hex32("1")
+	rec := f.dev.do("GET", path, nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("app page: %d", rec.Code)
+	}
+	assertCustomerPage(t, "app", body, "Apps", "Open Twenty", "Works with",
+		"doesn't work with another app in", "MCP tools", "tool calls in the last 7 days",
+		"Address", "Copy", "Your own domain", "State", "Size", "Medium", "For a team of up to about 20",
+		"Backups", "Last backed up", "Back up now", "Restore", "All backups", "Facts", "Changes", "Remove", "refreshes every 5s")
+	assertOrder(t, body, "Works with", "MCP tools", "Remove")
+	assertOrder(t, between(body, `class="rail"`, `</aside>`), "Address", "State", "Size", "Backups", "Facts", "Changes")
+	for _, gone := range []string{"Sign in to", "CPU", "memory", "Logs", "Requests per minute", "5xx", `http-equiv="refresh"`, "Recent requests", "style="} {
+		if strings.Contains(body, gone) {
+			t.Errorf("app page has %q", gone)
+		}
+	}
+	text := flat(visibleText(body))
+	for _, want := range []string{
+		"CRM · A customer relationship manager", // the kind and the recipe's first sentence
+		"crm doesn't work with another app in Boss box yet.",
+		"3 tool calls in the last 7 days, from 2 API keys",
+		"Find contacts and companies.", "twenty.find_people", "2 calls", "1 call",
+		"crm.example.com", "Last used 3 minutes ago",
+		"Last backed up 6 hours ago",
+		"Twenty 2.67.0", "Added by", "Boss",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("app page lacks %q", want)
+		}
+	}
+	if strings.Contains(text, "Searches by name or email") {
+		t.Error("a tool shows more than the first line of its description")
+	}
+	// The breadcrumb row: Apps / crm, with the freshness line on its right.
+	trail := between(body, `<div class="trail">`, `</div>`)
+	if !strings.Contains(trail, `href="/installs/`+f.devIn+`/apps"`) || !strings.Contains(trail, ">crm<") || !strings.Contains(trail, "data-fresh=") {
+		t.Errorf("the breadcrumb row: %s", trail)
+	}
+	// Copy works by the script, with no inline handler.
+	if !strings.Contains(body, `data-copy="crm.example.com"`) || strings.Contains(body, "onclick") {
+		t.Error("the Copy button is not a data-copy button")
+	}
+	// This workspace's only name is made from its IP: no domain of your own yet.
+	if !strings.Contains(text, "Custom domains are available once this workspace has its own name.") || strings.Contains(body, `name="host"`) {
+		t.Error("a workspace with no name of its own offers a domain")
+	}
+	// Backups: Back up now posts this app; Restore and All backups link to the Backups page.
+	bk := between(body, `aria-labelledby="h-bk"`, `</section>`)
+	for _, want := range []string{`action="/installs/` + f.devIn + `/backups/now"`, `name="item" value="app:` + hex32("1") + `"`,
+		`href="/installs/` + f.devIn + `/backups"`, `class="nights"`} {
+		if !strings.Contains(bk, want) {
+			t.Errorf("Backups lacks %s", want)
+		}
+	}
+	if n := strings.Count(bk, `<i class="done"`); n != 3 {
+		t.Errorf("%d nights marked backed up, want 3", n)
+	}
+	// The 7-day bars: one bar a day.
+	if bars := between(body, `<svg class="mini"`, `</svg>`); strings.Count(bars, "<rect") != 7 {
+		t.Errorf("the tool bars: %s", bars)
+	}
+}
+
+// On a workspace with a name of its own, Your own domain posts what the
+// domains page posts.
+func TestAppPageOwnDomainForm(t *testing.T) {
+	e := newInstallEnv(t)
+	f := &appTeam{e: e, g: newFakeGateway(t, gwKeyA, gwInstallID)}
+	f.adminID = e.addAccount("boss@example.test", "a long test password", false)
+	f.admin = e.browser("192.0.2.110")
+	f.admin.mustSignIn("boss@example.test", "a long test password")
+	appPageApps(f)
+	id := hex32("d")
+	domainInstallAt(t, e, f.adminID, id, "yard.example.com", f.g, gwKeyA)
+	ownApp(t, f, "http://yard.example.com"+f.g.URL()[strings.LastIndex(f.g.URL(), ":"):], hex32("1"), "crm", "twenty")
+	body := f.admin.do("GET", "/installs/"+id+"/apps/"+hex32("1"), nil).Body.String()
+	assertCustomerPage(t, "app", body, "Your own domain", "Use this domain")
+	form := between(body, `action="/installs/`+id+`/apps/`+hex32("1")+`/domains"`, `</form>`)
+	for _, want := range []string{`name="csrf"`, `name="host"`, `name="action" value="add"`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("the domain form lacks %s: %s", want, form)
+		}
+	}
+}
+
+func TestAppPageNeedsInputHead(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	path := "/installs/" + f.devIn + "/apps/" + hex32("2")
+	body := f.dev.do("GET", path, nil).Body.String()
+	assertCustomerPage(t, "app", body, "Finish setup", "Finish setup: Create the blog's owner account",
+		"Ghost asks for this on its own setup page.", "MCP clients can call these once blog is running.",
+		"Private until its setup is done", "Needs your input", "CMS · A publishing platform")
+	head := between(body, `class="aphead`, `</header>`)
+	if !strings.Contains(head, `href="#setup"`) || !strings.Contains(head, "Finish setup") || strings.Contains(head, "Open Ghost") {
+		t.Errorf("the head: %s", head)
+	}
+	if !strings.Contains(body, `id="setup"`) {
+		t.Error("no #setup anchor for Finish setup")
+	}
+	if strings.Contains(between(body, `aria-labelledby="h-addr"`, `</section>`), "data-copy") {
+		t.Error("an app with no address has a Copy button")
+	}
+	// Setting up: Open is shown, not usable.
+	body = f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("3"), nil).Body.String()
+	assertCustomerPage(t, "app", body, "Setting up", "Usually a few minutes. Nothing to do.", "Open Umami", "Address soon")
+	if !strings.Contains(between(body, `class="aphead`, `</header>`), `aria-disabled="true"`) {
+		t.Error("Open is usable while the app sets up")
+	}
+}
+
+func TestAppPageWorksWith(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	f.g.mu.Lock()
+	f.g.apps[0].Wires = []gateway.AppWire{{To: "settings.email_key", From: hex32("4"), Value: "api_token"}}
+	f.g.apps = append(f.g.apps, gateway.App{ID: hex32("4"), Name: "lists", Recipe: "listmonk", State: "running", Hosts: []string{"lists.example.com"}})
+	f.g.mu.Unlock()
+	f.e.srv.wireWords = map[wireKey]templates.WireSays{{Taker: "twenty", Giver: "listmonk"}: {Uses: "sends email through", UsedBy: "sends the email for"}}
+	body := f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("1"), nil).Body.String()
+	ww := flat(visibleText(between(body, `aria-labelledby="h-ww"`, `</section>`)))
+	for _, want := range []string{"lists", "Running", "crm sends email through lists.", "crm uses lists."} {
+		if !strings.Contains(ww, want) {
+			t.Errorf("Works with lacks %q: %s", want, ww)
+		}
+	}
+	if strings.Contains(ww, "doesn't work with") {
+		t.Error("the no-links sentence shows beside a link")
+	}
+	// From the other side.
+	body = f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("4"), nil).Body.String()
+	if ww := flat(visibleText(between(body, `aria-labelledby="h-ww"`, `</section>`))); !strings.Contains(ww, "lists sends the email for crm.") || !strings.Contains(ww, "crm uses lists.") {
+		t.Errorf("Works with from the giver's side: %s", ww)
+	}
+	// No words, no link: a wire without says: is not drawn.
+	f.e.srv.wireWords = nil
+	body = f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("1"), nil).Body.String()
+	if !strings.Contains(flat(visibleText(body)), "crm doesn't work with another app in Boss box yet.") {
+		t.Error("a link without words was drawn")
+	}
+}
+
+func TestAppPageSuggestsAPartner(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	f.e.srv.wireWords = map[wireKey]templates.WireSays{{Taker: "twenty", Giver: "listmonk"}: {Uses: "sends email through", UsedBy: "sends the email for"}}
+	body := f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("1"), nil).Body.String()
+	ww := between(body, `aria-labelledby="h-ww"`, `</section>`)
+	if !strings.Contains(ww, `href="/installs/`+f.devIn+`/market/listmonk"`) || !strings.Contains(flat(visibleText(ww)), "Add listmonk") {
+		t.Errorf("no suggestion: %s", ww)
+	}
+	// Installed already: no suggestion.
+	f.g.mu.Lock()
+	f.g.apps = append(f.g.apps, gateway.App{ID: hex32("4"), Name: "lists", Recipe: "listmonk", State: "running"})
+	f.g.mu.Unlock()
+	body = f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("1"), nil).Body.String()
+	if strings.Contains(body, "/market/listmonk") {
+		t.Error("an installed app is suggested")
+	}
+}
+
+// The member's own app keeps every function of the old page: the setup,
+// credentials, domain, upgrade and remove forms, and Facts names who added it.
+func TestAppPageOwnAppKeepsItsForms(t *testing.T) {
+	f := newAppTeam(t)
+	code, id := installApp(f.admin, f.adminIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}})
+	if code != http.StatusSeeOther {
+		t.Fatalf("install: %d %s", code, id)
+	}
+	f.g.mu.Lock()
+	f.g.apps[0].State, f.g.apps[0].Hosts = "running", []string{"status.example.com"}
+	f.g.mu.Unlock()
+	base := "/installs/" + f.adminIn + "/apps/" + id
+	body := f.admin.do("GET", base, nil).Body.String()
+	for _, want := range []string{
+		`href="` + base + `/domains"`,
+		`action="` + base + `/requests"`, `value="upgrade"`, `value="remove"`, `name="confirm"`,
+		`<h2 id="h-creds">Credentials</h2>`,
+		`action="/installs/` + f.adminIn + `/backups/now"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("own app page lacks %s", want)
+		}
+	}
+	text := flat(visibleText(between(body, `aria-labelledby="h-facts"`, `</section>`)))
+	for _, want := range []string{"Added by", "Boss", "Added on its own", "Uptime Kuma"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Facts lacks %q: %s", want, text)
+		}
+	}
+	if !strings.Contains(visibleText(between(body, `aria-labelledby="h-chg"`, `</section>`)), "status") {
+		t.Error("Changes does not list adding the app")
+	}
+	// A contributor sees the page but none of the forms that change it.
+	body = f.con.do("GET", "/installs/"+f.conIn+"/apps/"+id, nil).Body.String()
+	for _, gone := range []string{`value="remove"`, `/backups/now"`, `name="host"`} {
+		if strings.Contains(body, gone) {
+			t.Errorf("a contributor sees %s", gone)
+		}
+	}
+}
+
+func TestSizeWords(t *testing.T) {
+	for _, c := range []struct {
+		size, word, note string
+		bars             int
+	}{
+		{"small", "Small", "For a few people", 1},
+		{"medium", "Medium", "For a team of up to about 20", 2},
+		{"large", "Large", "For a busy team, or lots of data", 3},
+		{"x_large", "X large", "", 0},
+	} {
+		w, n, b := sizeWords(c.size)
+		if w != c.word || n != c.note || b != c.bars {
+			t.Errorf("sizeWords(%q) = %q, %q, %d", c.size, w, n, b)
+		}
+	}
+}
+
+func TestAppToolBundle(t *testing.T) {
+	a := gateway.App{Name: "crm", Recipe: "twenty"}
+	bs := []gateway.Bundle{{Name: "apps"}, {Name: "twenty"}, {Name: "crm"}, {Name: gateway.AppToolBundle("crm")}}
+	for _, c := range []struct {
+		bundles []gateway.Bundle
+		want    string
+	}{
+		{bs, gateway.AppToolBundle("crm")},
+		{bs[:3], "crm"},
+		{bs[:2], "twenty"},
+		{bs[:1], ""},
+	} {
+		b, ok := appToolBundle(a, c.bundles)
+		if b.Name != c.want || ok != (c.want != "") {
+			t.Errorf("appToolBundle with %d bundles = %q, %v; want %q", len(c.bundles), b.Name, ok, c.want)
+		}
+	}
+	// A built-in bundle is never an app's, whatever the app is called.
+	if _, ok := appToolBundle(gateway.App{Name: "apps", Recipe: "apps"}, bs); ok {
+		t.Error("the built-in apps bundle was taken for an app's tools")
+	}
+}

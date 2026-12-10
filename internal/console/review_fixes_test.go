@@ -200,7 +200,8 @@ func TestRemoveWordingKeepsData(t *testing.T) {
 		a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
 	})
 	body := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, before+", so installing it again under the same name brings it back.") || strings.Contains(body, "7 days") {
+	// "7 days" is MCP tools' span too: only Remove must not say it.
+	if !strings.Contains(body, before+", so installing it again under the same name brings it back.") || strings.Contains(between(body, `aria-labelledby="h-rm"`, `</section>`), "7 days") {
 		t.Errorf("before removing: %s", body)
 	}
 	noHiddenWords(t, "the app page", body)

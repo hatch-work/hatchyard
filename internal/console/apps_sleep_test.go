@@ -72,10 +72,10 @@ func TestSleepingAndWakingShowAsRunning(t *testing.T) {
 				a.State = state
 				a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
 			})
-			running := `<span class="pill pill-ok">Running</span>`
+			running := `<span class="st st-run"><span class="dot" aria-hidden="true"></span>Running</span>`
 			for who, b := range map[string]*browser{"admin": f.admin, "contributor": f.con} {
 				body := b.do("GET", path, nil).Body.String()
-				for _, want := range []string{running, "<strong>Running</strong>"} {
+				for _, want := range []string{running} {
 					if !strings.Contains(body, want) {
 						t.Errorf("%s: the app page lacks %q", who, want)
 					}

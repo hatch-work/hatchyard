@@ -618,7 +618,7 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 		stack:                                  nil,
 		stack + "/apps":                        {`href="https://alpha-status.example.org"`, `href="` + open + `" rel="noreferrer"`},
 		withDomain:                             {`href="https://alpha-status.example.org"`},
-		stack + "/apps/" + ipOnly:              {`<a href="` + open + `" rel="noreferrer">Open</a>`, `href="` + open + `" rel="noreferrer">Open `},
+		stack + "/apps/" + ipOnly:              {`<a class="btn btn-arrow" href="` + open + `" rel="noreferrer">Open `},
 		stack + "/apps?view=fit":               nil,
 		stack + "/apps/" + ipOnly + "/domains": {`<a href="` + open + `" rel="noreferrer">Open</a>`, "It has no name of its own yet."},
 		withDomain + "/domains":                {"alpha-status.example.org"},

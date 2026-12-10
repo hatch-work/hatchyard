@@ -1,9 +1,12 @@
-{{define "pill"}}{{if .App}}<span class="pill pill-{{shownTone .App.State}}">{{stateLabel .App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-warn">needs a credential</span>{{end}}{{end}}{{end}}
-{{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Open {{$.App.RecipeTitle}}</a>{{break}}{{else}}{{if .Open}}<a class="btn btn-arrow" href="{{.Open}}" rel="noreferrer">Open {{$.App.RecipeTitle}}</a>{{end}}{{end}}{{end}}{{end}}
-{{define "content"}}
-{{with .Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
-<section class="card">
-  <h2>Admin login</h2>
+{{/* The app page (v4, apppage.go): two columns from 1200px. Main: the head, Works with, MCP tools,
+Credentials, Remove. Rail: Address, State, Size, Backups, Facts, Changes. Sections are separated by rules
+and whitespace, not cards. The parts that change carry data-live regions the freshness poll swaps; forms
+a member types into are outside them. */}}
+{{define "content"}}{{$v := .AppV}}{{with .App}}{{if not (and $.Fresh $.Fresh.URL)}}<script src="{{script "console.js"}}" defer></script>
+{{end}}<div class="ap">
+{{with $.Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
+<section class="sec login" aria-labelledby="h-login1">
+  <header><h2 id="h-login1">Admin login</h2></header>
   <div class="code">
     <div class="code-label">User name <span>Select to copy</span></div>
     <pre>{{.Username}}</pre>
@@ -14,65 +17,78 @@
   </div>
   {{if .URL}}<div class="btn-row"><a class="btn btn-arrow" href="{{.URL}}" rel="noreferrer">Open {{$.App.RecipeTitle}}</a></div>{{end}}
 </section>{{end}}
-{{with .App}}<div class="cols">
-<div>
-  <section class="card">
-    <h2>Status</h2>
-    <dl class="meta">
-      <dt>State</dt><dd><strong>{{stateLabel .State}}</strong>{{if .OpState}}<span class="sub">For site admins: the workspace says {{.OpState}}{{with .OpMessage}}: {{.}}{{end}}</span>{{end}}</dd>
-      <dt>Address</dt><dd>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}{{if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a><span class="sub">It gets a name of its own under Domains and certificates.</span>{{else}}<span class="muted">None yet. It appears once the app is running.</span>{{end}}{{end}}</dd>
-      <dt>Last change</dt><dd>{{.Updated}}</dd>
-    </dl>
-    <div class="card-foot"><a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/apps/{{.ID}}/domains">Domains and certificates</a></div>
-    {{if .NeedsSetup}}<p class="callout callout-warn"><strong>Private until its setup is done.</strong> {{.Message}}</p>
-    {{if and $.CanDeploy .ManualSetup}}{{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/setup" target="_blank" class="inline">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <p class="help">Opens {{.RecipeTitle}}'s own setup page privately for 30 minutes, in a new tab. Only you can open it. Create your admin there, then come back here and publish.</p>
-      {{if $.SetupNotice}}<p class="hint">{{$.SetupNotice}}</p>{{end}}
-      <button type="submit">Finish setup</button>
-    </form>
-    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <p class="help">Only once you made the admin yourself: publishing gives the app its public address. The workspace asks the app first and refuses while its setup page is still open.</p>
-      <button type="submit" name="action" value="publish">I finished the setup: publish</button>
-    </form>{{else}}<p class="hint">The person who installed this app, or a team admin, publishes it once its setup is done.</p>{{end}}{{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <button type="submit" name="action" value="upgrade">Try the setup again</button>
-    </form>{{end}}{{end}}
+<div class="v4cols">
+<div class="mainc">
+  <header class="aphead" data-live id="ap-head">
+    <div class="name">{{if $v.Tile.Mark}}<img class="mk" src="{{$v.Tile.Mark}}" alt="" width="28" height="28">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<h1>{{.Name}}</h1></div>
+    {{with $v.About}}<p class="about">{{.}}</p>{{end}}
+    <div class="stl"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><span class="hint">{{$v.Tile.Line}}</span></div>
+    {{if eq $v.Tile.State "needs-input"}}<div class="need"><b>{{$v.Tile.Todo}}.</b><p>{{$v.Tile.Why}}</p></div>{{end}}
+    <div class="go">{{if $v.OpenURL}}<a class="btn btn-arrow" href="{{$v.OpenURL}}"{{if ne $v.OpenURL "#setup"}} rel="noreferrer"{{end}}>{{$v.OpenLabel}}</a>{{else}}<span class="btn" aria-disabled="true" title="Available when setup is done">{{$v.OpenLabel}}<span class="sr-only">, available when setup is done</span></span>{{end}}</div>
+    {{with $v.LastBuild}}<p class="build"><span>Last build</span><span class="st st-{{if eq .Outcome "Passed"}}run{{else if eq .Outcome "Building now"}}setup{{else}}input{{end}}"><span class="dot" aria-hidden="true"></span>{{.Outcome}}</span>{{with .Commit}}<code>{{.}}</code>{{end}}<span>{{with .When}}{{.}} · {{end}}from {{.Repo}}</span><a class="lnk" href="{{.Href}}">See all builds</a></p>{{end}}
+    {{if .OpState}}<p class="hint">For site admins: the workspace says {{.OpState}}{{with .OpMessage}}: {{.}}{{end}}</p>{{end}}
     {{if .NotInCatalog}}<p class="callout">This app is no longer in the catalog. It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again.</p>{{end}}
     {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}
     {{if .OtherConnection}}<p class="callout">This app was added through another connection to this workspace, so you can look at it here but not change it or send it values.</p>{{else if not .Ours}}<p class="callout">Your team did not install this app from this console, so you can look at it here but not change it.</p>{{end}}
     {{if .Waiting}}<p class="callout callout-warn">This app waits for the owner of a credential to approve it ({{range $i, $n := .Waiting}}{{if $i}}, {{end}}{{$n}}{{end}}). Once they have, use Update credentials below to install it.</p>{{end}}
-    {{if $.Refresh}}<p class="hint">This page refreshes every 5 seconds while the app changes.</p>{{end}}
-  </section>
-  {{if .Legacy}}<section class="card">
-    <h2>Admin login</h2>
-    <p class="hint">This app was installed before Hatchyard set apps up on its own, so its admin login was made by hand then and Hatchyard does not have it. Whoever set it up has it.</p>
-  </section>{{end}}
-  {{if .Login}}<section class="card">
-    <h2>Admin login</h2>
-    {{if and (eq .Login "ready") .Installer $.CanDeploy (not $.Login)}}<p>Hatchyard set up {{.RecipeTitle}} with an admin account, so nobody else could claim it. You installed it, so you can see its login once; it is then saved in your vault.</p>
+  </header>
+
+  <div data-live id="ap-setup">{{if .NeedsSetup}}<section class="setup" id="setup" aria-label="Finish setup">
+    <p class="callout callout-warn"><strong>Private until its setup is done.</strong> {{.Message}}</p>
+    {{if and $.CanDeploy .ManualSetup}}{{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/setup" target="_blank" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <p class="help">Opens {{.RecipeTitle}}'s own setup page privately for 30 minutes, in a new tab. Only you can open it. Create your admin there, then come back here and publish.</p>
+      {{if $.SetupNotice}}<p class="hint">{{$.SetupNotice}}</p>{{end}}
+      <button type="submit" class="btn btn-arrow">Finish setup</button>
+    </form>
+    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <p class="help">Only once you made the admin yourself: publishing gives the app its public address. The workspace asks the app first and refuses while its setup page is still open.</p>
+      <button type="submit" name="action" value="publish" class="btn btn-secondary">I finished the setup: publish</button>
+    </form>{{else}}<p class="hint">The person who installed this app, or a team admin, publishes it once its setup is done.</p>{{end}}{{else if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit" name="action" value="upgrade" class="btn btn-secondary">Try the setup again</button>
+    </form>{{end}}
+  </section>{{end}}</div>
+
+  {{if or .Legacy .Login}}<section class="sec" aria-labelledby="h-login">
+    <header><h2 id="h-login">Admin login</h2></header>
+    {{if .Legacy}}<p class="calm">This app was installed before Hatchyard set apps up on its own, so its admin login was made by hand then and Hatchyard does not have it. Whoever set it up has it.</p>
+    {{else if and (eq .Login "ready") .Installer $.CanDeploy (not $.Login)}}<p>Hatchyard set up {{.RecipeTitle}} with an admin account, so nobody else could claim it. You installed it, so you can see its login once; it is then saved in your vault.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/login" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <button type="submit" class="btn-secondary">Show the admin login</button>
-    </form>{{else if eq .Login "ready"}}<p class="hint">Hatchyard set up {{.RecipeTitle}} with an admin account. Only the person who installed it can see its login, once.</p>{{else}}<p class="hint">The admin login was shown once, to the person who installed the app, and saved in their vault.</p>{{end}}
-    {{if .HasTools}}<p class="hint">Hatchyard also keeps an API token for this app, sealed in the workspace, so your AI can work with it through the gateway.</p>{{end}}
+      <button type="submit" class="btn btn-secondary btn-sm">Show the admin login</button>
+    </form>{{else if eq .Login "ready"}}<p class="calm">Hatchyard set up {{.RecipeTitle}} with an admin account. Only the person who installed it can see its login, once.</p>{{else}}<p class="calm">The admin login was shown once, to the person who installed the app, and saved in their vault.</p>{{end}}
+    {{if and .Login .HasTools}}<p class="calm">Hatchyard also keeps an API token for this app, sealed in the workspace, so MCP clients can work with it.</p>{{end}}
   </section>{{end}}
-  <section class="card">
-    <h2>Recent requests</h2>
-    {{if $.Requests}}<div class="table-wrap"><table>
-      <tr><th>Asked</th><th>Action</th><th>State</th><th>Last change</th></tr>
-      {{range $.Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td><span class="pill pill-{{requestTone .State}}">{{requestLabel .State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if and .Message (or (ne .State "failed") (and $.Account $.Account.Admin))}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
-      {{end}}
-    </table></div>{{else if $.RequestsRead}}<p class="hint">No requests for this app yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
+
+  <section class="sec" aria-labelledby="h-ww">
+    <header><h2 id="h-ww">Works with</h2><a class="lnk" href="{{$v.Base}}/apps?view=fit#fit">How it fits together</a></header>
+    <div data-live id="ap-works">
+    {{if $v.Works}}<ul class="list">
+      {{range $v.Works}}<li>{{if .Href}}<a class="node" href="{{.Href}}">{{else}}<span class="node">{{end}}<b>{{.Name}}</b><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{if .Href}}</a>{{else}}</span>{{end}}<div class="tx">{{.Sentence}}<small>{{.Uses}}</small></div></li>
+      {{end}}</ul>{{else if $v.WorksRead}}<ul class="list"><li><div class="tx">{{.Name}} doesn't work with another app in {{$v.Workspace}} yet.{{with $v.Suggest}}<small>{{.Title}} works with it: add it from the marketplace and the link shows here.</small>{{end}}</div>{{with $v.Suggest}}<a class="btn btn-secondary btn-sm btn-arrow" href="{{.Href}}">Add {{.Title}}</a>{{end}}</li></ul>{{else}}<p class="calm">Not known right now.</p>{{end}}
+    </div>
   </section>
-  <section class="card">
-    <h2>Credentials</h2>
+
+  <section class="sec" aria-labelledby="h-tools">
+    <header><h2 id="h-tools">MCP tools</h2><p>Tools MCP clients can call in {{.Name}}, with their calls in the last 7 days.</p></header>
+    <div data-live id="ap-tools">
+    {{if $v.Tools}}<table class="tools">
+      {{range $v.Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.Line}}</td><td>{{if eq $v.Tile.State "running"}}{{.Calls}} {{if eq .Calls 1}}call{{else}}calls{{end}}{{end}}</td></tr>
+      {{end}}</table>{{end}}
+    {{if $v.ToolsWait}}<p class="calm">{{$v.ToolsWait}}</p>{{else if $v.Tools}}<div class="use">{{$v.ToolBars}}<p>{{$v.ToolsLine}}. <a class="lnk" href="{{$v.Base}}/calls">View all calls</a></p></div>{{else if $v.ToolsNone}}<p class="calm">{{$v.ToolsNone}}</p>{{else if not $v.ToolsRead}}<p class="calm">Not known right now.</p>{{end}}
+    </div>
+  </section>
+  {{/* Logs, Requests and Error responses (spec 4a) go here once the gateway offers them. */}}
+
+  <section class="sec" aria-labelledby="h-creds">
+    <header><h2 id="h-creds">Credentials</h2></header>
     {{if .Creds}}<div class="table-wrap"><table>
       <tr><th>Used as</th><th>Type</th><th>Credential</th><th>State</th></tr>
       {{range .Creds}}<tr><td><code>{{.Need}}</code></td><td>{{.TypeTitle}}</td><td>{{.Label}}</td><td><span class="pill pill-{{appTone .State}}">{{.State}}</span></td></tr>
       {{end}}
-    </table></div>{{else}}<p class="hint">This app uses no credentials from your team.</p>{{end}}
+    </table></div>{{else}}<p class="calm">This app uses no credentials from your team.</p>{{end}}
     {{if and $.CanDeploy (or $.NeedFields $.ConfigFields)}}<h3>Change or refresh</h3>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/credentials" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -87,30 +103,11 @@
       <button type="submit" class="btn-secondary">Update credentials</button>
     </form>{{end}}
   </section>
-</div>
-<div>
-  <section class="card">
-    <h2>Details</h2>
-    <dl class="meta">
-      <dt>App</dt><dd>{{.RecipeTitle}}</dd>
-      <dt>Size</dt><dd>{{.Size}}{{if .SizeNote}} <span class="muted">· {{.SizeNote}}</span>{{end}}</dd>
-      <dt>Installed</dt><dd>{{.Created}}</dd>
-      {{range .Deps}}<dt>Uses</dt><dd>{{.Title}}</dd>
-      {{end}}
-      {{range .Settings}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
-      {{end}}
-    </dl>
-    {{if and $.CanDeploy (not .NotInCatalog)}}<div class="card-foot">
-      <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        {{if or (eq .State "removed") (eq .State "new")}}<button type="submit" name="action" value="add" class="btn-secondary">Install again</button>{{else}}<button type="submit" name="action" value="upgrade" class="btn-secondary">Upgrade</button>{{end}}
-      </form>
-    </div>{{end}}
-  </section>
-  {{if $.CanDeploy}}<section class="card card-danger">
-    <h2>Remove</h2>
-    {{if ne .State "removed"}}<p>{{if .KeepsData}}Removing the app keeps its data until you choose to delete it, so installing it again under the same name brings it back.{{else}}Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.{{end}}</p>
-    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
+
+  <section class="sec rm" aria-labelledby="h-rm">
+    <header><h2 id="h-rm">Remove {{.Name}}</h2></header>
+    {{if ne .State "removed"}}<p class="calm">Removes {{.Name}} from {{$.Install.Name}}. {{if .KeepsData}}Removing the app keeps its data until you choose to delete it, so installing it again under the same name brings it back.{{else}}Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.{{end}}</p>
+    {{if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label class="check"><input type="checkbox" name="purge" value="1"> Delete its data now too</label>
       <div class="field">
@@ -118,9 +115,9 @@
         <input id="confirm-remove" type="text" name="confirm" autocomplete="off">
         <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
       </div>
-      <button type="submit" name="action" value="remove" class="btn-danger">Remove</button>
-    </form>{{else if .DataKept}}<p>{{if .KeepsData}}The app is removed. Its data is kept until you delete it.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
-    <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
+      <button type="submit" name="action" value="remove" class="btn-danger">Remove {{.Name}}</button>
+    </form>{{end}}{{else if .DataKept}}<p class="calm">{{if .KeepsData}}The app is removed. Its data is kept until you delete it.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
+    {{if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="purge" value="1">
       <div class="field">
@@ -128,8 +125,8 @@
         <input id="confirm-purge" type="text" name="confirm" autocomplete="off" required>
       </div>
       <button type="submit" name="action" value="remove" class="btn-danger">Delete its data</button>
-    </form>{{end}}
-    {{if .CanForget}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/forget" class="form">
+    </form>{{end}}{{else}}<p class="calm">The app is removed.</p>{{end}}
+    {{if and $.CanDeploy .CanForget}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/forget" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <p>Nothing of this app is left in the workspace. Delete its record to free the name.</p>
       <div class="field">
@@ -138,7 +135,61 @@
       </div>
       <button type="submit" class="btn-danger-ghost">Delete the record</button>
     </form>{{end}}
-  </section>{{end}}
+    {{if not $.CanDeploy}}<p class="calm">Developers and admins of the team that added it can remove it.</p>{{end}}
+  </section>
 </div>
-</div>{{end}}
-<div class="btn-row"><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps">All apps on {{.Install.Name}}</a></div>{{end}}
+
+<aside class="rail" aria-label="About {{.Name}}">
+  <section aria-labelledby="h-addr">
+    <div class="rh"><h2 id="h-addr">Address</h2>{{with $v.DomainsHref}}<a class="lnk" href="{{.}}">Domains</a>{{end}}</div>
+    <div data-live id="ap-addr">{{if $v.Copy}}<div class="raddr"><span class="mono">{{$v.Copy}}</span><button type="button" class="btn btn-ghost btn-sm" data-copy="{{$v.Copy}}" aria-label="Copy the address {{$v.Copy}}">Copy</button></div>{{else}}<p class="l">{{$v.Address}}</p>{{end}}{{with $v.Domains}}<p class="l">Also at {{.}}</p>{{end}}</div>
+    <h3>Your own domain</h3>
+    {{if not $.CanDeploy}}<p class="l">Developers and admins of the team that added it can give it a domain of yours.</p>{{else if not $v.OwnDomain}}<p class="l">Custom domains are available once this workspace has its own name.</p>{{else}}<form method="post" action="{{$v.DomainsHref}}" class="field" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label class="sr-only" for="own-host">Your own domain</label>
+      <input id="own-host" name="host" type="text" maxlength="253" required placeholder="{{.Name}}.yourcompany.example" spellcheck="false" autocapitalize="off">
+      <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Use this domain</button>
+    </form>{{end}}
+  </section>
+  <section aria-labelledby="h-state">
+    <div class="rh"><h2 id="h-state">State</h2></div>
+    <div data-live id="ap-state"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
+  </section>
+  <section aria-labelledby="h-size">
+    <div class="rh"><h2 id="h-size">Size</h2></div>
+    <p class="size"><span class="szm" aria-hidden="true"><i class="b1{{if ge $v.SizeBars 1}} on{{end}}"></i><i class="b2{{if ge $v.SizeBars 2}} on{{end}}"></i><i class="b3{{if ge $v.SizeBars 3}} on{{end}}"></i></span><b>{{$v.SizeWord}}</b></p>
+    {{with $v.SizeNote}}<p class="l">{{.}}.</p>{{end}}
+    {{if and $.Account $.Account.Admin .SizeNote}}<details class="tech"><summary>Technical details (site admins)</summary><p class="l">{{.Size}}: {{.SizeNote}}</p></details>{{end}}
+  </section>
+  <section aria-labelledby="h-bk">
+    <div class="rh"><h2 id="h-bk">Backups</h2><a class="lnk" href="/installs/{{$.Install.ID}}/backups">All backups</a></div>
+    <div data-live id="ap-bk">{{with $v.Backup}}<p class="bkl">{{.Last}}</p>
+    <div class="nights" role="img" aria-label="The last 7 nights:{{range .Nights}} {{.Label}} {{if .Done}}backed up{{else}}none{{end}};{{end}}">{{range .Nights}}<span><i class="{{if .Done}}done{{else}}no{{end}}"></i>{{.Label}}</span>{{end}}</div>{{else}}<p class="calm">Not known right now.</p>{{end}}</div>
+    <div class="row-btns">{{if and $.CanDeploy $v.Backup}}<form method="post" action="/installs/{{$.Install.ID}}/backups/now">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="item" value="{{$v.Backup.Item}}">
+      <button type="submit" class="btn btn-secondary btn-sm">Back up now</button>
+    </form>{{end}}<a class="btn btn-secondary btn-sm" href="/installs/{{$.Install.ID}}/backups">Restore</a></div>
+  </section>
+  <section aria-labelledby="h-facts">
+    <div class="rh"><h2 id="h-facts">Facts</h2></div>
+    {{with $v.Facts}}<dl class="ab">
+      <dt>Added by</dt><dd>{{if .ByName}}<span class="who">{{template "avatar" .By}}{{.ByName}}</span>{{else}}Not known{{end}}{{with .Added}} · {{.}}{{end}}</dd>
+      <dt>How</dt><dd>{{.How}}</dd>
+      <dt>Software</dt><dd>{{.Software}}</dd>
+      {{if .DocsURL}}<dt>Guide</dt><dd><a href="{{.DocsURL}}" rel="noreferrer">{{.DocsLabel}}</a></dd>{{end}}
+    {{end}}{{range .Deps}}<dt>Uses</dt><dd>{{.Title}}</dd>
+    {{end}}{{range .Settings}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
+    {{end}}</dl>
+    {{if and $.CanDeploy (not .NotInCatalog)}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="row-btns">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      {{if or (eq .State "removed") (eq .State "new")}}<button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Install again</button>{{else}}<button type="submit" name="action" value="upgrade" class="btn btn-secondary btn-sm">Upgrade</button>{{end}}
+    </form>{{end}}
+  </section>
+  <section aria-labelledby="h-chg">
+    <div class="rh"><h2 id="h-chg">Changes</h2><a class="lnk" href="/installs/{{$.Install.ID}}/calls#changes">View all</a></div>
+    <div data-live id="ap-chg">{{template "changes" $v.Changes}}</div>
+  </section>
+</aside>
+</div>
+</div>{{end}}{{end}}
