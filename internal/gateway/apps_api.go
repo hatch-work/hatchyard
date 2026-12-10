@@ -17,6 +17,12 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
 	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
 	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
+	// The app's own log and its traffic, for its page (applogs.go,
+	// traffic.go). Logs are for operator keys only: they can hold customer
+	// data. Traffic may be read by observer keys too (observerAllowed).
+	mux.HandleFunc("GET /api/apps/{id}/logs", g.apiAppLogs)
+	mux.HandleFunc("GET /api/apps/{id}/logs/stream", g.apiAppLogStream)
+	mux.HandleFunc("GET /api/apps/{id}/traffic", g.apiAppTraffic)
 	// Sleeping apps (sleep.go): the app's own sleep, and starting one now.
 	// Nothing a person does needs either: a visit wakes an app by itself.
 	mux.HandleFunc("PATCH /api/apps/{id}", g.apiPatchApp)

@@ -1,14 +1,18 @@
 package gateway
 
-// Reading Traefik's request counters, the idle signal of sleeping apps
-// (sleep.go). Traefik serves Prometheus text on its metrics port; the
-// installer turns on its per-service labels and a Service in front of it
-// (internal/cluster, TraefikACME). Only one family is read:
+// Reading Traefik's metrics: the idle signal of sleeping apps (sleep.go)
+// and each app's traffic (traffic.go). Traefik serves Prometheus text on
+// its metrics port; the installer turns on its per-service labels, its
+// duration buckets and a Service in front of it (internal/cluster,
+// TraefikACME). Two families are read:
 //
 //	traefik_service_requests_total{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes"} 42
+//	traefik_service_request_duration_seconds_bucket{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes",le="0.1"} 40
 //
-// summed per service over everything but HEAD and OPTIONS, which uptime
-// checks and browsers' pre-flight requests use and no person does.
+// For sleep, requests are summed per service over everything but HEAD
+// and OPTIONS, which uptime checks and browsers' pre-flight requests use
+// and no person does. For traffic every request counts, and those
+// answered 5xx are errors.
 
 import (
 	"bufio"
@@ -23,8 +27,11 @@ import (
 	"time"
 )
 
-// traefikRequestsFamily is the counter read.
-const traefikRequestsFamily = "traefik_service_requests_total"
+// The families read.
+const (
+	traefikRequestsFamily = "traefik_service_requests_total"
+	traefikDurationFamily = "traefik_service_request_duration_seconds_bucket"
+)
 
 // maxMetricsBody bounds one read of Traefik's metrics.
 const maxMetricsBody = 16 << 20
@@ -32,30 +39,62 @@ const maxMetricsBody = 16 << 20
 // notVisits are the methods that never count as a visit.
 var notVisits = map[string]bool{"HEAD": true, "OPTIONS": true}
 
-// ParseServiceRequests sums traefik_service_requests_total per service
-// from Prometheus text, leaving out HEAD and OPTIONS. Services are named
-// as Traefik's Ingress provider names them, without the "@kubernetes"
-// provider suffix. Other families, comments and lines it cannot read are
-// skipped. A body with no line of the family that names a service is an
-// error: Traefik's per-service labels are off, so traffic cannot be seen,
-// and no app may be put to sleep. (On a box the agent's own calls to the
-// gateway pass Traefik every minute, so the family is never empty there.)
-func ParseServiceRequests(r io.Reader) (map[string]float64, error) {
-	out := map[string]float64{}
+// ServiceMetrics are one Traefik service's counters, since Traefik
+// started.
+type ServiceMetrics struct {
+	// Visits are requests other than HEAD and OPTIONS (sleep).
+	Visits float64
+	// Requests are all requests, Errors those answered with a 5xx code.
+	Requests, Errors float64
+	// Buckets is the request-duration histogram: by upper bound in
+	// seconds (+Inf included), how many requests took at most that long.
+	Buckets map[float64]float64
+}
+
+// TraefikMetrics are the counters of every Traefik service, by service
+// name without the "@kubernetes" provider suffix.
+type TraefikMetrics map[string]*ServiceMetrics
+
+// Visits are the sleep counters: Visits per service.
+func (m TraefikMetrics) Visits() map[string]float64 {
+	out := make(map[string]float64, len(m))
+	for svc, s := range m {
+		out[svc] = s.Visits
+	}
+	return out
+}
+
+// ParseTraefikMetrics reads the request counters and the request-duration
+// histogram per service from Prometheus text. Other families, comments
+// and lines it cannot read are skipped. A body with no request counter
+// that names a service is an error: Traefik's per-service labels are off,
+// so traffic cannot be seen, and no app may be put to sleep. (On a box
+// the agent's own calls to the gateway pass Traefik every minute, so the
+// family is never empty there.)
+func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
+	out := TraefikMetrics{}
+	get := func(svc string) *ServiceMetrics {
+		s := out[svc]
+		if s == nil {
+			s = &ServiceMetrics{}
+			out[svc] = s
+		}
+		return s
+	}
 	seen := false
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
-		rest, ok := strings.CutPrefix(line, traefikRequestsFamily)
-		if !ok || !strings.HasPrefix(rest, "{") {
+		family, rest, ok := strings.Cut(line, "{")
+		if !ok || (family != traefikRequestsFamily && family != traefikDurationFamily) {
 			continue
 		}
 		end := strings.LastIndex(rest, "}")
 		if end < 0 {
 			continue
 		}
-		labels, ok := parseLabels(rest[1:end])
+		labels, ok := parseLabels(rest[:end])
 		if !ok {
 			continue
 		}
@@ -71,17 +110,50 @@ func ParseServiceRequests(r io.Reader) (map[string]float64, error) {
 		if svc == "" {
 			continue
 		}
-		seen = true
-		if notVisits[strings.ToUpper(labels["method"])] {
+		if family == traefikDurationFamily {
+			le, err := strconv.ParseFloat(labels["le"], 64)
+			if err != nil || math.IsNaN(le) || le < 0 {
+				continue
+			}
+			s := get(svc)
+			if s.Buckets == nil {
+				s.Buckets = map[float64]float64{}
+			}
+			s.Buckets[le] += v
 			continue
 		}
-		out[svc] += v
+		seen = true
+		s := get(svc)
+		s.Requests += v
+		if strings.HasPrefix(labels["code"], "5") {
+			s.Errors += v
+		}
+		if !notVisits[strings.ToUpper(labels["method"])] {
+			s.Visits += v
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("Traefik's metrics could not be read: %v", err)
 	}
 	if !seen {
 		return nil, errors.New("Traefik's metrics count no requests per service; its service labels may be off (hatchyard upgrade turns them on)")
+	}
+	return out, nil
+}
+
+// ParseServiceRequests sums traefik_service_requests_total per service,
+// leaving out HEAD and OPTIONS (ParseTraefikMetrics, Visits). A service
+// with no such request is listed at 0.
+func ParseServiceRequests(r io.Reader) (map[string]float64, error) {
+	m, err := ParseTraefikMetrics(r)
+	if err != nil {
+		return nil, err
+	}
+	out := m.Visits()
+	for svc, s := range m {
+		if s.Requests == 0 && s.Visits == 0 && s.Buckets != nil {
+			delete(out, svc) // only in the histogram: no counter line
+		}
 	}
 	return out, nil
 }
@@ -127,13 +199,16 @@ func parseLabels(s string) (map[string]string, bool) {
 	}
 }
 
-// TraefikRequests is a RequestCounter that reads Traefik's metrics at url
+// MetricsReader reads Traefik's metrics once.
+type MetricsReader func(ctx context.Context) (TraefikMetrics, error)
+
+// TraefikScrape is a MetricsReader over Traefik's metrics at url
 // (http://traefik-metrics.kube-system.svc:9100/metrics on the box).
-func TraefikRequests(url string, client *http.Client) RequestCounter {
+func TraefikScrape(url string, client *http.Client) MetricsReader {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return func(ctx context.Context) (map[string]float64, error) {
+	return func(ctx context.Context) (TraefikMetrics, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, err
@@ -147,7 +222,18 @@ func TraefikRequests(url string, client *http.Client) RequestCounter {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("Traefik's metrics answered %d", resp.StatusCode)
 		}
-		body := io.LimitReader(resp.Body, maxMetricsBody)
-		return ParseServiceRequests(body)
+		return ParseTraefikMetrics(io.LimitReader(resp.Body, maxMetricsBody))
+	}
+}
+
+// TraefikRequests is a RequestCounter that reads Traefik's metrics at url.
+func TraefikRequests(url string, client *http.Client) RequestCounter {
+	read := TraefikScrape(url, client)
+	return func(ctx context.Context) (map[string]float64, error) {
+		m, err := read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return m.Visits(), nil
 	}
 }

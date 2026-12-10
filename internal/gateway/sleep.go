@@ -167,6 +167,9 @@ func (g *Gateway) SetSleep(o SleepOptions) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
+	g.traffic.mu.Lock()
+	g.traffic.cluster = o.Cluster
+	g.traffic.mu.Unlock()
 	s := &g.sleep
 	s.mu.Lock()
 	defer s.mu.Unlock()

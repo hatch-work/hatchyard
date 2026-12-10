@@ -1,0 +1,83 @@
+package model
+
+import "time"
+
+// AppLogLine is one line of an app's own log (GET /api/apps/{id}/logs, and
+// the "line" event of its stream), scrubbed by the gateway before it is
+// sent: credentials, the app's stored values, email and IP addresses and
+// home folder names are "[hidden]".
+type AppLogLine struct {
+	// T is when the app wrote it, as the cluster recorded it.
+	T time.Time `json:"t"`
+	// Pod is the pod it came from: an app with several replicas, or one
+	// that was replaced, has lines from several.
+	Pod  string `json:"pod"`
+	Text string `json:"text"`
+	// Level is "error", "warn", "info" or "debug" when the line says so
+	// plainly (a JSON level, lvl or severity field, a level= pair, or a
+	// leading ERROR, WARN, WARNING, INFO or DEBUG); "" otherwise.
+	Level string `json:"level"`
+	// BeforeRestart marks a line of the container's previous instance,
+	// before its last restart (previous=true).
+	BeforeRestart bool `json:"before_restart,omitempty"`
+}
+
+// AppLogs is the answer of GET /api/apps/{id}/logs: the last lines, oldest
+// first. Truncated says there were more lines in the time asked for than
+// were sent.
+type AppLogs struct {
+	Lines     []AppLogLine `json:"lines"`
+	Truncated bool         `json:"truncated"`
+}
+
+// AppLogQuery is what GET /api/apps/{id}/logs takes. Zero values mean the
+// gateway's defaults.
+type AppLogQuery struct {
+	// Tail is how many lines, at most 1000 (default 200).
+	Tail int
+	// Since is how far back, at most 24h (default 1h).
+	Since time.Duration
+	// Previous asks for the container's previous instance, before its
+	// last restart: why a crashed app stopped.
+	Previous bool
+	// Q keeps only the lines that hold it (case does not matter), looked
+	// for in the last 1000 lines after they are scrubbed.
+	Q string
+}
+
+// AppLogGap is the "gap" event of a log stream: a pod of the app
+// restarted or was replaced, so lines may be missing around T.
+type AppLogGap struct {
+	T   time.Time `json:"t"`
+	Pod string    `json:"pod"`
+}
+
+// AppTraffic is the answer of GET /api/apps/{id}/traffic: requests that
+// reached the app through Traefik over the window, from Traefik's
+// counters as the gateway reads them each minute. An app that sleeps or
+// is stopped has 0 requests.
+type AppTraffic struct {
+	// Since is the earliest time the gateway holds traffic for: it keeps
+	// 24 hours in memory, and starts empty when it restarts. Absent when
+	// it holds nothing yet.
+	Since time.Time `json:"since,omitzero"`
+	// RPM is requests per minute over the part of the window held;
+	// Errors the requests answered with a 5xx code, and ErrorsPct their
+	// share; P50ms the median response time in milliseconds.
+	RPM       float64 `json:"rpm"`
+	P50ms     float64 `json:"p50_ms"`
+	ErrorsPct float64 `json:"errors_pct"`
+	Errors    int64   `json:"errors"`
+	// Series is one point a minute for a 1h window, one every 15 minutes
+	// for 24h, oldest first, from Since on. T is the start of its step.
+	Series []AppTrafficPoint `json:"series"`
+}
+
+// AppTrafficPoint is one step of AppTraffic.Series.
+type AppTrafficPoint struct {
+	T         time.Time `json:"t"`
+	RPM       float64   `json:"rpm"`
+	P50ms     float64   `json:"p50_ms"`
+	ErrorsPct float64   `json:"errors_pct"`
+	Errors    int64     `json:"errors"`
+}

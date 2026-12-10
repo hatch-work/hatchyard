@@ -140,32 +140,37 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := strings.TrimSpace(string(data))
-		var e struct {
-			Error  string `json:"error"`
-			Reason string `json:"reason"`
-		}
-		if json.Unmarshal(data, &e) == nil && e.Error != "" {
-			msg = e.Error
-		}
-		if msg == "" {
-			msg = fmt.Sprintf("the gateway answered with status %d", resp.StatusCode)
-		}
-		switch resp.StatusCode {
-		case http.StatusNotFound:
-			return resp.StatusCode, fmt.Errorf("%w: %s", ErrNotFound, msg)
-		case http.StatusConflict:
-			if e.Reason != "" {
-				return resp.StatusCode, &refusal{reason: e.Reason, msg: msg}
-			}
-			return resp.StatusCode, fmt.Errorf("%w: %s", ErrConflict, msg)
-		}
-		return resp.StatusCode, &apiError{Status: resp.StatusCode, Message: msg}
+		return resp.StatusCode, answerError(resp.StatusCode, data)
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		return resp.StatusCode, json.Unmarshal(data, out)
 	}
 	return resp.StatusCode, nil
+}
+
+// answerError is the error of a gateway answer that is not a success.
+func answerError(status int, data []byte) error {
+	msg := strings.TrimSpace(string(data))
+	var e struct {
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(data, &e) == nil && e.Error != "" {
+		msg = e.Error
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("the gateway answered with status %d", status)
+	}
+	switch status {
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s", ErrNotFound, msg)
+	case http.StatusConflict:
+		if e.Reason != "" {
+			return &refusal{reason: e.Reason, msg: msg}
+		}
+		return fmt.Errorf("%w: %s", ErrConflict, msg)
+	}
+	return &apiError{Status: status, Message: msg}
 }
 
 // setTrace sends the trace ID of req's context, when it has one, as a W3C

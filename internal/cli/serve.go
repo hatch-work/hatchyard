@@ -189,6 +189,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		g.SetHostsInUse(kx.IngressHosts)
 		// A new app is recorded only when the server has room for it.
 		g.SetRoomCluster(kube.Room{E: kx})
+		// An app's own log, for its page in the console.
+		g.SetAppLogs(kube.AppLogs{E: kx})
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube tools could not be registered: %v", err))
 		}
@@ -206,11 +208,12 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			go obs.KeepRunning(ctx, "the build queue", q.Run)
 		}
 		// Sleeping apps: only where Traefik's request counts can be read
-		// (a server with a domain). SetSleep does nothing in IP mode.
+		// (a server with a domain). SetSleep does nothing in IP mode. The
+		// same read each minute keeps the apps' traffic (traffic.go).
 		if *traefikMetrics != "" {
 			g.SetSleep(gateway.SleepOptions{
 				Cluster:  kube.Sleep{E: kx, IngressClass: *ingressClass, Wildcard: *wildcardZone},
-				Requests: gateway.TraefikRequests(*traefikMetrics, nil),
+				Requests: g.CountingRequests(gateway.TraefikScrape(*traefikMetrics, nil)),
 			})
 		}
 	}

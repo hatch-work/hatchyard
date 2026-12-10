@@ -78,4 +78,10 @@ type (
 	BackupSnapshot    = model.BackupSnapshot
 	Problem           = model.Problem
 	LogEntry          = model.LogEntry
+	AppLogLine        = model.AppLogLine
+	AppLogs           = model.AppLogs
+	AppLogQuery       = model.AppLogQuery
+	AppLogGap         = model.AppLogGap
+	AppTraffic        = model.AppTraffic
+	AppTrafficPoint   = model.AppTrafficPoint
 )

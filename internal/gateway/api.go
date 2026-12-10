@@ -52,7 +52,7 @@ func (g *Gateway) newAPI() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, ok := keyFrom(r.Context())
-		if ok && !key.IsOperator() && key.IsObserver() && observerRoutes[r.Method+" "+r.URL.Path] {
+		if ok && !key.IsOperator() && key.IsObserver() && observerAllowed(r) {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -76,6 +76,24 @@ var observerRoutes = map[string]bool{
 	"GET /api/apps":         true,
 	"GET /api/bundles":      true,
 	"GET /api/install":      true,
+}
+
+// observerAllowed says an observer key may make r: one of observerRoutes,
+// or an app's traffic (GET /api/apps/<32 hex>/traffic), which is counts
+// and times only. An app's log is not: it can hold customer data.
+func observerAllowed(r *http.Request) bool {
+	if observerRoutes[r.Method+" "+r.URL.Path] {
+		return true
+	}
+	if r.Method != http.MethodGet {
+		return false
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, "/api/apps/")
+	if !ok {
+		return false
+	}
+	id, ok = strings.CutSuffix(id, "/traffic")
+	return ok && appIDRe.MatchString(id)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -343,14 +343,23 @@ type traefikValues struct {
 // traefikMetrics turns on Traefik's request counts per service, on its
 // metrics port behind a Service of its own (traefik-metrics, port 9100,
 // inside the cluster only). The gateway reads them to tell which apps
-// nobody uses (internal/gateway/sleep_metrics.go).
+// nobody uses (internal/gateway/sleep_metrics.go), and to show each app's
+// traffic: requests per minute, errors and the median response time
+// (internal/gateway/traffic.go).
 type traefikMetrics struct {
 	Prometheus traefikPrometheus `json:"prometheus"`
 }
 
+// TraefikDurationBuckets are the bounds, in seconds, of Traefik's
+// request-duration histogram: 5ms to 10s, finer than Traefik's default
+// (0.1,0.3,1.2,5), so a median of a few milliseconds can be told apart
+// from one of 90.
+const TraefikDurationBuckets = "0.005,0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10"
+
 type traefikPrometheus struct {
 	EntryPoint        string                   `json:"entryPoint"`
 	AddServicesLabels bool                     `json:"addServicesLabels"`
+	Buckets           string                   `json:"buckets"`
 	Service           traefikMetricsServiceOpt `json:"service"`
 }
 
@@ -457,7 +466,7 @@ func TraefikACME(email string, dns *DNSChallenge) ([]byte, error) {
 		// refuses (it needs 600).
 		PodSecurityContext: traefikPodSecurity{FSGroup: 65532, FSGroupChangePolicy: "OnRootMismatch"},
 		Metrics: traefikMetrics{Prometheus: traefikPrometheus{
-			EntryPoint: "metrics", AddServicesLabels: true, Service: traefikMetricsServiceOpt{Enabled: true},
+			EntryPoint: "metrics", AddServicesLabels: true, Buckets: TraefikDurationBuckets, Service: traefikMetricsServiceOpt{Enabled: true},
 		}},
 	}
 	if dns != nil {

@@ -115,6 +115,9 @@ type Gateway struct {
 	sleep sleepState
 	// The health check's problems (health.go).
 	health healthState
+	// An app's own logs (applogs.go) and its traffic (traffic.go).
+	logs    appLogState
+	traffic trafficState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
