@@ -290,7 +290,8 @@ func (s *Server) ReloadSigningKeys(ctx context.Context) {
 // RotateSigningKeysNow is `hatchyard console oidc rotate --now`, for a key
 // that may have been stolen: a new key signs at once and every old key
 // leaves the key set at once, so every ID token signed so far stops
-// verifying. A key this master key cannot open is replaced first; repaired
+// verifying, and every app grant is revoked with its tokens. A key this
+// master key cannot open is replaced first; repaired
 // reports that, so the command can say to restart the console with the
 // current master key.
 func RotateSigningKeysNow(ctx context.Context, st *Store, sealer *Sealer) (repaired bool, err error) {
@@ -304,6 +305,11 @@ func rotateSigningKeysNow(ctx context.Context, st *Store, sealer *Sealer, now fu
 	}
 	if err := keys.RetireNow(ctx); err != nil {
 		return false, fmt.Errorf("a new sign-in key could not be made: %w", err)
+	}
+	// A stolen key could have signed anything, so every app sign-in ends
+	// and everyone signs in again.
+	if err := st.RevokeAllGrants(now()); err != nil {
+		return false, fmt.Errorf("a new sign-in key was made, but app sign-ins could not be ended; run the command again: %w", err)
 	}
 	return len(keys.Warnings()) > 0, nil
 }

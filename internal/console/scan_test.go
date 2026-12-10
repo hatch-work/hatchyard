@@ -49,9 +49,11 @@ import (
 //     /oauth/authorize (prompt=none) that issued the code, never in a body
 //   - app access and refresh tokens (hya_…, hyr_…), by every token_hash in
 //     oauth_access_tokens and oauth_refresh_tokens: allowed only in the
-//     body of the one POST /api/oauth/token answer that issued them, never
-//     in a header; and every sealed grace pair in oauth_refresh_tokens, in
-//     any common encoding
+//     body of the one POST /api/oauth/token answer that issued them, and
+//     of the token answers that replay that answer inside the refresh grace
+//     window (a body whose refresh token replaced one that holds a sealed
+//     grace pair), never in a header; and every sealed grace pair in
+//     oauth_refresh_tokens, in any common encoding
 //   - the setup token and session ids again by hash: every 43-character
 //     token-shaped run in a body is hashed and compared with the stored
 //     hashes, so a token is caught even if no test ever posts it
@@ -112,6 +114,7 @@ type scanner struct {
 	codeSeen    map[string]int  // code hash -> Location headers showing it
 	appTokens   map[string]bool // hashes of app access and refresh tokens
 	appSeen     map[string]int  // app token hash -> bodies showing it
+	graceNext   map[string]bool // refresh token hashes a grace pair may replay
 	problems    []string
 	responses   int
 }
@@ -129,6 +132,7 @@ func newScanner() *scanner {
 		codeSeen:    map[string]int{},
 		appTokens:   map[string]bool{},
 		appSeen:     map[string]int{},
+		graceNext:   map[string]bool{},
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
 		inviteHash:  map[string]bool{},
@@ -379,6 +383,18 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
+	// The refresh tokens a grace pair names: the answer that gave one may be
+	// given again while the pair is kept.
+	var graceNext []string
+	if rows, err := db.Query(`SELECT replaced_by FROM oauth_refresh_tokens WHERE grace_sealed IS NOT NULL AND replaced_by IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				graceNext = append(graceNext, h)
+			}
+		}
+		rows.Close()
+	}
 	if rows, err := db.Query(`SELECT token_hash FROM orders WHERE token_hash IS NOT NULL`); err == nil {
 		for rows.Next() {
 			var h string
@@ -501,6 +517,9 @@ func (sc *scanner) noteStore(s *Server) {
 	}
 	for _, h := range appTokens {
 		sc.appTokens[h] = true
+	}
+	for _, h := range graceNext {
+		sc.graceNext[h] = true
 	}
 	for _, b := range blobs {
 		for _, enc := range []string{
@@ -643,12 +662,17 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			add("an app token in a header")
 		}
 	}
+	// A grace replay shows again the pair an earlier answer issued.
+	replay := false
+	for _, th := range bodyApp {
+		replay = replay || sc.graceNext[th]
+	}
 	for _, th := range bodyApp {
 		if !sc.appTokens[th] {
 			continue
 		}
 		sc.appSeen[th]++
-		if method != http.MethodPost || path != "/api/oauth/token" || sc.appSeen[th] > 1 {
+		if method != http.MethodPost || path != "/api/oauth/token" || (sc.appSeen[th] > 1 && !replay) {
 			add("an app token outside the one token answer that issued it")
 		}
 	}
@@ -847,6 +871,12 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sc.appTokens[hashToken(refresh)] = true
 	unknown := newToken(accessPrefix)
 	issuedBody := `{"access_token":"` + access + `","refresh_token":"` + refresh + `"}`
+	// A pair a grace window may give again.
+	gAccess, gRefresh := newToken(accessPrefix), newToken(refreshPrefix)
+	sc.appTokens[hashToken(gAccess)] = true
+	sc.appTokens[hashToken(gRefresh)] = true
+	sc.graceNext[hashToken(gRefresh)] = true
+	graceBody := `{"access_token":"` + gAccess + `","refresh_token":"` + gRefresh + `"}`
 	for _, tc := range []struct {
 		name, method, path string
 		h                  http.Header
@@ -855,6 +885,10 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	}{
 		{"tokens in their answer", "POST", "/api/oauth/token", nil, issuedBody, 0},
 		{"tokens in a second answer", "POST", "/api/oauth/token", nil, issuedBody, 1},
+		{"a grace pair in its answer", "POST", "/api/oauth/token", nil, graceBody, 0},
+		{"a grace pair replayed", "POST", "/api/oauth/token", nil, graceBody, 0},
+		{"a grace pair on a page", "GET", "/account", nil, graceBody, 1},
+		{"a grace pair's access token alone again", "POST", "/api/oauth/token", nil, `{"access_token":"` + gAccess + `"}`, 1},
 		{"a token on a page", "GET", "/account", nil, "<p>" + newTokenFor(t, sc, accessPrefix) + "</p>", 1},
 		{"a token in a header", "POST", "/api/oauth/token", http.Header{"X-Debug": {newTokenFor(t, sc, refreshPrefix)}}, "", 1},
 		{"a token in a redirect", "GET", "/oauth/continue", http.Header{"Location": {"/x?t=" + newTokenFor(t, sc, accessPrefix)}}, "", 1},

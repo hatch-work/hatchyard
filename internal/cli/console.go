@@ -178,7 +178,7 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
 	fs.Usage = func() {
 		fmt.Fprint(io.Stderr, `Usage: hatchyard console
        hatchyard console oidc rotate --now
-       hatchyard console client add|secret|disable|list ...
+       hatchyard console client add|secret|disable|enable|list ...
 
 Runs the hosted web console. "console oidc rotate --now" replaces the key the
 console signs app sign-ins with, at once (see "hatchyard console oidc").
@@ -338,9 +338,11 @@ The console is configured by environment variables:
 
 // pruneSessions is the console's housekeeping loop. Every minute it reloads
 // the sign-in keys, so a rotate --now from the command line reaches the
-// running console, removes expired app sign-in requests and writes the
-// summary of failed client sign-ins the audit log did not record; at start and every hour it removes expired sessions and
-// runs the key sweep (rotation, then pruning).
+// running console, removes expired app sign-in requests and refresh grace
+// pairs, and writes the summary of failed client sign-ins the audit log did
+// not record; at start and every hour it removes expired sessions, app
+// tokens and dead app grants, and runs the key sweep (rotation, then
+// pruning).
 func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
 	const hourly = 60 // minutes
 	t := time.NewTicker(time.Minute)

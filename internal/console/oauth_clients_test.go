@@ -212,7 +212,7 @@ func TestDisabledClientNotEnabled(t *testing.T) {
 	if _, ok := e.srv.enabledClient("nobody"); ok {
 		t.Fatal("an unknown client is enabled")
 	}
-	if err := e.store.SetClientDisabled("hatch", true); err != nil {
+	if err := e.store.SetClientDisabled("hatch", true, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := e.srv.enabledClient("hatch"); ok {
@@ -221,14 +221,14 @@ func TestDisabledClientNotEnabled(t *testing.T) {
 	if _, err := e.srv.authenticateClient(clientRequest("hatch", secret, "192.0.2.1:1000")); !errors.Is(err, errClientAuth) {
 		t.Fatalf("a disabled client authenticated: %v", err)
 	}
-	if err := e.store.SetClientDisabled("nobody", true); !errors.Is(err, ErrNotFound) {
+	if err := e.store.SetClientDisabled("nobody", true, e.clock.Now()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("disabling an unknown client: %v", err)
 	}
 	list, err := e.store.ListOAuthClients()
 	if err != nil || len(list) != 1 || !list[0].Disabled {
 		t.Fatalf("list: %+v %v", list, err)
 	}
-	if err := e.store.SetClientDisabled("hatch", false); err != nil {
+	if err := e.store.SetClientDisabled("hatch", false, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.srv.authenticateClient(clientRequest("hatch", secret, "192.0.2.1:1000")); err != nil {

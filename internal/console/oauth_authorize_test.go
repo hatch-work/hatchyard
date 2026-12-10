@@ -124,7 +124,7 @@ func TestAuthorizeUnknownClientNeverRedirects(t *testing.T) {
 	off := oidcHatch
 	off.ID = "hatch-off"
 	e.addClient(off)
-	if err := e.store.SetClientDisabled("hatch-off", true); err != nil {
+	if err := e.store.SetClientDisabled("hatch-off", true, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	b := e.browser("192.0.2.10")
@@ -708,12 +708,13 @@ func TestPruneRemovesExpiredRequestsAndCodes(t *testing.T) {
 	if codeGrant() == "" {
 		t.Error("two hours after issue the code no longer leads to its grant")
 	}
-	// A day after it expired, the code row goes; the grant stays.
+	// A day after it expired, the code row goes, and with it the grant,
+	// which never got a token (Task 4 M4).
 	e.clock.Advance(codeKeep)
 	if err := e.srv.PruneSessions(); err != nil {
 		t.Fatal(err)
 	}
-	if e.count("oauth_codes") != 0 || e.count("oauth_grants") != 1 {
+	if e.count("oauth_codes") != 0 || e.count("oauth_grants") != 0 {
 		t.Errorf("after a day: codes %d grants %d", e.count("oauth_codes"), e.count("oauth_grants"))
 	}
 }

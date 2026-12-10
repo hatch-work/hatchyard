@@ -14,6 +14,7 @@ const consoleClientUsage = `Usage: hatchyard console client add --id ID [--name 
                                     [--logout-redirect URL ...] --after-signup URL [--dev]
        hatchyard console client secret --id ID
        hatchyard console client disable --id ID
+       hatchyard console client enable --id ID
        hatchyard console client list
 
 Registers the apps that sign people in with Hatchyard, such as Hatch.
@@ -32,7 +33,10 @@ Registers the apps that sign people in with Hatchyard, such as Hatch.
            console people use must never have.
   secret   makes a new client secret and prints it once. The old secret keeps
            working for 24 hours, so the app can be updated without a gap.
-  disable  stops an app from signing anyone in.
+  disable  stops an app from signing anyone in, and signs everyone out of
+           it at once.
+  enable   lets a disabled app sign people in again. Nobody is signed in to
+           it until they sign in afresh.
   list     shows each app's id, name, and whether it is a dev client or
            disabled. It never shows a secret.
 
@@ -60,7 +64,7 @@ func runConsoleClient(args []string, io IO) int {
 		fs.Var(&logouts, "logout-redirect", "")
 		fs.StringVar(&c.AfterSignupURI, "after-signup", "", "")
 		fs.BoolVar(&c.Dev, "dev", false, "")
-	case "secret", "disable":
+	case "secret", "disable", "enable":
 		fs.StringVar(&c.ID, "id", "", "")
 	case "list":
 	default:
@@ -122,10 +126,15 @@ func runConsoleClient(args []string, io IO) int {
 		fmt.Fprintf(io.Stdout, "Client secret (shown once):\n%s\n", secret)
 		fmt.Fprintln(io.Stdout, "The old secret keeps working for 24 hours. Update the app before then.")
 	case "disable":
-		if err := st.SetClientDisabled(c.ID, true); err != nil {
+		if err := st.SetClientDisabled(c.ID, true, time.Now()); err != nil {
 			return fail(io, unknown(err))
 		}
-		fmt.Fprintf(io.Stdout, "Sign-in client %s is disabled; it can no longer sign anyone in.\n", c.ID)
+		fmt.Fprintf(io.Stdout, "Sign-in client %s is disabled. It can no longer sign anyone in, and everyone signed in to it is signed out.\n", c.ID)
+	case "enable":
+		if err := st.SetClientDisabled(c.ID, false, time.Now()); err != nil {
+			return fail(io, unknown(err))
+		}
+		fmt.Fprintf(io.Stdout, "Sign-in client %s is enabled. People can sign in to it again.\n", c.ID)
 	case "list":
 		clients, err := st.ListOAuthClients()
 		if err != nil {

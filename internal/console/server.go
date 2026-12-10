@@ -730,6 +730,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// The token endpoint (oauth_token.go): clients prove themselves with
 	// HTTP Basic; there is no session.
 	handle("POST /api/oauth/token", s.tokenEndpoint)
+	handle("POST /api/oauth/revoke", s.revokeEndpoint)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
@@ -1504,6 +1505,10 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	if err := s.store.DeleteAccountSessions(st.session.AccountID); err != nil {
+		panic(err)
+	}
+	// Everywhere includes the apps signed in through Hatchyard.
+	if err := s.store.RevokeAccountGrants(st.session.AccountID, s.now()); err != nil {
 		panic(err)
 	}
 	s.endBrowserSession(w)

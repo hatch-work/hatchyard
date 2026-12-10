@@ -52,7 +52,7 @@ func TestTeamAdminCannotLockOutSiteAdmin(t *testing.T) {
 				t.Fatalf("site admin invite after %s: %d", how, rec.Code)
 			}
 			// And the last site admin still cannot be turned off.
-			if err := e.store.SetDisabled(siteID, true); !errors.Is(err, ErrLastAdmin) {
+			if err := e.store.SetDisabled(siteID, true, e.clock.Now()); !errors.Is(err, ErrLastAdmin) {
 				t.Fatalf("disable the last site admin: %v", err)
 			}
 		})
@@ -72,7 +72,7 @@ func TestDisabledAccountIsNotAMember(t *testing.T) {
 	if _, err := f.e.srv.vault.Resolve(ctx, team, "app-1", vault.Ref{CredentialID: f.devP}); err != nil {
 		t.Fatalf("before: %v", err)
 	}
-	if err := f.e.store.SetDisabled(f.devID, true); err != nil {
+	if err := f.e.store.SetDisabled(f.devID, true, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.e.srv.vault.Resolve(ctx, team, "app-1", vault.Ref{CredentialID: f.devP}); !errors.Is(err, vault.ErrUnusable) {
@@ -85,7 +85,7 @@ func TestDisabledAccountIsNotAMember(t *testing.T) {
 		t.Fatal("the team page lists a turned-off account")
 	}
 	// Turned on again, it resolves again.
-	if err := f.e.store.SetDisabled(f.devID, false); err != nil {
+	if err := f.e.store.SetDisabled(f.devID, false, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.e.srv.vault.Resolve(ctx, team, "app-1", vault.Ref{CredentialID: f.devP}); err != nil {
@@ -100,7 +100,7 @@ func TestDisabledAdminDoesNotCount(t *testing.T) {
 	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
 		t.Fatalf("promote: %d", rec.Code)
 	}
-	if err := f.e.store.SetDisabled(f.devID, true); err != nil {
+	if err := f.e.store.SetDisabled(f.devID, true, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"csrf": {tok}, "role": {"developer"}}); rec.Code != http.StatusBadRequest {
@@ -197,7 +197,7 @@ func TestTeamInvitesDieWithTheirMaker(t *testing.T) {
 			case "remove":
 				f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/remove", url.Values{"csrf": {tok}})
 			case "disable":
-				if err := f.e.store.SetDisabled(f.devID, true); err != nil {
+				if err := f.e.store.SetDisabled(f.devID, true, f.e.clock.Now()); err != nil {
 					t.Fatal(err)
 				}
 			}

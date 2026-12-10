@@ -183,8 +183,9 @@ func (s *Store) ListAccounts() ([]Account, error) {
 }
 
 // SetDisabled turns an account off or on. Turning it off deletes its
-// sessions in the same transaction. ErrNotFound when there is no such account.
-func (s *Store) SetDisabled(accountID int64, disabled bool) error {
+// sessions and revokes its app grants, with every token, in the same
+// transaction. ErrNotFound when there is no such account.
+func (s *Store) SetDisabled(accountID int64, disabled bool, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -214,25 +215,39 @@ func (s *Store) SetDisabled(accountID int64, disabled bool) error {
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
 			return err
 		}
+		if err := revokeAccountGrants(tx, accountID, at); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
-// ChangePassword stores a new password hash and deletes the account's other
-// sessions (every one except keepSession).
-func (s *Store) ChangePassword(accountID int64, passwordHash, keepSession string) error {
+// ChangePassword stores a new password hash, deletes the account's other
+// sessions (every one except keepSession) and revokes its app grants.
+func (s *Store) ChangePassword(accountID int64, passwordHash, keepSession string, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := setPasswordTx(tx, accountID, passwordHash, keepSession, at); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setPasswordTx is every new password, inside tx, whatever set it: the
+// hash is stored, every session but keepSession ("" for none) is deleted,
+// and every app grant is revoked with its tokens, so a new password signs
+// out everywhere else.
+func setPasswordTx(tx *sql.Tx, accountID int64, passwordHash, keepSession string, at time.Time) error {
 	if _, err := tx.Exec(`UPDATE accounts SET password_hash = ? WHERE id = ?`, passwordHash, accountID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE account_id = ? AND id_hash != ?`, accountID, keepSession); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return revokeAccountGrants(tx, accountID, at)
 }
 
 // TouchSignIn records an account's latest sign-in.

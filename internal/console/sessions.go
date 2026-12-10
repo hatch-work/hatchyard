@@ -183,23 +183,33 @@ func anonCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
 	return tok, nil
 }
 
-// PruneSessions deletes expired sessions, expired pending app sign-ins, and
-// app sign-in codes a day past their time (codeKeep). The console calls it
-// hourly; each is refused at use past its time whether or not it was
-// pruned.
+// PruneSessions deletes expired sessions, expired pending app sign-ins,
+// app sign-in codes a day past their time (codeKeep), expired app access
+// tokens, and app grants that are dead (DeleteDeadGrants). The console
+// calls it hourly; each is refused at use past its time whether or not it
+// was pruned.
 func (s *Server) PruneSessions() error {
 	now := s.now()
 	if err := s.store.DeleteExpiredSessions(now.Add(-sessionIdle), now.Add(-sessionMax)); err != nil {
 		return err
 	}
-	return s.store.DeleteExpiredOAuth(now)
+	if err := s.store.DeleteExpiredOAuth(now); err != nil {
+		return err
+	}
+	return s.store.DeleteDeadGrants(now)
 }
 
-// PruneAuthRequests deletes expired pending app sign-ins. The console calls
+// PruneAuthRequests deletes expired pending app sign-ins and the sealed
+// token pairs of refresh grace windows that have passed. The console calls
 // it every minute, so rows anyone can make by opening /oauth/authorize do
-// not wait an hour to go.
+// not wait an hour to go, and a grace pair is kept at most a minute past
+// its 30 seconds.
 func (s *Server) PruneAuthRequests() error {
-	return s.store.DeleteExpiredAuthRequests(s.now())
+	now := s.now()
+	if err := s.store.DeleteExpiredAuthRequests(now); err != nil {
+		return err
+	}
+	return s.store.ClearExpiredGrace(now)
 }
 
 func withState(r *http.Request, st *reqState) *http.Request {

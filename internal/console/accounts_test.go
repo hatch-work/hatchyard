@@ -221,7 +221,7 @@ func TestNoAccountEnumeration(t *testing.T) {
 	e := newEnv(t, "")
 	e.addAccount("real@example.test", "real-password-123", false)
 	id := e.addAccount("off@example.test", "off-password-1234", false)
-	if err := e.store.SetDisabled(id, true); err != nil {
+	if err := e.store.SetDisabled(id, true, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	checks := 0
@@ -462,7 +462,7 @@ func TestCannotDisableLastAdmin(t *testing.T) {
 		t.Fatalf("%d", rec.Code)
 	}
 	// Now the store refuses turning off the only turned-on admin.
-	if err := e.store.SetDisabled(a1.ID, true); err != ErrLastAdmin {
+	if err := e.store.SetDisabled(a1.ID, true, e.clock.Now()); err != ErrLastAdmin {
 		t.Fatalf("got %v", err)
 	}
 	if acct, _ := e.store.AccountByID(a1.ID); acct.Disabled {

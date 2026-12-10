@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 
@@ -169,5 +170,18 @@ func TestEndToEndWithOAuth2Package(t *testing.T) {
 	}
 	if _, ok := claims["name"]; ok {
 		t.Error("name without the profile scope")
+	}
+	// The package refreshes an expired token through the refresh grant.
+	tok.Expiry = e.clock.Now().Add(-time.Second)
+	next, err := conf.TokenSource(ctx, tok).Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.AccessToken == tok.AccessToken || next.RefreshToken == tok.RefreshToken || next.RefreshToken == "" {
+		t.Fatalf("refresh gave %+v", next)
+	}
+	raw, _ = next.Extra("id_token").(string)
+	if c := e.idClaims(raw); c["sub"] != strconv.FormatInt(acct, 10) {
+		t.Errorf("refreshed claims %v", c)
 	}
 }

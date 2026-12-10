@@ -563,7 +563,7 @@ func TestAppLogsStreamEndsWhenRightsEnd(t *testing.T) {
 			}
 		}},
 		{"turned off", func(f *appTeam) {
-			if err := f.e.store.SetDisabled(f.devID, true); err != nil {
+			if err := f.e.store.SetDisabled(f.devID, true, f.e.clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}},

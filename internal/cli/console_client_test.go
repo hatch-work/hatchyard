@@ -85,8 +85,22 @@ func TestConsoleClientCommands(t *testing.T) {
 	}
 
 	code, out, stderr = runCLI("console", "client", "disable", "--id", "hatch")
-	if code != 0 || !strings.Contains(out, "hatch") {
+	if code != 0 || !strings.Contains(out, "hatch") || !strings.Contains(out, "signed out") {
 		t.Fatalf("disable: exit=%d out=%q stderr=%q", code, out, stderr)
+	}
+	// Enable and disable again: the list below shows it disabled.
+	code, out, stderr = runCLI("console", "client", "enable", "--id", "hatch")
+	if code != 0 || !strings.Contains(out, "enabled") {
+		t.Fatalf("enable: exit=%d out=%q stderr=%q", code, out, stderr)
+	}
+	if _, out, _ = runCLI("console", "client", "list"); !regexp.MustCompile(`(?m)^hatch\s+Hatch\s+no\s+no\s*$`).MatchString(out) {
+		t.Fatalf("after enable the list says %q", out)
+	}
+	if code, _, stderr = runCLI("console", "client", "enable", "--id", "nobody"); code != 1 || !strings.Contains(stderr, "no sign-in client") {
+		t.Fatalf("enable unknown: exit=%d stderr=%q", code, stderr)
+	}
+	if code, _, stderr = runCLI("console", "client", "disable", "--id", "hatch"); code != 0 {
+		t.Fatalf("disable again: exit=%d stderr=%q", code, stderr)
 	}
 
 	code, out, stderr = runCLI("console", "client", "list")
@@ -116,6 +130,7 @@ func TestConsoleClientCommands(t *testing.T) {
 		{"console", "client", "add", "--id", "x1"},
 		{"console", "client", "secret"},
 		{"console", "client", "disable"},
+		{"console", "client", "enable"},
 		{"console", "client", "list", "extra"},
 	} {
 		if code, _, _ := runCLI(args...); code == 0 {

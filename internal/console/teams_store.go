@@ -177,7 +177,8 @@ func withdrawInvitesBy(tx *sql.Tx, teamID, accountID int64, at time.Time) error 
 // roles have none. The last admin cannot be demoted. A member who stops
 // being an admin loses the open invites they made; one who becomes a
 // contributor loses the bindings of their personal credentials, since
-// contributors do not bind.
+// contributors do not bind. Their app access tokens are deleted, so apps
+// refresh and see the new role.
 func (s *Store) SetRole(teamID, accountID int64, role Role, expires, at time.Time) error {
 	if !role.Valid() || (role == RoleContributor) == expires.IsZero() {
 		return errors.New("a contributor needs an end date, and only a contributor has one")
@@ -214,13 +215,19 @@ func (s *Store) SetRole(teamID, accountID int64, role Role, expires, at time.Tim
 			return err
 		}
 	}
+	// The member's app access tokens carry the old role: they go, so the
+	// app's next call fails and its refresh brings the new role. The grants
+	// and refresh tokens stay.
+	if _, err := tx.Exec(`DELETE FROM oauth_access_tokens WHERE account_id = ?`, accountID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // RemoveMember takes an account out of the team: its membership and sessions
-// are deleted and its personal credentials are marked orphaned (kept sealed,
-// never resolved). It returns how many credentials were orphaned. The last
-// admin cannot be removed.
+// are deleted, its app grants revoked with their tokens, and its personal
+// credentials marked orphaned (kept sealed, never resolved). It returns how
+// many credentials were orphaned. The last admin cannot be removed.
 func (s *Store) RemoveMember(teamID, accountID int64, at time.Time) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -240,6 +247,9 @@ func (s *Store) RemoveMember(teamID, accountID int64, at time.Time) (int, error)
 		return 0, ErrLastTeamAdmin
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
+		return 0, err
+	}
+	if err := revokeAccountGrants(tx, accountID, at); err != nil {
 		return 0, err
 	}
 	if err := withdrawInvitesBy(tx, teamID, accountID, at); err != nil {

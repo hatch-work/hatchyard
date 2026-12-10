@@ -208,7 +208,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	if err := s.store.ChangePassword(acct.ID, pwHash, st.session.IDHash); err != nil {
+	if err := s.store.ChangePassword(acct.ID, pwHash, st.session.IDHash, s.now()); err != nil {
 		panic(err)
 	}
 	s.audit(acct.ID, "password_changed", "")
@@ -301,7 +301,7 @@ func (s *Server) setDisabled(w http.ResponseWriter, r *http.Request, disabled bo
 		s.renderAdmin(w, r, http.StatusBadRequest, "You cannot turn off your own account.", "", "")
 		return
 	}
-	if err := s.store.SetDisabled(id, disabled); errors.Is(err, ErrLastAdmin) {
+	if err := s.store.SetDisabled(id, disabled, s.now()); errors.Is(err, ErrLastAdmin) {
 		s.renderAdmin(w, r, http.StatusBadRequest, "That is the last turned-on admin. Turn on or make another admin first, so someone can still run the console.", "", "")
 		return
 	} else if errors.Is(err, ErrNotFound) {
@@ -313,7 +313,7 @@ func (s *Server) setDisabled(w http.ResponseWriter, r *http.Request, disabled bo
 	action := "account_enabled"
 	notice := "The account was turned on."
 	if disabled {
-		action, notice = "account_disabled", "The account was turned off and its sessions ended."
+		action, notice = "account_disabled", "The account was turned off and signed out everywhere, including apps that sign in with Hatchyard."
 	}
 	s.audit(st.account.ID, action, fmt.Sprintf("account %d", id))
 	s.renderAdmin(w, r, http.StatusOK, "", notice, "")

@@ -687,6 +687,11 @@ CREATE INDEX oauth_codes_grant ON oauth_codes(grant_id);
 ALTER TABLE teams ADD COLUMN short_name TEXT;
 CREATE UNIQUE INDEX teams_short_name ON teams(short_name) WHERE short_name IS NOT NULL;
 `,
+	`
+-- Refresh rotation (oauth_grants.go): the minute sweep finds the grace
+-- pairs whose 30 seconds have passed without reading every token.
+CREATE INDEX oauth_refresh_grace ON oauth_refresh_tokens(grace_until) WHERE grace_until IS NOT NULL;
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

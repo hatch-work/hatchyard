@@ -415,7 +415,7 @@ func TestTokenFormOnly(t *testing.T) {
 func TestDisabledAccountAtCodeExchange(t *testing.T) {
 	e := newTokenEnv(t)
 	code := e.code()
-	if err := e.store.SetDisabled(e.acct, true); err != nil {
+	if err := e.store.SetDisabled(e.acct, true, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wantOAuthError(t, "disabled", e.postToken(codeForm(code), "hatch", e.secret), http.StatusBadRequest, "invalid_grant")

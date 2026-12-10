@@ -221,9 +221,16 @@ func NewClientSecret(st *Store, id string, now time.Time) (string, error) {
 	return secret, nil
 }
 
-// SetClientDisabled turns client id off or on. ErrNotFound for an unknown id.
-func (s *Store) SetClientDisabled(id string, disabled bool) error {
-	res, err := s.db.Exec(`UPDATE oauth_clients SET disabled = ? WHERE id = ?`, disabled, id)
+// SetClientDisabled turns client id off or on. Turning it off also revokes
+// every grant it holds, with every token, in the same transaction: turned
+// on again, it signs people in afresh. ErrNotFound for an unknown id.
+func (s *Store) SetClientDisabled(id string, disabled bool, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE oauth_clients SET disabled = ? WHERE id = ?`, disabled, id)
 	if err != nil {
 		return err
 	}
@@ -232,7 +239,12 @@ func (s *Store) SetClientDisabled(id string, disabled bool) error {
 	} else if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if disabled {
+		if err := revokeClientGrants(tx, id, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 const clientColumns = `id, name, secret_hash, old_secret_hash, old_secret_until, redirect_uris, logout_uris, after_signup_uri, dev, disabled, created_at`
