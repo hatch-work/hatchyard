@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -143,6 +144,26 @@ type fakeGateway struct {
 	traffic        map[string]gateway.AppTraffic
 	noTraffic      bool
 	trafficWindows []string
+	// v038 makes the fake answer like a v0.3.8 gateway: call numbers take
+	// days, group=key and exclude=internal (internalKeys are the keys
+	// that count as internal besides the operator's and the agent's),
+	// calls/page takes exclude=internal, and logs take download=1 (up to
+	// 10000 lines as text; logsTruncated sets X-Log-Truncated). Without
+	// it they are ignored, and a download's tail of 10000 is refused with
+	// 400, as an older gateway does. statsQs and pageQs are the queries
+	// the two call routes were asked.
+	v038          bool
+	now           func() time.Time // the day for days=; nil: the real clock
+	internalKeys  map[string]bool
+	logsTruncated bool
+	statsQs       []url.Values
+	pageQs        []url.Values
+}
+
+// internal reports whether a call's key counts as internal to a v0.3.8
+// gateway's exclude=internal.
+func (g *fakeGateway) internal(key string) bool {
+	return key == "" || key == gateway.OperatorGrant || key == gateway.AgentKeyName || strings.HasPrefix(key, overviewKeyPrefix) || g.internalKeys[key]
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -369,9 +390,14 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		q := r.URL.Query()
+		g.pageQs = append(g.pageQs, q)
 		since, _ := time.Parse(time.RFC3339, q.Get("since"))
+		exclude := g.v038 && q.Get("exclude") == "internal"
 		out := gateway.CallPage{InstallID: g.installID, Calls: []gateway.Call{}}
 		for _, c := range g.calls {
+			if exclude && g.internal(c.KeyName) {
+				continue
+			}
 			if (q.Get("bundle") == "" || c.Bundle == q.Get("bundle")) && !c.At.Before(since) {
 				out.Calls = append(out.Calls, c)
 			}
@@ -382,30 +408,60 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 	// a time, per tool and per day (UTC), like the gateway.
 	mux.HandleFunc("GET /api/calls/stats", readable(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
-		fail, retain := g.statsFail, cmp.Or(g.retainDays, 7)
+		fail, retain, v038 := g.statsFail, cmp.Or(g.retainDays, 7), g.v038
+		q := r.URL.Query()
+		g.statsQs = append(g.statsQs, q)
 		g.mu.Unlock()
 		if fail != 0 {
 			w.WriteHeader(fail)
 			return
 		}
-		q := r.URL.Query()
 		key := cmp.Or(q.Get("key"), q.Get("client"))
 		var since time.Time
 		if s := q.Get("since"); s != "" {
 			since, _ = time.Parse(time.RFC3339, s)
 		}
 		out := gateway.CallStats{RetainDays: retain, Tools: []gateway.ToolCounts{}, Days: []gateway.DayCounts{}}
+		exclude, group := false, false
+		if v038 {
+			exclude, group = q.Get("exclude") == "internal", q.Get("group") == "key"
+			if n, err := strconv.Atoi(q.Get("days")); err == nil && n > 0 {
+				y, m, d := time.Now().UTC().Date()
+				if g.now != nil {
+					y, m, d = g.now().UTC().Date()
+				}
+				since, out.Daily = time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(n-1)), true
+			}
+			if group {
+				out.Keys = []gateway.KeyCounts{}
+			}
+		}
 		type dayTool struct{ day, tool string }
 		days := map[dayTool]int64{}
+		keys := map[string]int64{}
+		keyDays := map[[2]string]int64{}
+		g.mu.Lock()
 		for _, c := range g.calls {
-			if (key != "" && c.KeyName != key) || c.At.Before(since) {
+			if (key != "" && c.KeyName != key) || c.At.Before(since) || (exclude && g.internal(c.KeyName)) {
 				continue
 			}
 			out.Totals.Calls++
-			days[dayTool{c.At.UTC().Format(time.DateOnly), c.Tool}]++
+			day := c.At.UTC().Format(time.DateOnly)
+			days[dayTool{day, c.Tool}]++
+			keys[c.KeyName]++
+			keyDays[[2]string{day, c.KeyName}]++
 		}
+		g.mu.Unlock()
 		for k, n := range days {
 			out.Days = append(out.Days, gateway.DayCounts{Day: k.day, Tool: k.tool, CallCounts: gateway.CallCounts{Calls: n}})
+		}
+		if group {
+			for k, n := range keys {
+				out.Keys = append(out.Keys, gateway.KeyCounts{Key: k, Kind: gateway.KeyKindMember, CallCounts: gateway.CallCounts{Calls: n}})
+			}
+			for k, n := range keyDays {
+				out.KeyDays = append(out.KeyDays, gateway.KeyDayCounts{Day: k[0], Key: k[1], CallCounts: gateway.CallCounts{Calls: n}})
+			}
 		}
 		writeJSON(w, out)
 	}))
@@ -493,11 +549,30 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			http.NotFound(w, r)
 			return
 		}
-		g.appLogQs = append(g.appLogQs, r.URL.Query())
+		q := r.URL.Query()
+		g.appLogQs = append(g.appLogQs, q)
 		if g.appLogsStatus != 0 {
 			w.WriteHeader(g.appLogsStatus)
 			json.NewEncoder(w).Encode(map[string]string{"error": "the logs of 192.0.2.9 cannot be read"})
 			return
+		}
+		if q.Get("download") == "1" {
+			if !g.v038 {
+				// An older gateway knows no download, and its tail stops at 1000.
+				if n, _ := strconv.Atoi(q.Get("tail")); n > gateway.MaxLogTail {
+					w.WriteHeader(http.StatusBadRequest)
+					json.NewEncoder(w).Encode(map[string]string{"error": "tail must be a number of lines from 1 to 1000"})
+					return
+				}
+			} else {
+				h := w.Header()
+				h.Set("Content-Type", "text/plain; charset=utf-8")
+				h.Set("X-Log-Truncated", strconv.FormatBool(g.logsTruncated))
+				for _, l := range g.appLogs[r.PathValue("id")].Lines {
+					io.WriteString(w, l.T.UTC().Format(time.RFC3339Nano)+" "+l.Pod+" "+l.Text+"\n")
+				}
+				return
+			}
 		}
 		writeJSON(w, g.appLogs[r.PathValue("id")])
 	}))

@@ -242,19 +242,29 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	var (
 		apps             []gateway.App
 		keys             []gateway.Key
-		calls            []gateway.Call
+		calls, recent    []gateway.Call
 		usage            mcpUsage
 		errA, errK, errC error
-		errU             error
+		errU, errR       error
 		wg               sync.WaitGroup
 	)
-	// The newest calls are Recent tool calls, and the freshness version is
-	// worked out from them and this page's own apps read: the page never
-	// carries a newer version than the state it shows.
+	// The freshness version is worked out from the newest calls and this
+	// page's own apps read: the page never carries a newer version than
+	// the state it shows.
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
 		calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: recentRead})
+	})
+	// Recent tool calls are members' calls only: the gateway leaves out
+	// its own, the console's and building blocks' keys. A gateway without
+	// the calls page (404) leaves the newest calls above to stand in.
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+		defer cancel()
+		var pg gateway.CallPage
+		pg, errR = c.CallPage(ctx, gateway.CallFilter{Limit: recentRead, ExcludeInternal: true})
+		recent = pg.Calls
 	})
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
@@ -330,7 +340,10 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		}
 	}
 	ws.Input = s.inputItems(r, in, tiles, p.Reach)
-	ws.MCP = s.mcpSection(in, calls, errC, apps, usage, errU)
+	if client.StatusCode(errR) == http.StatusNotFound {
+		recent, errR = calls, errC
+	}
+	ws.MCP = s.mcpSection(in, recent, errR, apps, usage, errU)
 	if errA == nil {
 		ws.Fit = buildFit(s.fitInputOf(in, apps, fitReads{Tiles: tiles, BuildsCode: ws.MCP != nil && ws.MCP.BuildsCode,
 			Keys: ws.KeysActive, KeysKnown: ws.KeysRead, Small: true}))

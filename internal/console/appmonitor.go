@@ -16,11 +16,14 @@ package console
 // either read; then that section is not drawn at all.
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -46,8 +49,15 @@ var logRanges = []struct {
 	Back       time.Duration
 }{{"15m", "15 min", 15 * time.Minute}, {"1h", "1 h", time.Hour}, {"24h", "24 h", 24 * time.Hour}}
 
-// trafficWindows are Requests' ranges: the gateway's windows.
-var trafficWindows = []struct{ Key, Label, Words string }{{"1h", "1 h", "the last hour"}, {"24h", "24 h", "the last 24 hours"}}
+// trafficWindows are Requests' ranges: the gateway's windows, and how a
+// point's time is labelled on the x-axis (7d, a point an hour, by day).
+// A gateway older than v0.3.8 refuses 7d; the range then reads as not
+// known.
+var trafficWindows = []struct{ Key, Label, Words, Tick string }{
+	{"1h", "1 h", "the last hour", "15:04"},
+	{"24h", "24 h", "the last 24 hours", "15:04"},
+	{"7d", "7 d", "the last 7 days", "Jan 2"},
+}
 
 // monitorQuery is what the app page's address asks of Logs and Requests,
 // each field valid or "" when not asked: since (a logRanges key), q (the
@@ -267,13 +277,13 @@ func (s *Server) requestsBoxOf(base string, a gateway.App, t appTile, m monitorQ
 	}
 	page := base + "/apps/" + a.ID
 	b := &requestsBox{}
-	words := trafficWindows[0].Words
+	words, tick := trafficWindows[0].Words, trafficWindows[0].Tick
 	for _, x := range trafficWindows {
 		mm := m
 		mm.Window = x.Key
 		b.Windows = append(b.Windows, rangeLink{Label: x.Label, Href: mm.href(page, "#requests"), Current: x.Key == m.window()})
 		if x.Key == m.window() {
-			words = x.Words
+			words, tick = x.Words, x.Tick
 		}
 	}
 	// An app that is not running has no address, so no responses: no
@@ -307,7 +317,7 @@ func (s *Server) requestsBoxOf(base string, a gateway.App, t appTile, m monitorQ
 	rpm := make([]seriesPoint, len(tr.Series))
 	p50 := make([]seriesPoint, len(tr.Series))
 	for i, p := range tr.Series {
-		at := p.T.UTC().Format("15:04")
+		at := p.T.UTC().Format(tick)
 		rpm[i] = seriesPoint{Label: at, V: p.RPM}
 		p50[i] = seriesPoint{Label: at, V: p.P50ms}
 	}
@@ -343,7 +353,11 @@ func safeFileName(name string) string {
 }
 
 // appLogsText is Download: the lines of the range and search as plain
-// text, one read of the most lines the gateway sends.
+// text. A gateway from v0.3.8 sends up to 10000 lines as text, which go
+// through to the browser as they come, without the pod names; one that is
+// older refuses that (400, or 404) and the lines come from its JSON tail of
+// at most 1000. Only errors needs each line's level, which only the JSON
+// tail has.
 func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install) {
 	if !s.logsAllowed(w, r) {
 		return
@@ -357,10 +371,33 @@ func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install
 		return
 	}
 	m := monitorQueryOf(r)
-	q := m.logQuery()
-	q.Tail = gateway.MaxLogTail
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
+	if m.Level == "" {
+		q := m.logQuery()
+		q.Tail = gateway.MaxLogDownloadTail
+		body, truncated, err := c.AppLogsDownload(ctx, a.ID, q)
+		switch client.StatusCode(err) {
+		case http.StatusBadRequest, http.StatusNotFound:
+			// An older gateway: the JSON tail below.
+		default:
+			if err != nil {
+				s.reachNoteOf(r, in, err) // logs the problem; the page stays calm
+				s.message(w, http.StatusBadGateway, "The logs cannot be downloaded right now", "Try again in a moment.")
+				return
+			}
+			defer body.Close()
+			logsTextHeaders(w, a)
+			if truncated {
+				w.Header().Set("X-Log-Truncated", "1")
+			}
+			w.WriteHeader(http.StatusOK)
+			copyWithoutPods(w, body)
+			return
+		}
+	}
+	q := m.logQuery()
+	q.Tail = gateway.MaxLogTail
 	logs, err := c.AppLogs(ctx, a.ID, q)
 	if client.StatusCode(err) == http.StatusNotFound {
 		s.message(w, http.StatusNotFound, "Logs are not available here yet", "This workspace does not offer app logs yet. They come with its next update.")
@@ -383,11 +420,58 @@ func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install
 		}
 		buf.WriteByte('\n')
 	}
+	logsTextHeaders(w, a)
+	w.Write([]byte(buf.String()))
+}
+
+// logsTextHeaders are logs.txt's headers: a plain text download, never
+// sniffed or kept.
+func logsTextHeaders(w http.ResponseWriter, a gateway.App) {
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("Content-Disposition", `attachment; filename="`+safeFileName(a.Name)+`-logs.txt"`)
 	h.Set("X-Content-Type-Options", "nosniff")
-	w.Write([]byte(buf.String()))
+	h.Set("Cache-Control", "no-store")
+}
+
+// copyWithoutPods copies the gateway's download, one line each as "<time>
+// <pod> <text>", to w as "<time> <text>": pod names are never shown. It
+// streams: a line longer than its buffer goes through in parts, and only a
+// line's first part has a pod name to drop. A read that fails part way
+// ends the download where it is; the status is already sent.
+func copyWithoutPods(w io.Writer, body io.Reader) {
+	br := bufio.NewReaderSize(body, 64<<10)
+	start := true
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(chunk) > 0 {
+			out := chunk
+			if start {
+				out = dropPod(chunk)
+			}
+			if _, werr := w.Write(out); werr != nil {
+				return
+			}
+			start = chunk[len(chunk)-1] == '\n'
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return
+		}
+	}
+}
+
+// dropPod takes the second field, the pod, out of "<time> <pod> <text>".
+// A line without both spaces is kept as it is.
+func dropPod(line []byte) []byte {
+	i := bytes.IndexByte(line, ' ')
+	if i < 0 {
+		return line
+	}
+	j := bytes.IndexByte(line[i+1:], ' ')
+	if j < 0 {
+		return line
+	}
+	return append(line[:i:i], line[i+1+j:]...)
 }
 
 // streamStillAllowed checks again, on each heartbeat of a live tail, what

@@ -265,8 +265,8 @@ func TestFreshOverviewSeedsAndRemoveDrops(t *testing.T) {
 	if !strings.Contains(body, `data-v="`+want+`"`) {
 		t.Errorf("the overview's version is not %q: %s", want, between(body, `<p class="fresh"`, "</p>"))
 	}
-	if n := f.g.hits.Load() - before; n != 4 {
-		t.Errorf("%d gateway reads for the overview, want 4 (apps, keys, calls, and with no API key one for how long calls are kept)", n)
+	if n := f.g.hits.Load() - before; n != 5 {
+		t.Errorf("%d gateway reads for the overview, want 5 (apps, keys, calls, members' calls, and one of the call numbers)", n)
 	}
 	// The poll right after uses what the page stored.
 	before = f.g.hits.Load()

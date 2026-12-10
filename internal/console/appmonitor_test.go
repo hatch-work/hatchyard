@@ -56,6 +56,7 @@ func crmPath(in string) string { return "/installs/" + in + "/apps/" + hex32("1"
 func TestAppLogsOnlyForManagers(t *testing.T) {
 	f := newAppTeam(t)
 	monitorApps(f)
+	f.g.v038 = true // one read per download
 	f.g.streamEvents = []string{"event: end\ndata: {}\n\n"}
 	for _, c := range []struct {
 		name string
@@ -213,8 +214,8 @@ func TestAppRequestsCharts(t *testing.T) {
 			t.Errorf("Requests lacks %s", want)
 		}
 	}
-	if strings.Contains(req, "style=") || strings.Contains(req, "7 d") {
-		t.Error("Requests has a style attribute or a 7 d range")
+	if strings.Contains(req, "style=") {
+		t.Error("Requests has a style attribute")
 	}
 	if strings.Count(req, "<svg") != 2 || strings.Count(req, `<table class="sr-only">`) != 2 {
 		t.Errorf("want two charts, each with a table: %s", req)

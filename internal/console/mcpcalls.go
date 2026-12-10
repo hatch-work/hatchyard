@@ -1,8 +1,8 @@
 package console
 
-// The Overview's MCP tool calls: a line of calls per day over the days the
-// plan keeps (at most callDays), Recent tool calls from the page's one read
-// of the call log, and, on a workspace that builds code, the builds chart
+// The Overview's MCP tool calls: a line of calls per day over callDays
+// days (on a gateway older than v0.3.8, over the days the plan keeps, at
+// most callDays), Recent tool calls of members' keys, and, on a workspace that builds code, the builds chart
 // beside the line.
 
 import (
@@ -20,11 +20,13 @@ import (
 )
 
 const (
-	// callDays is the most days the MCP tool calls chart covers, today
-	// included; a plan that keeps fewer days gets a shorter chart.
+	// callDays is the days the MCP tool calls chart covers, today
+	// included. On a gateway older than v0.3.8, a plan that keeps fewer
+	// days gets a shorter chart.
 	callDays = 14
-	// maxStatKeys is how many API keys the chart reads the numbers of,
-	// the most recently used first: one read per key, all at once.
+	// maxStatKeys is how many API keys the chart reads the numbers of on
+	// a gateway older than v0.3.8, the most recently used first: one read
+	// per key, all at once.
 	maxStatKeys = 25
 	// recentRead is how many of the newest calls the Overview reads (for
 	// Recent tool calls and the freshness version); recentShown how many
@@ -39,9 +41,10 @@ type lineDay struct {
 	Calls      int
 }
 
-// mcpUsage is the workspace's MCP tool calls per day. Days holds
-// min(callDays, RetainDays) days (callDays when RetainDays is not known),
-// oldest first, the last labelled "Today".
+// mcpUsage is the workspace's MCP tool calls per day. Days holds callDays
+// days, oldest first, the last labelled "Today"; from a gateway older than
+// v0.3.8, min(callDays, RetainDays) days (callDays when RetainDays is not
+// known).
 type mcpUsage struct {
 	Days              []lineDay
 	Total, Keys, Peak int
@@ -88,8 +91,8 @@ func spanOf(retain int) int {
 }
 
 // usageTTL is how long a workspace's MCP tool calls per day are used
-// before they are read again: the chart moves by the day, and each read
-// costs one scan of the call log per API key.
+// before they are read again: the chart moves by the day, and on an older
+// gateway each read costs one scan of the call log per API key.
 const usageTTL = 60 * time.Second
 
 // usageEntry is one workspace's cached numbers, read at at for the UTC day
@@ -152,11 +155,44 @@ func (s *Server) usageDrop(id string) {
 	delete(s.usage, id)
 }
 
-// mcpUsageOf reads the MCP tool calls of each key that counts (statKey)
-// and was used since the chart's first day (at most maxStatKeys, the most
-// recently used first), all at once, and adds them up per day. With no
-// such key it still asks how long the plan keeps calls, over a minute.
+// mcpUsageOf reads the workspace's MCP tool calls per day and per API key.
+// A gateway from v0.3.8 answers it in one read: the last callDays days
+// from its daily numbers, members' keys only, by key. An older one ignores
+// those asks (its answer is not Daily); then the numbers are read per key
+// (mcpUsagePerKey) over the days the plan keeps.
 func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gateway.Key, now time.Time) (mcpUsage, error) {
+	st, err := c.CallStats(ctx, gateway.CallFilter{Days: callDays, ExcludeInternal: true, GroupByKey: true})
+	if err != nil {
+		return mcpUsage{}, err
+	}
+	if !st.Daily {
+		return s.mcpUsagePerKey(ctx, c, keys, now, st.RetainDays)
+	}
+	y, m, d := now.UTC().Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	u := mcpUsage{PerKey: map[string]int{}, RetainDays: st.RetainDays}
+	first := today.AddDate(0, 0, -(callDays - 1)).Format(time.DateOnly)
+	perDay := map[string]int{}
+	for _, dc := range st.Days {
+		if dc.Day >= first {
+			perDay[dc.Day] += int(dc.Calls)
+		}
+	}
+	for _, kc := range st.Keys {
+		u.PerKey[kc.Key] += int(kc.Calls)
+	}
+	u.Days = chartDays(today, callDays, perDay)
+	u.sum()
+	return u, nil
+}
+
+// mcpUsagePerKey is mcpUsageOf on a gateway older than v0.3.8: it reads
+// the MCP tool calls of each key that counts (statKey) and was used since
+// the chart's first day (at most maxStatKeys, the most recently used
+// first), all at once, and adds them up per day over min(callDays, the
+// days the plan keeps). retain is the days the plan keeps, as the first
+// read said.
+func (s *Server) mcpUsagePerKey(ctx context.Context, c *client.Client, keys []gateway.Key, now time.Time, retain int) (mcpUsage, error) {
 	y, m, d := now.UTC().Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	day0 := today.AddDate(0, 0, -(callDays - 1))
@@ -169,13 +205,8 @@ func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gatewa
 	}
 	slices.SortStableFunc(ai, func(a, b gateway.Key) int { return b.LastUsedAt.Compare(a.LastUsedAt) })
 	ai = ai[:min(len(ai), maxStatKeys)]
-	u := mcpUsage{PerKey: map[string]int{}}
+	u := mcpUsage{PerKey: map[string]int{}, RetainDays: retain}
 	if len(ai) == 0 {
-		st, err := c.CallStats(ctx, gateway.CallFilter{Since: now.Add(-time.Minute), Until: now})
-		if err != nil {
-			return mcpUsage{}, err
-		}
-		u.RetainDays = st.RetainDays
 		u.Days = chartDays(today, spanOf(u.RetainDays), nil)
 		return u, nil
 	}
@@ -208,6 +239,13 @@ func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gatewa
 		}
 	}
 	u.Days = chartDays(today, span, perDay)
+	u.sum()
+	return u, nil
+}
+
+// sum works out the figures above the chart from Days and PerKey: the
+// total, the keys that made calls and the peak day.
+func (u *mcpUsage) sum() {
 	for _, n := range u.PerKey {
 		if n > 0 {
 			u.Keys++
@@ -220,7 +258,6 @@ func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gatewa
 			u.Peak, u.PeakDay = d.Calls, at.Format("Jan 2")
 		}
 	}
-	return u, nil
 }
 
 // chartDays lays calls per day out on span days ending today.

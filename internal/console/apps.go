@@ -1070,7 +1070,7 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 			return
 		}
 		page, err := cachedRead(s, ctx, in.ID, "toolcalls "+b.Name, func(ctx context.Context) (gateway.CallPage, error) {
-			return c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: appToolsSince(s.now()), Limit: appToolLimit})
+			return c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: appToolsSince(s.now()), Limit: appToolLimit, ExcludeInternal: true})
 		})
 		if errB = err; err == nil {
 			bundle, toolCalls = &b, page.Calls

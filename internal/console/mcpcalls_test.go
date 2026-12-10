@@ -291,9 +291,11 @@ func TestOverviewMCPUsageCached(t *testing.T) {
 		f.g.keys[i].LastUsedAt = now.Add(-time.Minute)
 	}
 	f.admin.do("GET", "/installs/"+f.adminIn, nil)
+	// An older gateway: the daily read it does not know, then one read
+	// for each of the two API keys.
 	first := statsReads(f.g)
-	if first != 2 {
-		t.Fatalf("%d reads for two API keys, want 2", first)
+	if first != 3 {
+		t.Fatalf("%d reads for two API keys, want 3", first)
 	}
 	f.e.clock.Advance(30 * time.Second)
 	f.g.calls = append([]gateway.Call{{ID: 9, At: f.e.clock.Now(), KeyName: "ci", Tool: "crm.new_deal", Status: "ok"}}, f.g.calls...)
@@ -335,8 +337,8 @@ func TestOverviewMCPUsageKeys(t *testing.T) {
 	}
 	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
 	assertCustomerPage(t, "overview", body, "2 calls · 2 API keys · peak 2 on")
-	if n := statsReads(f.g); n != 2 {
-		t.Errorf("%d reads of the numbers, want 2 (anas-laptop and the revoked ci)", n)
+	if n := statsReads(f.g); n != 3 {
+		t.Errorf("%d reads of the numbers, want 3 (the daily read an older gateway does not know, anas-laptop and the revoked ci)", n)
 	}
 }
 
