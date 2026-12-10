@@ -102,8 +102,10 @@ func (s *Server) templateDomain(in *Install) string {
 // plain sentence when the plan cannot run yet.
 // With readTools the plan also checks Gitea's repositories and ArgoCD's
 // applications (the install itself does; the form's preview does not, so
-// looking at the form makes no key).
-func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install, c *client.Client, t *templates.Template, name string, readTools bool) (*templates.Plan, string, error) {
+// looking at the form makes no key). attempt is set when the plan is for
+// an install being made, not the form's preview: only then is a capacity
+// problem logged at Error.
+func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install, c *client.Client, t *templates.Template, name string, readTools, attempt bool) (*templates.Plan, string, error) {
 	bundles, err := c.ListBundles(ctx)
 	if err != nil {
 		return nil, "", err
@@ -142,7 +144,7 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		var limit *templates.AppLimitError
 		if errors.As(err, &limit) {
-			_, msg := s.capacityProblem(r, in, gateway.ReasonAppLimit, sentence(err.Error()), limit.What, nil)
+			_, msg := s.capacityProblem(r, in, gateway.ReasonAppLimit, sentence(err.Error()), limit.What, nil, attempt)
 			return nil, msg, nil
 		}
 		return nil, sentence(err.Error()), nil
@@ -317,7 +319,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		if templates.CheckInstallName(planName) != nil {
 			planName = t.Name
 		}
-		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName, false)
+		p, blocked, err := s.planTemplate(ctx, r, in, c, t, planName, false, false)
 		switch {
 		case err != nil:
 			v.Blocked = s.reachNoteOf(r, in, err).Text
@@ -424,7 +426,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*gatewayTimeout)
 	defer cancel()
-	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, true)
+	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, true, true)
 	if err != nil {
 		again(http.StatusBadGateway, s.problemText(r, in, err)+" Nothing was installed.")
 		return

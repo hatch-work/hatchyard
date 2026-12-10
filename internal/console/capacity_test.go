@@ -128,16 +128,31 @@ func TestStackPlanAppLimitWording(t *testing.T) {
 			g.apps = append(g.apps, gateway.App{ID: strings.Repeat("0", 29) + strconv.Itoa(100+i), Name: "a" + strconv.Itoa(i), State: "running"})
 		}
 		g.mu.Unlock()
+		title := e.srv.tmpls["marketing-kit"].Title
+		if hosted {
+			// The form's preview is a view: the same calm words, and no
+			// Error, however often it is looked at.
+			for range 2 {
+				form := a.do("GET", "/installs/"+id+"/market/templates/marketing-kit/install", nil).Body.String()
+				if !strings.Contains(form, html.EscapeString(hostedNoRoom(title))) {
+					t.Fatalf("hosted preview lacks the calm words:\n%s", form)
+				}
+			}
+			if lines := errs(); len(lines) != 0 {
+				t.Fatalf("hosted preview logged at Error: %v", lines)
+			}
+		}
 		res := installMarketingKit(t, a, id, url.Values{"name": {"promo"}, "secret.mail.admin_password": {"correct-horse-battery"}})
 		shown := shownError(t, res.body)
-		title := e.srv.tmpls["marketing-kit"].Title
 		if hosted {
 			if shown != hostedNoRoom(title)+" Nothing was installed." {
 				t.Errorf("hosted: %q", shown)
 			}
 			noCapacityWords(t, "hosted plan", shown)
-			if !hasErrorKind(errs(), gateway.ReasonAppLimit, id) {
-				t.Errorf("hosted: no Error line of kind app_limit")
+			// The install was attempted: one Error, though the form it
+			// shows again previews the plan once more.
+			if lines := errs(); len(lines) != 1 || !hasErrorKind(lines, gateway.ReasonAppLimit, id) {
+				t.Errorf("hosted install: want one Error line of kind app_limit, got %v", lines)
 			}
 		} else if !strings.Contains(shown, "past its limit of 200 apps") || !strings.Contains(shown, selfHostedLimitRaise) || strings.Contains(shown, "operator") {
 			t.Errorf("self-hosted: %q", shown)

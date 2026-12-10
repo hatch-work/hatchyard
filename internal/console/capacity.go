@@ -11,6 +11,7 @@ package console
 // workspace the team runs, the gateway's sentence says what to do.
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -36,20 +37,28 @@ func (s *Server) roomProblem(r *http.Request, in *Install, err error, what strin
 	if reason != gateway.ReasonNoRoom && reason != gateway.ReasonAppLimit {
 		return 0, "", false
 	}
-	status, msg := s.capacityProblem(r, in, reason, client.RefusalText(err), what, apps)
+	// The gateway refuses only an install being made, never a view.
+	status, msg := s.capacityProblem(r, in, reason, client.RefusalText(err), what, apps, true)
 	return status, msg, true
 }
 
 // capacityProblem words a capacity refusal (reason, in the gateway's
-// words text) for the person asking, and logs it.
-func (s *Server) capacityProblem(r *http.Request, in *Install, reason, text, what string, apps []string) (int, string) {
+// words text) for the person asking, and logs it. attempt says an install
+// was being made: on a workspace we host only that is logged at Error; a
+// view (the stack form's preview) is logged at Info, so a page looked at
+// again and again does not repeat the alert.
+func (s *Server) capacityProblem(r *http.Request, in *Install, reason, text, what string, apps []string, attempt bool) (int, string) {
 	ctx := r.Context()
 	if s.hosted(ctx, in) {
 		logMsg := "a hosted workspace has no room for new apps"
 		if reason == gateway.ReasonAppLimit {
 			logMsg = "a hosted workspace is at its limit of apps"
 		}
-		s.logFrom(ctx).ErrorContext(ctx, logMsg, "kind", reason, "install_id", in.ID, "what", what, "apps", strings.Join(apps, ", "), "gateway_says", text)
+		level := slog.LevelError
+		if !attempt {
+			level = slog.LevelInfo
+		}
+		s.logFrom(ctx).Log(ctx, level, logMsg, "kind", reason, "install_id", in.ID, "what", what, "apps", strings.Join(apps, ", "), "gateway_says", text)
 		msg := hostedNoRoom(what)
 		if st := stateOf(r); st.account != nil && st.account.Admin {
 			msg += " For site admins: " + text

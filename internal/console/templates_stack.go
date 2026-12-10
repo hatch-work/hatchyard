@@ -242,7 +242,7 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(2+3*len(t.Components))*gatewayTimeout)
 	defer cancel()
-	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, false)
+	plan, blocked, err := s.planTemplate(ctx, r, in, c, t, name, false, true)
 	if err != nil {
 		again(http.StatusBadGateway, s.problemText(r, in, err)+" Nothing was installed.")
 		return
