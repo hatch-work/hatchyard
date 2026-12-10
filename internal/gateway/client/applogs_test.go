@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -88,5 +89,42 @@ func TestClientAppLogsAndTraffic(t *testing.T) {
 	tr, err := c.AppTraffic(context.Background(), logsAppID, "24h")
 	if err != nil || tr.RPM != 1.5 || tr.P50ms != 12.5 || tr.Errors != 3 || len(tr.Series) != 1 || tr.Since.IsZero() {
 		t.Fatalf("traffic %+v %v", tr, err)
+	}
+}
+
+func TestClientAppLogsDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/api/apps/"+logsAppID+"/logs" || r.Header.Get("Authorization") != "Bearer op" {
+			http.Error(w, `{"error":"wrong request"}`, http.StatusBadRequest)
+			return
+		}
+		if q.Get("tail") == "10001" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"tail must be a number of lines from 1 to 10000"}`)
+			return
+		}
+		if q.Get("download") != "1" || q.Get("tail") != "10000" || q.Get("since") != "24h0m0s" {
+			http.Error(w, `{"error":"wrong query"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Log-Truncated", "true")
+		fmt.Fprint(w, "2026-12-09T10:00:01Z p one\n2026-12-09T10:00:02Z p two\n")
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "op")
+	body, truncated, err := c.AppLogsDownload(context.Background(), logsAppID, gateway.AppLogQuery{Tail: 10000, Since: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	text, _ := io.ReadAll(body)
+	if !truncated || string(text) != "2026-12-09T10:00:01Z p one\n2026-12-09T10:00:02Z p two\n" {
+		t.Fatalf("download %v %q", truncated, text)
+	}
+	if _, _, err := c.AppLogsDownload(context.Background(), logsAppID, gateway.AppLogQuery{Tail: 10001}); client.StatusCode(err) != http.StatusBadRequest || err.Error() != "tail must be a number of lines from 1 to 10000" {
+		t.Fatalf("refused: %v", err)
 	}
 }

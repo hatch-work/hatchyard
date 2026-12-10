@@ -2,13 +2,15 @@ package gateway
 
 // An app's traffic, for the console's app page:
 //
-//	GET /api/apps/{id}/traffic?window=1h|24h
+//	GET /api/apps/{id}/traffic?window=1h|24h|7d
 //
 // Each minute the sleeper reads Traefik's metrics (sleep_metrics.go); the
 // same read feeds this. The gateway keeps, per Traefik service and in
 // memory only, 24 hours of what changed between two reads: requests, 5xx
-// errors and the request-duration histogram. A minute with no request is
-// not kept at all, so an idle service costs nothing. Nothing is written
+// errors and the request-duration histogram; and 7 days of the same summed
+// per clock hour, for the 7d window (a point an hour). A minute or hour
+// with no request is not kept at all, so an idle service costs nothing.
+// Nothing is written
 // to disk and no Prometheus runs: a gateway that restarts starts empty,
 // and Since says from when it holds traffic.
 //
@@ -26,13 +28,19 @@ import (
 	"time"
 )
 
-// trafficKeep is how long the traffic is kept.
-const trafficKeep = 24 * time.Hour
+// trafficKeep is how long the traffic of each minute is kept;
+// trafficHourKeep how long its sum per hour is, for the 7d window.
+const (
+	trafficKeep     = 24 * time.Hour
+	trafficHourKeep = 7 * 24 * time.Hour
+)
 
-// trafficWindows are the windows, each with its step.
+// trafficWindows are the windows, each with its step. A window longer
+// than trafficKeep is read from the hourly sums.
 var trafficWindows = map[string]struct{ window, step time.Duration }{
 	"1h":  {time.Hour, time.Minute},
 	"24h": {24 * time.Hour, 15 * time.Minute},
+	"7d":  {trafficHourKeep, time.Hour},
 }
 
 // trafficPoint is what one service served between two reads, stamped
@@ -55,6 +63,9 @@ type trafficState struct {
 	// heldFrom is when the traffic kept begins: the first baseline.
 	heldFrom time.Time
 	points   map[string][]trafficPoint
+	// hours is each service's traffic summed per clock hour, stamped with
+	// the hour's start, for 7 days: at most 168 points a service.
+	hours map[string][]trafficPoint
 	// cluster names an app's Traefik services: the sleeper's (SetSleep).
 	cluster SleepCluster
 }
@@ -112,17 +123,45 @@ func (g *Gateway) recordTraffic(now time.Time, m TraefikMetrics) {
 			}
 		}
 		s.points[svc] = append(s.points[svc], p)
+		s.addHour(svc, p)
 	}
 	s.last, s.lastAt = m, now
-	// Forget what is older than a day.
-	cut := now.Add(-trafficKeep)
-	for svc, ps := range s.points {
+	// Forget minutes older than a day, and hours older than 7 days.
+	forget(s.points, now.Add(-trafficKeep))
+	forget(s.hours, now.Add(-trafficHourKeep-time.Hour))
+}
+
+// addHour adds a minute's point to its hour's sum.
+func (s *trafficState) addHour(svc string, p trafficPoint) {
+	if s.hours == nil {
+		s.hours = map[string][]trafficPoint{}
+	}
+	hour := p.t.Truncate(time.Hour)
+	hs := s.hours[svc]
+	if n := len(hs); n == 0 || !hs[n-1].t.Equal(hour) {
+		hs = append(hs, trafficPoint{t: hour})
+	}
+	h := &hs[len(hs)-1]
+	h.requests += p.requests
+	h.errors += p.errors
+	for le, c := range p.buckets {
+		if h.buckets == nil {
+			h.buckets = map[float64]float64{}
+		}
+		h.buckets[le] += c
+	}
+	s.hours[svc] = hs
+}
+
+// forget drops the points at or before cut.
+func forget(points map[string][]trafficPoint, cut time.Time) {
+	for svc, ps := range points {
 		i := sort.Search(len(ps), func(i int) bool { return ps[i].t.After(cut) })
 		switch {
 		case i == len(ps):
-			delete(s.points, svc)
+			delete(points, svc)
 		case i > 0:
-			s.points[svc] = append([]trafficPoint(nil), ps[i:]...)
+			points[svc] = append([]trafficPoint(nil), ps[i:]...)
 		}
 	}
 }
@@ -232,9 +271,13 @@ func (g *Gateway) trafficFor(services []string, window, step time.Duration, now 
 	if s.heldFrom.IsZero() {
 		return out
 	}
+	points, keep := s.points, trafficKeep
+	if window > trafficKeep {
+		points, keep = s.hours, trafficHourKeep
+	}
 	since := s.heldFrom
-	if keep := now.Add(-trafficKeep); since.Before(keep) {
-		since = keep
+	if from := now.Add(-keep); since.Before(from) {
+		since = from
 	}
 	out.Since = since.UTC()
 	n := int(window / step)
@@ -244,7 +287,7 @@ func (g *Gateway) trafficFor(services []string, window, step time.Duration, now 
 	start := end.Add(-time.Duration(n) * step)
 	sums := make([]trafficSum, n)
 	for _, svc := range services {
-		for _, p := range s.points[svc] {
+		for _, p := range points[svc] {
 			if p.t.Before(start) || !p.t.Before(end) {
 				continue
 			}
@@ -279,14 +322,14 @@ func (g *Gateway) trafficFor(services []string, window, step time.Duration, now 
 	return out
 }
 
-// AppTrafficFor is the app's traffic over window ("1h" or "24h").
+// AppTrafficFor is the app's traffic over window ("1h", "24h" or "7d").
 func (g *Gateway) AppTrafficFor(ctx context.Context, id, window string) (AppTraffic, error) {
 	if window == "" {
 		window = "1h"
 	}
 	w, ok := trafficWindows[window]
 	if !ok {
-		return AppTraffic{}, refuse(http.StatusBadRequest, "window must be 1h or 24h")
+		return AppTraffic{}, refuse(http.StatusBadRequest, "window must be 1h, 24h or 7d")
 	}
 	a, err := g.GetApp(ctx, id)
 	if err != nil {

@@ -5,6 +5,7 @@ package gateway
 // developers only):
 //
 //	GET /api/apps/{id}/logs?tail=200&since=1h&previous=false&q=
+//	GET /api/apps/{id}/logs?download=1&tail=10000   (text/plain, up to 10000 lines)
 //	GET /api/apps/{id}/logs/stream?since=5m   (Server-Sent Events)
 //
 // Only the "app" container of the app's own pods is read: the pods in its
@@ -47,8 +48,10 @@ import (
 
 // Limits of the app log routes.
 const (
-	DefaultLogTail     = 200
-	MaxLogTail         = 1000
+	DefaultLogTail = 200
+	MaxLogTail     = 1000
+	// MaxLogDownloadTail is the most lines a download (download=1) holds.
+	MaxLogDownloadTail = 10000
 	DefaultLogSince    = time.Hour
 	DefaultStreamSince = 5 * time.Minute
 	MaxLogSince        = 24 * time.Hour
@@ -392,8 +395,20 @@ func levelWord(v any) string {
 
 // --- the last lines ---
 
-// AppLogsFor reads the last lines of the app's own log.
+// AppLogsFor reads the last lines of the app's own log, at most MaxLogTail.
 func (g *Gateway) AppLogsFor(ctx context.Context, keyName, id string, q AppLogQuery) (AppLogs, error) {
+	return g.appLogTail(ctx, keyName, id, q, MaxLogTail, "apps.logs.read")
+}
+
+// AppLogsDownloadFor is AppLogsFor for a download: up to
+// MaxLogDownloadTail lines, scrubbed and audited the same way.
+func (g *Gateway) AppLogsDownloadFor(ctx context.Context, keyName, id string, q AppLogQuery) (AppLogs, error) {
+	return g.appLogTail(ctx, keyName, id, q, MaxLogDownloadTail, "apps.logs.download")
+}
+
+// appLogTail reads the last lines of the app's own log, at most maxTail,
+// and audits the read as tool.
+func (g *Gateway) appLogTail(ctx context.Context, keyName, id string, q AppLogQuery, maxTail int, tool string) (AppLogs, error) {
 	src := g.appLogSource()
 	if src == nil {
 		return AppLogs{}, errNoAppLogs
@@ -405,8 +420,8 @@ func (g *Gateway) AppLogsFor(ctx context.Context, keyName, id string, q AppLogQu
 		q.Since = DefaultLogSince
 	}
 	switch {
-	case q.Tail < 1 || q.Tail > MaxLogTail:
-		return AppLogs{}, refuse(http.StatusBadRequest, "tail must be between 1 and %d lines", MaxLogTail)
+	case q.Tail < 1 || q.Tail > maxTail:
+		return AppLogs{}, refuse(http.StatusBadRequest, "tail must be between 1 and %d lines", maxTail)
 	case q.Since < time.Second || q.Since > MaxLogSince:
 		return AppLogs{}, refuse(http.StatusBadRequest, "since must be between 1s and 24h, such as 15m or 2h")
 	case len(q.Q) > MaxLogQuery:
@@ -433,9 +448,19 @@ func (g *Gateway) AppLogsFor(ctx context.Context, keyName, id string, q AppLogQu
 	}
 	fetch := q.Tail
 	if q.Q != "" {
-		fetch = MaxLogTail
+		fetch = maxTail
 	}
+	needle := strings.ToLower(q.Q)
 	var lines []AppLogLine
+	// keepLast sorts the lines by time and keeps the last q.Tail; after
+	// each pod, so at most q.Tail lines and one pod's are held at once.
+	keepLast := func() {
+		sort.SliceStable(lines, func(i, j int) bool { return lines[i].T.Before(lines[j].T) })
+		if len(lines) > q.Tail {
+			lines = append([]AppLogLine(nil), lines[len(lines)-q.Tail:]...)
+			out.Truncated = true
+		}
+	}
 	for _, p := range pods {
 		if q.Previous && p.Restarts == 0 {
 			continue
@@ -449,58 +474,87 @@ func (g *Gateway) AppLogsFor(ctx context.Context, keyName, id string, q AppLogQu
 			raw := parseRawLine(s)
 			n++
 			text := scrub.line(raw.text)
-			lines = append(lines, AppLogLine{T: raw.t, Pod: p.Name, Text: text, Level: lineLevel(text), BeforeRestart: q.Previous})
+			if needle == "" || strings.Contains(strings.ToLower(text), needle) {
+				lines = append(lines, AppLogLine{T: raw.t, Pod: p.Name, Text: text, Level: lineLevel(text), BeforeRestart: q.Previous})
+			}
 			return n < fetch
 		})
 		rc.Close()
 		if n >= fetch {
 			out.Truncated = true // there may be more before these
 		}
-	}
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].T.Before(lines[j].T) })
-	if q.Q != "" {
-		needle := strings.ToLower(q.Q)
-		kept := lines[:0]
-		for _, l := range lines {
-			if strings.Contains(strings.ToLower(l.Text), needle) {
-				kept = append(kept, l)
-			}
-		}
-		lines = kept
-	}
-	if len(lines) > q.Tail {
-		lines = lines[len(lines)-q.Tail:]
-		out.Truncated = true
+		keepLast()
 	}
 	if lines != nil {
 		out.Lines = lines
 	}
-	g.audit(ctx, keyName, "apps.logs.read", fmt.Sprintf(`{"app":%q}`, id), StatusOK, "")
+	g.audit(ctx, keyName, tool, fmt.Sprintf(`{"app":%q}`, id), StatusOK, "")
 	return out, nil
 }
 
+// apiAppLogs answers JSON, or with download=1 text: one line each,
+// "<time> <pod> <text>", the time RFC 3339 in UTC ("-" when the cluster
+// gave none). The header X-Log-Truncated says whether there were more.
 func (g *Gateway) apiAppLogs(w http.ResponseWriter, r *http.Request) {
-	q, err := parseLogQuery(r.URL.Query(), DefaultLogSince)
+	v := r.URL.Query()
+	download := false
+	switch v.Get("download") {
+	case "", "0", "false":
+	case "1", "true":
+		download = true
+	default:
+		writeQueueError(w, refuse(http.StatusBadRequest, "download must be 1 or left out"))
+		return
+	}
+	maxTail := MaxLogTail
+	if download {
+		maxTail = MaxLogDownloadTail
+	}
+	q, err := parseLogQuery(v, DefaultLogSince, maxTail)
 	if err != nil {
 		writeQueueError(w, err)
 		return
 	}
 	key, _ := keyFrom(r.Context())
-	out, err := g.AppLogsFor(r.Context(), key.Name, r.PathValue("id"), q)
+	if !download {
+		out, err := g.AppLogsFor(r.Context(), key.Name, r.PathValue("id"), q)
+		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	out, err := g.AppLogsDownloadFor(r.Context(), key.Name, r.PathValue("id"), q)
 	if err != nil {
 		writeQueueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Content-Disposition", `attachment; filename="app-log.txt"`)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Log-Truncated", strconv.FormatBool(out.Truncated))
+	w.WriteHeader(http.StatusOK)
+	bw := bufio.NewWriterSize(w, 32<<10)
+	for _, l := range out.Lines {
+		t := "-"
+		if !l.T.IsZero() {
+			t = l.T.UTC().Format(time.RFC3339Nano)
+		}
+		bw.WriteString(t + " " + l.Pod + " " + l.Text + "\n")
+	}
+	_ = bw.Flush()
 }
 
-// parseLogQuery reads tail, since, previous and q.
-func parseLogQuery(v url.Values, defSince time.Duration) (AppLogQuery, error) {
+// parseLogQuery reads tail (at most maxTail), since, previous and q.
+func parseLogQuery(v url.Values, defSince time.Duration, maxTail int) (AppLogQuery, error) {
 	q := AppLogQuery{Tail: DefaultLogTail, Since: defSince, Q: v.Get("q")}
 	if s := v.Get("tail"); s != "" {
 		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > MaxLogTail {
-			return q, refuse(http.StatusBadRequest, "tail must be a number of lines from 1 to %d", MaxLogTail)
+		if err != nil || n < 1 || n > maxTail {
+			return q, refuse(http.StatusBadRequest, "tail must be a number of lines from 1 to %d", maxTail)
 		}
 		q.Tail = n
 	}
@@ -542,7 +596,7 @@ type follower struct {
 }
 
 func (g *Gateway) apiAppLogStream(w http.ResponseWriter, r *http.Request) {
-	q, err := parseLogQuery(r.URL.Query(), DefaultStreamSince)
+	q, err := parseLogQuery(r.URL.Query(), DefaultStreamSince, MaxLogTail)
 	if err != nil {
 		writeQueueError(w, err)
 		return

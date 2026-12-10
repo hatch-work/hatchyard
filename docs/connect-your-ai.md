@@ -155,6 +155,8 @@ observer key (`--grant observer`, which reads and changes nothing), as
 | `tool`, `bundle` | one tool, or one building block's tools |
 | `result` | `ok`, `error`, `denied` or `running`, or one exact `status` |
 | `since`, `until` | a time range, such as `2026-12-01T00:00:00Z`; `since` is included, `until` is not |
+| `keys` | any of several keys, comma-separated, such as `claude,cursor` |
+| `exclude=internal` | leave out the gateway's and console's own keys, so only members' calls count: operator and observer keys, the box's agent key, keys made for installed building blocks, and requests refused before they had a key |
 
 **`GET /api/calls/page`** lists the rows newest first, `limit` at a time (1 to
 1000, default 100). To read on, send the answer's `next` back as `before` with
@@ -179,6 +181,19 @@ covers at most 366. Each set of numbers has `calls`, `ok`, `errors`, `denied`,
   "tools": [ { "tool": "gitea.repo_get", "bundle": "gitea", "calls": 40, "ok": 40, "errors": 0, "denied": 0, "running": 0, "error_rate": 0, "p50_ms": 30, "p95_ms": 80 } ],
   "days":  [ { "day": "2026-12-07", "tool": "gitea.repo_get", "bundle": "gitea", "calls": 12, "ok": 12, "errors": 0, "denied": 0, "running": 0, "error_rate": 0, "p50_ms": 29, "p95_ms": 75 } ] }
 ```
+
+Two more parameters are for the numbers only:
+
+- `group=key` adds `keys` (each key's numbers, with its `kind`: `member`,
+  `operator`, `observer`, `agent`, `tool`, or empty for no key) and
+  `key_days` (each key's numbers on each day, all tools together).
+- `days`, 1 to 30, reads the last that many UTC days, today included, from
+  the gateway's daily counts instead of the rows, and answers `"daily": true`.
+  Each hour the gateway counts every finished day (15 minutes after it ends)
+  per key and tool, and keeps those counts 30 days, whatever `retain_days`
+  is; the rows themselves are kept as long as before. The daily counts have
+  no durations, so `p50_ms` and `p95_ms` are 0. `days` cannot be combined
+  with `since`, `until` or `result`.
 
 A bad parameter is answered 400 with the reason. In Go, the gateway client
 (`internal/gateway/client`) has both, `CallPage` and `CallStats`, each taking a

@@ -50,3 +50,41 @@ func TestClientCallPageAndStats(t *testing.T) {
 		t.Fatalf("a bad result: %v", err)
 	}
 }
+
+// The key options reach the gateway: a list of keys, members only,
+// grouped by key, and days from the daily counts.
+func TestClientCallStatsByKey(t *testing.T) {
+	c, g := harness(t)
+	ctx := context.Background()
+	if _, _, err := g.CreateKey(ctx, "claude", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := g.CreateKey(ctx, "console-overview-1", []string{gateway.ObserverGrant}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Hour)
+	for _, k := range []string{"claude", "claude", "console-overview-1", "ops"} {
+		g.Record(ctx, gateway.Call{At: at, KeyName: k, Tool: "gitea.repo_get", Status: gateway.StatusOK, DurationMS: 5})
+	}
+	st, err := c.CallStats(ctx, gateway.CallFilter{ExcludeInternal: true, GroupByKey: true, Days: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Daily || st.Totals.Calls != 2 || len(st.Keys) != 1 || st.Keys[0].Key != "claude" || st.Keys[0].Kind != gateway.KeyKindMember || len(st.KeyDays) != 1 {
+		t.Fatalf("members by key = %+v", st)
+	}
+	st, err = c.CallStats(ctx, gateway.CallFilter{Keys: []string{"ops", "console-overview-1"}, GroupByKey: true})
+	if err != nil || st.Totals.Calls != 2 || len(st.Keys) != 2 || st.Keys[0].Kind != gateway.KeyKindObserver || st.Keys[1].Kind != gateway.KeyKindOperator {
+		t.Fatalf("two keys = %+v, %v", st, err)
+	}
+	if st, _ := c.CallStats(ctx, gateway.CallFilter{Keys: []string{}}); st.Totals.Calls != 0 {
+		t.Fatalf("no keys: %+v", st.Totals)
+	}
+	page, err := c.CallPage(ctx, gateway.CallFilter{ExcludeInternal: true})
+	if err != nil || len(page.Calls) != 2 {
+		t.Fatalf("page, members only = %d, %v", len(page.Calls), err)
+	}
+	if _, err := c.CallStats(ctx, gateway.CallFilter{Days: 31}); client.StatusCode(err) != 400 {
+		t.Fatalf("days=31: %v", err)
+	}
+}

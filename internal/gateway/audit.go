@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -204,6 +205,12 @@ func (g *Gateway) CallPage(ctx context.Context, f CallFilter) (CallPage, error) 
 		f.Limit = DefaultCallPage
 	}
 	f.Limit = min(f.Limit, MaxCallPage)
+	if f.Days != 0 || f.GroupByKey {
+		return CallPage{}, errBadFilter{"days and group are for the numbers (/api/calls/stats), not the list"}
+	}
+	if _, err := g.scopeKeys(ctx, &f); err != nil {
+		return CallPage{}, err
+	}
 	calls, next, err := g.store.ListCallsPage(f)
 	if err != nil {
 		return CallPage{}, err
@@ -230,10 +237,24 @@ func (g *Gateway) RetainDays() int {
 }
 
 // Prune deletes audit rows older than retainDays and returns how many went.
-// 0 means the gateway's own setting (RetainDays).
+// 0 means the gateway's own setting (RetainDays). It first rolls the
+// finished days up into the daily counts and drops counts older than
+// MaxCallDays (RollUpCalls); rows of a day not rolled up yet stay until
+// it is, so the daily counts never miss a call. How long the rows
+// themselves are kept does not change.
 func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 	if retainDays <= 0 {
 		retainDays = g.RetainDays()
 	}
-	return g.store.DeleteCallsBefore(time.Now().Add(-time.Duration(retainDays) * 24 * time.Hour))
+	now := g.now()
+	keepFrom, rollErr := g.rollUp(now)
+	cut := now.Add(-time.Duration(retainDays) * 24 * time.Hour)
+	if keepFrom.Before(cut) {
+		cut = keepFrom
+	}
+	n, err := g.store.DeleteCallsBefore(cut)
+	if rollErr != nil {
+		rollErr = fmt.Errorf("the daily call counts could not be updated: %w", rollErr)
+	}
+	return n, errors.Join(err, rollErr)
 }

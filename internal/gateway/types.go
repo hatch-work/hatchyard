@@ -22,6 +22,8 @@ type (
 	CallCounts     = model.CallCounts
 	ToolCounts     = model.ToolCounts
 	DayCounts      = model.DayCounts
+	KeyCounts      = model.KeyCounts
+	KeyDayCounts   = model.KeyDayCounts
 	Executor       = model.Executor
 	UpstreamError  = model.UpstreamError
 	Scan           = model.Scan
@@ -45,6 +47,14 @@ const (
 	ResultError   = model.ResultError
 	ResultDenied  = model.ResultDenied
 	ResultRunning = model.ResultRunning
+
+	MaxCallDays     = model.MaxCallDays
+	KeyKindMember   = model.KeyKindMember
+	KeyKindOperator = model.KeyKindOperator
+	KeyKindObserver = model.KeyKindObserver
+	KeyKindAgent    = model.KeyKindAgent
+	KeyKindTool     = model.KeyKindTool
+	KeyKindUnknown  = model.KeyKindUnknown
 )
 
 type (

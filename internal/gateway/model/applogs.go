@@ -33,7 +33,8 @@ type AppLogs struct {
 // AppLogQuery is what GET /api/apps/{id}/logs takes. Zero values mean the
 // gateway's defaults.
 type AppLogQuery struct {
-	// Tail is how many lines, at most 1000 (default 200).
+	// Tail is how many lines, at most 1000 (default 200); a download
+	// (download=1, client.AppLogsDownload) takes up to 10000.
 	Tail int
 	// Since is how far back, at most 24h (default 1h).
 	Since time.Duration
@@ -58,7 +59,8 @@ type AppLogGap struct {
 // is stopped has 0 requests.
 type AppTraffic struct {
 	// Since is the earliest time the gateway holds traffic for: it keeps
-	// 24 hours in memory, and starts empty when it restarts. Absent when
+	// 24 hours of minutes and 7 days of hours in memory, and starts empty
+	// when it restarts. Absent when
 	// it holds nothing yet.
 	Since time.Time `json:"since,omitzero"`
 	// RPM is requests per minute over the part of the window held;
@@ -69,7 +71,8 @@ type AppTraffic struct {
 	ErrorsPct float64 `json:"errors_pct"`
 	Errors    int64   `json:"errors"`
 	// Series is one point a minute for a 1h window, one every 15 minutes
-	// for 24h, oldest first, from Since on. T is the start of its step.
+	// for 24h, one an hour for 7d, oldest first, from Since on. T is the
+	// start of its step.
 	Series []AppTrafficPoint `json:"series"`
 }
 

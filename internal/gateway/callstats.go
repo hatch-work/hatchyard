@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
@@ -31,10 +32,15 @@ type errBadFilter struct{ msg string }
 func (e errBadFilter) Error() string { return e.msg }
 
 // CallStats sums up the audit log for the filter over [Since, Until):
-// Until defaults to now, Since to DefaultStatsRange before Until.
+// Until defaults to now, Since to DefaultStatsRange before Until. With
+// f.Days set it reads the last Days UTC days from the daily roll-up
+// instead (dailyStats).
 func (g *Gateway) CallStats(ctx context.Context, f CallFilter) (CallStats, error) {
+	if f.Days != 0 {
+		return g.dailyStats(ctx, f)
+	}
 	if f.Until.IsZero() {
-		f.Until = time.Now()
+		f.Until = g.now()
 	}
 	if f.Since.IsZero() {
 		f.Since = f.Until.Add(-DefaultStatsRange)
@@ -46,35 +52,216 @@ func (g *Gateway) CallStats(ctx context.Context, f CallFilter) (CallStats, error
 		return CallStats{}, errBadFilter{"the numbers cover at most 366 days at a time; narrow since and until"}
 	}
 	f.Limit, f.Before = 0, ""
-	total := &counter{}
-	tools := map[string]*counter{}
-	type dayTool struct{ day, tool string }
-	days := map[dayTool]*counter{}
-	bundles := map[string]string{}
-	err := g.store.EachCall(f, func(at time.Time, tool, bundle string, status Status, ms int64) {
-		total.add(status, ms)
-		if tools[tool] == nil {
-			tools[tool] = &counter{}
-			bundles[tool] = bundle
-		}
-		tools[tool].add(status, ms)
-		k := dayTool{at.UTC().Format(time.DateOnly), tool}
-		if days[k] == nil {
-			days[k] = &counter{}
-		}
-		days[k].add(status, ms)
+	kinds, err := g.scopeKeys(ctx, &f)
+	if err != nil {
+		return CallStats{}, err
+	}
+	a := newStatsAgg(f.GroupByKey, true)
+	err = g.store.EachCall(f, func(at time.Time, key, tool, bundle string, status Status, ms int64) {
+		a.addCall(at.UTC().Format(time.DateOnly), key, tool, bundle, status, ms)
 	})
 	if err != nil {
 		return CallStats{}, err
 	}
-	out := CallStats{InstallID: g.installID, Since: f.Since.UTC(), Until: f.Until.UTC(), RetainDays: g.RetainDays(),
-		Totals: total.counts(), Tools: []ToolCounts{}, Days: []DayCounts{}}
-	for tool, c := range tools {
-		out.Tools = append(out.Tools, ToolCounts{Tool: tool, Bundle: bundles[tool], CallCounts: c.counts()})
+	out := a.stats(kinds)
+	out.InstallID, out.Since, out.Until, out.RetainDays = g.installID, f.Since.UTC(), f.Until.UTC(), g.RetainDays()
+	return out, nil
+}
+
+// dailyStats is CallStats for f.Days: the last Days UTC days, today
+// included. A day already rolled up is read from the roll-up; today, and
+// any day not rolled up yet, from the audit log. The roll-up keeps no
+// durations, so p50 and p95 are 0 throughout.
+func (g *Gateway) dailyStats(ctx context.Context, f CallFilter) (CallStats, error) {
+	switch {
+	case f.Days < 1 || f.Days > MaxCallDays:
+		return CallStats{}, errBadFilter{"days must be a whole number from 1 to " + strconv.Itoa(MaxCallDays)}
+	case !f.Since.IsZero() || !f.Until.IsZero():
+		return CallStats{}, errBadFilter{"days cannot be combined with since or until; use one or the other"}
+	case f.Result != "":
+		return CallStats{}, errBadFilter{"days cannot be combined with result: the daily counts keep each result's total, not a filter by it"}
+	}
+	kinds, err := g.scopeKeys(ctx, &f)
+	if err != nil {
+		return CallStats{}, err
+	}
+	now := g.now().UTC()
+	today := utcDay(now)
+	first := today.AddDate(0, 0, -(f.Days - 1))
+	rolled, err := g.store.CallDaysRolled(first.Format(time.DateOnly))
+	if err != nil {
+		return CallStats{}, err
+	}
+	a := newStatsAgg(f.GroupByKey, false)
+	var fromRollup []string
+	for d := first; !d.After(today); d = d.AddDate(0, 0, 1) {
+		day := d.Format(time.DateOnly)
+		if rolled[day] {
+			fromRollup = append(fromRollup, day)
+			continue
+		}
+		raw := f
+		raw.Since, raw.Until, raw.Limit, raw.Before = d, d.AddDate(0, 0, 1), 0, ""
+		if err := g.store.EachCall(raw, func(_ time.Time, key, tool, bundle string, status Status, ms int64) {
+			a.addCall(day, key, tool, bundle, status, ms)
+		}); err != nil {
+			return CallStats{}, err
+		}
+	}
+	if err := g.store.EachCallDay(f, fromRollup, a.addDay); err != nil {
+		return CallStats{}, err
+	}
+	out := a.stats(kinds)
+	out.InstallID, out.Since, out.Until, out.RetainDays, out.Daily = g.installID, first, now, g.RetainDays(), true
+	return out, nil
+}
+
+// utcDay is the start of t's UTC day.
+func utcDay(t time.Time) time.Time {
+	y, m, d := t.UTC().Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+// KeyKindOf is what a key is (a KeyKind word), from what the gateway
+// already knows of it: its grants, the box's agent key, or a name of the
+// form "<bundle>-<secret>" whose value is kept as that bundle's secret
+// (toolKeys, from the store's SecretKeyNames), which is how a key is made
+// for an installed bundle.
+func KeyKindOf(k Key, toolKeys map[string]bool) string {
+	switch {
+	case IsAgent(k) || k.Name == AgentKeyName:
+		return KeyKindAgent
+	case k.IsOperator():
+		return KeyKindOperator
+	case k.IsObserver():
+		return KeyKindObserver
+	case toolKeys[k.Name]:
+		return KeyKindTool
+	}
+	return KeyKindMember
+}
+
+// KeyKinds is the kind of every key name the gateway has given out,
+// revoked keys included, since their calls are still in the log. A name
+// that more than one key had is internal when any of them was.
+func (g *Gateway) KeyKinds(ctx context.Context) (map[string]string, error) {
+	keys, err := g.store.ListKeys()
+	if err != nil {
+		return nil, err
+	}
+	toolKeys, err := g.store.SecretKeyNames()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		kind := KeyKindOf(k, toolKeys)
+		if prev, ok := out[k.Name]; !ok || prev == KeyKindMember {
+			out[k.Name] = kind
+		}
+	}
+	return out, nil
+}
+
+// scopeKeys narrows f to members' keys when it leaves out internal ones,
+// and returns the key kinds when the answer needs them (nil otherwise).
+func (g *Gateway) scopeKeys(ctx context.Context, f *CallFilter) (map[string]string, error) {
+	if !f.ExcludeInternal && !f.GroupByKey {
+		return nil, nil
+	}
+	kinds, err := g.KeyKinds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if f.ExcludeInternal {
+		var want map[string]bool
+		if f.Keys != nil {
+			want = map[string]bool{}
+			for _, k := range f.Keys {
+				want[k] = true
+			}
+		}
+		members := []string{}
+		for name, kind := range kinds {
+			if kind == KeyKindMember && (want == nil || want[name]) {
+				members = append(members, name)
+			}
+		}
+		sort.Strings(members)
+		f.Keys = members
+	}
+	return kinds, nil
+}
+
+// statsAgg adds calls up per tool, per tool and day, and (when grouped)
+// per key and per key and day.
+type statsAgg struct {
+	durations bool
+	total     *counter
+	tools     map[string]*counter
+	bundles   map[string]string
+	days      map[[2]string]*counter // day, tool
+	keys      map[string]*counter    // nil unless grouped by key
+	keyDays   map[[2]string]*counter // day, key
+}
+
+func newStatsAgg(byKey, durations bool) *statsAgg {
+	a := &statsAgg{durations: durations, total: &counter{}, tools: map[string]*counter{}, bundles: map[string]string{}, days: map[[2]string]*counter{}}
+	if byKey {
+		a.keys, a.keyDays = map[string]*counter{}, map[[2]string]*counter{}
+	}
+	return a
+}
+
+func counterIn[K comparable](m map[K]*counter, k K) *counter {
+	if m[k] == nil {
+		m[k] = &counter{}
+	}
+	return m[k]
+}
+
+// counters are the counters one row adds to.
+func (a *statsAgg) counters(day, key, tool, bundle string) []*counter {
+	if _, ok := a.bundles[tool]; !ok {
+		a.bundles[tool] = bundle
+	}
+	out := []*counter{a.total, counterIn(a.tools, tool), counterIn(a.days, [2]string{day, tool})}
+	if a.keys != nil {
+		out = append(out, counterIn(a.keys, key), counterIn(a.keyDays, [2]string{day, key}))
+	}
+	return out
+}
+
+// addCall adds one audit row.
+func (a *statsAgg) addCall(day, key, tool, bundle string, status Status, ms int64) {
+	if !a.durations {
+		ms = -1
+	}
+	for _, c := range a.counters(day, key, tool, bundle) {
+		c.add(status, ms)
+	}
+}
+
+// addDay adds one roll-up row.
+func (a *statsAgg) addDay(d store.CallDay) {
+	for _, c := range a.counters(d.Day, d.KeyName, d.Tool, d.Bundle) {
+		c.c.Calls += d.Calls
+		c.c.OK += d.OK
+		c.c.Errors += d.Errors
+		c.c.Denied += d.Denied
+		c.c.Running += d.Running
+	}
+}
+
+// stats is the sorted answer; kinds names each key's kind.
+func (a *statsAgg) stats(kinds map[string]string) CallStats {
+	out := CallStats{Totals: a.total.counts(), Tools: []ToolCounts{}, Days: []DayCounts{}}
+	for tool, c := range a.tools {
+		out.Tools = append(out.Tools, ToolCounts{Tool: tool, Bundle: a.bundles[tool], CallCounts: c.counts()})
 	}
 	sort.Slice(out.Tools, func(i, j int) bool { return out.Tools[i].Tool < out.Tools[j].Tool })
-	for k, c := range days {
-		out.Days = append(out.Days, DayCounts{Day: k.day, Tool: k.tool, Bundle: bundles[k.tool], CallCounts: c.counts()})
+	for k, c := range a.days {
+		out.Days = append(out.Days, DayCounts{Day: k[0], Tool: k[1], Bundle: a.bundles[k[1]], CallCounts: c.counts()})
 	}
 	sort.Slice(out.Days, func(i, j int) bool {
 		if out.Days[i].Day != out.Days[j].Day {
@@ -82,7 +269,75 @@ func (g *Gateway) CallStats(ctx context.Context, f CallFilter) (CallStats, error
 		}
 		return out.Days[i].Tool < out.Days[j].Tool
 	})
-	return out, nil
+	if a.keys == nil {
+		return out
+	}
+	out.Keys, out.KeyDays = []KeyCounts{}, []KeyDayCounts{}
+	for key, c := range a.keys {
+		out.Keys = append(out.Keys, KeyCounts{Key: key, Kind: kinds[key], CallCounts: c.counts()})
+	}
+	sort.Slice(out.Keys, func(i, j int) bool { return out.Keys[i].Key < out.Keys[j].Key })
+	for k, c := range a.keyDays {
+		out.KeyDays = append(out.KeyDays, KeyDayCounts{Day: k[0], Key: k[1], CallCounts: c.counts()})
+	}
+	sort.Slice(out.KeyDays, func(i, j int) bool {
+		if out.KeyDays[i].Day != out.KeyDays[j].Day {
+			return out.KeyDays[i].Day < out.KeyDays[j].Day
+		}
+		return out.KeyDays[i].Key < out.KeyDays[j].Key
+	})
+	return out
+}
+
+// rollupGrace is how long after a UTC day ends it is rolled up, so calls
+// still running at midnight have finished.
+const rollupGrace = 15 * time.Minute
+
+// RollUpCalls counts every finished UTC day of the last MaxCallDays that
+// is not rolled up yet into the daily roll-up, and drops the roll-up's
+// days older than that. Prune calls it before it deletes audit rows.
+func (g *Gateway) RollUpCalls(ctx context.Context) error {
+	_, err := g.rollUp(g.now())
+	return err
+}
+
+// rollUp is RollUpCalls at now. keepFrom is the start of the earliest day
+// of the window that is not rolled up (today when every finished day is):
+// the audit rows from then on must stay until it is.
+func (g *Gateway) rollUp(now time.Time) (keepFrom time.Time, err error) {
+	today := utcDay(now)
+	first := today.AddDate(0, 0, -(MaxCallDays - 1))
+	rolled, err := g.store.CallDaysRolled(first.Format(time.DateOnly))
+	if err != nil {
+		return first, err
+	}
+	keepFrom = today
+	var errs []error
+	for d := first; d.Before(today); d = d.AddDate(0, 0, 1) {
+		day := d.Format(time.DateOnly)
+		if rolled[day] {
+			continue
+		}
+		if now.Before(d.AddDate(0, 0, 1).Add(rollupGrace)) {
+			keepFrom = minTime(keepFrom, d)
+			continue
+		}
+		if err := g.store.RollUpCallDay(day); err != nil {
+			errs = append(errs, err)
+			keepFrom = minTime(keepFrom, d)
+		}
+	}
+	if _, err := g.store.DeleteCallDaysBefore(first.Format(time.DateOnly)); err != nil {
+		errs = append(errs, err)
+	}
+	return keepFrom, errors.Join(errs...)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // counter adds up calls; durations only of calls that reached the tool.
@@ -96,14 +351,21 @@ func (a *counter) add(status Status, ms int64) {
 	switch model.ResultOf(status) {
 	case ResultOK:
 		a.c.OK++
-		a.durs = append(a.durs, ms)
+		a.keep(ms)
 	case ResultError:
 		a.c.Errors++
-		a.durs = append(a.durs, ms)
+		a.keep(ms)
 	case ResultRunning:
 		a.c.Running++
 	default:
 		a.c.Denied++
+	}
+}
+
+// keep records a duration; a negative one is not known.
+func (a *counter) keep(ms int64) {
+	if ms >= 0 {
+		a.durs = append(a.durs, ms)
 	}
 }
 
@@ -128,8 +390,9 @@ func nearestRank(sorted []int64, p float64) int64 {
 	return sorted[max(0, min(i, len(sorted)-1))]
 }
 
-// callFilterFrom reads the dashboard's query: key (or client), tool,
-// bundle, result, since, until, limit and before.
+// callFilterFrom reads the dashboard's query: key (or client), keys,
+// tool, bundle, result, since, until, limit and before, and exclude,
+// group and days.
 func callFilterFrom(q url.Values) (CallFilter, error) {
 	f := CallFilter{KeyName: q.Get("key"), Tool: q.Get("tool"), Bundle: q.Get("bundle"), Result: q.Get("result"), Before: q.Get("before")}
 	if f.KeyName == "" {
@@ -137,6 +400,35 @@ func callFilterFrom(q url.Values) (CallFilter, error) {
 	}
 	if f.Result != "" && model.StatusesOf(f.Result) == nil && !model.KnownStatus(Status(f.Result)) {
 		return f, errBadFilter{"result must be ok, error, denied or running, or one status such as upstream_timeout"}
+	}
+	if q.Has("keys") {
+		f.Keys = []string{}
+		for _, k := range strings.Split(q.Get("keys"), ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				f.Keys = append(f.Keys, k)
+			}
+		}
+	}
+	switch q.Get("exclude") {
+	case "":
+	case "internal":
+		f.ExcludeInternal = true
+	default:
+		return f, errBadFilter{"exclude must be internal: it leaves out the calls of the console's, the agent's and installed tools' own keys"}
+	}
+	switch q.Get("group") {
+	case "":
+	case "key":
+		f.GroupByKey = true
+	default:
+		return f, errBadFilter{"group must be key"}
+	}
+	if s := q.Get("days"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > MaxCallDays {
+			return f, errBadFilter{"days must be a whole number from 1 to " + strconv.Itoa(MaxCallDays)}
+		}
+		f.Days = n
 	}
 	for _, p := range []struct {
 		name string

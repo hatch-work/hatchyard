@@ -119,6 +119,22 @@ type CallFilter struct {
 	// Before is the Next cursor of an earlier CallPage: only rows older
 	// than that page's last row.
 	Before string
+	// Keys, when not nil, keeps only the rows of these key names (any of
+	// them); an empty, non-nil list keeps none. KeyName, when also set,
+	// must match as well.
+	Keys []string
+	// ExcludeInternal leaves out the calls of internal keys (KeyKindOf):
+	// the operator's, observers', the box's agent and the tool keys made
+	// for installed bundles, and rows with no known key. What is left are
+	// the calls of members' own keys.
+	ExcludeInternal bool
+	// GroupByKey (CallStats only) adds the numbers per key and per key
+	// and day.
+	GroupByKey bool
+	// Days (CallStats only), 1 to MaxCallDays, asks for the last Days UTC
+	// days, today included, from the daily roll-up; Since, Until and
+	// Result must then be unset.
+	Days int
 }
 
 // Executor runs tools whose Upstream has its Kind. The gateway resolves the

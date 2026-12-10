@@ -296,4 +296,26 @@ ALTER TABLE builds ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
 -- recorded before) means the recipe's own prefixes, as before.
 ALTER TABLE apps ADD COLUMN prefixes_json TEXT NOT NULL DEFAULT '{}';
 `,
+	`
+-- The daily roll-up of the audit log (gateway/callstats.go): per UTC day,
+-- key and tool, how many calls there were and their results. It keeps
+-- no arguments, errors or times, and is kept 30 days whatever the audit
+-- log's own retention. call_days_done lists the days rolled up.
+CREATE TABLE call_days (
+  day      TEXT NOT NULL,                   -- 2006-01-02, UTC
+  key_name TEXT NOT NULL,
+  tool     TEXT NOT NULL,
+  bundle   TEXT NOT NULL DEFAULT '',
+  calls    INTEGER NOT NULL DEFAULT 0,
+  ok       INTEGER NOT NULL DEFAULT 0,
+  errors   INTEGER NOT NULL DEFAULT 0,
+  denied   INTEGER NOT NULL DEFAULT 0,
+  running  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, key_name, tool, bundle)
+);
+CREATE TABLE call_days_done (
+  day       TEXT PRIMARY KEY,
+  rolled_at TEXT NOT NULL
+);
+`,
 }

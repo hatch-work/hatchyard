@@ -103,15 +103,55 @@ type DayCounts struct {
 	CallCounts
 }
 
+// MaxCallDays is how many days of daily call counts the gateway keeps
+// (CallFilter.Days), whatever the audit log's own retention.
+const MaxCallDays = 30
+
+// The kinds of key, read from what a key already is: its grants, the
+// box's agent key, or a key made for an installed bundle (its value is
+// kept as that bundle's secret). Every kind but member is internal.
+const (
+	KeyKindMember   = "member"   // a key a person made for their AI or tools
+	KeyKindOperator = "operator" // the operator grant: the console's own key
+	KeyKindObserver = "observer" // the observer grant: the console's read-only key
+	KeyKindAgent    = "agent"    // the box's agent key
+	KeyKindTool     = "tool"     // made for an installed bundle and kept as its secret
+	KeyKindUnknown  = ""         // no such key: a request refused before it had one
+)
+
+// KeyCounts are one key's numbers over the whole range. Kind is one of
+// the KeyKind words.
+type KeyCounts struct {
+	Key  string `json:"key"`
+	Kind string `json:"kind"`
+	CallCounts
+}
+
+// KeyDayCounts are one key's numbers on one day (UTC), every tool
+// together.
+type KeyDayCounts struct {
+	Day string `json:"day"`
+	Key string `json:"key"`
+	CallCounts
+}
+
 // CallStats sums up the audit log over [Since, Until) for a CallFilter
 // (its Limit and Before are ignored). Tools is sorted by tool, Days by day
 // then tool. RetainDays is how many days of rows the gateway keeps.
+//
+// Keys and KeyDays are set when the filter groups by key: Keys sorted by
+// key, KeyDays by day then key. Daily says the numbers come from the
+// daily roll-up (CallFilter.Days): Since is then the start of the first
+// day, and p50_ms and p95_ms are 0, since the roll-up keeps no durations.
 type CallStats struct {
-	InstallID  string       `json:"install_id"`
-	Since      time.Time    `json:"since"`
-	Until      time.Time    `json:"until"`
-	RetainDays int          `json:"retain_days"`
-	Totals     CallCounts   `json:"totals"`
-	Tools      []ToolCounts `json:"tools"`
-	Days       []DayCounts  `json:"days"`
+	InstallID  string         `json:"install_id"`
+	Since      time.Time      `json:"since"`
+	Until      time.Time      `json:"until"`
+	RetainDays int            `json:"retain_days"`
+	Daily      bool           `json:"daily,omitempty"`
+	Totals     CallCounts     `json:"totals"`
+	Tools      []ToolCounts   `json:"tools"`
+	Days       []DayCounts    `json:"days"`
+	Keys       []KeyCounts    `json:"keys,omitempty"`
+	KeyDays    []KeyDayCounts `json:"key_days,omitempty"`
 }

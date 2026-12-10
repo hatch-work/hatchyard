@@ -56,6 +56,16 @@ func callWhere(f model.CallFilter, paging bool) (string, []any, error) {
 		q += ` AND key_name = ?`
 		args = append(args, f.KeyName)
 	}
+	if f.Keys != nil {
+		if len(f.Keys) == 0 {
+			q += ` AND 0`
+		} else {
+			q += ` AND key_name IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(f.Keys)), ", ") + `)`
+			for _, k := range f.Keys {
+				args = append(args, k)
+			}
+		}
+	}
 	if f.Tool != "" {
 		q += ` AND tool = ?`
 		args = append(args, f.Tool)
@@ -181,27 +191,27 @@ func (s *Store) listCalls(f model.CallFilter) ([]model.Call, []string, error) {
 	return out, ats, rows.Err()
 }
 
-// EachCall calls fn with the time, tool, bundle, status and duration of
-// every row matching the filter (Limit and Before ignored), in no set
-// order. It is what the activity numbers are summed from.
-func (s *Store) EachCall(f model.CallFilter, fn func(at time.Time, tool, bundle string, status model.Status, durationMS int64)) error {
+// EachCall calls fn with the time, key name, tool, bundle, status and
+// duration of every row matching the filter (Limit and Before ignored), in
+// no set order. It is what the activity numbers are summed from.
+func (s *Store) EachCall(f model.CallFilter, fn func(at time.Time, keyName, tool, bundle string, status model.Status, durationMS int64)) error {
 	where, args, err := callWhere(f, false)
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT at, tool, bundle, status, duration_ms FROM calls`+where, args...)
+	rows, err := s.db.Query(`SELECT at, key_name, tool, bundle, status, duration_ms FROM calls`+where, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var at, tool, bundle, status string
+		var at, key, tool, bundle, status string
 		var ms int64
-		if err := rows.Scan(&at, &tool, &bundle, &status, &ms); err != nil {
+		if err := rows.Scan(&at, &key, &tool, &bundle, &status, &ms); err != nil {
 			return err
 		}
 		t, _ := time.Parse(timeLayout, at)
-		fn(t, tool, bundle, model.Status(status), ms)
+		fn(t, key, tool, bundle, model.Status(status), ms)
 	}
 	return rows.Err()
 }
@@ -210,6 +220,136 @@ func (s *Store) EachCall(f model.CallFilter, fn func(at time.Time, tool, bundle 
 func (s *Store) DeleteCallsBefore(t time.Time) (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM calls WHERE at < ?`, t.UTC().Format(timeLayout))
 	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// --- the daily roll-up ---
+
+// CallDay is one row of the daily roll-up: the calls of one key to one
+// tool on one UTC day (2006-01-02), counted by result.
+type CallDay struct {
+	Day     string
+	KeyName string
+	Tool    string
+	Bundle  string
+	Calls   int64
+	OK      int64
+	Errors  int64
+	Denied  int64
+	Running int64
+}
+
+// sqlList is "?, ?, ?" for n values.
+func sqlList(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
+
+// RollUpCallDay counts the audit rows of one UTC day (2006-01-02) into the
+// daily roll-up, replacing what it held for that day, and marks the day
+// rolled up. The audit rows themselves are left as they are.
+func (s *Store) RollUpCallDay(day string) error {
+	d, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return fmt.Errorf("a roll-up day must be written 2006-01-02, not %q", day)
+	}
+	// Every at of the day starts with "2006-01-02T", so it sorts after the
+	// bare day and before the next one.
+	next := d.AddDate(0, 0, 1).Format(time.DateOnly)
+	statusArgs := func(r string) []any {
+		var out []any
+		for _, st := range model.StatusesOf(r) {
+			out = append(out, string(st))
+		}
+		return out
+	}
+	ok, errs, running := statusArgs(model.ResultOK), statusArgs(model.ResultError), statusArgs(model.ResultRunning)
+	args := []any{day}
+	args = append(args, ok...)
+	args = append(args, errs...)
+	args = append(args, running...)
+	args = append(args, day, next)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM call_days WHERE day = ?`, day); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO call_days (day, key_name, tool, bundle, calls, ok, errors, running)
+SELECT ?, key_name, tool, bundle, count(*),
+  sum(status IN (`+sqlList(len(ok))+`)),
+  sum(status IN (`+sqlList(len(errs))+`)),
+  sum(status IN (`+sqlList(len(running))+`))
+FROM calls WHERE at >= ? AND at < ? GROUP BY key_name, tool, bundle`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE call_days SET denied = calls - ok - errors - running WHERE day = ?`, day); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO call_days_done (day, rolled_at) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET rolled_at = excluded.rolled_at`, day, now()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CallDaysRolled lists the days from from on (2006-01-02, inclusive) that
+// are rolled up.
+func (s *Store) CallDaysRolled(from string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT day FROM call_days_done WHERE day >= ?`, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out[d] = true
+	}
+	return out, rows.Err()
+}
+
+// EachCallDay calls fn with every roll-up row of the given days that
+// matches the filter's KeyName, Keys, Tool and Bundle (its times, Result,
+// Limit and Before are not looked at), in no set order.
+func (s *Store) EachCallDay(f model.CallFilter, days []string, fn func(CallDay)) error {
+	if len(days) == 0 {
+		return nil
+	}
+	where, args, err := callWhere(model.CallFilter{KeyName: f.KeyName, Keys: f.Keys, Tool: f.Tool, Bundle: f.Bundle}, false)
+	if err != nil {
+		return err
+	}
+	where += ` AND day IN (` + sqlList(len(days)) + `)`
+	for _, d := range days {
+		args = append(args, d)
+	}
+	rows, err := s.db.Query(`SELECT day, key_name, tool, bundle, calls, ok, errors, denied, running FROM call_days`+where, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c CallDay
+		if err := rows.Scan(&c.Day, &c.KeyName, &c.Tool, &c.Bundle, &c.Calls, &c.OK, &c.Errors, &c.Denied, &c.Running); err != nil {
+			return err
+		}
+		fn(c)
+	}
+	return rows.Err()
+}
+
+// DeleteCallDaysBefore prunes the roll-up's days before day (2006-01-02)
+// and returns how many rows went.
+func (s *Store) DeleteCallDaysBefore(day string) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM call_days WHERE day < ?`, day)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.db.Exec(`DELETE FROM call_days_done WHERE day < ?`, day); err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()

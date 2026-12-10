@@ -85,7 +85,7 @@ func TestCallsFilterByToolBundleResultAndRange(t *testing.T) {
 		t.Error("an unknown result was accepted")
 	}
 	n := 0
-	if err := s.EachCall(model.CallFilter{Bundle: "argocd", Limit: 1}, func(time.Time, string, string, model.Status, int64) { n++ }); err != nil || n != 2 {
+	if err := s.EachCall(model.CallFilter{Bundle: "argocd", Limit: 1}, func(time.Time, string, string, string, model.Status, int64) { n++ }); err != nil || n != 2 {
 		t.Fatalf("EachCall saw %d rows, %v; want 2 (it ignores Limit)", n, err)
 	}
 }

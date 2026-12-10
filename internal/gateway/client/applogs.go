@@ -21,7 +21,45 @@ import (
 // team admins and developers, not readers). Zero fields of q are the
 // gateway's defaults: 200 lines, the last hour.
 func (c *Client) AppLogs(ctx context.Context, id string, q gateway.AppLogQuery) (gateway.AppLogs, error) {
+	var out gateway.AppLogs
+	err := c.do(ctx, http.MethodGet, appLogsPath(id, q, false), nil, &out)
+	return out, err
+}
+
+// AppLogsDownload reads the same lines as text for a download: up to
+// 10000 (q.Tail; 0 means 200), one a line, "<time> <pod> <text>", the time
+// RFC 3339 in UTC or "-" when the cluster gave none, each scrubbed by the
+// gateway. Operator key only, like AppLogs; the gateway audits it. The
+// caller closes body. truncated says there were more lines in the time
+// asked for than were sent.
+func (c *Client) AppLogsDownload(ctx context.Context, id string, q gateway.AppLogQuery) (body io.ReadCloser, truncated bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+appLogsPath(id, q, true), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Accept", "text/plain")
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	setTrace(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("the gateway could not be reached: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		return nil, false, answerError(resp.StatusCode, data)
+	}
+	return resp.Body, resp.Header.Get("X-Log-Truncated") == "true", nil
+}
+
+// appLogsPath is the logs route with q's fields, and download=1 for text.
+func appLogsPath(id string, q gateway.AppLogQuery, download bool) string {
 	v := url.Values{}
+	if download {
+		v.Set("download", "1")
+	}
 	if q.Tail > 0 {
 		v.Set("tail", strconv.Itoa(q.Tail))
 	}
@@ -38,13 +76,12 @@ func (c *Client) AppLogs(ctx context.Context, id string, q gateway.AppLogQuery) 
 	if len(v) > 0 {
 		path += "?" + v.Encode()
 	}
-	var out gateway.AppLogs
-	err := c.do(ctx, http.MethodGet, path, nil, &out)
-	return out, err
+	return path
 }
 
-// AppTraffic reads an app's traffic over window, "1h" (a point a minute)
-// or "24h" (a point every 15 minutes); "" means 1h.
+// AppTraffic reads an app's traffic over window, "1h" (a point a minute),
+// "24h" (a point every 15 minutes) or "7d" (a point an hour); "" means 1h.
+// The gateway keeps it in memory: after a restart, Since says from when.
 func (c *Client) AppTraffic(ctx context.Context, id, window string) (gateway.AppTraffic, error) {
 	path := "/api/apps/" + url.PathEscape(id) + "/traffic"
 	if window != "" {

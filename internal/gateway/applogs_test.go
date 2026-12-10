@@ -253,7 +253,7 @@ func TestAppLogsWithoutCluster(t *testing.T) {
 // Logs are for operator keys only; traffic for observer keys too.
 func TestAppLogsAndTrafficRights(t *testing.T) {
 	h := newLogsHarness(t)
-	for _, path := range []string{"/logs", "/logs/stream", "/traffic"} {
+	for _, path := range []string{"/logs", "/logs?download=1", "/logs?download=1&tail=10000", "/logs/stream", "/traffic"} {
 		for name, key := range map[string]string{"tool key": h.reader, "agent key": h.agent, "no key": ""} {
 			code, _, raw := h.do(t, key, "GET", "/api/apps/"+h.id+path, nil)
 			if code != http.StatusForbidden && code != http.StatusUnauthorized {
@@ -261,7 +261,7 @@ func TestAppLogsAndTrafficRights(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"/logs", "/logs/stream", "/logs?tail=1"} {
+	for _, path := range []string{"/logs", "/logs/stream", "/logs?tail=1", "/logs?download=1", "/logs?download=1&tail=10000"} {
 		if code, _, raw := h.do(t, h.observer, "GET", "/api/apps/"+h.id+path, nil); code != http.StatusForbidden {
 			t.Errorf("observer on %s: %d %s", path, code, raw)
 		}
@@ -276,6 +276,82 @@ func TestAppLogsAndTrafficRights(t *testing.T) {
 	}
 	if code, _, _ := h.do(t, h.operator, "GET", "/api/apps/0123456789abcdef0123456789abcdef/logs", nil); code != http.StatusNotFound {
 		t.Errorf("logs of no app: %d", code)
+	}
+}
+
+// download=1: up to 10000 lines as text, one scrubbed line each with its
+// time and pod, audited; the JSON tail stays capped at 1000.
+func TestAppLogsDownload(t *testing.T) {
+	h := newLogsHarness(t)
+	h.src.setPods(AppPod{Name: "chat-a", Running: true}, AppPod{Name: "chat-b", Running: true})
+	base := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	var a, b strings.Builder
+	for i := 0; i < 12000; i++ {
+		fmt.Fprintf(&a, "%s line a%d\n", base.Add(time.Duration(2*i)*time.Second).Format(time.RFC3339), i)
+	}
+	a.WriteString(base.Add(24001*time.Second).Format(time.RFC3339) + " key " + sealedValue + " for someone@example.com\n")
+	b.WriteString(base.Add(24002*time.Second).Format(time.RFC3339) + " last from b\n")
+	h.src.logs["chat-a"] = a.String()
+	h.src.logs["chat-b"] = b.String()
+
+	get := func(query string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", h.srv.URL+"/api/apps/"+h.id+"/logs"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+h.operator)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+	resp, body := get("?download=1&tail=10000&since=24h")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("download: %d %q %.200s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment;") || resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Log-Truncated") != "true" {
+		t.Fatalf("headers %v", resp.Header)
+	}
+	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	if len(lines) != 10000 {
+		t.Fatalf("%d lines, want 10000", len(lines))
+	}
+	if lines[0] != base.Add(2*2002*time.Second).Format(time.RFC3339)+" chat-a line a2002" {
+		t.Fatalf("first line %q", lines[0])
+	}
+	if lines[9998] != base.Add(24001*time.Second).Format(time.RFC3339)+" chat-a key [hidden] for [hidden]" || lines[9999] != base.Add(24002*time.Second).Format(time.RFC3339)+" chat-b last from b" {
+		t.Fatalf("last lines %q", lines[9998:])
+	}
+	if strings.Contains(body, sealedValue) || strings.Contains(body, "someone@example.com") {
+		t.Fatal("the download shows a hidden value")
+	}
+	// q looks through the last 10000 lines of each pod; the default is
+	// 200 lines; a download that holds everything is not truncated.
+	if _, body := get("?download=1&tail=1&q=last"); body != base.Add(24002*time.Second).Format(time.RFC3339)+" chat-b last from b\n" {
+		t.Fatalf("q download: %q", body)
+	}
+	if _, body := get("?download=1"); strings.Count(body, "\n") != DefaultLogTail {
+		t.Fatalf("default download: %d lines", strings.Count(body, "\n"))
+	}
+	h.src.setPods(AppPod{Name: "chat-b", Running: true})
+	if resp, body := get("?download=1&tail=10000"); resp.Header.Get("X-Log-Truncated") != "false" || strings.Count(body, "\n") != 1 {
+		t.Fatalf("one line: %v %q", resp.Header.Get("X-Log-Truncated"), body)
+	}
+	h.src.setPods(AppPod{Name: "chat-a", Running: true}, AppPod{Name: "chat-b", Running: true})
+	// The caps: 10000 for a download, 1000 for JSON.
+	for _, q := range []string{"?download=1&tail=10001", "?download=yes", "?tail=1001", "?tail=10000"} {
+		if resp, body := get(q); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"error"`) {
+			t.Errorf("%s: %d %s", q, resp.StatusCode, body)
+		}
+	}
+	if resp, _ := get("?tail=1000&since=24h"); resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("JSON: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	// Each download is in the audit log, under the operator key.
+	calls, _ := h.g.Calls(context.Background(), CallFilter{Tool: "apps.logs.download"})
+	if len(calls) != 4 || calls[0].KeyName != "ops" || !strings.Contains(calls[0].ArgsSummary, h.id) {
+		t.Fatalf("audit %+v", calls)
 	}
 }
 

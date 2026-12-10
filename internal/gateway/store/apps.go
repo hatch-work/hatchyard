@@ -293,6 +293,26 @@ const (
 	AppLoginRevealed = "meta.login_revealed"
 )
 
+// SecretKeyNames lists "<bundle>-<name>" for every secret kept under a
+// bundle (not an app's values): the names the gateway keys made for an
+// installed bundle carry, since their value is kept as its secret.
+func (s *Store) SecretKeyNames() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT bundle, name FROM secrets WHERE bundle NOT LIKE 'app/%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var b, n string
+		if err := rows.Scan(&b, &n); err != nil {
+			return nil, err
+		}
+		out[b+"-"+n] = true
+	}
+	return out, rows.Err()
+}
+
 // SecretNames lists the names of the secrets kept under bundle, sorted.
 func (s *Store) SecretNames(bundle string) ([]string, error) {
 	rows, err := s.db.Query(`SELECT name FROM secrets WHERE bundle = ? ORDER BY name`, bundle)

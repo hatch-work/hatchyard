@@ -128,6 +128,69 @@ func TestTrafficDayInQuarters(t *testing.T) {
 	}
 }
 
+// The 7d window: a point an hour from the hourly sums, which keep 7 days
+// while the minutes keep one; since is 7 days back once that much is held,
+// and a new gateway (a restart) holds nothing until its first read.
+func TestTrafficWeekInHours(t *testing.T) {
+	g := &Gateway{}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	total := 0.0
+	g.recordTraffic(start, metricsAt("svc", total, 0, map[float64]float64{0.1: total, math.Inf(1): total}))
+	// 30 requests a minute, 3 of them errors, for 8 days and 2 hours.
+	errs := 0.0
+	for i := 1; i <= (8*24+2)*60; i++ {
+		total += 30
+		errs += 3
+		g.recordTraffic(start.Add(time.Duration(i)*time.Minute), metricsAt("svc", total, errs, map[float64]float64{0.1: total, math.Inf(1): total}))
+	}
+	now := start.Add((8*24+2)*time.Hour + 30*time.Minute)
+	week := trafficWindows["7d"]
+	if week.window != 7*24*time.Hour || week.step != time.Hour {
+		t.Fatalf("7d window %+v", week)
+	}
+	out := g.trafficFor([]string{"svc"}, week.window, week.step, now)
+	if !out.Since.Equal(now.Add(-7 * 24 * time.Hour)) {
+		t.Fatalf("since %v", out.Since)
+	}
+	if len(out.Series) != 168 {
+		t.Fatalf("%d points", len(out.Series))
+	}
+	// The last point is the hour in progress, 02:00 on day 9: one read.
+	if last := out.Series[167]; !last.T.Equal(time.Date(2026, 12, 9, 2, 0, 0, 0, time.UTC)) || last.RPM != 0.5 {
+		t.Fatalf("the hour in progress: %+v", last)
+	}
+	for _, p := range out.Series[1:167] {
+		if p.RPM != 30 || p.Errors != 180 || p.ErrorsPct != 10 || p.P50ms != 50 {
+			t.Fatalf("a full hour: %+v", p)
+		}
+		if p.T.Minute() != 0 || p.T.Second() != 0 {
+			t.Fatalf("a point not on the hour: %v", p.T)
+		}
+	}
+	// Hours older than 7 days are forgotten; minutes older than a day too.
+	if h := g.traffic.hours["svc"]; len(h) > 7*24+2 || h[0].t.Before(now.Add(-7*24*time.Hour-2*time.Hour)) {
+		t.Fatalf("%d hours kept, from %v", len(h), h[0].t)
+	}
+	if p := g.traffic.points["svc"]; len(p) > 24*60 {
+		t.Fatalf("%d minutes kept", len(p))
+	}
+	// The 24h window still reads minutes.
+	if day := g.trafficFor([]string{"svc"}, 24*time.Hour, 15*time.Minute, now); len(day.Series) != 96 || day.Series[50].RPM != 30 {
+		t.Fatalf("24h after a week: %d points", len(day.Series))
+	}
+	// After a restart nothing is held; since is the first read's time.
+	fresh := &Gateway{}
+	if out := fresh.trafficFor([]string{"svc"}, week.window, week.step, now); !out.Since.IsZero() || len(out.Series) != 0 {
+		t.Fatalf("a new gateway: %+v", out)
+	}
+	fresh.recordTraffic(now, metricsAt("svc", 0, 0, nil))
+	fresh.recordTraffic(now.Add(time.Minute), metricsAt("svc", 60, 0, nil))
+	out = fresh.trafficFor([]string{"svc"}, week.window, week.step, now.Add(2*time.Minute))
+	if !out.Since.Equal(now) || len(out.Series) != 1 || out.Series[0].RPM != 1 {
+		t.Fatalf("after a restart: %+v", out)
+	}
+}
+
 // A gateway that restarts holds nothing: since is its first read, and a
 // failed read takes a new baseline instead of putting the gap in a minute.
 func TestTrafficAfterRestartAndFailedRead(t *testing.T) {
@@ -219,8 +282,12 @@ func TestAppTrafficThroughTheAPI(t *testing.T) {
 	if code, _, raw := h.do(t, h.operator, "GET", "/api/apps/"+h.id+"/traffic?window=24h", nil); code != http.StatusOK || !strings.Contains(raw, `"rpm":6.67`) {
 		t.Fatalf("24h: %d %s", code, raw)
 	}
-	if code, _, _ := h.do(t, h.operator, "GET", "/api/apps/"+h.id+"/traffic?window=7d", nil); code != http.StatusBadRequest {
-		t.Fatalf("window=7d: %d", code)
+	// 7d: a point an hour, from the hourly sums; 100 requests in an hour.
+	if code, _, raw := h.do(t, h.operator, "GET", "/api/apps/"+h.id+"/traffic?window=7d", nil); code != http.StatusOK || !strings.Contains(raw, `"rpm":1.67`) {
+		t.Fatalf("7d: %d %s", code, raw)
+	}
+	if code, _, _ := h.do(t, h.operator, "GET", "/api/apps/"+h.id+"/traffic?window=30d", nil); code != http.StatusBadRequest {
+		t.Fatalf("window=30d: %d", code)
 	}
 	// Asleep, the app serves nothing: 0 a minute, and no state field.
 	h.idle(40 * time.Minute)
