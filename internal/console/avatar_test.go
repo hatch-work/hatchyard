@@ -300,7 +300,7 @@ func TestAvatarAppearsEverywhere(t *testing.T) {
 	if code, msg := installApp(f.dev, f.devIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"status"}, "size": {"small"}}); code != http.StatusSeeOther {
 		t.Fatalf("developer installs an app: %d %s", code, msg)
 	}
-	home := f.admin.do("GET", "/", nil).Body.String()
+	home := f.admin.do("GET", "/workspaces", nil).Body.String()
 	if !strings.Contains(home, `<li>`+tealStripes) {
 		t.Error("recent activity does not show the developer's avatar")
 	}

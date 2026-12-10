@@ -186,7 +186,7 @@ func TestOverviewReadsTheBuildQueue(t *testing.T) {
 			a := e.browser("192.0.2.82")
 			a.mustSignIn("lead@example.test", "the lead's long password")
 			a.mustAddInstall("Alpha", g.URL(), gwKeyA)
-			body := a.do("GET", "/", nil).Body.String()
+			body := a.do("GET", "/workspaces", nil).Body.String()
 			if len(g.overviewKeys) != 1 || strings.Join(g.overviewKeys[0].Grants, ",") != tc.grants {
 				t.Fatalf("overview keys %+v", g.overviewKeys)
 			}
@@ -212,7 +212,7 @@ func TestBuildWordsSayYourServer(t *testing.T) {
 	if got := strings.Join(notes, " "); !strings.Contains(got, "Built from your repository on your server") || strings.Contains(got, "Jenkins") {
 		t.Errorf("component notes %q", got)
 	}
-	home := e.browser("192.0.2.71").do("GET", "/", nil).Body.String()
+	home := e.browser("192.0.2.71").do("GET", "/workspaces", nil).Body.String()
 	for _, bad := range []string{"<em>Jenkins</em>", "Jenkins, on every push"} {
 		if strings.Contains(home, bad) {
 			t.Errorf("the homepage says a template builds with Jenkins: %q", bad)

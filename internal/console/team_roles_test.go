@@ -92,7 +92,7 @@ func TestNonAdminsSeeNoAdminControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "/installs/" + f.id
-	pages := []string{"/", base, base + "/edit", base + "/keys", base + "/market", base + "/apps"}
+	pages := []string{"/workspaces", base, base + "/edit", base + "/keys", base + "/market", base + "/apps"}
 	controls := []string{
 		`action="/installs"`,
 		`href="` + base + `/remove"`,
@@ -135,11 +135,11 @@ func TestNonAdminsSeeNoAdminControls(t *testing.T) {
 	if err := f.e.store.DeleteInstall(f.team, f.id); err != nil {
 		t.Fatal(err)
 	}
-	if body := f.admin.do("GET", "/", nil).Body.String(); !strings.Contains(body, `href="/installs/new"`) {
+	if body := f.admin.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, `href="/installs/new"`) {
 		t.Error("the admin is not offered to connect a workspace")
 	}
 	for who, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
-		if body := b.do("GET", "/", nil).Body.String(); strings.Contains(body, `href="/installs/new"`) {
+		if body := b.do("GET", "/workspaces", nil).Body.String(); strings.Contains(body, `href="/installs/new"`) {
 			t.Errorf("the %s is offered to connect a workspace", who)
 		}
 	}

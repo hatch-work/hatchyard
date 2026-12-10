@@ -275,14 +275,14 @@ func TestSignOutAndSignOutEverywhere(t *testing.T) {
 	bob := e.browser("192.0.2.33")
 	bob.mustSignIn("b@example.test", "password-for-b-1")
 
-	rec := one.do("POST", "/signout", url.Values{"csrf": {one.csrf("/")}})
+	rec := one.do("POST", "/signout", url.Values{"csrf": {one.csrf("/workspaces")}})
 	if rec.Code != http.StatusSeeOther || one.signedIn() {
 		t.Fatalf("sign out: %d, still signed in", rec.Code)
 	}
 	if n, _ := e.store.CountSessions(id); n != 2 {
 		t.Fatalf("after sign out %d sessions remain, want 2", n)
 	}
-	rec = two.do("POST", "/signout-everywhere", url.Values{"csrf": {two.csrf("/")}})
+	rec = two.do("POST", "/signout-everywhere", url.Values{"csrf": {two.csrf("/workspaces")}})
 	if rec.Code != http.StatusSeeOther || two.signedIn() || three.signedIn() {
 		t.Fatalf("sign out everywhere: %d, a session survived", rec.Code)
 	}
@@ -313,7 +313,7 @@ func TestCSRFRequiredOnPost(t *testing.T) {
 
 	b := e.browser("192.0.2.41")
 	b.mustSignIn("a@example.test", "password-for-a-1")
-	good := b.csrf("/")
+	good := b.csrf("/workspaces")
 	for _, tc := range []struct {
 		method string
 		form   url.Values
@@ -336,7 +336,7 @@ func TestCSRFRequiredOnPost(t *testing.T) {
 	// A token from another session does not work either.
 	c := e.browser("192.0.2.42")
 	c.mustSignIn("a@example.test", "password-for-a-1")
-	if rec := b.do("POST", "/signout", url.Values{"csrf": {c.csrf("/")}}); rec.Code != http.StatusForbidden {
+	if rec := b.do("POST", "/signout", url.Values{"csrf": {c.csrf("/workspaces")}}); rec.Code != http.StatusForbidden {
 		t.Fatalf("another session's token: %d", rec.Code)
 	}
 	// A cross-site Origin is refused even with the right token.
@@ -383,7 +383,7 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 	anon := e.browser("192.0.2.50")
 	signed := e.browser("192.0.2.51")
 	signed.mustSignIn("a@example.test", "password-for-a-1")
-	tok := signed.csrf("/")
+	tok := signed.csrf("/workspaces")
 
 	cases := []struct {
 		b      *browser
@@ -791,7 +791,7 @@ func TestCookieFlags(t *testing.T) {
 	if _, err := e.store.SessionByHash(session.Value); err == nil {
 		t.Fatal("the plain session id is stored")
 	}
-	rec = b.do("POST", "/signout", url.Values{"csrf": {b.csrf("/")}})
+	rec = b.do("POST", "/signout", url.Values{"csrf": {b.csrf("/workspaces")}})
 	cleared := false
 	for _, c := range rec.Result().Cookies() {
 		check("sign-out", c)

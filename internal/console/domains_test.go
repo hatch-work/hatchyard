@@ -549,7 +549,7 @@ func TestStackPagesHideTheIP(t *testing.T) {
 			t.Errorf("%s shows technical details to a member", p)
 		}
 	}
-	if body := ub.do("GET", "/", nil).Body.String(); strings.Contains(body, "No domain yet") {
+	if body := ub.do("GET", "/workspaces", nil).Body.String(); strings.Contains(body, "No domain yet") {
 		t.Error("the stack list nags that the stack has no domain")
 	}
 	keys := ub.do("GET", "/installs/"+userIn+"/keys", nil).Body.String()

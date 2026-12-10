@@ -54,7 +54,7 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 			t.Errorf("the %s says %q", what, w)
 		}
 	}
-	body := f.admin.do("GET", "/", nil).Body.String()
+	body := f.admin.do("GET", "/workspaces", nil).Body.String()
 	if !strings.Contains(body, `aria-label="App health: 0 running, 1 setting up, 0 needs your input. 0% healthy."`) {
 		t.Errorf("the ring does not count the app as setting up: %s", body)
 	}
@@ -86,7 +86,7 @@ func TestNeedsSetupShowsNeedsYourInput(t *testing.T) {
 	if !strings.Contains(f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(), want) {
 		t.Error("the apps list does not say Needs your input")
 	}
-	if body := f.admin.do("GET", "/", nil).Body.String(); !strings.Contains(body, "needs your input to finish its setup") ||
+	if body := f.admin.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "needs your input to finish its setup") ||
 		!strings.Contains(body, `aria-label="App health: 0 running, 0 setting up, 1 needs your input. 0% healthy."`) {
 		t.Errorf("the overview: %s", body)
 	}

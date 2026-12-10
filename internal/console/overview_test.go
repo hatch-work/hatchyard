@@ -124,7 +124,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	a.mustAddInstall("Bravo", bravo.URL(), gwKeyB)
 	charlieID := a.mustAddInstall("Charlie", charlie.URL(), gwKeyA)
 
-	body := a.do("GET", "/", nil).Body.String()
+	body := a.do("GET", "/workspaces", nil).Body.String()
 	for _, want := range []string{
 		"Needs attention", "yard/alpha-web", "yard/bravo-api", "yard/charlie-web",
 		"A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
@@ -180,7 +180,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	// Within a minute the page comes from the cache: no gateway is asked.
 	hits := alpha.hits.Load() + bravo.hits.Load() + charlie.hits.Load()
 	e.clock.Advance(30 * time.Second)
-	a.do("GET", "/", nil)
+	a.do("GET", "/workspaces", nil)
 	if got := alpha.hits.Load() + bravo.hits.Load() + charlie.hits.Load(); got != hits {
 		t.Fatalf("a fresh overview asked the gateways %d times", got-hits)
 	}
@@ -193,7 +193,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	charlie.srv.Close()
 	e.clock.Advance(time.Minute)
 	start := time.Now()
-	rec := a.do("GET", "/", nil)
+	rec := a.do("GET", "/workspaces", nil)
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("the overview took %v with a slow stack", took)
 	}
@@ -256,7 +256,7 @@ func TestOverviewKeyReplacedAndOldGateway(t *testing.T) {
 	a.mustAddInstall("Old", old.URL(), gwKeyB)
 	old.keyRefuse = `grant "observer" must look like <building block>:<scope>`
 
-	body := a.do("GET", "/", nil).Body.String()
+	body := a.do("GET", "/workspaces", nil).Body.String()
 	if !strings.Contains(body, "For site admins: Couldn&#39;t reach Old, so nothing from it is shown yet: its gateway is older than this console") {
 		t.Errorf("no plain note for the old gateway")
 	}
@@ -276,7 +276,7 @@ func TestOverviewKeyReplacedAndOldGateway(t *testing.T) {
 	g.observers = map[string]bool{}
 	g.mu.Unlock()
 	e.clock.Advance(2 * time.Minute)
-	body = a.do("GET", "/", nil).Body.String()
+	body = a.do("GET", "/workspaces", nil).Body.String()
 	if len(g.overviewKeys) != 2 || !strings.Contains(body, "yard/alpha-web") || strings.Contains(body, "Couldn&#39;t reach Alpha") {
 		t.Fatalf("the revoked key was not replaced: %d keys", len(g.overviewKeys))
 	}
@@ -307,9 +307,9 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 	con, _ := joinTeam(t, admin, "con@example.test", "contributor", "10", "192.0.2.92")
 	outsider, _ := e.signedInBrowser("outsider@example.test", "192.0.2.93")
 
-	adminBody := admin.do("GET", "/", nil).Body.String()
-	devBody := dev.do("GET", "/", nil).Body.String()
-	conBody := con.do("GET", "/", nil).Body.String()
+	adminBody := admin.do("GET", "/workspaces", nil).Body.String()
+	devBody := dev.do("GET", "/workspaces", nil).Body.String()
+	conBody := con.do("GET", "/workspaces", nil).Body.String()
 	for who, body := range map[string]string{"admin": adminBody, "developer": devBody, "contributor": conBody} {
 		if !strings.Contains(body, "yard/alpha-web") || !strings.Contains(body, "alpha-wiki on Alpha needs your input to finish its setup.") {
 			t.Errorf("the %s does not see the team's stack", who)
@@ -360,14 +360,14 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 	}
 	// Another team sees nothing of it, and does not reach the gateway.
 	hits := g.hits.Load()
-	body := outsider.do("GET", "/", nil).Body.String()
+	body := outsider.do("GET", "/workspaces", nil).Body.String()
 	if strings.Contains(body, "alpha") || strings.Contains(body, "Alpha") || strings.Contains(body, "lead@example.test") || g.hits.Load() != hits {
 		t.Error("another team sees the stack")
 	}
 	// A contributor whose access ended is refused the page.
 	e.clock.Advance(11 * 24 * time.Hour)
 	con.signIn("con@example.test", "a long test password")
-	if rec := con.do("GET", "/", nil); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "alpha") {
+	if rec := con.do("GET", "/workspaces", nil); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "alpha") {
 		t.Errorf("an ended contributor: %d", rec.Code)
 	}
 }
@@ -428,7 +428,7 @@ func TestOverviewChartsEmpty(t *testing.T) {
 	a := e.browser("192.0.2.82")
 	a.mustSignIn("lead@example.test", "the lead's long password")
 	a.mustAddInstall("Alpha", g.URL(), gwKeyA)
-	rec := a.do("GET", "/", nil)
+	rec := a.do("GET", "/workspaces", nil)
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview: %d", rec.Code)
@@ -461,7 +461,7 @@ func TestBellOnEveryPage(t *testing.T) {
 	if body := a.do("GET", "/credentials", nil).Body.String(); strings.Contains(body, dot) {
 		t.Error("the bell lights before anything was read")
 	}
-	a.do("GET", "/", nil) // reads the stack: a blocked build, a degraded deploy
+	a.do("GET", "/workspaces", nil) // reads the stack: a blocked build, a degraded deploy
 	hits := g.hits.Load()
 	for _, p := range []string{"/credentials", "/account", "/marketplace", "/search?q=alpha"} {
 		if body := a.do("GET", p, nil).Body.String(); !strings.Contains(body, dot) {
@@ -472,7 +472,7 @@ func TestBellOnEveryPage(t *testing.T) {
 		t.Error("a teammate's bell does not light for the team's stack")
 	}
 	// A filter that hides the trouble does not put the bell out.
-	if body := a.do("GET", "/?repo=nothing", nil).Body.String(); !strings.Contains(body, dot) {
+	if body := a.do("GET", "/workspaces?repo=nothing", nil).Body.String(); !strings.Contains(body, dot) {
 		t.Error("the bell went out under a filter")
 	}
 	if g.hits.Load() != hits {
@@ -496,7 +496,7 @@ func TestBellIsCachedUntilTheOverviewRefreshes(t *testing.T) {
 	a.mustSignIn("lead@example.test", "the lead's long password")
 	a.mustAddInstall("Alpha", g.URL(), gwKeyA)
 	const dot = `class="bell-dot"`
-	a.do("GET", "/", nil) // reads the stack: a blocked build, a degraded deploy
+	a.do("GET", "/workspaces", nil) // reads the stack: a blocked build, a degraded deploy
 	if body := a.do("GET", "/credentials", nil).Body.String(); !strings.Contains(body, dot) {
 		t.Fatal("the bell does not light")
 	}
@@ -512,7 +512,7 @@ func TestBellIsCachedUntilTheOverviewRefreshes(t *testing.T) {
 	// The overview refreshes the team (its stack is still fresh, so no
 	// gateway is asked): the next page reads the calm read.
 	e.clock.Advance(overviewRefreshGap)
-	a.do("GET", "/", nil)
+	a.do("GET", "/workspaces", nil)
 	if body := a.do("GET", "/account", nil).Body.String(); strings.Contains(body, dot) {
 		t.Error("the bell kept its answer after the team's overview refreshed")
 	}

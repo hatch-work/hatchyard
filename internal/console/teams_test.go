@@ -42,7 +42,7 @@ func TestTeamAdminCannotLockOutSiteAdmin(t *testing.T) {
 			if rec := site.do("GET", "/admin", nil); rec.Code != http.StatusOK {
 				t.Fatalf("/admin after %s: %d", how, rec.Code)
 			}
-			ended := site.do("GET", "/", nil).Body.String()
+			ended := site.do("GET", "/workspaces", nil).Body.String()
 			if !strings.Contains(ended, `href="/admin"`) {
 				t.Fatal("the ended page has no way to /admin for a site admin")
 			}

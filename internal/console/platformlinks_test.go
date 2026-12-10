@@ -115,7 +115,7 @@ func TestOverviewStackListsToolLinks(t *testing.T) {
 	b := e.browser("192.0.2.152")
 	b.mustSignIn("ov@example.test", "a long test password")
 	e.clock.Advance(time.Second)
-	body := b.do("GET", "/", nil).Body.String()
+	body := b.do("GET", "/workspaces", nil).Body.String()
 	for _, want := range []string{`<a href="/installs/` + id + `/open/gitea" rel="noreferrer">Gitea</a>`, `<a href="/installs/` + id + `/open/jenkins" rel="noreferrer">Jenkins</a>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the Stacks card lacks %q", want)
@@ -135,10 +135,10 @@ func TestOverviewToolLinksForEveryTeamMember(t *testing.T) {
 	owner.mustSignIn("own@example.test", "a long test password")
 	dev, _ := joinTeam(t, owner, "mate@example.test", "developer", "", "192.0.2.161")
 	e.clock.Advance(time.Second)
-	if body := owner.do("GET", "/", nil).Body.String(); !strings.Contains(body, "/installs/"+id+"/open/gitea") {
+	if body := owner.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "/installs/"+id+"/open/gitea") {
 		t.Error("the owner's overview lacks their own tool links")
 	}
-	body := dev.do("GET", "/", nil).Body.String()
+	body := dev.do("GET", "/workspaces", nil).Body.String()
 	if !strings.Contains(body, "yard/alpha-web") {
 		t.Fatal("the teammate does not see the team's stack")
 	}
@@ -161,7 +161,7 @@ func TestPlatformLinksOnIPStackHideTheIP(t *testing.T) {
 	domainInstallAt(t, e, acct, id, "yard.127.0.0.1.sslip.io", g, gwKeyA)
 	b := e.browser("192.0.2.153")
 	b.mustSignIn("ip@example.test", "a long test password")
-	for _, p := range []string{"/installs/" + id + "/map", "/installs/" + id + "/market", "/"} {
+	for _, p := range []string{"/installs/" + id + "/map", "/installs/" + id + "/market", "/workspaces"} {
 		rec := b.do("GET", p, nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK || strings.Contains(body, "/open/gitea") || strings.Contains(body, "/open/jenkins") {

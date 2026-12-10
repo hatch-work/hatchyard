@@ -36,7 +36,7 @@ func newSearchTeam(t *testing.T) *searchTeam {
 	f.bravoID = seedTeamInstall(t, e, teamOf(t, e, leadID), devID, "Bravo", bravo)
 	// The team's overview reads both workspaces into the cache; search
 	// only ever reads that cache.
-	if rec := f.lead.do("GET", "/", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "yard/bravo-web") {
+	if rec := f.lead.do("GET", "/workspaces", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "yard/bravo-web") {
 		t.Fatalf("overview: %d", rec.Code)
 	}
 	return f

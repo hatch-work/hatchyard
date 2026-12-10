@@ -31,7 +31,7 @@ func TestRequestID(t *testing.T) {
 	}
 
 	const good = "0123456789abcdef"
-	req := httptest.NewRequest("GET", testPublicURL+"/", nil)
+	req := httptest.NewRequest("GET", testPublicURL+"/workspaces", nil)
 	req.Header.Set(requestIDHeader, good)
 	if got := serve(e.h, req).Header().Get(requestIDHeader); got != good {
 		t.Fatalf("X-Request-ID = %q, want the incoming %s", got, good)
@@ -46,7 +46,7 @@ func TestRequestID(t *testing.T) {
 		"",
 		strings.Repeat("a", 10<<10),
 	} {
-		req := httptest.NewRequest("GET", testPublicURL+"/", nil)
+		req := httptest.NewRequest("GET", testPublicURL+"/workspaces", nil)
 		req.Header[requestIDHeader] = []string{bad}
 		got := serve(e.h, req).Header().Get(requestIDHeader)
 		if !requestIDPat.MatchString(got) || got == bad || (bad != "" && strings.Contains(bad, got)) {
@@ -244,7 +244,7 @@ func TestNoSecretsInLogs(t *testing.T) {
 	e.h = e.srv.wrap(mux)
 
 	tok := b.csrf("/account")
-	b.do("GET", "/", nil)
+	b.do("GET", "/workspaces", nil)
 	b.do("GET", "/no-such-page?token="+bearer, nil)
 	b.do("GET", "/boom", nil)
 	b.do("POST", "/account/password", url.Values{"csrf": {"wrong"}, "current": {password}, "password": {password}})

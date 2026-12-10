@@ -121,7 +121,7 @@ func TestOverviewCountsSleepingAsRunning(t *testing.T) {
 			f.g.changeApp(f.g.apps[i].ID, func(a *gateway.App) { a.State = "waking" })
 		}
 	}
-	body := f.admin.do("GET", "/", nil).Body.String()
+	body := f.admin.do("GET", "/workspaces", nil).Body.String()
 	if !strings.Contains(body, `aria-label="App health: 2 running, 0 setting up, 0 needs your input. 100% healthy."`) {
 		t.Errorf("the ring does not count them as running: %s", body)
 	}

@@ -90,6 +90,25 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
+	if to := s.landingInstall(st.account.ID, ins); to != "" {
+		http.Redirect(w, r, "/installs/"+to, http.StatusSeeOther)
+		return
+	}
+	s.renderTeamOverview(w, r, ins)
+}
+
+// teamOverview is GET /workspaces: the team's overview, always.
+func (s *Server) teamOverview(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	ins, err := s.store.ListInstalls(st.member.TeamID)
+	if err != nil {
+		panic(err)
+	}
+	s.renderTeamOverview(w, r, ins)
+}
+
+func (s *Server) renderTeamOverview(w http.ResponseWriter, r *http.Request, ins []Install) {
+	st := stateOf(r)
 	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, TeamAdmin: st.member.Role == RoleAdmin}
 	if len(ins) == 0 {
 		s.render(w, http.StatusOK, "home", p)

@@ -210,7 +210,7 @@ func TestDeveloperSeesAdminsWorkspace(t *testing.T) {
 			t.Errorf("developer GET %s: %d", p, rec.Code)
 		}
 	}
-	sw := between(f.dev.do("GET", "/", nil).Body.String(), `<details class="switcher"`, `</details>`)
+	sw := between(f.dev.do("GET", "/workspaces", nil).Body.String(), `<details class="switcher"`, `</details>`)
 	if !strings.Contains(sw, base) || !strings.Contains(sw, "Team box") {
 		t.Errorf("the admin's workspace is not in the developer's switcher: %s", sw)
 	}

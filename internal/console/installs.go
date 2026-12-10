@@ -175,6 +175,7 @@ func (s *Server) withInstall(h installHandler) http.HandlerFunc {
 		if err != nil {
 			panic(err)
 		}
+		s.noteLastInstall(stateOf(r).account.ID, &in)
 		h(w, r, &in)
 	})
 	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {

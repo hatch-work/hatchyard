@@ -612,7 +612,7 @@ func TestListingsOnIPStackShowNoIP(t *testing.T) {
 	withDomain := stack + "/apps/" + strings.Repeat("1", 32)
 	open := stack + "/apps/" + ipOnly + "/open"
 	pages := map[string][]string{
-		"/":                                    {"2 running, 0 setting up, 1 needs your input", "alpha-wiki on Domain box needs your input to finish its setup."},
+		"/workspaces":                          {"2 running, 0 setting up, 1 needs your input", "alpha-wiki on Domain box needs your input to finish its setup."},
 		"/apps":                                nil,
 		"/marketplace":                         nil,
 		stack:                                  nil,

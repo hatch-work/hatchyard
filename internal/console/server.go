@@ -199,6 +199,10 @@ type Server struct {
 	css     []byte
 	cssHash string
 
+	// lastNoted is each account's last workspace as stored, so a page view
+	// that changes nothing writes nothing.
+	lastNoted sync.Map
+
 	params   argonParams
 	dummyMu  sync.Mutex
 	dummy    string
@@ -688,6 +692,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		handle(rt.pattern, s.withCredential(rt.h))
 	}
 	handle("GET /{$}", s.root)
+	handle("GET /workspaces", s.requireSession(s.teamOverview))
 	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}))

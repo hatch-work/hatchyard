@@ -125,7 +125,7 @@ func (n navInfo) sectionRoot() crumb {
 		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
 		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview"}[n.Section]
 	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
-		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/"}[n.Section]
+		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/workspaces"}[n.Section]
 	if sub, ok := sectionSubs[n.Section]; ok {
 		if n.Base != "" {
 			href = n.Base + sub
@@ -191,13 +191,13 @@ func (s *Server) navFor(name string, p *page) navInfo {
 		n.BuildsCode = s.workspaceBuildsCode(p.Account.TeamID, shown)
 		n.AppCount, n.AppCountKnown = s.workspaceAppCount(shown)
 	}
-	n.Overview = "/"
+	n.Overview = "/workspaces"
 	if p.Install != nil {
 		n.Overview = "/installs/" + p.Install.ID
 	}
 	switch name {
 	case "home", "overview":
-		n.OverviewCurrent = n.Overview == "/"
+		n.OverviewCurrent = n.Overview == "/workspaces"
 	case "install":
 		n.OverviewCurrent = p.Install != nil && n.Overview == "/installs/"+p.Install.ID
 	}
@@ -251,13 +251,13 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 		return []crumb{root, here}
 	case "install_edit", "install_remove":
 		if p.Install != nil {
-			return []crumb{{"Overview", "/"}, {p.Install.Name, "/installs/" + p.Install.ID}, here}
+			return []crumb{{"All workspaces", "/workspaces"}, {p.Install.Name, "/installs/" + p.Install.ID}, here}
 		}
 	case "install_new":
 		if p.Account.Admin {
 			return []crumb{{"Hosting", "/servers"}, here}
 		}
-		return []crumb{{"Overview", "/"}, here}
+		return []crumb{{"All workspaces", "/workspaces"}, here}
 	}
 	return nil
 }

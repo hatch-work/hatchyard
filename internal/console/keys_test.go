@@ -278,7 +278,7 @@ func TestCallsAndScansRender(t *testing.T) {
 func TestKeysCallsScansIsolation(t *testing.T) {
 	e, _, g, id := keysSetup(t)
 	b, _ := e.signedInBrowser("bob@example.test", "192.0.2.77")
-	tok := b.csrf("/")
+	tok := b.csrf("/workspaces")
 	hits := g.hits.Load()
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/installs/" + id + "/keys"}, {"GET", "/installs/" + id + "/calls"}, {"GET", "/installs/" + id + "/scans"},

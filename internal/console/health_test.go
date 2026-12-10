@@ -73,7 +73,7 @@ func TestHealthPageIsSiteAdminOnly(t *testing.T) {
 	if rec := u.do("GET", "/admin/health", nil); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "Recent errors") {
 		t.Fatalf("non-admin: %d", rec.Code)
 	}
-	if rec := u.do("GET", "/", nil); strings.Contains(rec.Body.String(), `href="/admin/health"`) {
+	if rec := u.do("GET", "/workspaces", nil); strings.Contains(rec.Body.String(), `href="/admin/health"`) {
 		t.Fatal("a non-admin's sidebar links to the Health page")
 	}
 }

@@ -65,10 +65,10 @@ func TestOrderForATeam(t *testing.T) {
 	if _, err := e.store.Install(ownTeam, o.InstallRow); err == nil {
 		t.Fatal("the site admin's own team can see the install")
 	}
-	if got := dev.do("GET", "/", nil).Body.String(); !strings.Contains(got, "/installs/"+in.ID) {
+	if got := dev.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(got, "/installs/"+in.ID) {
 		t.Fatalf("a developer of the customer team does not see it: %s", got)
 	}
-	if got := b.do("GET", "/", nil).Body.String(); strings.Contains(got, "/installs/"+in.ID) {
+	if got := b.do("GET", "/workspaces", nil).Body.String(); strings.Contains(got, "/installs/"+in.ID) {
 		t.Fatal("the site admin's own team sees it on the start page")
 	}
 }

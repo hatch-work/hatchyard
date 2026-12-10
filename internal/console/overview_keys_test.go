@@ -38,7 +38,7 @@ func TestOverviewConcurrentViewsMakeOneKey(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest("GET", testPublicURL+"/", nil)
+			req := httptest.NewRequest("GET", testPublicURL+"/workspaces", nil)
 			req.RemoteAddr = "192.0.2.70:40000"
 			req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
 			rec := httptest.NewRecorder()
@@ -70,7 +70,7 @@ func TestOverviewConcurrentViewsMakeOneKey(t *testing.T) {
 	// Near its expiry the key is made again and the old one revoked.
 	e.clock.Advance(26 * 24 * time.Hour)
 	a.mustSignIn("lead@example.test", "the lead's long password")
-	a.do("GET", "/", nil)
+	a.do("GET", "/workspaces", nil)
 	if len(g.overviewKeys) != 2 || len(g.revoked) != 1 || g.revoked[0] != g.overviewKeys[0].Name {
 		t.Fatalf("renewal: %d keys, revoked %v", len(g.overviewKeys), g.revoked)
 	}
@@ -86,14 +86,14 @@ func TestOverviewRefreshGapAndDetachedRead(t *testing.T) {
 	a := e.browser("192.0.2.71")
 	a.mustSignIn("lead@example.test", "the lead's long password")
 	id := a.mustAddInstall("Alpha", g.URL(), gwKeyA)
-	a.do("GET", "/", nil)
+	a.do("GET", "/workspaces", nil)
 	// The cache is gone (as if stale), but the team refreshed just now.
 	if _, err := e.store.db.Exec(`DELETE FROM overview_cache`); err != nil {
 		t.Fatal(err)
 	}
 	hits := g.hits.Load()
 	e.clock.Advance(10 * time.Second)
-	a.do("GET", "/", nil)
+	a.do("GET", "/workspaces", nil)
 	if g.hits.Load() != hits {
 		t.Fatal("a refresh ran within 15 seconds of the last one")
 	}
@@ -104,7 +104,7 @@ func TestOverviewRefreshGapAndDetachedRead(t *testing.T) {
 	g.slow = 300 * time.Millisecond
 	g.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest("GET", testPublicURL+"/", nil).WithContext(ctx)
+	req := httptest.NewRequest("GET", testPublicURL+"/workspaces", nil).WithContext(ctx)
 	req.RemoteAddr = "192.0.2.71:40000"
 	c := a.cookies[sessionCookie]
 	req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
@@ -142,7 +142,7 @@ func TestOverviewKeysRevokedOnRemoveLeaveAndRetried(t *testing.T) {
 	// Only team admins connect workspaces now; this one was added by the
 	// developer before that.
 	seedTeamInstall(t, e, teamOf(t, e, leadID), devID, "Dev box", dg)
-	if body := admin.do("GET", "/", nil).Body.String(); !strings.Contains(body, "yard/devbox-web") {
+	if body := admin.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "yard/devbox-web") {
 		t.Fatal("the developer's stack is not on the team overview")
 	}
 	if len(g.overviewKeys) != 1 || len(dg.overviewKeys) != 1 {
@@ -158,7 +158,7 @@ func TestOverviewKeysRevokedOnRemoveLeaveAndRetried(t *testing.T) {
 		t.Fatalf("the leaver's stack lost its overview key: %v", dg.revoked)
 	}
 	e.clock.Advance(time.Minute)
-	if body := admin.do("GET", "/", nil).Body.String(); !strings.Contains(body, "devbox") {
+	if body := admin.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "devbox") {
 		t.Fatal("the stack the leaver added left the team's overview")
 	}
 
@@ -241,7 +241,7 @@ func TestOverviewDedupesByStackIdentity(t *testing.T) {
 	seedLegacyInstall(t, e, team, otherID, "Claims the same id", spoof)
 	// The switcher lists every row the team can open; the overview's
 	// stacks are merged.
-	body := admin.do("GET", "/", nil).Body.String()
+	body := admin.do("GET", "/workspaces", nil).Body.String()
 	if !strings.Contains(body, "<strong>Shared</strong>") || strings.Contains(body, "<strong>Shared again</strong>") || !strings.Contains(body, "<strong>Claims the same id</strong>") {
 		t.Fatal("the stacks were not told apart by address and key")
 	}

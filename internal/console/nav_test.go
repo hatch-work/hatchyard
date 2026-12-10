@@ -96,7 +96,7 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 // Every signed-in page has a top bar with search and a profile menu.
 func TestTopBarHasSearchAndProfile(t *testing.T) {
 	f := newAppTeam(t)
-	for _, p := range []string{"/", "/credentials", "/installs/" + f.adminIn + "/apps", "/account"} {
+	for _, p := range []string{"/workspaces", "/credentials", "/installs/" + f.adminIn + "/apps", "/account"} {
 		body := f.admin.do("GET", p, nil).Body.String()
 		bar := between(body, `<header class="topbar"`, `</header>`)
 		if !strings.Contains(bar, `<form class="search" method="get" action="/search" role="search">`) || !strings.Contains(bar, `name="q"`) {
@@ -130,7 +130,7 @@ func TestProfileMenuRoleMatrix(t *testing.T) {
 		t.Error("a contributor sees Team & invites")
 	}
 	for name, b := range map[string]*browser{"team admin": f.admin, "developer": f.dev, "contributor": f.con} {
-		body := b.do("GET", "/", nil).Body.String()
+		body := b.do("GET", "/workspaces", nil).Body.String()
 		if strings.Contains(body, "Hosting") || strings.Contains(body, `href="/servers`) || strings.Contains(body, `href="/admin`) {
 			t.Errorf("%s: sees Hosting or Admin", name)
 		}
@@ -175,7 +175,7 @@ func TestCustomerPagesOfferNoServers(t *testing.T) {
 	withStack, _ := e.signedInBrowser("stack@example.test", "192.0.2.121")
 	withStack.mustAddInstall("Main", e.gw.URL(), gwKeyA)
 	for name, b := range map[string]*browser{"getting started": fresh, "overview": withStack} {
-		for _, p := range []string{"/", "/apps", "/connect", "/activity", "/builds", "/backups"} {
+		for _, p := range []string{"/workspaces", "/apps", "/connect", "/activity", "/builds", "/backups"} {
 			rec := b.do("GET", p, nil)
 			body := rec.Body.String()
 			if rec.Code != http.StatusOK {
@@ -262,8 +262,8 @@ func TestOverviewItemFollowsTheWorkspace(t *testing.T) {
 		{base + "/apps", base, false, "Boss box"},
 		// Off a workspace's pages, Overview is the team's, even with one
 		// workspace.
-		{"/", "/", true, "All workspaces"},
-		{"/credentials", "/", false, "All workspaces"},
+		{"/workspaces", "/workspaces", true, "All workspaces"},
+		{"/credentials", "/workspaces", false, "All workspaces"},
 	}
 	for _, c := range cases {
 		body := f.admin.do("GET", c.path, nil).Body.String()
@@ -282,8 +282,8 @@ func TestOverviewItemFollowsTheWorkspace(t *testing.T) {
 	// overview: Overview links there and is current.
 	second := newFakeGateway(t, gwKeyB, strings.Repeat("7", 32))
 	f.admin.mustAddInstall("Second box", second.URL(), gwKeyB)
-	body := f.admin.do("GET", "/", nil).Body.String()
-	if item := overview(body); !strings.Contains(item, `href="/" aria-current="page"`) {
+	body := f.admin.do("GET", "/workspaces", nil).Body.String()
+	if item := overview(body); !strings.Contains(item, `href="/workspaces" aria-current="page"`) {
 		t.Errorf("the team's overview: Overview is %s", item)
 	}
 	if got := switcher(body); !strings.Contains(got, ">All workspaces<") {
@@ -377,7 +377,7 @@ func TestCustomerPagesUseCustomerWords(t *testing.T) {
 	stack := "/installs/" + id
 	app := stack + "/apps/" + strings.Repeat("1", 32)
 	pages := []string{
-		"/", "/apps", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
+		"/workspaces", "/apps", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
 		"/search?q=alpha", "/marketplace",
 		stack, stack + "/apps", app, app + "/domains", stack + "/map", stack + "/market", stack + "/keys",
 		stack + "/calls", stack + "/scans", stack + "/backups", stack + "/apps/new?recipe=uptime-kuma",

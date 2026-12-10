@@ -237,7 +237,7 @@ func (e *orderEnv) order(acct int64, id string) Order {
 func TestOrderFlowFromFormToReadyInstall(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.70")
-	if rec := b.do("GET", "/", nil); !strings.Contains(rec.Body.String(), `href="/servers"`) {
+	if rec := b.do("GET", "/workspaces", nil); !strings.Contains(rec.Body.String(), `href="/servers"`) {
 		t.Fatal("the start page does not link to ordering a server")
 	}
 	if rec := b.do("GET", "/servers/new", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "about 15 minutes") {

@@ -51,7 +51,7 @@ const (
 func TestSiteAdminSeesNoIPBasedAddress(t *testing.T) {
 	_, b, _, id, running := noIPWorkspace(t)
 	base := "/installs/" + id
-	for _, p := range []string{base, base + "/keys", base + "/apps", base + "/apps/" + running, base + "/map", base + "/edit", "/"} {
+	for _, p := range []string{base, base + "/keys", base + "/apps", base + "/apps/" + running, base + "/map", base + "/edit", "/workspaces"} {
 		rec := b.do("GET", p, nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK {

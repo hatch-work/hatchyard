@@ -662,7 +662,7 @@ func TestAddInstallChecksAndSeals(t *testing.T) {
 	}
 
 	// The list shows it; the overview shows bundles, requests and last contact.
-	if body := b.do("GET", "/", nil).Body.String(); !strings.Contains(body, "Home box") || !strings.Contains(body, "/installs/"+id) {
+	if body := b.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "Home box") || !strings.Contains(body, "/installs/"+id) {
 		t.Fatalf("the install list does not show the install: %s", body)
 	}
 	rec := b.do("GET", "/installs/"+id, nil)
@@ -875,7 +875,7 @@ func TestInstallIsolation(t *testing.T) {
 	id := a.mustAddInstall("A's box", g.URL(), gwKeyA)
 	b, acctB := e.signedInBrowser("b@example.test", "192.0.2.21")
 	bOwn := b.mustAddInstall("B's box", g.URL(), gwKeyA)
-	csrfB := b.csrf("/")
+	csrfB := b.csrf("/workspaces")
 	unknown := "ffffffffffffffffffffffffffffffff"
 
 	routes := installRoutes(e.srv)
@@ -912,7 +912,7 @@ func TestInstallIsolation(t *testing.T) {
 	if _, err := e.store.Install(teamOf(t, e, acctB), id); err != ErrNotFound {
 		t.Fatalf("the store loads A's install for B: %v", err)
 	}
-	if body := b.do("GET", "/", nil).Body.String(); strings.Contains(body, id) || strings.Contains(body, "A's box") {
+	if body := b.do("GET", "/workspaces", nil).Body.String(); strings.Contains(body, id) || strings.Contains(body, "A's box") {
 		t.Fatal("B's list shows A's install")
 	}
 	// B's own install still works through the same routes.

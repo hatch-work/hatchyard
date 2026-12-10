@@ -182,7 +182,7 @@ func TestRemovePurgeNeedsConfirm(t *testing.T) {
 func TestMarketIsolation(t *testing.T) {
 	e, a, g, id := marketSetup(t)
 	b, _ := e.signedInBrowser("bob@example.test", "192.0.2.41")
-	tok := b.csrf("/")
+	tok := b.csrf("/workspaces")
 	for _, p := range []string{"/installs/" + id + "/market", "/installs/" + id + "/requests/req1"} {
 		if rec := b.do("GET", p, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s: %d", p, rec.Code)

@@ -180,12 +180,12 @@ func (b *browser) mustSignIn(email, password string) {
 // public homepage.
 func (b *browser) signedIn() bool {
 	b.e.t.Helper()
-	rec := b.do("GET", "/", nil)
+	rec := b.do("GET", "/workspaces", nil)
 	switch rec.Code {
 	case http.StatusOK:
 		return !strings.Contains(rec.Body.String(), `<body class="site">`)
 	case http.StatusSeeOther:
-		if rec.Header().Get("Location") != "/signin" {
+		if !strings.HasPrefix(rec.Header().Get("Location"), "/signin") {
 			b.e.t.Fatalf("GET / redirected to %q", rec.Header().Get("Location"))
 		}
 		return false
