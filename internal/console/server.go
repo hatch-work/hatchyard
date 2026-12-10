@@ -341,10 +341,10 @@ type Server struct {
 
 	// The sign-in clients (oauth_clients.go). devClients accepts clients
 	// registered with --dev; clientFails counts wrong client secrets per
-	// client and address, for the lockout. onSecretCompare is called for
+	// client and address and holds each lockout (oauth_clients.go). onSecretCompare is called for
 	// each secret compare; only tests set it.
 	devClients      bool
-	clientFails     *rateLimit
+	clientFails     *clientLockout
 	onSecretCompare func()
 }
 
@@ -416,7 +416,7 @@ func New(cfg Config) (*Server, error) {
 		sentryIssuesURL: cfg.SentryIssuesURL,
 
 		devClients:  cfg.OIDCDevClients,
-		clientFails: newRateLimit(clientFailLimit, clientFailWindow),
+		clientFails: newClientLockout(),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)

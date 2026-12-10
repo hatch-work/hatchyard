@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -24,8 +25,8 @@ import (
 // only the SHA-256 of its secret is stored.
 const (
 	// clientFailLimit wrong secrets from one address for one client within
-	// clientFailWindow lock that client out from that address until the
-	// oldest leaves the window: 15 minutes after a burst (ruling S1).
+	// clientFailWindow lock that client out from that address for
+	// clientFailWindow from the failure that reached the limit (ruling S1).
 	clientFailLimit  = 20
 	clientFailWindow = 15 * time.Minute
 	// oldClientSecretFor is how long the previous secret keeps working
@@ -34,6 +35,52 @@ const (
 	// maxClientName bounds a client's name.
 	maxClientName = 100
 )
+
+// clientLockout counts wrong client secrets per key (client and address)
+// and holds each lockout for a fixed clientFailWindow from the failure that
+// started it, however the tries are spaced. Both maps are bounded like the
+// sign-in limits; expired locks go first when room is needed.
+type clientLockout struct {
+	mu    sync.Mutex
+	fails *window
+	until map[string]time.Time
+}
+
+func newClientLockout() *clientLockout {
+	return &clientLockout{fails: newWindow(clientFailLimit, clientFailWindow), until: map[string]time.Time{}}
+}
+
+// locked reports whether key is locked out at now.
+func (l *clientLockout) locked(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t, ok := l.until[key]
+	if ok && !now.Before(t) {
+		delete(l.until, key)
+		return false
+	}
+	return ok
+}
+
+// fail counts one wrong secret for key. It reports whether this failure
+// started a lockout: the limit was reached, so key is locked until
+// now+clientFailWindow and its count starts again from zero.
+func (l *clientLockout) fail(key string, now time.Time) (started bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fails.add(key, now)
+	if !l.fails.full(key, now) {
+		return false
+	}
+	delete(l.fails.events, key)
+	makeRoom(l.until, now, func(k string) {
+		if !now.Before(l.until[k]) {
+			delete(l.until, k)
+		}
+	}, func(t time.Time) time.Time { return t })
+	l.until[key] = now.Add(clientFailWindow)
+	return true
+}
 
 // slugRE is the shape of a client id: 3 to 40 lowercase letters, digits and
 // dashes, not starting or ending with a dash.
@@ -51,8 +98,8 @@ var (
 	// secret, disabled, or a dev client while dev clients are off. The
 	// token endpoints answer it with 401 invalid_client.
 	errClientAuth = errors.New("client authentication failed")
-	// errClientLocked is errClientAuth while this client and address are
-	// locked out; the secret was not checked.
+	// errClientLocked is errClientAuth for a wrong secret while this client
+	// and address are locked out. It is not counted or audited again.
 	errClientLocked = fmt.Errorf("%w: too many wrong secrets from this address", errClientAuth)
 )
 
@@ -294,9 +341,13 @@ func (s *Server) compareSecret(a, b string) bool {
 //     against that client and the source address (every id that names no
 //     client against one shared count per address), and audited. A
 //     request with no credentials at all is refused but not counted.
-//   - errClientLocked (which is also errClientAuth) while that count has
-//     20 failures in the last 15 minutes. The secret is not
-//     checked, so the right secret does not get through either.
+//   - errClientLocked (which is also errClientAuth) for a wrong secret
+//     while that client and address are locked out: for 15 minutes after
+//     the 20th failure within 15 minutes. It is not counted or audited
+//     again. The secret is still checked, and the right one gets in
+//     without clearing the lock (ruling I2: hosted Hatch may share its
+//     outgoing address with other apps, and a 32-byte secret cannot be
+//     guessed, so the lock limits noise, not guessing).
 //   - any other error when the store cannot be read. That is the console's
 //     fault, not a guess, so it is never counted (the caller answers 500).
 //
@@ -329,9 +380,7 @@ func (s *Server) authenticateClient(r *http.Request) (OAuthClient, error) {
 	if found {
 		key = c.ID + key
 	}
-	if given && s.clientFails.blocked(key, now) {
-		return OAuthClient{}, errClientLocked
-	}
+	locked := given && s.clientFails.locked(key, now)
 	presented := hashToken(secret)
 	current, old := noSecretHash, noSecretHash
 	if found {
@@ -352,8 +401,12 @@ func (s *Server) authenticateClient(r *http.Request) (OAuthClient, error) {
 	if found {
 		shown = "client " + c.ID
 	}
+	if locked {
+		return OAuthClient{}, errClientLocked
+	}
 	s.audit(0, "oauth_client_auth_failed", shown)
-	if s.clientFails.note(key, now) {
+	if s.clientFails.fail(key, now) {
+		s.audit(0, "oauth_client_locked_out", shown+" locked out from "+ip)
 		s.log.ErrorContext(r.Context(), fmt.Sprintf("a sign-in client is locked out from one address for 15 minutes after %d wrong client secrets", clientFailLimit),
 			"client", shown, "address", ip)
 	}

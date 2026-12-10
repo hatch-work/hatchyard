@@ -296,33 +296,45 @@ func TestClientLockedOutAfter20Failures(t *testing.T) {
 	secret := e.addClient(hatchClient)
 	compares := 0
 	e.srv.onSecretCompare = func() { compares++ }
-	const attacker, hatch = "198.51.100.7:4000", "203.0.113.5:5000"
+	const attacker, other = "198.51.100.7:4000", "203.0.113.5:5000"
+	wrong := "wrong-" + strings.Repeat("x", 37)
 	for i := 0; i < 20; i++ {
-		if _, err := e.srv.authenticateClient(clientRequest("hatch", "wrong-"+strings.Repeat("x", 37), attacker)); !errors.Is(err, errClientAuth) {
+		if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); !errors.Is(err, errClientAuth) || errors.Is(err, errClientLocked) {
 			t.Fatalf("failure %d: %v", i+1, err)
 		}
 	}
+	// The 21st try with a wrong secret is refused as locked, and is not
+	// counted or audited again.
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); !errors.Is(err, errClientLocked) {
+		t.Fatalf("the 21st try with a wrong secret: %v", err)
+	}
+	// The right secret still gets in during the lockout (ruling I2: Hatch
+	// may share its address with others), and does not clear the lock.
 	compares = 0
-	_, err := e.srv.authenticateClient(clientRequest("hatch", secret, attacker))
-	if !errors.Is(err, errClientAuth) || !errors.Is(err, errClientLocked) {
-		t.Fatalf("the 21st try with the right secret: %v", err)
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", secret, attacker)); err != nil {
+		t.Fatalf("the right secret during the lockout: %v", err)
 	}
-	if compares != 0 {
-		t.Fatalf("a locked-out try compared the secret %d times", compares)
+	if compares != 2 {
+		t.Fatalf("a locked-out try made %d compares, want 2", compares)
 	}
-	// The lock holds only that client and address: Hatch's own server,
-	// elsewhere, still gets in.
-	if _, err := e.srv.authenticateClient(clientRequest("hatch", secret, hatch)); err != nil {
-		t.Fatalf("hatch from another address during the lockout: %v", err)
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); !errors.Is(err, errClientLocked) {
+		t.Fatalf("the right secret cleared the lockout: %v", err)
+	}
+	// The lock holds only that client and address.
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, other)); errors.Is(err, errClientLocked) {
+		t.Fatalf("another address is locked: %v", err)
 	}
 	audits := e.auditRows("oauth_client_auth_failed")
-	if len(audits) != 20 {
-		t.Fatalf("%d audit lines, want 20", len(audits))
+	if len(audits) != 21 { // 20 from the attacker, 1 from the other address
+		t.Fatalf("%d audit lines, want 21", len(audits))
 	}
 	for _, d := range audits {
 		if d != "client hatch" {
 			t.Fatalf("audit detail %q", d)
 		}
+	}
+	if got := e.auditRows("oauth_client_locked_out"); len(got) != 1 || got[0] != "client hatch locked out from 198.51.100.7" {
+		t.Fatalf("lockout audit: %q", got)
 	}
 	if n := strings.Count(e.log.String(), "level=ERROR"); n != 1 || !strings.Contains(e.log.String(), "locked out") {
 		t.Fatalf("want one Error line for the lockout, got %d: %s", n, e.log.String())
@@ -331,16 +343,53 @@ func TestClientLockedOutAfter20Failures(t *testing.T) {
 		t.Fatal("the log holds the secret")
 	}
 
-	e.clock.Advance(15*time.Minute + time.Second)
-	if _, err := e.srv.authenticateClient(clientRequest("hatch", secret, attacker)); err != nil {
+	// It holds for 15 minutes, then lifts.
+	e.clock.Advance(15*time.Minute - time.Second)
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); !errors.Is(err, errClientLocked) {
+		t.Fatalf("a second before 15 minutes: %v", err)
+	}
+	e.clock.Advance(time.Second)
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); !errors.Is(err, errClientAuth) || errors.Is(err, errClientLocked) {
 		t.Fatalf("after 15 minutes: %v", err)
 	}
-	// Twenty more failures lock it again, and log again: a new lockout.
-	for i := 0; i < 20; i++ {
+	// Nineteen more failures make twenty since the lift: a new lockout,
+	// logged again.
+	for i := 0; i < 19; i++ {
 		e.srv.authenticateClient(clientRequest("hatch", "", attacker))
 	}
 	if n := strings.Count(e.log.String(), "level=ERROR"); n != 2 {
 		t.Fatalf("want a second Error line for the second lockout, got %d", n)
+	}
+}
+
+// Spaced tries do not slide the lock: after the 20th failure the pair is
+// locked for a fixed 15 minutes, and the lockout is logged once.
+func TestClientLockoutHoldsAgainstSpacedTries(t *testing.T) {
+	e := newEnv(t, "")
+	e.addClient(hatchClient)
+	const attacker = "198.51.100.7:4000"
+	wrong := strings.Repeat("w", 43)
+	for i := 0; i < 20; i++ {
+		e.srv.authenticateClient(clientRequest("hatch", wrong, attacker))
+		e.clock.Advance(45 * time.Second)
+	}
+	// The 20th failure was 45s ago; every try for the rest of the 15
+	// minutes is refused as locked, and none logs again.
+	for i := 0; i < 19; i++ {
+		if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); !errors.Is(err, errClientLocked) {
+			t.Fatalf("try %d after the lockout: %v", i+1, err)
+		}
+		e.clock.Advance(45 * time.Second)
+	}
+	if n := strings.Count(e.log.String(), "level=ERROR"); n != 1 {
+		t.Fatalf("%d Error lines, want 1: %s", n, e.log.String())
+	}
+	if got := e.auditRows("oauth_client_auth_failed"); len(got) != 20 {
+		t.Fatalf("%d failure audits, want 20", len(got))
+	}
+	// 15 minutes after the 20th failure the lock lifts.
+	if _, err := e.srv.authenticateClient(clientRequest("hatch", wrong, attacker)); errors.Is(err, errClientLocked) {
+		t.Fatalf("15 minutes after the lockout: %v", err)
 	}
 }
 

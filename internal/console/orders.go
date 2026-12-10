@@ -110,25 +110,6 @@ func (l *rateLimit) take(key string, now time.Time) bool {
 	return true
 }
 
-// blocked reports whether key has reached the limit, without counting
-// anything.
-func (l *rateLimit) blocked(key string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.full(key, now)
-}
-
-// note counts one event for key, even past the limit. It reports whether
-// this event is the one that reached the limit, so the caller can say so
-// once per lockout.
-func (l *rateLimit) note(key string, now time.Time) (reached bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	was := l.w.full(key, now)
-	l.w.add(key, now)
-	return !was && l.w.full(key, now)
-}
-
 func (s *Server) orderLimits() orderLimits {
 	return orderLimits{perAccountLive: maxLiveOrders, perAccountPerHour: ordersPerHour,
 		globalLive: s.provision.MaxServers, globalPerHour: s.provision.MaxOrdersPerHour}

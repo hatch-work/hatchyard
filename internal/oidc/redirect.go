@@ -37,7 +37,7 @@ func CheckRedirectURI(raw string, dev bool) error {
 	case "https":
 		return nil
 	case "http":
-		if dev && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1") && u.Host != "" {
+		if dev && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1") {
 			return nil
 		}
 	}
