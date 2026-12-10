@@ -59,12 +59,13 @@ func sign(t *testing.T, priv *ecdsa.PrivateKey, kid string, claims any) string {
 }
 
 func sampleClaims() IDClaims {
-	yes, no := true, false
+	yes := true
+	str := func(s string) *string { return &s }
 	return IDClaims{
 		Issuer: "https://console.example.com", Subject: "42", Audience: "hatch", AuthorizedParty: "hatch",
 		Expiry: 1800000300, IssuedAt: 1800000000, AuthTime: 1799999000, Nonce: "n-0S6_WzA2Mj",
-		UserClaims: UserClaims{Email: "person@example.com", EmailVerified: &yes, Name: "Person", TeamID: "7", TeamName: "Example team",
-			TeamShortName: "example", Role: "admin", SiteAdmin: &no},
+		UserClaims: UserClaims{Email: "person@example.com", EmailVerified: &yes, Name: "Person",
+			TeamClaims: &TeamClaims{TeamID: str("7"), TeamName: str("Example team"), TeamShortName: str("example"), Role: str("admin")}},
 	}
 }
 
@@ -104,19 +105,55 @@ func TestIDTokenVerifiesAgainstJWKS(t *testing.T) {
 	}
 }
 
-func TestIDTokenOmitsEmptyOptionalClaims(t *testing.T) {
+// Without the hatchyard:team scope the team keys are absent, and empty
+// optional claims are left out.
+func TestIDTokenWithoutTeamScopeHasNoTeamKeys(t *testing.T) {
 	priv, kid, set := testKey(t)
 	c := IDClaims{Issuer: "https://console.example.com", Subject: "1", Audience: "hatch", AuthorizedParty: "hatch", Expiry: 2, IssuedAt: 1, AuthTime: 1}
 	tok := sign(t, priv, kid, c)
 	obj, _ := jose.ParseSignedCompact(tok, []jose.SignatureAlgorithm{jose.ES256})
 	payload := string(obj.UnsafePayloadWithoutVerification())
-	for _, k := range []string{"nonce", "email", "email_verified", "name", "team_id", "role", "site_admin"} {
+	for _, k := range []string{"nonce", "email", "email_verified", "name", "team_id", "team_name", "team_short_name", "role", "site_admin"} {
 		if strings.Contains(payload, `"`+k+`"`) {
-			t.Errorf("empty %s is in the token: %s", k, payload)
+			t.Errorf("%s is in a token without its scope or value: %s", k, payload)
 		}
 	}
-	if _, err := VerifyIDToken(tok, set); err != nil {
+	got, err := VerifyIDToken(tok, set)
+	if err != nil || got.TeamClaims != nil {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+}
+
+// The contract with Hatch: under hatchyard:team a teamless account gets
+// every team key with an explicit null, and site_admin false. An omitted
+// key would let a removed member keep access.
+func TestTeamlessAccountGetsExplicitNulls(t *testing.T) {
+	priv, kid, set := testKey(t)
+	c := IDClaims{Issuer: "https://console.example.com", Subject: "1", Audience: "hatch", AuthorizedParty: "hatch", Expiry: 2, IssuedAt: 1, AuthTime: 1,
+		UserClaims: UserClaims{TeamClaims: &TeamClaims{}}}
+	userinfo, err := json.Marshal(UserClaims{Subject: "1", TeamClaims: &TeamClaims{}})
+	if err != nil {
 		t.Fatal(err)
+	}
+	tok := sign(t, priv, kid, c)
+	obj, _ := jose.ParseSignedCompact(tok, []jose.SignatureAlgorithm{jose.ES256})
+	for name, b := range map[string][]byte{"ID token": obj.UnsafePayloadWithoutVerification(), "userinfo": userinfo} {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(b, &raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"team_id", "team_name", "team_short_name", "role"} {
+			if v, ok := raw[k]; !ok || string(v) != "null" {
+				t.Errorf("%s: %s is %q (present %v), want an explicit null: %s", name, k, v, ok, b)
+			}
+		}
+		if v, ok := raw["site_admin"]; !ok || string(v) != "false" {
+			t.Errorf("%s: site_admin is %q (present %v), want false: %s", name, v, ok, b)
+		}
+	}
+	got, err := VerifyIDToken(tok, set)
+	if err != nil || got.TeamClaims == nil || got.TeamID != nil || got.Role != nil || got.SiteAdmin {
+		t.Fatalf("round trip: %+v %v", got, err)
 	}
 }
 

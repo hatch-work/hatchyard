@@ -9,17 +9,26 @@ import (
 
 // UserClaims are the claims about the person, in the ID token and from
 // userinfo. Subject is set only in a userinfo answer; in an ID token sub is
-// IDClaims.Subject.
+// IDClaims.Subject. Team is set exactly when the hatchyard:team scope was
+// granted; without that scope its keys are absent.
 type UserClaims struct {
 	Subject       string `json:"sub,omitempty"`
 	Email         string `json:"email,omitempty"`
 	EmailVerified *bool  `json:"email_verified,omitempty"`
 	Name          string `json:"name,omitempty"`
-	TeamID        string `json:"team_id,omitempty"`
-	TeamName      string `json:"team_name,omitempty"`
-	TeamShortName string `json:"team_short_name,omitempty"`
-	Role          string `json:"role,omitempty"`
-	SiteAdmin     *bool  `json:"site_admin,omitempty"`
+	*TeamClaims
+}
+
+// TeamClaims are the hatchyard:team scope's claims. Every key is always
+// written: an account with no team gets an explicit null for team_id,
+// team_name, team_short_name and role (never an omitted key, which a client
+// could read as "unchanged"), and site_admin is always true or false.
+type TeamClaims struct {
+	TeamID        *string `json:"team_id"`
+	TeamName      *string `json:"team_name"`
+	TeamShortName *string `json:"team_short_name"`
+	Role          *string `json:"role"`
+	SiteAdmin     bool    `json:"site_admin"`
 }
 
 // IDClaims are an ID token's claims. Times are Unix seconds.
