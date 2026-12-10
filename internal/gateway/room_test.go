@@ -37,10 +37,10 @@ func TestRoomFits(t *testing.T) {
 func TestRoomDoesNotFit(t *testing.T) {
 	h := newAppsHarness(t)
 	// 1 GiB allocatable, 800 MiB asked for already, 15% kept free: about
-	// 70 MB left, and uptime-kuma small asks for 128 MB (half its 256Mi).
+	// 70 MB left, and uptime-kuma small asks for its 160 MB reserve.
 	h.g.SetRoomCluster(roomOf(4000, 1024, 100, 800))
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
-	want := "This server doesn't have room for status (it needs about 0.03 CPU and 128 MB of memory; 70 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
+	want := "This server doesn't have room for status (it needs about 0.03 CPU and 160 MB of memory; 70 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
 	if code != http.StatusConflict || !strings.Contains(raw, want) {
 		t.Fatalf("no room: %d %s\nwant %s", code, raw, want)
 	}
@@ -66,7 +66,7 @@ func TestRoomUnreadableAllows(t *testing.T) {
 
 func TestRoomCountsPendingApps(t *testing.T) {
 	h := newAppsHarness(t)
-	// Room for two uptime-kuma apps (128 MiB each), not three: 1 GiB less
+	// Room for two uptime-kuma apps (160 MiB each), not three: 1 GiB less
 	// 15% less 550 MiB is about 320 MiB.
 	f := roomOf(4000, 1024, 0, 550)
 	h.g.SetRoomCluster(f)
@@ -79,12 +79,12 @@ func TestRoomCountsPendingApps(t *testing.T) {
 	// Once the first two are placed, their pods are in the room's numbers,
 	// not counted again.
 	f.room.Placed["app-one"], f.room.Placed["app-two"] = true, true
-	f.room.UsedMemB += 256 * mi
+	f.room.UsedMemB += 320 * mi
 	code, _, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "three", "recipe": "uptime-kuma", "size": "small"})
 	if code != http.StatusConflict {
 		t.Fatalf("third, placed: %d %s", code, raw)
 	}
-	f.room.UsedMemB -= 256 * mi
+	f.room.UsedMemB -= 320 * mi
 	h.createApp(t, "three", "uptime-kuma")
 }
 
@@ -104,7 +104,7 @@ func TestRoomCountsSharedInstanceOnce(t *testing.T) {
 
 func TestRoomCheckForAStack(t *testing.T) {
 	h := newAppsHarness(t)
-	h.g.SetRoomCluster(roomOf(4000, 1024, 0, 600))
+	h.g.SetRoomCluster(roomOf(4000, 1024, 0, 500))
 	stack := func(n int) (int, string) {
 		apps := []map[string]any{}
 		for range n {
@@ -117,7 +117,7 @@ func TestRoomCheckForAStack(t *testing.T) {
 		t.Fatalf("two fit: %d %s", code, raw)
 	}
 	code, raw := stack(4)
-	if code != http.StatusConflict || !strings.Contains(raw, noRoomStart+"Status kit (it needs about 0.1 CPU and 512 MB of memory;") {
+	if code != http.StatusConflict || !strings.Contains(raw, noRoomStart+"Status kit (it needs about 0.1 CPU and 640 MB of memory;") {
 		t.Fatalf("four do not: %d %s", code, raw)
 	}
 	// The ceiling counts the stack's apps with the ones there.

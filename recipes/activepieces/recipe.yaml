@@ -1,7 +1,7 @@
 recipe: 1
 name: activepieces
 version: "0.94.0-hotfix.1"
-revision: 2
+revision: 3
 title: Activepieces
 summary: A no-code automation builder with hundreds of ready-made connectors, AI steps and webhooks, with its data in Postgres and its job queue in Valkey.
 headline: Automate tasks across your apps, no code needed
@@ -74,7 +74,7 @@ requires:
 sizes:
   # The app and one worker share this container. Upstream asks 1 CPU and
   # 1 GB for the app and 0.5 CPU and 1 GB per running flow.
-  small:  { cpu: "1", memory: 2Gi }
+  small:  { cpu: "1", memory: 2Gi, reserve: 1824Mi }
   medium: { cpu: "2", memory: 4Gi, config: { concurrency: "2" } }
   large:  { cpu: "4", memory: 8Gi, config: { concurrency: "4" } }
 health:

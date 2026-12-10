@@ -1,7 +1,7 @@
 recipe: 1
 name: anythingllm
 version: "1.20.0"
-revision: 1
+revision: 2
 title: AnythingLLM
 summary: A private AI workspace that answers questions from your own documents and websites, with chat, agents and per-workspace document sets, using the AI model you choose.
 headline: Ask questions about your own documents
@@ -46,7 +46,7 @@ needs:
     env: { OPEN_AI_KEY: key }
 sizes:
   # The local embedding model runs in this container.
-  small:  { cpu: "1", memory: 2Gi, storage: 10Gi }
+  small:  { cpu: "1", memory: 2Gi, reserve: 608Mi, storage: 10Gi }
   medium: { cpu: "2", memory: 4Gi, storage: 30Gi }
   large:  { cpu: "4", memory: 8Gi, storage: 100Gi }
 health:

@@ -1,7 +1,7 @@
 recipe: 1
 name: pgvector
 version: "0.8.7"
-revision: 1
+revision: 2
 title: PostgreSQL with vector search
 summary: The PostgreSQL 17 database with the pgvector extension for similarity search, for apps that require one. Not reachable from the internet.
 headline: A private database with vector search for your apps
@@ -35,7 +35,7 @@ config:
 secrets:
   - { name: password, length: 32, env: POSTGRES_PASSWORD }
 sizes:
-  small:  { cpu: 250m, memory: 512Mi, storage: 2Gi }
+  small:  { cpu: 250m, memory: 512Mi, reserve: 288Mi, storage: 2Gi }
   medium: { cpu: "1",  memory: 1Gi,   storage: 10Gi }
   large:  { cpu: "2",  memory: 4Gi,   storage: 50Gi }
 exports:

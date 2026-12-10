@@ -1,7 +1,7 @@
 recipe: 1
 name: valkey
 version: "9.2.1"
-revision: 1
+revision: 2
 title: Valkey
 summary: An in-memory key-value store and job queue, for apps that require one. Not reachable from the internet.
 headline: A fast private cache and queue for your apps
@@ -30,7 +30,7 @@ run:
 secrets:
   - { name: password, length: 32 }
 sizes:
-  small:  { cpu: 100m, memory: 128Mi, storage: 1Gi }
+  small:  { cpu: 100m, memory: 128Mi, reserve: 32Mi, storage: 1Gi }
   medium: { cpu: 250m, memory: 512Mi, storage: 2Gi }
   large:  { cpu: 500m, memory: 1Gi,   storage: 5Gi }
 exports:

@@ -1,7 +1,7 @@
 recipe: 1
 name: temporal
 version: "1.29.7"
-revision: 3
+revision: 4
 title: Temporal
 summary: A workflow engine that runs scheduled and long-running jobs reliably, for apps that require one, with its data in PostgreSQL. Not reachable from the internet.
 headline: Reliable scheduled jobs for your apps
@@ -59,7 +59,7 @@ sizes:
   # Every Temporal service (frontend, history, matching and its own
   # worker) runs in this one process. It used 60 to 140 MB on a test run and grows
   # with the number of running jobs.
-  small:  { cpu: 500m, memory: 512Mi }
+  small:  { cpu: 500m, memory: 512Mi, reserve: 192Mi }
   medium: { cpu: "1",  memory: 1Gi }
   large:  { cpu: "2",  memory: 2Gi }
 exports:

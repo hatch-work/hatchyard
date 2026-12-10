@@ -1,7 +1,7 @@
 recipe: 1
 name: postiz
 version: "2.26.2"
-revision: 5
+revision: 6
 title: Postiz
 summary: A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
 headline: Plan and schedule your social media posts
@@ -138,7 +138,7 @@ sizes:
   # Upstream says only that it was tested on a 2 GB machine. The process
   # manager also keeps a copy of every log line in /www/.pm2, which counts
   # against the scratch space (ephemeral) until the app restarts.
-  small:  { cpu: "1", memory: 2560Mi, storage: 5Gi, ephemeral: 2Gi }
+  small:  { cpu: "1", memory: 2560Mi, reserve: 1888Mi, storage: 5Gi, ephemeral: 2Gi }
   medium: { cpu: "2", memory: 4Gi, storage: 20Gi, ephemeral: 4Gi }
   large:  { cpu: "4", memory: 8Gi, storage: 50Gi, ephemeral: 4Gi }
 health:

@@ -1,7 +1,7 @@
 recipe: 1
 name: immich
 version: "3.4.2"
-revision: 1
+revision: 2
 title: Immich
 summary: A photo and video library with phone backup, albums, sharing, a map and a timeline, with its database and job queue alongside it.
 headline: Your own photo library, backed up from your phone
@@ -48,7 +48,7 @@ requires:
 sizes:
   # Thumbnails and video encoding run in this container. Storage is the
   # photo library itself; 100 GB is the most a Hatchyard app volume holds.
-  small:  { cpu: "1", memory: 2Gi, storage: 20Gi }
+  small:  { cpu: "1", memory: 2Gi, reserve: 1120Mi, storage: 20Gi }
   medium: { cpu: "2", memory: 4Gi, storage: 50Gi }
   large:  { cpu: "4", memory: 8Gi, storage: 100Gi }
 health:

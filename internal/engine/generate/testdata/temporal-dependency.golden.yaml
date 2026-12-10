@@ -211,7 +211,7 @@ spec:
           requests:
             cpu: 50m
             ephemeral-storage: 1Gi
-            memory: 256Mi
+            memory: 192Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

@@ -40,9 +40,9 @@ func TestAppResources(t *testing.T) {
 	id := h.createApp(t, "status", "uptime-kuma")
 	code, got, raw := h.resources(t, h.operator, id)
 	// uptime-kuma small: 250m and 256Mi at most; a tenth of the CPU (at
-	// least 25m) and half the memory held.
+	// least 25m) and its 160Mi reserve held.
 	if code != 200 || got.App != id || got.Name != "status" || got.Size != "small" || got.Limit == nil || got.Reserved == nil ||
-		*got.Limit != (Resources{250, 256 << 20}) || *got.Reserved != (Resources{25, 128 << 20}) || got.Used != nil {
+		*got.Limit != (Resources{250, 256 << 20}) || *got.Reserved != (Resources{25, 160 << 20}) || got.Used != nil {
 		t.Fatalf("%d %s", code, raw)
 	}
 	var m map[string]any

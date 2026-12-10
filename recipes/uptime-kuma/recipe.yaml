@@ -1,7 +1,7 @@
 recipe: 1
 name: uptime-kuma
 version: "2.5.13"
-revision: 4
+revision: 5
 title: Uptime Kuma
 summary: Self-hosted status pages and uptime checks.
 headline: Know when your websites go down
@@ -30,7 +30,7 @@ run:
     UPTIME_KUMA_PORT: "3001"
     DATA_DIR: /app/data/
 sizes:
-  small:  { cpu: 250m, memory: 256Mi, storage: 1Gi }
+  small:  { cpu: 250m, memory: 256Mi, reserve: 160Mi, storage: 1Gi }
   medium: { cpu: 500m, memory: 512Mi, storage: 5Gi }
   large:  { cpu: "1",  memory: 1Gi,   storage: 20Gi }
 health:

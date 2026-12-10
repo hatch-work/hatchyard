@@ -1,7 +1,7 @@
 recipe: 1
 name: langflow
 version: "1.13.5"
-revision: 2
+revision: 3
 title: Langflow
 summary: A visual builder for AI agents and flows, where you connect models, prompts, tools and your data as blocks, then run them from its API, with its data in Postgres.
 headline: Build AI agents and chatbots by connecting blocks
@@ -55,7 +55,7 @@ requires:
     size: inherit
 sizes:
   # Flows run in this container; upstream asks at least 1 CPU and 2 GB.
-  small:  { cpu: "1", memory: 2Gi, storage: 5Gi }
+  small:  { cpu: "1", memory: 2Gi, reserve: 1824Mi, storage: 5Gi }
   medium: { cpu: "2", memory: 4Gi, storage: 20Gi }
   large:  { cpu: "4", memory: 8Gi, storage: 50Gi }
 health:

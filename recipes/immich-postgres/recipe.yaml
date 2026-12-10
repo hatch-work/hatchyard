@@ -1,7 +1,7 @@
 recipe: 1
 name: immich-postgres
 version: "14"
-revision: 2
+revision: 3
 title: PostgreSQL for Immich
 summary: The PostgreSQL database Immich publishes for itself, with the VectorChord and pgvecto.rs vector search extensions. Not reachable from the internet.
 headline: The private database behind your photo library
@@ -39,7 +39,7 @@ secrets:
   - { name: password, length: 32, env: POSTGRES_PASSWORD }
 sizes:
   # The image's own settings reserve 512 MB of shared buffers.
-  small:  { cpu: 500m, memory: 1Gi, storage: 5Gi }
+  small:  { cpu: 500m, memory: 1Gi, reserve: 736Mi, storage: 5Gi }
   medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
   large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
 exports:
