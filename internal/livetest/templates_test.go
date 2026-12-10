@@ -13,7 +13,12 @@
 //   - the CPU and memory the pods ask for, against what the node has, and
 //     each app's time to Running, go in the log and the job summary;
 //   - how long a sleeping app takes to answer again after a visit (wake
-//     time), over several wakes, as p50, p95 and the longest.
+//     time), over several wakes, as p50, p95 and the longest;
+//   - how many ordinary apps fit on the node (fill_test.go): after the
+//     wake time it installs light apps one at a time, as the console's app
+//     page does, until a pod cannot be placed for want of CPU, memory or
+//     pod slots, and projects the count onto a 4 vCPU / 12 GB server.
+//     Running out of room is the expected end and does not fail the test.
 //
 // It goes through the same path as the console: building blocks are not
 // installed up front. The test plans each template with the templates
@@ -52,9 +57,9 @@
 // registry is installed, and ArgoCD trusts the test's CA once it is.
 //
 // It needs Linux, docker, k3d and the internet, and takes about 90
-// minutes:
+// minutes, the fill's 40 at most included:
 //
-//	go test -tags live -timeout 125m -run '^TestLiveTemplates$' ./internal/livetest/ -v
+//	go test -tags live -timeout 175m -run '^TestLiveTemplates$' ./internal/livetest/ -v
 //
 // When it fails it says which step, then the app records, the install
 // requests, the state of the pods and the events of the app namespaces,
@@ -112,9 +117,9 @@ const (
 	tmplClusterName = "hy-templates"
 	// tmplNode is the docker container of the cluster's one node.
 	tmplNode = "k3d-" + tmplClusterName + "-server-0"
-	// tmplBudget is the whole test's; go test's limit is 125 minutes and
-	// the workflow's job stops at 135.
-	tmplBudget = 115 * time.Minute
+	// tmplBudget is the whole test's; go test's limit is 175 minutes and
+	// the workflow's job stops at 185.
+	tmplBudget = 165 * time.Minute
 
 	// The install names, as a person would type them.
 	kitInstall = "mk"
@@ -278,7 +283,7 @@ func TestLiveTemplates(t *testing.T) {
 		if len(installed) > 0 {
 			t.Fatalf("A fresh server must start with no building blocks, but the gateway lists %s.", strings.Join(installed, ", "))
 		}
-		tr = &tmplRun{t: t, ctx: ctx, gw: gw, kube: kube, caFile: caFile, rep: rep, recs: recs, requires: requires, start: time.Now()}
+		tr = &tmplRun{t: t, ctx: ctx, gw: gw, kube: kube, dyn: dyn, caFile: caFile, rep: rep, recs: recs, requires: requires, start: time.Now()}
 		// What a box does by itself that k3d does not: the node pulls
 		// from the registry once it is there, and ArgoCD trusts the
 		// test's CA for Gitea.
@@ -342,6 +347,10 @@ func TestLiveTemplates(t *testing.T) {
 		}
 		p50, p95, top := percentiles(rep.Wakes)
 		t.Logf("Wake time over %d wakes: p50 %.1fs, p95 %.1fs, longest %.1fs.", len(rep.Wakes), p50, p95, top)
+	})
+
+	l.step(fmt.Sprintf("fill the server: install light apps one at a time until the next one has no room (at most %s), and measure what they ask for and use", fillLimit), func() {
+		tr.fill(wakeApp)
 	})
 
 	rep.Passed = !t.Failed()
@@ -502,6 +511,7 @@ type tmplRun struct {
 	ctx    context.Context
 	gw     *client.Client
 	kube   kubernetes.Interface
+	dyn    dynamic.Interface
 	caFile string
 	rep    *tmplReport
 
@@ -1165,30 +1175,7 @@ func (r *tmplRun) wakeOnce(hc *http.Client, app gateway.App, round int) time.Dur
 	t, ctx := r.t, r.ctx
 	t.Helper()
 	asleep := time.Now()
-	waitFor(ctx, t, sleepLimit, fmt.Sprintf("%s to go to sleep (round %d; it sleeps after %s without a visit)", app.Name, round, wakeSleep), func() error {
-		sleep(ctx, 7*time.Second)
-		a, err := r.gw.App(ctx, app.ID)
-		if err != nil {
-			return err
-		}
-		if a.State != "sleeping" {
-			return fmt.Errorf("it is %s; the gateway puts an app to sleep only while it can read Traefik's request counts", a.State)
-		}
-		pods, err := r.kube.CoreV1().Pods(app.Namespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return err
-		}
-		n := 0
-		for _, p := range pods.Items {
-			if p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
-				n++
-			}
-		}
-		if n > 0 {
-			return fmt.Errorf("asleep, but %d of its pods are still there", n)
-		}
-		return nil
-	})
+	r.waitAsleep(app, fmt.Sprintf("round %d", round))
 	t.Logf("Round %d: %s sleeps (%s after the last visit) and its pods are gone.", round, app.Name, time.Since(asleep).Round(time.Second))
 	url := "https://" + app.Hosts[0] + "/"
 	start := time.Now()
@@ -1417,6 +1404,7 @@ type tmplReport struct {
 	Resources []tmplSnapshot `json:"resources"`
 	WakeApp   string         `json:"wake_app,omitempty"`
 	Wakes     []float64      `json:"wake_seconds"`
+	Fill      *tmplFill      `json:"fill,omitempty"`
 }
 
 // tmplRunning is one app's (or block's) time to Running.
@@ -1505,6 +1493,9 @@ func (rep *tmplReport) markdown() string {
 	}
 	fmt.Fprintf(&b, "%s, asleep after %s without a visit; from the first request (the waker's page) to the app's own answer, %d wakes.\n\n", rep.WakeApp, wakeSleep, len(rep.Wakes))
 	fmt.Fprintf(&b, "| p50 | p95 | Longest |\n|---|---|---|\n| %.1fs | %.1fs | %.1fs |\n\nEach: %s\n", p50, p95, top, strings.Join(each, ", "))
+	if rep.Fill != nil {
+		b.WriteString("\n" + rep.Fill.markdown())
+	}
 	return b.String()
 }
 
