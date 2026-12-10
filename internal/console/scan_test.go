@@ -41,6 +41,12 @@ import (
 //   - sign-in cookie values (__Host-hy_sso): every one sent or set, and by
 //     hash every sso_hash in sessions; never in any body or header but the
 //     cookie itself
+//   - app sign-in request cookies (__Host-hy_authz): every one sent or set,
+//     and by hash every id_hash in oauth_requests; never in any body or
+//     header but the cookie itself
+//   - app sign-in codes, by every code_hash in oauth_codes: allowed only in
+//     the Location header of the one GET /oauth/continue or
+//     /oauth/authorize (prompt=none) that issued the code, never in a body
 //   - the setup token and session ids again by hash: every 43-character
 //     token-shaped run in a body is hashed and compared with the stored
 //     hashes, so a token is caught even if no test ever posts it
@@ -95,6 +101,10 @@ type scanner struct {
 	sessionIdx  substrIndex // sessionIDs, indexed for check
 	ssoValues   map[string]bool
 	ssoIdx      substrIndex // ssoValues, indexed for check
+	authzValues map[string]bool
+	authzIdx    substrIndex     // authzValues, indexed for check
+	codeHashes  map[string]bool // hashes of app sign-in codes
+	codeSeen    map[string]int  // code hash -> Location headers showing it
 	problems    []string
 	responses   int
 }
@@ -107,6 +117,9 @@ func newScanner() *scanner {
 		credValues:  map[string]bool{},
 		sessionIDs:  map[string]bool{},
 		ssoValues:   map[string]bool{},
+		authzValues: map[string]bool{},
+		codeHashes:  map[string]bool{},
+		codeSeen:    map[string]int{},
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
 		inviteHash:  map[string]bool{},
@@ -243,6 +256,9 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 	if c, err := r.Cookie(ssoCookie); err == nil && c.Value != "" {
 		sc.noteSSO(c.Value)
 	}
+	if c, err := r.Cookie(authzCookie); err == nil && c.Value != "" {
+		sc.noteAuthz(c.Value)
+	}
 }
 
 func (sc *scanner) noteSetCookies(h http.Header) {
@@ -256,6 +272,18 @@ func (sc *scanner) noteSetCookies(h http.Header) {
 		if c.Name == ssoCookie && c.Value != "" {
 			sc.noteSSO(c.Value)
 		}
+		if c.Name == authzCookie && c.Value != "" {
+			sc.noteAuthz(c.Value)
+		}
+	}
+}
+
+// noteAuthz adds an app sign-in request cookie value to the set and its
+// index. sc.mu is held. Short values (a test's forged cookie) say nothing.
+func (sc *scanner) noteAuthz(v string) {
+	if len(v) >= 16 && !sc.authzValues[v] {
+		sc.authzValues[v] = true
+		sc.authzIdx.add(v)
 	}
 }
 
@@ -307,6 +335,25 @@ func (sc *scanner) noteStore(s *Server) {
 			var h string
 			if rows.Scan(&h) == nil {
 				hashes = append(hashes, struct{ h, kind string }{h, "a sign-in cookie"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT id_hash FROM oauth_requests`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "an app sign-in request cookie"})
+			}
+		}
+		rows.Close()
+	}
+	var codes []string
+	if rows, err := db.Query(`SELECT code_hash FROM oauth_codes`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				codes = append(codes, h)
 			}
 		}
 		rows.Close()
@@ -426,6 +473,9 @@ func (sc *scanner) noteStore(s *Server) {
 	for _, h := range invites {
 		sc.inviteHash[h] = true
 	}
+	for _, h := range codes {
+		sc.codeHashes[h] = true
+	}
 	for _, b := range blobs {
 		for _, enc := range []string{
 			string(b),
@@ -456,22 +506,34 @@ var keyCreatePath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/keys$`)
 
 // check scans one response. method and path name the request in findings.
 func (sc *scanner) check(method, path string, status int, h http.Header, body []byte) {
-	text := string(body)
+	// text is the body and every header but the cookies; loc is the
+	// Location header, kept apart too because one may hold an app's code.
+	text, loc := string(body), ""
 	for name, vs := range h {
-		if http.CanonicalHeaderKey(name) == "Set-Cookie" {
+		switch http.CanonicalHeaderKey(name) {
+		case "Set-Cookie":
 			continue // the session cookie itself is where a session id belongs
+		case "Location":
+			loc = strings.Join(vs, "\n")
+			continue
 		}
 		text += "\n" + strings.Join(vs, "\n")
 	}
 	where := method + " " + loggablePath(path)
 
 	// Hash every token-shaped window before taking the lock.
-	var windowHashes []string
-	for _, run := range tokenRuns(text) {
-		for i := 0; i+43 <= len(run); i++ {
-			windowHashes = append(windowHashes, hashToken(run[i:i+43]))
+	windows := func(s string) []string {
+		var out []string
+		for _, run := range tokenRuns(s) {
+			for i := 0; i+43 <= len(run); i++ {
+				out = append(out, hashToken(run[i:i+43]))
+			}
 		}
+		return out
 	}
+	textHashes, locHashes := windows(text), windows(loc)
+	windowHashes := append(append([]string(nil), textHashes...), locHashes...)
+	text += "\n" + loc
 
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
@@ -514,6 +576,27 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	sc.ssoIdx.sync(sc.ssoValues)
 	if sc.ssoIdx.containsAny(text, 0) {
 		add("a sign-in cookie")
+	}
+	sc.authzIdx.sync(sc.authzValues)
+	if sc.authzIdx.containsAny(text, 0) {
+		add("an app sign-in request cookie")
+	}
+	for _, wh := range textHashes {
+		if sc.codeHashes[wh] {
+			add("an app sign-in code outside the redirect to its app")
+		}
+	}
+	codesHere := map[string]bool{}
+	for _, wh := range locHashes {
+		if sc.codeHashes[wh] {
+			codesHere[wh] = true
+		}
+	}
+	for ch := range codesHere {
+		sc.codeSeen[ch]++
+		if method != http.MethodGet || (path != "/oauth/continue" && path != "/oauth/authorize") || sc.codeSeen[ch] > 1 {
+			add("an app sign-in code outside the one redirect that issued it")
+		}
 	}
 	if privateJWK.MatchString(text) {
 		add("a private signing key")
@@ -659,6 +742,45 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	}
 	for _, p := range sc.problems {
 		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret} {
+			if strings.Contains(p, secret) {
+				t.Fatal("a finding names the secret")
+			}
+		}
+	}
+	// App sign-in codes: only in the Location of the one response that
+	// issued them. Request cookies: never outside the cookie.
+	code, _ := randomToken()
+	other, _ := randomToken()
+	authz, _ := randomToken()
+	authzHashed, _ := randomToken()
+	sc.codeHashes[hashToken(code)] = true
+	sc.codeHashes[hashToken(other)] = true
+	sc.authzValues[authz] = true
+	sc.tokenHashes[hashToken(authzHashed)] = "an app sign-in request cookie"
+	back := "https://hatch.example.test/cb?code="
+	for _, tc := range []struct {
+		name, method, path string
+		h                  http.Header
+		body               string
+		want               int
+	}{
+		{"code in its redirect", "GET", "/oauth/continue", http.Header{"Location": {back + code + "&state=x"}}, "", 0},
+		{"code in a second redirect", "GET", "/oauth/continue", http.Header{"Location": {back + code}}, "", 1},
+		{"code in a page", "GET", "/oauth/continue", nil, "<p>" + other + "</p>", 1},
+		{"code in a redirect elsewhere", "GET", "/signin", http.Header{"Location": {"/x?code=" + other}}, "", 1},
+		{"code in another header", "GET", "/oauth/authorize", http.Header{"X-Debug": {other}}, "", 1},
+		{"request cookie in a page", "GET", "/signin", nil, "<input value=\"" + authz + "\">", 1},
+		{"request cookie as its cookie", "GET", "/oauth/authorize", http.Header{"Set-Cookie": {authzCookie + "=" + authz}}, "", 0},
+		{"request cookie by hash", "GET", "/oauth/continue", nil, "<code>" + authzHashed + "</code>", 1},
+	} {
+		before := len(sc.problems)
+		sc.check(tc.method, tc.path, http.StatusSeeOther, tc.h, []byte(tc.body))
+		if got := len(sc.problems) - before; got != tc.want {
+			t.Errorf("%s: %d findings, want %d", tc.name, got, tc.want)
+		}
+	}
+	for _, p := range sc.problems {
+		for _, secret := range []string{code, other, authz, authzHashed} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

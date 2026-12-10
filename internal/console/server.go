@@ -511,7 +511,7 @@ func New(cfg Config) (*Server, error) {
 	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
-		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
+		"ended", "oauth", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse"} {
@@ -713,6 +713,10 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// The OpenID provider's public documents: no session, cached an hour.
 	handle("GET /.well-known/openid-configuration", s.discovery)
 	handle("GET /api/oauth/jwks", s.jwksHandler)
+	// App sign-in (oauth_authorize.go): open to anyone; each finds the
+	// session itself, through the Lax sign-in cookie if need be.
+	handle("GET /oauth/authorize", s.oauthAuthorize)
+	handle("GET /oauth/continue", s.oauthContinue)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
@@ -957,6 +961,8 @@ func ourFault(ctx context.Context) string {
 
 // loggablePath is a request path that is safe to write to a log: an invite
 // link's token is part of its path, so everything after /invite/ is dropped.
+// It takes a path, never a query: the /oauth/ routes' queries carry an app's
+// state and PKCE values, which are never logged.
 func loggablePath(p string) string {
 	if strings.HasPrefix(p, "/invite/") {
 		return "/invite/(token hidden)"
@@ -1067,8 +1073,15 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 
 func (s *Server) csrfOK(r *http.Request, st *reqState) bool {
 	got := r.PostForm.Get("csrf")
-	if st.session != nil {
-		return equalTokens(got, st.session.CSRF)
+	if st.session != nil && equalTokens(got, st.session.CSRF) {
+		return true
+	}
+	// The sign-in form also takes the pre-sign-in token from a signed-in
+	// browser: an app asking for a fresh sign-in (prompt=login) sends the
+	// browser here from another site, so the Strict session cookie was not
+	// sent with the page and its form carries that token instead.
+	if st.session != nil && r.URL.Path != "/signin" {
+		return false
 	}
 	c, err := r.Cookie(csrfCookie)
 	if err != nil {
@@ -1330,13 +1343,22 @@ func (s *Server) audit(accountID int64, action, detail string) {
 
 func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
 	next := safeNext(r.URL.Query().Get("next"))
-	if stateOf(r).session != nil {
+	se := stateOf(r).session
+	req, _, pending := s.pendingRequest(w, r)
+	// A signed-in browser goes on, unless an app asked it to sign in again
+	// (prompt=login) and it has not since the app asked.
+	if se != nil && !(next == continuePath && pending && loginDue(req, se)) {
 		http.Redirect(w, r, afterSignIn(next), http.StatusSeeOther)
 		return
 	}
-	tok, err := anonCSRF(w, r)
-	if err != nil {
-		panic(err)
+	var tok string
+	if se != nil {
+		tok = se.CSRF
+	} else {
+		var err error
+		if tok, err = anonCSRF(w, r); err != nil {
+			panic(err)
+		}
 	}
 	s.render(w, http.StatusOK, "signin", page{Title: "Sign in", CSRF: tok, Next: next})
 }
@@ -1360,6 +1382,7 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 	next := safeNext(r.PostForm.Get("next"))
 	ip := clientIP(r, s.proxyHops)
 	now := s.now()
+	s.pendingRequest(w, r) // the CSP, for the redirects that may end at an app
 	again := func(status int, msg string) {
 		tok, err := anonCSRF(w, r)
 		if err != nil {

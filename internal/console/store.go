@@ -642,6 +642,30 @@ ALTER TABLE sessions ADD COLUMN sso_hash TEXT;
 ALTER TABLE sessions ADD COLUMN return_client TEXT;
 CREATE UNIQUE INDEX sessions_sso ON sessions(sso_hash) WHERE sso_hash IS NOT NULL;
 `,
+	`
+-- App sign-ins (oauth_authorize.go, oauth_requests.go). A pending authorize
+-- request lives 15 minutes, keyed by the SHA-256 of the browser's
+-- __Host-hy_authz cookie. A grant is one sign-in at one client; a code is
+-- the SHA-256 of a one-time, 60-second value, bound to its grant, the
+-- redirect address, the PKCE challenge and the nonce.
+CREATE TABLE oauth_requests (
+  id_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  redirect_uri TEXT NOT NULL, state TEXT NOT NULL, nonce TEXT NOT NULL DEFAULT '',
+  code_challenge TEXT NOT NULL, scope TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE oauth_grants (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL, auth_time TEXT NOT NULL, created_at TEXT NOT NULL,
+  last_used_at TEXT NOT NULL, revoked_at TEXT);
+CREATE INDEX oauth_grants_account ON oauth_grants(account_id);
+CREATE TABLE oauth_codes (
+  code_hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, nonce TEXT NOT NULL DEFAULT '',
+  expires_at TEXT NOT NULL, used_at TEXT);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
