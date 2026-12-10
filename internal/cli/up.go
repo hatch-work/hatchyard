@@ -38,9 +38,11 @@ const gatewayHealthTimeout = 10 * time.Minute
 var upDeps = struct {
 	connect          func(kubeconfig string) (*cluster.Kube, string, error)
 	ensureK3s        func(ctx context.Context, log func(string)) (string, error)
-	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, log func(string)) error
+	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error
 	// applyTraefikIPMode keeps k3s's Traefik off ports 80 and 443 (IP mode).
 	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
+	// applyCookieGuard turns the cookie filter on, checked.
+	applyCookieGuard cookieGuardFunc
 	// checkLoopback checks that other machines cannot reach this
 	// server's 127.0.0.1 ports (IP mode, listen local).
 	checkLoopback func(ctx context.Context) error
@@ -69,6 +71,7 @@ var upDeps = struct {
 	ensureK3s:          cluster.EnsureK3s,
 	applyTraefikACME:   cluster.ApplyTraefikACME,
 	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
+	applyCookieGuard:   cluster.ApplyCookieGuard,
 	checkLoopback:      cluster.CheckLoopbackGuard,
 	gatewayExists:      func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
 	ensureGateway:      ensureGatewayAndBuilds,
@@ -107,6 +110,7 @@ func runUp(args []string, io IO) int {
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
+	cookieZoneF := fs.String("cookie-zone", "", cookieZoneUsage)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -180,6 +184,18 @@ func runUp(args []string, io IO) int {
 			return fail2(io, "--dns-token-file: "+err.Error())
 		}
 	}
+	zoneSet := flagGiven(fs, "cookie-zone")
+	var zone string
+	switch {
+	case zoneSet && ipMode && *cookieZoneF != config.CookieZoneOff:
+		return fail2(io, errCookieZoneInIPMode.Error())
+	case zoneSet && *kubeconfig != "" && *cookieZoneF != config.CookieZoneOff:
+		return fail2(io, errCookieZoneNeedsK3s.Error())
+	case !ipMode:
+		if zone, err = cookieZone(*cookieZoneF, zoneSet, "", *domain); err != nil {
+			return fail2(io, err.Error())
+		}
+	}
 	retainSet := flagGiven(fs, "retain-days")
 	if retainSet {
 		if err := config.ValidateRetainDays(*retain); err != nil {
@@ -238,6 +254,9 @@ func runUp(args []string, io IO) int {
 		}
 		if visibleSet {
 			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To change how many days of tool call records are shown, run: hatchyard upgrade --visible-days %d", *visible))
+		}
+		if zoneSet {
+			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To set the cookie zone, run: hatchyard upgrade --cookie-zone %s", *cookieZoneF))
 		}
 		if in.IPMode() {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)
@@ -332,7 +351,7 @@ func runUp(args []string, io IO) int {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
 	case onK3s:
-		if err := upDeps.applyTraefikACME(ctx, kube, *email, dns, cluster.CookieGuardFor(false, *domain, ""), log); err != nil {
+		if err := upDeps.applyTraefikACME(ctx, kube, *email, dns, log); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
 	}
@@ -394,6 +413,7 @@ func runUp(args []string, io IO) int {
 		Gateway:      config.GatewayConf{URL: url, Namespace: gatewayNamespace},
 		Bundles:      map[string]config.Installed{},
 		Certificates: certs,
+		CookieZone:   zone,
 	}
 	if ipMode {
 		saved.Mode, saved.IP, saved.Listen = mode, *ipFlag, *listen
@@ -443,6 +463,13 @@ func runUp(args []string, io IO) int {
 			return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway does not answer on port %d yet. Check that nothing else on this server uses ports %d and %d, and that the port forwarder runs (kubectl -n %s get pods), wait a few minutes, then check with: hatchyard status", sentence(err), ports.GatewayPort, ports.GatewayPort, ports.SetupPort, ports.Namespace))
 		}
 		return fail(io, fmt.Errorf("%s Hatchyard is installed, but the gateway cannot be reached yet. Point yard.%s at this machine's public IP address, wait a few minutes, then check with: hatchyard status", sentence(err), *domain))
+	}
+	// 8b. The cookie filter, now that a request through Traefik to the
+	// gateway can show that routing still works with it on.
+	if onK3s && zone != "" {
+		if err := turnCookieGuard(ctx, upDeps.applyCookieGuard, upDeps.waitHealthy, kube, *email, dns, zone, *domain, "", url, log); err != nil {
+			return fail(io, fmt.Errorf("%s Hatchyard is installed and the gateway answers. Fix this, then turn the filter on with: hatchyard upgrade", sentence(err)))
+		}
 	}
 	// 9. The gateway must know the agent key saved here; when it says it
 	// does not (revoked, or its hash lost), make a new one.

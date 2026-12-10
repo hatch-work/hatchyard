@@ -70,16 +70,14 @@ func TestLiveCookieGuard(t *testing.T) {
 	work := t.TempDir()
 	kubeconfig := filepath.Join(work, "kubeconfig")
 
-	// The k3s Hatchyard installs, so the Traefik chart and version are the
-	// ones servers run.
-	image := "rancher/k3s:" + strings.ReplaceAll(cluster.K3sVersion, "+", "-")
+	// The k3s image is k3d's own default, as in the other live tests.
 	_ = exec.Command("k3d", "cluster", "delete", cookieCluster).Run()
 	t.Cleanup(func() {
 		if out, err := exec.Command("k3d", "cluster", "delete", cookieCluster).CombinedOutput(); err != nil {
 			t.Errorf("could not delete the k3d cluster %s: %v\n%s", cookieCluster, err, out)
 		}
 	})
-	run(ctx, t, work, nil, "k3d", "cluster", "create", cookieCluster, "--image", image, "--port", cookiePort+":443@loadbalancer", "--wait")
+	run(ctx, t, work, nil, "k3d", "cluster", "create", cookieCluster, "--port", "127.0.0.1:"+cookiePort+":443@loadbalancer", "--wait")
 	writeFile(t, kubeconfig, run(ctx, t, work, nil, "k3d", "kubeconfig", "get", cookieCluster))
 	rest, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {
@@ -99,32 +97,18 @@ func TestLiveCookieGuard(t *testing.T) {
 		}
 	})
 
-	// The settings hatchyard up gives a server named acme.example.test.
-	guard := cluster.CookieGuardFor(false, "acme."+cookieZone, "")
-	if guard == nil || guard.Zone != cookieZone {
-		t.Fatalf("CookieGuardFor gave %+v", guard)
+	// What hatchyard up does first: Traefik's settings, no filter yet.
+	if err := cluster.ApplyTraefikACME(ctx, hk, "live@example.com", nil, func(s string) { t.Log(s) }); err != nil {
+		t.Fatalf("could not set up Traefik: %v", err)
 	}
-	if err := cluster.ApplyTraefikACME(ctx, hk, "live@example.com", nil, guard, func(s string) { t.Log(s) }); err != nil {
-		t.Fatalf("could not set up Traefik with the cookie guard: %v", err)
-	}
-	// A rerun changes nothing and restarts nothing.
-	var again []string
-	if err := cluster.ApplyTraefikACME(ctx, hk, "live@example.com", nil, guard, func(s string) { again = append(again, s) }); err != nil {
-		t.Fatalf("the second run failed: %v", err)
-	}
-	if len(again) != 1 || again[0] != "HTTPS settings in Traefik are unchanged." {
-		t.Fatalf("the second run said %q, want only that nothing changed", again)
-	}
-
 	deployCookieApp(ctx, t, kube, dyn)
-
 	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 		// Traefik's own default certificate, on the test's throwaway
 		// cluster: this test is about headers, not certificates.
 		TLSClientConfig: &tls.Config{ServerName: cookieHost, InsecureSkipVerify: true},
 	}}
 	var got []string
-	waitFor(ctx, t, 5*time.Minute, "the app to answer through Traefik", func() error {
+	get := func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1:"+cookiePort+"/cgi-bin/c", nil)
 		if err != nil {
 			return err
@@ -141,10 +125,61 @@ func TestLiveCookieGuard(t *testing.T) {
 		}
 		got = res.Header.Values("Set-Cookie")
 		return nil
-	})
+	}
+	waitFor(ctx, t, 5*time.Minute, "the app to answer through Traefik", get)
+	if len(got) != 4 {
+		t.Fatalf("without the filter the app's four cookies should pass, got %q", got)
+	}
+
+	// Then, as hatchyard up --cookie-zone does once the gateway answers:
+	// the filter, checked by a request through Traefik (the app here).
+	guard := cluster.CookieGuardFor(cookieZone, "acme."+cookieZone, "")
+	routes := func(ctx context.Context) error {
+		deadline := time.Now().Add(3 * time.Minute)
+		for {
+			err := get()
+			if err == nil || time.Now().After(deadline) {
+				return err
+			}
+			sleep(ctx, 3*time.Second)
+		}
+	}
+	if err := cluster.ApplyCookieGuard(ctx, hk, "live@example.com", nil, guard, routes, func(s string) { t.Log(s) }); err != nil {
+		t.Fatalf("could not turn the cookie filter on: %v", err)
+	}
+	waitFor(ctx, t, 2*time.Minute, "the app to answer through Traefik with the filter on", get)
 	want := []string{"b=2; Path=/; HttpOnly", "d=4; Domain=.acme.example.test; Secure"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Set-Cookie through Traefik = %q, want %q", got, want)
+	}
+
+	// A rerun of both steps changes nothing and restarts nothing.
+	var again []string
+	if err := cluster.ApplyTraefikACME(ctx, hk, "live@example.com", nil, func(s string) { again = append(again, s) }); err != nil {
+		t.Fatalf("the second run failed: %v", err)
+	}
+	if err := cluster.ApplyCookieGuard(ctx, hk, "live@example.com", nil, guard, routes, func(s string) { again = append(again, s) }); err != nil {
+		t.Fatalf("the second run of the filter failed: %v", err)
+	}
+	if len(again) != 1 || again[0] != "HTTPS settings in Traefik are unchanged." {
+		t.Fatalf("the second run said %q, want only that nothing changed", again)
+	}
+
+	// Turned off, every cookie passes again and the guard's objects go.
+	if err := cluster.ApplyCookieGuard(ctx, hk, "live@example.com", nil, nil, nil, func(s string) { t.Log(s) }); err != nil {
+		t.Fatalf("could not turn the cookie filter off: %v", err)
+	}
+	waitFor(ctx, t, 3*time.Minute, "all four cookies to pass with the filter off", func() error {
+		if err := get(); err != nil {
+			return err
+		}
+		if len(got) != 4 {
+			return fmt.Errorf("got %q", got)
+		}
+		return nil
+	})
+	if _, err := kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "traefik-cookieguard", metav1.GetOptions{}); err == nil {
+		t.Fatal("the guard's ConfigMap is still there with the filter off")
 	}
 }
 

@@ -161,7 +161,7 @@ func TestUpgradeGatewayRefreshesTraefikOnK3s(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d stderr %q", code, errOut)
 	}
-	if strings.Join(f.order, ",") != "traefik,ensureGateway" || len(f.traefikMail) != 1 || f.traefikMail[0] != "me@example.com" {
+	if strings.Join(f.order, ",") != "traefik,ensureGateway,cookieGuard" || len(f.traefikMail) != 1 || f.traefikMail[0] != "me@example.com" {
 		t.Fatalf("order %v, emails %v", f.order, f.traefikMail)
 	}
 	if strings.Contains(errOut, "Refreshing HTTPS settings") {

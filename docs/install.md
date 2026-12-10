@@ -810,27 +810,47 @@ then sends that cookie to every site under `example.com`, including other
 people's apps. A bad app could use this to plant a cookie, such as a fake
 login session, on someone else's app.
 
-So Traefik drops such cookies on their way out. A `Set-Cookie` header is
-removed from a response when its `Domain` is:
+The cookie filter stops that. It is off unless you turn it on, because on
+your own domain you may share cookies across your own names on purpose. Turn
+it on by naming the shared parent, the cookie zone:
 
-- the parent domain (`example.com`) or a parent of it (`com`);
-- another name under the parent that is not this server's domain or under it,
+```sh
+sudo hatchyard upgrade --cookie-zone example.com
+```
+
+`hatchyard up` and `hatchyard move` take `--cookie-zone` too. The zone is
+saved in `hatchyard.yaml` (`cookieZone`), so later upgrades keep the filter
+on. Turn it off with `--cookie-zone none`. The server's domain must be under
+the zone, so `acme.example.com` can use `example.com` but not
+`acme.example.com` itself. IP mode and sslip.io names cannot have one.
+Before a move to a domain outside the saved zone, pass the new zone or
+`none`.
+
+With the filter on, Traefik drops such cookies on their way out. A
+`Set-Cookie` header is removed from a response when its `Domain` is:
+
+- the zone (`example.com`) or a parent of it (`com`);
+- another name under the zone that is not this server's domain or under it,
   such as `bank.example.com`;
-- on an app's own domain (one not under the parent), a name that is not that
-  domain or a parent of it, which browsers refuse anyway.
+- on an app's own domain (one not under this server's domain), a name that is
+  not that domain or a parent of it, which browsers refuse anyway.
 
 Cookies with no `Domain` (the usual kind), cookies for this server's domain
 or a name under it, and every other header pass unchanged.
 
-This is a small Traefik plugin that is part of the `hatchyard` program; it is
-not downloaded from anywhere. `hatchyard up`, `upgrade` and `move` set it up:
-a ConfigMap `traefik-cookieguard` and a Middleware `cookieguard` in
-`kube-system`, which Traefik's `web` and `websecure` entry points run for
-every route. Running them again changes nothing. It is not set up in IP mode,
-for a domain of two labels such as `example.com` (its parent is a top-level
-domain, which browsers already refuse), or for an sslip.io name. On your own
-domain, such as `hatch.example.org`, it also stops apps from setting cookies
-for `example.org`.
+The filter is a small Traefik plugin that is part of the `hatchyard` program;
+it is not downloaded from anywhere. It is a ConfigMap `traefik-cookieguard`
+and a Middleware `cookieguard` in `kube-system`, which Traefik's `web` and
+`websecure` entry points run for every route. Running the command again
+changes nothing.
+
+Hatchyard turns the filter on only once the gateway answers. It then checks
+that Traefik restarted, that the gateway still answers through it, and that
+Traefik's log shows no error about the plugin. If any check fails, it puts
+Traefik's previous settings back, removes the ConfigMap and Middleware, and
+says: "The cookie filter could not be turned on; Traefik is back as it was."
+Your sites keep working without the filter; fix the cause it names, then run
+`sudo hatchyard upgrade` again.
 
 Its limits:
 

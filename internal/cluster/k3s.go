@@ -504,14 +504,15 @@ const customTraefikNote = "Note: Traefik already had custom settings on this mac
 // when it restarts; when only the token changed, Traefik is restarted to
 // read it. Without dns, a token Secret left from before is removed.
 //
-// With guard, the cookie guard's ConfigMap and Middleware are applied
-// before the settings that name them. Without it, ones left from before
-// are removed once Traefik has restarted without them.
-func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChallenge, guard *CookieGuard, log func(string)) error {
+// The cookie guard stays as it is when Traefik already runs this version
+// of it, and is left out otherwise: turning it on, or onto a new version,
+// is ApplyCookieGuard's, which checks that Traefik still routes and undoes
+// it when not.
+func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChallenge, log func(string)) error {
 	if log == nil {
 		log = func(string) {}
 	}
-	data, err := TraefikACME(email, dns, guard)
+	data, err := TraefikACME(email, dns, nil)
 	if err != nil {
 		return err
 	}
@@ -536,10 +537,15 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	if managedByOthers(live) {
 		log(customTraefikNote)
 	}
-	if guard != nil {
-		if err := k.applyCookieGuard(ctx, guard, log); err != nil {
+	if runsCookieGuard(live) {
+		if data, err = TraefikACME(email, dns, &CookieGuard{}); err != nil {
 			return err
 		}
+		obj = map[string]any{}
+		if err := sigsyaml.Unmarshal(data, &obj); err != nil {
+			return fmt.Errorf("could not read the Traefik settings: %v", err)
+		}
+		u = &unstructured.Unstructured{Object: obj}
 	}
 	if sameValues(live, u) {
 		// Already in effect: applying again restarts nothing. A run that was
@@ -555,20 +561,14 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		}
 		if !tokenChanged {
 			log("HTTPS settings in Traefik are unchanged.")
-			if err := k.waitTraefikSettled(ctx, log); err != nil {
-				return err
-			}
-			return k.cookieGuardDone(ctx, guard)
+			return k.waitTraefikSettled(ctx, log)
 		}
 		before := k.traefikGeneration(ctx)
 		if err := k.restartTraefik(ctx); err != nil {
 			return err
 		}
 		log("Waiting for Traefik to restart with the new DNS token…")
-		if err := k.waitTraefikRollout(ctx, before); err != nil {
-			return err
-		}
-		return k.cookieGuardDone(ctx, guard)
+		return k.waitTraefikRollout(ctx, before)
 	}
 	before := k.traefikGeneration(ctx)
 	if err := k.applySystemObject(ctx, u); err != nil {
@@ -583,19 +583,7 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	// Encrypt for certificates before traffic reaches it. Nothing that
 	// needs a certificate may be created until the restart is over.
 	log("Waiting for Traefik to restart with the new settings…")
-	if err := k.waitTraefikRollout(ctx, before); err != nil {
-		return err
-	}
-	return k.cookieGuardDone(ctx, guard)
-}
-
-// cookieGuardDone removes the cookie guard's objects when Traefik runs
-// without it, now that it has restarted with settings that do not name it.
-func (k *Kube) cookieGuardDone(ctx context.Context, guard *CookieGuard) error {
-	if guard != nil {
-		return nil
-	}
-	return k.dropCookieGuard(ctx)
+	return k.waitTraefikRollout(ctx, before)
 }
 
 const (

@@ -64,13 +64,14 @@ func runMove(args []string, io IO) int {
 	f.bind(fs)
 	domain := fs.String("domain", "", "the new domain; the gateway will answer at yard.<domain>")
 	email := fs.String("email", "", "a new email for Let's Encrypt certificates (default: the one saved)")
+	cookieZoneF := fs.String("cookie-zone", "", cookieZoneUsage+" (default: the one saved, which must fit the new domain)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() > 0 {
 		return fail2(io, fmt.Sprintf("move does not take %q; use flags, for example: sudo hatchyard move --domain new.example.com", fs.Arg(0)))
 	}
-	return exitCode(io, moveServer(installContext, io, f.dir, *domain, *email))
+	return exitCode(io, moveServer(installContext, io, f.dir, *domain, *email, zoneFlag{value: *cookieZoneF, given: flagGiven(fs, "cookie-zone")}))
 }
 
 // moveCommand is the command that starts, or finishes, a move to domain.
@@ -272,7 +273,7 @@ func hasDemo(hosts []cluster.IngressHost, domain string) bool {
 	return false
 }
 
-func moveServer(start ctxFunc, io IO, dir, to, email string) error {
+func moveServer(start ctxFunc, io IO, dir, to, email string, zoneF zoneFlag) error {
 	env, err := openInstall(dir)
 	if err != nil {
 		return err
@@ -284,6 +285,14 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 		if err := config.ValidateEmail(email); err != nil {
 			return usageError("--email: " + err.Error())
 		}
+	}
+	// The cookie zone must fit the new domain: the flag's, or the saved one.
+	zone, err := cookieZone(zoneF.value, zoneF.given, env.cfg.CookieZone, to)
+	if err != nil {
+		return err
+	}
+	if zone != "" && env.cfg.Kubeconfig != cluster.K3sKubeconfig {
+		return usageError(errCookieZoneNeedsK3s.Error())
 	}
 	key, err := operatorKey(env.dir)
 	if err != nil {
@@ -388,6 +397,7 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 	// 2. Note the move before changing anything, so a run that stops part
 	// way is finished by running the same command again.
 	env.cfg.MovingFrom, env.cfg.Domain, env.cfg.Gateway.URL = from, to, gatewayURL(to)
+	env.cfg.CookieZone = zone
 	if email != "" {
 		env.cfg.Email = email
 	}
@@ -401,7 +411,7 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 
 	// 3. Certificates and the gateway.
 	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
-		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, cluster.CookieGuardFor(false, env.cfg.Domain, env.cfg.MovingFrom), log); err != nil {
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, log); err != nil {
 			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
 		}
 	}
@@ -416,6 +426,13 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 	log(fmt.Sprintf("Waiting for the gateway to answer at %s (up to %d minutes; the new certificate can take a while)…", url, int(gatewayHealthTimeout.Minutes())))
 	if err := installDeps.waitHealthy(ctx, url, gatewayHealthTimeout); err != nil {
 		return fmt.Errorf("%s The gateway was moved but does not answer at its new address yet. Check that yard.%s points at this server, wait a few minutes, then run again: %s", sentence(err), to, rerun)
+	}
+	// The cookie filter for the new domain, checked through the gateway's
+	// new address.
+	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
+		if err := turnCookieGuard(ctx, installDeps.applyCookieGuard, installDeps.waitHealthy, kube, env.cfg.Email, dns, zone, to, from, url, log); err != nil {
+			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
+		}
 	}
 
 	// 4. Building blocks, in catalog order, through the same path as

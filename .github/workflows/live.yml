@@ -42,3 +42,30 @@ jobs:
         # The test gives itself 44 minutes and then cleans up; go test's own
         # limit is a backstop under the job's 50.
         run: go test -tags live -timeout 46m -run TestLiveFullStack ./internal/livetest/ -v
+
+  # The cookie filter on k3s's own Traefik (internal/livetest/cookieguard_test.go):
+  # Traefik loads the plugin from its ConfigMap, an app's cookie for the
+  # shared zone is dropped and its other cookies pass, a rerun restarts
+  # nothing, and turning the filter off brings every cookie back. Its own
+  # k3d cluster, on k3d's default k3s image like the job above.
+  cookie-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      K3D_VERSION: v5.9.0
+      K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          rm k3d
+          k3d version
+      - name: Live cookie filter test
+        # The test gives itself 20 minutes and then cleans up.
+        run: go test -tags live -timeout 22m -run TestLiveCookieGuard ./internal/livetest/ -v

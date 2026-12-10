@@ -48,6 +48,46 @@ type Install struct {
 	// Certificates turns on wildcard certificates by DNS-01. Nil (the
 	// default) keeps one certificate per name by HTTP-01.
 	Certificates *Certificates `yaml:"certificates,omitempty"`
+	// CookieZone is the parent domain this server shares with others, such
+	// as example.com for acme.example.com, set with --cookie-zone. Traefik
+	// then drops cookies apps set for it. Empty (the default) means off.
+	CookieZone string `yaml:"cookieZone,omitempty"`
+}
+
+// CookieZoneOff is the --cookie-zone value that turns the cookie filter off.
+const CookieZoneOff = "none"
+
+// ipNameSuffixes are services whose names carry an IP address. Nobody here
+// owns their parent, so none can be a cookie zone.
+var ipNameSuffixes = []string{"sslip.io", "nip.io", "xip.io", "traefik.me", "localtest.me"}
+
+// ValidateCookieZone accepts zone as the cookie zone of a server named
+// domain: a domain of two labels or more that domain is strictly under,
+// and not a name that embeds an IP address.
+func ValidateCookieZone(zone, domain string) error {
+	if err := ValidateDomain(zone); err != nil {
+		return err
+	}
+	for _, s := range ipNameSuffixes {
+		if zone == s || strings.HasSuffix(zone, "."+s) {
+			return fmt.Errorf("%s names servers by their IP address, so it cannot be a cookie zone", zone)
+		}
+	}
+	if domain == "" {
+		return errors.New("a cookie zone needs a domain; a server in IP mode has none")
+	}
+	if !strings.HasSuffix(domain, "."+zone) {
+		return fmt.Errorf("the server's domain %s is not under %s; the cookie zone must be a parent of the domain, such as %s", domain, zone, parentOf(domain))
+	}
+	return nil
+}
+
+// parentOf is domain without its first label, for examples in messages.
+func parentOf(domain string) string {
+	if _, rest, ok := strings.Cut(domain, "."); ok && strings.Contains(rest, ".") {
+		return rest
+	}
+	return "example.com"
 }
 
 // Certificates is how the stack gets one wildcard certificate for its
@@ -503,9 +543,14 @@ func (in *Install) checkMode() error {
 				return fmt.Errorf("movingFrom: %v", err)
 			}
 		}
+		if in.CookieZone != "" {
+			if err := ValidateCookieZone(in.CookieZone, in.Domain); err != nil {
+				return fmt.Errorf("cookieZone: %v", err)
+			}
+		}
 	case ModeIP:
-		if in.Domain != "" || in.MovingFrom != "" {
-			return errors.New("mode: ip takes no domain")
+		if in.Domain != "" || in.MovingFrom != "" || in.CookieZone != "" {
+			return errors.New("mode: ip takes no domain and no cookie zone")
 		}
 		ip, err := ValidateIP(in.IP)
 		if err != nil {

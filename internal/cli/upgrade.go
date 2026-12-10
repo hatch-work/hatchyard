@@ -37,9 +37,14 @@ func runUpgrade(args []string, io IO) int {
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
+	cookieZoneF := fs.String("cookie-zone", "", cookieZoneUsage)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	zoneF := zoneFlag{value: *cookieZoneF, given: flagGiven(fs, "cookie-zone")}
+	if zoneF.given && len(pos) != 0 {
+		return fail2(io, "--cookie-zone is for the server's cookie filter: run hatchyard upgrade --cookie-zone <zone>|none without a tool name")
 	}
 	if dnsF.given() && len(pos) != 0 {
 		return fail2(io, "--dns-provider and --dns-token-file are for the stack's certificates: run hatchyard upgrade --dns-provider digitalocean --dns-token-file <file> without a tool name")
@@ -93,7 +98,7 @@ func runUpgrade(args []string, io IO) int {
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize})
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, zoneF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize})
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -316,7 +321,7 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, change policyChange) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, zoneF zoneFlag, change policyChange) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
@@ -345,6 +350,19 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 	} else if dns, err = loadDNSChallenge(certs); err != nil {
 		return fail(io, err)
+	}
+	// The cookie zone: the flag changes the saved one; without it the saved
+	// one stays, checked against the domain.
+	zone := env.cfg.CookieZone
+	switch {
+	case zoneF.given && zoneF.value != config.CookieZoneOff && ipMode:
+		return fail2(io, errCookieZoneInIPMode.Error())
+	case zoneF.given && zoneF.value != config.CookieZoneOff && !onK3s:
+		return fail2(io, errCookieZoneNeedsK3s.Error())
+	case !ipMode:
+		if zone, err = cookieZone(zoneF.value, zoneF.given, env.cfg.CookieZone, env.cfg.Domain); err != nil {
+			return fail2(io, err.Error())
+		}
 	}
 	switch {
 	case listen != "" && !ipMode:
@@ -446,6 +464,13 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 			log("Wildcard certificates are off: each name gets its own certificate again.")
 		}
 	}
+	if zone != env.cfg.CookieZone {
+		// Saved first too: a later upgrade turns the filter on, or off.
+		env.cfg.CookieZone = zone
+		if err := config.SaveInstall(env.dir, env.cfg); err != nil {
+			return fail(io, fmt.Errorf("%s Nothing was changed. Then run again.", sentence(err)))
+		}
+	}
 	switch {
 	case ipMode && onK3s:
 		// IP mode has no certificates, and ports 80 and 443 are the
@@ -456,7 +481,7 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 	case ipMode:
 	case onK3s:
-		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, cluster.CookieGuardFor(false, env.cfg.Domain, env.cfg.MovingFrom), log); err != nil {
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, log); err != nil {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}
@@ -486,6 +511,13 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		return fail(io, fmt.Errorf("%s The gateway was updated but does not answer yet. Wait a few minutes, then check with: hatchyard status", sentence(err)))
 	}
 	fmt.Fprintf(io.Stdout, "The gateway at %s is running %s.\n", url, image)
+	if onK3s && !ipMode {
+		// The cookie filter, once the gateway answers: that request through
+		// Traefik is the check that routing still works with it on.
+		if err := turnCookieGuard(ctx, installDeps.applyCookieGuard, installDeps.waitHealthy, kube, env.cfg.Email, dns, zone, env.cfg.Domain, env.cfg.MovingFrom, url, log); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway was updated. Fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+	}
 	if env.cfg.ListenPublicly() {
 		fmt.Fprintln(io.Stdout, publicWarning(env.cfg.IP))
 	}

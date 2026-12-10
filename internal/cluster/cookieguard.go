@@ -20,10 +20,12 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/cluster/cookieguard"
 )
@@ -42,40 +44,25 @@ const (
 	cookieGuardAnnotation = "hatchyard.dev/cookieguard"
 )
 
-// ipNameSuffixes are services whose names carry an IP address. A server
-// named under one has no parent domain of its own.
-var ipNameSuffixes = []string{"sslip.io", "nip.io", "xip.io", "traefik.me", "localtest.me"}
-
-// CookieGuard is what the cookie guard protects: the zone every workspace
-// shares and this server's own workspace domains.
+// CookieGuard is what the cookie guard protects: the zone this server
+// shares with others and this server's own domains.
 type CookieGuard struct {
 	Zone    string
 	Domains []string
 }
 
-// CookieGuardFor is the cookie guard for a server named domain (its
-// --domain), and movingFrom, its old name while a move is not finished. The
-// zone is domain's parent: acme.example.com gives example.com. It is nil,
-// so no guard, in IP mode, for a name of two labels (its parent is a
-// top-level domain, which browsers already refuse cookies for), and for a
-// name that embeds an IP address (sslip.io and the like), whose parent
-// nobody here owns.
-func CookieGuardFor(ipMode bool, domain, movingFrom string) *CookieGuard {
-	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	if ipMode || domain == "" {
-		return nil
-	}
-	for _, s := range ipNameSuffixes {
-		if domain == s || strings.HasSuffix(domain, "."+s) {
-			return nil
-		}
-	}
-	_, zone, ok := strings.Cut(domain, ".")
-	if !ok || !strings.Contains(zone, ".") {
+// CookieGuardFor is the cookie guard of a server named domain, with
+// movingFrom its old name while a move is not finished, and zone its
+// cookie zone (hatchyard.yaml's cookieZone, set with --cookie-zone). It is
+// nil, so no guard, when no zone is set: the filter is never inferred,
+// since a self-hoster may share cookies across their own domain on
+// purpose. The zone is checked when it is saved
+// (config.ValidateCookieZone).
+func CookieGuardFor(zone, domain, movingFrom string) *CookieGuard {
+	if zone == "" || domain == "" {
 		return nil
 	}
 	g := &CookieGuard{Zone: zone, Domains: []string{domain}}
-	movingFrom = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(movingFrom)), ".")
 	if movingFrom != "" && movingFrom != domain && strings.HasSuffix(movingFrom, "."+zone) {
 		g.Domains = append(g.Domains, movingFrom)
 	}
@@ -201,4 +188,194 @@ func (k *Kube) dropCookieGuard(ctx context.Context) error {
 		return fmt.Errorf("could not remove the Middleware %s/%s: %s", traefikNamespace, cookieGuardName, apiReason(err))
 	}
 	return nil
+}
+
+// runsCookieGuard reports whether live, Hatchyard's Traefik settings in the
+// cluster, already runs this version of the cookie guard.
+func runsCookieGuard(live *unstructured.Unstructured) bool {
+	if live == nil {
+		return false
+	}
+	vc, _, _ := unstructured.NestedString(live.Object, "spec", "valuesContent")
+	var v struct {
+		Deployment struct {
+			PodAnnotations map[string]string `json:"podAnnotations"`
+		} `json:"deployment"`
+	}
+	if vc == "" || sigsyaml.Unmarshal([]byte(vc), &v) != nil {
+		return false
+	}
+	return v.Deployment.PodAnnotations[cookieGuardAnnotation] == cookieguard.Hash()
+}
+
+// errCookieGuardOff is the start of the error when the cookie filter could
+// not be turned on and Traefik was put back.
+const errCookieGuardOff = "The cookie filter could not be turned on; Traefik is back as it was."
+
+// ApplyCookieGuard turns the cookie guard on (guard set) or off (guard nil)
+// in Traefik, keeping the settings ApplyTraefikACME(email, dns) gives.
+// Run it after ApplyTraefikACME, once the gateway answers.
+//
+// A middleware that fails to load on an entry point breaks every route on
+// it, so turning the guard on is checked: Traefik must restart and settle,
+// routes (a request to the gateway through Traefik) must answer, and
+// Traefik's log must show no error about the plugin or its middleware. If
+// any of that fails, Traefik gets its previous settings back, the guard's
+// ConfigMap and Middleware are removed, and the error says so. When this
+// version of the guard is already on, only the Middleware's settings are
+// applied (Traefik reads them without a restart), and nothing is checked.
+func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChallenge, guard *CookieGuard, routes func(context.Context) error, log func(string)) error {
+	if log == nil {
+		log = func(string) {}
+	}
+	data, err := TraefikACME(email, dns, guard)
+	if err != nil {
+		return err
+	}
+	if err := k.waitForKind(ctx, schema.GroupVersion{Group: "helm.cattle.io", Version: "v1"}, "HelmChartConfig", log); err != nil {
+		return err
+	}
+	obj := map[string]any{}
+	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
+		return fmt.Errorf("could not read the Traefik settings: %v", err)
+	}
+	u := &unstructured.Unstructured{Object: obj}
+	live := k.liveTraefikConfig(ctx, u)
+	if guard == nil {
+		if runsCookieGuard(live) && !sameValues(live, u) {
+			before := k.traefikGeneration(ctx)
+			if err := k.applySystemObject(ctx, u); err != nil {
+				return err
+			}
+			log("Turning the cookie filter off; waiting for Traefik to restart…")
+			if err := k.waitTraefikRollout(ctx, before); err != nil {
+				return err
+			}
+		}
+		return k.dropCookieGuard(ctx)
+	}
+	if err := k.applyCookieGuard(ctx, guard, log); err != nil {
+		return err
+	}
+	if sameValues(live, u) {
+		return nil
+	}
+	log("Turning on the cookie filter (cookies for " + guard.Zone + "); waiting for Traefik to restart…")
+	before := k.traefikGeneration(ctx)
+	err = k.applySystemObject(ctx, u)
+	if err == nil {
+		err = k.waitTraefikRollout(ctx, before)
+	}
+	if err == nil && routes != nil {
+		if rerr := routes(ctx); rerr != nil {
+			err = fmt.Errorf("Traefik did not route requests with the filter on: %s", guardSentence(rerr))
+		}
+	}
+	if err == nil {
+		err = k.cookieGuardLogErrors(ctx)
+	}
+	if err == nil {
+		log("The cookie filter is on: Traefik drops cookies apps set for " + guard.Zone + ".")
+		return nil
+	}
+	log("The cookie filter did not work (" + guardSentence(err) + "); putting Traefik back as it was…")
+	if uerr := k.undoCookieGuard(ctx, u, live, email, dns); uerr != nil {
+		return fmt.Errorf("The cookie filter could not be turned on (%s), and putting Traefik back failed too: %s Check Traefik with: kubectl -n kube-system get pods, and its log with: kubectl -n kube-system logs deployment/traefik", guardSentence(err), guardSentence(uerr))
+	}
+	return fmt.Errorf("%s %s", errCookieGuardOff, guardSentence(err))
+}
+
+// undoCookieGuard gives Traefik back the settings live had (or, with none,
+// ApplyTraefikACME's without the guard), waits for it, then removes the
+// guard's ConfigMap and Middleware.
+func (k *Kube) undoCookieGuard(ctx context.Context, applied, live *unstructured.Unstructured, email string, dns *DNSChallenge) error {
+	prev, _, _ := unstructured.NestedString(func() map[string]any {
+		if live == nil {
+			return nil
+		}
+		return live.Object
+	}(), "spec", "valuesContent")
+	if prev == "" {
+		data, err := TraefikACME(email, dns, nil)
+		if err != nil {
+			return err
+		}
+		obj := map[string]any{}
+		if err := sigsyaml.Unmarshal(data, &obj); err != nil {
+			return err
+		}
+		prev, _, _ = unstructured.NestedString(obj, "spec", "valuesContent")
+	}
+	back := applied.DeepCopy()
+	if err := unstructured.SetNestedField(back.Object, prev, "spec", "valuesContent"); err != nil {
+		return err
+	}
+	before := k.traefikGeneration(ctx)
+	if err := k.applySystemObject(ctx, back); err != nil {
+		return err
+	}
+	if err := k.waitTraefikRollout(ctx, before); err != nil {
+		return err
+	}
+	return k.dropCookieGuard(ctx)
+}
+
+// traefikPodSelector picks the Traefik pods of k3s's chart.
+const traefikPodSelector = "app.kubernetes.io/name=traefik"
+
+// cookieGuardLogErrors reads the log of each running Traefik pod and
+// returns an error naming the first line that reports a problem with the
+// plugin or its middleware. A log it cannot read is an error too: the
+// filter stays on only when the log shows it loaded.
+func (k *Kube) cookieGuardLogErrors(ctx context.Context) error {
+	pods, err := k.typed.CoreV1().Pods(traefikNamespace).List(ctx, metav1.ListOptions{LabelSelector: traefikPodSelector})
+	if err != nil {
+		return fmt.Errorf("could not list Traefik's pods to read its log: %s", apiReason(err))
+	}
+	read := 0
+	for _, p := range pods.Items {
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		tail := int64(2000)
+		b, err := k.typed.CoreV1().Pods(traefikNamespace).GetLogs(p.Name, &corev1.PodLogOptions{TailLines: &tail}).DoRaw(ctx)
+		if err != nil {
+			return fmt.Errorf("could not read the log of Traefik's pod %s: %s", p.Name, apiReason(err))
+		}
+		read++
+		if line := cookieGuardLogError(string(b)); line != "" {
+			return fmt.Errorf("Traefik's log reports: %s", line)
+		}
+	}
+	if read == 0 {
+		return errors.New("no running Traefik pod was found to read its log")
+	}
+	return nil
+}
+
+// cookieGuardLogError is the first line of a Traefik log that reports a
+// plugin failure, or an error that names the cookie guard; "" for none.
+func cookieGuardLogError(log string) string {
+	for _, line := range strings.Split(log, "\n") {
+		l := strings.ToLower(line)
+		bad := strings.Contains(l, "plugins are disabled") ||
+			(strings.Contains(l, cookieGuardName) && (strings.Contains(line, " ERR ") || strings.Contains(l, "error")))
+		if bad {
+			line = strings.TrimSpace(line)
+			if len(line) > 300 {
+				line = line[:300] + "…"
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+// guardSentence is err's message as a sentence ending in a full stop.
+func guardSentence(err error) string {
+	s := strings.TrimSpace(err.Error())
+	if s != "" && !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "…") {
+		s += "."
+	}
+	return s
 }
