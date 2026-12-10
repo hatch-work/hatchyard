@@ -76,10 +76,22 @@ func TestCSSHasV4Rules(t *testing.T) {
 		".fresh {", ".flash {", "@keyframes flash",
 		"::selection", "scrollbar-color", "font-variant-numeric: tabular-nums",
 		"@media (min-width: 1200px)",
+		".v4cols {",
 	} {
 		if !strings.Contains(css, rule) {
 			t.Errorf("app.css lacks %q", rule)
 		}
+	}
+	// The old two-column rule stays as it was for the pages that use it, and
+	// the lift is limited to page actions.
+	if !strings.Contains(css, ".cols { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }") {
+		t.Error(".cols changed: it must keep its old layout until its pages are rewritten")
+	}
+	if strings.Contains(css, "button:hover, button:focus-visible { transform") {
+		t.Error("the lift applies to every button")
+	}
+	if !strings.Contains(css, ".btn:not(.btn-sm):not(.btn-ghost):not(.btn-danger-ghost):hover") {
+		t.Error("the lift is not limited to page-action buttons")
 	}
 	// Reduced motion, over every such block: the ring is dashed and nothing
 	// lifts or animates.
