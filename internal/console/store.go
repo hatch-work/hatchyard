@@ -611,6 +611,16 @@ ALTER TABLE stack_apps ADD COLUMN recipe TEXT NOT NULL DEFAULT '';
 -- the owner sets it here.
 ALTER TABLE teams ADD COLUMN plan TEXT NOT NULL DEFAULT 'standard' CHECK (plan IN ('standard', 'enterprise'));
 `,
+	`
+-- The OpenID provider's signing keys (oauth_keys.go, package oidckeys). The
+-- private half is sealed under the master key. A pruned key keeps its row
+-- with empty key columns (a tombstone), so a stale process cannot write it
+-- back. Times are fixed-width UTC text to the microsecond; NULL is unset.
+CREATE TABLE oauth_keys (kid TEXT PRIMARY KEY,
+  sealed_private BLOB NOT NULL DEFAULT x'',
+  public_jwk TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, activated_at TEXT, retired_at TEXT, unpublish_at TEXT);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

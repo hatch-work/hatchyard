@@ -31,6 +31,9 @@ import (
 //   - operator keys: every value posted in a key field or sent as
 //     operator_key to /api/register, and every sealed key in the installs
 //     table in any common encoding, and the overview's sealed read-only keys
+//   - the OpenID provider's signing keys: every sealed_private in oauth_keys,
+//     in any common encoding (the private half never leaves the table), and
+//     any JWK private member ("d") anywhere
 //   - registration tokens: every token sent to /api/register, and by hash
 //     every token_hash in the orders table, so a token is caught even if it
 //     only ever travelled in a droplet's user data
@@ -340,8 +343,9 @@ func (sc *scanner) noteStore(s *Server) {
 		}
 		rows.Close()
 	}
-	// The overview's sealed read-only keys.
-	for _, q := range []string{`SELECT sealed_key FROM overview_keys`, `SELECT sealed_op FROM overview_revokes`} {
+	// The overview's sealed read-only keys, and the OpenID provider's
+	// sealed signing keys.
+	for _, q := range []string{`SELECT sealed_key FROM overview_keys`, `SELECT sealed_op FROM overview_revokes`, `SELECT sealed_private FROM oauth_keys`} {
 		rows, err := db.Query(q)
 		if err != nil {
 			continue
@@ -398,6 +402,10 @@ func (sc *scanner) noteStore(s *Server) {
 // tokenRun is what tokenRuns finds; TestTokenRunsMatchesRegexp holds them
 // together.
 var tokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{43,}`)
+
+// privateJWK is a JWK's private member: a P-256 key's "d" is 43 base64url
+// characters.
+var privateJWK = regexp.MustCompile(`"d"\s*:\s*"[A-Za-z0-9_-]{40,}"`)
 
 // keyCreatePath is the one route whose response may show a new client key.
 var keyCreatePath = regexp.MustCompile(`^/installs/[0-9a-f]{32}/keys$`)
@@ -458,6 +466,9 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	sc.sessionIdx.sync(sc.sessionIDs)
 	if sc.sessionIdx.containsAny(text, 0) {
 		add("a session id")
+	}
+	if privateJWK.MatchString(text) {
+		add("a private signing key")
 	}
 	if !ipShownPath.MatchString(path) && !(openRoute.MatchString(path) && status == http.StatusFound && len(body) == 0) && !strings.HasPrefix(path, "/api/") {
 		shown := techDetails.ReplaceAllString(text, "")
@@ -560,6 +571,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"client key again", "GET", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 1},
 		{"registration token", "GET", "/servers/0123456789abcdef0123456789abcdef", "TOKEN='" + regTok + "'", 1},
 		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
+		{"private JWK", "GET", "/api/oauth/jwks", `{"keys":[{"kty":"EC","d": "` + strings.Repeat("A", 43) + `"}]}`, 1},
 		{"credential value", "GET", "/credentials", "<td>sk-ant-scanner-self-test</td>", 1},
 		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
 		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},

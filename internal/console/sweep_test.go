@@ -242,6 +242,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /.well-known/security.txt":            http.StatusOK,
 		"GET /abuse":                               http.StatusOK,
 		"GET /install.sh":                          http.StatusOK,
+		// The OpenID provider's public documents.
+		"GET /.well-known/openid-configuration": http.StatusOK,
+		"GET /api/oauth/jwks":                   http.StatusOK,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -260,6 +263,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
 		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
 		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /abuse": true, "GET /install.sh": true,
+		"GET /.well-known/openid-configuration": true, "GET /api/oauth/jwks": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 

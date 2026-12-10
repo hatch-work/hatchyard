@@ -152,13 +152,19 @@ func envCount(name string, def, max int) (int, error) {
 // runConsoleContext is console with a caller-controlled lifetime (tests).
 // Configuration comes from the environment, so a container host can set it.
 func runConsoleContext(ctx context.Context, args []string, io IO) int {
+	if len(args) > 0 && args[0] == "oidc" {
+		return runConsoleOIDC(ctx, args[1:], io)
+	}
 	logger, shutdown := obs.Setup(obs.OptionsFromEnv("console", Version, io.Stderr))
 	defer shutdown()
 	fs := newFlagSet("console", io)
 	fs.Usage = func() {
 		fmt.Fprint(io.Stderr, `Usage: hatchyard console
+       hatchyard console oidc rotate --now
 
-Runs the hosted web console. It is configured by environment variables:
+Runs the hosted web console. "console oidc rotate --now" replaces the key the
+console signs app sign-ins with, at once (see "hatchyard console oidc").
+The console is configured by environment variables:
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address (required)
   HATCHYARD_CONSOLE_LISTEN             address to listen on (default :8080; PORT wins)
   HATCHYARD_CONSOLE_DB                 SQLite file (default /var/lib/hatchyard/console.db)
@@ -303,12 +309,23 @@ Runs the hosted web console. It is configured by environment variables:
 	}
 }
 
+// pruneSessions is the console's housekeeping loop. Every minute it reloads
+// the sign-in keys, so a rotate --now from the command line reaches the
+// running console; at start and every hour it removes expired sessions and
+// runs the key sweep (rotation, then pruning).
 func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
-	t := time.NewTicker(time.Hour)
+	const hourly = 60 // minutes
+	t := time.NewTicker(time.Minute)
 	defer t.Stop()
-	for {
-		if err := srv.PruneSessions(); err != nil {
-			fmt.Fprintln(io.Stderr, "hatchyard console: expired sessions could not be removed: "+err.Error())
+	for tick := 0; ; tick++ {
+		srv.ReloadSigningKeys(ctx)
+		if tick%hourly == 0 {
+			if err := srv.PruneSessions(); err != nil {
+				fmt.Fprintln(io.Stderr, "hatchyard console: expired sessions could not be removed: "+err.Error())
+			}
+			if err := srv.RotateSigningKeys(ctx); err != nil {
+				fmt.Fprintln(io.Stderr, "hatchyard console: "+err.Error())
+			}
 		}
 		select {
 		case <-ctx.Done():

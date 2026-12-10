@@ -29,6 +29,8 @@ import (
 	"github.com/hatch-work/hatchyard/internal/catalog"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/oidc"
+	"github.com/hatch-work/hatchyard/internal/oidckeys"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
@@ -323,6 +325,15 @@ type Server struct {
 	// finds one by entryKey (entries.go).
 	shipped    []catalog.Entry
 	entryIndex map[string]int
+
+	// The OpenID provider (oauth_keys.go). keys are its signing keys;
+	// keysState is the last reload problem logged ("" for none), so a
+	// failing reload is logged once, not every minute; keysMu guards it.
+	// discoveryDoc is /.well-known/openid-configuration, made once.
+	keys         *oidckeys.Keys
+	keysMu       sync.Mutex
+	keysState    string
+	discoveryDoc []byte
 }
 
 // New checks the configuration and builds the server.
@@ -437,6 +448,15 @@ func New(cfg Config) (*Server, error) {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.discoveryDoc, err = oidc.DiscoveryDoc(s.publicURL); err != nil {
+		return nil, err
+	}
+	if err := s.loadSigningKeys(context.Background()); err != nil {
+		return nil, err
+	}
+	if err := s.RotateSigningKeys(context.Background()); err != nil {
+		return nil, err
 	}
 	types, err := credtypes.Builtin()
 	if err != nil {
@@ -672,6 +692,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /robots.txt", s.robots)
 	handle("GET /.well-known/security.txt", s.securityTxt)
 	handle("GET /abuse", s.abusePage)
+	// The OpenID provider's public documents: no session, cached an hour.
+	handle("GET /.well-known/openid-configuration", s.discovery)
+	handle("GET /api/oauth/jwks", s.jwksHandler)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
