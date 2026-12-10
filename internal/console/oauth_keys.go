@@ -234,12 +234,40 @@ func (s *Server) loadSigningKeys(ctx context.Context) error {
 	return nil
 }
 
+// keySweepTimeout bounds one key sweep. A sweep that runs out of time
+// changes nothing it had not committed, and runs again in the next hourly
+// sweep.
+const keySweepTimeout = 30 * time.Second
+
 // RotateSigningKeys is the hourly key sweep: it makes the next key a day
 // before it is due, lets it sign once it has been published for a day,
 // then prunes keys no longer needed. Losing a race with another process
 // (rotate --now on the command line) is not an error: it reloads and tries
 // again.
+//
+// Lock order. The store has one database connection. A token exchange or
+// refresh holds it for its transaction and, inside it, signs the ID token,
+// which takes the signing keys' lock (oidckeys' k.mu) for reading. A key
+// save does the reverse: oidckeys holds k.mu while it writes the table,
+// which waits for the connection. Run at the same moment, each would wait
+// for the other for ever, and every request after them would queue behind
+// the connection. So both take s.keyOps first: token answers shared
+// (tokenEndpoint's codeGrant and refreshGrant, before they touch the
+// store), this sweep alone. The order is then always keyOps, connection,
+// k.mu, on both sides. A lock around the whole sweep, rather than signing
+// outside the transaction, keeps the rule that a signing failure stores
+// nothing, and needs no change in oidckeys. ReloadSigningKeys needs no
+// keyOps: it reads the table before it takes k.mu and holds no connection
+// while it has it. The timeout is a backstop, so a sweep can never wait
+// for the connection for ever.
 func (s *Server) RotateSigningKeys(ctx context.Context) error {
+	if s.keySweepStarted != nil {
+		s.keySweepStarted()
+	}
+	ctx, cancel := context.WithTimeout(ctx, keySweepTimeout)
+	defer cancel()
+	s.keyOps.Lock()
+	defer s.keyOps.Unlock()
 	_, err := s.keys.RotateIfDue(ctx)
 	if errors.Is(err, oidckeys.ErrStaleUpdate) {
 		if err = s.keys.Reload(ctx); err == nil {
@@ -253,6 +281,15 @@ func (s *Server) RotateSigningKeys(ctx context.Context) error {
 		return fmt.Errorf("old sign-in keys could not be pruned: %w", err)
 	}
 	return nil
+}
+
+// SweepSigningKeys is the hourly key sweep as the console's housekeeping
+// runs it: a failure is logged at Error, so it reaches Health and Sentry.
+func (s *Server) SweepSigningKeys(ctx context.Context) {
+	if err := s.RotateSigningKeys(ctx); err != nil {
+		s.log.ErrorContext(ctx, "the hourly sign-in key check failed; the console keeps signing with the current key and tries again in an hour",
+			"err", err)
+	}
 }
 
 // ReloadSigningKeys runs every minute, so a rotate --now from the command

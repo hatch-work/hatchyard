@@ -3,6 +3,8 @@ package console
 import (
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -267,12 +269,19 @@ type refreshResult struct {
 // Otherwise the token is marked used and replaced by nt's refresh token,
 // keeps sealedPair (the new pair, sealed by the caller) for graceWindow,
 // the predecessor's sealed pair is cleared (the token it named is now
-// used), and the new refresh and access tokens are stored. On both answers
+// used), and the new refresh and access tokens are stored.
+//
+// askedScope, when not "", is the scope the client asked for, as
+// grantedScope gives it: it must lie within the grant's scope, and the
+// answer (View.Grant.Scope, the access token's row, the ID token) then
+// carries only it; the grant keeps its own. A broader one is
+// errScopeNotGranted, checked after reuse is caught and before anything
+// is written, so it changes nothing. On both answers
 // the ID token is signed by sign before anything is committed, so a signing
 // error changes nothing and the client may simply try again. Every denial
 // is a grantDenied; a store or signing error is returned as it is, and is a
 // refusal too.
-func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair []byte, sign signer, now time.Time) (refreshResult, error) {
+func (s *Store) RefreshGrant(refreshHash, clientID, askedScope string, nt issued, sealedPair []byte, sign signer, now time.Time) (refreshResult, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return refreshResult{}, err
@@ -334,6 +343,9 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 		if !now.Before(g.CreatedAt.Add(grantMax)) {
 			return deny("age")
 		}
+		if !narrowScope(g, askedScope) {
+			return refreshResult{}, errScopeNotGranted
+		}
 		a, m, err := liveMember(tx, g.AccountID, now)
 		var d grantDenied
 		if errors.As(err, &d) {
@@ -365,6 +377,9 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 	}
 	v.Account, v.Member = a, m
 	v.AccessExpires = accessExpires(*g, m, now)
+	if !narrowScope(g, askedScope) {
+		return refreshResult{}, errScopeNotGranted
+	}
 	res, err := tx.Exec(`UPDATE oauth_refresh_tokens SET used_at = ?, replaced_by = ?, grace_sealed = ?, grace_until = ?
 		WHERE token_hash = ? AND used_at IS NULL`, ts(now), nt.RefreshHash, sealedPair, ts(now.Add(graceWindow)), refreshHash)
 	if err != nil {
@@ -401,6 +416,26 @@ func (s *Store) RefreshGrant(refreshHash, clientID string, nt issued, sealedPair
 		return refreshResult{}, err
 	}
 	return refreshResult{View: v}, nil
+}
+
+// errScopeNotGranted is a refresh that asked for a scope its grant does
+// not hold.
+var errScopeNotGranted = errors.New("the refresh asked for a scope its grant does not hold")
+
+// narrowScope limits g's scope to asked ("" for no change) and reports
+// whether asked lies within it. Both are space-separated sets.
+func narrowScope(g *grant, asked string) bool {
+	if asked == "" {
+		return true
+	}
+	held := strings.Fields(g.Scope)
+	for _, sc := range strings.Fields(asked) {
+		if !slices.Contains(held, sc) {
+			return false
+		}
+	}
+	g.Scope = asked
+	return true
 }
 
 // revokeAccountGrants revokes, inside tx, every grant of accountID and

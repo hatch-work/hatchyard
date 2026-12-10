@@ -199,10 +199,18 @@ func cleanPersonName(in string) (string, bool) {
 	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxName {
 		return "", false
 	}
-	if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) }) >= 0 {
+	if hasHiddenChar(name) {
 		return "", false
 	}
 	return name, true
+}
+
+// hasHiddenChar says whether s holds a control character, or an invisible
+// or direction-changing format character or a line or paragraph separator
+// (Unicode categories Cf, Zl and Zp): characters that make a name show as
+// something other than what it is.
+func hasHiddenChar(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) }) >= 0
 }
 
 // teamNameProblem is what is wrong with a new team's name, or "".
@@ -212,7 +220,7 @@ func teamNameProblem(name string) string {
 		return "Enter your team's name."
 	case utf8.RuneCountInString(name) > maxTeamName:
 		return "Keep your team's name to 100 characters or fewer."
-	case strings.IndexFunc(name, unicode.IsControl) >= 0 || !utf8.ValidString(name):
+	case hasHiddenChar(name) || !utf8.ValidString(name):
 		return "Your team's name can only hold letters, numbers, spaces and punctuation."
 	}
 	return ""

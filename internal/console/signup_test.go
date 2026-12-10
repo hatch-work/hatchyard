@@ -294,6 +294,21 @@ func TestSignUpNeedsTeamNameForSiteInvite(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("long name: %d", rec.Code)
 	}
+	// Hidden and direction-changing characters, as for a person's name
+	// (review Task 8 M3).
+	const hidden = "Your team's name can only hold letters, numbers, spaces and punctuation."
+	rec = b.do("POST", "/signup", signUpForm(tok, inv, func(f url.Values) { f.Set("team_name", "Example\u202eBakery") }))
+	if rec.Code != http.StatusBadRequest || errorText(rec) != hidden {
+		t.Errorf("right-to-left override: %d %q", rec.Code, errorText(rec))
+	}
+	for _, name := range []string{"Example\u202eBakery", "Example\u2028Bakery", "Example\u2029Bakery", "Example\u200bBakery"} {
+		if got := teamNameProblem(name); got != hidden {
+			t.Errorf("teamNameProblem(%q) = %q", name, got)
+		}
+	}
+	if got := teamNameProblem("Zoë's Bakery"); got != "" {
+		t.Errorf("a plain name: %q", got)
+	}
 	if e.inviteUsed(inv) {
 		t.Error("the invite was used")
 	}

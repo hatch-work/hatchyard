@@ -347,6 +347,13 @@ type Server struct {
 	keysMu       sync.Mutex
 	keysState    string
 	discoveryDoc []byte
+	// keyOps orders the two things that need both the database connection
+	// and the signing keys' lock (oauth_keys.go, RotateSigningKeys): token
+	// answers hold it shared, the key sweep alone.
+	keyOps sync.RWMutex
+	// keySweepStarted, set only by tests, is called when RotateSigningKeys
+	// starts, before it waits for keyOps. No flag or variable sets it.
+	keySweepStarted func()
 
 	// The sign-in clients (oauth_clients.go). devClients accepts clients
 	// registered with --dev; clientFails counts wrong client secrets per

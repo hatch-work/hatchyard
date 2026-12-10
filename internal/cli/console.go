@@ -382,9 +382,7 @@ func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
 			if err := srv.PruneSessions(); err != nil {
 				fmt.Fprintln(io.Stderr, "hatchyard console: expired sessions could not be removed: "+err.Error())
 			}
-			if err := srv.RotateSigningKeys(ctx); err != nil {
-				fmt.Fprintln(io.Stderr, "hatchyard console: "+err.Error())
-			}
+			srv.SweepSigningKeys(ctx)
 		}
 		select {
 		case <-ctx.Done():

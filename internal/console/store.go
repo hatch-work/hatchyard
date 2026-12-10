@@ -706,6 +706,14 @@ CREATE TABLE password_resets (
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
 CREATE INDEX password_resets_account ON password_resets(account_id);
 `,
+	`
+-- The app sign-in prunes (oauth_requests.go, oauth_grants.go) find expired
+-- requests (every minute) and expired access tokens, and a client's grants
+-- when it is turned off, without reading every row.
+CREATE INDEX oauth_requests_expires ON oauth_requests(expires_at);
+CREATE INDEX oauth_access_expires ON oauth_access_tokens(expires_at);
+CREATE INDEX oauth_grants_client ON oauth_grants(client_id);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

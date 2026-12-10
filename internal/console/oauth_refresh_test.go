@@ -368,8 +368,10 @@ func TestRefreshNeedsItsParameters(t *testing.T) {
 	twice.Add("refresh_token", rt)
 	wantOAuthError(t, "twice", e.postToken(twice, "hatch", e.secret), http.StatusBadRequest, "invalid_request")
 	scoped := refreshForm(rt)
-	scoped.Set("scope", "openid")
-	wantOAuthError(t, "scope", e.postToken(scoped, "hatch", e.secret), http.StatusBadRequest, "invalid_scope")
+	scoped.Set("scope", "openid offline_access")
+	wantOAuthError(t, "unknown scope", e.postToken(scoped, "hatch", e.secret), http.StatusBadRequest, "invalid_scope")
+	scoped.Add("scope", "openid")
+	wantOAuthError(t, "scope twice", e.postToken(scoped, "hatch", e.secret), http.StatusBadRequest, "invalid_request")
 	e.wantRefused("unknown", "hyr_"+strings.Repeat("x", 43))
 	// None of that used the token.
 	e.refresh(rt)
@@ -615,4 +617,145 @@ func TestConcurrentRefreshesGetOnePair(t *testing.T) {
 		t.Fatalf("revoked %v, %d refresh rows", e.grantRevoked(t), e.count("oauth_refresh_tokens"))
 	}
 	e.refresh(a.RefreshToken)
+}
+
+// A refresh and a key sweep that saves a key, run at the same moment, both
+// finish (final review C1). The sweep starts while the refresh holds the
+// database connection inside its transaction, just before it signs. In the
+// old lock order the sweep then took the keys' lock and waited for the
+// connection while the refresh waited for the keys' lock, for ever.
+func TestRefreshAndKeyRotationDoNotDeadlock(t *testing.T) {
+	e := newTokenEnv(t)
+	rt := e.signInTokens().RefreshToken
+	e.clock.Advance(29 * 24 * time.Hour) // the sweep now saves a pending key
+	kidsBefore := len(jwksKids(t, e.srv.keys.JWKS()))
+	started := make(chan struct{})
+	e.srv.keySweepStarted = func() { close(started) }
+	rotated := make(chan error, 1)
+	var once sync.Once
+	e.srv.signIDFails = func() error {
+		once.Do(func() {
+			go func() { rotated <- e.srv.RotateSigningKeys(context.Background()) }()
+			<-started
+			// Time for a sweep that did not wait for keyOps to take the
+			// keys' lock and reach the connection, as the old order did.
+			time.Sleep(100 * time.Millisecond)
+		})
+		return nil
+	}
+	refreshed := make(chan *httptest.ResponseRecorder, 1)
+	go func() { refreshed <- e.postToken(refreshForm(rt), "hatch", e.secret) }()
+	deadline := time.After(10 * time.Second)
+	var rec *httptest.ResponseRecorder
+	for range 2 {
+		select {
+		case rec = <-refreshed:
+		case err := <-rotated:
+			if err != nil {
+				t.Fatalf("the key sweep: %v", err)
+			}
+		case <-deadline:
+			t.Fatal("a refresh and a key sweep run at the same moment did not finish")
+		}
+	}
+	mustTokens(t, rec)
+	if kids := jwksKids(t, e.srv.keys.JWKS()); len(kids) != kidsBefore+1 {
+		t.Fatalf("JWKS %v after the sweep, want a pending key added to %d", kids, kidsBefore)
+	}
+}
+
+// refreshScoped refreshes rt as hatch asking for scope.
+func (e *tokenEnv) refreshScoped(rt, scope string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	f := refreshForm(rt)
+	f.Set("scope", scope)
+	return e.postToken(f, "hatch", e.secret)
+}
+
+// A refresh may ask again for its grant's scope, or a narrower one, in
+// any order and spacing (RFC 6749 §6, final review Minor 1); the narrower
+// one limits only that answer. A broader one, or one without openid, is
+// invalid_scope and uses nothing.
+func TestRefreshScope(t *testing.T) {
+	e := newTokenEnv(t)
+	const full = "openid email profile hatchyard:team"
+	tb := e.signInTokens()
+
+	// Equal, out of order, with a repeat and extra spaces.
+	same := mustTokens(t, e.refreshScoped(tb.RefreshToken, "  hatchyard:team openid   profile email email "))
+	if same.Scope != full {
+		t.Fatalf("equal scope answered %q", same.Scope)
+	}
+	if c := e.idClaims(same.IDToken); c["email"] == nil || c["name"] == nil || c["team_id"] == nil {
+		t.Fatalf("equal scope: ID token claims %v", c)
+	}
+
+	// Narrower: only email, in the answer, the ID token, the access token.
+	narrow := mustTokens(t, e.refreshScoped(same.RefreshToken, "email openid"))
+	if narrow.Scope != "openid email" {
+		t.Fatalf("narrower scope answered %q", narrow.Scope)
+	}
+	c := e.idClaims(narrow.IDToken)
+	if c["email"] == nil || c["name"] != nil || c["team_id"] != nil {
+		t.Fatalf("narrower scope: ID token claims %v", c)
+	}
+	var stored string
+	if err := e.store.db.QueryRow(`SELECT scope FROM oauth_access_tokens WHERE token_hash = ?`, hashToken(narrow.AccessToken)).Scan(&stored); err != nil || stored != "openid email" {
+		t.Fatalf("narrower access token stored with scope %q (%v)", stored, err)
+	}
+	if u := e.userinfo(narrow.AccessToken); u["email"] == nil || u["name"] != nil || u["team_id"] != nil {
+		t.Fatalf("narrower access token: userinfo %v", u)
+	}
+	// A repeat inside the grace window asking something else changes nothing.
+	wantOAuthError(t, "repeat with another scope", e.postToken(refreshForm(same.RefreshToken), "hatch", e.secret), http.StatusBadRequest, "invalid_scope")
+	if again := mustTokens(t, e.refreshScoped(same.RefreshToken, "openid email")); again.RefreshToken != narrow.RefreshToken {
+		t.Fatal("the grace repeat did not give the first pair")
+	}
+
+	// Absent: the grant still holds its whole scope.
+	if absent := e.refresh(narrow.RefreshToken); absent.Scope != full {
+		t.Fatalf("no scope after a narrower refresh answered %q", absent.Scope)
+	}
+
+	// Broader than the grant, or without openid: refused, token unused.
+	small := mustTokens(t, e.postToken(codeForm(e.mustCode(e.b, func(q url.Values) { q.Set("scope", "openid email") }).Get("code")), "hatch", e.secret))
+	for name, sc := range map[string]string{"broader": "openid email profile", "no openid": "email", "empty": ""} {
+		wantOAuthError(t, name, e.refreshScoped(small.RefreshToken, sc), http.StatusBadRequest, "invalid_scope")
+	}
+	if e.refreshRow(small.RefreshToken).used.Valid || e.grantRevoked(t) {
+		t.Fatal("a refused scope used the refresh token or revoked a grant")
+	}
+	if got := e.refresh(small.RefreshToken); got.Scope != "openid email" {
+		t.Fatalf("absent scope answered %q", got.Scope)
+	}
+}
+
+// The prunes the final review named (Minor 4) use an index, not a scan of
+// the whole table.
+func TestOAuthPrunesUseIndexes(t *testing.T) {
+	e := newEnv(t, "")
+	for q, index := range map[string]string{
+		`DELETE FROM oauth_requests WHERE expires_at <= '2026-12-10'`:                                               "oauth_requests_expires",
+		`DELETE FROM oauth_access_tokens WHERE expires_at <= '2026-12-10'`:                                          "oauth_access_expires",
+		`UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, '2026-12-10') WHERE client_id = 'hatch'`:         "oauth_grants_client",
+		`DELETE FROM oauth_access_tokens WHERE grant_id IN (SELECT id FROM oauth_grants WHERE client_id = 'hatch')`: "oauth_grants_client",
+	} {
+		rows, err := e.store.db.Query(`EXPLAIN QUERY PLAN ` + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		if !strings.Contains(strings.Join(plan, "; "), index) {
+			t.Errorf("%s: plan %q does not use %s", q, plan, index)
+		}
+	}
 }

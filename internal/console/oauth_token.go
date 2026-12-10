@@ -113,12 +113,16 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 	}
 	access, refresh := newToken(accessPrefix), newToken(refreshPrefix)
 	now := s.now()
-	v, err := s.store.ExchangeCode(hashToken(code), client.ID, redirect,
-		func(challenge string) bool { return oidc.VerifyPKCE(verifier, challenge) },
-		issued{AccessHash: hashToken(access), RefreshHash: hashToken(refresh)},
-		func(v grantView) (string, error) {
-			return s.idToken(v.Grant, v.Account, v.Member, client.ID, v.Nonce, now)
-		}, now)
+	// keyOps before the store: the exchange signs inside its transaction
+	// (lock order, RotateSigningKeys).
+	v, err := withKeyOps(s, func() (grantView, error) {
+		return s.store.ExchangeCode(hashToken(code), client.ID, redirect,
+			func(challenge string) bool { return oidc.VerifyPKCE(verifier, challenge) },
+			issued{AccessHash: hashToken(access), RefreshHash: hashToken(refresh)},
+			func(v grantView) (string, error) {
+				return s.idToken(v.Grant, v.Account, v.Member, client.ID, v.Nonce, now)
+			}, now)
+	})
 	var denied grantDenied
 	if errors.As(err, &denied) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant")
@@ -138,6 +142,14 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 	})
 }
 
+// withKeyOps runs f, a store call that signs an ID token inside its
+// transaction, holding s.keyOps shared (lock order, RotateSigningKeys).
+func withKeyOps[T any](s *Server, f func() (T, error)) (T, error) {
+	s.keyOps.RLock()
+	defer s.keyOps.RUnlock()
+	return f()
+}
+
 // tokenFailed answers a store or signing error: 503 while the signing key
 // is being replaced, else 500. Nothing was stored, so nothing is revoked
 // and the client may try again.
@@ -154,32 +166,52 @@ func (s *Server) tokenFailed(w http.ResponseWriter, r *http.Request, what string
 // refreshGrant is grant_type=refresh_token (spec §4.5): a new access
 // token, a new refresh token and a new ID token with the claims as they
 // are now. Inside the grace window a repeat gets the first answer's pair.
-// The scope cannot change on a refresh, so a scope parameter is refused.
+//
+// A scope parameter may name the grant's scope again or a narrower one
+// (RFC 6749 §6), in any order and with any spacing; the new access token
+// and ID token then carry only that scope, while the grant keeps its own
+// for later refreshes. A scope the grant does not hold is invalid_scope,
+// and so is one without openid, since every answer carries an ID token.
 func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request, client OAuthClient, form url.Values) {
 	presented, ok := oneParam(form, "refresh_token")
 	if !ok || presented == "" {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	asked := "" // the grant's own scope
 	if form.Has("scope") {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope")
-		return
+		raw, ok := oneParam(form, "scope")
+		if !ok {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		if asked, ok = grantedScope(raw); !ok {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_scope")
+			return
+		}
 	}
 	now := s.now()
 	oldHash := hashToken(presented)
-	pair := tokenPair{Access: newToken(accessPrefix), Refresh: newToken(refreshPrefix), AccessExpires: now.Add(accessLife)}
+	pair := tokenPair{Access: newToken(accessPrefix), Refresh: newToken(refreshPrefix), AccessExpires: now.Add(accessLife), Scope: asked}
 	sealed, err := s.sealPair(oldHash, pair)
 	if err != nil {
 		s.tokenFailed(w, r, "a refresh could not be answered", err)
 		return
 	}
-	res, err := s.store.RefreshGrant(oldHash, client.ID, issued{AccessHash: hashToken(pair.Access), RefreshHash: hashToken(pair.Refresh)}, sealed,
-		func(v grantView) (string, error) {
-			return s.idToken(v.Grant, v.Account, v.Member, client.ID, "", now)
-		}, now)
+	// keyOps before the store, as in codeGrant.
+	res, err := withKeyOps(s, func() (refreshResult, error) {
+		return s.store.RefreshGrant(oldHash, client.ID, asked, issued{AccessHash: hashToken(pair.Access), RefreshHash: hashToken(pair.Refresh)}, sealed,
+			func(v grantView) (string, error) {
+				return s.idToken(v.Grant, v.Account, v.Member, client.ID, "", now)
+			}, now)
+	})
 	var denied grantDenied
 	if errors.As(err, &denied) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant")
+		return
+	}
+	if errors.Is(err, errScopeNotGranted) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope")
 		return
 	}
 	if err != nil {
@@ -190,6 +222,12 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request, client OAu
 	if res.Replay != nil {
 		if pair, err = s.openPair(oldHash, res.Replay); err != nil {
 			s.tokenFailed(w, r, "a refresh's first answer could not be opened", err)
+			return
+		}
+		// The repeat must ask what the first answer was given: its access
+		// token was stored with that scope. Nothing was changed.
+		if pair.Scope != asked {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_scope")
 			return
 		}
 	}
@@ -214,6 +252,9 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request, client OAu
 type tokenPair struct {
 	Access, Refresh string
 	AccessExpires   time.Time
+	// Scope is the scope the refresh asked for, as grantedScope gives it,
+	// or "" for none (the grant's own).
+	Scope string `json:",omitempty"`
 }
 
 // graceAAD binds a sealed pair to the refresh token it answered, so a pair
