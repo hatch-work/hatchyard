@@ -181,6 +181,13 @@ the script again. */}}
 {{/* What someone with no workspace of their own can do about it. */}}
 {{define "noworkspace"}}{{if .Account.Admin}}Set one up under Hosting.{{else if .TeamAdmin}}If your team already runs one, connect it.{{else}}Ask a team admin to set one up for you.{{end}}{{end}}
 
+{{define "openclients"}}{{if .}}<section class="card" aria-labelledby="h-open-clients">
+  <h2 id="h-open-clients">Sign in with Hatchyard</h2>
+  <p>These apps use your Hatchyard account.</p>
+  <div class="btn-row">{{range .}}<a class="btn btn-arrow" href="{{.URL}}">Open {{.Name}}</a>{{end}}</div>
+</section>
+{{end}}{{end}}
+
 {{define "noworkspace-act"}}{{if .Account.Admin}}<div class="btn-row"><a class="btn btn-arrow" href="/servers">Open Hosting</a></div>
     {{else if .TeamAdmin}}<div class="btn-row"><a class="btn btn-secondary" href="/installs/new">Connect a workspace</a></div>
     {{end}}{{end}}

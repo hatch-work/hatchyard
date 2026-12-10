@@ -341,8 +341,12 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, st *reqSta
 // before the client gets its answer, or "" to go on. It always goes on
 // today. Billing fills it in: billing on, the team has no subscription and
 // this person is a team admin, so the session remembers the client
-// (return_client) and the answer is /billing/plans.
+// (return_client) and the answer is /billing/plans. Sign-up calls it too,
+// right after the new session starts.
 func (s *Server) planGate(r *http.Request, st *reqState) string {
+	if s.planGateFor != nil {
+		return s.planGateFor(st)
+	}
 	return ""
 }
 

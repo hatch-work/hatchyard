@@ -1,5 +1,5 @@
 {{define "content"}}{{with .Overview}}<p class="lead">Everything your team runs, across every workspace: how its apps are doing, what it built, what needs a look and what members and MCP clients did lately.{{if .ReadOnly}} You can look at all of it; changes are for admins and developers.{{end}}</p>
-<form class="filters" method="get" action="/" aria-label="Filter the overview">
+{{template "openclients" $.OpenClients}}<form class="filters" method="get" action="/" aria-label="Filter the overview">
   <div class="field">
     <label for="f-stack">Workspace</label>
     <select id="f-stack" name="stack">

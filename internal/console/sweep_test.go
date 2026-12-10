@@ -220,8 +220,11 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /{$}":                        http.StatusOK, // the public homepage
 		"POST /signin":                    http.StatusUnauthorized,
 		"GET /invite/{token}":             http.StatusNotFound,
-		"POST /invite/{token}":            http.StatusNotFound,
-		"/":                               http.StatusNotFound,
+		// Sign-up: the form, and a post with no invite code is refused.
+		"GET /signup":          http.StatusOK,
+		"POST /signup":         http.StatusForbidden,
+		"POST /invite/{token}": http.StatusNotFound,
+		"/":                    http.StatusNotFound,
 		// The ordered server's API: a form post is not JSON.
 		"POST /api/register":          http.StatusUnsupportedMediaType,
 		"POST /api/register/progress": http.StatusUnsupportedMediaType,
@@ -262,7 +265,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	own := map[string]bool{
 		"GET /healthz": true, "GET /static/app.css": true, "GET /static/market.js": true, "GET /static/field.js": true, "GET /static/console.js": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
-		"GET /signin": true, "POST /signin": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
+		"GET /signin": true, "POST /signin": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /account": true, "POST /account/password": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,

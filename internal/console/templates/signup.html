@@ -1,0 +1,29 @@
+{{define "lead"}}<p class="lead">{{with .Client}}Create your Hatchyard account to use {{.Name}}.{{else}}Create your Hatchyard account.{{end}} Sign-up is by invite. If you don't have an invite, ask a team admin for a link.</p>{{end}}
+{{define "content"}}<form method="post" action="/signup" class="form">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{with .Client}}<input type="hidden" name="client_id" value="{{.ID}}">
+  {{end}}<div class="field">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" autocomplete="username" required{{if not .Email}} autofocus{{end}} value="{{.Email}}"{{if .Error}} aria-describedby="form-error"{{end}}>
+  </div>
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required{{if .Email}} autofocus{{end}} aria-describedby="password-help">
+    <p class="help" id="password-help">At least 12 characters.</p>
+  </div>
+  <div class="field">
+    <label for="team_name">Team name</label>
+    <input id="team_name" name="team_name" type="text" autocomplete="organization" maxlength="100" value="{{.TeamName}}" aria-describedby="team-help">
+    <p class="help" id="team-help">The name of your company or team. Leave it empty if your invite adds you to a team that already exists.</p>
+  </div>
+  <div class="field">
+    <label for="invite">Invite code</label>
+    <input id="invite" name="invite" type="text" autocomplete="off" spellcheck="false" required aria-describedby="invite-help">
+    <p class="help" id="invite-help">The code, or the whole invite link a team admin sent you.</p>
+  </div>
+  {{with .Client}}<div class="field">
+    <label class="check"><input type="checkbox" name="terms" value="yes" required> <span>I agree to the <a href="{{.Terms}}">Terms of Service</a>, <a href="{{.Privacy}}">Privacy Policy</a> and <a href="{{.AcceptableUse}}">Acceptable Use Policy</a></span></label>
+  </div>
+  {{end}}<button type="submit">Create my account</button>
+</form>{{end}}
+{{define "authfoot"}}<p class="auth-foot">Already have an account? <a href="/signin{{if .Next}}?next={{.Next}}{{end}}">Sign in</a></p>{{end}}

@@ -62,6 +62,8 @@ import (
 //     command line, never in any response
 //   - invite tokens the same way: allowed in exactly one response, the one
 //     that made the invite
+//   - invite codes posted to sign-up (the invite field, as pasted and as
+//     the token taken from it): never in any response
 //   - client keys from the fake gateway: allowed in exactly one response, the
 //     one that created the key (the overview's read-only keys, in none)
 //   - server IPs: every pin_ip in the installs table, and the IP inside
@@ -101,8 +103,9 @@ type scanner struct {
 	sealed      map[string]bool   // encodings of every sealed key seen
 	tokenHashes map[string]string // hash -> what it is (setup token, session id)
 	inviteHash  map[string]bool
-	inviteSeen  map[string]int // invite hash -> responses showing the token
-	clientSeen  map[string]int // client key -> responses showing it
+	inviteSeen  map[string]int  // invite hash -> responses showing the token
+	inviteCodes map[string]bool // invite codes posted to sign-up
+	clientSeen  map[string]int  // client key -> responses showing it
 	serverIPs   map[string]bool
 	sealedIdx   substrIndex // sealed, indexed for check
 	sessionIdx  substrIndex // sessionIDs, indexed for check
@@ -137,6 +140,7 @@ func newScanner() *scanner {
 		tokenHashes: map[string]string{},
 		inviteHash:  map[string]bool{},
 		inviteSeen:  map[string]int{},
+		inviteCodes: map[string]bool{},
 		clientSeen:  map[string]int{},
 		serverIPs:   map[string]bool{},
 	}
@@ -241,6 +245,14 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 	for _, v := range form["key"] {
 		if v = strings.TrimSpace(v); len(v) >= 16 {
 			sc.opKeys[v] = true
+		}
+	}
+	for _, v := range form["invite"] {
+		if v = strings.TrimSpace(v); len(v) >= 16 {
+			sc.inviteCodes[v] = true
+		}
+		if tok := inviteTokenFrom(v); tok != "" {
+			sc.inviteCodes[tok] = true
 		}
 	}
 	for _, v := range form["regtoken"] {
@@ -619,6 +631,11 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			add("a registration token")
 		}
 	}
+	for v := range sc.inviteCodes {
+		if strings.Contains(text, v) || strings.Contains(text, template.HTMLEscapeString(v)) {
+			add("an invite code posted to sign-up")
+		}
+	}
 	for v := range sc.credValues {
 		if strings.Contains(text, v) || strings.Contains(text, template.HTMLEscapeString(v)) {
 			add("a credential value")
@@ -765,6 +782,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sc.tokenHashes[hashToken(clientSecret)] = "a sign-in client secret"
 	sc.inviteHash[hashToken(inviteTok)] = true
 	sc.inviteHash[hashToken(teamTok)] = true
+	signUpCode, _ := randomToken()
+	sc.inviteCodes[signUpCode] = true
 	sealed := []byte("sealed-bytes-for-the-scanner-self-test")
 	sc.sealed[base64.StdEncoding.EncodeToString(sealed)] = true
 	clientKey := "hy_CLIENTKEY" + strings.Repeat("z", 20)
@@ -793,6 +812,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"credential value", "GET", "/credentials", "<td>sk-ant-scanner-self-test</td>", 1},
 		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
 		{"team invite on its own page", "POST", "/team/invites", "/invite/" + teamTok + "<", 0},
+		{"invite code posted to sign-up", "POST", "/signup", `<input name="invite" value="` + signUpCode + `">`, 1},
 		{"server IP on the overview", "GET", stack, "<dd>yard.203.0.113.99.sslip.io</dd>", 1},
 		{"server IP in technical details", "GET", stack, `<details class="tech"><code>203.0.113.99</code></details>`, 0},
 		{"server IP in a DNS record", "GET", stack + "/edit", `<td>A</td><td><code>*.apps.example.com</code></td><td><code>203.0.113.99</code></td>`, 1},
@@ -819,7 +839,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		t.Errorf("headers: %d findings, want 1", got)
 	}
 	for _, p := range sc.problems {
-		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret} {
+		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret, signUpCode} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

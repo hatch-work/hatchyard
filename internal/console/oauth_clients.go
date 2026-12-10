@@ -330,10 +330,16 @@ func (s *Server) enabledClient(id string) (OAuthClient, bool) {
 		}
 		return OAuthClient{}, false
 	}
-	if c.Disabled || (c.Dev && !s.devClients) {
+	if !s.clientUsable(c) {
 		return OAuthClient{}, false
 	}
 	return c, true
+}
+
+// clientUsable reports whether c may be used now: not disabled, and not a
+// dev client unless this console accepts them.
+func (s *Server) clientUsable(c OAuthClient) bool {
+	return !c.Disabled && (!c.Dev || s.devClients)
 }
 
 // compareSecret compares two secret hashes in constant time.

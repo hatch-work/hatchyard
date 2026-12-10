@@ -103,8 +103,9 @@ func openInvite(q queryRower, tokenHash string, now time.Time) (Invite, error) {
 // RedeemInvite uses an invite and creates the (non-admin) account in one
 // transaction, so an invite works once even when two requests race. The
 // invite is checked again inside the transaction. The account joins the
-// invite's team, or gets a team of its own.
-func (s *Store) RedeemInvite(tokenHash, email, passwordHash string, at time.Time) (int64, error) {
+// invite's team, or gets a team of its own named teamName ("" names it by
+// the email); a team invite ignores teamName.
+func (s *Store) RedeemInvite(tokenHash, email, passwordHash, teamName string, at time.Time) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -130,7 +131,7 @@ func (s *Store) RedeemInvite(tokenHash, email, passwordHash string, at time.Time
 			return 0, ErrInviteInvalid
 		}
 	}
-	id, err := insertAccount(tx, email, passwordHash, false, at, join)
+	id, err := insertAccount(tx, email, passwordHash, false, at, join, teamName)
 	if err != nil {
 		return 0, err
 	}

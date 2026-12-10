@@ -109,7 +109,8 @@ func (s *Server) teamOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderTeamOverview(w http.ResponseWriter, r *http.Request, ins []Install) {
 	st := stateOf(r)
-	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, TeamAdmin: st.member.Role == RoleAdmin}
+	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, TeamAdmin: st.member.Role == RoleAdmin,
+		OpenClients: s.openClients()}
 	if len(ins) == 0 {
 		s.render(w, http.StatusOK, "home", p)
 		return

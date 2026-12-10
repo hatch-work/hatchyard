@@ -797,8 +797,9 @@ type teamJoin struct {
 }
 
 // insertAccount adds an account and its membership. It must run inside a
-// transaction, so an account never exists without a team.
-func insertAccount(tx *sql.Tx, email, passwordHash string, admin bool, at time.Time, join *teamJoin) (int64, error) {
+// transaction, so an account never exists without a team. teamName names a
+// new team (join nil); "" names it by the email. A join ignores it.
+func insertAccount(tx *sql.Tx, email, passwordHash string, admin bool, at time.Time, join *teamJoin, teamName string) (int64, error) {
 	res, err := tx.Exec(`INSERT INTO accounts (email, password_hash, admin, created_at) VALUES (?, ?, ?, ?)`,
 		normalizeEmail(email), passwordHash, boolInt(admin), ts(at))
 	if err != nil {
@@ -812,7 +813,10 @@ func insertAccount(tx *sql.Tx, email, passwordHash string, admin bool, at time.T
 		return 0, err
 	}
 	if join == nil {
-		res, err := tx.Exec(`INSERT INTO teams (name, created_at) VALUES (?, ?)`, normalizeEmail(email), ts(at))
+		if teamName == "" {
+			teamName = normalizeEmail(email)
+		}
+		res, err := tx.Exec(`INSERT INTO teams (name, created_at) VALUES (?, ?)`, teamName, ts(at))
 		if err != nil {
 			return 0, err
 		}
@@ -820,7 +824,7 @@ func insertAccount(tx *sql.Tx, email, passwordHash string, admin bool, at time.T
 		if err != nil {
 			return 0, err
 		}
-		if err := assignShortName(tx, team, normalizeEmail(email)); err != nil {
+		if err := assignShortName(tx, team, teamName); err != nil {
 			return 0, err
 		}
 		join = &teamJoin{TeamID: team, Role: RoleAdmin}
@@ -844,7 +848,7 @@ func (s *Store) CreateAccount(email, passwordHash string, admin bool, at time.Ti
 		return 0, err
 	}
 	defer tx.Rollback()
-	id, err := insertAccount(tx, email, passwordHash, admin, at, nil)
+	id, err := insertAccount(tx, email, passwordHash, admin, at, nil, "")
 	if err != nil {
 		return 0, err
 	}
@@ -960,7 +964,7 @@ func (s *Store) CompleteSetup(check func(storedHash string) bool, email, passwor
 	if _, err := tx.Exec(`DELETE FROM setup_token`); err != nil {
 		return 0, err
 	}
-	id, err := insertAccount(tx, email, passwordHash, true, at, nil)
+	id, err := insertAccount(tx, email, passwordHash, true, at, nil, "")
 	if err != nil {
 		return 0, err
 	}

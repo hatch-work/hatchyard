@@ -402,7 +402,7 @@ func TestMigrationGivesEachAccountATeam(t *testing.T) {
 	if err != nil || inv.TeamID != 0 {
 		t.Fatalf("old invite: %+v %v", inv, err)
 	}
-	id, err := st.RedeemInvite("h", "new@example.test", "x", time.Now())
+	id, err := st.RedeemInvite("h", "new@example.test", "x", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

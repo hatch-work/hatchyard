@@ -137,6 +137,12 @@ func (s *Server) stateForSession(w http.ResponseWriter, r *http.Request, se Sess
 // "". Any session the browser already had, found by either cookie, is ended
 // first, so both cookies change whenever the session does.
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, accountID int64, returnClient string) error {
+	_, err := s.startSessionHash(w, r, accountID, returnClient)
+	return err
+}
+
+// startSessionHash is startSession, returning the new session's id hash.
+func (s *Server) startSessionHash(w http.ResponseWriter, r *http.Request, accountID int64, returnClient string) (string, error) {
 	if old := stateOf(r).session; old != nil {
 		s.store.DeleteSession(old.IDHash, old.AccountID)
 	}
@@ -147,26 +153,26 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, accountID 
 	}
 	id, err := randomToken()
 	if err != nil {
-		return err
+		return "", err
 	}
 	sso, err := randomToken()
 	if err != nil {
-		return err
+		return "", err
 	}
 	csrf, err := randomToken()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := s.store.CreateSession(NewSession{
 		IDHash: hashToken(id), SSOHash: hashToken(sso), CSRF: csrf,
 		ReturnClient: returnClient, AccountID: accountID, At: s.now(),
 	}); err != nil {
-		return err
+		return "", err
 	}
 	maxAge := int(sessionMax / time.Second)
 	setCookie(w, sessionCookie, id, maxAge)
 	setLaxCookie(w, ssoCookie, sso, maxAge)
-	return nil
+	return hashToken(id), nil
 }
 
 // anonCSRF returns the pre-sign-in CSRF token, setting its cookie when the

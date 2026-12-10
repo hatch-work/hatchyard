@@ -352,6 +352,11 @@ type Server struct {
 	onSecretCompare func()
 	// authorizeLimit caps GET /oauth/authorize per address (oauth_authorize.go).
 	authorizeLimit *rateLimit
+	// signups caps POST /signup per address (signup.go).
+	signups *rateLimit
+	// planGateFor stands in for planGate's answer; only tests set it. No
+	// flag or variable sets it.
+	planGateFor func(*reqState) string
 	// tokenFails counts failed client authentications at the token
 	// endpoint per address; clientAuthAudits caps their audit lines for all
 	// addresses together (oauth_limits.go).
@@ -432,6 +437,7 @@ func New(cfg Config) (*Server, error) {
 		devClients:       cfg.OIDCDevClients,
 		clientFails:      newClientLockout(),
 		authorizeLimit:   newRateLimit(authorizePerMinute, time.Minute),
+		signups:          newRateLimit(signupsPerHour, time.Hour),
 		tokenFails:       newAddrFails(),
 		clientAuthAudits: &authAuditCap{},
 		workspaceCalls:   newRateLimit(workspaceCallsPerMinute, time.Minute),
@@ -526,7 +532,7 @@ func New(cfg Config) (*Server, error) {
 	if s.devClients {
 		s.log.WarnContext(context.Background(), "dev sign-in clients are allowed (HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS=1). Never set this on a console people use.")
 	}
-	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
+	for _, page := range []string{"landing", "signin", "signup", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
 		"ended", "oauth", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
@@ -753,6 +759,8 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /setup", s.setupSubmit)
 	handle("GET /signin", s.signInPage)
 	handle("POST /signin", s.signInSubmit)
+	handle("GET /signup", s.signUpPage)
+	handle("POST /signup", s.signUpSubmit)
 	handle("GET /invite/{token}", s.invitePage)
 	handle("POST /invite/{token}", s.inviteSubmit)
 	handle("GET /account", s.requireSession(s.accountPage))
@@ -1317,6 +1325,12 @@ type page struct {
 	// Next is where sign-in goes afterwards: a path on this console,
 	// checked by safeNext.
 	Next string
+	// Client is the sign-in client a sign-up started from, nil for a plain
+	// sign-up; TeamName is the sign-up form's team name (signup.go).
+	Client   *signUpClient
+	TeamName string
+	// OpenClients are the start page's links to the sign-in clients.
+	OpenClients []clientLink
 }
 
 // render executes a page into a buffer first, so a template error is a clean

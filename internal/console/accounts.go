@@ -119,7 +119,7 @@ func (s *Server) inviteSubmit(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	id, err := s.store.RedeemInvite(hash, email, pwHash, s.now())
+	id, err := s.store.RedeemInvite(hash, email, pwHash, "", s.now())
 	switch {
 	case errors.Is(err, ErrInviteInvalid):
 		s.inviteBad(w)

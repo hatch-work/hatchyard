@@ -1,4 +1,4 @@
-{{define "content"}}<section class="card">
+{{define "content"}}{{template "openclients" .OpenClients}}<section class="card">
   <div class="empty">
     <h2>Your first workspace</h2>
     <p>A workspace is where your apps run, with Git hosting, builds and deploys ready to go. You have no workspace of your own yet. {{template "noworkspace" .}}</p>
