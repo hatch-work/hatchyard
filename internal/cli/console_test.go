@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -113,6 +114,25 @@ func TestConsoleServesWithPortWinningAndPrintsTheSetupTokenOnce(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "console-master.key")); err != nil || fi.Size() != 32 {
 		t.Fatalf("master key file: %v", err)
+	}
+	// The startup line is an Info log line, not bare text on stderr, which
+	// the host files at error severity.
+	listening := "hatchyard console listening on 127.0.0.1:" + port
+	var found bool
+	for _, l := range strings.Split(out, "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) == nil && m["msg"] == listening {
+			found = true
+			if m["level"] != "INFO" {
+				t.Fatalf("the startup line is at %v: %q", m["level"], l)
+			}
+		}
+		if strings.HasPrefix(l, "hatchyard console listening on") {
+			t.Fatalf("the startup line is bare text on stderr: %q", l)
+		}
+	}
+	if !found {
+		t.Fatalf("no Info line %q in %q", listening, out)
 	}
 }
 

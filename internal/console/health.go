@@ -159,6 +159,7 @@ var problemLabels = map[string]string{
 	model.ProblemBuildPlatform:   "Build system problem",
 	model.ProblemArchiveSize:     "Tool call record archive is over 1 GiB",
 	model.ProblemArchiveFailed:   "Old tool call records could not be archived and stay in the database",
+	problemCookieFilter:          "Cookie filter could not be turned on",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
@@ -381,6 +382,9 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 				sp.Cleared = append(sp.Cleared, row)
 			}
 		}
+		if row, ok := s.cookieProblemRow(ai.ID, now); ok {
+			sp.Open = append(sp.Open, row)
+		}
 		rep.Servers = append(rep.Servers, sp)
 		switch {
 		case a.noBackups:
@@ -525,6 +529,7 @@ func (s *Server) SweepHealth(ctx context.Context) {
 		s.sweepHealthOnce(ctx, s.now())
 		s.countInstallsOnce(s.now())
 		s.syncCallDaysOnce(ctx)
+		s.syncCookieZoneOnce(ctx)
 		select {
 		case <-ctx.Done():
 			return

@@ -46,35 +46,56 @@ const callDaysRequestLimit = 20
 func (s *Server) syncCallDaysOnce(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, s.sweepDeadline)
 	defer cancel()
-	orders, err := s.store.AllOrders()
-	if err != nil {
-		s.log.ErrorContext(ctx, "tool call records: the orders could not be read", "err", err)
-		return
-	}
-	ordered := map[string]bool{}
-	for _, ao := range orders {
-		o := ao.Order
-		if o.InstallRow != "" && o.State != orderDeleting && o.State != orderDeleted && o.DeletedAt.IsZero() {
-			ordered[o.InstallRow] = true
-		}
-	}
-	installs, err := s.store.AllInstalls()
-	if err != nil {
-		s.log.ErrorContext(ctx, "tool call records: the installs could not be read", "err", err)
+	ordered, installs, ok := s.orderedInstalls(ctx, "tool call records")
+	if !ok {
 		return
 	}
 	// Forget what was sent to servers that are no longer ordered.
 	s.callDays.mu.Lock()
 	for id := range s.callDays.sent {
-		if !ordered[id] {
+		if _, still := ordered[id]; !still {
 			delete(s.callDays.sent, id)
 		}
 	}
 	s.callDays.mu.Unlock()
+	s.eachOrderedInstall(ctx, ordered, installs, func(in *Install, _ Order) { s.syncCallDays(ctx, in) })
+}
+
+// orderedInstalls reads the orders and the installs for a sweep that
+// changes the servers the console ordered: ordered maps the console
+// install id of each server with an order that is not being deleted to
+// that order. what names the sweep in its log lines. False when either
+// could not be read; that is logged.
+func (s *Server) orderedInstalls(ctx context.Context, what string) (ordered map[string]Order, installs []adminInstall, ok bool) {
+	orders, err := s.store.AllOrders()
+	if err != nil {
+		s.log.ErrorContext(ctx, what+": the orders could not be read", "err", err)
+		return nil, nil, false
+	}
+	ordered = map[string]Order{}
+	for _, ao := range orders {
+		o := ao.Order
+		if o.InstallRow != "" && o.State != orderDeleting && o.State != orderDeleted && o.DeletedAt.IsZero() {
+			ordered[o.InstallRow] = o
+		}
+	}
+	installs, err = s.store.AllInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, what+": the installs could not be read", "err", err)
+		return nil, nil, false
+	}
+	return ordered, installs, true
+}
+
+// eachOrderedInstall runs fn for each of installs the console ordered,
+// at most healthGatewayParallel at once, and returns when all are done or
+// ctx ends. A server someone connected themselves is skipped.
+func (s *Server) eachOrderedInstall(ctx context.Context, ordered map[string]Order, installs []adminInstall, fn func(*Install, Order)) {
 	sem := make(chan struct{}, healthGatewayParallel)
 	var wg sync.WaitGroup
 	for _, ai := range installs {
-		if !ordered[ai.ID] {
+		o, ok := ordered[ai.ID]
+		if !ok {
 			continue
 		}
 		wg.Add(1)
@@ -86,7 +107,7 @@ func (s *Server) syncCallDaysOnce(ctx context.Context) {
 				return
 			}
 			defer func() { <-sem }()
-			s.syncCallDays(ctx, &ai.Install)
+			fn(&ai.Install, o)
 		}()
 	}
 	wg.Wait()

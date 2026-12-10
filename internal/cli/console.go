@@ -276,7 +276,9 @@ Runs the hosted web console. It is configured by environment variables:
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
-	fmt.Fprintf(io.Stderr, "hatchyard console listening on %s\n", ln.Addr())
+	// An Info line through the logger: bare text on stderr is filed by the
+	// host at error severity.
+	logger.Info(fmt.Sprintf("hatchyard console listening on %s", ln.Addr()))
 	go pruneSessions(ctx, srv, io)
 	go runTemplates(ctx, srv)
 	if provision != nil {
