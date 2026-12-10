@@ -1118,6 +1118,9 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 	p := page{Title: ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
 		CanDeploy: s.canDeploy(r) && ar.Ours, Login: login, OwnHead: true, Wide: true}
 	switch {
+	case r.Method != http.MethodGet:
+		// Drawn again after a POST: its poll would fetch the POST's
+		// address, so it has no freshness line.
 	case errA != nil || errC != nil:
 		p.Fresh = s.freshCached(in)
 	default:

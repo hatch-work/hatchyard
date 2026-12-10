@@ -400,3 +400,45 @@ func TestAppToolsWindow(t *testing.T) {
 		t.Errorf("a full page: %q", v.ToolsLine)
 	}
 }
+
+// An app being removed reads as removed, not as setting up, and its Remove
+// section does not offer to remove it again.
+func TestAppPageRemoving(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
+	path := "/installs/" + f.adminIn + "/apps/" + hex32("1")
+	f.g.changeApp(hex32("1"), func(a *gateway.App) { a.State = "removing" })
+	body := f.admin.do("GET", path, nil).Body.String()
+	head := between(body, `class="aphead`, `</header>`)
+	if text := flat(visibleText(head)); !strings.Contains(text, "Removed") || strings.Contains(text, "Setting up") || !strings.Contains(head, "st-off") {
+		t.Errorf("a removing app's head: %s", text)
+	}
+	if strings.Contains(body, "Usually a few minutes") || strings.Contains(body, "MCP clients can call these once") {
+		t.Error("a removing app's page says it is on its way")
+	}
+	rm := between(body, `aria-labelledby="h-rm"`, `</section>`)
+	if strings.Contains(rm, `value="remove" class="btn-danger">Remove crm`) {
+		t.Error("a removing app offers Remove again")
+	}
+}
+
+// A page drawn again after a POST (here a refused purge) has no freshness
+// line: its poll would fetch the POST's address.
+func TestAppPageNoFreshAfterPost(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
+	path := "/installs/" + f.adminIn + "/apps/" + hex32("1")
+	if !strings.Contains(f.admin.do("GET", path, nil).Body.String(), "data-fresh=") {
+		t.Fatal("the app page has no freshness line")
+	}
+	tok := f.admin.csrf(path)
+	rec := f.admin.do("POST", path+"/requests", url.Values{"csrf": {tok}, "action": {"remove"}, "purge": {"1"}, "confirm": {"nope"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("refused purge: %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "data-fresh=") {
+		t.Error("the page drawn after a POST polls for freshness")
+	}
+}

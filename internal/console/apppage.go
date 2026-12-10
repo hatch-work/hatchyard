@@ -46,6 +46,9 @@ func appToolsSince(now time.Time) time.Time {
 
 // appView is the app page as a customer sees it.
 type appView struct {
+	// Gone is an app removed or being removed (appGone): the Remove
+	// section offers no Remove.
+	Gone bool
 	Tile appTile
 	// About is "<Kind> · <first sentence of the recipe's summary>".
 	About string
@@ -469,7 +472,11 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	now := s.now()
 	base := "/installs/" + in.ID
 	t := s.appTileOf(in, a, now)
-	v := &appView{Tile: t, Workspace: in.Name, Base: base, Address: t.Address}
+	if appGone(a.State) {
+		// Being removed reads as removed: it is on no way back.
+		t.State, t.Word = shownRemoved, stateLabel("removed")
+	}
+	v := &appView{Tile: t, Workspace: in.Name, Base: base, Address: t.Address, Gone: appGone(a.State)}
 	rec := s.recipes[a.Recipe]
 	title := ar.RecipeTitle
 	if rec != nil {

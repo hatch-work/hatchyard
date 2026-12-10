@@ -151,13 +151,6 @@ func freshLineFor(in *Install, v string, at time.Time) *freshLine {
 	return l
 }
 
-// freshLineOf is the freshness line for a page of the workspace, read
-// through the cache.
-func (s *Server) freshLineOf(ctx context.Context, in *Install, c *client.Client) *freshLine {
-	v, at, _ := s.freshVersionOf(ctx, in, c)
-	return freshLineFor(in, v, at)
-}
-
 // freshCached is the freshness line from the last good read, without
 // reading the workspace: for a page whose own read failed.
 func (s *Server) freshCached(in *Install) *freshLine {
