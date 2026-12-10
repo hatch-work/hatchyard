@@ -12,6 +12,10 @@
     <p class="help" id="password-help">At least 12 characters.</p>
   </div>
   <div class="field">
+    <label for="name">Your name (optional)</label>
+    <input id="name" name="name" type="text" autocomplete="name" maxlength="100" value="{{.FormName}}">
+  </div>
+  <div class="field">
     <label for="team_name">Team name</label>
     <input id="team_name" name="team_name" type="text" autocomplete="organization" maxlength="100" value="{{.TeamName}}" aria-describedby="team-help">
     <p class="help" id="team-help">The name of your company or team. Leave it empty if your invite adds you to a team that already exists.</p>

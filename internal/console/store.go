@@ -692,6 +692,11 @@ CREATE UNIQUE INDEX teams_short_name ON teams(short_name) WHERE short_name IS NO
 -- pairs whose 30 seconds have passed without reading every token.
 CREATE INDEX oauth_refresh_grace ON oauth_refresh_tokens(grace_until) WHERE grace_until IS NOT NULL;
 `,
+	`
+-- The person's own name, optional; "" means none (the sign-in name claim
+-- then falls back to the email).
+ALTER TABLE accounts ADD COLUMN name TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -779,6 +784,8 @@ type Account struct {
 	AvatarStyle  string
 	AvatarColour string
 	AvatarPhoto  string // version of the uploaded photo; "" means none
+	// Name is what the person calls themselves; "" when not given.
+	Name string
 	// TeamRole is the role in the account's team for this request; empty
 	// when it is in no team or its access has ended. Not stored here.
 	TeamRole Role
@@ -862,7 +869,7 @@ func boolInt(b bool) int {
 	return 0
 }
 
-const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at, avatar_style, avatar_colour, avatar_photo`
+const accountColumns = `id, email, password_hash, admin, disabled, created_at, last_signin_at, avatar_style, avatar_colour, avatar_photo, name`
 
 type rowScanner interface{ Scan(...any) error }
 
@@ -871,7 +878,7 @@ func scanAccount(row rowScanner) (Account, error) {
 	var admin, disabled int
 	var created string
 	var last sql.NullString
-	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last, &a.AvatarStyle, &a.AvatarColour, &a.AvatarPhoto); err != nil {
+	if err := row.Scan(&a.ID, &a.Email, &a.PasswordHash, &admin, &disabled, &created, &last, &a.AvatarStyle, &a.AvatarColour, &a.AvatarPhoto, &a.Name); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Account{}, ErrNotFound
 		}
@@ -882,6 +889,19 @@ func scanAccount(row rowScanner) (Account, error) {
 		a.LastSignInAt = parseTS(last.String)
 	}
 	return a, nil
+}
+
+// SetName stores the account's own name. The caller checks it with
+// cleanPersonName; "" removes it.
+func (s *Store) SetName(accountID int64, name string) error {
+	res, err := s.db.Exec(`UPDATE accounts SET name = ? WHERE id = ?`, name, accountID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // SetAvatar stores the account's avatar. The caller checks both values

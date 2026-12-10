@@ -158,6 +158,24 @@ func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, status in
 	s.render(w, status, "account", p)
 }
 
+// setName saves the signed-in person's optional name.
+func (s *Server) setName(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	name, ok := cleanPersonName(r.PostForm.Get("name"))
+	if !ok {
+		s.renderAccount(w, r, http.StatusBadRequest, personNameRule, "")
+		return
+	}
+	if err := s.store.SetName(st.account.ID, name); err != nil {
+		panic(err)
+	}
+	s.audit(st.account.ID, "name_changed", "")
+	acct := *st.account
+	acct.Name = name
+	st.account = &acct
+	s.renderAccount(w, r, http.StatusOK, "", "Your name was saved.")
+}
+
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	acct := st.account

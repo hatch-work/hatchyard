@@ -20,7 +20,7 @@ const idTokenLife = 15 * time.Minute
 //
 //   - email: email, and email_verified, always false until email
 //     confirmation is built;
-//   - profile: name, the email for now;
+//   - profile: name, the person's own name, else the email;
 //   - hatchyard:team: team_id, team_name, team_short_name and role, each
 //     an explicit null when there is no team (Hatch suspends access only
 //     on an explicit null), and site_admin, always true or false.
@@ -33,6 +33,9 @@ func (s *Server) userClaims(a Account, m Membership, scope string) oidc.UserClai
 	}
 	if slices.Contains(granted, "profile") {
 		u.Name = a.Email
+		if a.Name != "" {
+			u.Name = a.Name
+		}
 	}
 	if slices.Contains(granted, "hatchyard:team") {
 		tc := &oidc.TeamClaims{SiteAdmin: a.Admin}

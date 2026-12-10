@@ -1,5 +1,17 @@
 {{define "content"}}<p class="lead">You are signed in as <strong>{{.Account.Email}}</strong>.</p>
 <section class="card card-narrow">
+  <h2>Your name</h2>
+  <form method="post" action="/account/name" class="form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text" autocomplete="name" maxlength="100" value="{{.Account.Name}}" aria-describedby="name-help">
+      <p class="help" id="name-help">Optional. Apps you sign in to show it. Leave it empty to be shown by your email.</p>
+    </div>
+    <button type="submit">Save name</button>
+  </form>
+</section>
+<section class="card card-narrow">
   <div class="avatar-head"><span class="avatar-current">{{template "avatar" .Avatar}}</span><div><h2>Your avatar</h2><p class="card-sub">Your teammates see it next to your name, in the team list and in recent activity.</p></div></div>
   <form method="post" action="/account/avatar" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

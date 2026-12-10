@@ -29,6 +29,11 @@ const (
 	signupsPerHour = 10
 	// maxTeamName is the longest team name sign-up takes, in characters.
 	maxTeamName = 100
+	// maxName is the longest personal name, in characters.
+	maxName = 100
+	// personNameRule answers a name that is too long or holds line breaks or
+	// invisible characters.
+	personNameRule = "Use at most 100 characters, without line breaks."
 )
 
 // inviteTokenRE is the shape of an invite token: 32 random bytes,
@@ -185,6 +190,21 @@ func (s *Server) signUpPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, http.StatusOK, "signup", f.page(tok))
 }
 
+// cleanPersonName is in with its edges trimmed, and whether it may be stored: at
+// most 100 characters, valid text, and no control character nor invisible
+// or direction-changing format character (Unicode category Cf, such as the
+// zero-width and bidirectional marks). "" is allowed: no name.
+func cleanPersonName(in string) (string, bool) {
+	name := strings.TrimSpace(in)
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxName {
+		return "", false
+	}
+	if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
+		return "", false
+	}
+	return name, true
+}
+
 // teamNameProblem is what is wrong with a new team's name, or "".
 func teamNameProblem(name string) string {
 	switch {
@@ -208,6 +228,8 @@ func (s *Server) signUpSubmit(w http.ResponseWriter, r *http.Request) {
 	password := r.PostForm.Get("password")
 	teamName := strings.Join(strings.Fields(r.PostForm.Get("team_name")), " ")
 	code := r.PostForm.Get("invite")
+	rawName := r.PostForm.Get("name")
+	name, nameOK := cleanPersonName(rawName)
 	// The page never shows the password or the invite code again.
 	again := func(status int, msg string) {
 		tok, err := anonCSRF(w, r)
@@ -216,6 +238,9 @@ func (s *Server) signUpSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		p := f.page(tok)
 		p.Email, p.TeamName, p.Error = email, teamName, msg
+		if nameOK {
+			p.FormName = name
+		}
 		s.render(w, status, "signup", p)
 	}
 	if !s.signups.take(clientIP(r, s.proxyHops), s.now()) {
@@ -228,6 +253,10 @@ func (s *Server) signUpSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if !passwordOK(password) {
 		again(http.StatusBadRequest, passwordRule)
+		return
+	}
+	if !nameOK {
+		again(http.StatusBadRequest, personNameRule)
 		return
 	}
 	if f.client != nil && r.PostForm.Get("terms") != "yes" {
@@ -279,6 +308,11 @@ func (s *Server) signUpSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		panic(err)
+	}
+	if name != "" {
+		if err := s.store.SetName(id, name); err != nil {
+			panic(err)
+		}
 	}
 	if err := s.store.TouchSignIn(id, s.now()); err != nil {
 		panic(err)

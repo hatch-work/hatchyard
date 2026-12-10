@@ -769,6 +769,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /account", s.requireSession(s.accountPage))
 	handle("POST /account/password", s.requireSession(s.changePassword))
 	handle("POST /account/avatar", s.requireSession(s.setAvatar))
+	handle("POST /account/name", s.requireSession(s.setName))
 	handle("POST "+avatarPhotoPath, s.requireSession(s.uploadAvatarPhoto))
 	handle("POST /account/avatar/photo/remove", s.requireSession(s.removeAvatarPhoto))
 	handle("GET /avatars/{file}", s.requireSession(s.avatarPhoto))
@@ -1332,6 +1333,8 @@ type page struct {
 	// sign-up; TeamName is the sign-up form's team name (signup.go).
 	Client   *signUpClient
 	TeamName string
+	// FormName is the sign-up form's optional name.
+	FormName string
 	// OpenClients are the start page's links to the sign-in clients.
 	OpenClients []clientLink
 }
