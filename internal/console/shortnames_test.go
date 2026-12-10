@@ -40,7 +40,8 @@ func TestShortNameRules(t *testing.T) {
 	}
 }
 
-// Review Focus 3: two teams with one name get distinct short names, and a
+// Review Focus 3: each email-named team gets a short name from its local
+// part, two teams with one name get distinct short names, and a
 // database whose teams have none gets them when it is opened.
 func TestShortNamesUniqueAndBackfilled(t *testing.T) {
 	e := newEnv(t, "")
@@ -48,7 +49,7 @@ func TestShortNamesUniqueAndBackfilled(t *testing.T) {
 	b := e.addAccount("bakery.example@test", "a long test password", false)
 	ma, _ := e.store.MembershipOf(a)
 	mb, _ := e.store.MembershipOf(b)
-	if ma.TeamShortName != "bakery-example-test" || mb.TeamShortName != "bakery-example-test-2" {
+	if ma.TeamShortName != "bakery" || mb.TeamShortName != "bakery-example" {
 		t.Fatalf("short names %q %q", ma.TeamShortName, mb.TeamShortName)
 	}
 

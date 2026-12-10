@@ -14,6 +14,13 @@ import (
 // A team's short name: the team_short_name claim apps get (spec §4.2), made
 // from the team's name with Hatch's org-name rules (its orgSlug), so a team
 // keeps the same short name in both. Each team has one, unique.
+//
+// Short names are permanent once issued: apps store them (Hatch uses one as
+// the org name in repository and preview addresses). Nothing may change a
+// team's short name after it is set, not even renaming the team. The one
+// exception is the migration that re-derives email-named teams' short names
+// (rederiveEmailShortNames), run once before the first app was registered
+// (2026-12-10). Never add another.
 
 const (
 	// shortNameBase is the longest a short name made from a team's name is,
@@ -67,12 +74,33 @@ func validShortName(s string) bool {
 	return slugRE.MatchString(s) && !strings.Contains(s, "--")
 }
 
+// teamShortNameBase is the short name a team called name starts from. A
+// team named after an email address (as a team made without a name is)
+// uses only the part before "@", so alice@example.com gives "alice";
+// any other name is used whole.
+func teamShortNameBase(name string) string {
+	if local, ok := emailLocalPart(name); ok {
+		return shortNameFor(local)
+	}
+	return shortNameFor(name)
+}
+
+// emailLocalPart is the part of name before its last "@", when name is an
+// email address the console would accept.
+func emailLocalPart(name string) (string, bool) {
+	at := strings.LastIndexByte(name, '@')
+	if at < 0 || !validEmail(name) {
+		return "", false
+	}
+	return name[:at], true
+}
+
 // assignShortName gives team teamID the first free of base, base-2,
-// base-3, …, where base is shortNameFor(name), cut so the suffix keeps it
+// base-3, …, where base is teamShortNameBase(name), cut so the suffix keeps it
 // within 40 characters. It runs inside tx, so two new teams with one name
 // cannot take the same short name (the unique index would refuse it).
 func assignShortName(tx *sql.Tx, teamID int64, name string) error {
-	base := shortNameFor(name)
+	base := teamShortNameBase(name)
 	for n := 1; n <= maxShortNameTries; n++ {
 		candidate := base
 		if n > 1 {
@@ -136,4 +164,47 @@ func (s *Store) fillShortNames() error {
 		}
 	}
 	return tx.Commit()
+}
+
+// rederiveEmailShortNames is the one-time migration (2026-12-10, before any
+// app was registered) that gives email-named teams their short names by
+// the local-part rule. It frees all of theirs first, then assigns them in
+// team-id order, so suffixes are deterministic and no team collides with
+// its own old name. Teams with other names keep theirs. It runs inside the
+// migration's transaction.
+func rederiveEmailShortNames(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id, name FROM teams ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	type team struct {
+		id   int64
+		name string
+	}
+	var todo []team
+	for rows.Next() {
+		var t team
+		if err := rows.Scan(&t.id, &t.name); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, ok := emailLocalPart(t.name); ok {
+			todo = append(todo, t)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, t := range todo {
+		if _, err := tx.Exec(`UPDATE teams SET short_name = NULL WHERE id = ?`, t.id); err != nil {
+			return err
+		}
+	}
+	for _, t := range todo {
+		if err := assignShortName(tx, t.id, t.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }

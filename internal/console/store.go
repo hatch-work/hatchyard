@@ -30,7 +30,9 @@ type Store struct {
 }
 
 // migrations run in order inside one transaction each; schema_version records
-// the last one applied. Add a new entry, never edit an old one.
+// the last one applied. Add a new entry, never edit an old one. An entry
+// numbered in migrationSteps also runs that Go step, after its SQL, in the
+// same transaction.
 var migrations = []string{
 	`
 CREATE TABLE schema_version (version INTEGER NOT NULL);
@@ -714,6 +716,18 @@ CREATE INDEX oauth_requests_expires ON oauth_requests(expires_at);
 CREATE INDEX oauth_access_expires ON oauth_access_tokens(expires_at);
 CREATE INDEX oauth_grants_client ON oauth_grants(client_id);
 `,
+	`
+-- Email-named teams' short names come from the part before "@" (one time,
+-- before any app stored one): rederiveEmailShortNames in shortnames.go,
+-- run by migrationSteps.
+SELECT 1;
+`,
+}
+
+// migrationSteps are the migrations, by number (1 is the first), that also
+// need Go.
+var migrationSteps = map[int]func(*sql.Tx) error{
+	34: rederiveEmailShortNames,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -761,6 +775,12 @@ func (s *Store) migrate() error {
 		if _, err := tx.Exec(migrations[i]); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if step := migrationSteps[i+1]; step != nil {
+			if err := step(tx); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %d: %w", i+1, err)
+			}
 		}
 		if _, err := tx.Exec(`UPDATE schema_version SET version = ?`, i+1); err != nil {
 			tx.Rollback()

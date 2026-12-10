@@ -165,7 +165,7 @@ func TestEndToEndWithOAuth2Package(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claims["sub"] != strconv.FormatInt(acct, 10) || claims["team_short_name"] != "member-example-test" {
+	if claims["sub"] != strconv.FormatInt(acct, 10) || claims["team_short_name"] != "member" {
 		t.Errorf("claims %v", claims)
 	}
 	if _, ok := claims["name"]; ok {

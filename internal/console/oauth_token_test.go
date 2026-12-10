@@ -176,7 +176,7 @@ func TestCodeExchangeReturnsTokens(t *testing.T) {
 		"iss": testPublicURL, "aud": "hatch", "azp": "hatch", "sub": strconv.FormatInt(e.acct, 10),
 		"iat": float64(now), "exp": float64(now + 900), "auth_time": float64(e.signedInAt.Unix()),
 		"nonce": testNonce, "email": memberEmail, "email_verified": false, "name": memberEmail,
-		"team_id": strconv.FormatInt(m.TeamID, 10), "team_name": memberEmail, "team_short_name": "member-example-test",
+		"team_id": strconv.FormatInt(m.TeamID, 10), "team_name": memberEmail, "team_short_name": "member",
 		"role": "admin", "site_admin": false,
 	}
 	for k, v := range want {
