@@ -231,6 +231,7 @@ func TestAppRequestsCharts(t *testing.T) {
 	f.g.mu.Lock()
 	f.g.traffic = nil
 	f.g.mu.Unlock()
+	f.e.clock.Advance(readTTL) // past the kept traffic read
 	req = between(f.con.do("GET", crmPath(f.conIn), nil).Body.String(), `id="requests"`, `</section>`)
 	if !strings.Contains(flat(visibleText(req)), "No requests in this range yet.") || strings.Contains(req, "<svg") {
 		t.Errorf("Requests with no traffic: %s", req)
@@ -278,6 +279,7 @@ func TestAppErrorResponses(t *testing.T) {
 	tr.Errors = 0
 	f.g.traffic[hex32("1")+" 1h"] = tr
 	f.g.mu.Unlock()
+	f.e.clock.Advance(readTTL) // past the kept traffic read
 	body = f.dev.do("GET", crmPath(f.devIn), nil).Body.String()
 	if !strings.Contains(flat(visibleText(body)), "Error responses (5xx) · last hour: 0") || strings.Contains(body, "Show them in the logs") {
 		t.Errorf("no errors: %s", between(body, `id="ap-err"`, `</div>`))

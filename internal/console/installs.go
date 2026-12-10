@@ -620,6 +620,7 @@ func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	s.freshDrop(in.ID)
 	s.usageDrop(in.ID)
+	s.readsDrop(in.ID)
 	s.audit(st.account.ID, "install_removed", "install "+in.ID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

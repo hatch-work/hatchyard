@@ -1068,12 +1068,14 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		if !ok {
 			return
 		}
-		page, err := c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: appToolsSince(s.now()), Limit: appToolLimit})
+		page, err := cachedRead(s, ctx, in.ID, "toolcalls "+b.Name, func(ctx context.Context) (gateway.CallPage, error) {
+			return c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: appToolsSince(s.now()), Limit: appToolLimit})
+		})
 		if errB = err; err == nil {
 			bundle, toolCalls = &b, page.Calls
 		}
 	})
-	wg.Go(func() { backups, errS = c.BackupStatus(ctx) })
+	wg.Go(func() { backups, errS = cachedRead(s, ctx, in.ID, "backups", c.BackupStatus) })
 	// Logs and Requests (appmonitor.go): the log read only for members
 	// who may read logs, and never for the 5 second refresh, which does
 	// not swap the log list; the traffic of the window asked, and of the
@@ -1090,9 +1092,14 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		wg.Go(func() { logs, errL = c.AppLogs(ctx, a.ID, mq.logQuery()) })
 	}
 	if !gone {
-		wg.Go(func() { traffic, errT = c.AppTraffic(ctx, a.ID, mq.window()) })
+		trafficOf := func(window string) (gateway.AppTraffic, error) {
+			return cachedRead(s, ctx, in.ID, "traffic "+a.ID+" "+window, func(ctx context.Context) (gateway.AppTraffic, error) {
+				return c.AppTraffic(ctx, a.ID, window)
+			})
+		}
+		wg.Go(func() { traffic, errT = trafficOf(mq.window()) })
 		if mq.window() != "1h" {
-			wg.Go(func() { hour, errH = c.AppTraffic(ctx, a.ID, "1h") })
+			wg.Go(func() { hour, errH = trafficOf("1h") })
 		}
 	}
 	wg.Wait()

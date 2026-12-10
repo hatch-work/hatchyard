@@ -125,17 +125,24 @@ func (s *Server) mcpUsageCached(ctx context.Context, in *Install, c *client.Clie
 	if age := now.Sub(e.at); ok && e.day == day && age >= 0 && age < usageTTL {
 		return e.u, nil
 	}
-	u, err := s.mcpUsageOf(ctx, c, keys, now)
-	if err != nil {
-		return u, err
-	}
-	s.usageMu.Lock()
-	if s.usage == nil {
-		s.usage = map[string]usageEntry{}
-	}
-	s.usage[in.ID] = usageEntry{u: u, at: now, day: day}
-	s.usageMu.Unlock()
-	return u, nil
+	// Concurrent misses share one read, not tied to one browser.
+	v, err, _ := s.usageFlight.Do(in.ID, func() (any, error) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gatewayTimeout)
+		defer cancel()
+		u, err := s.mcpUsageOf(rctx, c, keys, now)
+		if err != nil {
+			return u, err
+		}
+		s.usageMu.Lock()
+		if s.usage == nil {
+			s.usage = map[string]usageEntry{}
+		}
+		s.usage[in.ID] = usageEntry{u: u, at: now, day: day}
+		s.usageMu.Unlock()
+		return u, nil
+	})
+	u, _ := v.(mcpUsage)
+	return u, err
 }
 
 // usageDrop forgets a removed workspace's numbers.

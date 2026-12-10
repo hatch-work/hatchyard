@@ -216,6 +216,10 @@ type Server struct {
 	// (mcpcalls.go); usageMu guards the map.
 	usageMu sync.Mutex
 	usage   map[string]usageEntry
+	// usageFlight shares one usage read among concurrent misses.
+	usageFlight singleflight.Group
+	// reads keeps the app page's slower reads (readcache.go).
+	reads readCache
 
 	params   argonParams
 	dummyMu  sync.Mutex

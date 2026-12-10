@@ -327,6 +327,7 @@ func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install
 		s.message(w, status, "Nothing was queued", msg+" Nothing was queued.")
 		return
 	}
+	s.readsDrop(in.ID) // the backup status is about to change
 	s.audit(st.account.ID, action, detail)
 	http.Redirect(w, r, "/installs/"+in.ID+"/requests/"+q.ID, http.StatusSeeOther)
 }
