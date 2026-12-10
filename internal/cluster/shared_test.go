@@ -68,6 +68,28 @@ func TestExecSharedNoInstance(t *testing.T) {
 	}
 }
 
+func TestQuerySharedNoInstance(t *testing.T) {
+	k, _ := appKube()
+	if _, err := k.QueryShared(context.Background(), "mysql", []string{"mysql"}); !errors.Is(err, ErrNoSharedInstance) {
+		t.Errorf("%v", err)
+	}
+	if _, err := k.QueryShared(context.Background(), "oracle", []string{"x"}); err == nil || errors.Is(err, ErrNoSharedInstance) {
+		t.Errorf("an unknown instance: %v", err)
+	}
+}
+
+func TestLimitedBuffer(t *testing.T) {
+	b := &limitedBuffer{max: 5}
+	for _, s := range []string{"abc", "defg", "hij"} {
+		if n, err := b.Write([]byte(s)); n != len(s) || err != nil {
+			t.Fatalf("write %q: %d %v", s, n, err)
+		}
+	}
+	if b.b.String() != "abcde" {
+		t.Errorf("%q", b.b.String())
+	}
+}
+
 func TestRemoveSharedAccess(t *testing.T) {
 	const id, other = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	np := func(name, app string) *networkingv1.NetworkPolicy {

@@ -516,6 +516,7 @@ problems that last on its server:
 | `node_memory`, `node_disk` | A node reports MemoryPressure or DiskPressure (the kubelet's own limits, about 90% used). | Nothing. |
 | `node_not_ready` | A node is not Ready. | Nothing. |
 | `data_not_ready` | A shared database instance in `hatchyard-data` is not ready. | Nothing. |
+| `data_connections` | A shared PostgreSQL or MySQL uses more than 80% of its `max_connections`. It clears once under 70%. The agent counts the connections every minute (the gateway may only read the cluster) and sends counts and login names only; the detail names the busiest apps. If the agent's count is more than 5 minutes old, the problem neither starts nor clears. | Nothing. |
 | `build_platform` | A build failed for a reason of the platform: its Job could not be started, it ran too long, its pod was evicted, or the hand-over to ArgoCD gave up. It lasts until a build of the same repository works, or a day. | Nothing. |
 
 "Apply again" is an upgrade request to the revision the app runs, queued

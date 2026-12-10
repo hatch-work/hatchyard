@@ -4,15 +4,18 @@ import "time"
 
 // Problem kinds (Problem.Kind).
 const (
-	ProblemAppFailed     = "app_failed"
-	ProblemAppNotReady   = "app_not_ready"
-	ProblemWakeTimeout   = "wake_timeout"
-	ProblemBackupFailed  = "backup_failed"
-	ProblemNodeMemory    = "node_memory"
-	ProblemNodeDisk      = "node_disk"
-	ProblemNodeNotReady  = "node_not_ready"
-	ProblemDataNotReady  = "data_not_ready"
-	ProblemBuildPlatform = "build_platform"
+	ProblemAppFailed    = "app_failed"
+	ProblemAppNotReady  = "app_not_ready"
+	ProblemWakeTimeout  = "wake_timeout"
+	ProblemBackupFailed = "backup_failed"
+	ProblemNodeMemory   = "node_memory"
+	ProblemNodeDisk     = "node_disk"
+	ProblemNodeNotReady = "node_not_ready"
+	ProblemDataNotReady = "data_not_ready"
+	// ProblemDataConnections is a shared database instance using more
+	// than 80% of its max_connections (it clears under 70%).
+	ProblemDataConnections = "data_connections"
+	ProblemBuildPlatform   = "build_platform"
 )
 
 // Problem is one lasting problem the gateway found on its server, for the

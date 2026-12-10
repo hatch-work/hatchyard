@@ -85,6 +85,20 @@ func (w *world) exec(stdin string, cmd []string) (string, error) {
 	return docker(w.t, []byte(stdin), args...)
 }
 
+// connections reads the instance's connection use, as the agent does.
+func (w *world) connections(in Instance) Connections {
+	w.t.Helper()
+	out, err := w.exec("", in.ConnectionsCommand())
+	if err != nil {
+		w.t.Fatalf("connections: %v %s", err, out)
+	}
+	c, err := ParseConnections(out)
+	if err != nil {
+		w.t.Fatalf("connections %q: %v", out, err)
+	}
+	return c
+}
+
 // client runs cmd in a fresh container on the network: an app's pod.
 func (w *world) client(env []string, cmd ...string) (string, error) {
 	args := []string{"run", "--rm", "-i", "--network", w.net}
@@ -133,6 +147,9 @@ func TestDockerPostgres(t *testing.T) {
 		if out, err := w.exec(sql, in.ExecCommand()); err != nil {
 			t.Fatalf("provision %s: %v %s", d.Name, err, out)
 		}
+	}
+	if c := w.connections(in); c.Max != MaxConnections || c.Used < 0 {
+		t.Errorf("connections %+v", c)
 	}
 	psql := func(d Database, dbname, sql string) (string, error) {
 		return w.client([]string{"PGPASSWORD=" + d.Password}, "psql", "-X", "-tA", "-v", "ON_ERROR_STOP=1",
@@ -250,6 +267,9 @@ func TestDockerMySQL(t *testing.T) {
 		if out, err := w.exec(sql, in.ExecCommand()); err != nil {
 			t.Fatalf("provision %s: %v %s", d.Name, err, out)
 		}
+	}
+	if c := w.connections(in); c.Max <= 0 || c.Used < 0 {
+		t.Errorf("connections %+v", c)
 	}
 	mysql := func(d Database, dbname, sql string) (string, error) {
 		args := []string{"mysql", "--host=mysql", "--user=" + d.Name, "--batch", "--skip-column-names", "-e", sql}

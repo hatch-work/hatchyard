@@ -180,6 +180,11 @@ type agent struct {
 	// nextBackupLook is when the agent next looks whether a backup round
 	// is due.
 	nextBackupLook time.Time
+	// lastConns is when the shared databases' connections were last
+	// counted, connsWarned when the agent last said it could not, and
+	// conns how it counts them (agent_conns.go).
+	lastConns, connsWarned time.Time
+	conns                  *connsEnv
 	// mu guards writing to out and errOut, and every capture.
 	mu     *sync.Mutex
 	out    io.Writer
@@ -320,6 +325,7 @@ func (a *agent) loop(ctx context.Context) {
 	for ctx.Err() == nil {
 		obs.Safely(ctx, "the sweep of kept app data", func() { a.maybeSweep(ctx) })
 		obs.Safely(ctx, "the backup round", func() { a.maybeBackup(ctx) })
+		obs.Safely(ctx, "the count of database connections", func() { a.maybeCountConnections(ctx) })
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break

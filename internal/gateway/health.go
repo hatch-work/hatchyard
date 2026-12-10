@@ -5,7 +5,8 @@ package gateway
 // Every minute the gateway looks for problems it can see cheaply: an app
 // that is failed or not ready, a wake that timed out, a backup item that
 // failed twice in a row, a node short of memory or disk or not ready, a
-// shared database instance in hatchyard-data that is not ready, and a
+// shared database instance in hatchyard-data that is not ready or uses
+// more than 80% of its connections (as the agent counts them), and a
 // build that failed for a reason of the platform (not of the code being
 // built). A customer's own failures (their Dockerfile, their tests, a scan
 // their policy blocks, their DNS) are left out: those reach them elsewhere.
@@ -103,6 +104,9 @@ type healthState struct {
 	// builds are the builds that failed for a platform reason, by
 	// repository (and component), until one of it succeeds.
 	builds map[string]buildNote
+	// conns is the agent's last count of the shared instances'
+	// connections (health_conns.go), or nil.
+	conns *connsReport
 	// capture sends an alert; nil means obs.CaptureTags.
 	capture func(ctx context.Context, msg, key string, tags map[string]string)
 }
@@ -355,7 +359,7 @@ func (g *Gateway) HealthTick(ctx context.Context) {
 	var found []finding
 	var unknown unknownSet
 	for _, detect := range []func(context.Context, time.Time, HealthCluster) ([]finding, unknownSet){
-		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findBuildProblems,
+		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems,
 	} {
 		f, u := detect(ctx, now, c)
 		found = append(found, f...)
@@ -392,15 +396,16 @@ func (g *Gateway) HealthTick(ctx context.Context) {
 // problemMessages are the Sentry messages, one per kind, with nothing of
 // the customer's in them.
 var problemMessages = map[string]string{
-	model.ProblemAppFailed:     "gateway: an app stays failed",
-	model.ProblemAppNotReady:   "gateway: an app stays not ready",
-	model.ProblemWakeTimeout:   "gateway: a sleeping app did not start again after a visit",
-	model.ProblemBackupFailed:  "gateway: a backup item failed twice in a row",
-	model.ProblemNodeMemory:    "gateway: a node is short of memory",
-	model.ProblemNodeDisk:      "gateway: a node is short of disk space",
-	model.ProblemNodeNotReady:  "gateway: a node is not ready",
-	model.ProblemDataNotReady:  "gateway: a shared database instance is not ready",
-	model.ProblemBuildPlatform: "gateway: a build failed for a reason of the platform",
+	model.ProblemAppFailed:       "gateway: an app stays failed",
+	model.ProblemAppNotReady:     "gateway: an app stays not ready",
+	model.ProblemWakeTimeout:     "gateway: a sleeping app did not start again after a visit",
+	model.ProblemBackupFailed:    "gateway: a backup item failed twice in a row",
+	model.ProblemNodeMemory:      "gateway: a node is short of memory",
+	model.ProblemNodeDisk:        "gateway: a node is short of disk space",
+	model.ProblemNodeNotReady:    "gateway: a node is not ready",
+	model.ProblemDataNotReady:    "gateway: a shared database instance is not ready",
+	model.ProblemDataConnections: "gateway: a shared database instance is running out of connections",
+	model.ProblemBuildPlatform:   "gateway: a build failed for a reason of the platform",
 }
 
 // Problems lists the open problems and those cleared in the last day.

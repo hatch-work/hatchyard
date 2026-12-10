@@ -13,7 +13,7 @@ import (
 // the tests of it; every other test runs with none.
 var realSnapshotTool = snapshotTool
 
-// TestMain keeps every test off a real cluster's backups: the backup
+// TestMain keeps every test off a real cluster's backups and databases: the backup
 // environment is a stub that says backups cannot run, unless a test puts
 // its own fake in (withFakeBackups), and tools are not backed up before a
 // purge unless a test asks for it.
@@ -30,6 +30,10 @@ func TestMain(m *testing.M) {
 		return nil, errors.New("backups do not run in tests")
 	}
 	snapshotTool = func(context.Context, string, string, string, bool, func(string)) error { return nil }
+	// Nor does the agent count a real cluster's database connections.
+	newConnsEnv = func(string) (*connsEnv, error) {
+		return nil, errors.New("connection counts do not run in tests")
+	}
 	os.Exit(m.Run())
 }
 

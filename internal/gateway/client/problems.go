@@ -15,3 +15,9 @@ func (c *Client) Problems(ctx context.Context) ([]gateway.Problem, error) {
 	err := c.do(ctx, http.MethodGet, "/api/health/problems", nil, &out)
 	return out, err
 }
+
+// ReportDataConnections sends the agent's count of the shared database
+// instances' connections, for the health check (agent key).
+func (c *Client) ReportDataConnections(ctx context.Context, rep gateway.DataConnectionsReport) error {
+	return c.do(ctx, http.MethodPost, "/api/health/data-connections", rep, nil)
+}

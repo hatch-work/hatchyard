@@ -147,15 +147,16 @@ const (
 
 // problemLabels are the plain words for each problem kind.
 var problemLabels = map[string]string{
-	model.ProblemAppFailed:     "App not running",
-	model.ProblemAppNotReady:   "App not answering",
-	model.ProblemWakeTimeout:   "App slow to start",
-	model.ProblemBackupFailed:  "Backup failing",
-	model.ProblemNodeMemory:    "Server memory low",
-	model.ProblemNodeDisk:      "Server disk low",
-	model.ProblemNodeNotReady:  "Part of the server not ready",
-	model.ProblemDataNotReady:  "Database server not ready",
-	model.ProblemBuildPlatform: "Build system problem",
+	model.ProblemAppFailed:       "App not running",
+	model.ProblemAppNotReady:     "App not answering",
+	model.ProblemWakeTimeout:     "App slow to start",
+	model.ProblemBackupFailed:    "Backup failing",
+	model.ProblemNodeMemory:      "Server memory low",
+	model.ProblemNodeDisk:        "Server disk low",
+	model.ProblemNodeNotReady:    "Part of the server not ready",
+	model.ProblemDataNotReady:    "Database server not ready",
+	model.ProblemDataConnections: "Database connections running out",
+	model.ProblemBuildPlatform:   "Build system problem",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this

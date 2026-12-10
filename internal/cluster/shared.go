@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -145,6 +146,51 @@ func (k *Kube) ExecShared(ctx context.Context, instance string, cmd []string, st
 		return fmt.Errorf("the shared %s is not running: %w", instance, err)
 	}
 	return k.Exec(ctx, DataNamespace, pod, "app", cmd, stdin, io.Discard)
+}
+
+// maxSharedQueryOut is the most QueryShared reads of a command's output.
+const maxSharedQueryOut = 256 << 10
+
+// QueryShared runs cmd as ExecShared does, with no stdin, and returns its
+// output (at most 256 KiB). It is ErrNoSharedInstance when the instance
+// was never made.
+func (k *Kube) QueryShared(ctx context.Context, instance string, cmd []string) (string, error) {
+	if _, ok := shareddb.ByName(instance); !ok {
+		return "", fmt.Errorf("there is no shared instance %q", instance)
+	}
+	_, err := k.typed.AppsV1().Deployments(DataNamespace).Get(ctx, instance, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", ErrNoSharedInstance
+	}
+	if err != nil {
+		return "", fmt.Errorf("could not look up the shared %s: %w", instance, err)
+	}
+	pod, err := k.PodFor(ctx, DataNamespace, AppLabel+"="+instance)
+	if err != nil {
+		return "", fmt.Errorf("the shared %s is not running: %w", instance, err)
+	}
+	out := &limitedBuffer{max: maxSharedQueryOut}
+	if err := k.Exec(ctx, DataNamespace, pod, "app", cmd, nil, out); err != nil {
+		return "", err
+	}
+	return out.b.String(), nil
+}
+
+// limitedBuffer keeps the first max bytes written to it and drops the rest.
+type limitedBuffer struct {
+	b   strings.Builder
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.max - l.b.Len(); room > 0 {
+		if len(p) > room {
+			l.b.Write(p[:room])
+		} else {
+			l.b.Write(p)
+		}
+	}
+	return len(p), nil
 }
 
 // RemoveSharedAccess deletes every way the app with id appID had to a
