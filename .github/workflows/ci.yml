@@ -28,7 +28,9 @@ jobs:
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./...
+        # The console's tests take over 10 minutes under the race detector
+        # (Go's default limit), so they get 30.
+        run: go test -race -timeout 30m ./...
       - name: Check for known vulnerabilities
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
