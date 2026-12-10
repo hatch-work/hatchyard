@@ -1,0 +1,536 @@
+package console
+
+// How it fits together: the one picture of a workspace. Column 1 holds the
+// entry points (Visitors, the repositories on a workspace that builds code,
+// MCP clients); every app sits in the column of its depth along "uses"
+// links: an app no other app uses is in column 2, an app a column-2 app
+// uses is in column 3, and so on. A link between two apps is drawn only
+// when the gateway recorded the wire (gateway.App.Wires) and the template
+// that made it says in words what the link does (says: beside wire:).
+// Nothing is guessed.
+//
+// buildFit is pure and deterministic: the same apps in any order give the
+// same view, byte for byte. Every position is an integer SVG coordinate,
+// since the CSP allows no style attributes.
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+// The picture's geometry, in SVG units. A node is its mark (24 square),
+// with the name beside it and the state word under the name.
+const (
+	fitColW    = 240 // one column, node and gap
+	fitRowH    = 64  // one row
+	fitNodeW   = 176 // a node's width: where edges leave and arrive
+	fitNodeH   = 40  // a node's height: name and state word
+	fitPad     = 16  // around the picture
+	fitMarkMid = 12  // edges meet a node level with its mark's middle
+	fitBend    = 40  // how far a line between nodes of one column bows out
+	// fitLoneMax is how many apps with no link stay in the flow; more
+	// leave it for "On their own".
+	fitLoneMax = 3
+)
+
+// wireKey names a link by the recipes at its ends: Taker takes a value
+// from Giver.
+type wireKey struct{ Taker, Giver string }
+
+// wireWordsIndex is every link's words from the templates' says:, by the
+// recipes at its ends. Templates are read in name order, so on a clash the
+// first template by name wins.
+func wireWordsIndex(ts map[string]*templates.Template) map[wireKey]templates.WireSays {
+	out := map[wireKey]templates.WireSays{}
+	names := make([]string, 0, len(ts))
+	for n := range ts {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		t := ts[n]
+		if t == nil {
+			continue
+		}
+		recipe := map[string]string{}
+		for _, c := range t.Components {
+			recipe[c.Name] = c.Recipe
+		}
+		for _, c := range t.Components {
+			givers := make([]string, 0, len(c.Says))
+			for g := range c.Says {
+				givers = append(givers, g)
+			}
+			slices.Sort(givers)
+			for _, g := range givers {
+				k := wireKey{Taker: c.Recipe, Giver: recipe[g]}
+				if k.Taker == "" || k.Giver == "" {
+					continue
+				}
+				if _, ok := out[k]; !ok {
+					out[k] = c.Says[g]
+				}
+			}
+		}
+	}
+	return out
+}
+
+// fitApp is one shown app, as its tile shows it (appTileOf).
+type fitApp struct {
+	ID, Name, Kind, State, Word, Address, Href, Mark, Recipe string
+	Wires                                                    []gateway.AppWire
+}
+
+// fitInput is what the picture is drawn from: stored records only.
+type fitInput struct {
+	Workspace string
+	Apps      []fitApp
+	Keys      int
+	// BuildsCode and Repos are the Code group: the repositories in the
+	// cached read, on a workspace that builds code. BuildsFrom maps an
+	// app's id to the repository it is built from.
+	BuildsCode bool
+	Repos      []string
+	BuildsFrom map[string]string
+	Says       map[wireKey]templates.WireSays
+	// Small is the Overview's version: the apps on their own are counted,
+	// not drawn.
+	Small bool
+}
+
+// fitNode is one node of the picture: an entry point or an app.
+type fitNode struct {
+	fitApp
+	// Col and Row place it, from 1 (column 1 is the entry points); X and
+	// Y are its top left corner.
+	Col, Row int
+	X, Y     int
+	// UsesWords is "Uses listmonk", for narrow widths. WorksWith is each
+	// link from this app's side: "Sends email through listmonk", "Sends
+	// the email for Twenty".
+	UsesWords []string
+	WorksWith []string
+}
+
+// fitEdge is one line: Kind "uses" (solid, labelled), "visit" (grey),
+// "mcp" (dashed) or "code". LX, LY is where its label goes.
+type fitEdge struct {
+	Kind, Label, Path string
+	LX, LY            int
+}
+
+// fitView is How it fits together, ready to draw.
+type fitView struct {
+	Workspace string
+	Entries   []fitNode
+	Nodes     []fitNode
+	Lone      []fitNode
+	Edges     []fitEdge
+	// Words is "The same, in words". Note is the one-app or no-links
+	// sentence, else "".
+	Words []string
+	Note  string
+	// MoreLone counts the apps on their own on the Small picture, which
+	// does not draw them.
+	MoreLone int
+	W, H     int
+}
+
+// The picture's sentences.
+const (
+	fitNoteOne     = "One app so far. When you add an app that works with it, the link shows here."
+	fitNoteNoLinks = "Your apps don't use each other yet. Each one works on its own, and MCP clients can call tools in all of them."
+	fitWordsMCP    = "MCP clients can call tools in every running app."
+)
+
+// fitPublic says whether the app has a domain visitors reach: its address
+// is a name, not a stand-in such as "Address soon".
+func fitPublic(a fitApp) bool {
+	return strings.Contains(a.Address, ".") && !strings.ContainsAny(a.Address, " \t")
+}
+
+// fitLink is a kept link: apps[t] takes a value from apps[g].
+type fitLink struct {
+	t, g int
+	says templates.WireSays
+}
+
+// buildFit lays the picture out.
+func buildFit(in fitInput) *fitView {
+	v := &fitView{Workspace: in.Workspace}
+	apps := fitSorted(in.Apps)
+	if len(apps) == 0 {
+		return v
+	}
+	at := make(map[string]int, len(apps))
+	for i, a := range apps {
+		at[a.ID] = i
+	}
+
+	// 1. Links: a recorded wire between two shown apps, with words.
+	var links []fitLink
+	seen := map[[2]int]bool{}
+	for t, a := range apps {
+		for _, w := range a.Wires {
+			g, ok := at[w.From]
+			if !ok || g == t || seen[[2]int{t, g}] {
+				continue
+			}
+			says, ok := in.Says[wireKey{Taker: a.Recipe, Giver: apps[g].Recipe}]
+			if !ok {
+				continue
+			}
+			seen[[2]int{t, g}] = true
+			links = append(links, fitLink{t: t, g: g, says: says})
+		}
+	}
+	slices.SortFunc(links, func(a, b fitLink) int {
+		if a.t != b.t {
+			return a.t - b.t
+		}
+		return a.g - b.g
+	})
+	takers := make([][]int, len(apps))
+	linked := make([]bool, len(apps))
+	for _, l := range links {
+		takers[l.g] = append(takers[l.g], l.t)
+		linked[l.t], linked[l.g] = true, true
+	}
+
+	// 2. Depth along "uses" links; an edge that closes a cycle is ignored.
+	depth := fitDepths(takers)
+
+	// 3. The apps on their own: in the flow when few, else apart. An app
+	// built from a repository stays in the flow, beside its repository.
+	repo := func(i int) string {
+		if !in.BuildsCode {
+			return ""
+		}
+		r := in.BuildsFrom[apps[i].ID]
+		if !slices.Contains(in.Repos, r) {
+			return ""
+		}
+		return r
+	}
+	var flow, lone []int
+	for i := range apps {
+		if linked[i] || repo(i) != "" {
+			flow = append(flow, i)
+		} else {
+			lone = append(lone, i)
+		}
+	}
+	if len(lone) <= fitLoneMax {
+		flow = append(flow, lone...)
+		lone = nil
+	}
+
+	// 4. Rows: column 2 by state, then name; later columns by the
+	// smallest row of their takers, then name.
+	row := map[int]int{}
+	byCol := map[int][]int{}
+	maxDepth := 0
+	for _, i := range flow {
+		byCol[depth[i]] = append(byCol[depth[i]], i)
+		maxDepth = max(maxDepth, depth[i])
+	}
+	for d := 0; d <= maxDepth; d++ {
+		col := byCol[d]
+		key := func(i int) int {
+			if d == 0 {
+				return tileRank(apps[i].State)
+			}
+			k := len(apps) + 1
+			for _, t := range takers[i] {
+				if r, ok := row[t]; ok {
+					k = min(k, r)
+				}
+			}
+			return k
+		}
+		slices.SortStableFunc(col, func(a, b int) int {
+			if d := key(a) - key(b); d != 0 {
+				return d
+			}
+			return a - b // apps are in name order
+		})
+		for r, i := range col {
+			row[i] = r + 1
+		}
+	}
+
+	// The nodes, in column then row order.
+	node := map[int]int{} // app -> index in v.Nodes
+	for d := 0; d <= maxDepth; d++ {
+		for _, i := range byCol[d] {
+			n := fitNode{fitApp: apps[i], Col: 2 + d, Row: row[i]}
+			n.X, n.Y = fitXY(n.Col, n.Row)
+			node[i] = len(v.Nodes)
+			v.Nodes = append(v.Nodes, n)
+		}
+	}
+	for _, i := range lone {
+		v.Lone = append(v.Lone, fitNode{fitApp: apps[i]})
+	}
+
+	// Each link's words, from both sides.
+	worksWith := func(i int, s string) {
+		if k, ok := node[i]; ok {
+			v.Nodes[k].WorksWith = append(v.Nodes[k].WorksWith, s)
+		}
+	}
+	for _, l := range links {
+		if k, ok := node[l.t]; ok {
+			v.Nodes[k].UsesWords = append(v.Nodes[k].UsesWords, "Uses "+apps[l.g].Name)
+		}
+		worksWith(l.t, fitCapital(l.says.Uses)+" "+apps[l.g].Name)
+		worksWith(l.g, fitCapital(l.says.UsedBy)+" "+apps[l.t].Name)
+	}
+
+	// 6. Entries and their lines.
+	entry := func(id, name, kind string) int {
+		n := fitNode{fitApp: fitApp{ID: id, Name: name, Kind: kind}, Col: 1, Row: len(v.Entries) + 1}
+		n.X, n.Y = fitXY(n.Col, n.Row)
+		v.Entries = append(v.Entries, n)
+		return len(v.Entries) - 1
+	}
+	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return fitPublic(n.fitApp) }) {
+		e := entry("visitors", "Visitors", "visitors")
+		for _, n := range v.Nodes {
+			if fitPublic(n.fitApp) {
+				v.Edges = append(v.Edges, fitLine("visit", "", v.Entries[e], n))
+			}
+		}
+	}
+	if in.BuildsCode {
+		repos := slices.Clone(in.Repos)
+		slices.Sort(repos)
+		for _, r := range slices.Compact(repos) {
+			if r == "" {
+				continue
+			}
+			e := entry("repo:"+r, r, "repo")
+			for _, i := range flow {
+				if repo(i) == r {
+					v.Edges = append(v.Edges, fitLine("code", "", v.Entries[e], v.Nodes[node[i]]))
+				}
+			}
+		}
+	}
+	e := entry("mcp", "MCP clients · "+plural(in.Keys, "API key", "API keys"), "mcp")
+	for _, n := range v.Nodes {
+		if n.State == shownRunning {
+			v.Edges = append(v.Edges, fitLine("mcp", "", v.Entries[e], n))
+		}
+	}
+	for _, l := range links {
+		v.Edges = append(v.Edges, fitLine("uses", l.says.Uses, v.Nodes[node[l.t]], v.Nodes[node[l.g]]))
+	}
+
+	// 7. The same, in words.
+	for _, l := range links {
+		v.Words = append(v.Words, apps[l.t].Name+" "+l.says.Uses+" "+apps[l.g].Name+".")
+	}
+	running := false
+	for _, a := range apps {
+		if fitPublic(a) {
+			v.Words = append(v.Words, "Visitors reach "+a.Name+" at "+a.Address+".")
+		}
+		running = running || a.State == shownRunning
+	}
+	if running {
+		v.Words = append(v.Words, fitWordsMCP)
+	}
+	if len(lone) > 0 {
+		names := make([]string, len(lone))
+		for k, i := range lone {
+			names[k] = apps[i].Name
+		}
+		v.Words = append(v.Words, "On their own: "+strings.Join(names, ", ")+".")
+	}
+
+	// 8. The note.
+	switch {
+	case len(apps) == 1:
+		v.Note = fitNoteOne
+	case len(links) == 0:
+		v.Note = fitNoteNoLinks
+	}
+
+	if in.Small && len(v.Lone) > 0 {
+		v.MoreLone, v.Lone = len(v.Lone), nil
+	}
+
+	// The view box holds every node.
+	cols, rows := 1, len(v.Entries)
+	for _, n := range v.Nodes {
+		cols, rows = max(cols, n.Col), max(rows, n.Row)
+	}
+	v.W = 2*fitPad + (cols-1)*fitColW + fitNodeW
+	v.H = 2*fitPad + (max(rows, 1)-1)*fitRowH + fitNodeH
+	return v
+}
+
+// fitSorted is the shown apps in name order (then id), each id once, with
+// every app's wires in order too, so the layout never depends on the
+// order they came in.
+func fitSorted(in []fitApp) []fitApp {
+	apps := make([]fitApp, 0, len(in))
+	for _, a := range in {
+		a.Wires = slices.Clone(a.Wires)
+		slices.SortFunc(a.Wires, func(x, y gateway.AppWire) int {
+			if c := strings.Compare(x.From, y.From); c != 0 {
+				return c
+			}
+			return strings.Compare(x.To, y.To)
+		})
+		apps = append(apps, a)
+	}
+	slices.SortStableFunc(apps, func(a, b fitApp) int {
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	seen := map[string]bool{}
+	return slices.DeleteFunc(apps, func(a fitApp) bool {
+		dup := seen[a.ID]
+		seen[a.ID] = true
+		return dup
+	})
+}
+
+// fitDepths is each app's depth: 0 when no app takes from it, else one more
+// than the deepest app that does. takers[i] are the apps that take from i.
+// A taker still being walked closes a cycle, and is skipped.
+func fitDepths(takers [][]int) []int {
+	const (
+		unseen = iota
+		walking
+		done
+	)
+	depth := make([]int, len(takers))
+	state := make([]int, len(takers))
+	var walk func(i int) int
+	walk = func(i int) int {
+		if state[i] == done {
+			return depth[i]
+		}
+		state[i] = walking
+		d := 0
+		for _, t := range takers[i] {
+			if state[t] == walking {
+				continue
+			}
+			d = max(d, walk(t)+1)
+		}
+		state[i], depth[i] = done, d
+		return d
+	}
+	for i := range takers {
+		walk(i)
+	}
+	return depth
+}
+
+// fitXY is the top left corner of the node at col and row.
+func fitXY(col, row int) (x, y int) {
+	return fitPad + (col-1)*fitColW, fitPad + (row-1)*fitRowH
+}
+
+// fitLine is a line from node a to node b: a horizontal cubic curve from
+// a's right edge to b's left edge, level with their marks, its label at
+// the middle. A line back to an earlier column leaves a's left edge for
+// b's right edge; one within a column bows out to the left.
+func fitLine(kind, label string, a, b fitNode) fitEdge {
+	y1, y2 := a.Y+fitMarkMid, b.Y+fitMarkMid
+	var x1, x2, c1, c2 int
+	switch {
+	case b.Col > a.Col:
+		x1, x2 = a.X+fitNodeW, b.X
+		c1 = (x1 + x2) / 2
+		c2 = c1
+	case b.Col < a.Col:
+		x1, x2 = a.X, b.X+fitNodeW
+		c1 = (x1 + x2) / 2
+		c2 = c1
+	default:
+		x1, x2 = a.X, b.X
+		c1, c2 = x1-fitBend, x2-fitBend
+	}
+	e := fitEdge{Kind: kind, Label: label, Path: fmt.Sprintf("M %d %d C %d %d, %d %d, %d %d", x1, y1, c1, y1, c2, y2, x2, y2)}
+	// A cubic's middle point: (P0 + 3 C1 + 3 C2 + P3) / 8.
+	e.LX = (x1 + 3*c1 + 3*c2 + x2) / 8
+	e.LY = (y1 + 3*y1 + 3*y2 + y2) / 8
+	return e
+}
+
+// fitCapital is s with its first letter capital: "Sends email through".
+func fitCapital(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	if n == 0 {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[n:]
+}
+
+// fitInputOf is the picture's input for workspace in: the shown apps as
+// their tiles show them, the API keys in use, the Code group from stored
+// reads when the workspace builds code, and the links' words.
+func (s *Server) fitInputOf(in *Install, apps []gateway.App, keys int, small bool) fitInput {
+	fi := fitInput{Workspace: in.Name, Keys: keys, Says: s.wireWords, Small: small}
+	shown := shownApps(apps)
+	now := s.now()
+	fi.BuildsCode = s.workspaceBuildsCode(in.TeamID, in)
+	if fi.BuildsCode {
+		if c, err := s.store.OverviewCache(in.ID); err == nil {
+			if sn := decodeSnap(c.Body); sn != nil {
+				for _, r := range sn.Repos {
+					fi.Repos = append(fi.Repos, r.Name)
+				}
+			}
+		}
+	}
+	for _, a := range shown {
+		t := s.appTileOf(in, a, now)
+		fi.Apps = append(fi.Apps, fitApp{ID: a.ID, Name: t.Name, Kind: t.Kind, State: t.State, Word: t.Word,
+			Address: t.Address, Href: t.Href, Mark: t.Mark, Recipe: a.Recipe, Wires: a.Wires})
+		if r := s.buildRepoOf(a, fi.Repos); r != "" {
+			if fi.BuildsFrom == nil {
+				fi.BuildsFrom = map[string]string{}
+			}
+			fi.BuildsFrom[a.ID] = r
+		}
+	}
+	return fi
+}
+
+// buildRepoOf is the repository of repos that app a is built from: the
+// one its recipe builds from, or for a setup that brings its own code the
+// one named after it. "" when none is.
+func (s *Server) buildRepoOf(a gateway.App, repos []string) string {
+	want := ""
+	if rec, ok := s.recipes[a.Recipe]; ok && rec.Source.Build != nil {
+		want = repoOf(rec.Source.Build.Git)
+	}
+	for _, r := range repos {
+		switch {
+		case want != "" && strings.EqualFold(r, want):
+			return r
+		case want == "" && a.Template != "" && strings.EqualFold(path.Base(r), a.Name):
+			return r
+		}
+	}
+	return ""
+}

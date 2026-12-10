@@ -1,6 +1,7 @@
 package templates_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -159,5 +160,65 @@ func TestAppStackWireCatalogRules(t *testing.T) {
 			}
 			t.Errorf("want %q, got %v", c.msg, templates.CheckCatalog(tp, cat))
 		})
+	}
+}
+
+// stackWith is an app stack of two apps, mail and crm, with extra written
+// under crm's recipe line (indented as a field of crm).
+func stackWith(extra string) string {
+	return `template: 1
+name: kit
+kind: app-stack
+title: Two apps
+summary: Apps that work together.
+components:
+  - name: mail
+    recipe: listmonk
+  - name: crm
+    recipe: anythingllm
+    ` + extra + `
+ai:
+  tools: [apps]
+`
+}
+
+// check is the parse-time violations of src, nil when it parses.
+func check(src string) templates.Violations {
+	_, err := templates.Parse("kit/template.yaml", []byte(src), recipes.BuiltinTypes)
+	var vs templates.Violations
+	if errors.As(err, &vs) {
+		return vs
+	}
+	return nil
+}
+
+func TestSaysBesideWire(t *testing.T) {
+	ok := stackWith(`wire: {email.api_key: mail.api_token}` + "\n    says: {mail: {uses: sends email through, used_by: sends the email for}}")
+	if problems := check(ok); len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	tp, err := templates.Parse("kit/template.yaml", []byte(ok), recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tp.Components[1].Says["mail"]; got != (templates.WireSays{Uses: "sends email through", UsedBy: "sends the email for"}) {
+		t.Fatalf("says %+v", got)
+	}
+	long := strings.Repeat("a", templates.MaxSays+1)
+	for name, bad := range map[string]string{
+		"no wire":      `says: {mail: {uses: a, used_by: b}}`,
+		"unknown part": `wire: {email.api_key: mail.api_token}` + "\n    says: {docs: {uses: a, used_by: b}}",
+		"markup":       `wire: {email.api_key: mail.api_token}` + "\n    says: {mail: {uses: \"<b>x</b>\", used_by: b}}",
+		"missing side": `wire: {email.api_key: mail.api_token}` + "\n    says: {mail: {uses: a}}",
+		"too long":     `wire: {email.api_key: mail.api_token}` + "\n    says: {mail: {uses: a, used_by: " + long + "}}",
+	} {
+		vs := check(stackWith(bad))
+		if len(vs) == 0 {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if !slices.ContainsFunc(vs, func(v templates.Violation) bool { return v.Rule == templates.RuleWire }) {
+			t.Errorf("%s: no %s violation in %v", name, templates.RuleWire, vs)
+		}
 	}
 }

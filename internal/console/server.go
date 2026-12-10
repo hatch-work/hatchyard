@@ -233,6 +233,9 @@ type Server struct {
 	templates  []marketItem
 	tmpls      map[string]*templates.Template
 	templateFS fs.FS
+	// wireWords are the words of the links between apps, from the
+	// templates' says: (fit.go).
+	wireWords map[wireKey]templates.WireSays
 	// templateOpsFor and stackDomain replace the stack's tools and its
 	// domain for a template install. Only tests set them.
 	templateOpsFor func(in *Install) (templateOps, bool)
@@ -385,6 +388,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the embedded templates are broken: %w", err)
 	}
 	s.templateFS = templatesfs.FS
+	s.wireWords = wireWordsIndex(s.tmpls)
 	s.templates = templateItems(s.tmpls, recs)
 	sort.Strings(s.recipeNames)
 	if err := s.loadAssetHashes(); err != nil {

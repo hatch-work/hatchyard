@@ -190,6 +190,18 @@ type Component struct {
 	// url, host or port: its address inside the cluster. The rules of what
 	// may go where are recipes.CheckWire's.
 	Wire map[string]string `yaml:"wire"`
+	// Says is how this app's link to each app its wire: takes values from
+	// reads, keyed by the giving component's name: the console draws a
+	// link between two apps only when it has these words.
+	Says map[string]WireSays `yaml:"says"`
+}
+
+// WireSays is how a link reads, from each side: Uses "sends email through",
+// UsedBy "sends the email for". Each is plain words, at most MaxSays
+// characters.
+type WireSays struct {
+	Uses   string `yaml:"uses"`
+	UsedBy string `yaml:"used_by"`
 }
 
 // ComponentRun is the run settings of a built component.

@@ -354,6 +354,9 @@ func (p *parser) checkAppStack(t *Template) {
 			if c.Wire != nil {
 				p.at(RuleWire, fmt.Sprintf("wire is for the apps of an app stack; a project sets %s's values in wiring", c.Name), "components", strconv.Itoa(i), "wire")
 			}
+			if c.Says != nil {
+				p.at(RuleWire, fmt.Sprintf("says is for the apps of an app stack, beside wire; leave it out of %s", c.Name), "components", strconv.Itoa(i), "says")
+			}
 		}
 		return
 	}
@@ -380,11 +383,56 @@ func (p *parser) checkAppStack(t *Template) {
 			p.at(RuleAppStack, fmt.Sprintf("leave setup out of %s: each app runs its recipe's own first-run setup before it gets its address, as a single install does", c.Name), append(loc, "setup")...)
 		}
 		p.checkWire(t, i, loc)
+		p.checkSays(t, i, loc)
 	}
 }
 
-// Limits of an app stack's wires.
-const MaxWires = 20
+// Limits of an app stack's wires. MaxSays is the longest side of a says:
+// sentence, so the link's label fits on the picture.
+const (
+	MaxWires = 20
+	MaxSays  = 40
+)
+
+// checkSays checks component i's says: the words for each link its wire:
+// makes. Each key names a component its wire: takes a value from, and both
+// sides are short plain words, like a map note.
+func (p *parser) checkSays(t *Template, i int, loc []string) {
+	c := t.Components[i]
+	if c.Says == nil {
+		return
+	}
+	if len(c.Wire) == 0 {
+		p.at(RuleWire, fmt.Sprintf("says is the words for %s's links, so it goes beside wire: and needs one", c.Name), append(slices.Clone(loc), "says")...)
+		return
+	}
+	givers := map[string]bool{}
+	for _, v := range c.Wire {
+		comp, _ := wireSource(v)
+		givers[comp] = true
+	}
+	for _, k := range sortedKeys(c.Says) {
+		at := func(msg string, more ...string) {
+			p.at(RuleWire, msg, append(append(slices.Clone(loc), "says", k), more...)...)
+		}
+		if !givers[k] {
+			at(fmt.Sprintf("%s's says names %s, but its wire takes no value from %s", c.Name, k, k))
+			continue
+		}
+		for _, side := range []struct{ key, words string }{{"uses", c.Says[k].Uses}, {"used_by", c.Says[k].UsedBy}} {
+			switch {
+			case side.words == "":
+				at(fmt.Sprintf("%s's says for %s needs %s: how the link reads from that side, such as \"sends email through\"", c.Name, k, side.key))
+			case strings.TrimSpace(side.words) != side.words:
+				at(fmt.Sprintf("%s's says for %s: %s is a few plain words, with no space at either end", c.Name, k, side.key), side.key)
+			case utf8.RuneCountInString(side.words) > MaxSays:
+				at(fmt.Sprintf("%s's says for %s: %s is at most %d characters, so it fits beside the link", c.Name, k, side.key, MaxSays), side.key)
+			case !noteRe.MatchString(side.words):
+				at(fmt.Sprintf("%s's says for %s: %s is plain text: letters, digits, spaces and , . ' / + -", c.Name, k, side.key), side.key)
+			}
+		}
+	}
+}
 
 var (
 	wireKeyRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}(\.[a-z][a-z0-9_]{0,62})?$`)
