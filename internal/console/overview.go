@@ -514,6 +514,10 @@ func callWords(status string) string {
 		return "Timed out"
 	case "not_found":
 		return "No such tool"
+	case "revoked":
+		return "Key revoked"
+	case "unauthenticated":
+		return "Not signed in"
 	}
 	return strings.ReplaceAll(status, "_", " ")
 }

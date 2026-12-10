@@ -251,28 +251,40 @@ func TestStackedBarsLopsided(t *testing.T) {
 	}
 }
 
-// The middle gridline is labelled with a whole number at its own height,
-// even when the busiest day is odd.
-func TestStackedBarsMiddleTick(t *testing.T) {
-	for most, want := range map[int]string{
-		10: `<line class="chart-grid" x1="28" x2="420" y1="70" y2="70"/><text class="chart-tick" x="22" y="70" dy="3" text-anchor="end">5</text>`,
-		9:  `<line class="chart-grid" x1="28" x2="420" y1="64.44" y2="64.44"/><text class="chart-tick" x="22" y="64.44" dy="3" text-anchor="end">5</text>`,
-	} {
+// The bar chart shares the calls chart's y axis: 0 and even ticks up to a
+// round top (at least 4), each at its own height, the same markup.
+func TestStackedBarsEvenTicks(t *testing.T) {
+	for most, want := range map[int]string{1: "0,1,2,3,4", 9: "0,2,4,6,8,10", 10: "0,2,4,6,8,10", 31: "0,10,20,30,40"} {
 		html := string(stackedBars(fourteen(func(i int) (int, int) {
 			if i == 3 {
 				return most, 0
 			}
 			return 0, 0
 		})))
-		if !strings.Contains(html, want) {
-			t.Errorf("busiest %d: no middle tick %q in %s", most, want, html)
+		var got []string
+		for _, m := range tickRe.FindAllStringSubmatch(html, -1) {
+			got = append(got, m[1])
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("busiest %d: ticks %v, want %s", most, got, want)
+		}
+		if !strings.Contains(html, "Builds per day") || strings.Count(html, `class="chart-base"`) != 1 {
+			t.Errorf("busiest %d: the axis: %s", most, html)
 		}
 	}
-	// One build at most: no middle line to label.
-	if html := string(stackedBars(fourteen(func(i int) (int, int) { return 1, 0 }))); strings.Count(html, `class="chart-grid"`) != 1 {
-		t.Errorf("busiest 1: %s", html)
+	// The calls chart draws the same axis markup for the same top.
+	bars := string(stackedBars(fourteen(func(i int) (int, int) { return 31 * min(i, 1), 0 })))
+	line := string(drawCallsLine(mcpUsage{Days: daysWith(map[int]int{1: 31})}, 420))
+	axis := func(s string) string { return strings.Join(gridRe.FindAllString(s, -1), "") }
+	if axis(bars) == "" || axis(bars) != axis(line) {
+		t.Errorf("the two charts' axes differ: %s / %s", axis(bars), axis(line))
 	}
 }
+
+var (
+	tickRe = regexp.MustCompile(`<text class="chart-tick" x="22" y="[^"]+" dy="3" text-anchor="end">([^<]+)</text>`)
+	gridRe = regexp.MustCompile(`<line class="chart-(?:grid|base)"[^>]*/><text class="chart-tick" x="22"[^>]*>[^<]+</text>`)
+)
 
 // Apps on their way out, removing or removed, are not part of the ring.
 func TestDonutLeavesOutRemovingApps(t *testing.T) {

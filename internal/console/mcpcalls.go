@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"html/template"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,17 +87,76 @@ func spanOf(retain int) int {
 	return callDays
 }
 
-// mcpUsageOf reads the MCP tool calls of each API key (at most
-// maxStatKeys, the most recently used first) since the chart's first day,
-// all at once, and adds them up per day. With no API key it still asks
-// how long the plan keeps calls, over a minute.
+// usageTTL is how long a workspace's MCP tool calls per day are used
+// before they are read again: the chart moves by the day, and each read
+// costs one scan of the call log per API key.
+const usageTTL = 60 * time.Second
+
+// usageEntry is one workspace's cached numbers, read at at for the UTC day
+// day.
+type usageEntry struct {
+	u   mcpUsage
+	at  time.Time
+	day string
+}
+
+// statKey reports whether k's calls count in the chart: any key but the
+// operator's, the box's agent and the console's own overview keys, revoked
+// keys included (their calls are still in the log and in Recent tool
+// calls).
+func statKey(k gateway.Key) bool {
+	switch {
+	case k.Name == "", k.Name == gateway.OperatorGrant, k.Name == gateway.AgentKeyName, strings.HasPrefix(k.Name, overviewKeyPrefix):
+		return false
+	case slices.Contains(k.Grants, gateway.OperatorGrant):
+		return false
+	}
+	return true
+}
+
+// mcpUsageCached is mcpUsageOf, used for usageTTL within the same UTC day.
+// A failed read is not kept.
+func (s *Server) mcpUsageCached(ctx context.Context, in *Install, c *client.Client, keys []gateway.Key) (mcpUsage, error) {
+	now := s.now()
+	day := now.UTC().Format(time.DateOnly)
+	s.usageMu.Lock()
+	e, ok := s.usage[in.ID]
+	s.usageMu.Unlock()
+	if age := now.Sub(e.at); ok && e.day == day && age >= 0 && age < usageTTL {
+		return e.u, nil
+	}
+	u, err := s.mcpUsageOf(ctx, c, keys, now)
+	if err != nil {
+		return u, err
+	}
+	s.usageMu.Lock()
+	if s.usage == nil {
+		s.usage = map[string]usageEntry{}
+	}
+	s.usage[in.ID] = usageEntry{u: u, at: now, day: day}
+	s.usageMu.Unlock()
+	return u, nil
+}
+
+// usageDrop forgets a removed workspace's numbers.
+func (s *Server) usageDrop(id string) {
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	delete(s.usage, id)
+}
+
+// mcpUsageOf reads the MCP tool calls of each key that counts (statKey)
+// and was used since the chart's first day (at most maxStatKeys, the most
+// recently used first), all at once, and adds them up per day. With no
+// such key it still asks how long the plan keeps calls, over a minute.
 func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gateway.Key, now time.Time) (mcpUsage, error) {
 	y, m, d := now.UTC().Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	day0 := today.AddDate(0, 0, -(callDays - 1))
 	var ai []gateway.Key
 	for _, k := range keys {
-		if aiKey(k) {
+		// A key not used since the first day has no calls to add.
+		if statKey(k) && !k.LastUsedAt.IsZero() && !k.LastUsedAt.Before(day0) {
 			ai = append(ai, k)
 		}
 	}
@@ -211,10 +269,9 @@ func callTime(at, now time.Time) string {
 
 // recentCalls is Recent tool calls: the newest MCP tool calls in calls
 // (newest first), each with its app, API key and the member who made the
-// key. A contributor sees no other member's key or name.
-func (s *Server) recentCalls(r *http.Request, in *Install, calls []gateway.Call, apps []gateway.App) []recentCall {
-	st := stateOf(r)
-	readOnly := st.member == nil || st.member.Role == RoleContributor
+// key. Every member sees the key's name and its maker's name and avatar
+// (personName: never the email address).
+func (s *Server) recentCalls(in *Install, calls []gateway.Call, apps []gateway.App) []recentCall {
 	byName := map[string]string{}
 	for _, a := range apps {
 		byName[a.Name] = a.Name
@@ -249,18 +306,10 @@ func (s *Server) recentCalls(r *http.Request, in *Install, calls []gateway.Call,
 		if c.Status != gateway.StatusOK {
 			rc.Result, rc.Reason, rc.Refused = callWords(string(c.Status)), callReason(string(c.Status)), true
 		}
-		m, known := members[c.KeyName]
-		switch {
-		case readOnly && known && st.account != nil && m.AccountID == st.account.ID:
-			rc.Key, rc.MemberName = shorten(c.KeyName), "You"
+		rc.Key, rc.MemberName = shorten(c.KeyName), "Not known"
+		if m, known := members[c.KeyName]; known {
+			rc.MemberName = personName(m.Email)
 			rc.Member, rc.HasMember = avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto), true
-		case readOnly:
-			rc.Key, rc.MemberName = "A teammate's API key", "A teammate"
-		case known:
-			rc.Key, rc.MemberName = shorten(c.KeyName), personName(m.Email)
-			rc.Member, rc.HasMember = avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto), true
-		default:
-			rc.Key, rc.MemberName = shorten(c.KeyName), "Not known"
 		}
 		out = append(out, rc)
 	}
@@ -342,7 +391,7 @@ func (s *Server) buildsChart(in *Install) (template.HTML, string) {
 
 // mcpSection fills the Overview's MCP tool calls section from its reads:
 // the call log (errC its error), the apps and the numbers per key (errU).
-func (s *Server) mcpSection(r *http.Request, in *Install, calls []gateway.Call, errC error, apps []gateway.App, u mcpUsage, errU error) *mcpView {
+func (s *Server) mcpSection(in *Install, calls []gateway.Call, errC error, apps []gateway.App, u mcpUsage, errU error) *mcpView {
 	v := &mcpView{Span: callDays, Calls: "/installs/" + in.ID + "/calls"}
 	v.BuildsCode = s.workspaceBuildsCode(in.TeamID, in)
 	if v.BuildsCode {
@@ -362,7 +411,7 @@ func (s *Server) mcpSection(r *http.Request, in *Install, calls []gateway.Call, 
 	}
 	if errC == nil {
 		v.CallsRead = true
-		v.Recent = s.recentCalls(r, in, calls, apps)
+		v.Recent = s.recentCalls(in, calls, apps)
 	}
 	return v
 }

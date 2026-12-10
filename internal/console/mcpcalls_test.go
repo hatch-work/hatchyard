@@ -108,7 +108,7 @@ func mcpFixture(t *testing.T) *appTeam {
 	f := newAppTeam(t)
 	now := f.e.clock.Now()
 	f.g.apps = []gateway.App{{ID: hex32("1"), Name: "crm", Recipe: "twenty", State: "running", Hosts: []string{"crm.example.com"}}}
-	f.g.keys = []gateway.Key{{Name: "anas-laptop"}, {Name: "ci"}}
+	f.g.keys = []gateway.Key{{Name: "anas-laptop", LastUsedAt: now.Add(-time.Minute)}, {Name: "ci", LastUsedAt: now.Add(-2 * time.Minute)}}
 	f.g.calls = []gateway.Call{
 		{ID: 3, At: now.Add(-time.Minute), KeyName: "anas-laptop", Tool: "crm.add_contact", Status: "ok", DurationMS: 240},
 		{ID: 2, At: now.Add(-2 * time.Minute), KeyName: "ci", Tool: "crm.find_people", Status: "refused"},
@@ -218,12 +218,19 @@ func TestOverviewBuildsChartOnCodeWorkspace(t *testing.T) {
 	assertOrder(t, body, `id="h-mcp"`, `id="h-builds"`, `id="h-calls"`)
 }
 
-func TestContributorSeesNoKeyNames(t *testing.T) {
+// Members of one team see each other's API key names and names, as admins
+// do, but never an email address.
+func TestContributorSeesKeysAndMembers(t *testing.T) {
 	f := mcpFixture(t)
 	body := f.con.do("GET", "/installs/"+f.conIn, nil).Body.String()
-	assertCustomerPage(t, "overview", body, "Recent tool calls", "A teammate's API key", "crm.add_contact")
+	assertCustomerPage(t, "overview", body, "Recent tool calls", "crm.add_contact")
 	calls := between(body, `id="h-calls"`, `</table>`)
-	for _, never := range []string{"anas-laptop", ">ci<", "Boss", "Not known"} {
+	for _, want := range []string{`<td class="c-key">anas-laptop</td>`, `<td class="c-key">ci</td>`, "Boss", "Not known", `class="av `} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("a contributor does not see %q", want)
+		}
+	}
+	for _, never := range []string{"boss@example.test", "teammate"} {
 		if strings.Contains(calls, never) {
 			t.Errorf("a contributor sees %q", never)
 		}
@@ -252,18 +259,89 @@ func TestOverviewVersionMatchesPoll(t *testing.T) {
 	}
 }
 
-// A contributor sees their own API key by name, as theirs.
-func TestContributorSeesOwnKey(t *testing.T) {
+// statsReads counts the gateway's call-number reads so far.
+func statsReads(g *fakeGateway) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, p := range g.paths {
+		if p == "/api/calls/stats" {
+			n++
+		}
+	}
+	return n
+}
+
+// The numbers are read at most once a minute per workspace, and again on a
+// new day; Recent tool calls stays live.
+func TestOverviewMCPUsageCached(t *testing.T) {
 	f := mcpFixture(t)
-	con, err := f.e.store.AccountByEmail("con@example.test")
-	if err != nil {
-		t.Fatal(err)
+	// Start at 23:58:29 UTC, keeping the session alive on the way there.
+	y, m, d := f.e.clock.Now().UTC().Date()
+	start := time.Date(y, m, d, 23, 58, 29, 0, time.UTC)
+	for f.e.clock.Now().Before(start) {
+		f.e.clock.Advance(min(6*time.Hour, start.Sub(f.e.clock.Now())))
+		f.admin.do("GET", "/account", nil)
 	}
-	if err := f.e.store.Audit(con.ID, "key_created", "install "+f.conIn+" key ci", f.e.clock.Now()); err != nil {
-		t.Fatal(err)
+	now := f.e.clock.Now()
+	for i := range f.g.calls {
+		f.g.calls[i].At = now.Add(-time.Duration(i+1) * time.Minute)
 	}
-	calls := between(f.con.do("GET", "/installs/"+f.conIn, nil).Body.String(), `id="h-calls"`, `</table>`)
-	if !strings.Contains(calls, `<td class="c-key">ci</td>`) || !strings.Contains(calls, "You") || strings.Contains(calls, "anas-laptop") {
-		t.Errorf("the contributor's rows: %s", calls)
+	for i := range f.g.keys {
+		f.g.keys[i].LastUsedAt = now.Add(-time.Minute)
+	}
+	f.admin.do("GET", "/installs/"+f.adminIn, nil)
+	first := statsReads(f.g)
+	if first != 2 {
+		t.Fatalf("%d reads for two API keys, want 2", first)
+	}
+	f.e.clock.Advance(30 * time.Second)
+	f.g.calls = append([]gateway.Call{{ID: 9, At: f.e.clock.Now(), KeyName: "ci", Tool: "crm.new_deal", Status: "ok"}}, f.g.calls...)
+	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
+	if n := statsReads(f.g); n != first {
+		t.Errorf("a second render within a minute read the numbers again (%d reads)", n-first)
+	}
+	if !strings.Contains(between(body, `id="h-calls"`, `</table>`), "crm.new_deal") {
+		t.Error("Recent tool calls is cached too")
+	}
+	f.e.clock.Advance(31 * time.Second) // 23:59:30
+	f.admin.do("GET", "/installs/"+f.adminIn, nil)
+	if n := statsReads(f.g); n != 2*first {
+		t.Errorf("after a minute: %d reads, want %d", n, 2*first)
+	}
+	// A new UTC day reads again at once, within the minute.
+	f.e.clock.Advance(35 * time.Second) // 00:00:05
+	f.admin.do("GET", "/installs/"+f.adminIn, nil)
+	f.e.clock.Advance(10 * time.Second)
+	f.admin.do("GET", "/installs/"+f.adminIn, nil)
+	if n := statsReads(f.g); n != 3*first {
+		t.Errorf("on a new day: %d reads, want %d", n, 3*first)
+	}
+}
+
+// A key not used since the chart's first day is not read; a revoked key's
+// calls still count, as they are still listed.
+func TestOverviewMCPUsageKeys(t *testing.T) {
+	f := mcpFixture(t)
+	now := f.e.clock.Now()
+	f.g.keys = []gateway.Key{
+		{Name: "anas-laptop", LastUsedAt: now.Add(-time.Minute)},
+		{Name: "ci", LastUsedAt: now.Add(-2 * time.Minute), Revoked: true},
+		{Name: "never-used"},
+		{Name: "old", LastUsedAt: now.AddDate(0, 0, -20)},
+		{Name: "ops", Grants: []string{gateway.OperatorGrant}, LastUsedAt: now},
+		{Name: gateway.AgentKeyName, LastUsedAt: now},
+		{Name: overviewKeyPrefix + "-1", Grants: []string{gateway.ObserverGrant}, LastUsedAt: now},
+	}
+	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
+	assertCustomerPage(t, "overview", body, "2 calls · 2 API keys · peak 2 on")
+	if n := statsReads(f.g); n != 2 {
+		t.Errorf("%d reads of the numbers, want 2 (anas-laptop and the revoked ci)", n)
+	}
+}
+
+func TestCallWordsKeys(t *testing.T) {
+	if callWords("revoked") != "Key revoked" || callWords("unauthenticated") != "Not signed in" {
+		t.Errorf("revoked %q, unauthenticated %q", callWords("revoked"), callWords("unauthenticated"))
 	}
 }

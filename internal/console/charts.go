@@ -21,10 +21,14 @@ const (
 	chartGap = 2.0
 	// donutR is the radius of the app health ring, in a 120 by 120 box.
 	donutR = 48.0
-	// The build chart's plot: bars stand on barBase and the busiest day
-	// reaches barPlot above it; day i's bar starts at barX0 + i*barStep.
-	barBase  = 120.0
-	barPlot  = 100.0
+	// Both line and bar charts share one plot height: zero at plotBase,
+	// the axis top at plotTop.
+	plotTop  = 20.0
+	plotBase = 120.0
+	// The build chart's plot: bars stand on barBase and the axis top is
+	// barPlot above it; day i's bar starts at barX0 + i*barStep.
+	barBase  = plotBase
+	barPlot  = plotBase - plotTop
 	barX0    = 36.0
 	barStep  = 28.0
 	barWidth = 16.0
@@ -148,12 +152,10 @@ type barRect struct {
 	Class, X, Y, Height, Title string
 }
 
-type barTick struct{ Y, Label string }
-
 type barsView struct {
 	Label        string
 	Rects        []barRect
-	Grid         []barTick
+	Axis         yAxis
 	Days         []barDay
 	First, Mid   string
 	FirstX, MidX string
@@ -177,11 +179,8 @@ func stackedBars(days []barDay) template.HTML {
 	v := barsView{Days: days}
 	v.Label = fmt.Sprintf("Builds over the last %d days: %d passed, %d stopped by a check. The busiest day, %s, had %s.",
 		len(days), passed, failed, busiest, plural(most, "build", "builds"))
-	v.Grid = []barTick{{num(barBase - barPlot), strconv.Itoa(most)}}
-	if half := (most + 1) / 2; most >= 2 && half < most {
-		// A whole number, drawn at its own height.
-		v.Grid = append(v.Grid, barTick{num(barBase - barPlot*float64(half)/float64(most)), strconv.Itoa(half)})
-	}
+	top, step := niceTop(most)
+	v.Axis = axisOf("Builds per day", 420, top, step)
 	for i, d := range days {
 		total := d.Passed + d.Failed
 		if total == 0 {
@@ -192,7 +191,7 @@ func stackedBars(days []barDay) template.HTML {
 		if d.Failed > 0 {
 			title += ", " + strconv.Itoa(d.Failed) + " stopped by a check"
 		}
-		full := barPlot * float64(total) / float64(most)
+		full := barPlot * float64(total) / float64(top)
 		hp, hf := full, 0.0
 		switch {
 		case d.Passed == 0:
@@ -226,13 +225,10 @@ func stackedBars(days []barDay) template.HTML {
 	return execChart("bars", v)
 }
 
-// The MCP tool calls line: the same plot height as the build chart (top at
-// lineTop, zero at lineBase), its first day at lineX0 and its last
-// lineRight from the edge. lineWide is its width alone, lineNarrow beside
-// the build chart.
+// The MCP tool calls line: the same plot as the build chart (plotTop,
+// plotBase), its first day at lineX0 and its last lineRight from the edge.
+// lineWide is its width alone, lineNarrow beside the build chart.
 const (
-	lineTop    = 20.0
-	lineBase   = 120.0
 	lineX0     = 36.0
 	lineRight  = 16.0
 	lineWide   = 720.0
@@ -253,9 +249,25 @@ func niceTop(most int) (top, step int) {
 	}
 }
 
+// yAxis is a chart's y axis: its title, and a line and label at each
+// tick, the zero one the base; the lines run to X2.
+type yAxis struct {
+	Title, X2 string
+	Ticks     []lineTick
+}
+
 type lineTick struct {
 	Y, Label string
 	Base     bool
+}
+
+// axisOf is the y axis of a chart w wide, from 0 to top in steps of step.
+func axisOf(title string, w float64, top, step int) yAxis {
+	a := yAxis{Title: title, X2: num(w - 8)}
+	for t := 0; t <= top; t += step {
+		a.Ticks = append(a.Ticks, lineTick{Y: num(plotBase - (plotBase-plotTop)*float64(t)/float64(top)), Label: strconv.Itoa(t), Base: t == 0})
+	}
+	return a
 }
 
 type lineLabel struct{ X, Label string }
@@ -263,11 +275,11 @@ type lineLabel struct{ X, Label string }
 type lineHit struct{ X, Width, Title string }
 
 type lineView struct {
-	W, X2, Label string
-	Ticks        []lineTick
-	XLabels      []lineLabel
-	Hits         []lineHit
-	Days         []lineDay
+	W, Label string
+	Axis     yAxis
+	XLabels  []lineLabel
+	Hits     []lineHit
+	Days     []lineDay
 	// Empty is the sentence drawn instead of a line, at MidX.
 	Empty, MidX  string
 	Points, Area string
@@ -297,17 +309,13 @@ func drawCallsLine(u mcpUsage, w float64) template.HTML {
 		}
 	}
 	top, step := niceTop(most)
-	v := lineView{W: num(w), X2: num(w - 8), Days: u.Days}
-	for t := 0; t <= top; t += step {
-		y := num(lineBase - (lineBase-lineTop)*float64(t)/float64(top))
-		v.Ticks = append(v.Ticks, lineTick{Y: y, Label: strconv.Itoa(t), Base: t == 0})
-	}
+	v := lineView{W: num(w), Days: u.Days, Axis: axisOf("Calls per day", w, top, step)}
 	dx := 0.0
 	if n > 1 {
 		dx = (w - lineX0 - lineRight) / float64(n-1)
 	}
 	px := func(i int) float64 { return lineX0 + float64(i)*dx }
-	py := func(c int) float64 { return lineBase - (lineBase-lineTop)*float64(c)/float64(top) }
+	py := func(c int) float64 { return plotBase - (plotBase-plotTop)*float64(c)/float64(top) }
 	for i := n - 1; i >= 0; i -= 2 {
 		v.XLabels = append([]lineLabel{{X: num(px(i)), Label: u.Days[i].Label}}, v.XLabels...)
 	}
@@ -329,10 +337,10 @@ func drawCallsLine(u mcpUsage, w float64) template.HTML {
 		pts[i] = num(px(i)) + "," + num(py(d.Calls))
 	}
 	v.Points = strings.Join(pts, " ")
-	v.Area = "M" + num(px(0)) + "," + num(lineBase) + " L" + strings.Join(pts, " L") + " L" + num(px(n-1)) + "," + num(lineBase) + " Z"
+	v.Area = "M" + num(px(0)) + "," + num(plotBase) + " L" + strings.Join(pts, " L") + " L" + num(px(n-1)) + "," + num(plotBase) + " Z"
 	v.PeakX, v.PeakY, v.Peak = num(px(peak)), num(py(most)), strconv.Itoa(most)
 	v.AnnX, v.AnnY, v.AnnAnchor = v.PeakX, num(py(most)-8), "middle"
-	if py(most)-8 < lineTop-4 {
+	if py(most)-8 < plotTop-4 {
 		// No room above the top line: the number goes beside the dot.
 		v.AnnY = num(py(most) + 4)
 		if peak == n-1 {
@@ -379,11 +387,12 @@ var chartTmpl = template.Must(template.New("charts").Parse(`
 </ul>
 <table class="sr-only"><caption>Apps by state</caption><tr><th>State</th><th>Apps</th></tr>{{range .Slices}}<tr><td>{{.Label}}</td><td>{{.Count}}</td></tr>{{end}}</table>
 </div>{{end}}
+{{define "y-axis"}}<text class="chart-tick" x="0" y="9">{{.Title}}</text>
+{{range .Ticks}}<line class="{{if .Base}}chart-base{{else}}chart-grid{{end}}" x1="28" x2="{{$.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text class="chart-tick" x="22" y="{{.Y}}" dy="3" text-anchor="end">{{.Label}}</text>
+{{end}}{{end}}
 {{define "bars-empty"}}<p class="chart-empty">No builds in the last 14 days. A push to a repository builds and scans it.</p>{{end}}
 {{define "bars"}}<svg class="bars" viewBox="0 0 420 145" width="420" height="145" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
-<text class="chart-tick" x="0" y="9">Builds per day</text>
-{{range .Grid}}<line class="chart-grid" x1="28" x2="420" y1="{{.Y}}" y2="{{.Y}}"/>{{if .Label}}<text class="chart-tick" x="22" y="{{.Y}}" dy="3" text-anchor="end">{{.Label}}</text>{{end}}
-{{end}}<line class="chart-base" x1="28" x2="420" y1="120" y2="120"/><text class="chart-tick" x="22" y="120" dy="3" text-anchor="end">0</text>
+{{template "y-axis" .Axis}}
 <g>{{range .Rects}}
 <rect class="bar {{.Class}}" x="{{.X}}" y="{{.Y}}" width="16" height="{{.Height}}" rx="3"><title>{{.Title}}</title></rect>{{end}}
 </g>
@@ -391,9 +400,7 @@ var chartTmpl = template.Must(template.New("charts").Parse(`
 </svg>
 <table class="sr-only"><caption>Builds per day</caption><tr><th>Day</th><th>Passed</th><th>Stopped by a check</th></tr>{{range .Days}}<tr><td>{{.Label}}</td><td>{{.Passed}}</td><td>{{.Failed}}</td></tr>{{end}}</table>{{end}}
 {{define "calls-line"}}<svg class="chart calls-line" viewBox="0 0 {{.W}} 145" width="{{.W}}" height="145" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
-<text class="chart-tick" x="0" y="9">Calls per day</text>
-{{range .Ticks}}<line class="{{if .Base}}chart-base{{else}}chart-grid{{end}}" x1="28" x2="{{$.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text class="chart-tick" x="22" y="{{.Y}}" dy="3" text-anchor="end">{{.Label}}</text>
-{{end}}{{range .XLabels}}<text class="chart-tick chart-x" x="{{.X}}" y="138" text-anchor="middle">{{.Label}}</text>{{end}}
+{{template "y-axis" .Axis}}{{range .XLabels}}<text class="chart-tick chart-x" x="{{.X}}" y="138" text-anchor="middle">{{.Label}}</text>{{end}}
 {{if .Empty}}<text class="chart-note" x="{{.MidX}}" y="74" text-anchor="middle">{{.Empty}}</text>{{else}}<path class="chart-area" d="{{.Area}}"/>
 <polyline class="chart-line" points="{{.Points}}"/>
 <circle class="chart-pt" cx="{{.PeakX}}" cy="{{.PeakY}}" r="3"/><text class="chart-ann" x="{{.AnnX}}" y="{{.AnnY}}" text-anchor="{{.AnnAnchor}}">{{.Peak}}</text>{{if .TodayX}}<circle class="chart-pt" cx="{{.TodayX}}" cy="{{.TodayY}}" r="3"/>{{end}}{{end}}

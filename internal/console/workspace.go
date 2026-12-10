@@ -210,7 +210,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		p.Reach = s.keyUnreadableNote(r, in)
 		ws.Fresh = s.freshCached(in)
 		ws.Input = s.inputItems(r, in, nil, p.Reach)
-		ws.MCP = s.mcpSection(r, in, nil, problemNoKey, nil, mcpUsage{}, problemNoKey)
+		ws.MCP = s.mcpSection(in, nil, problemNoKey, nil, mcpUsage{}, problemNoKey)
 		s.render(w, http.StatusOK, "install", p)
 		return
 	}
@@ -248,7 +248,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		}
 		ctx, cancel = context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
-		usage, errU = s.mcpUsageOf(ctx, c, keys, s.now())
+		usage, errU = s.mcpUsageCached(ctx, in, c, keys)
 	})
 	wg.Wait()
 	// The version looks at the same newest calls the poll reads.
@@ -307,7 +307,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		}
 	}
 	ws.Input = s.inputItems(r, in, tiles, p.Reach)
-	ws.MCP = s.mcpSection(r, in, calls, errC, apps, usage, errU)
+	ws.MCP = s.mcpSection(in, calls, errC, apps, usage, errU)
 	s.render(w, http.StatusOK, "install", p)
 }
 

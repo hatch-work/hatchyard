@@ -522,13 +522,15 @@ table.apps tr:has(td):hover { background: none; }
 .charts .chart-keys { margin: 0.375rem 0 0; }
 .charts .bars { overflow: visible; }
 .chart { display: block; width: 100%; height: auto; overflow: visible; }
-.chart-line { fill: none; stroke: var(--foreground); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-line { fill: none; stroke: var(--foreground); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .chart-area { fill: var(--foreground); fill-opacity: 0.045; }
 .chart-pt { fill: var(--background); stroke: var(--foreground); stroke-width: 2; }
 .chart-ann { fill: var(--foreground); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .chart-note { fill: var(--muted-foreground); font-size: 12px; }
 .chart-hit { fill: transparent; }
-/* Two charts side by side are drawn smaller: their words stay readable. */
+/* Two charts side by side are drawn smaller. Lines keep their width
+   (non-scaling-stroke); SVG text still scales, so their words get a larger
+   size to stay readable. */
 .charts.two .chart-tick { font-size: 12.5px; }
 .charts.two .chart-ann { font-size: 13px; }
 .chart-hit:hover { fill: var(--foreground); fill-opacity: 0.04; }
@@ -1210,8 +1212,8 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .chart-keys li { display: inline-flex; align-items: center; gap: 0.375rem; }
 .bars { display: block; width: 100%; height: auto; }
 .bar { fill: var(--seg); }
-.chart-grid { stroke: var(--border); stroke-width: 1; }
-.chart-base { stroke: color-mix(in oklab, var(--foreground) 25%, transparent); stroke-width: 1; }
+.chart-grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart-base { stroke: color-mix(in oklab, var(--foreground) 25%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .chart-tick { fill: var(--muted-foreground); font-size: 10px; font-variant-numeric: tabular-nums; }
 @media (max-width: 1100px) {
   .ov-charts, .ov-lists { grid-template-columns: minmax(0, 1fr); }

@@ -276,6 +276,12 @@ func TestFreshOverviewSeedsAndRemoveDrops(t *testing.T) {
 	if n := f.g.hits.Load() - before; n != 0 {
 		t.Errorf("%d gateway reads for a poll right after the overview", n)
 	}
+	f.e.srv.usageMu.Lock()
+	_, had := f.e.srv.usage[f.adminIn]
+	f.e.srv.usageMu.Unlock()
+	if !had {
+		t.Error("the Overview did not cache its MCP tool call numbers")
+	}
 	confirm := f.admin.do("GET", "/installs/"+f.adminIn+"/remove", nil).Body.String()
 	tok := csrfField.FindStringSubmatch(confirm)[1]
 	if rec := f.admin.do("POST", "/installs/"+f.adminIn+"/remove", url.Values{"csrf": {tok}}); rec.Code != http.StatusSeeOther {
@@ -286,5 +292,11 @@ func TestFreshOverviewSeedsAndRemoveDrops(t *testing.T) {
 	f.e.srv.freshMu.Unlock()
 	if kept {
 		t.Error("the removed workspace's version is still cached")
+	}
+	f.e.srv.usageMu.Lock()
+	_, kept = f.e.srv.usage[f.adminIn]
+	f.e.srv.usageMu.Unlock()
+	if kept {
+		t.Error("the removed workspace's MCP tool call numbers are still cached")
 	}
 }

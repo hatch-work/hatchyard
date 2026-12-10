@@ -206,6 +206,10 @@ type Server struct {
 	// freshMu guards the map.
 	freshMu sync.Mutex
 	fresh   map[string]*freshEntry
+	// usage caches each workspace's MCP tool calls per day for usageTTL
+	// (mcpcalls.go); usageMu guards the map.
+	usageMu sync.Mutex
+	usage   map[string]usageEntry
 
 	params   argonParams
 	dummyMu  sync.Mutex
