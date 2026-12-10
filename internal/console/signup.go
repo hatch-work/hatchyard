@@ -199,7 +199,7 @@ func cleanPersonName(in string) (string, bool) {
 	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxName {
 		return "", false
 	}
-	if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
+	if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) }) >= 0 {
 		return "", false
 	}
 	return name, true
@@ -310,8 +310,10 @@ func (s *Server) signUpSubmit(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	if name != "" {
+		// The account exists and the invite is spent, so a failure here
+		// must not end the sign-up; the name can be set on the account page.
 		if err := s.store.SetName(id, name); err != nil {
-			panic(err)
+			s.log.WarnContext(r.Context(), "the name given at sign-up could not be saved; the person can add it on the account page", "account", id, "err", err)
 		}
 	}
 	if err := s.store.TouchSignIn(id, s.now()); err != nil {

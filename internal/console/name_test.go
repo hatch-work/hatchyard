@@ -28,6 +28,8 @@ func TestCleanPersonName(t *testing.T) {
 		{"Ada\u202eExample", "", false},
 		{"Ada\u2066Example", "", false},
 		{"Ada\u2069Example", "", false},
+		{"Ada\u2028Example", "", false},
+		{"Ada\u2029Example", "", false},
 		{"Ada\ufeffExample", "", false},
 		{"Ada\xffExample", "", false},
 	} {
@@ -142,5 +144,29 @@ func TestSignUpTakesOptionalName(t *testing.T) {
 	}
 	if a, err := e.store.AccountByEmail("d@example.test"); err != nil || a.Name != "" {
 		t.Errorf("stored %q, %v", a.Name, err)
+	}
+}
+
+// A name that cannot be saved does not undo the sign-up: the account exists
+// and the invite is spent, so the person is signed in as usual.
+func TestSignUpNameSaveFailureIsNotFatal(t *testing.T) {
+	e := newOIDCEnv(t)
+	if _, err := e.store.db.Exec(`CREATE TRIGGER no_names BEFORE UPDATE OF name ON accounts BEGIN SELECT RAISE(ABORT, 'no names'); END`); err != nil {
+		t.Fatal(err)
+	}
+	b := e.browser("192.0.2.143")
+	rec := b.do("GET", "/signup?client_id=hatch", nil)
+	tok := csrfField.FindStringSubmatch(rec.Body.String())[1]
+	inv := e.siteInvite("")
+	rec = b.do("POST", "/signup", signUpForm(tok, inv, func(f url.Values) { f.Set("name", "Baker Example") }))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != hatchAfterSignup {
+		t.Fatalf("POST: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if !e.inviteUsed(inv) {
+		t.Error("the invite is not used")
+	}
+	a, err := e.store.AccountByEmail("baker@example.test")
+	if err != nil || a.Name != "" {
+		t.Fatalf("account %q, %v", a.Name, err)
 	}
 }
