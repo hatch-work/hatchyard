@@ -23,6 +23,9 @@ name: live-templates
 # (metrics-server), which resource ran out first, and an estimate for a
 # 4 vCPU / 12 GB server. Running out of room is the expected end of this
 # part and does not fail the job; a failed install for another reason does.
+# Started by hand, the fill_recipes input names other recipes to fill with
+# (comma-separated, such as "umami,listmonk"); empty keeps the five above,
+# and a name that is not a shipped recipe fails the job.
 #
 # The test is TestLiveTemplates in internal/livetest; run it by hand with
 # the command in the "Templates live test" step, or start this workflow
@@ -31,6 +34,12 @@ on:
   schedule:
     - cron: "43 2 * * *"
   workflow_dispatch:
+    inputs:
+      fill_recipes:
+        description: "Recipes the fill installs in turn, comma-separated (such as umami,listmonk). Empty: Umami, listmonk, Vaultwarden, Ghost and Uptime Kuma."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -69,6 +78,9 @@ jobs:
         # own limit is a backstop under the job's 185.
         env:
           HATCHYARD_TEMPLATES_OUT: ${{ runner.temp }}/live-templates
+          # Through the environment, never into the command line. Empty on
+          # the nightly run.
+          HATCHYARD_FILL_RECIPES: ${{ inputs.fill_recipes }}
         run: go test -tags live -timeout 175m -run '^TestLiveTemplates$' ./internal/livetest/ -v
       - name: Keep the result
         if: always()

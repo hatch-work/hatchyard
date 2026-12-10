@@ -17,6 +17,7 @@ package livetest
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -53,10 +54,52 @@ const (
 	estAssumption = "a 4 vCPU / 12 GB server has 4.00 CPU and about 11.5 GiB of memory allocatable for pods"
 )
 
-// fillRecipes are the apps the phase installs, in turn: light, common
-// recipes that need no build, no special hardware and no credential, and
-// run alone or with the server's shared databases.
+// fillRecipes are the apps the phase installs, in turn, unless
+// fillRecipesEnv names others: light, common recipes that need no build,
+// no special hardware and no credential, and run alone or with the
+// server's shared databases.
 var fillRecipes = []string{"umami", "listmonk", "vaultwarden", "ghost", "uptime-kuma"}
+
+// fillRecipesEnv, when set, names the recipes the fill installs instead
+// of fillRecipes, comma-separated (the workflow's fill_recipes input).
+const fillRecipesEnv = "HATCHYARD_FILL_RECIPES"
+
+// fillList is the recipes the fill installs: fillRecipes, or the list in
+// fillRecipesEnv. A name in that list that is not a shipped recipe, or
+// named twice, is an error. chosen says the list came from fillRecipesEnv.
+func fillList(recs map[string]*recipes.Recipe) (list []string, chosen bool, err error) {
+	v := strings.TrimSpace(os.Getenv(fillRecipesEnv))
+	if v == "" {
+		return fillRecipes, false, nil
+	}
+	seen := map[string]bool{}
+	var unknown []string
+	for _, n := range strings.Split(v, ",") {
+		n = strings.TrimSpace(n)
+		switch {
+		case n == "":
+			continue
+		case seen[n]:
+			return nil, true, fmt.Errorf("%s names %q twice", fillRecipesEnv, n)
+		case recs[n] == nil:
+			unknown = append(unknown, fmt.Sprintf("%q", n))
+		}
+		seen[n] = true
+		list = append(list, n)
+	}
+	if len(unknown) > 0 {
+		known := make([]string, 0, len(recs))
+		for n := range recs {
+			known = append(known, n)
+		}
+		sort.Strings(known)
+		return nil, true, fmt.Errorf("%s names %s, which this checkout does not ship. Recipes it ships: %s", fillRecipesEnv, strings.Join(unknown, ", "), strings.Join(known, ", "))
+	}
+	if len(list) == 0 {
+		return nil, true, fmt.Errorf("%s=%q names no recipe; leave it empty for the default fill (%s)", fillRecipesEnv, v, strings.Join(fillRecipes, ", "))
+	}
+	return list, true, nil
+}
 
 // The reasons the phase stops.
 const (
@@ -172,9 +215,16 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 	}
 	defer func() { f.Seconds = int(time.Since(start) / time.Second) }()
 
-	cands := r.fillCandidates(f)
+	list, chosen, err := fillList(r.recs)
+	if err != nil {
+		t.Fatalf("The fill cannot start: %v", err)
+	}
+	if chosen {
+		t.Logf("The fill installs the recipes named in %s: %s.", fillRecipesEnv, strings.Join(list, ", "))
+	}
+	cands := r.fillCandidates(f, list)
 	if len(cands) == 0 {
-		t.Fatalf("None of the fill recipes (%s) can be installed alone on this checkout:\n%s\nPick light recipes that run alone or with the shared databases.", strings.Join(fillRecipes, ", "), strings.Join(f.Notes, "\n"))
+		t.Fatalf("None of the fill recipes (%s) can be installed alone on this checkout:\n%s\nPick light recipes that run alone or with the shared databases.", strings.Join(list, ", "), strings.Join(f.Notes, "\n"))
 	}
 	f.Recipes = cands
 
@@ -210,12 +260,12 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 	r.measureFill(f)
 }
 
-// fillCandidates are the fill recipes this checkout can install alone at
-// size small, with no credential a person must give and every database it
-// requires on the shared instances.
-func (r *tmplRun) fillCandidates(f *tmplFill) []string {
+// fillCandidates are the recipes of list this checkout can install alone
+// at size small, with no credential a person must give and every database
+// it requires on the shared instances.
+func (r *tmplRun) fillCandidates(f *tmplFill, list []string) []string {
 	var out []string
-	for _, n := range fillRecipes {
+	for _, n := range list {
 		rec := r.recs[n]
 		if rec == nil {
 			f.Notes = append(f.Notes, n+": not shipped any more.")
