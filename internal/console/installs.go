@@ -21,11 +21,9 @@ const (
 	maxInstallName = 100
 	maxGatewayURL  = 2048
 	maxOperatorKey = 4096
-	// overviewRequests is how many recent install requests the overview
-	// asks for and shows; overviewBundles caps the bundle rows. A gateway
-	// that sends more is cut short.
-	overviewRequests = 20
-	overviewBundles  = 50
+	// agentRequests is how many recent install requests Workspace settings
+	// reads to find the installer agent's last contact.
+	agentRequests = 20
 	// maxShownField is how many characters of any gateway-supplied text the
 	// overview shows; longer text is cut with "…".
 	maxShownField = 200
@@ -357,62 +355,7 @@ func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/installs/"+id, http.StatusSeeOther)
 }
 
-// --- the overview ---
-
-func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Install) {
-	st := stateOf(r)
-	row := rowOf(*in)
-	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r)}
-	key, err := s.sealer.Open(in.ID, in.SealedKey)
-	if err != nil {
-		p.Reach = s.keyUnreadableNote(r, in)
-		s.render(w, http.StatusOK, "install", p)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
-	defer cancel()
-	c := s.installGateway(in, string(key))
-	bundles, errB := c.ListBundles(ctx)
-	reqs, errR := c.ListInstalls(ctx, overviewRequests)
-	if errB != nil || errR != nil {
-		p.Reach = s.reachNoteOf(r, in, errB, errR)
-	}
-	// An older gateway has no apps; the overview then just shows none.
-	if apps, err := c.ListApps(ctx); err == nil {
-		p.AppsRead = true
-		for _, a := range shownApps(apps) {
-			p.Apps = append(p.Apps, s.appRowOf(r, in, a))
-		}
-	}
-	p.CanDeploy = s.canDeploy(r)
-	if errB == nil {
-		p.BundlesRead = true
-		for _, b := range bundles[:min(len(bundles), overviewBundles)] {
-			p.Bundles = append(p.Bundles, bundleRow{Name: shorten(b.Name), Revision: b.Revision})
-		}
-	}
-	// The installer agent is the customer's to look after only on a
-	// server they run.
-	p.Hosted = s.hosted(r.Context(), in)
-	if errR == nil {
-		p.RequestsRead = true
-		var last time.Time
-		for _, q := range reqs[:min(len(reqs), overviewRequests)] {
-			p.Requests = append(p.Requests, requestRowOf(q))
-			// A request leaves pending only when an agent takes it, so the
-			// newest change to a taken request is the agent's last contact.
-			if q.State != "pending" && q.UpdatedAt.After(last) {
-				last = q.UpdatedAt
-			}
-		}
-		if last.IsZero() {
-			p.LastContact = "No agent has picked up a request yet."
-		} else {
-			p.LastContact = day(last)
-		}
-	}
-	s.render(w, http.StatusOK, "install", p)
-}
+// --- the overview: workspace.go ---
 
 // gatewayReadProblem is the plain sentence for an overview whose gateway
 // could not be read. What the gateway said is never shown.
@@ -586,7 +529,42 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 			p.Domains.Record = s.recordFor(ctx, in, st.member.TeamID, in.BaseDomain, "*."+in.BaseDomain, domain)
 		}
 	}
+	// The installer agent is the customer's to look after only on a
+	// server they run; site admins see it on every workspace.
+	p.Hosted = s.hosted(r.Context(), in)
+	if !p.Hosted || (st.account != nil && st.account.Admin) {
+		p.LastContact = s.agentLastContact(r.Context(), in)
+		p.RequestsRead = p.LastContact != ""
+	}
 	s.render(w, status, "install_edit", p)
+}
+
+// agentLastContact is when the workspace's installer agent last took a
+// request, in words, or "" when its requests could not be read. A request
+// leaves pending only when an agent takes it, so the newest change to a
+// taken request is the agent's last contact.
+func (s *Server) agentLastContact(ctx context.Context, in *Install) string {
+	key, err := s.sealer.Open(in.ID, in.SealedKey)
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	reqs, err := s.installGateway(in, string(key)).ListInstalls(ctx, agentRequests)
+	if err != nil {
+		s.log.WarnContext(ctx, "the workspace's install requests could not be read for its settings", "install_id", in.ID, "err", err)
+		return ""
+	}
+	var last time.Time
+	for _, q := range reqs[:min(len(reqs), agentRequests)] {
+		if q.State != "pending" && q.UpdatedAt.After(last) {
+			last = q.UpdatedAt
+		}
+	}
+	if last.IsZero() {
+		return "No agent has picked up a request yet."
+	}
+	return day(last)
 }
 
 func (s *Server) installEdit(w http.ResponseWriter, r *http.Request, in *Install) {

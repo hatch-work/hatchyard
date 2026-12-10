@@ -44,6 +44,10 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 			if !strings.Contains(body, "stats · Setting up") {
 				t.Errorf("the map does not show the app setting up")
 			}
+		} else if what == "server page" {
+			if !strings.Contains(body, `<span class="st st-setup"><span class="dot" aria-hidden="true"></span>Setting up</span>`) {
+				t.Errorf("the %s does not say Setting up", what)
+			}
 		} else if !strings.Contains(body, settingUp) {
 			t.Errorf("the %s does not say Setting up", what)
 		}
@@ -55,7 +59,7 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 		}
 	}
 	body := f.admin.do("GET", "/workspaces", nil).Body.String()
-	if !strings.Contains(body, `aria-label="App health: 0 running, 1 setting up, 0 needs your input. 0% healthy."`) {
+	if !strings.Contains(body, `aria-label="App health: 0 running, 1 setting up, 0 needs your input, of 1 app."`) {
 		t.Errorf("the ring does not count the app as setting up: %s", body)
 	}
 	if strings.Contains(body, "did not install") || strings.Contains(body, "Failing") || strings.Contains(body, msg) {
@@ -87,7 +91,7 @@ func TestNeedsSetupShowsNeedsYourInput(t *testing.T) {
 		t.Error("the apps list does not say Needs your input")
 	}
 	if body := f.admin.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "needs your input to finish its setup") ||
-		!strings.Contains(body, `aria-label="App health: 0 running, 0 setting up, 1 needs your input. 0% healthy."`) {
+		!strings.Contains(body, `aria-label="App health: 0 running, 0 setting up, 1 needs your input, of 1 app."`) {
 		t.Errorf("the overview: %s", body)
 	}
 }

@@ -564,8 +564,11 @@ func TestStackPagesHideTheIP(t *testing.T) {
 	ab := e.browser("192.0.2.141")
 	ab.mustSignIn("site@example.test", "a long test password")
 	body := ab.do("GET", "/installs/"+adminIn, nil).Body.String()
-	if strings.Contains(body, ip) || strings.Contains(body, "sslip.io") || !strings.Contains(body, "Technical details") {
-		t.Error("the site admin's workspace page shows the IP or lacks the technical details")
+	if strings.Contains(body, ip) || strings.Contains(body, "sslip.io") {
+		t.Error("the site admin's workspace page shows the IP")
+	}
+	if body := ab.do("GET", "/installs/"+adminIn+"/edit", nil).Body.String(); !strings.Contains(body, "Technical details") {
+		t.Error("the site admin's workspace settings lack the technical details")
 	}
 	for _, p := range []string{"/installs/" + adminIn + "/keys", "/installs/" + adminIn + "/map", "/installs/" + adminIn + "/edit"} {
 		body := ab.do("GET", p, nil).Body.String()

@@ -332,7 +332,7 @@ func stylesheetURL() string {
 
 var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "shownTone": shownTone, "templateLabel": templateLabel, "templateTone": templateTone, "requestLabel": requestLabel, "requestTone": requestTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
 	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
-	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial, "sourceLabel": sourceLabel,
+	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial, "sourceLabel": sourceLabel, "keysWord": keysWord,
 	"partCount": func(n int) string { return plainCount(n, "part", "parts") }}
 
 // iconInitial is the letter an icon tile shows for something with no icon

@@ -98,7 +98,7 @@ func TestMemberGetsOnlyTheCalmLine(t *testing.T) {
 
 var (
 	mapAppItem = regexp.MustCompile(`class="map-item map-item-app"`)
-	appsStat   = regexp.MustCompile(`<span class="stat-label">Apps</span><span class="stat-value">(\d+)</span>`)
+	appsStat   = regexp.MustCompile(`<text class="donut-value"[^>]*>(\d+)</text>`)
 	appRowLink = regexp.MustCompile(`href="/installs/[0-9a-f]{32}/apps/[0-9a-f]{32}"><strong>`)
 )
 

@@ -43,9 +43,9 @@ type donutSlice struct {
 // shows as setting up. Apps being removed or removed are left out.
 func appHealth(byState map[string]int) []donutSlice {
 	out := []donutSlice{
-		{Label: "Running", Class: "seg-good", Icon: "ok"},
-		{Label: "Setting up", Class: "seg-warn", Icon: "wait"},
-		{Label: "Needs your input", Class: "seg-serious", Icon: "setup"},
+		{Label: "Running", Class: "seg-run", Icon: "ok"},
+		{Label: "Setting up", Class: "seg-setup", Icon: "wait"},
+		{Label: "Needs your input", Class: "seg-input", Icon: "setup"},
 	}
 	for state, n := range byState {
 		if appGone(state) {
@@ -87,14 +87,22 @@ type donutArc struct {
 }
 
 type donutView struct {
-	Label, Percent string
-	Arcs           []donutArc
-	Slices         []donutSlice
+	Label, Total, Unit string
+	Arcs               []donutArc
+	Slices             []donutSlice
 }
 
 // donut is the app health ring, its legend and its table, or a sentence
 // when there are no apps.
-func donut(segs []donutSlice) template.HTML {
+func donut(segs []donutSlice) template.HTML { return drawDonut(segs, "donut") }
+
+// donutRing is the ring alone, or the same sentence: for a page that lists
+// the states beside it itself (the workspace Overview).
+func donutRing(segs []donutSlice) template.HTML { return drawDonut(segs, "ring") }
+
+// drawDonut draws the ring with the number of apps in its middle, through
+// chart template name.
+func drawDonut(segs []donutSlice, name string) template.HTML {
 	total, drawn := 0, 0
 	for _, s := range segs {
 		if s.Count > 0 {
@@ -128,17 +136,12 @@ func donut(segs []donutSlice) template.HTML {
 		v.Arcs = append(v.Arcs, a)
 		start += length
 	}
-	// Running apps are healthy.
-	healthy := 0
-	for _, s := range segs {
-		if s.Class == "seg-good" {
-			healthy += s.Count
-		}
+	v.Total, v.Unit = strconv.Itoa(total), "apps"
+	if total == 1 {
+		v.Unit = "app"
 	}
-	pct := (healthy*200 + total) / (2 * total) // rounded half up
-	v.Percent = strconv.Itoa(pct) + "%"
-	v.Label = "App health: " + strings.Join(words, ", ") + ". " + v.Percent + " healthy."
-	return execChart("donut", v)
+	v.Label = "App health: " + strings.Join(words, ", ") + ", of " + plural(total, "app", "apps") + "."
+	return execChart(name, v)
 }
 
 type barRect struct {
@@ -233,14 +236,16 @@ func execChart(name string, v any) template.HTML {
 
 var chartTmpl = template.Must(template.New("charts").Parse(`
 {{define "donut-empty"}}<p class="chart-empty">No apps yet. <a href="/marketplace">Install one from the marketplace</a>.</p>{{end}}
-{{define "donut"}}<div class="donut-wrap">
-<svg class="donut" viewBox="0 0 120 120" width="150" height="150" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+{{define "ring"}}<svg class="donut" viewBox="0 0 120 120" width="150" height="150" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+<circle class="donut-bg" cx="60" cy="60" r="48"/>
 <g transform="rotate(-90 60 60)">{{range .Arcs}}
 <circle class="donut-arc {{.Class}}" cx="60" cy="60" r="48" stroke-dasharray="{{.Dash}}" stroke-dashoffset="{{.Offset}}"><title>{{.Title}}</title></circle>{{end}}
 </g>
-<text class="donut-value" x="60" y="62" text-anchor="middle">{{.Percent}}</text>
-<text class="donut-note" x="60" y="78" text-anchor="middle">healthy</text>
-</svg>
+<text class="donut-value" x="60" y="64" text-anchor="middle">{{.Total}}</text>
+<text class="donut-note" x="60" y="82" text-anchor="middle">{{.Unit}}</text>
+</svg>{{end}}
+{{define "donut"}}<div class="donut-wrap">
+{{template "ring" .}}
 <ul class="chart-legend" aria-hidden="true">{{range .Slices}}
 <li><span class="chart-key {{.Class}}"></span><svg class="icon {{.Class}}" aria-hidden="true" focusable="false"><use href="#i-{{.Icon}}"/></svg><span>{{.Label}}</span><b>{{.Count}}</b></li>{{end}}
 </ul>

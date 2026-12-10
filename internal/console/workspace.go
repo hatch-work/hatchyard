@@ -1,0 +1,280 @@
+package console
+
+// The workspace Overview: the page a member lands on after signing in.
+// Two reads of the workspace (its apps and its keys), run at once, and
+// every section still draws, calmly, when either is not known.
+
+import (
+	"context"
+	"html/template"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// wsApps is how many apps Your apps lists; the rest are a link away.
+const wsApps = 6
+
+// wsView is the workspace Overview.
+type wsView struct {
+	// Name is the title; Domain is the line under it ("" hides the
+	// domain).
+	Name, Domain string
+	// AddApps and Connect are the two page actions' addresses.
+	AddApps, Connect string
+	// KeysActive is the members' API keys in use, when KeysRead.
+	KeysActive int
+	KeysRead   bool
+	// Apps is Your apps: at most wsApps, sorted (sortTiles). AppTotal is
+	// every app the customer sees, when AppsRead.
+	Apps     []appTile
+	AppTotal int
+	AppsRead bool
+	// Health is the app health ring; HealthRows its states, each a link
+	// to the Apps page filtered to it: input, setting up, running.
+	Health     template.HTML
+	HealthRows []healthRow
+	// Input is Needs your input.
+	Input []inputItem
+	// Fresh is "Updated <n>s ago" (Task 6); the zero value draws nothing.
+	Fresh freshLine
+}
+
+// freshLine is the time since the page's last read. Its poll comes later;
+// for now it is always empty.
+type freshLine struct {
+	Seconds int
+	Shown   bool
+}
+
+// appTile is one app on the Overview, as a customer sees it.
+type appTile struct {
+	ID, Name, Kind string
+	// State is shownState; Word is stateLabel; Line is the short line
+	// under the state.
+	State, Word, Line string
+	// Address is the app's domain, or what stands in for it.
+	Address string
+	// Href is the app's page; Open where Open goes, "" when it is shown
+	// unavailable.
+	Href, Open string
+	// Mark is the app's icon address, "" for its initial.
+	Mark string
+	// Todo and Why are what a needs-input app waits for, and why.
+	Todo, Why string
+	lastUsed  time.Time
+}
+
+// healthRow is one state in App health.
+type healthRow struct {
+	State, Word, Href string
+	Count             int
+}
+
+// inputItem is one thing in Needs your input.
+type inputItem struct{ Todo, Why, Href, Button string }
+
+// appTileOf draws app a of workspace in.
+func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
+	t := appTile{ID: a.ID, Name: shorten(a.Name), State: shownState(a.State), Word: stateLabel(a.State), lastUsed: a.LastRequest}
+	if isInstallID(a.ID) {
+		t.Href = "/installs/" + in.ID + "/apps/" + a.ID
+	}
+	title := shorten(s.recipeTitle(a.Recipe))
+	if rec, ok := s.recipes[a.Recipe]; ok {
+		t.Kind = categoryLabel(rec.Category)
+		t.Mark = s.listingInfoOf(rec.Listing, rec.Name+"/", rec.Verified()).Icon
+	} else if a.Template != "" {
+		t.Kind, title = "Website", shorten(a.Template)
+	}
+	urls := appURLs(a)
+	switch t.State {
+	case shownRunning:
+		t.Line = "Working. Nothing to do."
+		if !a.LastRequest.IsZero() {
+			t.Line = "Last used " + agoText(now, a.LastRequest)
+		}
+		t.Address = "Address soon"
+		if len(urls) > 0 {
+			if u, err := url.Parse(urls[0]); err == nil && u.Host != "" {
+				t.Address = u.Host
+			}
+		}
+	case shownNeedsInput:
+		t.Line = "One step is waiting on you."
+		t.Address = "Private until its setup is done"
+		what := []rune(strings.TrimSuffix(firstLine(a.Message), "."))
+		if len(what) > 80 {
+			what = what[:80]
+		}
+		t.Todo = "Finish setup"
+		if len(what) > 0 {
+			t.Todo += ": " + string(what)
+		}
+		t.Why = title + " asks for this on its own setup page. It stays private, with no address, until you do."
+	default:
+		t.Line = "Usually a few minutes. Nothing to do."
+		t.Address = "Address soon"
+	}
+	if t.State != shownNeedsInput {
+		switch {
+		case len(urls) > 0 && t.State == shownRunning:
+			t.Open = urls[0]
+		case appOpenable(a) && t.State == shownRunning && t.Href != "":
+			t.Open = appOpenPath(in.ID, a.ID)
+		}
+	}
+	return t
+}
+
+// tileRank orders the states in Your apps: what waits on the customer
+// first, then what is on its way, then the rest.
+func tileRank(state string) int {
+	switch state {
+	case shownNeedsInput:
+		return 0
+	case shownSettingUp:
+		return 1
+	}
+	return 2
+}
+
+// sortTiles puts tiles in Your apps' order: needs input, then setting up,
+// then the most recently used, then by name.
+func sortTiles(ts []appTile) {
+	slices.SortStableFunc(ts, func(a, b appTile) int {
+		if d := tileRank(a.State) - tileRank(b.State); d != 0 {
+			return d
+		}
+		if c := b.lastUsed.Compare(a.lastUsed); c != 0 {
+			return c
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+}
+
+// aiKey reports whether k is an API key a member made for an MCP client:
+// not revoked, not the operator's, an observer, the box's agent or one of
+// the console's own overview keys.
+func aiKey(k gateway.Key) bool {
+	switch {
+	case k.Revoked, k.Name == gateway.AgentKeyName, strings.HasPrefix(k.Name, overviewKeyPrefix):
+		return false
+	case slices.Contains(k.Grants, gateway.OperatorGrant), slices.Contains(k.Grants, gateway.ObserverGrant):
+		return false
+	}
+	return true
+}
+
+// inputItems is Needs your input: each app waiting on its setup, the
+// workspace's key when only the team can reconnect it, and a team admin's
+// own to-dos for this workspace.
+func (s *Server) inputItems(r *http.Request, in *Install, tiles []appTile, reach *reachNote) []inputItem {
+	var out []inputItem
+	for _, t := range tiles {
+		if t.State != shownNeedsInput {
+			continue
+		}
+		out = append(out, inputItem{Todo: t.Todo + " (" + t.Name + ")", Why: t.Why, Href: t.Href + "#setup", Button: "Finish setup"})
+	}
+	if reach != nil && reach.NeedsInput {
+		out = append(out, inputItem{Todo: reach.Text, Href: "/installs/" + in.ID + "/edit", Button: "Open settings"})
+	}
+	if m := stateOf(r).member; m != nil {
+		for _, a := range s.teamAttention(m, []Install{*in}, "") {
+			out = append(out, inputItem{Todo: a.Text, Href: a.Link, Button: a.LinkText})
+		}
+	}
+	return out
+}
+
+// installOverview is the workspace Overview.
+func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Install) {
+	st := stateOf(r)
+	row := rowOf(*in)
+	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r), OwnHead: true, Wide: true}
+	base := "/installs/" + in.ID
+	ws := &wsView{Name: in.Name, Domain: row.Domain, AddApps: base + "/market", Connect: base + "/keys"}
+	p.WS = ws
+	key, err := s.sealer.Open(in.ID, in.SealedKey)
+	if err != nil {
+		p.Reach = s.keyUnreadableNote(r, in)
+		ws.Input = s.inputItems(r, in, nil, p.Reach)
+		s.render(w, http.StatusOK, "install", p)
+		return
+	}
+	c := s.installGateway(in, string(key))
+	var (
+		apps       []gateway.App
+		keys       []gateway.Key
+		errA, errK error
+		wg         sync.WaitGroup
+	)
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+		defer cancel()
+		apps, errA = c.ListApps(ctx)
+	})
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+		defer cancel()
+		keys, errK = c.ListKeys(ctx)
+	})
+	wg.Wait()
+	if errA != nil || errK != nil {
+		p.Reach = s.reachNoteOf(r, in, errA, errK)
+	}
+	if errK == nil {
+		ws.KeysRead = true
+		now := s.now()
+		for _, k := range keys {
+			if aiKey(k) && (k.ExpiresAt.IsZero() || k.ExpiresAt.After(now)) {
+				ws.KeysActive++
+			}
+		}
+	}
+	var tiles []appTile
+	if errA == nil {
+		ws.AppsRead = true
+		now := s.now()
+		shown := shownApps(apps)
+		for _, a := range shown {
+			tiles = append(tiles, s.appTileOf(in, a, now))
+		}
+		sortTiles(tiles)
+		ws.AppTotal = len(tiles)
+		ws.Apps = tiles[:min(len(tiles), wsApps)]
+		byState := map[string]int{}
+		for _, a := range shown {
+			byState[a.State]++
+		}
+		segs := appHealth(byState)
+		ws.Health = donutRing(segs)
+		for _, h := range []struct {
+			state string
+			seg   donutSlice
+		}{{shownNeedsInput, segs[2]}, {shownSettingUp, segs[1]}, {shownRunning, segs[0]}} {
+			ws.HealthRows = append(ws.HealthRows, healthRow{State: h.state, Word: strings.ToLower(h.seg.Label), Count: h.seg.Count,
+				Href: base + "/apps?state=" + h.state})
+		}
+	}
+	ws.Input = s.inputItems(r, in, tiles, p.Reach)
+	s.render(w, http.StatusOK, "install", p)
+}
+
+// keysWord is the status beside Connect your AI.
+func keysWord(n int) string {
+	switch n {
+	case 0:
+		return "No API keys yet"
+	case 1:
+		return "1 API key active"
+	}
+	return strconv.Itoa(n) + " API keys active"
+}

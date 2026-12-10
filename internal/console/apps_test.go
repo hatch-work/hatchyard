@@ -177,7 +177,7 @@ func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 			t.Errorf("the app is not linked: %s", b)
 		}
 	}
-	if !strings.Contains(over, `<span class="stat-label">Apps</span><span class="stat-value">1</span>`) {
+	if !regexp.MustCompile(`<text class="donut-value"[^>]*>1</text>`).MatchString(over) {
 		t.Error("the overview does not count the app")
 	}
 

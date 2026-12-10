@@ -1,53 +1,62 @@
-{{define "actions"}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a><a class="btn btn-secondary" href="/installs/{{.Install.ID}}/keys">Connect your AI</a>{{end}}
-{{define "content"}}
-{{if .AppsRead}}<div class="stats">
-  <a class="stat" href="/installs/{{.Install.ID}}/apps"><span class="stat-label">Apps</span><span class="stat-value">{{len .Apps}}</span><span class="stat-note">Installed from the marketplace</span></a>
-  <a class="stat" href="/installs/{{.Install.ID}}/market"><span class="stat-label">Platform tools</span><span class="stat-value">{{len .Bundles}}</span><span class="stat-note">Git, builds and deploys</span></a>
-</div>{{end}}
-<div class="cols">
-<div>
-  <section class="card">
-    <div class="card-head"><h2>Apps</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/apps">See all apps</a></div>
-    {{if .Apps}}<div class="table-wrap"><table>
-      <tr><th>Name</th><th>App</th><th>State</th></tr>
-      {{range .Apps}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td><td>{{.RecipeTitle}}{{if .NotInCatalog}}<span class="sub">No longer in the catalog; it keeps running.</span>{{end}}</td><td><span class="pill pill-{{shownTone .State}}">{{stateLabel .State}}</span></td></tr>
-      {{end}}
-    </table></div>{{else if .AppsRead}}<div class="empty">
-      <p>No apps are installed on this workspace yet.</p>
-      <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
-    </div>{{else}}<p class="hint">Not known right now: the console cannot read this workspace's apps.</p>{{end}}
-  </section>
-  <section class="card">
-    <div class="card-head"><h2>Platform tools</h2><a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market">Open the marketplace</a></div>
-    {{if .Bundles}}<div class="table-wrap"><table>
-      <tr><th>Tool</th><th>Revision</th></tr>
-      {{range .Bundles}}<tr><td>{{.Name}}</td><td>{{.Revision}}</td></tr>
-      {{end}}
-    </table></div>{{else if .BundlesRead}}<p class="hint">No platform tools are installed on this workspace yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
-  </section>
-  <section class="card">
-    <h2>Recent install requests</h2>
-    {{if .Requests}}<div class="table-wrap"><table>
-      <tr><th>Asked</th><th>Action</th><th>What</th><th>State</th><th>Last change</th></tr>
-      {{range .Requests}}<tr><td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/requests/{{.ID}}">{{.Created}}</a>{{else}}{{.Created}}{{end}}</td><td>{{.Action}}</td><td>{{.Bundle}}</td><td><span class="pill pill-{{requestTone .State}}">{{requestLabel .State}}</span>{{if .Progress}} {{.Progress}}{{end}}{{if and .Message (or (ne .State "failed") (and $.Account $.Account.Admin))}}<span class="sub">{{.Message}}</span>{{end}}</td><td>{{.Updated}}</td></tr>
-      {{end}}
-    </table></div>{{else if .RequestsRead}}<p class="hint">No install requests yet.</p>{{else}}<p class="hint">Not known right now.</p>{{end}}
-  </section>
+{{define "content"}}{{with .WS}}<div class="ws">
+<div class="hd">
+  <div><h1>{{.Name}}</h1><p class="sub">Your workspace{{with .Domain}} · <b class="mono">{{.}}</b>{{end}}</p></div>
+  {{if .Fresh.Shown}}<p class="fresh" data-fresh>Updated <b>{{.Fresh.Seconds}}s</b> ago · refreshes every 5s</p>{{end}}
 </div>
-<div>
-  <section class="card">
-    <h2>Workspace details</h2>
-    <dl class="meta">
-      {{if .Install.Domain}}<dt>Domain</dt><dd>{{.Install.Domain}}</dd>
-      {{end}}{{if .Install.BaseDomain}}<dt>New apps</dt><dd>&lt;app&gt;.{{.Install.BaseDomain}}</dd>
-      {{end}}<dt>Added</dt><dd>{{.Install.Added}}</dd>
-      {{if or (not .Hosted) (and .Account .Account.Admin)}}<dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>{{end}}
-    </dl>
-    {{template "techdetails" .}}
-    <div class="card-foot">
-      <a class="btn btn-secondary" href="/installs/{{.Install.ID}}/edit">Settings</a>
-      {{if .TeamAdmin}}<a class="btn btn-danger-ghost" href="/installs/{{.Install.ID}}/remove">Remove from the console</a>{{end}}
+<p class="lead">Add apps from the marketplace; each one runs in Hatch at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.</p>
+<div class="go">
+  <a class="btn btn-arrow" href="{{.AddApps}}">Add apps<span class="sr-only">, adds to {{.Name}}</span></a>
+  <a class="btn btn-secondary btn-arrow" href="{{.Connect}}">Connect your AI</a>
+  {{if .KeysRead}}<span class="st st-run keys">{{if .KeysActive}}<span class="dot" aria-hidden="true"></span>{{end}}{{keysWord .KeysActive}}</span>{{end}}
+</div>
+
+<div class="v4cols">
+<div class="mainc">
+  <section class="blk" aria-labelledby="h-yours">
+    <div class="sh"><h2 id="h-yours">Your apps</h2></div>
+    <div data-live id="ws-apps">
+    {{if .Apps}}<p class="sl">Needs your input first, then setting up, then the most recently used.</p>
+    <table class="apps">
+      <thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col" class="c-addr">Address</th><th scope="col"><span class="sr-only">Open</span></th></tr></thead>
+      <tbody>
+      {{range .Apps}}<tr{{if eq .State "needs-input"}} class="input"{{end}} data-key="{{.ID}}" data-state="{{.State}}">
+        <td><div class="an">{{if .Mark}}<img class="mk" src="{{.Mark}}" alt="" width="20" height="20" loading="lazy">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<div>
+          <b>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</b>{{with .Kind}}<small>{{.}}</small>{{end}}
+          <span class="addr2 muted">{{.Address}}</span>
+          {{with .Todo}}<span class="todo">{{.}}.</span>{{end}}
+        </div></div></td>
+        <td><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span><span class="hint">{{.Line}}</span></td>
+        <td class="c-addr">{{if eq .State "running"}}{{if .Open}}<span class="mono addr">{{.Address}}</span>{{else}}<span class="muted addr">{{.Address}}</span>{{end}}{{else}}<span class="muted addr">{{.Address}}</span>{{end}}</td>
+        <td>{{if eq .State "needs-input"}}{{if .Href}}<a class="btn btn-sm btn-arrow" href="{{.Href}}#setup">Finish setup</a>{{end}}{{else if .Open}}<a class="lnk" href="{{.Open}}" rel="noreferrer" aria-label="Open {{.Name}}">Open</a>{{else}}<span class="lnk" aria-disabled="true" title="Available when setup is done">Open<span class="sr-only"> {{.Name}}, available when setup is done</span></span>{{end}}</td>
+      </tr>
+      {{end}}</tbody>
+    </table>
+    <a class="lnk more" href="/installs/{{$.Install.ID}}/apps">{{if gt .AppTotal (len .Apps)}}See all {{.AppTotal}} apps{{else}}See all apps{{end}}</a>
+    {{else if .AppsRead}}<div class="none">
+      <p>No apps in {{.Name}} yet.</p>
+      <a class="btn btn-arrow" href="{{.AddApps}}">Add apps<span class="sr-only">, adds to {{.Name}}</span></a>
+    </div>{{else}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>
 </div>
-</div>{{end}}
+
+<aside class="rail" aria-label="Workspace status">
+  <section id="input" aria-labelledby="h-input">
+    <div class="rh"><h2 id="h-input">Needs your input</h2></div>
+    <div data-live id="ws-input">
+    {{if .Input}}<ul class="todo">
+      {{range .Input}}<li><span class="dot" aria-hidden="true"></span><div><b>{{.Todo}}</b>{{with .Why}}<p>{{.}}</p>{{end}}</div>{{if .Href}}<a class="btn btn-sm btn-arrow" href="{{.Href}}">{{.Button}}</a>{{end}}</li>
+      {{end}}</ul>{{else}}<p class="calm"><span class="st st-run"><span class="dot" aria-hidden="true"></span>Nothing needs your input</span></p>{{end}}
+    </div>
+  </section>
+  <section aria-labelledby="h-health">
+    <div class="rh"><h2 id="h-health">App health</h2><a class="lnk" href="/installs/{{$.Install.ID}}/apps">All apps</a></div>
+    <div data-live id="ws-health">
+    {{if .AppsRead}}<div class="health">{{.Health}}{{if .AppTotal}}<ul class="sum" aria-label="Apps by state">
+      {{range .HealthRows}}<li><a href="{{.Href}}"><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span></span><span><b>{{.Count}}</b> {{.Word}}</span></a></li>
+      {{end}}</ul>{{end}}</div>{{else}}<p class="calm">Not known right now.</p>{{end}}
+    </div>
+  </section>
+</aside>
+</div>
+</div>{{end}}{{end}}

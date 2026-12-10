@@ -49,7 +49,10 @@ type fakeGateway struct {
 	// mcp, when set, serves /mcp for observer keys.
 	mcp http.Handler
 	// slow, when set, delays every answer that long.
-	slow       time.Duration
+	slow time.Duration
+	// down, when set under mu, is the status every answer has, as from a
+	// proxy in front of a gateway that is not up.
+	down       int
 	keyRefuse  string // when set, POST /api/keys answers 400 with this
 	revoked    []string
 	revokeFail bool  // DELETE /api/keys answers 502
@@ -545,8 +548,12 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.mu.Lock()
 		g.authSeen = append(g.authSeen, r.Header.Get("Authorization"))
 		g.paths = append(g.paths, r.URL.Path)
-		slow := g.slow
+		slow, down := g.slow, g.down
 		g.mu.Unlock()
+		if down != 0 {
+			w.WriteHeader(down)
+			return
+		}
 		if slow > 0 {
 			select {
 			case <-time.After(slow):
@@ -661,7 +668,8 @@ func TestAddInstallChecksAndSeals(t *testing.T) {
 		t.Fatal("the sealed key opens with another row's id")
 	}
 
-	// The list shows it; the overview shows bundles, requests and last contact.
+	// The list shows it; the overview draws it with the stored key, and its
+	// settings say when the installer agent last took a request.
 	if body := b.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "Home box") || !strings.Contains(body, "/installs/"+id) {
 		t.Fatalf("the install list does not show the install: %s", body)
 	}
@@ -669,31 +677,26 @@ func TestAddInstallChecksAndSeals(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview status %d: %s", rec.Code, rec.Body.String())
 	}
-	body := rec.Body.String()
-	// Request states in plain words; a failure is ours to fix, so it
-	// shows as setting up and its message is not shown.
-	for _, want := range []string{"Home box", "gitea", "plane", "Queued", "Done", "Setting up",
-		day(now.Add(-2 * time.Hour))} {
-		if !strings.Contains(body, want) {
-			t.Errorf("overview lacks %q", want)
-		}
-	}
-	for _, bad := range []string{"the box ran out of disk", "pill-bad"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("overview shows %q", bad)
-		}
-	}
-	if strings.Contains(body, "No agent has picked up a request yet") {
-		t.Error("overview says no agent although requests were handled")
+	if body := rec.Body.String(); !strings.Contains(body, "Home box") {
+		t.Errorf("the overview lacks the workspace's name")
 	}
 	if !strings.Contains(strings.Join(g.authSeen, " "), "Bearer "+gwKeyA) {
 		t.Fatal("the overview did not use the stored key")
 	}
+	body := b.do("GET", "/installs/"+id+"/edit", nil).Body.String()
+	for _, want := range []string{"Workspace details", "Installer agent", "Last contact: " + day(now.Add(-2*time.Hour))} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the settings lack %q", want)
+		}
+	}
+	if strings.Contains(body, "the box ran out of disk") {
+		t.Error("the settings show a request's failure")
+	}
 
 	// An install with only pending requests (or none) says so plainly.
 	g.requests = nil
-	if body := b.do("GET", "/installs/"+id, nil).Body.String(); !strings.Contains(body, "No agent has picked up a request yet") {
-		t.Fatalf("overview with no requests: %s", body)
+	if body := b.do("GET", "/installs/"+id+"/edit", nil).Body.String(); !strings.Contains(body, "No agent has picked up a request yet") {
+		t.Fatalf("settings with no requests: %s", body)
 	}
 
 	// Adding was audited, without the key.
@@ -1134,31 +1137,25 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// The overview shows at most 20 requests and 50 bundles, with long text cut.
+// The overview lists at most wsApps apps, with long text cut.
 func TestOverviewCapsGatewayData(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
 	a, _ := e.signedInBrowser("a@example.test", "192.0.2.50")
 	id := a.mustAddInstall("Box", g.URL(), gwKeyA)
 	long := strings.Repeat("m", 5000)
-	g.bundles = nil
-	for i := range 80 {
-		g.bundles = append(g.bundles, gateway.Bundle{Name: "bundle-" + strings.Repeat("b", i%3) + string(rune('a'+i%26))})
-	}
-	g.requests = nil
-	for range 40 {
-		g.requests = append(g.requests, gateway.InstallRequest{ID: "r", Action: "add", Bundle: "gitea", State: "done", Message: long,
-			CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()})
+	for i := range 40 {
+		g.apps = append(g.apps, gateway.App{ID: fmt.Sprintf("%032x", i+1), Name: long, Recipe: "twenty", State: "running", Hosts: []string{"crm.example.com"}})
 	}
 	body := a.do("GET", "/installs/"+id, nil).Body.String()
-	if n := strings.Count(body, "<td>bundle-"); n != overviewBundles {
-		t.Errorf("%d bundle rows, want %d", n, overviewBundles)
+	if n := strings.Count(body, "data-key="); n != wsApps {
+		t.Errorf("%d app rows, want %d", n, wsApps)
 	}
-	if n := strings.Count(body, strings.Repeat("m", maxShownField)+"…"); n != overviewRequests {
-		t.Errorf("%d cut messages, want %d", n, overviewRequests)
+	if !strings.Contains(body, "See all 40 apps") {
+		t.Error("the overview does not count every app")
 	}
-	if strings.Contains(body, strings.Repeat("m", maxShownField+1)) {
-		t.Error("a message was not cut")
+	if !strings.Contains(body, strings.Repeat("m", maxShownField)+"…") || strings.Contains(body, strings.Repeat("m", maxShownField+1)) {
+		t.Error("a name was not cut")
 	}
 }
 

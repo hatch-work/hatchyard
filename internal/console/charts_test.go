@@ -33,7 +33,8 @@ func noBadNumbers(t *testing.T, html string) {
 var arcRe = regexp.MustCompile(`<circle class="donut-arc (seg-[a-z]+)"[^>]*stroke-dasharray="([^"]+)" stroke-dashoffset="([^"]+)"[^>]*>\s*<title>([^<]+)</title>`)
 
 // The donut draws each state's share of the circle, less a 2px gap, one
-// after the other; the centre says the share running; a legend and a
+// after the other in the three state colours; the centre says how many
+// apps; a legend and a
 // hidden table give the same counts in words.
 func TestDonutAppHealth(t *testing.T) {
 	segs := appHealth(map[string]int{"running": 9, "installing": 2, "needs-setup": 1, "failed": 1})
@@ -47,7 +48,7 @@ func TestDonutAppHealth(t *testing.T) {
 	}
 	circ := 2 * math.Pi * donutR
 	counts := []float64{9, 3, 1}
-	classes := []string{"seg-good", "seg-warn", "seg-serious"}
+	classes := []string{"seg-run", "seg-setup", "seg-input"}
 	start := 0.0
 	for i, a := range arcs {
 		if a[1] != classes[i] {
@@ -66,8 +67,8 @@ func TestDonutAppHealth(t *testing.T) {
 	}
 	for _, want := range []string{
 		`role="img"`,
-		`aria-label="App health: 9 running, 3 setting up, 1 needs your input. 69% healthy."`,
-		`>69%</text>`, ">healthy</text>",
+		`aria-label="App health: 9 running, 3 setting up, 1 needs your input, of 13 apps."`,
+		`>13</text>`, ">apps</text>",
 		"<title>Running: 9 apps</title>", "<title>Needs your input: 1 app</title>",
 		`<table class="sr-only">`, "<td>Running</td><td>9</td>", "<td>Setting up</td><td>3</td>",
 		`<use href="#i-ok"/>`, `<use href="#i-wait"/>`, `<use href="#i-setup"/>`,
@@ -77,7 +78,7 @@ func TestDonutAppHealth(t *testing.T) {
 			t.Errorf("the donut lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"Failing", "failing", `<use href="#i-fail"/>`, "seg-bad"} {
+	for _, bad := range []string{"Failing", "failing", `<use href="#i-fail"/>`, "seg-bad", "healthy"} {
 		if strings.Contains(html, bad) {
 			t.Errorf("the donut shows %q", bad)
 		}
@@ -93,8 +94,25 @@ func TestDonutOneState(t *testing.T) {
 	noBadNumbers(t, html)
 	arcs := arcRe.FindAllStringSubmatch(html, -1)
 	circ := 2 * math.Pi * donutR
-	if len(arcs) != 1 || math.Abs(numsOf(t, arcs[0][2])[0]-circ) > 0.01 || !strings.Contains(html, ">100%</text>") {
+	if len(arcs) != 1 || math.Abs(numsOf(t, arcs[0][2])[0]-circ) > 0.01 || !strings.Contains(html, ">3</text>") {
 		t.Fatalf("one state: %s", html)
+	}
+}
+
+// The ring alone, for a page that lists the states itself: no legend and
+// no table; one app reads in the singular.
+func TestDonutRing(t *testing.T) {
+	html := string(donutRing(appHealth(map[string]int{"needs-setup": 1})))
+	for _, want := range []string{`<svg class="donut"`, `aria-label="App health: 0 running, 0 setting up, 1 needs your input, of 1 app."`, ">1</text>", ">app</text>", "seg-input"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the ring lacks %q: %s", want, html)
+		}
+	}
+	if strings.Contains(html, "chart-legend") || strings.Contains(html, "<table") {
+		t.Errorf("the ring draws its own legend: %s", html)
+	}
+	if html := string(donutRing(appHealth(nil))); !strings.Contains(html, "No apps yet.") {
+		t.Errorf("no apps: %s", html)
 	}
 }
 

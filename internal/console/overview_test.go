@@ -132,7 +132,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 		"gitea.repo_create_file", "API key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
 		// The charts: three stacks of one running app and one waiting for
 		// setup; today each built two repositories, both failed or blocked.
-		`aria-label="App health: 3 running, 0 setting up, 3 needs your input. 50% healthy."`,
+		`aria-label="App health: 3 running, 0 setting up, 3 needs your input, of 6 apps."`,
 		"<title>Today: 0 passed, 6 failed or blocked</title>",
 		`<a class="see-all" href="/apps">See all apps</a>`, `<a class="see-all" href="/builds">See all builds</a>`,
 		`<a class="see-all" href="/activity">See all activity</a>`, "Recent activity",
@@ -231,7 +231,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	if !strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
 		!strings.Contains(body, "<title>Today: 0 passed, 1 failed or blocked</title>") ||
 		// Apps belong to no repository: the ring still counts all of them.
-		!strings.Contains(body, `aria-label="App health: 3 running, 0 setting up, 3 needs your input. 50% healthy."`) {
+		!strings.Contains(body, `aria-label="App health: 3 running, 0 setting up, 3 needs your input, of 6 apps."`) {
 		t.Error("the repository filter does not keep to yard/alpha-api")
 	}
 	// An unknown filter value is ignored, not reflected.

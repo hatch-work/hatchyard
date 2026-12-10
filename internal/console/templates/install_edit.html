@@ -15,10 +15,18 @@
 </dl>{{end}}
 </section>
 <section class="card card-narrow">
+  <h2>Workspace details</h2>
+  <dl class="meta">
+    {{if .Install.Domain}}<dt>Domain</dt><dd>{{.Install.Domain}}</dd>
+    {{end}}{{if .Install.BaseDomain}}<dt>New apps</dt><dd>&lt;app&gt;.{{.Install.BaseDomain}}</dd>
+    {{end}}<dt>Added</dt><dd>{{.Install.Added}}</dd>
+    {{if or (not .Hosted) (and .Account .Account.Admin)}}<dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>
+  {{end}}</dl>
+  {{template "techdetails" .}}
+  {{if .TeamAdmin}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/installs/{{.Install.ID}}/remove">Remove from the console</a></div>{{end}}
+</section>
+<section class="card card-narrow">
   <h2>Domain</h2>
-  {{if .Install.Domain}}<dl class="meta">
-    <dt>Workspace domain</dt><dd>{{.Install.Domain}}</dd>
-  </dl>{{end}}
   {{with .Domains}}<h3>Base domain for new apps</h3>
   {{if .NoName}}<p class="hint">Custom domains are available once this workspace has its own name.</p>{{else}}<p>With a base domain such as apps.example.org, each new app also answers at &lt;app&gt;.apps.example.org, with its own certificate. Apps installed before keep their domains; add one to them on their Domains page.</p>
   <form method="post" action="/installs/{{$.Install.ID}}/domain" class="form" autocomplete="off">
@@ -43,7 +51,6 @@
     <button type="submit" name="action" value="check">Check DNS</button>
   </form>{{end}}{{end}}{{end}}{{end}}
   {{if not .TeamAdmin}}<p class="hint">Only a team admin can rename this workspace or set its domain. Ask one of them.</p>{{end}}
-  {{template "techdetails" .}}
   {{if and .Account .Account.Admin}}<details class="tech">
     <summary>Moved to a new address (site admins)</summary>
     <form method="post" action="/installs/{{.Install.ID}}/address" class="form" autocomplete="off">

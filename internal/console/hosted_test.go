@@ -78,9 +78,9 @@ func TestAgentHintsHostedOrSelfHosted(t *testing.T) {
 		if got := strings.Contains(body, hint); got == hosted {
 			t.Errorf("hosted=%v: the customer sees the agent hint: %v", hosted, got)
 		}
-		install := a.do("GET", "/installs/"+id, nil).Body.String()
+		install := a.do("GET", "/installs/"+id+"/edit", nil).Body.String()
 		if got := strings.Contains(install, "Installer agent"); got == hosted {
-			t.Errorf("hosted=%v: the server page shows the installer agent: %v", hosted, got)
+			t.Errorf("hosted=%v: the workspace settings show the installer agent: %v", hosted, got)
 		}
 		if hosted {
 			makeSiteAdmin(t, e, "alice@example.test")

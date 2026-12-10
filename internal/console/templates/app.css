@@ -457,6 +457,78 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
 .sh .lnk { margin-left: auto; }
 .sl { color: var(--muted-foreground); font-size: 0.84375rem; margin-bottom: 1rem; max-width: 68ch; }
 
+/* ---------- the workspace Overview (install.html) ---------- */
+.ws { max-width: 1400px; }
+.ws .hd { display: flex; align-items: flex-end; gap: 1.5rem; flex-wrap: wrap; }
+.ws .hd h1 { font-size: 2.25rem; line-height: 1.1; letter-spacing: -0.035em; margin: 0; overflow-wrap: anywhere; }
+.ws .hd .sub { color: var(--muted-foreground); font-size: 0.875rem; margin: 0.375rem 0 0; }
+.ws .hd .sub b { color: var(--foreground); font-weight: 500; }
+.ws .hd .fresh { margin: 0 0 0 auto; padding-bottom: 3px; }
+.ws .lead { color: var(--muted-foreground); font-size: 0.90625rem; line-height: 1.6; max-width: 72ch; margin: 1rem 0 0; }
+.ws .go { display: flex; align-items: center; flex-wrap: wrap; gap: 0.625rem; margin-top: 1.125rem; }
+.ws .go .keys { color: var(--muted-foreground); font-size: 0.8125rem; margin-left: 0.5rem; }
+.ws .v4cols { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--border); }
+.ws .rail .rh { display: flex; align-items: baseline; gap: 0.75rem; margin-bottom: 0.75rem; }
+.ws .rail .rh h2 { margin: 0; }
+.ws .rail .rh .lnk { margin-left: auto; }
+.ws .calm { display: flex; align-items: center; gap: 0.5625rem; color: var(--muted-foreground); font-size: 0.84375rem; margin: 0; padding: 2px 0; }
+.ws .calm .st { color: var(--muted-foreground); }
+.ws .more { margin-top: 0.75rem; }
+.ws .none { display: grid; gap: 0.875rem; justify-items: start; padding: 0.25rem 0 0; }
+.ws .none p { margin: 0; color: var(--muted-foreground); }
+
+/* Your apps: hairlines, no card; a needs-input row has a light amber tint. */
+table.apps { width: 100%; border-collapse: collapse; border: 0; }
+.apps th { height: auto; vertical-align: bottom; font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); text-align: left; padding: 0 0.75rem 0.5rem; border-bottom: 1px solid var(--border); white-space: nowrap; background: none; text-transform: none; letter-spacing: 0; }
+.apps td { padding: 0.6875rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: middle; font-variant-numeric: tabular-nums; }
+.apps th:first-child, .apps td:first-child { padding-left: 0; }
+.apps th:last-child, .apps td:last-child { padding-right: 0; text-align: right; }
+table.apps tr:has(td):hover { background: none; }
+.apps tr.input > td { background: var(--st-input-tint); }
+.apps tr.input > td:first-child { box-shadow: -12px 0 0 var(--st-input-tint); }
+.apps tr.input > td:last-child { box-shadow: 12px 0 0 var(--st-input-tint); }
+.apps .an { display: flex; gap: 0.6875rem; align-items: flex-start; }
+.apps .an b { display: block; font-size: 0.875rem; font-weight: 600; letter-spacing: -0.01em; }
+.apps .an b a { text-decoration: none; color: inherit; }
+.apps .an b a:hover { text-decoration: underline; }
+.apps .an small { display: block; color: var(--muted-foreground); font-size: 0.78rem; }
+.apps .an .todo { display: block; margin-top: 0.25rem; font-size: 0.78rem; color: var(--foreground); max-width: 52ch; }
+.apps .an .addr2 { display: none; font-size: 0.78rem; }
+.apps .hint { display: block; color: var(--muted-foreground); font-size: 0.75rem; margin-top: 1px; padding-left: 15px; }
+.apps .addr { font-size: 0.78rem; }
+.apps .lnk[aria-disabled="true"] { color: color-mix(in oklab, var(--muted-foreground) 70%, transparent); cursor: not-allowed; text-decoration: none; }
+.apps .lnk[aria-disabled="true"]::after { transform: none; }
+.mk { width: 20px; height: 20px; flex: none; margin-top: 1px; object-fit: contain; }
+.mk-letter { display: inline-grid; place-items: center; border-radius: 50%; background: var(--muted); color: var(--foreground); font-size: 0.6875rem; font-weight: 600; }
+@container mainc (max-width: 700px) {
+  .apps .c-addr { display: none; }
+  .apps .an .addr2 { display: block; margin-top: 2px; }
+}
+@media (max-width: 760px) {
+  .ws .hd .fresh { margin-left: 0; }
+  .apps thead { display: none; }
+  .apps tr { display: grid; grid-template-columns: 1fr auto; padding: 0.625rem 0; border-bottom: 1px solid var(--border); }
+  .apps td { border: 0; padding: 3px 0 !important; text-align: left !important; }
+}
+
+/* The rail: Needs your input, then App health. */
+.ws ul.todo { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.ws ul.todo li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 0.625rem; padding: 0.875rem 0; border-bottom: 1px solid var(--border); }
+.ws ul.todo li > .dot { margin-top: 6px; background: var(--st-input); }
+.ws ul.todo b { font-weight: 600; display: block; font-size: 0.84375rem; overflow-wrap: anywhere; }
+.ws ul.todo p { color: var(--muted-foreground); font-size: 0.78rem; margin: 0.1875rem 0 0; }
+.ws ul.todo .btn { grid-column: 2; justify-self: start; margin-top: 0.5rem; }
+.ws .health { display: flex; align-items: center; gap: 1.375rem; }
+.ws .health .donut { width: 84px; height: 84px; }
+.ws .health .donut-arc, .ws .health .donut-bg { stroke-width: 12; }
+.ws .health .donut-value { font-size: 32px; }
+.ws .health .donut-note { font-size: 14px; }
+.ws .health .chart-empty { padding: 0; }
+.ws .sum { display: grid; gap: 0.375rem; font-size: 0.8125rem; color: var(--muted-foreground); list-style: none; margin: 0; padding: 0; }
+.ws .sum a { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; color: inherit; border-radius: 4px; }
+.ws .sum a:hover { color: var(--foreground); text-decoration: underline; }
+.ws .sum b { color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; }
+
 /* ---------- figures: plain numbers in one bordered strip ---------- */
 .stats {
   display: grid;
@@ -1068,6 +1140,11 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .seg-warn { --seg: #fbb315; }
 .seg-serious { --seg: #f18a59; }
 .seg-bad { --seg: #dc3c3d; }
+/* The app health ring: the three customer states. */
+.seg-run { --seg: var(--st-run); }
+.seg-setup { --seg: var(--st-setup); }
+.seg-input { --seg: var(--st-input); }
+.donut-bg { fill: none; stroke: var(--border); stroke-width: 14; }
 .chart-empty { color: var(--muted-foreground); margin: 0; padding: 1.5rem 0; }
 .donut-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; }
 .donut { flex: none; }

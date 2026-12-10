@@ -1144,8 +1144,9 @@ type page struct {
 	MaxAppName   int
 	// Stack map.
 	Map *stackMap
-	// Overview is the team's start page.
+	// Overview is the team's start page; WS is a workspace's Overview.
 	Overview *overviewView
+	WS       *wsView
 	// TitleIcon is an icon drawn next to the page title.
 	TitleIcon string
 	// The marketplace: templates first, then building blocks (apps), and

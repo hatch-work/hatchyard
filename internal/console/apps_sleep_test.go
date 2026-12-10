@@ -87,7 +87,8 @@ func TestSleepingAndWakingShowAsRunning(t *testing.T) {
 					}
 				}
 			}
-			for _, p := range []string{"/installs/" + f.adminIn + "/apps", "/installs/" + f.adminIn} {
+			for p, running := range map[string]string{"/installs/" + f.adminIn + "/apps": running,
+				"/installs/" + f.adminIn: `<span class="st st-run"><span class="dot" aria-hidden="true"></span>Running</span>`} {
 				body := f.admin.do("GET", p, nil).Body.String()
 				if !strings.Contains(body, running) {
 					t.Errorf("%s does not say Running in the good tone", p)
@@ -122,7 +123,7 @@ func TestOverviewCountsSleepingAsRunning(t *testing.T) {
 		}
 	}
 	body := f.admin.do("GET", "/workspaces", nil).Body.String()
-	if !strings.Contains(body, `aria-label="App health: 2 running, 0 setting up, 0 needs your input. 100% healthy."`) {
+	if !strings.Contains(body, `aria-label="App health: 2 running, 0 setting up, 0 needs your input, of 2 apps."`) {
 		t.Errorf("the ring does not count them as running: %s", body)
 	}
 	noHiddenWords(t, "the overview", body)
@@ -131,7 +132,7 @@ func TestOverviewCountsSleepingAsRunning(t *testing.T) {
 	if len(segs) != 3 || segs[0].Count != 4 || segs[1].Count != 1 {
 		t.Errorf("ring %+v", segs)
 	}
-	if html := string(donut(segs)); strings.Contains(html, "Sleeping") || strings.Contains(html, "moon") || !strings.Contains(html, ">80%</text>") {
+	if html := string(donut(segs)); strings.Contains(html, "Sleeping") || strings.Contains(html, "moon") || !strings.Contains(html, ">5</text>") {
 		t.Errorf("ring %s", html)
 	}
 }
