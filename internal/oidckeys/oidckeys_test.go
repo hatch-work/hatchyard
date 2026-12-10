@@ -23,7 +23,8 @@ import (
 type memStore struct {
 	mu    sync.Mutex
 	rows  map[string]Sealed
-	fail  int // fail this many of the next writes
+	fail  int // fail this many writes...
+	skip  int // ...after letting this many through
 	saves int
 }
 
@@ -46,8 +47,12 @@ func (m *memStore) SaveAll(_ context.Context, rows ...Sealed) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.fail > 0 {
-		m.fail--
-		return errors.New("store is down")
+		if m.skip > 0 {
+			m.skip--
+		} else {
+			m.fail--
+			return errors.New("store is down")
+		}
 	}
 	for _, r := range rows {
 		if prev, ok := m.rows[r.KID]; ok {
@@ -70,8 +75,12 @@ func (m *memStore) Prune(_ context.Context, before time.Time) error {
 	for kid, r := range m.rows {
 		retiredGone := !r.RetiredAt.IsZero() && !r.UnpublishAt.After(before)
 		stalePending := r.RetiredAt.IsZero() && r.ActivatedAt.IsZero() && r.CreatedAt.Before(before)
+		if stalePending {
+			r.RetiredAt, r.UnpublishAt = before, before
+		}
 		if retiredGone || stalePending {
-			delete(m.rows, kid)
+			r.PublicJWK, r.Sealed = nil, nil
+			m.rows[kid] = r
 		}
 	}
 	return nil
@@ -563,15 +572,18 @@ func TestFailedRetireNowStopsSigning(t *testing.T) {
 	p, _ := k.Pending()
 	rows := len(f.st.rows)
 
-	f.st.fail = 1
-	if err := k.RetireNow(ctx); err == nil {
-		t.Fatal("RetireNow error ignored")
+	f.st.fail = 2 // the mark and the replacement
+	if err := k.RetireNow(ctx); !errors.Is(err, ErrCompromised) {
+		t.Fatalf("want ErrCompromised, got %v", err)
 	}
 	if len(f.st.rows) != rows || !f.st.row(oldKID).RetiredAt.IsZero() || !f.st.row(p.KID).RetiredAt.IsZero() {
 		t.Fatal("a failed RetireNow saved part of the change")
 	}
 	if _, err := k.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
 		t.Fatalf("signed with a compromised key: %v", err)
+	}
+	if got := jwksKIDs(t, k); len(got) != 0 {
+		t.Fatalf("compromised or pending key published: %v", got)
 	}
 	if err := k.Reload(ctx); err != nil {
 		t.Fatal(err)
@@ -588,6 +600,86 @@ func TestFailedRetireNowStopsSigning(t *testing.T) {
 	}
 	if got := jwksKIDs(t, f.keys(t)); len(got) != 1 || got[0] != cur {
 		t.Fatalf("after retry: %v", got)
+	}
+}
+
+// N1: after a failed RetireNow, the next sweep or Rotate replaces the key the
+// RetireNow way, never by promoting the pending key.
+func TestRotationAfterFailedRetireNowRetires(t *testing.T) {
+	for _, name := range []string{"RotateIfDue", "Rotate"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			k := f.keys(t)
+			oldKID := k.Current().KID
+			f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+			_, _ = k.RotateIfDue(ctx)
+			p, _ := k.Pending()
+			f.st.fail = 2
+			_ = k.RetireNow(ctx)
+
+			f.c.Set(t0.Add(DefaultMaxAge + time.Hour)) // past due, pending published long enough
+			f.st.fail = 1
+			var err error
+			if name == "RotateIfDue" {
+				_, err = k.RotateIfDue(ctx)
+			} else {
+				err = k.Rotate(ctx)
+			}
+			if !errors.Is(err, ErrCompromised) {
+				t.Fatalf("failed replacement: want ErrCompromised, got %v", err)
+			}
+			if _, err := k.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
+				t.Fatal("block lifted by a failed rotation")
+			}
+			if name == "RotateIfDue" {
+				_, err = k.RotateIfDue(ctx)
+			} else {
+				err = k.Rotate(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur := signedKID(t, k)
+			if cur == oldKID || cur == p.KID {
+				t.Fatal("signed with the compromised or the old pending key")
+			}
+			for _, kk := range []*Keys{k, f.keys(t)} {
+				if got := jwksKIDs(t, kk); len(got) != 1 || got[0] != cur {
+					t.Fatalf("old or pending key still published: %v", got)
+				}
+			}
+		})
+	}
+}
+
+// N3: the block survives a restart when only the mark was saved.
+func TestCompromiseMarkSurvivesRestart(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	oldKID := k.Current().KID
+	f.c.Add(time.Hour)
+	f.st.fail, f.st.skip = 1, 1 // the mark saves, the replacement fails
+	if err := k.RetireNow(ctx); !errors.Is(err, ErrCompromised) {
+		t.Fatalf("want ErrCompromised, got %v", err)
+	}
+	if r := f.st.row(oldKID); !r.UnpublishAt.Equal(f.c.Now()) || !r.RetiredAt.IsZero() {
+		t.Fatal("compromise mark not saved")
+	}
+	r := f.keys(t) // restart
+	if _, err := r.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
+		t.Fatalf("restart signs with a compromised key: %v", err)
+	}
+	if got := jwksKIDs(t, r); len(got) != 0 {
+		t.Fatalf("restart publishes a compromised key: %v", got)
+	}
+	if rotated, err := r.RotateIfDue(ctx); err != nil || !rotated {
+		t.Fatalf("sweep did not replace the key: %v %v", rotated, err)
+	}
+	if cur := signedKID(t, r); cur == oldKID {
+		t.Fatal("still the compromised key")
+	}
+	if got := jwksKIDs(t, r); len(got) != 1 {
+		t.Fatalf("after replacement: %v", got)
 	}
 }
 
@@ -640,6 +732,13 @@ func TestCheckUpdate(t *testing.T) {
 	if err := CheckUpdate(Sealed{KID: "a", ActivatedAt: t0}, Sealed{KID: "a"}); !errors.Is(err, ErrStaleUpdate) {
 		t.Error("made an active key pending again")
 	}
+	marked := Sealed{KID: "a", ActivatedAt: t0, UnpublishAt: t0.Add(time.Hour)}
+	if err := CheckUpdate(marked, Sealed{KID: "a", ActivatedAt: t0}); !errors.Is(err, ErrStaleUpdate) {
+		t.Error("cleared a compromise mark")
+	}
+	if err := CheckUpdate(marked, Sealed{KID: "a", ActivatedAt: t0, RetiredAt: t0.Add(2 * time.Hour), UnpublishAt: t0.Add(25 * time.Hour)}); !errors.Is(err, ErrStaleUpdate) {
+		t.Error("extended a compromise mark")
+	}
 	if err := CheckUpdate(retired, retired); err != nil {
 		t.Errorf("same row refused: %v", err)
 	}
@@ -650,7 +749,8 @@ func TestCheckUpdate(t *testing.T) {
 	}
 }
 
-// I5: a key that cannot be opened is replaced, with a warning, not a failure.
+// I5: with ReplaceUnopenable a key that cannot be opened is replaced, with a
+// warning; its public half stays published for KeepAfter.
 func TestWrongMasterKeyMeansNewKey(t *testing.T) {
 	f := newFixture(t)
 	k := f.keys(t)
@@ -660,7 +760,7 @@ func TestWrongMasterKeyMeansNewKey(t *testing.T) {
 	p, _ := k.Pending()
 	f.c.Add(time.Hour)
 
-	other, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now})
+	other, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now, ReplaceUnopenable: true})
 	if err != nil {
 		t.Fatalf("New with a lost master key: %v", err)
 	}
@@ -672,11 +772,11 @@ func TestWrongMasterKeyMeansNewKey(t *testing.T) {
 	if cur == oldKID || cur == p.KID {
 		t.Fatal("signed with an unopenable key")
 	}
-	if got := jwksKIDs(t, other); len(got) != 1 || got[0] != cur {
-		t.Fatalf("unopenable keys still published: %v", got)
+	if got := jwksKIDs(t, other); len(got) != 2 || got[0] != cur || got[1] != oldKID {
+		t.Fatalf("want new key and the old public key: %v", got)
 	}
-	if r := f.st.row(oldKID); r.RetiredAt.IsZero() || !r.UnpublishAt.Equal(f.c.Now()) {
-		t.Fatal("unopenable current key not retired in the store")
+	if r := f.st.row(oldKID); !r.UnpublishAt.Equal(f.c.Now().Add(DefaultKeepAfter)) {
+		t.Fatal("unopenable current key not retired with KeepAfter")
 	}
 	if r := f.st.row(p.KID); r.RetiredAt.IsZero() {
 		t.Fatal("unopenable pending key not dropped in the store")
@@ -686,7 +786,53 @@ func TestWrongMasterKeyMeansNewKey(t *testing.T) {
 	}
 }
 
-func TestTamperedOrSwappedRowIsReplaced(t *testing.T) {
+// N2: without the opt-in, New fails closed and says what to do.
+func TestNewWithoutOptInFailsClosed(t *testing.T) {
+	f := newFixture(t)
+	kid := f.keys(t).Current().KID
+	before := len(f.st.rows)
+	_, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now})
+	if !errors.Is(err, ErrOpenKey) || !strings.Contains(err.Error(), "check the master key; if it is lost, run `hatchyard console oidc rotate --now`") {
+		t.Fatalf("want ErrOpenKey with the remedy, got %v", err)
+	}
+	if len(f.st.rows) != before || !f.st.row(kid).RetiredAt.IsZero() {
+		t.Fatal("New without the opt-in changed the store")
+	}
+}
+
+// N2: two processes with different master keys must not churn the keys.
+func TestTwoMasterKeysDoNotFlap(t *testing.T) {
+	f := newFixture(t)
+	a := f.keys(t)
+	f.c.Add(time.Minute)
+	b, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now, ReplaceUnopenable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aKID, bKID := a.Current().KID, b.Current().KID
+	rows := len(f.st.rows)
+	for range 5 {
+		f.c.Add(time.Minute)
+		if err := a.Reload(ctx); !errors.Is(err, ErrOpenKey) {
+			t.Fatalf("a: want ErrOpenKey, got %v", err)
+		}
+		if err := b.Reload(ctx); err != nil {
+			t.Fatalf("b: %v", err)
+		}
+	}
+	if len(f.st.rows) != rows || a.Current().KID != aKID || b.Current().KID != bKID {
+		t.Fatalf("keys churned: %d rows, was %d", len(f.st.rows), rows)
+	}
+	if signedKID(t, a) != aKID {
+		t.Fatal("a lost its key")
+	}
+	// a's key is still published (KeepAfter), so its tokens keep verifying.
+	if got := jwksKIDs(t, b); len(got) != 2 || got[1] != aKID {
+		t.Fatalf("b's key set: %v", got)
+	}
+}
+
+func TestTamperedOrSwappedRow(t *testing.T) {
 	f := newFixture(t)
 	k := f.keys(t)
 	kid := k.Current().KID
@@ -694,11 +840,15 @@ func TestTamperedOrSwappedRowIsReplaced(t *testing.T) {
 	row.Sealed = bytes.Clone(row.Sealed)
 	row.Sealed[len(row.Sealed)-1] ^= 1
 	f.st.put(row)
-	if err := k.Reload(ctx); err != nil {
-		t.Fatal(err)
+	if err := k.Reload(ctx); !errors.Is(err, ErrOpenKey) || signedKID(t, k) != kid {
+		t.Fatalf("Reload: want ErrOpenKey and the key kept, got %v", err)
 	}
-	if k.Current().KID == kid || !strings.Contains(strings.Join(k.Warnings(), ""), kid) {
-		t.Fatal("tampered key not replaced with a warning")
+	if _, err := New(ctx, f.st, f.s, Options{Now: f.c.Now}); !errors.Is(err, ErrOpenKey) {
+		t.Fatalf("New: want ErrOpenKey, got %v", err)
+	}
+	r, err := New(ctx, f.st, f.s, Options{Now: f.c.Now, ReplaceUnopenable: true})
+	if err != nil || r.Current().KID == kid || !strings.Contains(strings.Join(r.Warnings(), ""), kid) {
+		t.Fatalf("tampered key not replaced with a warning: %v", err)
 	}
 
 	// A sealed blob moved onto another kid's row: the aad binds the kid.
@@ -716,9 +866,8 @@ func TestTamperedOrSwappedRowIsReplaced(t *testing.T) {
 	}
 	cur.Sealed = prev.Sealed
 	g.st.put(cur)
-	b := g.keys(t)
-	if b.Current().KID == cur.KID || len(b.Warnings()) != 1 {
-		t.Fatalf("swapped row used: %v", b.Warnings())
+	if _, err := New(ctx, g.st, g.s, Options{Now: g.c.Now}); !errors.Is(err, ErrOpenKey) {
+		t.Fatalf("swapped row: %v", err)
 	}
 }
 
@@ -733,17 +882,18 @@ func TestDamagedRetiredRowIsSkipped(t *testing.T) {
 	r := f.st.row(oldKID)
 	r.PublicJWK = []byte(`{"kty":"EC"}`)
 	f.st.put(r)
-	if err := k.Reload(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(k.Warnings(), ""), oldKID) {
-		t.Fatal("no warning for a damaged retired key")
+	if err := k.Reload(ctx); err != nil || !strings.Contains(strings.Join(k.Warnings(), ""), oldKID) {
+		t.Fatalf("no warning for a damaged retired key: %v", err)
 	}
 	if got := jwksKIDs(t, k); len(got) != 1 {
 		t.Fatalf("damaged key published: %v", got)
 	}
-	if err := k.Reload(ctx); err != nil || len(k.Warnings()) != 0 {
-		t.Fatalf("damaged key warned again: %v", k.Warnings())
+	k2 := f.keys(t) // New takes it out of the set in the store
+	if len(k2.Warnings()) != 1 {
+		t.Fatalf("New warnings: %v", k2.Warnings())
+	}
+	if err := k2.Reload(ctx); err != nil || len(k2.Warnings()) != 0 {
+		t.Fatalf("damaged key warned again: %v", k2.Warnings())
 	}
 }
 
@@ -775,16 +925,17 @@ func TestPrune(t *testing.T) {
 	if err := k.Rotate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	oldRow := f.st.row(oldKID)
 	stale := Sealed{KID: "stale-pending", CreatedAt: t0.Add(-time.Hour)}
 	f.st.put(stale)
 	retiredAt := f.c.Now()
 
-	// Still published, or unpublished too recently: kept.
+	// Unpublished too recently: kept whole.
 	f.c.Set(retiredAt.Add(DefaultKeepAfter + DefaultPrePublish - time.Second))
 	if err := k.Prune(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.st.rows[oldKID]; !ok {
+	if len(f.st.row(oldKID).Sealed) == 0 {
 		t.Fatal("pruned too early")
 	}
 	// A live pending key made now is kept.
@@ -796,17 +947,21 @@ func TestPrune(t *testing.T) {
 	if err := k.Prune(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.st.rows[oldKID]; ok {
-		t.Fatal("old retired key not pruned")
+	if r := f.st.row(oldKID); r.KID == "" || len(r.Sealed) != 0 || len(r.PublicJWK) != 0 {
+		t.Fatal("old retired key not turned into a tombstone")
 	}
-	if _, ok := f.st.rows[stale.KID]; ok {
+	if r := f.st.row(stale.KID); r.RetiredAt.IsZero() {
 		t.Fatal("stale pending row not pruned")
 	}
-	if _, ok := f.st.rows[live.KID]; !ok {
-		t.Fatal("live pending key pruned")
+	if len(f.st.row(live.KID).Sealed) == 0 || len(f.st.row(k.Current().KID).Sealed) == 0 {
+		t.Fatal("live keys pruned")
 	}
-	if _, ok := f.st.rows[k.Current().KID]; !ok {
-		t.Fatal("current key pruned")
+	// A stale process cannot write a pruned key back.
+	if err := f.st.Save(ctx, oldRow); !errors.Is(err, ErrStaleUpdate) {
+		t.Fatalf("pruned key written back: %v", err)
+	}
+	if err := k.Reload(ctx); err != nil || len(k.Warnings()) != 0 {
+		t.Fatalf("tombstones upset Reload: %v %v", err, k.Warnings())
 	}
 }
 
