@@ -7,11 +7,17 @@
 // package never sees the master key. The kid is the RFC 7638 thumbprint of
 // the public key.
 //
-// One key is current and signs. Rotate makes a new current key and keeps the
-// previous one in the JWKS for a publish window (by default one access-token
-// lifetime plus a margin, 20 minutes), so tokens signed just before still
-// verify. RetireNow is for a compromised key: the old key leaves the JWKS at
-// once.
+// A key moves through three states:
+//
+//   - pending: published in the JWKS but not signing yet. RotateIfDue makes
+//     one PrePublish (24h) before the current key reaches MaxAge (30 days),
+//     so clients that cache the JWKS already know it when it starts to sign.
+//   - current: the one key that signs.
+//   - retired: stopped signing; still published for KeepAfter (24h) so tokens
+//     it signed keep verifying, then gone from the JWKS.
+//
+// RetireNow is for a compromised key: a fresh key signs at once and the old
+// key (and any pending key) leaves the JWKS at once.
 package oidckeys
 
 import (
@@ -25,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 	"time"
@@ -34,24 +41,25 @@ import (
 
 // Defaults for Options fields left zero.
 const (
-	DefaultPublishWindow = 20 * time.Minute    // 15-minute token lifetime plus 5 minutes
-	DefaultMaxAge        = 30 * 24 * time.Hour // a new key every 30 days
+	DefaultPrePublish = 24 * time.Hour      // a new key is published this long before it signs
+	DefaultKeepAfter  = 24 * time.Hour      // an old key stays published this long after it stops
+	DefaultMaxAge     = 30 * 24 * time.Hour // a new key every 30 days
 )
 
 // Sealed is one key as the store keeps it. Only Sealed holds private key
 // material, and only in sealed form.
+//
+// State: ActivatedAt and RetiredAt zero = pending; ActivatedAt set and
+// RetiredAt zero = current; RetiredAt set = retired.
 type Sealed struct {
 	KID       string // RFC 7638 thumbprint, base64url SHA-256
 	PublicJWK []byte // the public key as a JWK (JSON); never holds "d"
 	Sealed    []byte // the PKCS#8 private key, sealed with aad "oidc-key:<kid>"
 
-	CreatedAt   time.Time
-	ActivatedAt time.Time // when it started to sign
-	// RetiredAt is when it stopped signing; zero while it is current.
-	RetiredAt time.Time
-	// UnpublishAt is when it leaves the JWKS; zero while it is current.
-	// RetireNow sets it equal to RetiredAt.
-	UnpublishAt time.Time
+	CreatedAt   time.Time // also when it was first published
+	ActivatedAt time.Time // when it started to sign; zero while pending
+	RetiredAt   time.Time // when it stopped signing (or was dropped unused)
+	UnpublishAt time.Time // when a retired key leaves the JWKS
 }
 
 // KeyStore persists keys. Save inserts or replaces the row with the same KID.
@@ -69,17 +77,19 @@ type Sealer interface {
 
 // Options tune a Keys. Zero values take the defaults.
 type Options struct {
-	// PublishWindow is how long a key rotated out by Rotate stays in the JWKS.
-	PublishWindow time.Duration
-	// MaxAge is how old the current key may get before RotateIfDue replaces it.
+	// PrePublish is how long before it signs a new key is in the JWKS.
+	PrePublish time.Duration
+	// KeepAfter is how long a key stays in the JWKS after it stops signing.
+	KeepAfter time.Duration
+	// MaxAge is how long a key signs before RotateIfDue replaces it.
 	MaxAge time.Duration
 	// Now is the clock used by JWKS and New. Default time.Now.
 	Now func() time.Time
 	// Rand is the entropy source for new keys. Default crypto/rand.Reader.
-	Rand interface{ Read([]byte) (int, error) }
+	Rand io.Reader
 }
 
-// SigningKey is the current key: its kid and private key.
+// SigningKey is a key with its private half opened.
 type SigningKey struct {
 	KID     string
 	Private *ecdsa.PrivateKey
@@ -89,14 +99,15 @@ type SigningKey struct {
 // material.
 var (
 	ErrNoStore   = errors.New("oidckeys: a key store and a sealer are needed")
-	ErrOpenKey   = errors.New("oidckeys: the current signing key could not be opened (wrong master key or damaged row)")
+	ErrOpenKey   = errors.New("oidckeys: a signing key could not be opened (wrong master key or damaged row)")
 	ErrBadKeyRow = errors.New("oidckeys: a stored signing key is not valid")
 )
 
-// published is a key that is current or still in the JWKS.
-type published struct {
+// entry is a key held in memory. sk is set for the current and pending keys.
+type entry struct {
 	row Sealed
 	pub jose.JSONWebKey
+	sk  SigningKey
 }
 
 // Keys holds the signing keys. It is safe for concurrent use.
@@ -106,21 +117,23 @@ type Keys struct {
 	opts   Options
 
 	mu      sync.RWMutex
-	current SigningKey
-	curRow  Sealed
-	old     []published // retired keys, newest first; may include expired ones until pruned
-	curPub  jose.JSONWebKey
+	current entry
+	pending *entry
+	retired []entry // newest first; may hold expired ones until pruned
 }
 
 // New loads the keys from store. With no usable current key it makes one,
-// saves it and uses it. It fails when the current key cannot be opened: the
-// provider never runs without a key it can sign with.
+// saves it and uses it. It fails when the current or pending key cannot be
+// opened: the provider never runs without a key it can sign with.
 func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Keys, error) {
 	if store == nil || sealer == nil {
 		return nil, ErrNoStore
 	}
-	if opts.PublishWindow <= 0 {
-		opts.PublishWindow = DefaultPublishWindow
+	if opts.PrePublish <= 0 {
+		opts.PrePublish = DefaultPrePublish
+	}
+	if opts.KeepAfter <= 0 {
+		opts.KeepAfter = DefaultKeepAfter
 	}
 	if opts.MaxAge <= 0 {
 		opts.MaxAge = DefaultMaxAge
@@ -139,24 +152,30 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 	}
 	now := opts.Now()
 
-	// The newest unretired key is current. Any other unretired key (left by a
-	// rotation whose second save failed) counts as retired when the next key
-	// started to sign, and keeps the normal publish window.
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].ActivatedAt.After(rows[j].ActivatedAt) })
-	var cur *Sealed
-	var nextActivated time.Time
-	for i := range rows {
-		r := rows[i]
-		if r.RetiredAt.IsZero() && cur == nil {
-			cur = &rows[i]
-			nextActivated = r.ActivatedAt
-			continue
+	var active, pending, retired []Sealed
+	for _, r := range rows {
+		switch {
+		case !r.RetiredAt.IsZero():
+			retired = append(retired, r)
+		case r.ActivatedAt.IsZero():
+			pending = append(pending, r)
+		default:
+			active = append(active, r)
 		}
-		if r.RetiredAt.IsZero() {
-			r.RetiredAt = nextActivated
-			r.UnpublishAt = nextActivated.Add(opts.PublishWindow)
-		}
-		nextActivated = r.ActivatedAt
+	}
+
+	// The newest active key is current. Any older active key (left by an
+	// activation whose second save failed) counts as retired when the next
+	// key started to sign, with the normal KeepAfter.
+	sort.SliceStable(active, func(i, j int) bool { return active[i].ActivatedAt.After(active[j].ActivatedAt) })
+	for i := 1; i < len(active); i++ {
+		r := active[i]
+		r.RetiredAt = active[i-1].ActivatedAt
+		r.UnpublishAt = r.RetiredAt.Add(opts.KeepAfter)
+		retired = append(retired, r)
+	}
+	sort.SliceStable(retired, func(i, j int) bool { return retired[i].RetiredAt.After(retired[j].RetiredAt) })
+	for _, r := range retired {
 		if !now.Before(r.UnpublishAt) {
 			continue // no longer published
 		}
@@ -164,54 +183,66 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 		if err != nil {
 			return nil, err
 		}
-		k.old = append(k.old, published{row: r, pub: pub})
+		k.retired = append(k.retired, entry{row: r, pub: pub})
 	}
 
-	if cur == nil {
-		row, sk, pub, err := k.generate(now)
+	// Only one pending key is ever made at a time; keep the newest.
+	if len(pending) > 0 {
+		sort.SliceStable(pending, func(i, j int) bool { return pending[i].CreatedAt.After(pending[j].CreatedAt) })
+		e, err := k.load(pending[0])
 		if err != nil {
 			return nil, err
 		}
-		if err := store.Save(ctx, row); err != nil {
+		k.pending = &e
+	}
+
+	if len(active) == 0 {
+		e, err := k.generate(now)
+		if err != nil {
+			return nil, err
+		}
+		e.row.ActivatedAt = now
+		if err := store.Save(ctx, e.row); err != nil {
 			return nil, fmt.Errorf("oidckeys: save new key: %w", err)
 		}
-		k.setCurrent(row, sk, pub)
+		k.current = e
 		return k, nil
 	}
-
-	pub, err := parsePublic(*cur)
+	cur, err := k.load(active[0])
 	if err != nil {
 		return nil, err
 	}
-	sk, err := k.open(*cur, pub)
-	if err != nil {
-		return nil, err
-	}
-	k.setCurrent(*cur, sk, pub)
+	k.current = cur
 	return k, nil
-}
-
-func (k *Keys) setCurrent(row Sealed, sk SigningKey, pub jose.JSONWebKey) {
-	k.current, k.curRow, k.curPub = sk, row, pub
 }
 
 // Current returns the key that signs now.
 func (k *Keys) Current() SigningKey {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
-	return k.current
+	return k.current.sk
 }
 
 // CurrentInfo returns the stored row of the current key (sealed form only).
 func (k *Keys) CurrentInfo() Sealed {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
-	return k.curRow
+	return k.current.row
 }
 
-// Sign makes a compact JWS (alg ES256, kid, typ JWT) over claims. A []byte or
-// json.RawMessage is used as the payload as is; anything else is marshalled
-// to JSON.
+// PendingInfo returns the stored row of the pending key, if there is one.
+func (k *Keys) PendingInfo() (Sealed, bool) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if k.pending == nil {
+		return Sealed{}, false
+	}
+	return k.pending.row, true
+}
+
+// Sign makes a compact JWS (alg ES256, kid, typ JWT) over claims with the
+// current key. A []byte or json.RawMessage is used as the payload as is;
+// anything else is marshalled to JSON.
 func (k *Keys) Sign(claims any) (string, error) {
 	var payload []byte
 	switch c := claims.(type) {
@@ -241,15 +272,19 @@ func (k *Keys) Sign(claims any) (string, error) {
 	return obj.CompactSerialize()
 }
 
-// JWKS returns the public key set as JSON: the current key first, then every
-// retired key still inside its publish window. It never holds private fields.
+// JWKS returns the public key set as JSON: the current key, then the pending
+// key, then every retired key still inside KeepAfter. It never holds private
+// fields.
 func (k *Keys) JWKS() []byte {
 	now := k.opts.Now()
 	k.mu.RLock()
-	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{k.curPub}}
-	for _, p := range k.old {
-		if now.Before(p.row.UnpublishAt) {
-			set.Keys = append(set.Keys, p.pub)
+	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{k.current.pub}}
+	if k.pending != nil {
+		set.Keys = append(set.Keys, k.pending.pub)
+	}
+	for _, e := range k.retired {
+		if now.Before(e.row.UnpublishAt) {
+			set.Keys = append(set.Keys, e.pub)
 		}
 	}
 	k.mu.RUnlock()
@@ -261,115 +296,158 @@ func (k *Keys) JWKS() []byte {
 	return b
 }
 
-// Rotate makes a new current key. The previous key stays in the JWKS for the
-// publish window. On any store error the current key is unchanged.
-func (k *Keys) Rotate(ctx context.Context, now time.Time) error {
-	return k.rotate(ctx, now, k.opts.PublishWindow)
-}
-
-// RetireNow is for a compromised key: a new key becomes current and the old
-// one leaves the JWKS at once, so tokens it signed stop verifying.
-func (k *Keys) RetireNow(ctx context.Context, now time.Time) error {
-	return k.rotate(ctx, now, 0)
-}
-
-// RotateIfDue rotates when the current key has signed for MaxAge or longer.
-// It reports whether it rotated.
+// RotateIfDue is for the hourly sweep. Once the current key is MaxAge minus
+// PrePublish old it makes a pending key (published, not signing). Once the
+// current key is MaxAge old the pending key starts to sign and the old key
+// stays published for KeepAfter. If no pending key exists by then (the
+// console was down), a new key signs at once. It reports whether the signing
+// key changed.
 func (k *Keys) RotateIfDue(ctx context.Context, now time.Time) (bool, error) {
-	k.mu.RLock()
-	due := !now.Before(k.curRow.ActivatedAt.Add(k.opts.MaxAge))
-	k.mu.RUnlock()
-	if !due {
-		return false, nil
-	}
-	if err := k.Rotate(ctx, now); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (k *Keys) rotate(ctx context.Context, now time.Time, window time.Duration) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-
-	row, sk, pub, err := k.generate(now)
-	if err != nil {
-		return err
+	age := now.Sub(k.current.row.ActivatedAt)
+	if age >= k.opts.MaxAge {
+		return true, k.activateLocked(ctx, now, k.opts.KeepAfter, true)
 	}
-	// Save the new key first: if that fails nothing changed anywhere.
-	if err := k.store.Save(ctx, row); err != nil {
+	if age >= k.opts.MaxAge-k.opts.PrePublish && k.pending == nil {
+		e, err := k.generate(now)
+		if err != nil {
+			return false, err
+		}
+		if err := k.store.Save(ctx, e.row); err != nil {
+			return false, fmt.Errorf("oidckeys: save pending key: %w", err)
+		}
+		k.pending = &e
+	}
+	return false, nil
+}
+
+// Rotate changes the signing key now: the pending key if there is one,
+// otherwise a new key. The old key stays published for KeepAfter. On any
+// store error the current key is unchanged.
+func (k *Keys) Rotate(ctx context.Context, now time.Time) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.activateLocked(ctx, now, k.opts.KeepAfter, true)
+}
+
+// RetireNow is for a compromised key: a new key signs at once, and the old
+// key and any pending key leave the JWKS at once, so tokens the old key
+// signed stop verifying.
+func (k *Keys) RetireNow(ctx context.Context, now time.Time) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.activateLocked(ctx, now, 0, false)
+}
+
+// activateLocked makes a key current. With usePending it takes the pending
+// key when there is one; without, it makes a fresh key and drops any
+// pending key. The old key stays published for keep. Memory changes only
+// when every save worked.
+func (k *Keys) activateLocked(ctx context.Context, now time.Time, keep time.Duration, usePending bool) error {
+	var next entry
+	if usePending && k.pending != nil {
+		next = *k.pending
+	} else {
+		e, err := k.generate(now)
+		if err != nil {
+			return err
+		}
+		next = e
+	}
+	next.row.ActivatedAt = now
+	// Save the new current key first: if that fails nothing changed anywhere.
+	if err := k.store.Save(ctx, next.row); err != nil {
 		return fmt.Errorf("oidckeys: save new key: %w", err)
 	}
-	oldRow := k.curRow
-	oldRow.RetiredAt = now
-	oldRow.UnpublishAt = now.Add(window)
-	if err := k.store.Save(ctx, oldRow); err != nil {
+	if !usePending && k.pending != nil {
+		// Stored as retired with UnpublishAt = now: never published again.
+		d := k.pending.row
+		d.RetiredAt, d.UnpublishAt = now, now
+		if err := k.store.Save(ctx, d); err != nil {
+			return fmt.Errorf("oidckeys: drop pending key: %w", err)
+		}
+	}
+	old := k.current
+	old.row.RetiredAt = now
+	old.row.UnpublishAt = now.Add(keep)
+	if err := k.store.Save(ctx, old.row); err != nil {
 		// The new key is stored but the old one is not marked retired. Keep
 		// signing with the old key; the next load treats it as retired when
-		// the new key started, with the normal publish window.
+		// the new key started, with the normal KeepAfter.
 		return fmt.Errorf("oidckeys: retire previous key: %w", err)
 	}
 
-	kept := []published{{row: oldRow, pub: k.curPub}}
-	for _, p := range k.old {
-		if now.Before(p.row.UnpublishAt) {
-			kept = append(kept, p)
+	old.sk = SigningKey{} // a retired key never signs again; drop the private half
+	kept := []entry{old}
+	for _, e := range k.retired {
+		if now.Before(e.row.UnpublishAt) {
+			kept = append(kept, e)
 		}
 	}
-	k.old = kept
-	k.setCurrent(row, sk, pub)
+	k.retired = kept
+	k.current = next
+	k.pending = nil
 	return nil
 }
 
-// generate makes and seals a new P-256 key. It does not save it.
-func (k *Keys) generate(now time.Time) (Sealed, SigningKey, jose.JSONWebKey, error) {
+// generate makes and seals a new P-256 key (pending: not activated). It does
+// not save it.
+func (k *Keys) generate(now time.Time) (entry, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), k.opts.Rand)
 	if err != nil {
-		return Sealed{}, SigningKey{}, jose.JSONWebKey{}, errors.New("oidckeys: could not make a key")
+		return entry{}, errors.New("oidckeys: could not make a key")
 	}
 	pub := jose.JSONWebKey{Key: &priv.PublicKey, Algorithm: string(jose.ES256), Use: "sig"}
 	kid, err := thumbprint(pub)
 	if err != nil {
-		return Sealed{}, SigningKey{}, jose.JSONWebKey{}, err
+		return entry{}, err
 	}
 	pub.KeyID = kid
 	pubJSON, err := pub.MarshalJSON()
 	if err != nil {
-		return Sealed{}, SigningKey{}, jose.JSONWebKey{}, errors.New("oidckeys: could not encode the public key")
+		return entry{}, errors.New("oidckeys: could not encode the public key")
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
-		return Sealed{}, SigningKey{}, jose.JSONWebKey{}, errors.New("oidckeys: could not encode the key")
+		return entry{}, errors.New("oidckeys: could not encode the key")
 	}
 	sealed, err := k.sealer.Seal(der, aad(kid))
 	clear(der)
 	if err != nil {
-		return Sealed{}, SigningKey{}, jose.JSONWebKey{}, fmt.Errorf("oidckeys: seal key: %w", err)
+		return entry{}, fmt.Errorf("oidckeys: seal key: %w", err)
 	}
-	row := Sealed{KID: kid, PublicJWK: pubJSON, Sealed: sealed, CreatedAt: now, ActivatedAt: now}
-	return row, SigningKey{KID: kid, Private: priv}, pub, nil
+	return entry{
+		row: Sealed{KID: kid, PublicJWK: pubJSON, Sealed: sealed, CreatedAt: now},
+		pub: pub,
+		sk:  SigningKey{KID: kid, Private: priv},
+	}, nil
 }
 
-// open unseals a row and checks it matches its kid and public key.
-func (k *Keys) open(r Sealed, pub jose.JSONWebKey) (SigningKey, error) {
+// load checks a stored row and opens its private half.
+func (k *Keys) load(r Sealed) (entry, error) {
+	pub, err := parsePublic(r)
+	if err != nil {
+		return entry{}, err
+	}
 	der, err := k.sealer.Open(r.Sealed, aad(r.KID))
 	if err != nil {
-		return SigningKey{}, ErrOpenKey
+		return entry{}, ErrOpenKey
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	clear(der)
 	if err != nil {
-		return SigningKey{}, ErrOpenKey
+		return entry{}, ErrOpenKey
 	}
 	priv, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || priv.Curve != elliptic.P256() {
-		return SigningKey{}, ErrOpenKey
+		return entry{}, ErrOpenKey
 	}
 	want, _ := pub.Key.(*ecdsa.PublicKey)
 	if want == nil || !priv.PublicKey.Equal(want) {
-		return SigningKey{}, ErrOpenKey
+		return entry{}, ErrOpenKey
 	}
-	return SigningKey{KID: r.KID, Private: priv}, nil
+	return entry{row: r, pub: pub, sk: SigningKey{KID: r.KID, Private: priv}}, nil
 }
 
 // parsePublic reads a row's public JWK and checks it is public, P-256 and
