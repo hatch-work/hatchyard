@@ -697,6 +697,15 @@ CREATE INDEX oauth_refresh_grace ON oauth_refresh_tokens(grace_until) WHERE grac
 -- then falls back to the email).
 ALTER TABLE accounts ADD COLUMN name TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Forgotten password (reset.go): a mailed link lives one hour and works
+-- once; only the SHA-256 of its token is stored, and a newer link for the
+-- account replaces it.
+CREATE TABLE password_resets (
+  token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+CREATE INDEX password_resets_account ON password_resets(account_id);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

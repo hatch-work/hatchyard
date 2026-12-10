@@ -9,6 +9,7 @@
   <div class="field">
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required{{if .Email}} autofocus{{end}}{{if .Error}} aria-describedby="form-error"{{end}}>
+    <p class="help"><a href="/password/forgot">Forgot your password?</a></p>
   </div>
   <button type="submit">Sign in</button>
 </form>{{end}}

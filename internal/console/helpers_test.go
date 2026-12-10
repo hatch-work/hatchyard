@@ -91,6 +91,8 @@ func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
 		t.Fatal(err)
 	}
 	srv.params = cheapParams
+	// A reset mail still being sent must finish before the store closes.
+	t.Cleanup(srv.resets.wait)
 	return &testEnv{t: t, srv: srv, store: st, clock: clock, log: log, h: srv.Handler()}
 }
 

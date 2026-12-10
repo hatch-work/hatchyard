@@ -191,7 +191,8 @@ func anonCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
 
 // PruneSessions deletes expired sessions, expired pending app sign-ins,
 // app sign-in codes a day past their time (codeKeep), expired app access
-// tokens, and app grants that are dead (DeleteDeadGrants). The console
+// tokens, app grants that are dead (DeleteDeadGrants) and password reset
+// links past their hour. The console
 // calls it hourly; each is refused at use past its time whether or not it
 // was pruned.
 func (s *Server) PruneSessions() error {
@@ -200,6 +201,9 @@ func (s *Server) PruneSessions() error {
 		return err
 	}
 	if err := s.store.DeleteExpiredOAuth(now); err != nil {
+		return err
+	}
+	if err := s.store.DeleteExpiredPasswordResets(now); err != nil {
 		return err
 	}
 	return s.store.DeleteDeadGrants(now)

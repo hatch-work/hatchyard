@@ -47,6 +47,10 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_TRUST_PROXY", "")
 	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS", "")
+	for _, k := range []string{"HATCHYARD_CONSOLE_SMTP_HOST", "HATCHYARD_CONSOLE_SMTP_PORT", "HATCHYARD_CONSOLE_SMTP_USER",
+		"HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE", "HATCHYARD_CONSOLE_SMTP_FROM"} {
+		t.Setenv(k, "")
+	}
 	t.Setenv("PORT", "")
 	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
 		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS",
@@ -54,6 +58,29 @@ func consoleEnv(t *testing.T) string {
 		t.Setenv(k, "")
 	}
 	return dir
+}
+
+// A mail server named without the rest of its settings stops the console
+// before it touches the database, and says what is missing.
+func TestConsoleRefusesHalfSetMail(t *testing.T) {
+	dir := consoleEnv(t)
+	t.Setenv("HATCHYARD_CONSOLE_SMTP_HOST", "smtp.example.test")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"console"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_SMTP_PORT") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "console.db")); !os.IsNotExist(err) {
+		t.Fatal("the database was created although mail was half set up")
+	}
+}
+
+func TestConsoleMailOffWithoutHost(t *testing.T) {
+	consoleEnv(t)
+	m, err := consoleMail()
+	if err != nil || m != nil {
+		t.Fatalf("consoleMail() = %v, %v; want no sender and no error", m, err)
+	}
 }
 
 func TestConsoleRefusesAPublicURLThatIsNotHTTPS(t *testing.T) {

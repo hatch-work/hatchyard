@@ -60,6 +60,10 @@ import (
 //   - sign-in client secrets the same way, by every secret_hash and
 //     old_secret_hash in oauth_clients: a secret is shown only by the
 //     command line, never in any response
+//   - password reset tokens the same way, by every token_hash in
+//     password_resets, and the __Host-hy_reset cookie's value: the token
+//     travels only in the mailed link and that cookie, never in any body
+//     or other header
 //   - invite tokens the same way: allowed in exactly one response, the one
 //     that made the invite
 //   - invite codes posted to sign-up (the invite field, as pasted and as
@@ -294,6 +298,9 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 	if c, err := r.Cookie(authzCookie); err == nil && c.Value != "" {
 		sc.noteAuthz(c.Value)
 	}
+	if c, err := r.Cookie(resetCookie); err == nil && len(c.Value) >= 16 {
+		sc.tokenHashes[hashToken(c.Value)] = "a password reset token"
+	}
 }
 
 func (sc *scanner) noteSetCookies(h http.Header) {
@@ -309,6 +316,9 @@ func (sc *scanner) noteSetCookies(h http.Header) {
 		}
 		if c.Name == authzCookie && c.Value != "" {
 			sc.noteAuthz(c.Value)
+		}
+		if c.Name == resetCookie && len(c.Value) >= 16 {
+			sc.tokenHashes[hashToken(c.Value)] = "a password reset token"
 		}
 	}
 }
@@ -433,6 +443,15 @@ func (sc *scanner) noteStore(s *Server) {
 			var h string
 			if rows.Scan(&h) == nil {
 				hashes = append(hashes, struct{ h, kind string }{h, "a sign-in client secret"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT token_hash FROM password_resets`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "a password reset token"})
 			}
 		}
 		rows.Close()
@@ -797,6 +816,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
 	clientSecret, _ := randomToken()
 	sc.tokenHashes[hashToken(clientSecret)] = "a sign-in client secret"
+	resetTok, _ := randomToken()
+	sc.tokenHashes[hashToken(resetTok)] = "a password reset token"
 	sc.inviteHash[hashToken(inviteTok)] = true
 	sc.inviteHash[hashToken(teamTok)] = true
 	signUpCode, _ := randomToken()
@@ -827,6 +848,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"registration token", "GET", "/servers/0123456789abcdef0123456789abcdef", "TOKEN='" + regTok + "'", 1},
 		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
 		{"client secret", "POST", "/api/oauth/token", `{"secret":"` + clientSecret + `"}`, 1},
+		{"password reset token on its form", "GET", "/password/reset", `<form action="/password/reset/` + resetTok + `">`, 1},
+		{"password reset token after the request", "POST", "/password/forgot", "<p>" + resetTok + "</p>", 1},
 		{"private JWK", "GET", "/api/oauth/jwks", `{"keys":[{"kty":"EC","d": "` + strings.Repeat("A", 43) + `"}]}`, 1},
 		{"credential value", "GET", "/credentials", "<td>sk-ant-scanner-self-test</td>", 1},
 		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
@@ -856,11 +879,12 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	before := len(sc.problems)
 	sc.check("GET", "/", http.StatusOK, http.Header{"Location": {"/x?k=" + gwKeyA}}, nil)
 	sc.check("GET", "/", http.StatusOK, http.Header{"Set-Cookie": {sessionCookie + "=" + sessionID, ssoCookie + "=" + ssoValue}}, nil)
-	if got := len(sc.problems) - before; got != 1 {
-		t.Errorf("headers: %d findings, want 1", got)
+	sc.check("GET", "/password/reset/x", http.StatusSeeOther, http.Header{"Location": {"/password/reset?t=" + resetTok}}, nil)
+	if got := len(sc.problems) - before; got != 2 {
+		t.Errorf("headers: %d findings, want 2", got)
 	}
 	for _, p := range sc.problems {
-		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret, signUpCode, idHint} {
+		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret, signUpCode, idHint, resetTok} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

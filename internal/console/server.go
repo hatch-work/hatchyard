@@ -28,6 +28,7 @@ import (
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/catalog"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
+	"github.com/hatch-work/hatchyard/internal/mail"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/oidc"
 	"github.com/hatch-work/hatchyard/internal/oidckeys"
@@ -183,6 +184,10 @@ type Config struct {
 	// clients registered with --dev (plain http to localhost) are accepted.
 	// Off by default; never on a console people use.
 	OIDCDevClients bool
+	// Mail sends the console's email (password reset links); nil means
+	// this console sends no email, and its forgotten-password page says to
+	// ask an admin.
+	Mail mail.Sender
 }
 
 // Server is the console's HTTP side.
@@ -365,6 +370,10 @@ type Server struct {
 	// workspaceCalls caps GET /api/workspace per access token
 	// (workspace_api.go).
 	workspaceCalls *rateLimit
+	// mail is Config.Mail (nil: no email); resets holds the forgotten-
+	// password limits and background sends (reset.go).
+	mail   mail.Sender
+	resets *passwordResets
 }
 
 // New checks the configuration and builds the server.
@@ -441,6 +450,8 @@ func New(cfg Config) (*Server, error) {
 		tokenFails:       newAddrFails(),
 		clientAuthAudits: &authAuditCap{},
 		workspaceCalls:   newRateLimit(workspaceCallsPerMinute, time.Minute),
+		mail:             cfg.Mail,
+		resets:           newPasswordResets(),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -538,7 +549,7 @@ func New(cfg Config) (*Server, error) {
 		"ended", "oauth", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
-		"marketplace", "search", "abuse"} {
+		"marketplace", "search", "abuse", "reset_request", "reset"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -764,6 +775,13 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /signin", s.signInSubmit)
 	handle("GET /signup", s.signUpPage)
 	handle("POST /signup", s.signUpSubmit)
+	// Forgotten password (reset.go): the mailed link moves its token into a
+	// cookie, so the form's address holds none.
+	handle("GET /password/forgot", s.forgotPage)
+	handle("POST /password/forgot", s.forgotSubmit)
+	handle("GET /password/reset/{token}", s.resetLink)
+	handle("GET /password/reset", s.resetPage)
+	handle("POST /password/reset", s.resetSubmit)
 	handle("GET /invite/{token}", s.invitePage)
 	handle("POST /invite/{token}", s.inviteSubmit)
 	handle("GET /account", s.requireSession(s.accountPage))
@@ -998,12 +1016,16 @@ func ourFault(ctx context.Context) string {
 }
 
 // loggablePath is a request path that is safe to write to a log: an invite
-// link's token is part of its path, so everything after /invite/ is dropped.
+// link's and a password reset link's token is part of its path, so
+// everything after /invite/ and /password/reset/ is dropped.
 // It takes a path, never a query: the /oauth/ routes' queries carry an app's
 // state and PKCE values, which are never logged.
 func loggablePath(p string) string {
 	if strings.HasPrefix(p, "/invite/") {
 		return "/invite/(token hidden)"
+	}
+	if strings.HasPrefix(p, "/password/reset/") {
+		return "/password/reset/(token hidden)"
 	}
 	return p
 }

@@ -224,7 +224,14 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /signup":          http.StatusOK,
 		"POST /signup":         http.StatusForbidden,
 		"POST /invite/{token}": http.StatusNotFound,
-		"/":                    http.StatusNotFound,
+		// Forgotten password: this console sends no mail, so both say to
+		// ask an admin; a link that is not one is gone.
+		"GET /password/forgot":        http.StatusOK,
+		"POST /password/forgot":       http.StatusOK,
+		"GET /password/reset/{token}": http.StatusGone,
+		"GET /password/reset":         http.StatusGone,
+		"POST /password/reset":        http.StatusGone,
+		"/":                           http.StatusNotFound,
 		// The ordered server's API: a form post is not JSON.
 		"POST /api/register":          http.StatusUnsupportedMediaType,
 		"POST /api/register/progress": http.StatusUnsupportedMediaType,
@@ -268,6 +275,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /healthz": true, "GET /static/app.css": true, "GET /static/market.js": true, "GET /static/field.js": true, "GET /static/console.js": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
+		"GET /password/forgot": true, "POST /password/forgot": true, "GET /password/reset/{token}": true, "GET /password/reset": true, "POST /password/reset": true,
 		"GET /account": true, "POST /account/password": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true,
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
