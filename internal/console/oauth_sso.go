@@ -12,12 +12,15 @@ import (
 // top-level navigations. It is read only by browserSession, only on the GET
 // routes in ssoRoutes, and only to find the session: it never makes a form
 // or any other state-changing request work, which still need the Strict
-// cookie and the CSRF token (sessionAndCSRF).
+// cookie and the CSRF token (sessionAndCSRF). One exception: GET
+// /oauth/logout ends the session it finds, but only for a valid
+// id_token_hint naming this browser's account (oauth_logout.go).
 const ssoCookie = "__Host-hy_sso"
 
 // ssoRoutes is the one list of paths on which a GET (or HEAD) may find the
 // session through the sign-in cookie. Each only finishes something this
-// browser started. Add a path here, and nowhere else, when a route needs it
+// browser started, except /oauth/logout, which may end the session (see
+// above). Add a path here, and nowhere else, when a route needs it
 // (billing's two return routes, once they exist).
 var ssoRoutes = map[string]bool{
 	"/oauth/authorize": true,

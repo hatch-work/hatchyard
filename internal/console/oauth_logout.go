@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/oidc"
 )
@@ -13,13 +14,19 @@ import (
 // under 2 KiB, so anything longer is not one of them and is not parsed.
 const maxHint = 8 << 10
 
+// hintBeforeSession is how long before the session began a hint may have
+// been issued: a token from an earlier session never ends this one, with a
+// minute's slack for clocks and the sign-in round trip.
+const hintBeforeSession = time.Minute
+
 // logoutPage is GET /oauth/logout, the sign-out a client starts (OpenID
 // Connect RP-Initiated Logout, spec §5.5). It reads the session through the
 // Lax sign-in cookie too (ssoRoutes), because the browser arrives from the
 // client's site. Being a GET that any site can link to, it ends the
 // session only for a valid id_token_hint: one this console signed (an
 // expired one is fine), for an enabled client, naming the account this
-// browser is signed in as. Anything else leaves the session alone and
+// browser is signed in as, issued no earlier than a minute before this
+// session began (so an old token cannot end a later session). Anything else leaves the session alone and
 // shows a page with a Sign out form, whose post needs the Strict cookie
 // and the CSRF token like every other form.
 //
@@ -31,6 +38,9 @@ func (s *Server) logoutPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.signInRequestAllowed(w, r) {
 		return
 	}
 	q := r.URL.Query()
@@ -62,7 +72,8 @@ func (s *Server) logoutPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if st.session != nil {
-		if !found || !hinted || claims.Audience != client.ID || claims.Subject != strconv.FormatInt(st.session.AccountID, 10) {
+		if !found || !hinted || claims.Audience != client.ID || claims.Subject != strconv.FormatInt(st.session.AccountID, 10) ||
+			claims.IssuedAt < st.session.CreatedAt.Add(-hintBeforeSession).Unix() {
 			// Not shown to be this person's own sign-out: ask.
 			msg := "You're still signed in to Hatchyard."
 			if found {

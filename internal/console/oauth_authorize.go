@@ -190,10 +190,7 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.authorizeLimit.take(clientIP(r, s.proxyHops), s.now()) {
-		w.Header().Set("Retry-After", "60")
-		s.render(w, http.StatusTooManyRequests, "oauth", page{Title: "Too many sign-in attempts",
-			Message: "Too many sign-in attempts from this network. Wait a minute and try again."})
+	if !s.signInRequestAllowed(w, r) {
 		return
 	}
 	q := r.URL.Query()
@@ -251,6 +248,20 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seeOther(w, continuePath)
+}
+
+// signInRequestAllowed takes one of the address's requests to the
+// unauthenticated app sign-in routes (authorize and logout share the
+// bucket). Over the limit it answers with the plain 429 page and reports
+// false.
+func (s *Server) signInRequestAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if s.authorizeLimit.take(clientIP(r, s.proxyHops), s.now()) {
+		return true
+	}
+	w.Header().Set("Retry-After", "60")
+	s.render(w, http.StatusTooManyRequests, "oauth", page{Title: "Too many sign-in attempts",
+		Message: "Too many sign-in attempts from this network. Wait a minute and try again."})
+	return false
 }
 
 // oauthContinue is GET /oauth/continue: it finishes the pending request

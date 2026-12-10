@@ -29,13 +29,19 @@ const (
 )
 
 // hintFor is an ID token from this console for account, as client aud,
-// expired an hour ago (a hint may be expired, OIDC RP-Initiated Logout §2).
+// issued now and already expired (a hint may be expired, OIDC
+// RP-Initiated Logout §2).
 func (e *oidcEnv) hintFor(account int64, aud string) string {
 	e.t.Helper()
-	now := e.clock.Now()
+	return e.hintIssued(account, aud, e.clock.Now())
+}
+
+// hintIssued is hintFor issued at iat, expired a second later.
+func (e *oidcEnv) hintIssued(account int64, aud string, iat time.Time) string {
+	e.t.Helper()
 	tok, err := e.srv.keys.Sign(oidc.IDClaims{
 		Issuer: e.srv.publicURL, Subject: strconv.FormatInt(account, 10), Audience: aud, AuthorizedParty: aud,
-		Expiry: now.Add(-time.Hour).Unix(), IssuedAt: now.Add(-2 * time.Hour).Unix(), AuthTime: now.Add(-2 * time.Hour).Unix(),
+		Expiry: iat.Add(time.Second).Unix(), IssuedAt: iat.Unix(), AuthTime: iat.Unix(),
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -365,5 +371,55 @@ func TestLogoutHintNotLogged(t *testing.T) {
 	b.do("GET", e.logoutQuery(func(q url.Values) { q.Set("id_token_hint", hint); q.Set("state", "a-logout-state-not-to-log") }), nil)
 	if strings.Contains(e.log.String(), hint) || strings.Contains(e.log.String(), "a-logout-state-not-to-log") {
 		t.Error("the log holds the hint or the state")
+	}
+}
+
+func TestLogoutHintFromBeforeTheSessionKeepsIt(t *testing.T) {
+	// A token issued for an earlier session never ends a later one; a
+	// minute's slack is allowed.
+	e := newOIDCEnv(t)
+	b := e.ssoOnly("192.0.2.84")
+	created := e.clock.Now() // the fake clock has not moved since sign-in
+	old := e.hintIssued(e.acct, "hatch", created.Add(-61*time.Second))
+	rec := b.do("GET", e.logoutQuery(func(q url.Values) { q.Set("id_token_hint", old) }), nil)
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || !strings.Contains(plainText(rec.Body.String()), signedOutOfIn) {
+		t.Fatalf("an older hint: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if e.sessions() != 1 || !b.signedInSSO() {
+		t.Fatal("an older hint ended the session")
+	}
+	slack := e.hintIssued(e.acct, "hatch", created.Add(-59*time.Second))
+	rec = b.do("GET", e.logoutQuery(func(q url.Values) { q.Set("id_token_hint", slack) }), nil)
+	if rec.Code != http.StatusSeeOther || e.sessions() != 0 {
+		t.Fatalf("a hint within the slack: %d, %d sessions", rec.Code, e.sessions())
+	}
+}
+
+func TestLogoutLimitedPerAddress(t *testing.T) {
+	e := newOIDCEnv(t)
+	b := e.ssoOnly("192.0.2.85")
+	for i := 0; i < authorizePerMinute; i++ {
+		if rec := b.do("GET", e.logoutQuery(func(q url.Values) { q.Del("id_token_hint") }), nil); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: %d", i+1, rec.Code)
+		}
+	}
+	rec := b.do("GET", e.logoutQuery(nil), nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Location") != "" || rec.Header().Get("Retry-After") == "" ||
+		!strings.Contains(rec.Body.String(), "Too many sign-in attempts from this network. Wait a minute and try again.") {
+		t.Fatalf("over the limit: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if e.sessions() != 1 || clearsBoth(rec) {
+		t.Fatal("a refused request ended the session")
+	}
+	// The bucket is the one authorize uses.
+	if rec := b.do("GET", authorizeQuery(nil), nil); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("authorize after the logout limit: %d", rec.Code)
+	}
+	if rec := e.browser("192.0.2.86").do("GET", e.logoutQuery(nil), nil); rec.Code == http.StatusTooManyRequests {
+		t.Errorf("another address: %d", rec.Code)
+	}
+	e.clock.Advance(time.Minute + time.Second)
+	if rec := b.do("GET", e.logoutQuery(nil), nil); rec.Code != http.StatusSeeOther || e.sessions() != 0 {
+		t.Errorf("a minute later: %d, %d sessions", rec.Code, e.sessions())
 	}
 }
