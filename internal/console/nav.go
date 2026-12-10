@@ -47,6 +47,13 @@ type navInfo struct {
 	// this page is that one.
 	Overview        string
 	OverviewCurrent bool
+	// BuildsCode shows Code & builds in the sidebar: only a workspace that
+	// builds code has it. AppCount is the apps in the last stored read,
+	// known only when one is stored. AddApps is where Add apps goes.
+	BuildsCode    bool
+	AppCount      int
+	AppCountKnown bool
+	AddApps       string
 }
 
 // crumb is one step of a breadcrumb trail.
@@ -80,7 +87,7 @@ var pageSections = map[string]string{
 	"template_run":      "apps",
 	"template_new":      "marketplace",
 	"backups":           "backups",
-	"map":               "map",
+	"map":               "apps",
 	"request":           "marketplace",
 	"keys":              "connect",
 	"key_created":       "connect",
@@ -107,14 +114,14 @@ var pageSections = map[string]string{
 // page under /installs/<id> each opens. The switcher keeps a person in
 // the same section when they change workspace.
 var sectionSubs = map[string]string{
-	"apps": "/apps", "marketplace": "/market", "map": "/map", "builds": "/scans",
+	"apps": "/apps", "marketplace": "/market", "builds": "/scans",
 	"backups": "/backups", "activity": "/calls", "connect": "/keys",
 }
 
 // sectionRoot is the label and address of a section's own page, the first
 // step of a trail.
 func (n navInfo) sectionRoot() crumb {
-	label := map[string]string{"apps": "Apps", "marketplace": "Marketplace", "map": "Map", "builds": "Code & builds",
+	label := map[string]string{"apps": "Apps", "marketplace": "Add apps", "builds": "Code & builds",
 		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
 		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview"}[n.Section]
 	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
@@ -156,8 +163,10 @@ func (s *Server) navFor(name string, p *page) navInfo {
 		n.Attention = s.teamNeedsAttention(p.Account)
 	}
 	var current string
+	var shown *Install
 	if p.Install != nil {
 		n.Stack, n.Base, current = p.Install.Name, "/installs/"+p.Install.ID, p.Install.ID
+		shown = &Install{ID: p.Install.ID, InstallID: p.Install.Install}
 	}
 	if n.Member {
 		// Only the team's installs, by its id: the same query the list
@@ -165,6 +174,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 		if ins, err := s.store.ListInstalls(p.Account.TeamID); err == nil {
 			if p.Install == nil && len(ins) == 1 {
 				n.Stack, n.Base = ins[0].Name, "/installs/"+ins[0].ID
+				shown = &ins[0]
 			}
 			short := s.shortIDs(p.Account.TeamID, ins)
 			n.StackShort = short[current]
@@ -172,6 +182,14 @@ func (s *Server) navFor(name string, p *page) navInfo {
 				n.Switch = append(n.Switch, switchLink{Name: in.Name, Short: short[in.ID], Href: "/installs/" + in.ID + sectionSubs[n.Section], Current: in.ID == current})
 			}
 		}
+	}
+	n.AddApps = "/marketplace"
+	if n.Base != "" {
+		n.AddApps = n.Base + "/market"
+	}
+	if n.Member && shown != nil {
+		n.BuildsCode = s.workspaceBuildsCode(p.Account.TeamID, shown)
+		n.AppCount, n.AppCountKnown = s.workspaceAppCount(shown)
 	}
 	n.Overview = "/"
 	if p.Install != nil {
@@ -346,7 +364,6 @@ type hubRoute struct {
 // own installs.
 var hubRoutes = []hubRoute{
 	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each workspace runs its own apps. Pick one to see what is installed and what it is doing."}},
-	{"/map", "Map", hubInfo{"map", "/map", "See how a workspace's apps, platform tools and your AI fit together. Pick a workspace."}},
 	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Connect an MCP client with this workspace's MCP address and an API key. Pick the workspace."}},
 	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every MCP tool call is recorded. Pick a workspace to see its calls."}},
 	{"/builds", "Code & builds", hubInfo{"builds", "/scans", "Every push is scanned before it deploys. Pick a workspace to see its repositories."}},
@@ -362,6 +379,16 @@ func (s *Server) hubPage(rt hubRoute) http.HandlerFunc {
 		}
 		hub := rt.hub
 		p := page{Title: rt.title, Account: st.account, CSRF: st.session.CSRF, Hub: &hub, TeamAdmin: st.member.Role == RoleAdmin}
+		if hub.Section == "builds" {
+			// Only a workspace that builds code has Code & builds.
+			var code []Install
+			for i := range ins {
+				if s.workspaceBuildsCode(st.member.TeamID, &ins[i]) {
+					code = append(code, ins[i])
+				}
+			}
+			ins = code
+		}
 		p.Installs = s.installRows(st.member.TeamID, ins)
 		s.render(w, http.StatusOK, "hub", p)
 	}

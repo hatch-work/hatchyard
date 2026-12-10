@@ -20,45 +20,43 @@
 {{template "icons"}}
 <div class="app">
 <aside class="sidebar" aria-label="Main">
-  <div class="sidebar-top">{{template "wordmark"}}</div>
-  {{if .Nav.Member}}<details class="switcher">
-    <summary><span class="switcher-text"><span class="switcher-label">Workspace</span><span class="switcher-name">{{if .Install}}{{.Install.Name}}{{with .Nav.StackShort}} <span class="short-id">{{.}}</span>{{end}}{{else}}All workspaces{{end}}</span></span>{{template "icon" "chevrons"}}</summary>
-    <ul class="switcher-list">
-      <li><a href="/"{{if eq .Nav.Section "overview"}}{{if not .Install}} aria-current="true"{{end}}{{end}}>All workspaces</a></li>
-      {{range .Nav.Switch}}<li><a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</a></li>
-      {{else}}<li class="switcher-empty">No workspace of your own yet</li>
-      {{end}}</ul>
-  </details>{{end}}
   <div class="sidebar-nav">
   {{if .Nav.Member}}{{$b := .Nav.Base}}{{$s := .Nav.Section}}<nav class="nav-group" aria-label="Workspace">
     <p class="nav-label">Workspace</p>
     <ul class="nav">
       <li><a href="{{.Nav.Overview}}"{{if .Nav.OverviewCurrent}} aria-current="page"{{end}}>{{template "icon" "overview"}}Overview</a></li>
-      <li><a href="{{if $b}}{{$b}}/apps{{else}}/apps{{end}}"{{if eq $s "apps"}} aria-current="page"{{end}}>{{template "icon" "apps"}}Apps</a></li>
-      <li><a href="{{if $b}}{{$b}}/market{{else}}/marketplace{{end}}"{{if eq $s "marketplace"}} aria-current="page"{{end}}>{{template "icon" "market"}}Marketplace</a></li>
-      <li><a href="{{if $b}}{{$b}}/map{{else}}/map{{end}}"{{if eq $s "map"}} aria-current="page"{{end}}>{{template "icon" "map"}}Map</a></li>
-      <li><a href="{{if $b}}{{$b}}/scans{{else}}/builds{{end}}"{{if eq $s "builds"}} aria-current="page"{{end}}>{{template "icon" "code"}}Code &amp; builds</a></li>
+      <li><a href="{{if $b}}{{$b}}/apps{{else}}/apps{{end}}"{{if eq $s "apps"}} aria-current="page"{{end}}>{{template "icon" "apps"}}Apps{{if .Nav.AppCountKnown}}<span class="cnt">{{.Nav.AppCount}}</span>{{end}}</a></li>
+      <li><a href="{{.Nav.AddApps}}"{{if eq $s "marketplace"}} aria-current="page"{{end}}>{{template "icon" "plus"}}Add apps</a></li>
+      {{if .Nav.BuildsCode}}<li><a href="{{if $b}}{{$b}}/scans{{else}}/builds{{end}}"{{if eq $s "builds"}} aria-current="page"{{end}}>{{template "icon" "code"}}Code &amp; builds</a></li>
+      {{end}}<li><a href="{{if $b}}{{$b}}/calls{{else}}/activity{{end}}"{{if eq $s "activity"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Activity</a></li>
       <li><a href="{{if $b}}{{$b}}/backups{{else}}/backups{{end}}"{{if eq $s "backups"}} aria-current="page"{{end}}>{{template "icon" "backups"}}Backups</a></li>
-      <li><a href="{{if $b}}{{$b}}/calls{{else}}/activity{{end}}"{{if eq $s "activity"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Activity</a></li>
     </ul>
   </nav>
   <nav class="nav-group" aria-label="Team">
     <p class="nav-label">Team</p>
     <ul class="nav">
-      <li><a href="/credentials"{{if eq $s "credentials"}} aria-current="page"{{end}}>{{template "icon" "key"}}Credentials</a></li>
       <li><a href="{{if $b}}{{$b}}/keys{{else}}/connect{{end}}"{{if eq $s "connect"}} aria-current="page"{{end}}>{{template "icon" "plug"}}Connect your AI</a></li>
+      <li><a href="/credentials"{{if eq $s "credentials"}} aria-current="page"{{end}}>{{template "icon" "key"}}Credentials</a></li>
     </ul>
   </nav>{{end}}
   </div>
 </aside>
 <div class="main-col">
 <header class="topbar">
+  <div class="topbar-start">{{template "wordmark"}}{{if .Nav.Member}}<span class="topbar-sep" aria-hidden="true">/</span><details class="switcher">
+    <summary><span class="switcher-name">{{if .Install}}{{.Install.Name}}{{with .Nav.StackShort}} <span class="short-id">{{.}}</span>{{end}}{{else}}All workspaces{{end}}</span>{{template "icon" "chevrons"}}</summary>
+    <ul class="switcher-list">
+      {{if gt (len .Nav.Switch) 1}}<li><a href="/workspaces"{{if eq .Nav.Section "overview"}}{{if not .Install}} aria-current="true"{{end}}{{end}}>All workspaces</a></li>
+      {{end}}{{range .Nav.Switch}}<li><a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</a></li>
+      {{else}}<li class="switcher-empty">No workspace of your own yet</li>
+      {{end}}</ul>
+  </details>{{end}}</div>
   <form class="search" method="get" action="/search" role="search">
     <label class="sr-only" for="top-q">Search</label>
-    {{template "icon" "search"}}<input id="top-q" name="q" type="search" maxlength="100" autocomplete="off" placeholder="Search apps, templates, repositories and people"{{with .Search}} value="{{.Query}}"{{end}}>
+    {{template "icon" "search"}}<input id="top-q" name="q" type="search" maxlength="100" autocomplete="off" placeholder="Search your apps and the marketplace"{{with .Search}} value="{{.Query}}"{{end}}>
   </form>
   <div class="topbar-end">
-    <a class="bell" href="/#attention">{{template "icon" "bell"}}<span class="sr-only">Needs attention{{if .Nav.Attention}}: something needs a look{{end}}</span>{{if .Nav.Attention}}<span class="bell-dot" aria-hidden="true"></span>{{end}}</a>
+    <a class="bell" href="{{.Nav.Overview}}#input">{{template "icon" "bell"}}<span class="sr-only">{{if .Nav.Attention}}Needs your input: something is waiting{{else}}Nothing needs your input{{end}}</span>{{if .Nav.Attention}}<span class="bell-dot" aria-hidden="true"></span>{{end}}</a>
     <details class="profile">
       <summary>{{template "avatar" .Nav.Avatar}}<span class="sr-only">Your account</span></summary>
       <div class="menu">
@@ -212,6 +210,7 @@ section down, and a link to the page one level up. */}}
 <symbol id="i-overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
 <symbol id="i-apps" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></symbol>
 <symbol id="i-market" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16l-1 11H5L4 9Z"/><path d="M9 9V7a3 3 0 0 1 6 0v2"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="i-map" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.3 8.2l3.4 7.6M16.7 8.2l-3.4 7.6"/></symbol>
 <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></symbol>
 <symbol id="i-backups" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/><path d="M4 11.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/></symbol>

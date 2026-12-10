@@ -281,8 +281,8 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" {
-			// (the sweep's stack has no domain and its app no address, so open
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" {
+			// (GET /map redirects to /apps; the sweep's stack has no domain and its app no address, so open
 			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them;
 			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it)
 			continue

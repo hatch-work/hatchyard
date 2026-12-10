@@ -699,6 +699,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	for _, rt := range hubRoutes {
 		handle("GET "+rt.path, s.requireSession(s.hubPage(rt)))
 	}
+	handle("GET /map", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/apps", http.StatusSeeOther)
+	}))
 	handle("GET /servers", s.requireHosting(s.ordersPage))
 	handle("GET /servers/new", s.requireHosting(s.orderNewPage))
 	handle("POST /servers", s.requireHosting(s.orderCreate))

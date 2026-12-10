@@ -198,7 +198,6 @@ func TestStackMapPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<svg class="map"`, `role="img"`, `aria-label="Map of workspace Boss box`,
-		`href="/installs/` + f.adminIn + `/map" aria-current="page">`,
 		"Your AI connects here", "Gitea", "Jenkins", "ArgoCD", "Registry", "PostgreSQL", "chat",
 		"Team OpenAI (OpenAI API key)", "chat (on your workspace&#39;s address)", "5 tools", "webhook", "repository", "images",
 		`class="map-edge map-edge-dep"`, `class="map-edge map-edge-tools"`, "Running",
@@ -229,10 +228,6 @@ func TestStackMapPage(t *testing.T) {
 		t.Error("the map's text shows the install's id")
 	}
 
-	// The sidebar's hub reaches the map too.
-	if rec := f.admin.do("GET", "/map", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<h1>Map</h1>") {
-		t.Fatalf("hub: %d", rec.Code)
-	}
 	// Another member of the team, through the same connection, sees the
 	// same labels.
 	rec = f.dev.do("GET", "/installs/"+f.devIn+"/map", nil)

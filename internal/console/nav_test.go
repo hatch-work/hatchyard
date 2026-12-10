@@ -63,13 +63,13 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 	body := f.admin.do("GET", base+"/apps", nil).Body.String()
 	side := between(body, `<aside class="sidebar"`, `</aside>`)
 	ws := between(side, `<nav class="nav-group" aria-label="Workspace">`, `</nav>`)
-	want := []string{"Overview " + base, "Apps " + base + "/apps", "Marketplace " + base + "/market", "Map " + base + "/map",
-		"Code &amp; builds " + base + "/scans", "Backups " + base + "/backups", "Activity " + base + "/calls"}
+	want := []string{"Overview " + base, "Apps " + base + "/apps", "Add apps " + base + "/market",
+		"Activity " + base + "/calls", "Backups " + base + "/backups"}
 	if got := hrefsIn(ws); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("Workspace group:\n got %q\nwant %q", got, want)
 	}
 	team := between(side, `<nav class="nav-group" aria-label="Team">`, `</nav>`)
-	want = []string{"Credentials /credentials", "Connect your AI " + base + "/keys"}
+	want = []string{"Connect your AI " + base + "/keys", "Credentials /credentials"}
 	if got := hrefsIn(team); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("Team group:\n got %q\nwant %q", got, want)
 	}
@@ -77,7 +77,7 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 		t.Error("Apps is not marked as the current page")
 	}
 	// The workspace switcher lists the stacks this person can open.
-	sw := between(side, `<details class="switcher"`, `</details>`)
+	sw := between(body, `<details class="switcher"`, `</details>`)
 	if !strings.Contains(sw, "Boss box") || !strings.Contains(sw, `href="`+base+`/apps"`) {
 		t.Errorf("the switcher does not offer the stack: %s", sw)
 	}
@@ -105,7 +105,7 @@ func TestTopBarHasSearchAndProfile(t *testing.T) {
 		if !strings.Contains(bar, `<details class="profile">`) || !strings.Contains(bar, `action="/signout"`) || !strings.Contains(bar, `href="/account"`) {
 			t.Errorf("%s: no profile menu in the top bar", p)
 		}
-		if !strings.Contains(bar, `href="/#attention"`) {
+		if !strings.Contains(bar, `#input"`) {
 			t.Errorf("%s: no bell", p)
 		}
 		low := strings.ToLower(body)
@@ -175,7 +175,7 @@ func TestCustomerPagesOfferNoServers(t *testing.T) {
 	withStack, _ := e.signedInBrowser("stack@example.test", "192.0.2.121")
 	withStack.mustAddInstall("Main", e.gw.URL(), gwKeyA)
 	for name, b := range map[string]*browser{"getting started": fresh, "overview": withStack} {
-		for _, p := range []string{"/", "/apps", "/map", "/connect", "/activity", "/builds", "/backups"} {
+		for _, p := range []string{"/", "/apps", "/connect", "/activity", "/builds", "/backups"} {
 			rec := b.do("GET", p, nil)
 			body := rec.Body.String()
 			if rec.Code != http.StatusOK {
@@ -377,7 +377,7 @@ func TestCustomerPagesUseCustomerWords(t *testing.T) {
 	stack := "/installs/" + id
 	app := stack + "/apps/" + strings.Repeat("1", 32)
 	pages := []string{
-		"/", "/apps", "/map", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
+		"/", "/apps", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
 		"/search?q=alpha", "/marketplace",
 		stack, stack + "/apps", app, app + "/domains", stack + "/map", stack + "/market", stack + "/keys",
 		stack + "/calls", stack + "/scans", stack + "/backups", stack + "/apps/new?recipe=uptime-kuma",
