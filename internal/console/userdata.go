@@ -222,8 +222,10 @@ func renderUserData(in userDataInput) (string, error) {
 	var b bytes.Buffer
 	// --retain-days reaches hatchyard up through install.sh, which passes
 	// its arguments on. Releases before it was added would refuse the flag
-	// and fail the setup; "" is the latest release, which has it.
-	retainFlag := in.RetainDays > 0 && (in.Version == "" || versionAtLeast(in.Version, retainDaysSince))
+	// and fail the setup. "" (a console that is not a release build) pins
+	// nothing, and the latest release may still be older, so it gets no
+	// flag: the server then keeps hatchyard up's default, 90 days.
+	retainFlag := in.RetainDays > 0 && versionAtLeast(in.Version, retainDaysSince)
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
 		Script     string

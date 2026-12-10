@@ -2,8 +2,8 @@ package console
 
 // The Overview's MCP tool calls: a line of calls per day over callDays
 // days (on a gateway older than v0.3.8, over the days the plan keeps, at
-// most callDays), Recent tool calls of members' keys, and, on a workspace that builds code, the builds chart
-// beside the line.
+// most callDays), Recent tool calls of members' keys, and, on a workspace
+// that builds code, the builds chart beside the line.
 
 import (
 	"context"

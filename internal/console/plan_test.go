@@ -43,7 +43,7 @@ func TestVersionAtLeast(t *testing.T) {
 
 func TestUserDataPassesRetainDaysToNewReleases(t *testing.T) {
 	const flag = `--domain "$DOMAIN" --email "$EMAIL" --retain-days 90 || fail`
-	for v, want := range map[string]bool{"v0.3.8": true, "v1.2.3": true, "": true, "v0.3.7": false, "v0.3.8-rc.1": false} {
+	for v, want := range map[string]bool{"v0.3.8": true, "v1.2.3": true, "": false, "v0.3.7": false, "v0.3.8-rc.1": false} {
 		in := goldenInput
 		in.Version = v
 		in.RetainDays = 90

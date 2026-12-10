@@ -355,9 +355,9 @@ func safeFileName(name string) string {
 // appLogsText is Download: the lines of the range and search as plain
 // text. A gateway from v0.3.8 sends up to 10000 lines as text, which go
 // through to the browser as they come, without the pod names; one that is
-// older refuses that (400, or 404) and the lines come from its JSON tail of
-// at most 1000. Only errors needs each line's level, which only the JSON
-// tail has.
+// older refuses that (400) and the lines come from its JSON tail of at most
+// 1000. A 404 means the app is gone. Only errors needs each line's level,
+// which only the JSON tail has.
 func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install) {
 	if !s.logsAllowed(w, r) {
 		return
@@ -371,15 +371,20 @@ func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install
 		return
 	}
 	m := monitorQueryOf(r)
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-	defer cancel()
 	if m.Level == "" {
+		// Up to 10000 lines take longer than one gateway read: the
+		// download has its own deadline, which covers reading the body.
+		dctx, dcancel := context.WithTimeout(r.Context(), logsDownloadTimeout)
+		defer dcancel()
 		q := m.logQuery()
 		q.Tail = gateway.MaxLogDownloadTail
-		body, truncated, err := c.AppLogsDownload(ctx, a.ID, q)
+		body, truncated, err := c.AppLogsDownload(dctx, a.ID, q)
 		switch client.StatusCode(err) {
-		case http.StatusBadRequest, http.StatusNotFound:
+		case http.StatusBadRequest:
 			// An older gateway: the JSON tail below.
+		case http.StatusNotFound:
+			s.appNotFound(w)
+			return
 		default:
 			if err != nil {
 				s.reachNoteOf(r, in, err) // logs the problem; the page stays calm
@@ -396,6 +401,8 @@ func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install
 			return
 		}
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
 	q := m.logQuery()
 	q.Tail = gateway.MaxLogTail
 	logs, err := c.AppLogs(ctx, a.ID, q)
@@ -438,7 +445,8 @@ func logsTextHeaders(w http.ResponseWriter, a gateway.App) {
 // <pod> <text>", to w as "<time> <text>": pod names are never shown. It
 // streams: a line longer than its buffer goes through in parts, and only a
 // line's first part has a pod name to drop. A read that fails part way
-// ends the download where it is; the status is already sent.
+// ends the download with one plain line that says so (cutShortLine); the
+// status is already sent.
 func copyWithoutPods(w io.Writer, body io.Reader) {
 	br := bufio.NewReaderSize(body, 64<<10)
 	start := true
@@ -454,11 +462,26 @@ func copyWithoutPods(w io.Writer, body io.Reader) {
 			}
 			start = chunk[len(chunk)-1] == '\n'
 		}
-		if err != nil && err != bufio.ErrBufferFull {
+		switch {
+		case err == nil, err == bufio.ErrBufferFull:
+		case err == io.EOF:
+			return
+		default:
+			if !start {
+				io.WriteString(w, "\n")
+			}
+			io.WriteString(w, cutShortLine)
 			return
 		}
 	}
 }
+
+// cutShortLine ends a download whose read failed part way.
+const cutShortLine = "(The download was cut short. Try again.)\n"
+
+// logsDownloadTimeout is how long logs.txt may take on a v0.3.8 gateway,
+// reading the lines included.
+const logsDownloadTimeout = 60 * time.Second
 
 // dropPod takes the second field, the pod, out of "<time> <pod> <text>".
 // A line without both spaces is kept as it is.

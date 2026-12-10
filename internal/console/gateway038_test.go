@@ -7,6 +7,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -229,5 +230,50 @@ func TestAppLogsDownloadOlderGatewayFallsBack(t *testing.T) {
 	f.g.mu.Unlock()
 	if len(qs) != 2 || qs[0].Get("download") != "1" || qs[1].Get("download") != "" || qs[1].Get("tail") != "1000" {
 		t.Errorf("reads: %v", qs)
+	}
+}
+
+// A 404 from the download means the app is gone: no JSON tail is read.
+func TestAppLogsDownloadGoneApp(t *testing.T) {
+	f := newAppTeam(t)
+	monitorApps(f)
+	f.g.v038, f.g.appLogsStatus = true, http.StatusNotFound
+	rec := f.dev.do("GET", crmPath(f.devIn)+"/logs.txt", nil)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "App not found") {
+		t.Errorf("logs.txt of a gone app: %d %s", rec.Code, rec.Body)
+	}
+	f.g.mu.Lock()
+	n := len(f.g.appLogQs)
+	f.g.mu.Unlock()
+	if n != 1 {
+		t.Errorf("%d log reads, want 1", n)
+	}
+}
+
+// failingReader gives its text, then an error that is not the end.
+type failingReader struct{ text string }
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.text == "" {
+		return 0, errors.New("connection reset")
+	}
+	n := copy(p, r.text)
+	r.text = r.text[n:]
+	return n, nil
+}
+
+// A download whose read fails part way ends with one plain line saying
+// so; one that ends normally does not.
+func TestCopyWithoutPodsCutShort(t *testing.T) {
+	var b strings.Builder
+	copyWithoutPods(&b, &failingReader{text: "2026-12-04T08:10:00Z crm-1 one\n2026-12-04T08:11:00Z crm-1 tw"})
+	want := "2026-12-04T08:10:00Z one\n2026-12-04T08:11:00Z tw\n(The download was cut short. Try again.)\n"
+	if b.String() != want {
+		t.Errorf("cut short:\n%q\nwant\n%q", b.String(), want)
+	}
+	b.Reset()
+	copyWithoutPods(&b, strings.NewReader("2026-12-04T08:10:00Z crm-1 one\n"))
+	if b.String() != "2026-12-04T08:10:00Z one\n" {
+		t.Errorf("whole: %q", b.String())
 	}
 }
