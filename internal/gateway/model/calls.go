@@ -108,14 +108,16 @@ type DayCounts struct {
 const MaxCallDays = 30
 
 // The kinds of key, read from what a key already is: its grants, the
-// box's agent key, or a key made for an installed bundle (its value is
-// kept as that bundle's secret). Every kind but member is internal.
+// box's agent key, a key made for an installed bundle (its value is kept
+// as that bundle's secret), or a short-lived key the console makes to set
+// up or remove an app from a template. Every kind but member is internal.
 const (
 	KeyKindMember   = "member"   // a key a person made for their AI or tools
 	KeyKindOperator = "operator" // the operator grant: the console's own key
 	KeyKindObserver = "observer" // the observer grant: the console's read-only key
 	KeyKindAgent    = "agent"    // the box's agent key
 	KeyKindTool     = "tool"     // made for an installed bundle and kept as its secret
+	KeyKindSetup    = "setup"    // the console's short-lived key for an app from a template
 	KeyKindUnknown  = ""         // no such key: a request refused before it had one
 )
 

@@ -196,14 +196,20 @@ func DefaultPolicy(email string) *Policy {
 // LoadPolicy reads policy.yaml at path. Fields left out keep their defaults,
 // and a missing file gives the defaults.
 func LoadPolicy(path string) (*Policy, error) {
-	p := DefaultPolicy("")
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return p, nil
+		return DefaultPolicy(""), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not read %s: %w", path, err)
 	}
+	return ParsePolicy(b)
+}
+
+// ParsePolicy is LoadPolicy for a policy file already read. Fields left
+// out keep their defaults.
+func ParsePolicy(b []byte) (*Policy, error) {
+	p := DefaultPolicy("")
 	if err := yaml.Unmarshal(b, p); err != nil {
 		return nil, fmt.Errorf("policy.yaml is not valid: %w", err)
 	}
@@ -219,6 +225,89 @@ func LoadPolicy(path string) (*Policy, error) {
 		return nil, fmt.Errorf("policy.yaml: limits.calls_per_minute must be 1 or more (found %d)", p.Limits.CallsPerMinute)
 	}
 	return p, nil
+}
+
+// MaxRetainDays is the most days of tool call records a --retain-days
+// flag may ask for: ten years.
+const MaxRetainDays = 3650
+
+// ValidateRetainDays checks a --retain-days value.
+func ValidateRetainDays(days int) error {
+	if days < 1 || days > MaxRetainDays {
+		return fmt.Errorf("must be a whole number of days from 1 to %d, such as 7 or 90 (found %d)", MaxRetainDays, days)
+	}
+	return nil
+}
+
+// WithRetainDays returns the policy file b with audit.retain_days set to
+// days. Everything else in the file, comments included, is kept. The
+// result is checked as ParsePolicy checks it, so a file that was not
+// usable before is refused rather than rewritten.
+func WithRetainDays(b []byte, days int) ([]byte, error) {
+	if err := ValidateRetainDays(days); err != nil {
+		return nil, fmt.Errorf("audit.retain_days %s", err.Error())
+	}
+	if _, err := ParsePolicy(b); err != nil {
+		return nil, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("policy.yaml is not valid: %w", err)
+	}
+	if doc.Kind == 0 {
+		// An empty file: a document holding one empty mapping.
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("policy.yaml is not valid: it must be a mapping of settings")
+	}
+	audit, err := mappingValue(doc.Content[0], "audit", yaml.MappingNode)
+	if err != nil {
+		return nil, err
+	}
+	n, err := mappingValue(audit, "retain_days", yaml.ScalarNode)
+	if err != nil {
+		return nil, err
+	}
+	n.Tag, n.Value, n.Style = "!!int", fmt.Sprint(days), 0
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil, fmt.Errorf("could not encode the policy: %w", err)
+	}
+	p, err := ParsePolicy(out)
+	if err != nil {
+		return nil, err
+	}
+	if p.Audit.RetainDays != days {
+		return nil, fmt.Errorf("could not set audit.retain_days in the policy")
+	}
+	return out, nil
+}
+
+// mappingValue is the value of key in the mapping m, added (empty, of
+// kind) when m has no such key. A value of another kind is refused,
+// except an empty one (audit: with nothing after it), which is replaced.
+func mappingValue(m *yaml.Node, key string, kind yaml.Kind) (*yaml.Node, error) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value != key {
+			continue
+		}
+		v := m.Content[i+1]
+		if v.Kind == yaml.ScalarNode && v.Tag == "!!null" && kind == yaml.MappingNode {
+			*v = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		}
+		if v.Kind != kind {
+			return nil, fmt.Errorf("policy.yaml is not valid: %s is not the kind of setting it should be", key)
+		}
+		return v, nil
+	}
+	k := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}
+	v := &yaml.Node{Kind: kind}
+	if kind == yaml.MappingNode {
+		v.Tag = "!!map"
+	}
+	m.Content = append(m.Content, k, v)
+	return v, nil
 }
 
 // The install modes and listen choices.

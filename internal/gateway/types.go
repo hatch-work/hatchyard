@@ -54,6 +54,7 @@ const (
 	KeyKindObserver = model.KeyKindObserver
 	KeyKindAgent    = model.KeyKindAgent
 	KeyKindTool     = model.KeyKindTool
+	KeyKindSetup    = model.KeyKindSetup
 	KeyKindUnknown  = model.KeyKindUnknown
 )
 

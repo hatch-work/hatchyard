@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,10 +124,10 @@ func utcDay(t time.Time) time.Time {
 }
 
 // KeyKindOf is what a key is (a KeyKind word), from what the gateway
-// already knows of it: its grants, the box's agent key, or a name of the
-// form "<bundle>-<secret>" whose value is kept as that bundle's secret
-// (toolKeys, from the store's SecretKeyNames), which is how a key is made
-// for an installed bundle.
+// already knows of it: its grants, the box's agent key, a console setup
+// key (IsSetupKey), or a name of the form "<bundle>-<secret>" whose value
+// is kept as that bundle's secret (toolKeys, from the store's
+// SecretKeyNames), which is how a key is made for an installed bundle.
 func KeyKindOf(k Key, toolKeys map[string]bool) string {
 	switch {
 	case IsAgent(k) || k.Name == AgentKeyName:
@@ -135,10 +136,28 @@ func KeyKindOf(k Key, toolKeys map[string]bool) string {
 		return KeyKindOperator
 	case k.IsObserver():
 		return KeyKindObserver
+	case IsSetupKey(k):
+		return KeyKindSetup
 	case toolKeys[k.Name]:
 		return KeyKindTool
 	}
 	return KeyKindMember
+}
+
+// setupKeyName is the exact form of the names the console gives its
+// short-lived template keys (internal/console, templates_flow.go and
+// templates_run.go): "tmpl-plan-" and 10 hex digits for the key that reads
+// what the tools already hold, and "tmpl-", the first 12 hex digits of the
+// template install's ID, "-" (setting up) or "-rm-" (removing), and 6 hex
+// digits for the key that sets an app up or removes it.
+var setupKeyName = regexp.MustCompile(`^tmpl-(?:plan-[0-9a-f]{10}|[0-9a-f]{12}(?:-|-rm-)[0-9a-f]{6})$`)
+
+// IsSetupKey reports whether k is one of the console's short-lived keys
+// for setting up or removing an app from a template: a name of exactly
+// that form, and an expiry, since the console makes every one of them to
+// expire. A key named like one that never expires stays a member's key.
+func IsSetupKey(k Key) bool {
+	return !k.ExpiresAt.IsZero() && setupKeyName.MatchString(k.Name)
 }
 
 // KeyKinds is the kind of every key name the gateway has given out,

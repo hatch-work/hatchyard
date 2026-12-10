@@ -101,6 +101,7 @@ func runUp(args []string, io IO) int {
 	dir := fs.String("config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	allowUntestedOS := fs.Bool("allow-untested-os", false, "install on a system other than Ubuntu 22.04 or 24.04, which Hatchyard is not tested on")
+	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d (default %d); saved as audit.retain_days in policy.yaml", config.MaxRetainDays, gateway.DefaultRetainDays))
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
@@ -177,7 +178,17 @@ func runUp(args []string, io IO) int {
 			return fail2(io, "--dns-token-file: "+err.Error())
 		}
 	}
-	policy, err := yaml.Marshal(config.DefaultPolicy(*email))
+	retainSet := flagGiven(fs, "retain-days")
+	if retainSet {
+		if err := config.ValidateRetainDays(*retain); err != nil {
+			return fail2(io, "--retain-days "+err.Error())
+		}
+	}
+	defaultPolicy := config.DefaultPolicy(*email)
+	if retainSet {
+		defaultPolicy.Audit.RetainDays = *retain
+	}
+	policy, err := yaml.Marshal(defaultPolicy)
 	if err != nil {
 		return fail(io, fmt.Errorf("could not build the default policy: %v", err))
 	}
@@ -201,6 +212,9 @@ func runUp(args []string, io IO) int {
 	// 2. Already installed?
 	in, err := config.LoadInstall(cfgDir)
 	if err == nil {
+		if retainSet {
+			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To change how long tool call records are kept, run: hatchyard upgrade --retain-days %d", *retain))
+		}
 		if in.IPMode() {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)
 			return 0
@@ -534,6 +548,13 @@ func rerunCommand(fs *flag.FlagSet) string {
 		}
 	})
 	return strings.Join(parts, " ")
+}
+
+// flagGiven reports whether the flag name was on the command line.
+func flagGiven(fs *flag.FlagSet, name string) bool {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
 }
 
 // shellWord quotes s for a POSIX shell when it needs quoting.

@@ -141,7 +141,11 @@ outcome after: a call that cannot be recorded is not made. A row holds:
 
 `hatchyard logs` shows them. Rows are kept 90 days, then deleted (checked every
 hour). Change that with `audit.retain_days` in `policy.yaml` or
-`hatchyard serve --retain-days`.
+`hatchyard serve --retain-days`. On a server installed with `hatchyard up`,
+set it with `hatchyard up --retain-days 7` at install time, or later with
+`hatchyard upgrade --retain-days 7`: that saves it in `policy.yaml` and
+restarts the gateway, which then deletes the older rows. When the new number is
+lower, upgrade says so: "Tool call records older than 7 days will be deleted."
 
 ### The activity API
 
@@ -156,7 +160,7 @@ observer key (`--grant observer`, which reads and changes nothing), as
 | `result` | `ok`, `error`, `denied` or `running`, or one exact `status` |
 | `since`, `until` | a time range, such as `2026-12-01T00:00:00Z`; `since` is included, `until` is not |
 | `keys` | any of several keys, comma-separated, such as `claude,cursor` |
-| `exclude=internal` | leave out the gateway's and console's own keys, so only members' calls count: operator and observer keys, the box's agent key, keys made for installed building blocks, and requests refused before they had a key |
+| `exclude=internal` | leave out the gateway's and console's own keys, so only members' calls count: operator and observer keys, the box's agent key, keys made for installed building blocks, the console's short-lived keys for setting up an app from a template, and requests refused before they had a key |
 
 **`GET /api/calls/page`** lists the rows newest first, `limit` at a time (1 to
 1000, default 100). To read on, send the answer's `next` back as `before` with
@@ -185,7 +189,7 @@ covers at most 366. Each set of numbers has `calls`, `ok`, `errors`, `denied`,
 Two more parameters are for the numbers only:
 
 - `group=key` adds `keys` (each key's numbers, with its `kind`: `member`,
-  `operator`, `observer`, `agent`, `tool`, or empty for no key) and
+  `operator`, `observer`, `agent`, `tool`, `setup`, or empty for no key) and
   `key_days` (each key's numbers on each day, all tools together).
 - `days`, 1 to 30, reads the last that many UTC days, today included, from
   the gateway's daily counts instead of the rows, and answers `"daily": true`.

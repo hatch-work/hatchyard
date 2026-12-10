@@ -37,17 +37,20 @@ import (
 // Names of the gateway's objects. The gateway (internal/cli/serve.go) and
 // the installer agree on these.
 const (
-	gatewayNamespace    = "hatchyard"
-	gatewayName         = "hatchyard-gateway"
-	gatewayService      = "hatchyard"
-	gatewayDataPVC      = "hatchyard-data"
-	gatewayPolicyCM     = "hatchyard-policy"
-	gatewayMasterSecret = "hatchyard-master-key"
-	gatewayMasterKey    = "key"
-	gatewayBootSecret   = "hatchyard-bootstrap"
-	gatewayBootKey      = "operator-key-sha256"
-	gatewayAgentKey     = "agent-key-sha256"
-	gatewayPort         = 8080
+	gatewayNamespace = "hatchyard"
+	gatewayName      = "hatchyard-gateway"
+	gatewayService   = "hatchyard"
+	gatewayDataPVC   = "hatchyard-data"
+	gatewayPolicyCM  = "hatchyard-policy"
+	// gatewayPolicyAnnotation, on the gateway's pods, is the SHA-256 of
+	// the policy they started with.
+	gatewayPolicyAnnotation = "hatchyard.dev/policy-sha256"
+	gatewayMasterSecret     = "hatchyard-master-key"
+	gatewayMasterKey        = "key"
+	gatewayBootSecret       = "hatchyard-bootstrap"
+	gatewayBootKey          = "operator-key-sha256"
+	gatewayAgentKey         = "agent-key-sha256"
+	gatewayPort             = 8080
 	// gatewaySetupPort is the setup proxy's own listener in IP mode.
 	gatewaySetupPort = 8081
 	// gatewaySetupPolicy keeps pods off the setup port in IP mode.
@@ -310,6 +313,11 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		container.Ports = append(container.Ports, corev1.ContainerPort{Name: "setup", ContainerPort: gatewaySetupPort, Protocol: corev1.ProtocolTCP})
 	}
 	podLabels := gatewayLabelSet()
+	// The gateway reads the policy only when it starts, so the policy's
+	// digest is in the pod template: a changed policy (such as a new
+	// audit.retain_days) restarts the gateway, and the same one does not.
+	policySum := sha256.Sum256(o.Policy)
+	podAnnotations := map[string]string{gatewayPolicyAnnotation: hex.EncodeToString(policySum[:])}
 	dep := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
 		ObjectMeta: objMeta(gatewayName, gatewayNamespace),
@@ -319,7 +327,7 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": gatewayName}},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
+				ObjectMeta: metav1.ObjectMeta{Labels: podLabels, Annotations: podAnnotations},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: gatewayName,
 					SecurityContext: &corev1.PodSecurityContext{

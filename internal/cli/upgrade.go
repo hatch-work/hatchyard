@@ -31,6 +31,7 @@ func runUpgrade(args []string, io IO) int {
 	rotate := fs.Bool("rotate", false, "issue the tool's tokens again and re-apply every installed tool that uses them")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	listen := fs.String("listen", "", "IP mode only: local opens the ports on 127.0.0.1 only; public opens them on the server's IP address, without TLS")
+	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d; saved as audit.retain_days in policy.yaml. Lowering it deletes older records", config.MaxRetainDays))
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
@@ -47,12 +48,23 @@ func runUpgrade(args []string, io IO) int {
 	if *rotateAgent && len(pos) != 0 {
 		return fail2(io, "--rotate-agent-key is for the gateway: run hatchyard upgrade --rotate-agent-key without a tool name")
 	}
+	retainSet := flagGiven(fs, "retain-days")
+	if retainSet && len(pos) != 0 {
+		return fail2(io, "--retain-days is for the gateway: run hatchyard upgrade --retain-days <days> without a tool name")
+	}
+	if retainSet {
+		if err := config.ValidateRetainDays(*retain); err != nil {
+			return fail2(io, "--retain-days "+err.Error())
+		}
+	} else {
+		*retain = 0
+	}
 	switch len(pos) {
 	case 0:
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF)
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, *retain)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -275,7 +287,7 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, retain int) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
@@ -329,6 +341,16 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	if err != nil {
 		return fail(io, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", filepath.Join(env.dir, policyFile)))
 	}
+	// --retain-days: the new policy, saved below once the lock is held.
+	// oldRetain is what the gateway keeps now.
+	oldRetain := env.policy.Audit.RetainDays
+	newPolicy := false
+	if retain > 0 && retain != oldRetain {
+		if policy, err = config.WithRetainDays(policy, retain); err != nil {
+			return fail(io, fmt.Errorf("%s Fix %s, then run again.", sentence(err), filepath.Join(env.dir, policyFile)))
+		}
+		newPolicy = true
+	}
 	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
 	if ipMode {
 		opts.IP, opts.Listen = env.cfg.IP, listen
@@ -374,6 +396,17 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
 		if err := installDeps.checkLoopback(ctx); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+	}
+	if newPolicy {
+		// Saved first, like the certificates below: a run that stops part
+		// way is finished by a plain hatchyard upgrade.
+		if err := writeFile0600(filepath.Join(env.dir, policyFile), policy); err != nil {
+			return fail(io, fmt.Errorf("%s Nothing was changed. Then run again.", sentence(err)))
+		}
+		log(fmt.Sprintf("Tool call records are kept %d days (audit.retain_days in %s).", retain, filepath.Join(env.dir, policyFile)))
+		if retain < oldRetain {
+			fmt.Fprintf(io.Stdout, "Tool call records older than %d days will be deleted.\n", retain)
 		}
 	}
 	if dnsF.given() {
