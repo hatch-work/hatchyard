@@ -58,6 +58,11 @@ type appView struct {
 	OpenURL, OpenLabel string
 	// OpenWait shows Open disabled, while the app sets up.
 	OpenWait bool
+	// CanRestart, CanStop and CanStart are the head's controls for a
+	// member who may change the app (the page's CanDeploy): Restart while
+	// it runs, Stop while it runs or sets up, Start while it is stopped.
+	// ConfirmStop draws Stop's second step (?confirm=stop) in their place.
+	CanRestart, CanStop, CanStart, ConfirmStop bool
 	// LastBuild is the newest build of the repository the app is built
 	// from, on a workspace that builds code; nil hides it.
 	LastBuild *buildLine
@@ -499,11 +504,17 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 		v.Address = v.Tile.Address
 	case shownSettingUp:
 		v.OpenLabel, v.OpenWait = "Open "+title, true
+	case shownStopped:
+		// Nothing to open while it is stopped: Start is the head's button.
 	default:
 		if t.Open != "" {
 			v.OpenURL, v.OpenLabel = t.Open, "Open "+title
 		}
 	}
+	v.CanRestart = t.State == shownRunning
+	v.CanStop = t.State == shownRunning || t.State == shownSettingUp
+	v.CanStart = t.State == shownStopped
+	v.ConfirmStop = v.CanStop && r.URL.Query().Get("confirm") == "stop"
 	if t.State == shownRunning && t.Open != "" && strings.Contains(t.Address, ".") && !strings.ContainsAny(t.Address, " ") {
 		v.Copy = t.Address
 	}

@@ -1,0 +1,150 @@
+package console
+
+// Restart, Stop and Start: a member who may change apps (canDeploy) can
+// restart an app (rolling, so it stays up), stop it (nothing reaches it
+// until it is started; its data is kept) or start it again. Stop asks
+// first, on the page itself (GET ?confirm=stop), never in a browser
+// dialog. The gateway does the work (POST /api/apps/{id}/restart, /stop
+// and /start); its own words never reach the page.
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+// The gateway's refusals of a control (409 reasons).
+const (
+	// reasonBlockInUse refuses to stop a building block that running apps
+	// use; the refusal's used_by names them.
+	reasonBlockInUse = "block_in_use"
+	// reasonNotRunning says the app is stopped already.
+	reasonNotRunning = "not_running"
+)
+
+// oldGatewayText is the page's line when the workspace's gateway has no
+// route for a control: it is older than Restart, Stop and Start.
+const oldGatewayText = "This needs a newer Hatchyard on this workspace."
+
+// appControl is one of Restart, Stop and Start.
+type appControl struct {
+	// action is the route's last part and the gateway's; done is the
+	// notice key the app page shows after it (controlNotice).
+	action, done, audit string
+	call                func(c *client.Client, ctx context.Context, id string) error
+}
+
+var (
+	controlRestart = appControl{"restart", "restarted", "app_restarted", (*client.Client).RestartApp}
+	controlStop    = appControl{"stop", "stopped", "app_stopped", (*client.Client).StopApp}
+	controlStart   = appControl{"start", "started", "app_started", (*client.Client).StartApp}
+)
+
+func (s *Server) appRestart(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.appControlDo(w, r, in, controlRestart)
+}
+
+func (s *Server) appStop(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.appControlDo(w, r, in, controlStop)
+}
+
+func (s *Server) appStart(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.appControlDo(w, r, in, controlStart)
+}
+
+// appControlDo runs one control of the app named by {app}. A member who
+// may not change apps, and an app removed or being removed, get the same
+// 404 as an app that is not there. The CSRF token was checked before this
+// runs (sessionAndCSRF).
+func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Install, ctl appControl) {
+	if !s.canDeploy(r) {
+		s.appNotFound(w)
+		return
+	}
+	c, a, ok := s.loadOurApp(w, r, in)
+	if !ok {
+		return
+	}
+	if appGone(a.State) {
+		s.appNotFound(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	err := ctl.call(c, ctx, a.ID)
+	page := "/installs/" + in.ID + "/apps/" + a.ID
+	switch {
+	case err == nil:
+		s.audit(stateOf(r).account.ID, ctl.audit, "stack "+in.InstallID+" app "+a.ID)
+		// The next poll reads the workspace again and redraws the state.
+		s.freshDrop(in.ID)
+		s.readsDrop(in.ID)
+		http.Redirect(w, r, page+"?done="+ctl.done, http.StatusSeeOther)
+	case client.Reason(err) == reasonNotRunning:
+		// A second Stop, or a control of an app that is stopped: calm, not
+		// an error.
+		http.Redirect(w, r, page+"?done=not-running", http.StatusSeeOther)
+	default:
+		status, msg := s.controlRefusal(r, in, err, a)
+		s.renderApp(w, r, in, c, a, status, msg, "")
+	}
+}
+
+// controlRefusal is the status and the page's sentence for a control the
+// gateway refused or did not answer: a mapped sentence for the refusals
+// it names, the workspace's reach note for the rest. Never the gateway's
+// own text.
+func (s *Server) controlRefusal(r *http.Request, in *Install, err error, a gateway.App) (int, string) {
+	switch {
+	case client.Reason(err) == reasonBlockInUse:
+		used := client.UsedBy(err)
+		block := shorten(s.recipeTitle(a.Recipe))
+		if len(used) == 0 {
+			return http.StatusConflict, block + " can't be stopped while other apps use it. Stop those first."
+		}
+		verb := " use it."
+		if len(used) == 1 {
+			verb = " uses it."
+		}
+		return http.StatusConflict, block + " can't be stopped while " + joinAnd(used) + verb + " Stop those first."
+	case client.StatusCode(err) == http.StatusNotFound:
+		s.logFrom(r.Context()).InfoContext(r.Context(), "the workspace has no app control routes", "install_id", in.ID, "err", errText(err))
+		return http.StatusNotImplemented, oldGatewayText
+	case client.StatusCode(err) == http.StatusConflict:
+		s.logFrom(r.Context()).InfoContext(r.Context(), "the workspace refused an app control", "install_id", in.ID, "reason", client.Reason(err), "err", errText(err))
+		return http.StatusConflict, shorten(a.Name) + " can't be changed right now. Reload this page in a minute and try again."
+	}
+	return http.StatusBadGateway, s.reachNoteOf(r, in, err).Text
+}
+
+// joinAnd joins names with ", " and " and " before the last one.
+func joinAnd(names []string) string {
+	short := make([]string, len(names))
+	for i, n := range names {
+		short[i] = shorten(n)
+	}
+	if len(short) < 2 {
+		return strings.Join(short, "")
+	}
+	return strings.Join(short[:len(short)-1], ", ") + " and " + short[len(short)-1]
+}
+
+// controlNotice is the app page's calm line after a control, from the
+// page's ?done=; "" for any other value.
+func controlNotice(done, name string) string {
+	name = shorten(name)
+	switch done {
+	case "restarted":
+		return name + " is restarting. It stays up while it does."
+	case "stopped":
+		return name + " is stopped. Its data is kept."
+	case "started":
+		return name + " is starting. It shows as Setting up until it is running."
+	case "not-running":
+		return name + " is already stopped."
+	}
+	return ""
+}

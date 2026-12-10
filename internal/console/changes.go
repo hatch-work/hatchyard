@@ -46,7 +46,8 @@ type changeRow struct {
 }
 
 // changeActions are the audit rows that are Workspace changes.
-var changeActions = []string{"app_created", "app_request_queued", "template_install_started", "template_install_remove", "app_forgotten"}
+var changeActions = []string{"app_created", "app_request_queued", "template_install_started", "template_install_remove", "app_forgotten",
+	"app_restarted", "app_stopped", "app_started"}
 
 // keyTiles is the workspace's API keys, the most called first, then the
 // most recently used, then by name. u is the page's cached read, so this
@@ -184,6 +185,12 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 				continue
 			}
 			verb = "removed"
+		case "app_restarted":
+			verb = "restarted"
+		case "app_stopped":
+			verb = "stopped"
+		case "app_started":
+			verb = "started"
 		case "template_install_started", "template_install_remove":
 			verb = "added"
 			if a.Action == "template_install_remove" {

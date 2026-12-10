@@ -158,6 +158,21 @@ type fakeGateway struct {
 	logsTruncated bool
 	statsQs       []url.Values
 	pageQs        []url.Values
+	// controlCalls are the POST /api/apps/{id}/restart, /stop and /start
+	// the fake answered, as "<action> <id>"; controlRefuse, when its
+	// status is set, is the answer they get instead. noControl leaves the
+	// routes out, like a gateway older than them.
+	controlCalls  []string
+	controlRefuse controlRefusal
+	noControl     bool
+}
+
+// controlRefusal is how the fake refuses an app control: the status and,
+// for a 409, the reason and the apps that use the app.
+type controlRefusal struct {
+	status int
+	reason string
+	usedBy []string
 }
 
 // internal reports whether a call's key counts as internal to a v0.3.8
@@ -633,6 +648,41 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
 	}))
+	for _, action := range []string{"restart", "stop", "start"} {
+		mux.HandleFunc("POST /api/apps/{id}/"+action, authed(func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if g.noControl {
+				http.NotFound(w, r)
+				return
+			}
+			if rf := g.controlRefuse; rf.status != 0 {
+				w.WriteHeader(rf.status)
+				writeJSON(w, map[string]any{"error": "refused by the fake: secret gateway words", "reason": rf.reason, "used_by": rf.usedBy})
+				return
+			}
+			for i, a := range g.apps {
+				if a.ID != r.PathValue("id") {
+					continue
+				}
+				g.controlCalls = append(g.controlCalls, action+" "+a.ID)
+				switch action {
+				case "stop":
+					g.apps[i].State = "stopped"
+				case "start":
+					g.apps[i].State = "installing"
+				}
+				if action == "restart" {
+					w.WriteHeader(http.StatusAccepted)
+				} else {
+					w.WriteHeader(http.StatusNoContent)
+				}
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(w, map[string]string{"error": "there is no app"})
+		}))
+	}
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", authed(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Value string `json:"value"`

@@ -1035,7 +1035,7 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request, in *Install) {
 			return
 		}
 	}
-	s.renderApp(w, r, in, c, a, http.StatusOK, "", "")
+	s.renderApp(w, r, in, c, a, http.StatusOK, "", controlNotice(r.URL.Query().Get("done"), a.Name))
 }
 
 func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string) {
