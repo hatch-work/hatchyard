@@ -1,0 +1,423 @@
+package stripe
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+// ID is a reference to another Stripe object. Stripe sends either the id or,
+// when expanded, the object; both decode to the id.
+type ID string
+
+// UnmarshalJSON accepts "id", {"id": "..."} or null.
+func (id *ID) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		*id = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*id = ID(s)
+		return nil
+	}
+	var o struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		return err
+	}
+	*id = ID(o.ID)
+	return nil
+}
+
+// Customer holds the customer fields billing reads.
+type Customer struct {
+	ID       string            `json:"id"`
+	Email    string            `json:"email"`
+	Name     string            `json:"name"`
+	Metadata map[string]string `json:"metadata"`
+	Livemode bool              `json:"livemode"`
+}
+
+// Price holds the price fields billing reads.
+type Price struct {
+	ID         string     `json:"id"`
+	Active     bool       `json:"active"`
+	Currency   string     `json:"currency"`
+	UnitAmount *int64     `json:"unit_amount"`
+	LookupKey  string     `json:"lookup_key"`
+	Product    ID         `json:"product"`
+	Recurring  *Recurring `json:"recurring"`
+}
+
+// Recurring is a price's billing interval.
+type Recurring struct {
+	Interval      string `json:"interval"`
+	IntervalCount int64  `json:"interval_count"`
+}
+
+// CheckoutSession holds the Checkout Session fields billing and domain
+// buying read. AmountTotal and Currency are what was charged in payment mode.
+type CheckoutSession struct {
+	ID                string            `json:"id"`
+	URL               string            `json:"url"`
+	Mode              string            `json:"mode"`
+	Status            string            `json:"status"`         // open, complete, expired
+	PaymentStatus     string            `json:"payment_status"` // paid, unpaid, no_payment_required
+	Customer          ID                `json:"customer"`
+	Subscription      ID                `json:"subscription"`
+	PaymentIntent     ID                `json:"payment_intent"`
+	ClientReferenceID string            `json:"client_reference_id"`
+	Metadata          map[string]string `json:"metadata"`
+	AmountTotal       int64             `json:"amount_total"`
+	Currency          string            `json:"currency"`
+	ExpiresAt         int64             `json:"expires_at"`
+	Created           int64             `json:"created"`
+	Livemode          bool              `json:"livemode"`
+}
+
+// PortalSession is a billing portal session; send the customer to URL.
+type PortalSession struct {
+	ID  string `json:"id"`
+	URL string `json:"url"`
+}
+
+// Subscription holds the subscription fields billing reads.
+type Subscription struct {
+	ID                   string            `json:"id"`
+	Customer             ID                `json:"customer"`
+	Status               string            `json:"status"`
+	CancelAtPeriodEnd    bool              `json:"cancel_at_period_end"`
+	CanceledAt           int64             `json:"canceled_at"`
+	Created              int64             `json:"created"`
+	DefaultPaymentMethod ID                `json:"default_payment_method"`
+	LatestInvoice        ID                `json:"latest_invoice"`
+	Metadata             map[string]string `json:"metadata"`
+	Livemode             bool              `json:"livemode"`
+	Items                struct {
+		Data []SubscriptionItem `json:"data"`
+	} `json:"items"`
+}
+
+// SubscriptionItem is one line of a subscription. Since the basil API
+// version the period end lives here, not on the subscription.
+type SubscriptionItem struct {
+	ID               string `json:"id"`
+	Price            Price  `json:"price"`
+	Quantity         int64  `json:"quantity"`
+	CurrentPeriodEnd int64  `json:"current_period_end"`
+}
+
+// PaymentIntent holds the payment intent fields renewals read.
+type PaymentIntent struct {
+	ID             string            `json:"id"`
+	Status         string            `json:"status"`
+	Amount         int64             `json:"amount"`
+	AmountReceived int64             `json:"amount_received"`
+	Currency       string            `json:"currency"`
+	Customer       ID                `json:"customer"`
+	LatestCharge   ID                `json:"latest_charge"`
+	Metadata       map[string]string `json:"metadata"`
+}
+
+// Refund holds the refund fields billing reads.
+type Refund struct {
+	ID            string `json:"id"`
+	Status        string `json:"status"`
+	Amount        int64  `json:"amount"`
+	Currency      string `json:"currency"`
+	PaymentIntent ID     `json:"payment_intent"`
+	Charge        ID     `json:"charge"`
+}
+
+// CustomerParams creates a customer.
+type CustomerParams struct {
+	Email    string
+	Name     string
+	Metadata map[string]string
+}
+
+// CreateCustomer creates a customer.
+func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams, idemKey string) (*Customer, error) {
+	params := map[string]any{}
+	setString(params, "email", p.Email)
+	setString(params, "name", p.Name)
+	setMetadata(params, "metadata", p.Metadata)
+	var out Customer
+	if err := c.call(ctx, http.MethodPost, "/v1/customers", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// LineItem is one Checkout line: either a Price id (subscriptions) or
+// PriceData (a one-off amount, such as a domain).
+type LineItem struct {
+	Price     string
+	PriceData *PriceData
+	Quantity  int64 // zero means 1
+}
+
+// PriceData is an inline one-off price.
+type PriceData struct {
+	Currency    string
+	UnitAmount  int64 // in the smallest unit, e.g. cents
+	ProductName string
+}
+
+// CheckoutSessionParams creates a Checkout Session.
+type CheckoutSessionParams struct {
+	Mode              string // "subscription" or "payment"
+	Customer          string
+	ClientReferenceID string
+	SuccessURL        string
+	CancelURL         string
+	LineItems         []LineItem
+	// ExpiresAt, if set, closes the session early (Stripe allows 30
+	// minutes to 24 hours from now).
+	ExpiresAt time.Time
+	Metadata  map[string]string
+	// SubscriptionMetadata is copied onto the subscription (subscription mode).
+	SubscriptionMetadata map[string]string
+	// PaymentIntentMetadata is copied onto the payment intent (payment mode).
+	PaymentIntentMetadata map[string]string
+}
+
+// CreateCheckoutSession creates a Checkout Session.
+func (c *Client) CreateCheckoutSession(ctx context.Context, p CheckoutSessionParams, idemKey string) (*CheckoutSession, error) {
+	if p.Mode != "subscription" && p.Mode != "payment" {
+		return nil, errors.New(`stripe: checkout mode must be "subscription" or "payment"`)
+	}
+	if p.SuccessURL == "" || p.CancelURL == "" {
+		return nil, errors.New("stripe: checkout needs a success URL and a cancel URL")
+	}
+	if len(p.LineItems) == 0 {
+		return nil, errors.New("stripe: checkout needs at least one line item")
+	}
+	items := make([]map[string]any, 0, len(p.LineItems))
+	for i, li := range p.LineItems {
+		if (li.Price == "") == (li.PriceData == nil) {
+			return nil, fmt.Errorf("stripe: checkout line item %d needs a price or price data, not both", i)
+		}
+		q := li.Quantity
+		if q == 0 {
+			q = 1
+		}
+		item := map[string]any{"quantity": q}
+		if li.Price != "" {
+			item["price"] = li.Price
+		} else {
+			item["price_data"] = map[string]any{
+				"currency":     li.PriceData.Currency,
+				"unit_amount":  li.PriceData.UnitAmount,
+				"product_data": map[string]any{"name": li.PriceData.ProductName},
+			}
+		}
+		items = append(items, item)
+	}
+	params := map[string]any{
+		"mode":        p.Mode,
+		"success_url": p.SuccessURL,
+		"cancel_url":  p.CancelURL,
+		"line_items":  items,
+	}
+	setString(params, "customer", p.Customer)
+	setString(params, "client_reference_id", p.ClientReferenceID)
+	if !p.ExpiresAt.IsZero() {
+		params["expires_at"] = p.ExpiresAt.Unix()
+	}
+	setMetadata(params, "metadata", p.Metadata)
+	if len(p.SubscriptionMetadata) > 0 {
+		params["subscription_data"] = map[string]any{"metadata": p.SubscriptionMetadata}
+	}
+	if len(p.PaymentIntentMetadata) > 0 {
+		params["payment_intent_data"] = map[string]any{"metadata": p.PaymentIntentMetadata}
+	}
+	var out CheckoutSession
+	if err := c.call(ctx, http.MethodPost, "/v1/checkout/sessions", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCheckoutSession reads a Checkout Session.
+func (c *Client) GetCheckoutSession(ctx context.Context, id string) (*CheckoutSession, error) {
+	path, err := objectPath("/v1/checkout/sessions", id)
+	if err != nil {
+		return nil, err
+	}
+	var out CheckoutSession
+	if err := c.call(ctx, http.MethodGet, path, nil, "", &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PortalSessionParams creates a billing portal session.
+type PortalSessionParams struct {
+	Customer  string
+	ReturnURL string
+}
+
+// CreatePortalSession creates a billing portal session.
+func (c *Client) CreatePortalSession(ctx context.Context, p PortalSessionParams, idemKey string) (*PortalSession, error) {
+	if p.Customer == "" || p.ReturnURL == "" {
+		return nil, errors.New("stripe: a portal session needs a customer and a return URL")
+	}
+	params := map[string]any{"customer": p.Customer, "return_url": p.ReturnURL}
+	var out PortalSession
+	if err := c.call(ctx, http.MethodPost, "/v1/billing_portal/sessions", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetSubscription reads a subscription, with its items' prices.
+func (c *Client) GetSubscription(ctx context.Context, id string) (*Subscription, error) {
+	path, err := objectPath("/v1/subscriptions", id)
+	if err != nil {
+		return nil, err
+	}
+	var out Subscription
+	if err := c.call(ctx, http.MethodGet, path, nil, "", &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ChangeSubscriptionPrice moves one subscription item to another price, with
+// proration (a plan change).
+func (c *Client) ChangeSubscriptionPrice(ctx context.Context, subscriptionID, itemID, priceID, idemKey string) (*Subscription, error) {
+	path, err := objectPath("/v1/subscriptions", subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if itemID == "" || priceID == "" {
+		return nil, errors.New("stripe: a plan change needs the subscription item and the new price")
+	}
+	params := map[string]any{
+		"items":              []map[string]any{{"id": itemID, "price": priceID}},
+		"proration_behavior": "create_prorations",
+	}
+	var out Subscription
+	if err := c.call(ctx, http.MethodPost, path, params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelSubscription cancels a subscription now.
+func (c *Client) CancelSubscription(ctx context.Context, id, idemKey string) (*Subscription, error) {
+	path, err := objectPath("/v1/subscriptions", id)
+	if err != nil {
+		return nil, err
+	}
+	var out Subscription
+	if err := c.call(ctx, http.MethodDelete, path, nil, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ErrPriceNotFound means no active price has the lookup key.
+var ErrPriceNotFound = errors.New("stripe: no active price has that lookup key")
+
+// PriceByLookupKey finds the active price with a lookup key such as
+// hatchyard_<plan>_<interval>.
+func (c *Client) PriceByLookupKey(ctx context.Context, lookupKey string) (*Price, error) {
+	if lookupKey == "" {
+		return nil, errors.New("stripe: no lookup key given")
+	}
+	params := map[string]any{"lookup_keys": []string{lookupKey}, "active": true}
+	var out struct {
+		Data []Price `json:"data"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/prices", params, "", &out); err != nil {
+		return nil, err
+	}
+	for i := range out.Data {
+		if out.Data[i].LookupKey == lookupKey && out.Data[i].Active {
+			return &out.Data[i], nil
+		}
+	}
+	return nil, fmt.Errorf("%w: %s", ErrPriceNotFound, lookupKey)
+}
+
+// PaymentIntentParams creates and confirms a payment intent, such as an
+// off-session domain renewal charge.
+type PaymentIntentParams struct {
+	Amount        int64 // in the smallest unit, e.g. cents
+	Currency      string
+	Customer      string
+	PaymentMethod string
+	OffSession    bool
+	Confirm       bool
+	Description   string
+	Metadata      map[string]string
+}
+
+// CreatePaymentIntent creates a payment intent.
+func (c *Client) CreatePaymentIntent(ctx context.Context, p PaymentIntentParams, idemKey string) (*PaymentIntent, error) {
+	if p.Amount <= 0 || p.Currency == "" {
+		return nil, errors.New("stripe: a payment intent needs a positive amount and a currency")
+	}
+	params := map[string]any{"amount": p.Amount, "currency": p.Currency}
+	setString(params, "customer", p.Customer)
+	setString(params, "payment_method", p.PaymentMethod)
+	setString(params, "description", p.Description)
+	if p.OffSession {
+		params["off_session"] = true
+	}
+	if p.Confirm {
+		params["confirm"] = true
+	}
+	setMetadata(params, "metadata", p.Metadata)
+	var out PaymentIntent
+	if err := c.call(ctx, http.MethodPost, "/v1/payment_intents", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RefundParams refunds a payment intent. Amount zero refunds it in full.
+type RefundParams struct {
+	PaymentIntent string
+	Amount        int64
+	Metadata      map[string]string
+}
+
+// CreateRefund creates a refund.
+func (c *Client) CreateRefund(ctx context.Context, p RefundParams, idemKey string) (*Refund, error) {
+	if p.PaymentIntent == "" {
+		return nil, errors.New("stripe: a refund needs a payment intent")
+	}
+	if p.Amount < 0 {
+		return nil, errors.New("stripe: a refund amount cannot be negative")
+	}
+	params := map[string]any{"payment_intent": p.PaymentIntent}
+	if p.Amount > 0 {
+		params["amount"] = p.Amount
+	}
+	setMetadata(params, "metadata", p.Metadata)
+	var out Refund
+	if err := c.call(ctx, http.MethodPost, "/v1/refunds", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func setString(params map[string]any, k, v string) {
+	if v != "" {
+		params[k] = v
+	}
+}
+
+func setMetadata(params map[string]any, k string, m map[string]string) {
+	if len(m) > 0 {
+		params[k] = m
+	}
+}

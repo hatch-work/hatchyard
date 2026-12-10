@@ -1,0 +1,601 @@
+// Package stripetest is a fake Stripe API for tests. It listens on
+// 127.0.0.1 only and serves exactly the endpoints internal/stripe calls,
+// records every request, and replays the stored answer for a repeated
+// idempotency key as Stripe does. It also signs webhook payloads.
+package stripetest
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Request is one request the fake received.
+type Request struct {
+	Method         string
+	Path           string
+	Form           url.Values // query for GET, body for other methods
+	IdempotencyKey string
+	StripeVersion  string
+}
+
+type stored struct {
+	fingerprint string
+	status      int
+	body        []byte
+}
+
+type failure struct {
+	status             int
+	typ, code, message string
+}
+
+// Server is the fake. The zero value is not usable; call New.
+type Server struct {
+	// URL is the base URL to give the client.
+	URL string
+	// Key is the secret key the fake accepts.
+	Key string
+
+	srv *httptest.Server
+
+	mu       sync.Mutex
+	seq      int
+	now      func() time.Time
+	requests []Request
+	idem     map[string]stored
+	fail     []failure
+
+	customers     map[string]map[string]any
+	sessions      map[string]map[string]any
+	subscriptions map[string]map[string]any
+	prices        map[string]map[string]any
+	priceOrder    []string
+	intents       map[string]map[string]any
+}
+
+// New starts a fake that accepts key, and closes it when the test ends.
+func New(t testing.TB, key string) *Server {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("stripetest: listen: %v", err)
+	}
+	s := &Server{
+		Key:           key,
+		now:           time.Now,
+		idem:          map[string]stored{},
+		customers:     map[string]map[string]any{},
+		sessions:      map[string]map[string]any{},
+		subscriptions: map[string]map[string]any{},
+		prices:        map[string]map[string]any{},
+		intents:       map[string]map[string]any{},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/customers", s.createCustomer)
+	mux.HandleFunc("POST /v1/checkout/sessions", s.createSession)
+	mux.HandleFunc("GET /v1/checkout/sessions/{id}", s.getSession)
+	mux.HandleFunc("POST /v1/billing_portal/sessions", s.createPortal)
+	mux.HandleFunc("GET /v1/subscriptions/{id}", s.getSubscription)
+	mux.HandleFunc("POST /v1/subscriptions/{id}", s.updateSubscription)
+	mux.HandleFunc("DELETE /v1/subscriptions/{id}", s.cancelSubscription)
+	mux.HandleFunc("GET /v1/prices", s.listPrices)
+	mux.HandleFunc("POST /v1/payment_intents", s.createIntent)
+	mux.HandleFunc("POST /v1/refunds", s.createRefund)
+	s.srv = httptest.NewUnstartedServer(s.wrap(mux))
+	s.srv.Listener.Close()
+	s.srv.Listener = ln
+	s.srv.Start()
+	s.URL = s.srv.URL
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// SetNow sets the fake's clock (for created and expires_at fields).
+func (s *Server) SetNow(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
+}
+
+// Requests returns a copy of every request received so far.
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Request(nil), s.requests...)
+}
+
+// FailNext makes the next request get a Stripe error answer. Failures queue
+// up in order. A failed answer is not stored against its idempotency key.
+func (s *Server) FailNext(status int, typ, code, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = append(s.fail, failure{status, typ, code, message})
+}
+
+// AddPrice adds an active recurring price (interval "month" or "year"; empty
+// means one-off) and returns its id.
+func (s *Server) AddPrice(lookupKey, currency string, unitAmount int64, interval string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.newID("price")
+	p := map[string]any{
+		"id": id, "object": "price", "active": true, "currency": currency,
+		"unit_amount": unitAmount, "lookup_key": lookupKey, "product": s.newID("prod"),
+		"recurring": nil,
+	}
+	if interval != "" {
+		p["recurring"] = map[string]any{"interval": interval, "interval_count": 1}
+	}
+	s.prices[id] = p
+	s.priceOrder = append(s.priceOrder, id)
+	return id
+}
+
+// CompleteCheckout marks a session paid and complete, as if the customer
+// paid: subscription mode makes a subscription, payment mode a succeeded
+// payment intent. It returns the session JSON, ready for SignedEvent.
+func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cs, ok := s.sessions[sessionID]
+	if !ok {
+		return nil, fmt.Errorf("stripetest: no session %s", sessionID)
+	}
+	cs["status"] = "complete"
+	cs["payment_status"] = "paid"
+	if cs["customer"] == nil {
+		cus := s.newID("cus")
+		s.customers[cus] = map[string]any{"id": cus, "object": "customer", "metadata": map[string]string{}, "livemode": false}
+		cs["customer"] = cus
+	}
+	lines := cs["_lines"].([]map[string]any)
+	if cs["mode"] == "subscription" {
+		subID := s.newID("sub")
+		var items []map[string]any
+		for _, li := range lines {
+			items = append(items, map[string]any{
+				"id": s.newID("si"), "object": "subscription_item", "price": li["price"],
+				"quantity": li["quantity"], "current_period_end": s.now().AddDate(0, 1, 0).Unix(),
+			})
+		}
+		s.subscriptions[subID] = map[string]any{
+			"id": subID, "object": "subscription", "customer": cs["customer"], "status": "active",
+			"cancel_at_period_end": false, "canceled_at": nil, "created": s.now().Unix(),
+			"default_payment_method": s.newID("pm"), "latest_invoice": s.newID("in"),
+			"metadata": cs["_sub_metadata"], "livemode": false,
+			"items": map[string]any{"object": "list", "data": items},
+		}
+		cs["subscription"] = subID
+	} else {
+		piID := s.newID("pi")
+		s.intents[piID] = map[string]any{
+			"id": piID, "object": "payment_intent", "status": "succeeded",
+			"amount": cs["amount_total"], "amount_received": cs["amount_total"],
+			"currency": cs["currency"], "customer": cs["customer"],
+			"latest_charge": s.newID("ch"), "metadata": cs["_pi_metadata"],
+		}
+		cs["payment_intent"] = piID
+	}
+	return json.Marshal(public(cs))
+}
+
+// Event describes a webhook event for SignedEvent.
+type Event struct {
+	ID                 string
+	Type               string
+	Created            time.Time
+	Livemode           bool
+	Object             json.RawMessage
+	PreviousAttributes json.RawMessage // optional
+}
+
+// SignedEvent builds an event payload and a valid Stripe-Signature header
+// for it, signed at time at with the webhook signing secret.
+func SignedEvent(secret string, at time.Time, e Event) (payload []byte, header string) {
+	data := map[string]any{"object": e.Object}
+	if len(e.PreviousAttributes) > 0 {
+		data["previous_attributes"] = e.PreviousAttributes
+	}
+	payload, err := json.Marshal(map[string]any{
+		"id": e.ID, "object": "event", "type": e.Type, "created": e.Created.Unix(),
+		"livemode": e.Livemode, "api_version": "2025-03-31.basil", "data": data,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return payload, Sign(payload, secret, at)
+}
+
+// Sign returns a Stripe-Signature header for payload: "t=<unix>,v1=<hex>".
+func Sign(payload []byte, secret string, at time.Time) string {
+	ts := strconv.FormatInt(at.Unix(), 10)
+	return "t=" + ts + ",v1=" + Signature(payload, secret, at)
+}
+
+// Signature returns the bare hex v1 signature, to build odd headers in tests.
+func Signature(payload []byte, secret string, at time.Time) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(strconv.FormatInt(at.Unix(), 10) + "."))
+	mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// --- plumbing ---
+
+func (s *Server) newID(prefix string) string {
+	s.seq++
+	return fmt.Sprintf("%s_test%d", prefix, s.seq)
+}
+
+// public drops the fake's private "_" fields.
+func public(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if !strings.HasPrefix(k, "_") {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+type recorder struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func (r *recorder) Header() http.Header         { return r.header }
+func (r *recorder) WriteHeader(code int)        { r.status = code }
+func (r *recorder) Write(b []byte) (int, error) { r.body = append(r.body, b...); return len(b), nil }
+
+// wrap checks the key, records the request, injects failures and handles
+// idempotency. Handlers run one at a time under s.mu.
+func (s *Server) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		var form url.Values
+		if r.Method == http.MethodGet {
+			form = r.URL.Query()
+		} else {
+			form, _ = url.ParseQuery(string(body))
+		}
+		r.Form = form
+		idemKey := r.Header.Get("Idempotency-Key")
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.requests = append(s.requests, Request{
+			Method: r.Method, Path: r.URL.Path, Form: form,
+			IdempotencyKey: idemKey, StripeVersion: r.Header.Get("Stripe-Version"),
+		})
+		reqID := s.newID("req")
+		w.Header().Set("Request-Id", reqID)
+		w.Header().Set("Content-Type", "application/json")
+
+		if r.Header.Get("Authorization") != "Bearer "+s.Key {
+			writeErr(w, http.StatusUnauthorized, "invalid_request_error", "", "Invalid API Key provided.")
+			return
+		}
+		if len(s.fail) > 0 {
+			f := s.fail[0]
+			s.fail = s.fail[1:]
+			writeErr(w, f.status, f.typ, f.code, f.message)
+			return
+		}
+		fp := r.Method + " " + r.URL.Path + "?" + form.Encode()
+		if r.Method != http.MethodGet && idemKey != "" {
+			if st, ok := s.idem[idemKey]; ok {
+				if st.fingerprint != fp {
+					writeErr(w, http.StatusBadRequest, "idempotency_error", "",
+						"Keys for idempotent requests can only be used with the same parameters they were first used with.")
+					return
+				}
+				w.Header().Set("Idempotent-Replayed", "true")
+				w.WriteHeader(st.status)
+				_, _ = w.Write(st.body)
+				return
+			}
+		}
+		rec := &recorder{status: http.StatusOK, header: w.Header()}
+		next.ServeHTTP(rec, r)
+		if r.Method != http.MethodGet && idemKey != "" && rec.status < 300 {
+			s.idem[idemKey] = stored{fp, rec.status, rec.body}
+		}
+		w.WriteHeader(rec.status)
+		_, _ = w.Write(rec.body)
+	})
+}
+
+func writeErr(w http.ResponseWriter, status int, typ, code, message string) {
+	e := map[string]any{"type": typ, "message": message}
+	if code != "" {
+		e["code"] = code
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": e})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func missing(w http.ResponseWriter, what, id string) {
+	writeErr(w, http.StatusNotFound, "invalid_request_error", "resource_missing", fmt.Sprintf("No such %s: '%s'", what, id))
+}
+
+func required(w http.ResponseWriter, form url.Values, keys ...string) bool {
+	for _, k := range keys {
+		if form.Get(k) == "" {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: "+k+".")
+			return false
+		}
+	}
+	return true
+}
+
+// nested collects form keys like prefix[k] into a map.
+func nested(form url.Values, prefix string) map[string]string {
+	out := map[string]string{}
+	for k, v := range form {
+		if strings.HasPrefix(k, prefix+"[") && strings.HasSuffix(k, "]") {
+			inner := k[len(prefix)+1 : len(k)-1]
+			if !strings.Contains(inner, "[") {
+				out[inner] = v[0]
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
+	id := s.newID("cus")
+	c := map[string]any{
+		"id": id, "object": "customer", "email": r.Form.Get("email"), "name": r.Form.Get("name"),
+		"metadata": nested(r.Form, "metadata"), "livemode": false, "created": s.now().Unix(),
+	}
+	s.customers[id] = c
+	writeJSON(w, c)
+}
+
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
+	f := r.Form
+	if !required(w, f, "mode", "success_url", "cancel_url") {
+		return
+	}
+	mode := f.Get("mode")
+	if mode != "subscription" && mode != "payment" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid_empty", "Invalid mode.")
+		return
+	}
+	var customer any
+	if c := f.Get("customer"); c != "" {
+		if _, ok := s.customers[c]; !ok {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such customer: '"+c+"'")
+			return
+		}
+		customer = c
+	}
+	var lines []map[string]any
+	var total int64
+	currency := ""
+	for i := 0; ; i++ {
+		p := fmt.Sprintf("line_items[%d]", i)
+		price := f.Get(p + "[price]")
+		amount := f.Get(p + "[price_data][unit_amount]")
+		if price == "" && amount == "" {
+			break
+		}
+		q, _ := strconv.ParseInt(f.Get(p+"[quantity]"), 10, 64)
+		if q <= 0 {
+			q = 1
+		}
+		var pobj map[string]any
+		if price != "" {
+			var ok bool
+			if pobj, ok = s.prices[price]; !ok {
+				writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such price: '"+price+"'")
+				return
+			}
+		} else {
+			ua, _ := strconv.ParseInt(amount, 10, 64)
+			pobj = map[string]any{
+				"id": s.newID("price"), "object": "price", "active": false,
+				"currency": f.Get(p + "[price_data][currency]"), "unit_amount": ua,
+				"product": s.newID("prod"), "recurring": nil, "lookup_key": nil,
+			}
+		}
+		total += pobj["unit_amount"].(int64) * q
+		currency = pobj["currency"].(string)
+		lines = append(lines, map[string]any{"price": pobj, "quantity": q})
+	}
+	if len(lines) == 0 {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: line_items.")
+		return
+	}
+	id := s.newID("cs")
+	expires := s.now().Add(24 * time.Hour).Unix()
+	if e := f.Get("expires_at"); e != "" {
+		expires, _ = strconv.ParseInt(e, 10, 64)
+	}
+	cs := map[string]any{
+		"id": id, "object": "checkout.session", "url": s.URL + "/pay/" + id, "mode": mode,
+		"status": "open", "payment_status": "unpaid", "customer": customer,
+		"subscription": nil, "payment_intent": nil,
+		"client_reference_id": f.Get("client_reference_id"), "metadata": nested(f, "metadata"),
+		"amount_total": total, "currency": currency, "expires_at": expires,
+		"created": s.now().Unix(), "livemode": false,
+		"success_url": f.Get("success_url"), "cancel_url": f.Get("cancel_url"),
+		"_lines": lines, "_sub_metadata": nested(f, "subscription_data[metadata]"),
+		"_pi_metadata": nested(f, "payment_intent_data[metadata]"),
+	}
+	s.sessions[id] = cs
+	writeJSON(w, public(cs))
+}
+
+func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cs, ok := s.sessions[id]
+	if !ok {
+		missing(w, "checkout.session", id)
+		return
+	}
+	writeJSON(w, public(cs))
+}
+
+func (s *Server) createPortal(w http.ResponseWriter, r *http.Request) {
+	if !required(w, r.Form, "customer", "return_url") {
+		return
+	}
+	c := r.Form.Get("customer")
+	if _, ok := s.customers[c]; !ok {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such customer: '"+c+"'")
+		return
+	}
+	id := s.newID("bps")
+	writeJSON(w, map[string]any{
+		"id": id, "object": "billing_portal.session", "url": s.URL + "/portal/" + id,
+		"customer": c, "return_url": r.Form.Get("return_url"),
+	})
+}
+
+func (s *Server) getSubscription(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sub, ok := s.subscriptions[id]
+	if !ok {
+		missing(w, "subscription", id)
+		return
+	}
+	writeJSON(w, sub)
+}
+
+func (s *Server) updateSubscription(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sub, ok := s.subscriptions[id]
+	if !ok {
+		missing(w, "subscription", id)
+		return
+	}
+	if !required(w, r.Form, "items[0][id]", "items[0][price]") {
+		return
+	}
+	priceID := r.Form.Get("items[0][price]")
+	price, ok := s.prices[priceID]
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such price: '"+priceID+"'")
+		return
+	}
+	items := sub["items"].(map[string]any)["data"].([]map[string]any)
+	found := false
+	for _, it := range items {
+		if it["id"] == r.Form.Get("items[0][id]") {
+			it["price"] = price
+			found = true
+		}
+	}
+	if !found {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such subscription item.")
+		return
+	}
+	writeJSON(w, sub)
+}
+
+func (s *Server) cancelSubscription(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sub, ok := s.subscriptions[id]
+	if !ok {
+		missing(w, "subscription", id)
+		return
+	}
+	sub["status"] = "canceled"
+	sub["canceled_at"] = s.now().Unix()
+	writeJSON(w, sub)
+}
+
+func (s *Server) listPrices(w http.ResponseWriter, r *http.Request) {
+	keys := r.Form["lookup_keys[]"]
+	activeOnly := r.Form.Get("active") == "true"
+	data := []map[string]any{}
+	for _, id := range s.priceOrder {
+		p := s.prices[id]
+		if activeOnly && p["active"] != true {
+			continue
+		}
+		if len(keys) > 0 {
+			match := false
+			for _, k := range keys {
+				if p["lookup_key"] == k {
+					match = true
+				}
+			}
+			if !match {
+				continue
+			}
+		}
+		data = append(data, p)
+	}
+	writeJSON(w, map[string]any{"object": "list", "url": "/v1/prices", "has_more": false, "data": data})
+}
+
+func (s *Server) createIntent(w http.ResponseWriter, r *http.Request) {
+	f := r.Form
+	if !required(w, f, "amount", "currency") {
+		return
+	}
+	amount, err := strconv.ParseInt(f.Get("amount"), 10, 64)
+	if err != nil || amount <= 0 {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "amount_too_small", "Amount must be positive.")
+		return
+	}
+	if f.Get("confirm") == "true" && f.Get("payment_method") == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: payment_method.")
+		return
+	}
+	id := s.newID("pi")
+	status, received := "requires_confirmation", int64(0)
+	var charge any
+	if f.Get("confirm") == "true" {
+		status, received, charge = "succeeded", amount, s.newID("ch")
+	}
+	pi := map[string]any{
+		"id": id, "object": "payment_intent", "status": status, "amount": amount,
+		"amount_received": received, "currency": f.Get("currency"), "customer": f.Get("customer"),
+		"latest_charge": charge, "metadata": nested(f, "metadata"),
+	}
+	s.intents[id] = pi
+	writeJSON(w, pi)
+}
+
+func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
+	if !required(w, r.Form, "payment_intent") {
+		return
+	}
+	piID := r.Form.Get("payment_intent")
+	pi, ok := s.intents[piID]
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such payment_intent: '"+piID+"'")
+		return
+	}
+	amount := pi["amount_received"]
+	if a := r.Form.Get("amount"); a != "" {
+		n, _ := strconv.ParseInt(a, 10, 64)
+		amount = n
+	}
+	writeJSON(w, map[string]any{
+		"id": s.newID("re"), "object": "refund", "status": "succeeded", "amount": amount,
+		"currency": pi["currency"], "payment_intent": piID, "charge": pi["latest_charge"],
+		"metadata": nested(r.Form, "metadata"),
+	})
+}
