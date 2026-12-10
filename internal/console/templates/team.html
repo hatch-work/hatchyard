@@ -1,4 +1,5 @@
 {{define "content"}}<p class="lead">Admins manage the team and its credentials. Developers manage their own credentials and see the team's. Contributors manage only their own, until their access ends (at most {{.MaxDays}} days, renewable).</p>
+{{if .PlanLine}}<p class="hint">{{.PlanLine}}</p>{{end}}
 <section class="card">
   <div class="card-head"><h2>Members</h2><span class="pill pill-neutral pill-plain">{{len .Members}} {{if eq (len .Members) 1}}person{{else}}people{{end}}</span></div>
   <div class="table-wrap"><table>

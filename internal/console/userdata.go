@@ -59,6 +59,10 @@ type userDataInput struct {
 	Version    string // the hatchyard release to install; "" means the latest
 	SentryDSN  string // HATCHYARD_SENTRY_DSN for the gateway and agent; "" means none
 	Domain     string // the workspace's <slug>.<domain>; required: no server is set up without its own name
+	// RetainDays is how many days the server keeps MCP tool call records
+	// (the team's plan, plan.go); 0 leaves hatchyard up's own default. It
+	// is passed only to a release that takes --retain-days.
+	RetainDays int
 }
 
 var (
@@ -162,7 +166,7 @@ done
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
-{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" || fail
+{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}|| fail
 rm -f /root/hatchyard-install.sh
 
 step starting_agent
@@ -203,6 +207,8 @@ func renderUserData(in userDataInput) (string, error) {
 		return "", errors.New("the server has no workspace address, and no server is set up without one")
 	case config.ValidateDomain(in.Domain) != nil || !safeDomain.MatchString(in.Domain):
 		return "", errors.New("the workspace address cannot be written into the server setup")
+	case in.RetainDays != 0 && config.ValidateRetainDays(in.RetainDays) != nil:
+		return "", errors.New("the days to keep tool call records are out of range")
 	}
 	script := deploy.InstallScript
 	for _, line := range strings.Split(script, "\n") {
@@ -214,9 +220,14 @@ func renderUserData(in userDataInput) (string, error) {
 		script += "\n"
 	}
 	var b bytes.Buffer
+	// --retain-days reaches hatchyard up through install.sh, which passes
+	// its arguments on. Releases before it was added would refuse the flag
+	// and fail the setup; "" is the latest release, which has it.
+	retainFlag := in.RetainDays > 0 && (in.Version == "" || versionAtLeast(in.Version, retainDaysSince))
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
-		Script string
-	}{in, script})
+		Script     string
+		RetainFlag bool
+	}{in, script, retainFlag})
 	return b.String(), err
 }

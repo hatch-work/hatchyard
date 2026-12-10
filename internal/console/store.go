@@ -605,6 +605,12 @@ ALTER TABLE stack_apps ADD COLUMN recipe TEXT NOT NULL DEFAULT '';
 `,
 	sectionsMigration(),
 	`CREATE TABLE last_install (account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, install_id TEXT NOT NULL, at TEXT NOT NULL);`,
+	`
+-- A team's plan (plan.go). It decides how long a new server keeps MCP tool
+-- call records: 7 days on standard, 90 on enterprise. No page changes it;
+-- the owner sets it here.
+ALTER TABLE teams ADD COLUMN plan TEXT NOT NULL DEFAULT 'standard' CHECK (plan IN ('standard', 'enterprise'));
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

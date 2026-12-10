@@ -365,6 +365,12 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "That Sentry DSN can't be used, so nothing was ordered. Copy it from your Sentry project's settings (Client Keys): it starts with https:// and has no spaces or quotes. Or leave the field empty.")
 		return
 	}
+	// The team's plan sets how long the new server keeps MCP tool call
+	// records. Only a new server: one already running keeps its own.
+	plan, err := s.store.TeamPlan(teamID)
+	if err != nil {
+		panic(err)
+	}
 	id, err := newRowID()
 	if err != nil {
 		panic(err)
@@ -392,7 +398,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		if slug, err = checkSlug(slug); err != nil {
 			continue
 		}
-		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain})
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain, RetainDays: retainDaysFor(plan)})
 		if errors.Is(err, errUnsafeEmail) {
 			again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 			return

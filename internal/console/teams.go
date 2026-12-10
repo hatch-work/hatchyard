@@ -137,6 +137,11 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 		p.Members = append(p.Members, row)
 	}
 	if p.TeamAdmin {
+		plan, err := s.store.TeamPlan(me.TeamID)
+		if err != nil {
+			panic(err)
+		}
+		p.PlanLine = fmt.Sprintf("Plan: %s · tool call history kept %d days", planName(plan), retainDaysFor(plan))
 		invs, err := s.store.ListTeamInvites(me.TeamID, 50)
 		if err != nil {
 			panic(err)

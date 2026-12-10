@@ -1144,6 +1144,8 @@ type page struct {
 	TeamAdmin bool
 	MaxDays   int
 	Members   []memberRow
+	// PlanLine is the team's plan, read-only, for team admins.
+	PlanLine string
 	// The account page's avatar form.
 	Avatar        Avatar
 	AvatarStyles  []avatarChoice

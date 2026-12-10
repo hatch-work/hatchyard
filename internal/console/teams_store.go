@@ -67,6 +67,16 @@ func (s *Store) Team(id int64) (Team, error) {
 	return t, err
 }
 
+// TeamPlan is the team's plan (plan.go), or ErrNotFound.
+func (s *Store) TeamPlan(id int64) (string, error) {
+	var plan string
+	err := s.db.QueryRow(`SELECT plan FROM teams WHERE id = ?`, id).Scan(&plan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return plan, err
+}
+
 // Membership is an account's place in a team.
 type Membership struct {
 	TeamID    int64
