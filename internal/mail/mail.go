@@ -92,7 +92,7 @@ func (s *SMTP) build(m Message) (raw []byte, from, to string, err error) {
 	h := func(k, v string) { buf.WriteString(k + ": " + v + "\r\n") }
 	h("From", from)
 	h("To", to)
-	h("Subject", mime.QEncoding.Encode("utf-8", m.Subject))
+	h("Subject", foldWords(mime.QEncoding.Encode("utf-8", m.Subject)))
 	h("Date", s.now().UTC().Format(time.RFC1123Z))
 	h("Message-ID", id)
 	h("MIME-Version", "1.0")
@@ -139,6 +139,12 @@ func writeQP(w interface{ Write([]byte) (int, error) }, text string) error {
 		return err
 	}
 	return qw.Close()
+}
+
+// foldWords puts each encoded-word of a header value on its own line so no
+// line gets near the 998 byte limit.
+func foldWords(v string) string {
+	return strings.ReplaceAll(v, "?= =?", "?=\r\n =?")
 }
 
 // helloName is the domain of the sender address, or "localhost".
@@ -252,7 +258,7 @@ func (s *SMTP) deliver(ctx context.Context, raw []byte, from, to string) error {
 		}
 	}
 	if cfg.User != "" {
-		if err := c.Auth(smtp.PlainAuth("", cfg.User, string(cfg.Password), cfg.Host)); err != nil {
+		if err := c.Auth(smtp.PlainAuth("", cfg.User, cfg.Password.Reveal(), cfg.Host)); err != nil {
 			return fmt.Errorf("mail not sent: the mail server refused the login: %w", err)
 		}
 	}

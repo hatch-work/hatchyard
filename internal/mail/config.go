@@ -34,7 +34,7 @@ type Config struct {
 	Host     string
 	Port     string
 	User     string
-	Password Secret // never logged, printed or encoded
+	Password Secret // never logged, printed or encoded; see NewSecret
 	From     string // sender address, for example "console@example.com"
 
 	// ImplicitTLS connects with TLS from the first byte (usually port 465).
@@ -118,15 +118,15 @@ func ConfigFromEnv(getenv func(string) string) (Config, bool, error) {
 	if err != nil {
 		return Config{}, false, err
 	}
-	cfg.Password = Secret(pw)
+	cfg.Password = NewSecret(pw)
 	cfg.ImplicitTLS = cfg.Port == "465"
 	return cfg, true, nil
 }
 
 func readPasswordFile(path string) (string, error) {
 	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
-			return "", fmt.Errorf("the SMTP password file %s can be read by other users; run: chmod 600 %s", path, path)
+		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o007 != 0 {
+			return "", fmt.Errorf("the SMTP password file %s can be read by every user on the machine; set defaultMode: 0400 on the Secret volume, or run: chmod 600 %s", path, path)
 		}
 	}
 	b, err := os.ReadFile(path)
@@ -167,8 +167,20 @@ func parseAddress(s string) (string, error) {
 	return s, nil
 }
 
-// Secret is a string that prints, logs and encodes as "[redacted]".
-type Secret string
+// Secret holds a password. It prints, logs and encodes as "[redacted]", even
+// inside a struct formatted with %+v. Use Reveal to get the value.
+type Secret struct{ v *string }
+
+// NewSecret wraps s.
+func NewSecret(s string) Secret { return Secret{v: &s} }
+
+// Reveal returns the secret value ("" for the zero Secret).
+func (s Secret) Reveal() string {
+	if s.v == nil {
+		return ""
+	}
+	return *s.v
+}
 
 func (Secret) String() string               { return "[redacted]" }
 func (Secret) GoString() string             { return `"[redacted]"` }

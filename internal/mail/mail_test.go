@@ -28,7 +28,7 @@ const secretBody = "SECRET-BODY-TEXT-9f3a one-time link"
 
 func cfgFor(s *mailtest.Server, implicit bool) mail.Config {
 	return mail.Config{
-		Host: s.Host(), Port: s.Port(), User: s.User(), Password: mail.Secret(s.Password()),
+		Host: s.Host(), Port: s.Port(), User: s.User(), Password: mail.NewSecret(s.Password()),
 		From: "console@example.com", ImplicitTLS: implicit,
 		TLSConfig: &tls.Config{RootCAs: s.RootCAs()},
 		Timeout:   5 * time.Second,
@@ -110,9 +110,9 @@ func TestUntrustedCertificateRefused(t *testing.T) {
 func TestWrongPassword(t *testing.T) {
 	s := mailtest.Start(t, mailtest.Options{})
 	c := cfgFor(s, false)
-	c.Password = mail.Secret("wrong-password-value")
+	c.Password = mail.NewSecret("wrong-password-value")
 	err := mail.New(c).Send(context.Background(), mail.Message{To: "person@example.com", Subject: "Hi", Text: secretBody})
-	if err == nil || strings.Contains(err.Error(), string(c.Password)) || strings.Contains(err.Error(), secretBody) {
+	if err == nil || strings.Contains(err.Error(), c.Password.Reveal()) || strings.Contains(err.Error(), secretBody) {
 		t.Fatalf("want login failure without secrets, got %v", err)
 	}
 }
@@ -227,7 +227,7 @@ func TestConfigFromEnv(t *testing.T) {
 	get := func(env map[string]string) func(string) string { return func(k string) string { return env[k] } }
 
 	cfg, on, err := mail.ConfigFromEnv(get(full))
-	if err != nil || !on || cfg.Password != "s3cret-value" || !cfg.ImplicitTLS || cfg.Host != "smtp.example.com" {
+	if err != nil || !on || cfg.Password.Reveal() != "s3cret-value" || !cfg.ImplicitTLS || cfg.Host != "smtp.example.com" {
 		t.Fatalf("full: %+v %v %v", cfg, on, err)
 	}
 	if s := cfg.String(); strings.Contains(s, "s3cret") {
@@ -272,7 +272,7 @@ func TestConfigFromEnv(t *testing.T) {
 
 func TestSecretNeverFormatted(t *testing.T) {
 	const pw = "tOp-s3cret-pw"
-	cfg := mail.Config{Host: "smtp.example.com", Port: "587", User: "u", Password: mail.Secret(pw), From: "a@example.com"}
+	cfg := mail.Config{Host: "smtp.example.com", Port: "587", User: "u", Password: mail.NewSecret(pw), From: "a@example.com"}
 	s := mail.New(cfg)
 	var out []string
 	for _, v := range []any{cfg, &cfg, s} {
@@ -317,9 +317,17 @@ func TestPasswordFileModeAndPort(t *testing.T) {
 	}
 	get := func(k string) string { return env[k] }
 	if runtime.GOOS != "windows" {
-		_, _, err := mail.ConfigFromEnv(get)
-		if err == nil || !strings.Contains(err.Error(), "chmod 600") {
-			t.Fatalf("want chmod advice, got %v", err)
+		for mode, refused := range map[os.FileMode]bool{0o644: true, 0o444: true, 0o640: false, 0o600: false} {
+			if err := os.Chmod(pwFile, mode); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := mail.ConfigFromEnv(get)
+			if refused && (err == nil || !strings.Contains(err.Error(), "chmod 600") || !strings.Contains(err.Error(), "defaultMode: 0400")) {
+				t.Fatalf("mode %o: want advice, got %v", mode, err)
+			}
+			if !refused && err != nil {
+				t.Fatalf("mode %o: %v", mode, err)
+			}
 		}
 		if err := os.Chmod(pwFile, 0o600); err != nil {
 			t.Fatal(err)
@@ -328,5 +336,24 @@ func TestPasswordFileModeAndPort(t *testing.T) {
 	cfg, on, err := mail.ConfigFromEnv(get)
 	if err != nil || !on || cfg.Port != "465" || !cfg.ImplicitTLS {
 		t.Fatalf("%+v %v %v", cfg, on, err)
+	}
+}
+
+func TestLongSubjectFolds(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{})
+	for _, subj := range []string{strings.Repeat("\U0001F600", 200), strings.Repeat("é", 200)} {
+		if err := mail.New(cfgFor(s, false)).Send(context.Background(), mail.Message{To: "a@example.com", Subject: subj, Text: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		data := s.Messages()[len(s.Messages())-1].Data
+		for _, l := range strings.Split(data, "\r\n") {
+			if len(l) > 998 {
+				t.Fatalf("line of %d bytes", len(l))
+			}
+		}
+		got, err := new(mime.WordDecoder).DecodeHeader(parse(t, data).Header.Get("Subject"))
+		if err != nil || got != subj {
+			t.Fatalf("subject did not round-trip: %v", err)
+		}
 	}
 }
