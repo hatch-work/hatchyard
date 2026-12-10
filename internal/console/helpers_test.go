@@ -49,8 +49,9 @@ type testEnv struct {
 }
 
 // cheapParams keep the tests fast; TestPasswordHashArgon2idParams checks the
-// real ones.
-var cheapParams = argonParams{time: 1, memory: 8 * 1024, threads: 1, saltLen: 16, keyLen: 32}
+// real ones. 64 KiB: each hash allocates its memory cost, and at 8 MiB the
+// run's sign-ins allocated about 14 GB.
+var cheapParams = argonParams{time: 1, memory: 64, threads: 1, saltLen: 16, keyLen: 32}
 
 func newEnv(t *testing.T, adminEmail string) *testEnv {
 	t.Helper()
