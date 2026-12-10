@@ -78,7 +78,8 @@ func stateOf(r *http.Request) *reqState {
 
 // loadSession finds the request's live session and its account. An expired
 // session is deleted and its cookie cleared; a disabled account counts as
-// signed out. Activity moves the idle timeout forward.
+// signed out. Activity moves the idle timeout forward; a passive request
+// (passive) does not.
 func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
 	st := &reqState{}
 	c, err := r.Cookie(sessionCookie)
@@ -102,10 +103,14 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
 	if err != nil || acct.Disabled {
 		return st
 	}
-	if err := s.store.TouchSession(se.IDHash, se.AccountID, now); err != nil {
-		return st
+	// A passive request (console.js polling) still needs a live session,
+	// but is not activity: a tab left open does not keep it alive.
+	if !passive(r) {
+		if err := s.store.TouchSession(se.IDHash, se.AccountID, now); err != nil {
+			return st
+		}
+		se.LastSeenAt = now
 	}
-	se.LastSeenAt = now
 	st.session, st.account = &se, &acct
 	if m, err := s.store.MembershipOf(acct.ID); err == nil {
 		st.member = &m

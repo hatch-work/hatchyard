@@ -174,7 +174,9 @@ func (s *Server) withInstall(h installHandler) http.HandlerFunc {
 		if err != nil {
 			panic(err)
 		}
-		s.noteLastInstall(stateOf(r).account.ID, &in)
+		if !passive(r) {
+			s.noteLastInstall(stateOf(r).account.ID, &in)
+		}
 		h(w, r, &in)
 	})
 	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {
@@ -614,6 +616,7 @@ func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Insta
 	} else if err != nil {
 		panic(err)
 	}
+	s.freshDrop(in.ID)
 	s.audit(st.account.ID, "install_removed", "install "+in.ID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

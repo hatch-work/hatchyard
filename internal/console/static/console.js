@@ -22,6 +22,9 @@
   var busy = false;
   var fails = 0;
   var wait = 0; // ticks of 5 s to skip after failures
+  // These requests are not the person's activity: they do not keep the
+  // session alive.
+  var PASSIVE = { "X-Hatchyard-Passive": "1" };
   var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)");
 
   function ago() {
@@ -84,7 +87,7 @@
   }
 
   function reload(nv, nat) {
-    return fetch(location.href, { cache: "no-store", credentials: "same-origin" })
+    return fetch(location.href, { cache: "no-store", credentials: "same-origin", headers: PASSIVE })
       .then(function (r) {
         if (!r.ok) {
           throw new Error("page " + r.status);
@@ -111,7 +114,7 @@
       return;
     }
     busy = true;
-    fetch(url, { cache: "no-store", credentials: "same-origin" })
+    fetch(url, { cache: "no-store", credentials: "same-origin", headers: PASSIVE })
       .then(function (r) {
         if (!r.ok) {
           throw new Error("version " + r.status);

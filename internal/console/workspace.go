@@ -205,19 +205,27 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	key, err := s.sealer.Open(in.ID, in.SealedKey)
 	if err != nil {
 		p.Reach = s.keyUnreadableNote(r, in)
-		ws.Fresh = s.freshLineOf(r.Context(), in, nil)
+		ws.Fresh = s.freshCached(in)
 		ws.Input = s.inputItems(r, in, nil, p.Reach)
 		s.render(w, http.StatusOK, "install", p)
 		return
 	}
 	c := s.installGateway(in, string(key))
 	var (
-		apps       []gateway.App
-		keys       []gateway.Key
-		errA, errK error
-		wg         sync.WaitGroup
+		apps             []gateway.App
+		keys             []gateway.Key
+		calls            []gateway.Call
+		errA, errK, errC error
+		wg               sync.WaitGroup
 	)
-	wg.Go(func() { ws.Fresh = s.freshLineOf(r.Context(), in, c) })
+	// The newest calls are read only for the freshness version, which is
+	// worked out from this page's own apps read: the page never carries a
+	// newer version than the state it shows.
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+		defer cancel()
+		calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: freshCalls})
+	})
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
@@ -229,6 +237,15 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		keys, errK = c.ListKeys(ctx)
 	})
 	wg.Wait()
+	if appsKnown := errA == nil || client.StatusCode(errA) == http.StatusNotFound; appsKnown && errC == nil {
+		if errA != nil {
+			ws.Fresh = s.freshPut(in, freshHash(nil, calls))
+		} else {
+			ws.Fresh = s.freshPut(in, freshHash(apps, calls))
+		}
+	} else {
+		ws.Fresh = s.freshCached(in)
+	}
 	// A gateway from before the apps API answers 404 for them: its apps
 	// are not known, which is no problem of its own to tell anyone about.
 	// The 404 still says what is wrong when the keys could not be read

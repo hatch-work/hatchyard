@@ -140,14 +140,59 @@ func (s *Server) freshVersionOf(ctx context.Context, in *Install, c *client.Clie
 	return v, now, nil
 }
 
-// freshLineOf is the freshness line for a page of the workspace.
-func (s *Server) freshLineOf(ctx context.Context, in *Install, c *client.Client) *freshLine {
-	v, at, _ := s.freshVersionOf(ctx, in, c)
+// freshLineFor is the freshness line for the workspace, drawn with version
+// v read at at (zero when never read).
+func freshLineFor(in *Install, v string, at time.Time) *freshLine {
 	l := &freshLine{URL: "/installs/" + in.ID + "/fresh", V: v}
 	if !at.IsZero() {
 		l.AtMS = at.UnixMilli()
 	}
 	return l
+}
+
+// freshLineOf is the freshness line for a page of the workspace, read
+// through the cache.
+func (s *Server) freshLineOf(ctx context.Context, in *Install, c *client.Client) *freshLine {
+	v, at, _ := s.freshVersionOf(ctx, in, c)
+	return freshLineFor(in, v, at)
+}
+
+// freshCached is the freshness line from the last good read, without
+// reading the workspace: for a page whose own read failed.
+func (s *Server) freshCached(in *Install) *freshLine {
+	e := s.freshEntryOf(in.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return freshLineFor(in, e.v, e.at)
+}
+
+// freshPut stores v, worked out from a page's own read just now, as the
+// workspace's version, and returns the line for that page.
+func (s *Server) freshPut(in *Install, v string) *freshLine {
+	e := s.freshEntryOf(in.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := s.now()
+	e.v, e.at, e.tried, e.err = v, now, now, nil
+	return freshLineFor(in, v, now)
+}
+
+// freshDrop forgets a removed workspace's version.
+func (s *Server) freshDrop(id string) {
+	s.freshMu.Lock()
+	defer s.freshMu.Unlock()
+	delete(s.fresh, id)
+}
+
+// passiveHeader marks a request console.js makes on its own (the version
+// poll and the page fetch after a change), not a person's action.
+const passiveHeader = "X-Hatchyard-Passive"
+
+// passive says the request is a GET that console.js made on its own. It
+// does not count as activity: it neither moves the session's idle timeout
+// nor notes the last workspace used.
+func passive(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.Header.Get(passiveHeader) == "1"
 }
 
 // freshVersion answers a page's poll: {"v":"<hex>","at":<unix ms>}. When

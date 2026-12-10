@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,93 @@ func TestConsoleJSRules(t *testing.T) {
 		if strings.Contains(src, bad) {
 			t.Errorf("console.js uses %s", bad)
 		}
+	}
+}
+
+// pollPassive is console.js's poll: a GET with the passive header.
+func pollPassive(b *browser, path string) *httptest.ResponseRecorder {
+	b.header.Set(passiveHeader, "1")
+	defer b.header.Del(passiveHeader)
+	return b.do("GET", path, nil)
+}
+
+// A tab left open polling does not keep the session alive; a person's page
+// view does. The header counts only on GET.
+func TestFreshPollIsNotActivity(t *testing.T) {
+	f := newAppTeam(t)
+	freshApps(f)
+	path := "/installs/" + f.devIn + "/fresh"
+	for i := 0; i < 13; i++ { // an hour apart, past the 12-hour idle limit
+		f.e.clock.Advance(time.Hour)
+		pollPassive(f.dev, path)
+		f.con.do("GET", "/installs/"+f.conIn, nil) // a person's page views
+	}
+	if rec := pollPassive(f.dev, path); rec.Code == http.StatusOK {
+		t.Errorf("polling kept the session alive: %d %q", rec.Code, rec.Body)
+	}
+	if f.dev.signedIn() {
+		t.Error("still signed in after 13 hours of only polling")
+	}
+	if !f.con.signedIn() {
+		t.Error("page views did not keep the session alive")
+	}
+	// A POST with the header is still activity.
+	if passive(httptest.NewRequest("POST", path, nil)) {
+		t.Error("a POST without the header is passive")
+	}
+	req := httptest.NewRequest("POST", path, nil)
+	req.Header.Set(passiveHeader, "1")
+	if passive(req) {
+		t.Error("a POST with the header is passive")
+	}
+}
+
+// The poll does not change the workspace a member last opened.
+func TestFreshPollDoesNotNoteLastWorkspace(t *testing.T) {
+	f := newAppTeam(t)
+	freshApps(f)
+	if _, err := f.e.store.LastInstall(f.devID); err == nil {
+		t.Skip("a last workspace is already stored")
+	}
+	pollPassive(f.dev, "/installs/"+f.devIn+"/fresh")
+	if id, err := f.e.store.LastInstall(f.devID); err == nil && id != "" {
+		t.Errorf("the poll noted the last workspace: %q", id)
+	}
+}
+
+// The Overview's version comes from its own apps read, so it never runs
+// ahead of the state the page shows; removing the workspace forgets it.
+func TestFreshOverviewSeedsAndRemoveDrops(t *testing.T) {
+	f := newAppTeam(t)
+	freshApps(f)
+	before := f.g.hits.Load()
+	body := f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
+	f.g.mu.Lock()
+	want := freshHash(f.g.apps, f.g.calls)
+	f.g.mu.Unlock()
+	if !strings.Contains(body, `data-v="`+want+`"`) {
+		t.Errorf("the overview's version is not %q: %s", want, between(body, `<p class="fresh"`, "</p>"))
+	}
+	if n := f.g.hits.Load() - before; n != 3 {
+		t.Errorf("%d gateway reads for the overview, want 3 (apps, keys, calls)", n)
+	}
+	// The poll right after uses what the page stored.
+	before = f.g.hits.Load()
+	if v := decodeV(t, f.dev.do("GET", "/installs/"+f.devIn+"/fresh", nil)); v != want {
+		t.Errorf("poll %q, overview %q", v, want)
+	}
+	if n := f.g.hits.Load() - before; n != 0 {
+		t.Errorf("%d gateway reads for a poll right after the overview", n)
+	}
+	confirm := f.admin.do("GET", "/installs/"+f.adminIn+"/remove", nil).Body.String()
+	tok := csrfField.FindStringSubmatch(confirm)[1]
+	if rec := f.admin.do("POST", "/installs/"+f.adminIn+"/remove", url.Values{"csrf": {tok}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	f.e.srv.freshMu.Lock()
+	_, kept := f.e.srv.fresh[f.adminIn]
+	f.e.srv.freshMu.Unlock()
+	if kept {
+		t.Error("the removed workspace's version is still cached")
 	}
 }
