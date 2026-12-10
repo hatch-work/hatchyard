@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"sync"
 	"testing"
@@ -159,7 +160,7 @@ func signedKID(t *testing.T, k *Keys) string {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	obj, err := jose.ParseSigned(tok, []jose.SignatureAlgorithm{jose.ES256})
+	obj, err := jose.ParseSignedCompact(tok, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func TestSignVerifiesAgainstJWKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj, err := jose.ParseSigned(tok, []jose.SignatureAlgorithm{jose.ES256})
+	obj, err := jose.ParseSignedCompact(tok, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestSignVerifiesAgainstJWKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj2, _ := jose.ParseSigned(tok2, []jose.SignatureAlgorithm{jose.ES256})
+	obj2, _ := jose.ParseSignedCompact(tok2, []jose.SignatureAlgorithm{jose.ES256})
 	if p, err := obj2.Verify(keys[0]); err != nil || string(p) != `{"a":1}` {
 		t.Fatalf("raw payload: %s %v", p, err)
 	}
@@ -278,7 +279,11 @@ func TestNothingExportedLeaksPrivateKey(t *testing.T) {
 	}
 	var secrets []string
 	for _, e := range []entry{k.st.current, *k.st.pending} {
-		d := e.sk.priv.D
+		raw, err := e.sk.priv.Bytes()
+		if err != nil {
+			t.Fatalf("private key bytes: %v", err)
+		}
+		d := new(big.Int).SetBytes(raw)
 		secrets = append(secrets, d.String(), d.Text(16),
 			base64.RawURLEncoding.EncodeToString(d.Bytes()), base64.StdEncoding.EncodeToString(d.Bytes()))
 	}
@@ -326,7 +331,7 @@ func TestRotateKeepsOldForKeepAfter(t *testing.T) {
 	}
 	var set jose.JSONWebKeySet
 	_ = json.Unmarshal(k.JWKS(), &set)
-	obj, _ := jose.ParseSigned(oldTok, []jose.SignatureAlgorithm{jose.ES256})
+	obj, _ := jose.ParseSignedCompact(oldTok, []jose.SignatureAlgorithm{jose.ES256})
 	if _, err := obj.Verify(set.Key(oldKID)[0]); err != nil {
 		t.Fatalf("old token: %v", err)
 	}
