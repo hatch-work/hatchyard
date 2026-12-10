@@ -1,7 +1,12 @@
 // Package stripetest is a fake Stripe API for tests. It listens on
 // 127.0.0.1 only and serves exactly the endpoints internal/stripe calls,
 // records every request, and replays the stored answer for a repeated
-// idempotency key as Stripe does. It also signs webhook payloads.
+// idempotency key as Stripe does (errors included, except 5xx and 429; never
+// for DELETE, which Stripe does not make idempotent). A POST without an
+// Idempotency-Key is refused. It also signs webhook payloads.
+//
+// Payment method "pm_card_declined" makes a confirmed payment intent fail
+// with a 402 card decline, as Stripe's test card does.
 package stripetest
 
 import (
@@ -118,7 +123,8 @@ func (s *Server) Requests() []Request {
 }
 
 // FailNext makes the next request get a Stripe error answer. Failures queue
-// up in order. A failed answer is not stored against its idempotency key.
+// up in order. Like any 4xx answer, it is stored against the request's
+// idempotency key and replayed for it.
 func (s *Server) FailNext(status int, typ, code, message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,6 +206,7 @@ type Event struct {
 	Livemode           bool
 	Object             json.RawMessage
 	PreviousAttributes json.RawMessage // optional
+	APIVersion         string          // empty means 2025-03-31.basil
 }
 
 // SignedEvent builds an event payload and a valid Stripe-Signature header
@@ -209,9 +216,13 @@ func SignedEvent(secret string, at time.Time, e Event) (payload []byte, header s
 	if len(e.PreviousAttributes) > 0 {
 		data["previous_attributes"] = e.PreviousAttributes
 	}
+	version := e.APIVersion
+	if version == "" {
+		version = "2025-03-31.basil"
+	}
 	payload, err := json.Marshal(map[string]any{
 		"id": e.ID, "object": "event", "type": e.Type, "created": e.Created.Unix(),
-		"livemode": e.Livemode, "api_version": "2025-03-31.basil", "data": data,
+		"livemode": e.Livemode, "api_version": version, "data": data,
 	})
 	if err != nil {
 		panic(err)
@@ -289,14 +300,13 @@ func (s *Server) wrap(next http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, "invalid_request_error", "", "Invalid API Key provided.")
 			return
 		}
-		if len(s.fail) > 0 {
-			f := s.fail[0]
-			s.fail = s.fail[1:]
-			writeErr(w, f.status, f.typ, f.code, f.message)
+		if r.Method == http.MethodPost && idemKey == "" {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "idempotency_key_missing",
+				"This fake needs an Idempotency-Key on every POST.")
 			return
 		}
 		fp := r.Method + " " + r.URL.Path + "?" + form.Encode()
-		if r.Method != http.MethodGet && idemKey != "" {
+		if r.Method == http.MethodPost {
 			if st, ok := s.idem[idemKey]; ok {
 				if st.fingerprint != fp {
 					writeErr(w, http.StatusBadRequest, "idempotency_error", "",
@@ -310,8 +320,14 @@ func (s *Server) wrap(next http.Handler) http.Handler {
 			}
 		}
 		rec := &recorder{status: http.StatusOK, header: w.Header()}
-		next.ServeHTTP(rec, r)
-		if r.Method != http.MethodGet && idemKey != "" && rec.status < 300 {
+		if len(s.fail) > 0 {
+			f := s.fail[0]
+			s.fail = s.fail[1:]
+			writeErr(rec, f.status, f.typ, f.code, f.message)
+		} else {
+			next.ServeHTTP(rec, r)
+		}
+		if r.Method == http.MethodPost && rec.status < 500 && rec.status != http.StatusTooManyRequests {
 			s.idem[idemKey] = stored{fp, rec.status, rec.body}
 		}
 		w.WriteHeader(rec.status)
@@ -320,9 +336,16 @@ func (s *Server) wrap(next http.Handler) http.Handler {
 }
 
 func writeErr(w http.ResponseWriter, status int, typ, code, message string) {
+	writeErrWith(w, status, typ, code, message, nil)
+}
+
+func writeErrWith(w http.ResponseWriter, status int, typ, code, message string, extra map[string]any) {
 	e := map[string]any{"type": typ, "message": message}
 	if code != "" {
 		e["code"] = code
+	}
+	for k, v := range extra {
+		e[k] = v
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": e})
@@ -491,6 +514,21 @@ func (s *Server) updateSubscription(w http.ResponseWriter, r *http.Request) {
 	if !required(w, r.Form, "items[0][id]", "items[0][price]") {
 		return
 	}
+	if !required(w, r.Form, "proration_behavior", "payment_behavior") {
+		return
+	}
+	switch r.Form.Get("proration_behavior") {
+	case "always_invoice", "create_prorations", "none":
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid proration_behavior.")
+		return
+	}
+	switch r.Form.Get("payment_behavior") {
+	case "allow_incomplete", "default_incomplete", "error_if_incomplete", "pending_if_incomplete":
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid payment_behavior.")
+		return
+	}
 	priceID := r.Form.Get("items[0][price]")
 	price, ok := s.prices[priceID]
 	if !ok {
@@ -517,6 +555,11 @@ func (s *Server) cancelSubscription(w http.ResponseWriter, r *http.Request) {
 	sub, ok := s.subscriptions[id]
 	if !ok {
 		missing(w, "subscription", id)
+		return
+	}
+	if sub["status"] == "canceled" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "",
+			"A canceled subscription can only update its cancellation_details and metadata.")
 		return
 	}
 	sub["status"] = "canceled"
@@ -559,23 +602,36 @@ func (s *Server) createIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "amount_too_small", "Amount must be positive.")
 		return
 	}
-	if f.Get("confirm") == "true" && f.Get("payment_method") == "" {
+	confirm := f.Get("confirm") == "true"
+	if confirm && f.Get("payment_method") == "" {
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: payment_method.")
 		return
 	}
-	id := s.newID("pi")
-	status, received := "requires_confirmation", int64(0)
-	var charge any
-	if f.Get("confirm") == "true" {
-		status, received, charge = "succeeded", amount, s.newID("ch")
+	// Automatic payment methods are on by default, so confirming needs a
+	// return_url unless redirects are turned off.
+	if confirm && f.Get("return_url") == "" &&
+		(f.Get("automatic_payment_methods[enabled]") != "true" || f.Get("automatic_payment_methods[allow_redirects]") != "never") {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "",
+			"This PaymentIntent is configured to accept payment methods enabled in your Dashboard that require redirects; pass a return_url or set automatic_payment_methods[allow_redirects] to never.")
+		return
 	}
+	id := s.newID("pi")
 	pi := map[string]any{
-		"id": id, "object": "payment_intent", "status": status, "amount": amount,
-		"amount_received": received, "currency": f.Get("currency"), "customer": f.Get("customer"),
-		"latest_charge": charge, "metadata": nested(f, "metadata"),
+		"id": id, "object": "payment_intent", "status": "requires_confirmation", "amount": amount,
+		"amount_received": int64(0), "currency": f.Get("currency"), "customer": f.Get("customer"),
+		"latest_charge": nil, "metadata": nested(f, "metadata"),
 	}
 	s.intents[id] = pi
-	writeJSON(w, pi)
+	if confirm && f.Get("payment_method") == "pm_card_declined" {
+		pi["status"] = "requires_payment_method"
+		writeErrWith(w, http.StatusPaymentRequired, "card_error", "card_declined", "Your card was declined.",
+			map[string]any{"decline_code": "generic_decline", "payment_intent": public(pi)})
+		return
+	}
+	if confirm {
+		pi["status"], pi["amount_received"], pi["latest_charge"] = "succeeded", amount, s.newID("ch")
+	}
+	writeJSON(w, public(pi))
 }
 
 func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
@@ -588,11 +644,28 @@ func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such payment_intent: '"+piID+"'")
 		return
 	}
-	amount := pi["amount_received"]
+	received, _ := pi["amount_received"].(int64)
+	refunded, _ := pi["_refunded"].(int64)
+	left := received - refunded
+	if left <= 0 {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "charge_already_refunded", "This payment has already been refunded.")
+		return
+	}
+	amount := left
 	if a := r.Form.Get("amount"); a != "" {
-		n, _ := strconv.ParseInt(a, 10, 64)
+		n, err := strconv.ParseInt(a, 10, 64)
+		if err != nil || n <= 0 {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid_integer", "Invalid amount.")
+			return
+		}
+		if n > left {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "amount_too_large",
+				"Refund amount is greater than the amount left to refund.")
+			return
+		}
 		amount = n
 	}
+	pi["_refunded"] = refunded + amount
 	writeJSON(w, map[string]any{
 		"id": s.newID("re"), "object": "refund", "status": "succeeded", "amount": amount,
 		"currency": pi["currency"], "payment_intent": piID, "charge": pi["latest_charge"],

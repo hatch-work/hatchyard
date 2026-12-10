@@ -16,7 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,19 +48,56 @@ type Config struct {
 	// KeyFile is the path to a file holding the secret key (sk_ or rk_),
 	// such as the one HATCHYARD_CONSOLE_STRIPE_KEY_FILE names.
 	KeyFile string
-	// BaseURL overrides DefaultBaseURL. It must be https, or http to a
-	// loopback address (the fake).
+	// BaseURL overrides DefaultBaseURL. It must be https, or http to
+	// 127.0.0.1 (the fake), with no path, query, fragment or user info.
 	BaseURL string
 	// Timeout for each request: 10 to 30 seconds. Zero means 20 seconds.
 	Timeout time.Duration
 }
 
-// Client calls Stripe. It is safe for concurrent use.
+// Client calls Stripe. It is safe for concurrent use. It prints and logs
+// without its key.
 type Client struct {
-	key  string
+	key  secret
 	base string
 	live bool
 	hc   *http.Client
+}
+
+// secret holds a key behind a pointer, so formatting a struct that holds
+// one (%v, %+v, %#v) shows an address, never the value.
+type secret struct{ v *string }
+
+func newSecret(s string) secret { return secret{v: &s} }
+
+func (s secret) reveal() string {
+	if s.v == nil {
+		return ""
+	}
+	return *s.v
+}
+
+func (secret) String() string       { return "[redacted]" }
+func (secret) GoString() string     { return `"[redacted]"` }
+func (secret) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+// String describes the client without its key.
+func (c *Client) String() string {
+	if c == nil {
+		return "stripe.Client(nil)"
+	}
+	return fmt.Sprintf("stripe.Client{base: %s, live: %t, key: [redacted]}", c.base, c.live)
+}
+
+// GoString is String, so %#v does not show the key either.
+func (c *Client) GoString() string { return c.String() }
+
+// LogValue logs the client without its key.
+func (c *Client) LogValue() slog.Value {
+	if c == nil {
+		return slog.StringValue("stripe.Client(nil)")
+	}
+	return slog.GroupValue(slog.String("base", c.base), slog.Bool("live", c.live), slog.String("key", "[redacted]"))
 }
 
 // New reads the secret key and returns a Client.
@@ -82,8 +119,10 @@ func New(cfg Config) (*Client, error) {
 		base = DefaultBaseURL
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname()))) {
-		return nil, errors.New("stripe: the base URL must be https (or http to 127.0.0.1 for tests)")
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") || u.Opaque != "" ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && u.Hostname() == "127.0.0.1")) {
+		return nil, errors.New("stripe: the base URL must be https://host (or http://127.0.0.1:port for tests), with no path, query or user info")
 	}
 	timeout := cfg.Timeout
 	if timeout == 0 {
@@ -93,24 +132,20 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("stripe: the timeout must be between %s and %s", minTimeout, maxTimeout)
 	}
 	return &Client{
-		key:  key,
-		base: strings.TrimRight(base, "/"),
+		key:  newSecret(key),
+		base: u.Scheme + "://" + u.Host,
 		live: live,
-		hc:   &http.Client{Timeout: timeout},
+		hc: &http.Client{
+			Timeout: timeout,
+			// Never follow a redirect: it would resend the key and the body.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}, nil
 }
 
 // Live reports whether the key is a live-mode key. Webhook events whose
 // livemode differs should be ignored.
 func (c *Client) Live() bool { return c.live }
-
-func isLoopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
 
 // readSecretFile reads a one-line secret. Errors name the file, never its
 // contents.
@@ -144,6 +179,14 @@ type Error struct {
 	Param       string // the parameter at fault, if any
 	Message     string // Stripe's message, with the key removed if it ever appears
 	RequestID   string // Stripe's Request-Id header, for support
+	// PaymentIntentID is the payment intent a card error is about (a
+	// declined off-session renewal), from error.payment_intent.id.
+	PaymentIntentID string
+	// IdempotentReplayed is true when Stripe replayed a stored answer for
+	// a reused idempotency key (the Idempotent-Replayed header).
+	IdempotentReplayed bool
+	// ShouldRetry is Stripe's Stripe-Should-Retry header; nil when absent.
+	ShouldRetry *bool
 }
 
 func (e *Error) Error() string {
@@ -177,7 +220,7 @@ func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
 
 func (c *Client) redact(s string) string {
-	return strings.ReplaceAll(s, c.key, "[redacted]")
+	return strings.ReplaceAll(s, c.key.reveal(), "[redacted]")
 }
 
 // call sends one request. GET params go in the query; other methods send
@@ -203,7 +246,7 @@ func (c *Client) call(ctx context.Context, method, path string, params map[strin
 	if err != nil {
 		return fmt.Errorf("stripe: %s %s: cannot build the request", method, path)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("Authorization", "Bearer "+c.key.reveal())
 	req.Header.Set("Stripe-Version", APIVersion)
 	req.Header.Set("Accept", "application/json")
 	if method != http.MethodGet {
@@ -222,7 +265,7 @@ func (c *Client) call(ctx context.Context, method, path string, params map[strin
 	if len(raw) > maxBody {
 		return fmt.Errorf("stripe: %s %s: the answer is larger than %d bytes", method, path, maxBody)
 	}
-	if resp.StatusCode >= 300 {
+	if resp.StatusCode >= 300 || resp.StatusCode < 200 {
 		return c.apiError(resp, raw)
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
@@ -232,14 +275,29 @@ func (c *Client) call(ctx context.Context, method, path string, params map[strin
 }
 
 func (c *Client) apiError(resp *http.Response, raw []byte) *Error {
-	e := &Error{HTTPStatus: resp.StatusCode, RequestID: resp.Header.Get("Request-Id")}
+	e := &Error{
+		HTTPStatus:         resp.StatusCode,
+		RequestID:          resp.Header.Get("Request-Id"),
+		IdempotentReplayed: resp.Header.Get("Idempotent-Replayed") == "true",
+	}
+	switch resp.Header.Get("Stripe-Should-Retry") {
+	case "true":
+		t := true
+		e.ShouldRetry = &t
+	case "false":
+		f := false
+		e.ShouldRetry = &f
+	}
 	var body struct {
 		Error struct {
-			Type        string `json:"type"`
-			Code        string `json:"code"`
-			DeclineCode string `json:"decline_code"`
-			Param       string `json:"param"`
-			Message     string `json:"message"`
+			Type          string `json:"type"`
+			Code          string `json:"code"`
+			DeclineCode   string `json:"decline_code"`
+			Param         string `json:"param"`
+			Message       string `json:"message"`
+			PaymentIntent *struct {
+				ID string `json:"id"`
+			} `json:"payment_intent"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(raw), &body) == nil {
@@ -248,10 +306,14 @@ func (c *Client) apiError(resp *http.Response, raw []byte) *Error {
 		e.DeclineCode = body.Error.DeclineCode
 		e.Param = body.Error.Param
 		e.Message = c.redact(body.Error.Message)
+		if body.Error.PaymentIntent != nil {
+			e.PaymentIntentID = c.redact(body.Error.PaymentIntent.ID)
+		}
 	}
 	if e.Message == "" {
 		e.Message = fmt.Sprintf("Stripe answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
+	e.DeclineCode = c.redact(e.DeclineCode)
 	e.Type = c.redact(e.Type)
 	e.Code = c.redact(e.Code)
 	e.Param = c.redact(e.Param)

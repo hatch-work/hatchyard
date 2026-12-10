@@ -148,3 +148,49 @@ func TestWebhookFromFile(t *testing.T) {
 		t.Fatal("missing file accepted")
 	}
 }
+
+func TestWebhookVersionMismatch(t *testing.T) {
+	payload, header := stripetest.SignedEvent(testWebhookSecret, webhookNow, stripetest.Event{
+		ID: "evt_test_old", Type: "invoice.paid", Created: webhookNow, APIVersion: "2024-06-20",
+		Object: json.RawMessage(`{"id":"in_test1","object":"invoice"}`),
+	})
+	ev, err := ConstructEvent(payload, header, []byte(testWebhookSecret), webhookNow)
+	if !errors.Is(err, ErrVersionMismatch) || ev == nil || ev.ID != "evt_test_old" || ev.APIVersion != "2024-06-20" {
+		t.Fatalf("ev = %+v, err = %v", ev, err)
+	}
+	if MaxWebhookBody != 512<<10 {
+		t.Fatalf("MaxWebhookBody = %d", MaxWebhookBody)
+	}
+}
+
+func TestInvoiceSubscriptionUnderBasil(t *testing.T) {
+	obj := `{"id":"in_test1","object":"invoice","status":"paid","customer":"cus_test123",
+		"amount_due":1900,"amount_paid":1900,"currency":"usd","billing_reason":"subscription_cycle",
+		"created":1800000000,"livemode":false,
+		"parent":{"type":"subscription_details","subscription_details":{"subscription":"sub_test123","metadata":{}}}}`
+	for _, typ := range []string{"invoice.paid", "invoice.payment_failed"} {
+		payload, header := stripetest.SignedEvent(testWebhookSecret, webhookNow, stripetest.Event{
+			ID: "evt_test_inv", Type: typ, Created: webhookNow, Object: json.RawMessage(obj),
+		})
+		ev, err := ConstructEvent(payload, header, []byte(testWebhookSecret), webhookNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var in Invoice
+		if err := json.Unmarshal(ev.Data.Object, &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.SubscriptionID() != "sub_test123" || string(in.Customer) != "cus_test123" || in.AmountPaid != 1900 || in.Status != "paid" {
+			t.Fatalf("%s: invoice = %+v", typ, in)
+		}
+	}
+	var none Invoice
+	if err := json.Unmarshal([]byte(`{"id":"in_test2","parent":null}`), &none); err != nil || none.SubscriptionID() != "" {
+		t.Fatalf("no parent: %q %v", none.SubscriptionID(), err)
+	}
+	// An expanded subscription still gives the id.
+	var exp Invoice
+	if err := json.Unmarshal([]byte(`{"parent":{"subscription_details":{"subscription":{"id":"sub_test9"}}}}`), &exp); err != nil || exp.SubscriptionID() != "sub_test9" {
+		t.Fatalf("expanded: %q %v", exp.SubscriptionID(), err)
+	}
+}

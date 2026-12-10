@@ -55,6 +55,12 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		{"not a secret key", stripe.Config{KeyFile: keyFile(t, "pk_test_fakeSECRETkey123")}},
 		{"two lines", stripe.Config{KeyFile: keyFile(t, testKey+"\n"+testKey)}},
 		{"plain http to another host", stripe.Config{KeyFile: good, BaseURL: "http://api.example.com"}},
+		{"plain http to localhost", stripe.Config{KeyFile: good, BaseURL: "http://localhost:1"}},
+		{"plain http to ::1", stripe.Config{KeyFile: good, BaseURL: "http://[::1]:1"}},
+		{"a path", stripe.Config{KeyFile: good, BaseURL: "https://api.example.com/v1"}},
+		{"a query", stripe.Config{KeyFile: good, BaseURL: "https://api.example.com?x=1"}},
+		{"a fragment", stripe.Config{KeyFile: good, BaseURL: "https://api.example.com#x"}},
+		{"user info", stripe.Config{KeyFile: good, BaseURL: "https://user:pass@api.example.com"}},
 		{"not a URL", stripe.Config{KeyFile: good, BaseURL: "::"}},
 		{"timeout too short", stripe.Config{KeyFile: good, Timeout: time.Second}},
 		{"timeout too long", stripe.Config{KeyFile: good, Timeout: time.Minute}},
@@ -71,7 +77,7 @@ func TestNewRefusesBadConfig(t *testing.T) {
 			}
 		})
 	}
-	for _, base := range []string{"", "https://api.example.com", "http://127.0.0.1:1"} {
+	for _, base := range []string{"", "https://api.example.com", "https://api.example.com/", "http://127.0.0.1:1"} {
 		if _, err := stripe.New(stripe.Config{KeyFile: good, BaseURL: base, Timeout: 30 * time.Second}); err != nil {
 			t.Fatalf("base %q: %v", base, err)
 		}
@@ -92,7 +98,7 @@ func posts(c *stripe.Client) map[string]func(ctx context.Context, key string) er
 		"CreateCheckoutSession": func(ctx context.Context, k string) error {
 			_, err := c.CreateCheckoutSession(ctx, stripe.CheckoutSessionParams{
 				Mode: "payment", SuccessURL: "https://console.example.com/ok", CancelURL: "https://console.example.com/no",
-				LineItems: []stripe.LineItem{{PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: 1499, ProductName: "example.com"}}},
+				LineItems: []stripe.LineItem{{PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: 1499, ProductName: "example.com"}, Quantity: 1}},
 			}, k)
 			return err
 		},
@@ -113,7 +119,7 @@ func posts(c *stripe.Client) map[string]func(ctx context.Context, key string) er
 			return err
 		},
 		"CreateRefund": func(ctx context.Context, k string) error {
-			_, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: "pi_test123"}, k)
+			_, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: "pi_test123", Full: true}, k)
 			return err
 		},
 	}
@@ -331,7 +337,7 @@ func TestBillingEndToEnd(t *testing.T) {
 		Mode: "subscription", Customer: cus.ID, ClientReferenceID: "chk_test1",
 		SuccessURL: "https://console.example.com/billing/return?session={CHECKOUT_SESSION_ID}",
 		CancelURL:  "https://console.example.com/billing/plans",
-		LineItems:  []stripe.LineItem{{Price: price.ID}},
+		LineItems:  []stripe.LineItem{{Price: price.ID, Quantity: 1}},
 		ExpiresAt:  expires, Metadata: map[string]string{"checkout": "chk_test1"},
 		SubscriptionMetadata: map[string]string{"team": "team_test1"},
 	}, "chk_test1")
@@ -371,7 +377,8 @@ func TestBillingEndToEnd(t *testing.T) {
 		t.Fatalf("plan change = %+v, %v", changed, err)
 	}
 	req = fake.Requests()[len(fake.Requests())-1]
-	if req.Form.Get("proration_behavior") != "create_prorations" || req.Form.Get("items[0][id]") != sub.Items.Data[0].ID {
+	if req.Form.Get("proration_behavior") != "always_invoice" || req.Form.Get("payment_behavior") != "pending_if_incomplete" ||
+		req.Form.Get("items[0][id]") != sub.Items.Data[0].ID {
 		t.Fatalf("plan change sent %v", req.Form)
 	}
 
@@ -387,6 +394,10 @@ func TestBillingEndToEnd(t *testing.T) {
 	if r := fake.Requests()[len(fake.Requests())-1]; r.Method != http.MethodDelete {
 		t.Fatalf("cancel used %s", r.Method)
 	}
+	// Stripe ignores idempotency keys on DELETE: a repeat is an error.
+	if _, err := c.CancelSubscription(ctx, sub.ID, "cancel-"+sub.ID); err == nil {
+		t.Fatal("second cancel succeeded")
+	}
 }
 
 func TestDomainPaymentEndToEnd(t *testing.T) {
@@ -399,7 +410,7 @@ func TestDomainPaymentEndToEnd(t *testing.T) {
 	cs, err := c.CreateCheckoutSession(ctx, stripe.CheckoutSessionParams{
 		Mode: "payment", Customer: cus.ID,
 		SuccessURL: "https://console.example.com/domains/done", CancelURL: "https://console.example.com/domains",
-		LineItems:             []stripe.LineItem{{PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: 1499, ProductName: "example.com, 1 year"}}},
+		LineItems:             []stripe.LineItem{{PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: 1499, ProductName: "example.com, 1 year"}, Quantity: 1}},
 		PaymentIntentMetadata: map[string]string{"order": "dom_test1"},
 	}, "dom_test1")
 	if err != nil {
@@ -419,7 +430,7 @@ func TestDomainPaymentEndToEnd(t *testing.T) {
 		t.Fatalf("paid session = %+v, %v", got, err)
 	}
 
-	ref, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: string(got.PaymentIntent), Metadata: map[string]string{"order": "dom_test1"}}, "refund-dom_test1")
+	ref, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: string(got.PaymentIntent), Full: true, Metadata: map[string]string{"order": "dom_test1"}}, "refund-dom_test1")
 	if err != nil || ref.Amount != 1499 || ref.Status != "succeeded" || string(ref.PaymentIntent) != string(got.PaymentIntent) {
 		t.Fatalf("refund = %+v, %v", ref, err)
 	}
@@ -432,12 +443,26 @@ func TestDomainPaymentEndToEnd(t *testing.T) {
 		t.Fatalf("payment intent = %+v, %v", pi, err)
 	}
 	req = fake.Requests()[len(fake.Requests())-1]
-	if req.Form.Get("off_session") != "true" || req.Form.Get("confirm") != "true" {
+	if req.Form.Get("off_session") != "true" || req.Form.Get("confirm") != "true" ||
+		req.Form.Get("automatic_payment_methods[enabled]") != "true" ||
+		req.Form.Get("automatic_payment_methods[allow_redirects]") != "never" {
 		t.Fatalf("payment intent sent %v", req.Form)
 	}
 	part, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: pi.ID, Amount: 100}, "refund-ren_test1")
 	if err != nil || part.Amount != 100 {
 		t.Fatalf("partial refund = %+v, %v", part, err)
+	}
+	var se *stripe.Error
+	_, err = c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: pi.ID, Amount: 1500}, "refund-ren_test1-b")
+	if !errors.As(err, &se) || se.Code != "amount_too_large" {
+		t.Fatalf("refund above what is left: %v", err)
+	}
+	if _, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: pi.ID, Full: true}, "refund-ren_test1-c"); err != nil {
+		t.Fatalf("refund of the rest: %v", err)
+	}
+	_, err = c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: pi.ID, Full: true}, "refund-ren_test1-d")
+	if !errors.As(err, &se) || se.Code != "charge_already_refunded" {
+		t.Fatalf("second full refund: %v", err)
 	}
 }
 

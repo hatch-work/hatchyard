@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -134,6 +135,38 @@ type Refund struct {
 	Charge        ID     `json:"charge"`
 }
 
+// Invoice holds the invoice fields billing reads from invoice.paid and
+// invoice.payment_failed. Under the basil API version the subscription is at
+// parent.subscription_details.subscription; use SubscriptionID.
+type Invoice struct {
+	ID            string         `json:"id"`
+	Status        string         `json:"status"`
+	Customer      ID             `json:"customer"`
+	AmountDue     int64          `json:"amount_due"`
+	AmountPaid    int64          `json:"amount_paid"`
+	Currency      string         `json:"currency"`
+	BillingReason string         `json:"billing_reason"`
+	Created       int64          `json:"created"`
+	Livemode      bool           `json:"livemode"`
+	Parent        *InvoiceParent `json:"parent"`
+}
+
+// InvoiceParent says what an invoice was made for.
+type InvoiceParent struct {
+	Type                string `json:"type"` // e.g. subscription_details
+	SubscriptionDetails *struct {
+		Subscription ID `json:"subscription"`
+	} `json:"subscription_details"`
+}
+
+// SubscriptionID is the subscription the invoice bills, or "".
+func (in *Invoice) SubscriptionID() string {
+	if in == nil || in.Parent == nil || in.Parent.SubscriptionDetails == nil {
+		return ""
+	}
+	return string(in.Parent.SubscriptionDetails.Subscription)
+}
+
 // CustomerParams creates a customer.
 type CustomerParams struct {
 	Email    string
@@ -143,6 +176,9 @@ type CustomerParams struct {
 
 // CreateCustomer creates a customer.
 func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams, idemKey string) (*Customer, error) {
+	if err := checkMetadata(p.Metadata); err != nil {
+		return nil, err
+	}
 	params := map[string]any{}
 	setString(params, "email", p.Email)
 	setString(params, "name", p.Name)
@@ -159,7 +195,7 @@ func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams, idemKey s
 type LineItem struct {
 	Price     string
 	PriceData *PriceData
-	Quantity  int64 // zero means 1
+	Quantity  int64 // at least 1
 }
 
 // PriceData is an inline one-off price.
@@ -198,16 +234,23 @@ func (c *Client) CreateCheckoutSession(ctx context.Context, p CheckoutSessionPar
 	if len(p.LineItems) == 0 {
 		return nil, errors.New("stripe: checkout needs at least one line item")
 	}
+	for _, m := range []map[string]string{p.Metadata, p.SubscriptionMetadata, p.PaymentIntentMetadata} {
+		if err := checkMetadata(m); err != nil {
+			return nil, err
+		}
+	}
 	items := make([]map[string]any, 0, len(p.LineItems))
 	for i, li := range p.LineItems {
 		if (li.Price == "") == (li.PriceData == nil) {
 			return nil, fmt.Errorf("stripe: checkout line item %d needs a price or price data, not both", i)
 		}
-		q := li.Quantity
-		if q == 0 {
-			q = 1
+		if li.Quantity < 1 {
+			return nil, fmt.Errorf("stripe: checkout line item %d needs a quantity of at least 1", i)
 		}
-		item := map[string]any{"quantity": q}
+		if pd := li.PriceData; pd != nil && (pd.UnitAmount <= 0 || pd.Currency == "" || pd.ProductName == "") {
+			return nil, fmt.Errorf("stripe: checkout line item %d needs a positive amount, a currency and a product name", i)
+		}
+		item := map[string]any{"quantity": li.Quantity}
 		if li.Price != "" {
 			item["price"] = li.Price
 		} else {
@@ -289,8 +332,11 @@ func (c *Client) GetSubscription(ctx context.Context, id string) (*Subscription,
 	return &out, nil
 }
 
-// ChangeSubscriptionPrice moves one subscription item to another price, with
-// proration (a plan change).
+// ChangeSubscriptionPrice moves one subscription item to another price (a
+// plan change), paid up front: the proration is invoiced and charged at
+// once (proration_behavior=always_invoice), and if that payment does not go
+// through the change waits as a pending update instead of taking effect
+// (payment_behavior=pending_if_incomplete).
 func (c *Client) ChangeSubscriptionPrice(ctx context.Context, subscriptionID, itemID, priceID, idemKey string) (*Subscription, error) {
 	path, err := objectPath("/v1/subscriptions", subscriptionID)
 	if err != nil {
@@ -301,7 +347,8 @@ func (c *Client) ChangeSubscriptionPrice(ctx context.Context, subscriptionID, it
 	}
 	params := map[string]any{
 		"items":              []map[string]any{{"id": itemID, "price": priceID}},
-		"proration_behavior": "create_prorations",
+		"proration_behavior": "always_invoice",
+		"payment_behavior":   "pending_if_incomplete",
 	}
 	var out Subscription
 	if err := c.call(ctx, http.MethodPost, path, params, idemKey, &out); err != nil {
@@ -310,7 +357,10 @@ func (c *Client) ChangeSubscriptionPrice(ctx context.Context, subscriptionID, it
 	return &out, nil
 }
 
-// CancelSubscription cancels a subscription now.
+// CancelSubscription cancels a subscription now. The key is sent, but
+// Stripe ignores idempotency keys on DELETE requests, so cancelling a
+// subscription that is already canceled answers with an error rather than
+// the earlier result; callers treat that as done after re-reading it.
 func (c *Client) CancelSubscription(ctx context.Context, id, idemKey string) (*Subscription, error) {
 	path, err := objectPath("/v1/subscriptions", id)
 	if err != nil {
@@ -348,7 +398,9 @@ func (c *Client) PriceByLookupKey(ctx context.Context, lookupKey string) (*Price
 }
 
 // PaymentIntentParams creates and confirms a payment intent, such as an
-// off-session domain renewal charge.
+// off-session domain renewal charge. With Confirm set, the intent is made
+// with automatic payment methods that never redirect, since an off-session
+// charge has no customer to send anywhere (and no return_url).
 type PaymentIntentParams struct {
 	Amount        int64 // in the smallest unit, e.g. cents
 	Currency      string
@@ -365,6 +417,9 @@ func (c *Client) CreatePaymentIntent(ctx context.Context, p PaymentIntentParams,
 	if p.Amount <= 0 || p.Currency == "" {
 		return nil, errors.New("stripe: a payment intent needs a positive amount and a currency")
 	}
+	if err := checkMetadata(p.Metadata); err != nil {
+		return nil, err
+	}
 	params := map[string]any{"amount": p.Amount, "currency": p.Currency}
 	setString(params, "customer", p.Customer)
 	setString(params, "payment_method", p.PaymentMethod)
@@ -374,6 +429,7 @@ func (c *Client) CreatePaymentIntent(ctx context.Context, p PaymentIntentParams,
 	}
 	if p.Confirm {
 		params["confirm"] = true
+		params["automatic_payment_methods"] = map[string]any{"enabled": true, "allow_redirects": "never"}
 	}
 	setMetadata(params, "metadata", p.Metadata)
 	var out PaymentIntent
@@ -383,9 +439,11 @@ func (c *Client) CreatePaymentIntent(ctx context.Context, p PaymentIntentParams,
 	return &out, nil
 }
 
-// RefundParams refunds a payment intent. Amount zero refunds it in full.
+// RefundParams refunds a payment intent: in full (Full), or Amount in the
+// smallest unit. Exactly one of the two is set.
 type RefundParams struct {
 	PaymentIntent string
+	Full          bool
 	Amount        int64
 	Metadata      map[string]string
 }
@@ -395,11 +453,14 @@ func (c *Client) CreateRefund(ctx context.Context, p RefundParams, idemKey strin
 	if p.PaymentIntent == "" {
 		return nil, errors.New("stripe: a refund needs a payment intent")
 	}
-	if p.Amount < 0 {
-		return nil, errors.New("stripe: a refund amount cannot be negative")
+	if p.Full == (p.Amount != 0) || p.Amount < 0 {
+		return nil, errors.New("stripe: a refund is either in full or for a positive amount, not both")
+	}
+	if err := checkMetadata(p.Metadata); err != nil {
+		return nil, err
 	}
 	params := map[string]any{"payment_intent": p.PaymentIntent}
-	if p.Amount > 0 {
+	if !p.Full {
 		params["amount"] = p.Amount
 	}
 	setMetadata(params, "metadata", p.Metadata)
@@ -414,6 +475,30 @@ func setString(params map[string]any, k, v string) {
 	if v != "" {
 		params[k] = v
 	}
+}
+
+// Stripe's metadata limits.
+const (
+	maxMetadataKeys     = 50
+	maxMetadataKeyLen   = 40
+	maxMetadataValueLen = 500
+)
+
+// checkMetadata refuses metadata Stripe would refuse, or that would not
+// form-encode as one key (brackets).
+func checkMetadata(m map[string]string) error {
+	if len(m) > maxMetadataKeys {
+		return fmt.Errorf("stripe: metadata has more than %d keys", maxMetadataKeys)
+	}
+	for k, v := range m {
+		if k == "" || strings.ContainsAny(k, "[]") || len(k) > maxMetadataKeyLen {
+			return fmt.Errorf("stripe: metadata keys must be 1 to %d characters without [ or ]", maxMetadataKeyLen)
+		}
+		if len(v) > maxMetadataValueLen {
+			return fmt.Errorf("stripe: metadata values must be at most %d characters", maxMetadataValueLen)
+		}
+	}
+	return nil
 }
 
 func setMetadata(params map[string]any, k string, m map[string]string) {

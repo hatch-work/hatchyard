@@ -6,10 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// MaxWebhookBody is the largest webhook body to accept. Callers read the
+// body through http.MaxBytesReader(w, r.Body, MaxWebhookBody) before
+// ConstructEvent.
+const MaxWebhookBody = 512 << 10
 
 // WebhookTolerance is how far a signature's timestamp may be from now, in
 // either direction.
@@ -24,6 +30,12 @@ var (
 	ErrSignatureTimestamp = errors.New("stripe: webhook signature is more than 5 minutes from now")
 	ErrNotEvent           = errors.New("stripe: webhook body is not a Stripe event")
 )
+
+// ErrVersionMismatch means the event is genuine but was rendered for another
+// API version than APIVersion, so its object may not have the shape this
+// package reads. ConstructEvent returns the event with it; the webhook
+// endpoint's version in Stripe should be set to APIVersion.
+var ErrVersionMismatch = errors.New("stripe: webhook event API version differs from " + APIVersion)
 
 // Event is a verified webhook event. Created is Stripe's time for the event
 // (Unix seconds); use it to keep an older event from replacing newer state.
@@ -47,7 +59,7 @@ type EventData struct {
 // Webhook checks webhook signatures with a signing secret read from a file
 // (HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE).
 type Webhook struct {
-	secret []byte
+	secret secret
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -61,8 +73,17 @@ func NewWebhook(secretFile string) (*Webhook, error) {
 	if !strings.HasPrefix(s, "whsec_") {
 		return nil, errors.New("stripe: the Stripe webhook secret file does not hold a signing secret (it should start with whsec_)")
 	}
-	return &Webhook{secret: []byte(s)}, nil
+	return &Webhook{secret: newSecret(s)}, nil
 }
+
+// String describes the webhook checker without its secret.
+func (w *Webhook) String() string { return "stripe.Webhook{secret: [redacted]}" }
+
+// GoString is String, so %#v does not show the secret either.
+func (w *Webhook) GoString() string { return w.String() }
+
+// LogValue logs the webhook checker without its secret.
+func (w *Webhook) LogValue() slog.Value { return slog.StringValue(w.String()) }
 
 // ConstructEvent checks the signature on the raw body and returns the event.
 func (w *Webhook) ConstructEvent(payload []byte, sigHeader string) (*Event, error) {
@@ -70,13 +91,15 @@ func (w *Webhook) ConstructEvent(payload []byte, sigHeader string) (*Event, erro
 	if w.Now != nil {
 		now = w.Now()
 	}
-	return ConstructEvent(payload, sigHeader, w.secret, now)
+	return ConstructEvent(payload, sigHeader, []byte(w.secret.reveal()), now)
 }
 
 // ConstructEvent checks a Stripe-Signature header ("t=<unix>,v1=<hex>[,v1=...]")
 // against HMAC-SHA256 of "<t>.<payload>" with the signing secret, in constant
 // time against every v1 value, requires t within WebhookTolerance of now, and
-// parses the event. Errors never hold the secret.
+// parses the event. Errors never hold the secret. An event for another API
+// version comes back with ErrVersionMismatch; every other error returns no
+// event.
 func ConstructEvent(payload []byte, sigHeader string, secret []byte, now time.Time) (*Event, error) {
 	if strings.TrimSpace(sigHeader) == "" {
 		return nil, ErrMissingSignature
@@ -133,6 +156,9 @@ func ConstructEvent(payload []byte, sigHeader string, secret []byte, now time.Ti
 	var ev Event
 	if err := json.Unmarshal(payload, &ev); err != nil || ev.ID == "" || ev.Type == "" || ev.Created <= 0 || len(ev.Data.Object) == 0 {
 		return nil, ErrNotEvent
+	}
+	if ev.APIVersion != APIVersion {
+		return &ev, ErrVersionMismatch
 	}
 	return &ev, nil
 }
