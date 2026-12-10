@@ -62,6 +62,11 @@ type backupEnv struct {
 	gw     backupGateway
 	sched  backup.Schedule
 	now    func() time.Time
+	// held says a gateway request covers this work (the agent runs a
+	// backup request, or the backup before a change of an app): the
+	// gateway then leaves a stopped app's workloads alone, so its
+	// database may be started for a dump or a restore (startStoppedFor).
+	held bool
 }
 
 // newBackupEnv connects to the box's cluster and gateway. Tests replace it.
@@ -341,13 +346,30 @@ func (e *backupEnv) backupNow(ctx context.Context, id string, accept bool, log f
 	backup.Sync(&st, all)
 	failed := 0
 	for _, it := range items {
+		// A stopped app's own database is started for its dump only
+		// (under a request), and stopped again after it.
+		stop, started, err := e.startStoppedFor(ctx, it, "the backup", log)
+		var byHand *errStoppedByHand
+		if errors.As(err, &byHand) {
+			// Not a failed backup: nothing was tried.
+			log("Skipped " + it.Title + ": " + sentence(err))
+			continue
+		}
+		if err != nil {
+			stop()
+			failed++
+			backup.Record(&st, it.ID, backup.Snapshot{}, err, e.now(), accept)
+			log("The backup of " + it.Title + " failed: " + sentence(err))
+			continue
+		}
 		// A backup asked for now is never skipped: Before may only
 		// start a sleeping app first.
-		if e.runner.Before != nil {
+		if e.runner.Before != nil && !started {
 			e.runner.Before(ctx, it, time.Time{})
 		}
 		log("Backing up " + it.Title + "…")
 		snap, err := e.runner.Backup(ctx, it, "manual")
+		stop()
 		if err := backup.Record(&st, it.ID, snap, err, e.now(), accept); err != nil {
 			failed++
 			log("The backup of " + it.Title + " failed: " + sentence(err))
@@ -537,7 +559,7 @@ func (e *backupEnv) restore(ctx context.Context, id, snap string, src backup.Sou
 	e.runner.Log = log
 	// A database dump of a stopped app goes back through its own pod:
 	// started for the restore only, and stopped again after.
-	restop, err := e.startStoppedForRestore(ctx, it, log)
+	restop, _, err := e.startStoppedFor(ctx, it, "the restore", log)
 	if err != nil {
 		return err
 	}

@@ -64,7 +64,7 @@ func (g *Gateway) refreshWakerTable() {
 			continue
 		}
 		for _, h := range a.Hosts {
-			t[strings.ToLower(h)] = wakerEntry{ID: a.ID, Name: a.Name, State: a.State, Asleep: a.Asleep != nil && a.State == "sleeping",
+			t[strings.ToLower(h)] = wakerEntry{ID: a.ID, Name: a.Name, State: a.State, Asleep: a.Asleep != nil && withSleepRecord(a.State),
 				Stopped: a.Stopped != nil && a.State == "stopped"}
 		}
 	}

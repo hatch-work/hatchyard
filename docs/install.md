@@ -603,28 +603,40 @@ log as `apps.restart`, `apps.stop` or `apps.start` with the key's name.
   "This app is stopped. A team admin can start it.", and a visit never starts
   it, unlike a sleeping app. Its data stays, its files are backed up as usual,
   and so is a database on the server's shared database; a database of its own
-  can only be dumped while it runs, so that dump waits until it is started.
+  can only be dumped while it runs: a scheduled backup skips that dump (it is
+  not counted as a failed backup) until the app is started, while "Back up
+  now" from the console, and the backup taken before a remove that deletes
+  its data, start that database for the dump only and stop it again after.
   Its own AI tools answer that it is stopped. A sleeping app may be stopped.
-  Work on a stopped app keeps it stopped: an upgrade, or deploying it again
-  (to apply new domains, say), is refused with `app_stopped` until it is
-  started, because a deploy starts the app and waits for it; a change of its
-  domains is kept and is deployed after the start. A restore of its files
-  leaves it at 0, and a restore of a database of its own starts that database
-  for the restore only and stops it after. It may be removed as it is.
-- **Start** starts a stopped app again. While it starts it reads `sleeping`,
-  and visitors see the same "Starting" page as for a sleeping app. Starting an
-  app that runs does nothing.
+  Work on a stopped app keeps it stopped: an upgrade is refused with
+  `app_stopped` until it is started, because a deploy starts the app and waits
+  for it. A change of its domains is kept, and so is a deploy of the app as it
+  is (refused with `app_stopped`, saying the change is saved): the app's
+  `deploy_pending` is `true`, and the start deploys it by itself once the app
+  runs. A restore of its files leaves it at 0, and a restore from the console
+  of a database of its own starts that database for the restore only and stops
+  it after (unless someone started the app meanwhile). Run by hand on the
+  server, `hatchyard backup restore` and `hatchyard backup now` refuse that
+  database while the app is stopped, and say to use the console or start the
+  app first: nothing tells the gateway to leave the database running for
+  them. It may be removed as it is.
+- **Start** starts a stopped app again. While it starts its state is
+  `starting`, and visitors see the same "Starting" page as for a sleeping app;
+  once everything is ready it is `running`. Starting an app that runs or is
+  starting does nothing. A start is refused (`busy`) while a backup or a
+  request for the app runs, since a restore or a dump may be using its
+  database.
 
 A refusal is a `409` with a `reason` (the client's `Reason`):
 
 | `reason` | When |
 | --- | --- |
-| `not_running` | Stop or restart of an app that is not running (new, installing, failed, stopped). A sleeping app cannot be restarted: it starts fresh on its next visit. |
+| `not_running` | Stop or restart of an app that is not running (new, installing, failed, stopped), and a restart of one that is starting. A sleeping app cannot be restarted: it starts fresh on its next visit. |
 | `block_in_use` | Stop of an app other apps take values from and that run. The answer names them in `used_by` (the client's `UsedBy`); stop those first. |
-| `busy` | Stop or restart while an install, upgrade, remove or backup runs. Try again once it is done. |
+| `busy` | Stop, start or restart while an install, upgrade, remove or backup runs. Try again once it is done. |
 | `cannot_stop` | Stop of an app built from source: its deploy tool keeps it running. |
 | `not_stopped` | Start of an app that is neither stopped nor running (being installed, failed or removed). |
-| `app_stopped` | An upgrade, or any other deploy of the app but a remove, while it is stopped. Start it first. |
+| `app_stopped` | An upgrade, or any other deploy of the app but a remove, while it is stopped. Start it first. A deploy of the app as it is (new domains, say) is kept instead, and the start deploys it. |
 
 ```json
 { "error": "docs is in use by crm, which would stop working. Stop crm first.", "reason": "block_in_use", "used_by": ["crm"] }
@@ -632,6 +644,16 @@ A refusal is a `409` with a `reason` (the client's `Reason`):
 
 On a server reached by its IP address apps cannot be stopped, started or
 restarted this way; the answer says so.
+
+The gateway's rights for this are held by admission policies on the cluster,
+for its own service account only: it may change the replicas of workloads
+only in an app's own namespace (through their scale subresource, which holds
+nothing else); a write of an Argo Rollout must leave the whole object as it
+was apart from `spec.restartAt`; and a write of a Deployment, in any namespace
+(the `kube.deployment_restart` tool restarts building blocks too), must leave
+the whole object as it was apart from the pod template's
+`hatchyard.dev/restartedAt` annotation. Only what the API server itself keeps
+(generation, managed fields, resource version, status) may differ.
 
 ## Remove a tool
 

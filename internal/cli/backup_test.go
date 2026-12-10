@@ -417,3 +417,62 @@ func TestEngineSnapshotAppNotInCatalog(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A stopped app's own database: a dump or a restore run by hand on the box
+// is refused plainly (the gateway would stop the database under it), and
+// a skipped dump is no failed backup. Under a request (the agent's backup
+// request, the backup before a remove) its database is started for the
+// work only, and stopped again after while the app is still stopped.
+func TestStoppedAppOwnDatabaseBackups(t *testing.T) {
+	dir, _, g := withFakeBackups(t)
+	if code, _, errOut := run(t, "backup", "setup", "--config-dir", dir, "--target", writeTarget(t, dir)); code != 0 {
+		t.Fatal(errOut)
+	}
+	if code, out, errOut := run(t, "backup", "now", "--config-dir", dir); code != 0 {
+		t.Fatalf("now: %d %s %s", code, out, errOut)
+	}
+	id := g.apps[0].ID
+	g.apps[0].State = "stopped"
+
+	code, out, errOut := run(t, "backup", "now", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "Skipped db: db is stopped, and the backup of db runs in its own pod") || strings.Contains(out+errOut, "failed") {
+		t.Fatalf("now by hand: %d\n%s\n%s", code, out, errOut)
+	}
+	st, _ := backup.LoadStatus(dir)
+	for _, it := range st.Items {
+		if it.LastError != "" {
+			t.Fatalf("a skipped dump counts as failed: %+v", it)
+		}
+	}
+	a := &agent{dir: dir, out: io.Discard, errOut: io.Discard}
+	snap := ""
+	for _, it := range st.Items {
+		if it.ID == "app:"+id {
+			snap = it.LastSnapshot
+		}
+	}
+	code, out, errOut = run(t, "backup", "restore", "app:"+id, "--snapshot", snap, "--yes", "--config-dir", dir)
+	if code == 0 || !strings.Contains(errOut, "db is stopped") || !strings.Contains(errOut, "from the console") {
+		t.Fatalf("restore by hand: %d\n%s\n%s", code, out, errOut)
+	}
+
+	var buf bytes.Buffer
+	req := gateway.InstallRequest{Kind: "backup", Action: "restore", Bundle: gateway.BackupBundle, Set: map[string]string{"item": "app:" + id, "snapshot": snap}}
+	if err := a.runBackupRequest(context.Background(), IO{Stdout: &buf, Stderr: &buf}, req); err != nil ||
+		!strings.Contains(buf.String(), "starting db for the restore only") || !strings.Contains(buf.String(), "Restored db") || !strings.Contains(buf.String(), "db is stopped again") {
+		t.Fatalf("restore request: %v\n%s", err, buf.String())
+	}
+	buf.Reset()
+	now := gateway.InstallRequest{Kind: "backup", Action: "now", Bundle: gateway.BackupBundle, Set: map[string]string{"item": "app:" + id}}
+	if err := a.runBackupRequest(context.Background(), IO{Stdout: &buf, Stderr: &buf}, now); err != nil ||
+		!strings.Contains(buf.String(), "starting db for the backup only") || !strings.Contains(buf.String(), "Backed up db") {
+		t.Fatalf("backup request: %v\n%s", err, buf.String())
+	}
+
+	var logs []string
+	s := engineSnapshots{dir: dir, log: func(l string) { logs = append(logs, l) }}
+	if taken, err := s.Snapshot(context.Background(), g.apps[0], "pre-remove"); !taken || err != nil ||
+		!strings.Contains(strings.Join(logs, "\n"), "starting db for the backup only") {
+		t.Fatalf("the backup before a purge: %v %v %q", taken, err, logs)
+	}
+}

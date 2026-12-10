@@ -64,7 +64,14 @@ const (
 	// the gateway to it, and Traefik's request counts it reads.
 	gatewayWaker       = "hatchyard-waker"
 	gatewaySleepPolicy = "hatchyard-gateway-sleep"
-	traefikMetricsURL  = "http://traefik-metrics.kube-system.svc:9100/metrics"
+	// gatewayRestartPolicy holds the gateway's write of a Deployment to a
+	// restart (restartPolicyObjects).
+	gatewayRestartPolicy = "hatchyard-gateway-restart"
+	// gatewayRestartAnnotation is the pod template annotation the
+	// gateway's restart of a Deployment sets (tools/kube:
+	// RestartedAtAnnotation and the kube.deployment_restart tool).
+	gatewayRestartAnnotation = "hatchyard.dev/restartedAt"
+	traefikMetricsURL        = "http://traefik-metrics.kube-system.svc:9100/metrics"
 )
 
 // healthPoll is how often WaitHealthy asks the gateway.
@@ -186,6 +193,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			{APIGroups: []string{""}, Resources: []string{"namespaces", "pods"}, Verbs: []string{"get", "list"}},
 			{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}},
 			{APIGroups: []string{"apps"}, Resources: []string{"deployments", "statefulsets"}, Verbs: []string{"get", "list"}},
+			// A restart of a Deployment (kube.deployment_restart, and a
+			// person's restart of an app): the policy hatchyard-gateway-
+			// restart allows a write of the restart annotation only.
 			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"patch"}},
 			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, Verbs: []string{"get", "list"}},
 			// The health check reads the nodes' conditions (memory and
@@ -403,7 +413,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		}
 		// IP mode has no building blocks yet, so no build queue: no build
 		// namespace and no rights there.
-		objs := []any{ns, sa, role, binding, pvc, cm, dep, svc, policy}
+		objs := []any{ns, sa}
+		objs = append(objs, restartPolicyObjects()...) // before the grant it limits
+		objs = append(objs, role, binding, pvc, cm, dep, svc, policy)
 		return append(objs, portsObjects(o.Image, config.BindIP(config.ModeIP, o.IP, o.Listen))...), nil
 	}
 
@@ -447,6 +459,7 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 	sleepObjs := sleepObjects()
 	// The policy goes in before the grants it limits.
 	objs := []any{ns, BuildNamespaceObject(), sa}
+	objs = append(objs, restartPolicyObjects()...)
 	objs = append(objs, sleepObjs[:2]...)
 	objs = append(objs, role, binding)
 	objs = append(objs, sleepObjs[2:]...)
@@ -464,7 +477,10 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 //     made by Hatchyard and labelled with an app's id: never the shared
 //     databases (hatchyard-data), a building block or the cluster's own;
 //   - an Argo Rollout may be written only there too, and only to restart
-//     it (spec.restartAt): its pod template, strategy and replicas stay;
+//     it: the whole object stays as it was apart from spec.restartAt (and
+//     what the API server itself keeps: generation, managedFields,
+//     resourceVersion, status). Its replicas change only through its
+//     scale subresource, whose object holds nothing else;
 //   - an Ingress may be written only as the waker, hatchyard/hatchyard-waker,
 //     whose every route goes to the gateway's own Service.
 func sleepObjects() []any {
@@ -478,10 +494,6 @@ func sleepObjects() []any {
 	}
 	rule := func(group string, ops []admissionv1.OperationType, resources ...string) admissionv1.NamedRuleWithOperations {
 		return ruleAt(group, "v1", ops, resources...)
-	}
-	// same says a field of the Rollout's spec is what it was.
-	same := func(f string) string {
-		return "has(object.spec." + f + ") == has(oldObject.spec." + f + ") && (!has(object.spec." + f + ") || object.spec." + f + " == oldObject.spec." + f + ")"
 	}
 	policy := &admissionv1.ValidatingAdmissionPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicy"},
@@ -513,8 +525,8 @@ func sleepObjects() []any {
 					Message: "The gateway may write only its waker Ingress, and only with routes to itself.",
 				},
 				{
-					Expression: "request.resource.resource != 'rollouts' || (has(request.subResource) && request.subResource != '') || (" +
-						same("template") + " && " + same("strategy") + " && " + same("replicas") + " && " + same("workloadRef") + ")",
+					Expression: "request.resource.resource != 'rollouts' || " + celIsSubresource + " || (" +
+						celSameObject + " && " + celSameExcept("object.spec", "oldObject.spec", "restartAt") + ")",
 					Message: "The gateway may only restart a Rollout, never change what it runs.",
 				},
 			},
@@ -544,6 +556,86 @@ func sleepObjects() []any {
 		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: gatewayName, Namespace: gatewayNamespace}},
 	}
 	return []any{policy, policyBinding, wakerRole, wakerBinding}
+}
+
+// celIsSubresource says a request is for a subresource (scale).
+const celIsSubresource = "(has(request.subResource) && request.subResource != '')"
+
+// celSameObject says a write leaves the object as it was outside its spec
+// (and status, which a write of the object itself cannot change): its
+// kind, and its metadata apart from what the API server keeps.
+var celSameObject = celSameExcept("object", "oldObject", "metadata", "spec", "status") + " && " +
+	celSameExcept("object.metadata", "oldObject.metadata", "generation", "managedFields", "resourceVersion")
+
+// celSameExcept is a CEL expression that says the maps (or objects) a and
+// b hold the same keys with the same values, apart from the keys in skip:
+// a whole comparison, so a field added later is held too.
+func celSameExcept(a, b string, skip ...string) string {
+	in := "false"
+	if len(skip) > 0 {
+		q := make([]string, len(skip))
+		for i, k := range skip {
+			q[i] = "'" + k + "'"
+		}
+		in = "k in [" + strings.Join(q, ", ") + "]"
+	}
+	return "(" + a + ".all(k, " + in + " || (k in " + b + " && " + a + "[k] == " + b + "[k])) && " +
+		b + ".all(k, " + in + " || k in " + a + "))"
+}
+
+// celOrEmpty is p.f, or an empty map when p has no f.
+func celOrEmpty(p, f string) string {
+	return "(has(" + p + "." + f + ") ? " + p + "." + f + " : {})"
+}
+
+// restartPolicyObjects hold the gateway's cluster-wide right to patch a
+// Deployment to a restart: a ValidatingAdmissionPolicy, for requests of
+// the gateway's service account only, that lets a write of a Deployment
+// change its pod template's restart annotation (hatchyard.dev/restartedAt)
+// and nothing else. The kube.deployment_restart tool and a person's
+// restart of an app both write only that annotation; the gateway never
+// writes a Deployment otherwise (a sleep or a stop scales it through its
+// scale subresource, held by hatchyard-gateway-sleep). Nothing else is
+// limited: the agent and ArgoCD deploy under identities of their own.
+// It is installed in IP mode too, where the grant is the same.
+func restartPolicyObjects() []any {
+	sa := "system:serviceaccount:" + gatewayNamespace + ":" + gatewayName
+	fail := admissionv1.Fail
+	tmeta, otmeta := celOrEmpty("object.spec.template", "metadata"), celOrEmpty("oldObject.spec.template", "metadata")
+	policy := &admissionv1.ValidatingAdmissionPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicy"},
+		ObjectMeta: objMeta(gatewayRestartPolicy, ""),
+		Spec: admissionv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: &fail,
+			MatchConstraints: &admissionv1.MatchResources{ResourceRules: []admissionv1.NamedRuleWithOperations{{
+				RuleWithOperations: admissionv1.RuleWithOperations{
+					Operations: []admissionv1.OperationType{admissionv1.Update},
+					Rule:       admissionv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"deployments"}},
+				},
+			}}},
+			MatchConditions: []admissionv1.MatchCondition{{
+				Name:       "is-the-gateway",
+				Expression: "request.userInfo.username == '" + sa + "'",
+			}},
+			Validations: []admissionv1.Validation{{
+				Expression: celIsSubresource + " || (" + celSameObject + " && " +
+					celSameExcept("object.spec", "oldObject.spec", "template") + " && " +
+					celSameExcept("object.spec.template", "oldObject.spec.template", "metadata") + " && " +
+					celSameExcept(tmeta, otmeta, "annotations") + " && " +
+					celSameExcept(celOrEmpty(tmeta, "annotations"), celOrEmpty(otmeta, "annotations"), gatewayRestartAnnotation) + ")",
+				Message: "The gateway may only restart a Deployment, never change what it runs.",
+			}},
+		},
+	}
+	binding := &admissionv1.ValidatingAdmissionPolicyBinding{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicyBinding"},
+		ObjectMeta: objMeta(gatewayRestartPolicy, ""),
+		Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName:        gatewayRestartPolicy,
+			ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
+		},
+	}
+	return []any{policy, binding}
 }
 
 // marshalDocs writes objs as one multi-document YAML stream.

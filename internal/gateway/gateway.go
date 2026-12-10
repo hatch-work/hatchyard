@@ -104,6 +104,11 @@ type Gateway struct {
 	recipeFS fs.FS
 	recipes  map[string]*recipes.Recipe
 	appsMu   sync.Mutex // one app create at a time, for the cap
+	// ctlMu makes a stop, a start or a restart of an app (appctl.go) and
+	// the queueing of a request (queueInstall) one at a time: a request
+	// never slips in between a stop's check that nothing runs and the
+	// stop itself. Taken before sleep.mu, and after appsMu.
+	ctlMu sync.Mutex
 	// hostsInUse reads the cluster's Ingress hosts (SetHostsInUse), or nil.
 	hostsInUse atomic.Pointer[hostLister]
 	// room reads the server's room for new apps (SetRoomCluster), or nil.

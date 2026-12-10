@@ -275,13 +275,33 @@ func TestStoppedAppElsewhere(t *testing.T) {
 		t.Fatalf("a stopped app's tool: %v", err)
 	}
 
-	for _, action := range []string{"add", "upgrade"} {
-		if code, m, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": action, "app": h.id}); code != http.StatusConflict || m["reason"] != ReasonAppStopped || !strings.Contains(raw, "Start it first") {
-			t.Fatalf("%s of a stopped app: %d %s", action, code, raw)
-		}
+	if code, m, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "add", "app": h.id}); code != http.StatusConflict || m["reason"] != ReasonAppStopped || !strings.Contains(raw, "Start it first") {
+		t.Fatalf("add of a stopped app: %d %s", code, raw)
+	}
+	if a := h.app(t); a.DeployPending {
+		t.Fatal("a refused add left a deploy pending")
+	}
+	// A deploy of the app as it is waits for the start instead.
+	if code, m, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "upgrade", "app": h.id}); code != http.StatusConflict || m["reason"] != ReasonAppStopped || !strings.Contains(raw, "deployed when it is started") {
+		t.Fatalf("deploy of a stopped app: %d %s", code, raw)
+	}
+	if a := h.app(t); !a.DeployPending || a.Stopped.DeployBy != "ops" {
+		t.Fatalf("the refused deploy was not kept for the start: %+v", a.Stopped)
 	}
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "remove", "app": h.id}); code >= 300 {
 		t.Fatalf("remove: %d %s", code, raw)
+	}
+	// While the remove runs, its backup may start the app's database for
+	// a dump: the sleeper leaves the workloads alone, and a start waits.
+	if err := h.cluster.Scale(ctx, "app-chat", h.id, "StatefulSet", "chat-d-cache", 1); err != nil {
+		t.Fatal(err)
+	}
+	h.g.SleepTick(ctx)
+	if got := h.cluster.replicas("app-chat"); !slices.Equal(got, []int32{0, 1}) {
+		t.Fatalf("the sleeper stopped a remove's dump: %v", got)
+	}
+	if code, m, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusConflict || m["reason"] != ReasonBusy {
+		t.Fatalf("start during a remove: %d %s", code, raw)
 	}
 	h.report(t, h.id, "removing")
 	if a := h.app(t); a.Stopped != nil || a.State != "removing" {
@@ -393,9 +413,11 @@ func TestAppControlTools(t *testing.T) {
 
 // Installer work on a stopped app keeps it stopped at 0: an upgrade (its
 // deploy would start the app and wait for it) is refused with
-// app_stopped; a domain change is kept and refused only when it is
-// deployed; while a restore runs, the gateway leaves the workloads it
-// started alone, and puts them back to 0 after.
+// app_stopped; a domain change is kept, and deployed by the start; while
+// a restore runs, the gateway leaves the workloads it started alone, puts
+// them back to 0 after, and refuses a start meanwhile. The start goes
+// through "starting" (the usual starting page) to running, then queues the
+// deploy of the domain change.
 func TestStoppedAppInstallerWork(t *testing.T) {
 	h := newSleepHarness(t)
 	ctx := context.Background()
@@ -414,11 +436,14 @@ func TestStoppedAppInstallerWork(t *testing.T) {
 	if code != http.StatusOK || m["state"] != "stopped" {
 		t.Fatalf("domains: %d %s", code, raw)
 	}
-	if code, m, _ := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "add", "app": h.id}); code != http.StatusConflict || m["reason"] != ReasonAppStopped {
-		t.Fatalf("deploy of the domains: %d %v", code, m)
+	if m["deploy_pending"] != true {
+		t.Fatalf("the domain change does not wait for the start: %s", raw)
 	}
-	if a := h.app(t); a.State != "stopped" || !slices.Equal(h.cluster.replicas("app-chat"), []int32{0, 0}) {
-		t.Fatalf("after the domain change: %s %v", a.State, h.cluster.replicas("app-chat"))
+	if code, m, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "upgrade", "app": h.id}); code != http.StatusConflict || m["reason"] != ReasonAppStopped || !strings.Contains(raw, "deployed when it is started") {
+		t.Fatalf("deploy of the domains: %d %s", code, raw)
+	}
+	if a := h.app(t); a.State != "stopped" || !a.DeployPending || !slices.Equal(h.cluster.replicas("app-chat"), []int32{0, 0}) {
+		t.Fatalf("after the domain change: %s %v %v", a.State, a.DeployPending, h.cluster.replicas("app-chat"))
 	}
 
 	// Restore: the agent starts the app's database for it.
@@ -438,6 +463,9 @@ func TestStoppedAppInstallerWork(t *testing.T) {
 	if a := h.app(t); a.State != "stopped" {
 		t.Fatalf("during the restore: %s", a.State)
 	}
+	if code, m, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusConflict || m["reason"] != ReasonBusy {
+		t.Fatalf("start during a restore: %d %s", code, raw)
+	}
 	if r, ok, err := h.g.NextInstall(ctx, "hatchyard-agent", 0); err != nil || !ok || r.ID != reqID {
 		t.Fatalf("hand out: %v %v %v", r.ID, ok, err)
 	}
@@ -447,5 +475,100 @@ func TestStoppedAppInstallerWork(t *testing.T) {
 	h.g.SleepTick(ctx)
 	if got := h.cluster.replicas("app-chat"); !slices.Equal(got, []int32{0, 0}) {
 		t.Fatalf("after the restore: %v", got)
+	}
+
+	// Start: "starting" until its workloads are ready.
+	if code, _, raw := h.do(t, h.operator, "PUT", "/api/apps/"+h.id+"/secrets/openai.key", map[string]string{"value": openAIValue}); code != http.StatusNoContent {
+		t.Fatalf("credential: %d %s", code, raw)
+	}
+	if code, _, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusNoContent {
+		t.Fatalf("start: %d %s", code, raw)
+	}
+	a := h.app(t)
+	if a.State != "starting" || a.Asleep == nil || a.Asleep.DeployAfter != "ops" || !a.DeployPending || a.Stopped != nil {
+		t.Fatalf("after start: %s %+v", a.State, a.Asleep)
+	}
+	resp, body := h.visit(t, "GET", "chat.example.com", "text/html")
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" || !strings.Contains(body, "Starting chat") {
+		t.Fatalf("visit while starting: %d %s", resp.StatusCode, body)
+	}
+	for _, verb := range []string{"restart"} {
+		if code, m, raw := h.control(t, h.operator, h.id, verb); code != http.StatusConflict || m["reason"] != ReasonNotRunning || !strings.Contains(raw, "starting") {
+			t.Fatalf("%s while starting: %d %s", verb, code, raw)
+		}
+	}
+	if code, _, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusNoContent {
+		t.Fatalf("second start: %d %s", code, raw)
+	}
+	h.g.SleepTick(ctx)
+	if a := h.app(t); a.State != "starting" {
+		t.Fatalf("the sleeper changed a starting app: %s", a.State)
+	}
+	if got := h.cluster.replicas("app-chat"); !slices.Equal(got, []int32{1, 1}) {
+		t.Fatalf("workloads while starting: %v", got)
+	}
+	h.cluster.setReady("app-chat")
+	a = h.waitState(t, "running")
+	if a.Asleep != nil || a.DeployPending {
+		t.Fatalf("running: %+v %v", a.Asleep, a.DeployPending)
+	}
+	// The domain change saved while it was stopped is deployed now.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		list, err := h.g.ListInstalls(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(list, func(r InstallRequest) bool { return r.Kind == "recipe" && r.App == h.id && r.Action == "upgrade" })
+		if i >= 0 {
+			if r := list[i]; r.KeyName != "ops" || r.State != "pending" || !strings.Contains(r.RequestedBy, "saved while it was stopped") {
+				t.Fatalf("the deploy after the start: %+v", r)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no deploy after the start: %+v", list)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A start with nothing saved meanwhile queues nothing; a stop while an app
+// is starting keeps the change that waits for it.
+func TestStartDeploysOnlyWhatWaits(t *testing.T) {
+	h := newSleepHarness(t)
+	ctx := context.Background()
+	if code, _, raw := h.control(t, h.operator, h.id, "stop"); code != http.StatusNoContent {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	h.cluster.autoReady = true
+	if code, _, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusNoContent {
+		t.Fatalf("start: %d %s", code, raw)
+	}
+	h.waitState(t, "running")
+	time.Sleep(50 * time.Millisecond)
+	if list, _ := h.g.ListInstalls(ctx, 10); slices.ContainsFunc(list, func(r InstallRequest) bool { return r.App == h.id }) {
+		t.Fatalf("a start with nothing saved queued %+v", list)
+	}
+
+	h.cluster.autoReady = false
+	if code, _, raw := h.control(t, h.operator, h.id, "stop"); code != http.StatusNoContent {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	if code, _, raw := h.do(t, h.operator, "PUT", "/api/apps/"+h.id+"/extra-hosts", map[string]any{"extra_hosts": []string{"chat.acme.org"}}); code != http.StatusOK {
+		t.Fatalf("domains: %d %s", code, raw)
+	}
+	if code, _, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusNoContent {
+		t.Fatalf("start: %d %s", code, raw)
+	}
+	if code, _, raw := h.control(t, h.operator, h.id, "stop"); code != http.StatusNoContent {
+		t.Fatalf("stop while starting: %d %s", code, raw)
+	}
+	a := h.app(t)
+	if a.State != "stopped" || a.Stopped == nil || a.Stopped.DeployBy != "ops" || a.Stopped.Replicas["Deployment/chat"] != 1 {
+		t.Fatalf("stopped while starting: %s %+v", a.State, a.Stopped)
+	}
+	if got := h.cluster.replicas("app-chat"); !slices.Equal(got, []int32{0, 0}) {
+		t.Fatalf("workloads: %v", got)
 	}
 }

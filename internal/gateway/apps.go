@@ -287,7 +287,8 @@ func checkExtraHosts(hosts []string, platform, self string, others []App) ([]str
 }
 
 // SetAppExtraHosts replaces the domains of an app's own. Nothing changes on
-// the box until a recipe request deploys the app again.
+// the box until a recipe request deploys the app again; for a stopped app
+// its start queues that deploy (appctl.go).
 func (g *Gateway) SetAppExtraHosts(ctx context.Context, keyName, id string, hosts []string) (App, error) {
 	if !appIDRe.MatchString(id) {
 		return App{}, refuse(http.StatusNotFound, "there is no app %s", id)
@@ -306,6 +307,10 @@ func (g *Gateway) SetAppExtraHosts(ctx context.Context, keyName, id string, host
 	a, err := g.store.UpdateApp(id, func(a *App) error {
 		if a.State == "removing" {
 			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		if a.Stopped != nil && !slices.Equal(a.ExtraHosts, extra) {
+			// Deployed by the start (appctl.go).
+			a.Stopped.DeployBy = keyName
 		}
 		a.ExtraHosts = extra
 		a.UpdatedAt = now
@@ -767,8 +772,9 @@ func (g *Gateway) apiAgentKeyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // queueRecipe validates a {kind: recipe} request and fills in what comes
-// from the app record.
-func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
+// from the app record. to is the newer revision of an upgrade (UpgradeApp),
+// nil for a deploy of the app as it is. Holds ctlMu.
+func (g *Gateway) queueRecipe(keyName string, in InstallInput, to *AppRevision, r *InstallRequest) error {
 	if in.Bundle != "" {
 		return refuse(http.StatusBadRequest, "a recipe request names an app, not a building block")
 	}
@@ -800,7 +806,12 @@ func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 		}
 		if a.State == "stopped" {
 			// A deploy sets the workloads' replicas and waits for them
-			// to be ready: it would start the app behind the stop.
+			// to be ready: it would start the app behind the stop. A
+			// deploy of the app as it is (its domains changed) waits for
+			// the start instead, which queues it (appctl.go).
+			if in.Action == "upgrade" && to == nil && g.markDeployPending(a.ID, keyName) {
+				return refuseFor(ReasonAppStopped, http.StatusConflict, "%s is stopped. The change is saved and is deployed when it is started.", a.Name)
+			}
 			return refuseFor(ReasonAppStopped, http.StatusConflict, "%s is stopped. Start it first, then try again.", a.Name)
 		}
 		if in.Action == "add" {

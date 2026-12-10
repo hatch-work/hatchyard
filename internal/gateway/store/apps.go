@@ -77,6 +77,7 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 		}
 		a.StoppedAt = a.Stopped.Since
 	}
+	a.DeployPending = deployPending(a)
 	if lastReq != "" {
 		a.LastRequest, _ = time.Parse(timeLayout, lastReq)
 	}
@@ -201,6 +202,11 @@ func asleepJSON(s *model.AppAsleep) string {
 
 // stoppedJSON is the stop record as stored: an empty string unless a
 // person stopped the app.
+// deployPending says a change waits for a stopped app's start.
+func deployPending(a model.App) bool {
+	return (a.Stopped != nil && a.Stopped.DeployBy != "") || (a.Asleep != nil && a.Asleep.DeployAfter != "")
+}
+
 func stoppedJSON(s *model.AppStopped) string {
 	if s == nil {
 		return ""
@@ -264,6 +270,7 @@ func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, 
 	if a.Stopped != nil {
 		a.StoppedAt = a.Stopped.Since
 	}
+	a.DeployPending = deployPending(a)
 	err = s.fillFacts(&a)
 	return a, err
 }

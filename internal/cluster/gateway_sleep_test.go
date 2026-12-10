@@ -198,6 +198,11 @@ func evalSleep(t *testing.T, cond plugincel.ConditionEvaluator, s sleepSample) [
 
 // rolloutObj is an Argo Rollout as the API server sees it, changed by mod.
 func rolloutObj(namespace string, mod func(spec map[string]any)) *unstructured.Unstructured {
+	return rolloutObjMeta(namespace, mod, nil)
+}
+
+// rolloutObjMeta is rolloutObj with its metadata changed by meta too.
+func rolloutObjMeta(namespace string, mod func(spec map[string]any), meta func(m map[string]any)) *unstructured.Unstructured {
 	spec := map[string]any{
 		"replicas": int64(1),
 		"selector": map[string]any{"matchLabels": map[string]any{"app": "chat"}},
@@ -210,10 +215,15 @@ func rolloutObj(namespace string, mod func(spec map[string]any)) *unstructured.U
 	if mod != nil {
 		mod(spec)
 	}
+	m := map[string]any{"name": "chat", "namespace": namespace, "labels": map[string]any{"app": "chat"}, "resourceVersion": "7", "generation": int64(3)}
+	if meta != nil {
+		meta(m)
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
-		"metadata": map[string]any{"name": "chat", "namespace": namespace},
+		"metadata": m,
 		"spec":     spec,
+		"status":   map[string]any{"phase": "Healthy"},
 	}}
 }
 
@@ -253,6 +263,30 @@ func TestGatewaySleepPolicyRollouts(t *testing.T) {
 		{name: "point a rollout at another workload", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObj("app-chat", func(s map[string]any) {
 			s["workloadRef"] = map[string]any{"kind": "Deployment", "name": "other"}
 		})},
+		// The whole object is held, not a list of fields.
+		{name: "pause a rollout", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObj("app-chat", func(s map[string]any) { s["paused"] = true })},
+		{name: "change a rollout's selector", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObj("app-chat", func(s map[string]any) {
+			s["selector"] = map[string]any{"matchLabels": map[string]any{"app": "other"}}
+		})},
+		{name: "change a rollout's min ready seconds", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObj("app-chat", func(s map[string]any) { s["minReadySeconds"] = int64(30) })},
+		{name: "drop a rollout's strategy", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObj("app-chat", func(s map[string]any) { delete(s, "strategy") })},
+		{name: "relabel a rollout", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObjMeta("app-chat", restart, func(m map[string]any) {
+			m["labels"] = map[string]any{"app": "other"}
+		})},
+		{name: "annotate a rollout", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObjMeta("app-chat", restart, func(m map[string]any) {
+			m["annotations"] = map[string]any{"x": "y"}
+		})},
+		{name: "give a rollout a finalizer", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObjMeta("app-chat", restart, func(m map[string]any) {
+			m["finalizers"] = []any{"example.com/hold"}
+		})},
+		{name: "give a rollout an owner", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObjMeta("app-chat", restart, func(m map[string]any) {
+			m["ownerReferences"] = []any{map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "x", "uid": "1"}}
+		})},
+		{name: "restart a rollout the server bumps", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", nil), obj: rolloutObjMeta("app-chat", restart, func(m map[string]any) {
+			m["generation"], m["resourceVersion"] = int64(4), "8"
+			m["managedFields"] = []any{map[string]any{"manager": "hatchyard-gateway", "operation": "Update"}}
+		}), allowed: true},
+		{name: "restart a rollout again", namespace: "app-chat", labels: app, old: rolloutObj("app-chat", restart), obj: rolloutObj("app-chat", func(s map[string]any) { s["restartAt"] = "2026-12-10T11:00:00Z" }), allowed: true},
 	} {
 		kind := gvk
 		if tc.sub == "scale" {
@@ -293,5 +327,129 @@ func TestGatewaySleepPolicyRollouts(t *testing.T) {
 	}
 	if !found {
 		t.Error("the policy does not match Rollouts")
+	}
+}
+
+// deploymentObj is a Deployment, changed by mod.
+func deploymentObj(namespace string, mod func(*appsv1.Deployment)) *appsv1.Deployment {
+	d := &appsv1.Deployment{
+		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: namespace, Labels: map[string]string{"app": "web"}, ResourceVersion: "7", Generation: 3,
+			Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"}},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr(int32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "example.com/web:1"}}},
+			},
+		},
+	}
+	if mod != nil {
+		mod(d)
+	}
+	return d
+}
+
+// The gateway's cluster-wide right to patch a Deployment is held to a
+// restart: the restart annotation of its pod template, in any namespace
+// (kube.deployment_restart works everywhere), and nothing else.
+func TestGatewayRestartPolicyDeployments(t *testing.T) {
+	for _, o := range []GatewayOpts{testGatewayOpts(), func() GatewayOpts {
+		o := testGatewayOpts()
+		o.Domain, o.IP = "", "192.0.2.10"
+		return o
+	}()} {
+		_, order := gatewayDocs(t, o)
+		if slices.Index(order, "ValidatingAdmissionPolicyBinding/hatchyard-gateway-restart") > slices.Index(order, "ClusterRole/hatchyard-gateway") ||
+			!slices.Contains(order, "ValidatingAdmissionPolicy/hatchyard-gateway-restart") {
+			t.Fatalf("the restart policy is missing or after the grant (ip %q): %v", o.IP, order)
+		}
+	}
+	docs, _ := gatewayDocs(t, testGatewayOpts())
+	var vap admissionregistrationv1.ValidatingAdmissionPolicy
+	decodeDoc(t, docs, "ValidatingAdmissionPolicy/hatchyard-gateway-restart", &vap)
+	compile(t, &vap, environment.MustBaseEnvSet(version.MajorMinor(1, 29)), environment.NewExpressions)
+	match, valid := compile(t, &vap, environment.MustBaseEnvSet(environment.DefaultCompatibilityVersion()), environment.StoredExpressions)
+	if t.Failed() {
+		t.FailNow()
+	}
+	restart := func(d *appsv1.Deployment) {
+		d.Spec.Template.Annotations = map[string]string{"hatchyard.dev/restartedAt": "2026-12-10T10:00:00Z"}
+	}
+	both := func(fs ...func(*appsv1.Deployment)) func(*appsv1.Deployment) {
+		return func(d *appsv1.Deployment) {
+			for _, f := range fs {
+				f(d)
+			}
+		}
+	}
+	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	gvk := schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
+	for _, tc := range []struct {
+		name      string
+		namespace string
+		old, obj  runtime.Object
+		allowed   bool
+	}{
+		{name: "restart an app's deployment", namespace: "app-chat", old: deploymentObj("app-chat", nil), obj: deploymentObj("app-chat", restart), allowed: true},
+		{name: "restart a building block", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", restart), allowed: true},
+		{name: "restart again", namespace: "gitea", old: deploymentObj("gitea", restart), obj: deploymentObj("gitea", func(d *appsv1.Deployment) {
+			d.Spec.Template.Annotations = map[string]string{"hatchyard.dev/restartedAt": "2026-12-10T11:00:00Z"}
+		}), allowed: true},
+		{name: "a restart the server bumps", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", both(restart, func(d *appsv1.Deployment) {
+			d.Generation, d.ResourceVersion = 4, "8"
+			d.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "hatchyard-gateway", Operation: metav1.ManagedFieldsOperationUpdate}}
+		})), allowed: true},
+		{name: "change the image", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", both(restart, func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[0].Image = "example.com/other:1"
+		}))},
+		{name: "scale through the spec", namespace: "app-chat", old: deploymentObj("app-chat", nil), obj: deploymentObj("app-chat", func(d *appsv1.Deployment) { d.Spec.Replicas = ptr(int32(5)) })},
+		{name: "pause it", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", func(d *appsv1.Deployment) { d.Spec.Paused = true })},
+		{name: "another template annotation", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", func(d *appsv1.Deployment) {
+			d.Spec.Template.Annotations = map[string]string{"hatchyard.dev/restartedAt": "x", "other": "y"}
+		})},
+		{name: "a template label", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", both(restart, func(d *appsv1.Deployment) {
+			d.Spec.Template.Labels["extra"] = "y"
+		}))},
+		{name: "drop the restart annotation's neighbour", namespace: "gitea", old: deploymentObj("gitea", func(d *appsv1.Deployment) {
+			d.Spec.Template.Annotations = map[string]string{"keep": "me"}
+		}), obj: deploymentObj("gitea", restart)},
+		{name: "relabel the deployment", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", both(restart, func(d *appsv1.Deployment) { d.Labels["app"] = "other" }))},
+		{name: "annotate the deployment", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", both(restart, func(d *appsv1.Deployment) {
+			d.Annotations["x"] = "y"
+		}))},
+		{name: "give it a finalizer", namespace: "gitea", old: deploymentObj("gitea", nil), obj: deploymentObj("gitea", func(d *appsv1.Deployment) { d.Finalizers = []string{"example.com/hold"} })},
+	} {
+		attr := admission.NewAttributesRecord(tc.obj, tc.old, gvk, tc.namespace, "web", gvr, "", admission.Update, nil, false, &user.DefaultInfo{Name: gatewaySAUser})
+		va := &admission.VersionedAttributes{Attributes: attr, VersionedKind: gvk, VersionedObject: admission.NewLazyObject(tc.obj), VersionedOldObject: admission.NewLazyObject(tc.old)}
+		req := plugincel.CreateAdmissionRequest(attr, metav1.GroupVersionResource(gvr), metav1.GroupVersionKind(gvk))
+		eval := func(cond plugincel.ConditionEvaluator) []bool {
+			results, _, err := cond.ForInput(context.Background(), va, req, plugincel.OptionalVariableBindings{}, ns(tc.namespace, nil), celconfig.RuntimeCELCostBudget)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			out := make([]bool, len(results))
+			for i, r := range results {
+				if r.Error != nil {
+					t.Fatalf("%s: %q failed: %v", tc.name, r.ExpressionAccessor.GetExpression(), r.Error)
+				}
+				out[i], _ = r.EvalResult.Value().(bool)
+			}
+			return out
+		}
+		if m := eval(match); len(m) != 1 || !m[0] {
+			t.Errorf("%s: the policy does not apply to the gateway", tc.name)
+			continue
+		}
+		if ok := !slices.Contains(eval(valid), false); ok != tc.allowed {
+			t.Errorf("%s: allowed = %v, want %v", tc.name, ok, tc.allowed)
+		}
+	}
+	// Only the Deployment itself is matched: its scale subresource is the
+	// sleep policy's.
+	rules := vap.Spec.MatchConstraints.ResourceRules
+	if len(rules) != 1 || !slices.Equal(rules[0].Resources, []string{"deployments"}) || !slices.Equal(rules[0].APIGroups, []string{"apps"}) {
+		t.Fatalf("rules %+v", rules)
 	}
 }

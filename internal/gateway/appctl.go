@@ -17,11 +17,23 @@ package gateway
 //     page that says it is stopped. The sleeper and the health check leave
 //     it alone, its tools answer that it is stopped, its room on the server
 //     stays counted (room.go) so a start always fits, and its backups go
-//     on (the agent skips only a database dump that needs its pod).
+//     on (a scheduled round skips a database dump that needs its pod; a
+//     backup request, a restore and the backup before a remove start that
+//     database for the work only: the sleeper leaves the app's workloads
+//     alone while such a request runs).
 //   - Start brings a stopped app back the way a visit wakes a sleeping
-//     one: the record goes to sleeping in the waking phase, its workloads
-//     go back to their replicas, and once every one is ready it runs again
-//     and the waker lets go of its addresses.
+//     one: the record goes to starting (with a sleep record in the waking
+//     phase), its workloads go back to their replicas, and once every one
+//     is ready it runs again and the waker lets go of its addresses.
+//     Meanwhile a visitor gets the usual starting page. A change saved
+//     while it was stopped (its domains, or a deploy refused with
+//     app_stopped) is deployed then: the gateway queues that deploy.
+//
+// A stop, a start and a restart are refused while a request works on the
+// app or a backup runs (busy): a restore or a dump may have started a
+// stopped app's database for itself. A stop and the queueing of a request
+// take the same lock (ctlMu), so neither slips in between the other's
+// check and its change.
 //
 // A sleeping app may be stopped (it becomes stopped) but not restarted:
 // it starts fresh on its next visit anyway. Stopping an app other running
@@ -62,14 +74,15 @@ const (
 // Stopped app wording, kept here so the waker, the tools and the tests
 // say the same thing.
 const (
-	stoppedMessage = "Stopped. Start it to bring it back."
+	stoppedMessage  = "Stopped. Start it to bring it back."
+	startingMessage = "Starting."
 	// StoppedPageText is what a visitor of a stopped app reads.
 	StoppedPageText = "This app is stopped. A team admin can start it."
 )
 
 // usingStates are the states of an app that runs, or is about to: an app
 // in one of them that takes a value from another app uses it.
-var usingStates = map[string]bool{"installing": true, "running": true, "needs-setup": true, "sleeping": true}
+var usingStates = map[string]bool{"installing": true, "running": true, "needs-setup": true, "sleeping": true, "starting": true}
 
 // appControlOff refuses an app control when the gateway cannot change the
 // cluster's workloads (the sleep machinery is off).
@@ -147,7 +160,11 @@ func (g *Gateway) restartApp(ctx context.Context, a App) error {
 	if err := g.appControlOff("Restarting"); err != nil {
 		return err
 	}
+	g.ctlMu.Lock()
+	defer g.ctlMu.Unlock()
 	switch {
+	case a.State == "starting":
+		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is starting, so there is nothing to restart yet.", a.Name)
 	case a.State == "sleeping":
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is asleep, so there is nothing to restart: it starts fresh on its next visit.", a.Name)
 	case a.State == "stopped":
@@ -206,10 +223,14 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 	if err := g.appControlOff("Stopping"); err != nil {
 		return err
 	}
+	// The busy check below and the stop are one step against a request
+	// being queued (queueInstall holds the same lock).
+	g.ctlMu.Lock()
+	defer g.ctlMu.Unlock()
 	switch {
 	case a.State == "stopped":
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is already stopped.", a.Name)
-	case a.State != "running" && a.State != "sleeping":
+	case a.State != "running" && a.State != "sleeping" && a.State != "starting":
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is %s, not running, so there is nothing to stop.", a.Name, a.State)
 	case a.Template != "":
 		return refuseFor(ReasonCannotStop, http.StatusConflict, "%s is built from source, and such apps are kept running by their deploy tool, so it cannot be stopped. Remove it if you no longer need it.", a.Name)
@@ -235,14 +256,14 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 	}
 	now := g.now().UTC()
 	a, err = g.store.UpdateApp(a.ID, func(x *App) error {
-		if x.Stopped != nil || (x.State != "running" && x.State != "sleeping") {
+		if x.Stopped != nil || (x.State != "running" && !withSleepRecord(x.State)) {
 			return errSleepSkip
 		}
 		replicas := map[string]int32{}
 		for _, w := range ws {
 			n := w.Replicas
-			// A sleeping (or waking) app's workloads are at 0 now: its
-			// sleep record knows what they ran with.
+			// A sleeping (or waking, or starting) app's workloads may be
+			// at 0 now: its sleep record knows what they ran with.
 			if x.Asleep != nil {
 				if r, ok := x.Asleep.Replicas[w.Key()]; ok && r > n {
 					n = r
@@ -252,6 +273,11 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 		}
 		x.State, x.Message = "stopped", stoppedMessage
 		x.Stopped = &AppStopped{Since: now, By: keyName, Replicas: replicas}
+		if x.Asleep != nil {
+			// Stopped again while it was starting: the change it was to
+			// deploy still waits.
+			x.Stopped.DeployBy = x.Asleep.DeployAfter
+		}
 		x.Asleep = nil
 		x.UpdatedAt = now
 		return nil
@@ -293,7 +319,7 @@ func andList(names []string) string {
 }
 
 // StartApp starts a stopped app again. It is a no-op for an app that runs
-// (or sleeps, or waits for its setup).
+// (or sleeps, or starts already, or waits for its setup).
 func (g *Gateway) StartApp(ctx context.Context, keyName, id string) error {
 	a, err := g.GetApp(ctx, id)
 	if err != nil {
@@ -312,12 +338,20 @@ func (g *Gateway) StartApp(ctx context.Context, keyName, id string) error {
 // startApp reports whether it started the app.
 func (g *Gateway) startApp(ctx context.Context, a App) (bool, error) {
 	switch {
-	case a.State == "running" || a.State == "sleeping" || a.State == "needs-setup":
+	case a.State == "running" || a.State == "sleeping" || a.State == "starting" || a.State == "needs-setup":
 		return false, nil
 	case a.State != "stopped" || a.Stopped == nil:
 		return false, refuseFor(ReasonNotStopped, http.StatusConflict, "%s is %s, not stopped, so there is nothing to start.", a.Name, a.State)
 	}
 	if err := g.appControlOff("Starting"); err != nil {
+		return false, err
+	}
+	g.ctlMu.Lock()
+	defer g.ctlMu.Unlock()
+	// A restore or a dump may have started the app's database for itself
+	// (cli/agent_sleep.go), and stops it again when it is done: a start
+	// now would race it.
+	if err := g.appBusy(a, "Start"); err != nil {
 		return false, err
 	}
 	s := &g.sleep
@@ -330,11 +364,12 @@ func (g *Gateway) startApp(ctx context.Context, a App) (bool, error) {
 		}
 		// Started the way a visit wakes a sleeping app: the wake watch
 		// takes it to running once every workload is ready.
-		x.Asleep = &AppAsleep{Phase: phaseWaking, Since: now, WakeStarted: now, Replicas: maps.Clone(x.Stopped.Replicas)}
+		x.Asleep = &AppAsleep{Phase: phaseWaking, Since: now, WakeStarted: now, Replicas: maps.Clone(x.Stopped.Replicas),
+			DeployAfter: x.Stopped.DeployBy}
 		if x.Asleep.Replicas == nil {
 			x.Asleep.Replicas = map[string]int32{}
 		}
-		x.State, x.Message, x.Stopped = "sleeping", "Starting again.", nil
+		x.State, x.Message, x.Stopped = "starting", startingMessage, nil
 		x.LastRequest = now
 		x.UpdatedAt = now
 		return nil
@@ -350,6 +385,37 @@ func (g *Gateway) startApp(ctx context.Context, a App) (bool, error) {
 	g.watchWakeLocked(a.ID)
 	g.refreshWakerTable()
 	return true, nil
+}
+
+// markDeployPending records that a deploy of a stopped app waits for its
+// start, asked for by keyName. It reports whether the app is still
+// stopped. Holds ctlMu (queueRecipe).
+func (g *Gateway) markDeployPending(id, keyName string) bool {
+	_, err := g.store.UpdateApp(id, func(x *App) error {
+		if x.Stopped == nil {
+			return errSleepSkip
+		}
+		if x.Stopped.DeployBy == "" {
+			x.Stopped.DeployBy = keyName
+		}
+		return nil
+	})
+	return err == nil
+}
+
+// deployAfterStart queues the deploy of a change saved while the app was
+// stopped, once its start brought it back, as the key that asked for the
+// change. A failure is logged and audited: the change is saved, and any
+// later deploy (an upgrade) applies it.
+func (g *Gateway) deployAfterStart(ctx context.Context, a App, keyName string) {
+	_, err := g.queueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID,
+		RequestedBy: "the start of " + a.Name + ", for a change saved while it was stopped"}, nil)
+	if err != nil {
+		g.audit(ctx, keyName, "apps.start", fmt.Sprintf(`{"app":%q,"name":%q,"deploy":true}`, a.ID, a.Name), StatusRefused, err.Error())
+		g.appLog(g.sleepLog(), "start", a).WarnContext(ctx, "start: the app runs again, but the deploy of the change saved while it was stopped could not be queued; upgrade it to apply that change", "err", err.Error())
+		return
+	}
+	g.appLog(g.sleepLog(), "start", a).InfoContext(ctx, "start: queued the deploy of a change saved while the app was stopped")
 }
 
 func (g *Gateway) apiRestartApp(w http.ResponseWriter, r *http.Request) {

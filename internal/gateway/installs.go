@@ -233,6 +233,10 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	default:
 		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade or remove")
 	}
+	// One at a time with a stop (appctl.go): the app's state read by
+	// queueRecipe and the request stored below are one step.
+	g.ctlMu.Lock()
+	defer g.ctlMu.Unlock()
 	var recipeReq InstallRequest
 	switch in.Kind {
 	case "", "bundle":
@@ -246,7 +250,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		if in.Template != nil {
 			return InstallRequest{}, refuse(http.StatusBadRequest, "a recipe request carries no template work")
 		}
-		if err := g.queueRecipe(in, &recipeReq); err != nil {
+		if err := g.queueRecipe(keyName, in, to, &recipeReq); err != nil {
 			return InstallRequest{}, err
 		}
 	case "template":

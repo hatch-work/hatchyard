@@ -118,6 +118,7 @@ func (a *agent) runBackupRequest(ctx context.Context, io IO, req gateway.Install
 	if err != nil {
 		return err
 	}
+	env.held = true // the gateway leaves a stopped app alone meanwhile
 	if req.Action == "restore" {
 		// A database is put back through the running database.
 		env.wakeItemApp(ctx, req.Set["item"], log)
@@ -157,9 +158,20 @@ func (s engineSnapshots) Snapshot(ctx context.Context, app gateway.App, reason s
 		return false, err
 	}
 	st, _ := backup.LoadStatus(s.dir)
+	// The engine runs a request for the app: the gateway leaves a stopped
+	// app's workloads alone meanwhile, so its own database is started for
+	// the dump (a purge's snapshot first) and stopped again after.
+	env.held = true
 	var errs []error
 	for _, it := range items {
+		stop, _, err := env.startStoppedFor(ctx, it, "the backup", s.log)
+		if err != nil {
+			backup.Record(&st, it.ID, backup.Snapshot{}, err, env.now(), true)
+			errs = append(errs, err)
+			continue
+		}
 		snap, err := env.runner.Backup(ctx, it, reason)
+		stop()
 		// Any real copy will do before a change; only a failed or
 		// empty one counts as no copy.
 		if err := backup.Record(&st, it.ID, snap, err, env.now(), true); err != nil {

@@ -54,6 +54,11 @@ import (
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
+// withSleepRecord says an app in state s may hold a sleep record: it
+// sleeps or wakes ("sleeping"), or a person started it after a stop and
+// it is not ready yet ("starting", appctl.go). Both wake the same way.
+func withSleepRecord(s string) bool { return s == "sleeping" || s == "starting" }
+
 // Sleep phases (AppAsleep.Phase).
 const (
 	phaseSleeping = "sleeping"
@@ -369,7 +374,7 @@ func (g *Gateway) WakeApp(ctx context.Context, keyName, id string) (App, error) 
 		return App{}, err
 	}
 	switch {
-	case a.State == "running" && a.Asleep == nil:
+	case a.State == "running" && a.Asleep == nil, a.State == "starting":
 		return a, nil
 	case a.State != "sleeping" || a.Asleep == nil:
 		return App{}, refuse(http.StatusConflict, "app %s is %s, not asleep, so there is nothing to wake", a.Name, a.State)
@@ -701,7 +706,7 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		g.sleepLog().ErrorContext(ctx, "wake: could not read a waking app; its watch ends and the health check follows it", "kind", "wake", "app", id, "install", g.installID, "err", err.Error())
 	}
-	if err != nil || a.State != "sleeping" || a.Asleep == nil || a.Asleep.Phase != phaseWaking {
+	if err != nil || !withSleepRecord(a.State) || a.Asleep == nil || a.Asleep.Phase != phaseWaking {
 		return true
 	}
 	ws, err := s.opts.Cluster.Workloads(ctx, a.Namespace, a.ID)
@@ -727,10 +732,12 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 	now := g.now().UTC()
 	switch {
 	case ready:
+		deployBy := ""
 		if _, err := g.store.UpdateApp(id, func(x *App) error {
-			if x.State != "sleeping" || x.Asleep == nil || x.Asleep.Phase != phaseWaking {
+			if !withSleepRecord(x.State) || x.Asleep == nil || x.Asleep.Phase != phaseWaking {
 				return errSleepSkip
 			}
+			deployBy = x.Asleep.DeployAfter
 			x.State, x.Message, x.Asleep, x.UpdatedAt = "running", "", nil, now
 			return nil
 		}); err != nil {
@@ -744,15 +751,24 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 		}
 		g.refreshWakerTable()
 		g.appLog(g.sleepLog(), "wake", a).InfoContext(ctx, "sleep: an app is awake again", "took", now.Sub(a.Asleep.WakeStarted).Round(time.Second).String())
+		if deployBy != "" {
+			// A change saved while it was stopped: deployed now, off the
+			// sleeper's lock (queueing takes the app control lock first).
+			go obs.Safely(s.ctx, "the deploy of an app after its start", func() { g.deployAfterStart(s.ctx, a, deployBy) })
+		}
 		return true
 	case now.Sub(a.Asleep.WakeStarted) > s.opts.WakeTimeout:
-		msg := fmt.Sprintf("It did not start again within %s after a visit (still waiting for %s). Upgrade it to start it again, and look at its log if that fails too.",
-			s.opts.WakeTimeout, strings.Join(waiting, ", "))
+		after := "after a visit"
+		if a.State == "starting" {
+			after = "after it was started"
+		}
+		msg := fmt.Sprintf("It did not start again within %s %s (still waiting for %s). Upgrade it to start it again, and look at its log if that fails too.",
+			s.opts.WakeTimeout, after, strings.Join(waiting, ", "))
 		// The health check is told first, so it never takes the failed
 		// app for one to apply again.
 		noted := g.noteWakeTimeout(a.ID, a.Asleep.Replicas, strings.Join(waiting, ", "))
 		if _, err := g.store.UpdateApp(id, func(x *App) error {
-			if x.State != "sleeping" || x.Asleep == nil || x.Asleep.Phase != phaseWaking {
+			if !withSleepRecord(x.State) || x.Asleep == nil || x.Asleep.Phase != phaseWaking {
 				return errSleepSkip
 			}
 			x.State, x.Message, x.Asleep, x.UpdatedAt = "failed", msg, nil, now
@@ -783,21 +799,21 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 	s := &g.sleep
 	c, log := s.opts.Cluster, g.sleepLog()
-	// While a backup request runs, a restore may have started a stopped
-	// app's database for itself (cli/agent_sleep.go): left alone until it
-	// is done.
-	_, backups, berr := g.store.ActiveRequests()
+	// While a backup request, or a request for the app (a remove), runs,
+	// the agent may have started a stopped app's database for a dump or a
+	// restore (cli/agent_sleep.go): left alone until it is done.
+	active, backups, berr := g.store.ActiveRequests()
 	for _, a := range apps {
 		switch {
 		case a.Stopped != nil:
-			if berr == nil && !backups {
+			if berr == nil && !backups && !active[a.ID] {
 				g.keepStoppedLocked(ctx, a)
 			}
 		case a.Asleep == nil:
-		case a.State != "sleeping":
+		case !withSleepRecord(a.State):
 			// The agent works on it (or did): its run owns the workloads.
 			if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
-				if x.Asleep == nil || x.State == "sleeping" {
+				if x.Asleep == nil || withSleepRecord(x.State) {
 					return errSleepSkip
 				}
 				x.Asleep = nil
@@ -814,16 +830,13 @@ func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 				g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not read a sleeping app's workloads", "err", err.Error())
 				continue
 			}
+			// The replicas of a workload that started while the app slept
+			// are recorded first, then it is stopped: a failed write never
+			// loses what it ran with.
 			added := map[string]int32{}
 			for _, w := range ws {
-				if w.Replicas == 0 {
-					continue
-				}
-				if _, ok := a.Asleep.Replicas[w.Key()]; !ok {
+				if _, ok := a.Asleep.Replicas[w.Key()]; !ok && w.Replicas > 0 {
 					added[w.Key()] = w.Replicas
-				}
-				if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, 0); err != nil {
-					g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not stop a sleeping app's workload", "workload", w.Key(), "err", err.Error())
 				}
 			}
 			if len(added) > 0 {
@@ -835,8 +848,19 @@ func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 						x.Asleep.Replicas[k] = n
 					}
 					return nil
-				}); err != nil && !errors.Is(err, errSleepSkip) {
-					g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not record the replicas of workloads that started while the app slept; trying again next minute", "err", err.Error())
+				}); err != nil {
+					if !errors.Is(err, errSleepSkip) {
+						g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not record the replicas of workloads that started while the app slept; trying again next minute", "err", err.Error())
+					}
+					continue
+				}
+			}
+			for _, w := range ws {
+				if w.Replicas == 0 {
+					continue
+				}
+				if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, 0); err != nil {
+					g.appLog(log, "sleep", a).WarnContext(ctx, "sleep: could not stop a sleeping app's workload", "workload", w.Key(), "err", err.Error())
 				}
 			}
 		}
@@ -855,34 +879,40 @@ func (g *Gateway) keepStoppedLocked(ctx context.Context, a App) {
 		g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not read a stopped app's workloads", "err", err.Error())
 		return
 	}
+	// Recorded first, then stopped: a failed write never loses what a
+	// workload ran with.
 	added := map[string]int32{}
+	for _, w := range ws {
+		if _, ok := a.Stopped.Replicas[w.Key()]; !ok && w.Replicas > 0 {
+			added[w.Key()] = w.Replicas
+		}
+	}
+	if len(added) > 0 {
+		if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
+			if x.Stopped == nil {
+				return errSleepSkip
+			}
+			if x.Stopped.Replicas == nil {
+				x.Stopped.Replicas = map[string]int32{}
+			}
+			for k, n := range added {
+				x.Stopped.Replicas[k] = n
+			}
+			return nil
+		}); err != nil {
+			if !errors.Is(err, errSleepSkip) {
+				g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not record the replicas of workloads that started while the app was stopped; trying again next minute", "err", err.Error())
+			}
+			return
+		}
+	}
 	for _, w := range ws {
 		if w.Replicas == 0 {
 			continue
 		}
-		if _, ok := a.Stopped.Replicas[w.Key()]; !ok {
-			added[w.Key()] = w.Replicas
-		}
 		if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, 0); err != nil {
 			g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not stop a stopped app's workload", "workload", w.Key(), "err", err.Error())
 		}
-	}
-	if len(added) == 0 {
-		return
-	}
-	if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
-		if x.Stopped == nil {
-			return errSleepSkip
-		}
-		if x.Stopped.Replicas == nil {
-			x.Stopped.Replicas = map[string]int32{}
-		}
-		for k, n := range added {
-			x.Stopped.Replicas[k] = n
-		}
-		return nil
-	}); err != nil && !errors.Is(err, errSleepSkip) {
-		g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not record the replicas of workloads that started while the app was stopped; trying again next minute", "err", err.Error())
 	}
 }
 
@@ -895,7 +925,7 @@ func (g *Gateway) wakerHostsWanted() ([]string, error) {
 	}
 	var out []string
 	for _, a := range apps {
-		if (a.State == "sleeping" && a.Asleep != nil) || (a.State == "stopped" && a.Stopped != nil) {
+		if (withSleepRecord(a.State) && a.Asleep != nil) || (a.State == "stopped" && a.Stopped != nil) {
 			out = append(out, a.Hosts...)
 		}
 	}

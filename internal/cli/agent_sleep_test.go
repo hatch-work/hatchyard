@@ -198,9 +198,10 @@ func (c *restoreCluster) PodFor(context.Context, string, string) (string, error)
 }
 
 // A restore of a stopped app's own database starts that database for the
-// restore only and stops it after; nothing is started for a files item,
-// a shared database, or an app that runs.
-func TestStartStoppedForRestore(t *testing.T) {
+// restore only and stops it after, unless the app was started meanwhile;
+// nothing is started for a files item, a shared database, or an app that
+// runs; and nothing at all without a request (by hand).
+func TestStartStoppedFor(t *testing.T) {
 	fastWake(t)
 	ctx := context.Background()
 	f := &fakeWaker{apps: map[string]gateway.App{
@@ -208,7 +209,7 @@ func TestStartStoppedForRestore(t *testing.T) {
 		"up":  {ID: "up", Name: "wiki", State: "running"},
 	}}
 	c := &restoreCluster{}
-	env := &backupEnv{gw: f, runner: &backup.Runner{Cluster: c}}
+	env := &backupEnv{gw: f, runner: &backup.Runner{Cluster: c}, held: true}
 	var lines []string
 	log := func(s string) { lines = append(lines, s) }
 	for _, it := range []backup.Item{
@@ -216,18 +217,24 @@ func TestStartStoppedForRestore(t *testing.T) {
 		{ID: "app:off/db", Namespace: shareddb.Namespace, Kind: backup.KindHook},
 		{ID: "app:up/db", Namespace: "app-wiki", Kind: backup.KindHook},
 	} {
-		done, err := env.startStoppedForRestore(ctx, it, log)
-		if err != nil {
-			t.Fatal(err)
+		done, started, err := env.startStoppedFor(ctx, it, "the restore", log)
+		if err != nil || started {
+			t.Fatal(started, err)
 		}
 		done()
 	}
 	if len(c.scales) != 0 {
 		t.Fatalf("started for nothing: %v", c.scales)
 	}
-	done, err := env.startStoppedForRestore(ctx, backup.Item{ID: "app:off/db", Title: "crm (db)", Namespace: "app-crm", Selector: "app=crm-d-db", Kind: backup.KindHook}, log)
-	if err != nil {
-		t.Fatal(err)
+	own := backup.Item{ID: "app:off/db", Title: "crm (db)", Namespace: "app-crm", Selector: "app=crm-d-db", Kind: backup.KindHook}
+	byHand := &backupEnv{gw: f, runner: &backup.Runner{Cluster: c}}
+	var refused *errStoppedByHand
+	if _, _, err := byHand.startStoppedFor(ctx, own, "the restore", log); !errors.As(err, &refused) || !strings.Contains(err.Error(), "from the console") || len(c.scales) != 0 {
+		t.Fatalf("by hand: %v %v", err, c.scales)
+	}
+	done, started, err := env.startStoppedFor(ctx, own, "the restore", log)
+	if err != nil || !started {
+		t.Fatal(started, err)
 	}
 	if !c.up {
 		t.Fatalf("not started for the restore: %v", c.scales)
@@ -241,6 +248,25 @@ func TestStartStoppedForRestore(t *testing.T) {
 		t.Fatalf("the app was woken: %v", f.woken)
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "crm is stopped; starting crm (db) for the restore only.") {
+		t.Fatalf("log %q", lines)
+	}
+
+	// Started by a person meanwhile: left running.
+	c.scales = nil
+	done, _, err = env.startStoppedFor(ctx, own, "the restore", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	a := f.apps["off"]
+	a.State = "starting"
+	f.apps["off"] = a
+	f.mu.Unlock()
+	done()
+	if want := []string{"down app-crm app=crm-d-db", "to app-crm map[Deployment/crm-d-db:1]"}; !slices.Equal(c.scales, want) || !c.up {
+		t.Fatalf("scales %v, want %v", c.scales, want)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "crm is starting now, so crm (db) is left running.") {
 		t.Fatalf("log %q", lines)
 	}
 }

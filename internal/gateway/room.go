@@ -247,10 +247,11 @@ var blockRequests = map[string]roomNeed{
 // addPending counts the apps recorded but not placed yet: recorded or
 // installing, with no pod on a node. They will ask for their room soon.
 // A stopped app (appctl.go) counts too: its room is kept for its start,
-// which must never fail for room.
+// which must never fail for room; so does one starting, until its pods
+// are placed.
 func (t *roomTally) addPending(apps []App) {
 	for _, a := range apps {
-		if a.Template != "" || (a.State != "new" && a.State != "installing" && a.State != "stopped") || t.room.Placed[a.Namespace] {
+		if a.Template != "" || (a.State != "new" && a.State != "installing" && a.State != "stopped" && a.State != "starting") || t.room.Placed[a.Namespace] {
 			continue
 		}
 		r, ok := t.g.recipes[a.Recipe]

@@ -352,11 +352,15 @@ type App struct {
 	// nil otherwise. StoppedAt is when it stopped, for answers.
 	Stopped   *AppStopped `json:"-"`
 	StoppedAt time.Time   `json:"stopped_at,omitzero"`
-	Message   string      `json:"message,omitempty"`
-	Hosts     []string    `json:"hosts"`
-	CreatedBy string      `json:"created_by,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	// DeployPending says a change saved while the app was stopped (its
+	// domains, or a deploy that was refused) is deployed once a start
+	// brings it back; the gateway queues that deploy itself.
+	DeployPending bool      `json:"deploy_pending,omitempty"`
+	Message       string    `json:"message,omitempty"`
+	Hosts         []string  `json:"hosts"`
+	CreatedBy     string    `json:"created_by,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 	// Credentials lists the names of the credential fields stored for the
 	// app ("<need>.<field>"), never their values.
 	Credentials []string `json:"credentials"`
@@ -438,6 +442,11 @@ type AppAsleep struct {
 	// Replicas are its workloads' replicas before it slept, by
 	// "Kind/name": what a wake scales them back to.
 	Replicas map[string]int32 `json:"replicas"`
+	// DeployAfter is set while a person's start brings a stopped app
+	// back (state "starting") and a change waits for it: the key that
+	// asked for that change. Once the app runs the gateway queues its
+	// deploy under that key.
+	DeployAfter string `json:"deploy_after,omitempty"`
 }
 
 // AppStopped is the gateway's record of an app a person stopped
@@ -450,6 +459,10 @@ type AppStopped struct {
 	// Replicas are its workloads' replicas before it stopped, by
 	// "Kind/name": what a start scales them back to.
 	Replicas map[string]int32 `json:"replicas"`
+	// DeployBy is set when a change waits for the start: domains saved,
+	// or a deploy refused, while it was stopped. It is the key that asked;
+	// the start carries it to AppAsleep.DeployAfter.
+	DeployBy string `json:"deploy_by,omitempty"`
 }
 
 // AppDependency is one recipe the app requires, and how it is met: a
