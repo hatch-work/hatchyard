@@ -1,0 +1,107 @@
+package console
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// customerV4Banned are the words and shapes no customer page shows in v4:
+// infrastructure words, the old "Live" badge, failure words and any dotted
+// or dashed IPv4 address.
+var customerV4Banned = regexp.MustCompile(`(?i)\b(servers?|stacks?|droplets?|clusters?|namespaces?|failed|sleeping)\b|\bLive\b|\b\d{1,3}(?:[.-]\d{1,3}){3}\b`)
+
+// customerPageProblems lists what is wrong with a customer page: each must
+// string its visible text lacks, each banned word it shows, and any IP-based
+// address.
+func customerPageProblems(body string, must ...string) []string {
+	text := visibleText(body)
+	var out []string
+	for _, m := range must {
+		if !strings.Contains(text, m) {
+			out = append(out, fmt.Sprintf("lacks %q", m))
+		}
+	}
+	for _, ok := range customerWordsExempt {
+		text = strings.ReplaceAll(text, ok, "")
+	}
+	for _, m := range customerV4Banned.FindAllStringIndex(text, -1) {
+		from, to := max(0, m[0]-60), min(len(text), m[1]+60)
+		out = append(out, fmt.Sprintf("says %q: ...%s...", text[m[0]:m[1]], strings.Join(strings.Fields(text[from:to]), " ")))
+	}
+	if showsIPAddress(body) {
+		out = append(out, "shows an IP-based address")
+	}
+	return out
+}
+
+// assertCustomerPage fails the test for each problem customerPageProblems
+// finds, naming the page.
+func assertCustomerPage(t *testing.T, path, body string, must ...string) {
+	t.Helper()
+	for _, p := range customerPageProblems(body, must...) {
+		t.Errorf("%s: %s", path, p)
+	}
+}
+
+// assertOrder checks that words appear in s in the order given.
+func assertOrder(t *testing.T, s string, words ...string) {
+	t.Helper()
+	at := 0
+	for _, w := range words {
+		i := strings.Index(s[at:], w)
+		if i < 0 {
+			t.Errorf("%q is missing or out of order", w)
+			return
+		}
+		at += i + len(w)
+	}
+}
+
+// hex32 is a 32-character id made of one character.
+func hex32(c string) string { return strings.Repeat(c, 32) }
+
+func TestCSSHasV4Rules(t *testing.T) {
+	b, _ := templateFS.ReadFile("templates/app.css")
+	css := string(b)
+	for _, rule := range []string{
+		"height: 2.25rem",
+		".btn-sm",
+		"--st-run:", "--st-setup:", "--st-input:", "--st-input-tint:",
+		".st-setup .dot::after",
+		"@keyframes st-grow",
+		".btn-arrow:hover::after",
+		"translateY(-1px)",
+		".fresh {", ".flash {", "@keyframes flash",
+		"::selection", "scrollbar-color", "font-variant-numeric: tabular-nums",
+		"@media (min-width: 1200px)",
+	} {
+		if !strings.Contains(css, rule) {
+			t.Errorf("app.css lacks %q", rule)
+		}
+	}
+	// Reduced motion, over every such block: the ring is dashed and nothing
+	// lifts or animates.
+	rm := strings.Join(strings.Split(css, "@media (prefers-reduced-motion: reduce)")[1:], "\n")
+	for _, want := range []string{"border-style: dashed", "transform: none", "animation: none"} {
+		if !strings.Contains(rm, want) {
+			t.Errorf("the reduced-motion blocks lack %q", want)
+		}
+	}
+}
+
+func TestCustomerPageProblems(t *testing.T) {
+	for body, bad := range map[string]bool{
+		"<p>Updated 3s ago</p>":             false,
+		"<p>Updated 3s ago</p><p>Live</p>":  true,
+		"<p>Updated</p><p>at 192.0.2.7</p>": true,
+		"<p>Updated</p><p>It failed</p>":    true,
+		"<p>Updated</p><p>your server</p>":  true,
+		"<p>nothing</p>":                    true,
+	} {
+		if got := customerPageProblems(body, "Updated"); bad != (len(got) > 0) {
+			t.Errorf("%q: problems %v", body, got)
+		}
+	}
+}
