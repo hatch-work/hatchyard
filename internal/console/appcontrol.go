@@ -21,8 +21,16 @@ const (
 	// reasonBlockInUse refuses to stop a building block that running apps
 	// use; the refusal's used_by names them.
 	reasonBlockInUse = "block_in_use"
-	// reasonNotRunning says the app is stopped already.
+	// reasonNotRunning says the app is not running: stopped already, or
+	// asleep (to the customer it runs).
 	reasonNotRunning = "not_running"
+	// reasonNotStopped refuses a Start of an app that is not stopped.
+	reasonNotStopped = "not_stopped"
+	// reasonBusy says another change to the app is under way.
+	reasonBusy = "busy"
+	// reasonCannotStop refuses to stop an app built from the customer's
+	// code.
+	reasonCannotStop = "cannot_stop"
 	// reasonAppStopped refuses an upgrade, a domain change or a restore
 	// of an app a member stopped.
 	reasonAppStopped = "app_stopped"
@@ -97,6 +105,11 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 	defer cancel()
 	err := ctl.call(c, ctx, a.ID)
 	page := "/installs/" + in.ID + "/apps/" + a.ID
+	if ctl.action == "restart" && client.Reason(err) == reasonNotRunning && shownState(a.State) == shownRunning {
+		// Asleep: the customer sees it running, and its next visit starts
+		// it fresh, which is what a restart asks for.
+		err = nil
+	}
 	switch {
 	case err == nil:
 		s.audit(stateOf(r).account.ID, ctl.audit, "stack "+in.InstallID+" app "+a.ID)
@@ -112,6 +125,9 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 			done = "restart-not-running"
 		}
 		http.Redirect(w, r, page+"?done="+done, http.StatusSeeOther)
+	case client.Reason(err) == reasonNotStopped:
+		// A second Start: calm, not an error.
+		http.Redirect(w, r, page+"?done=start-not-stopped", http.StatusSeeOther)
 	default:
 		status, msg := s.controlRefusal(r, in, err, a)
 		s.renderApp(w, r, in, c, a, status, msg, "")
@@ -135,6 +151,12 @@ func (s *Server) controlRefusal(r *http.Request, in *Install, err error, a gatew
 			verb = " uses it."
 		}
 		return http.StatusConflict, block + " can't be stopped while " + joinAnd(used) + verb + " Stop those first."
+	case client.Reason(err) == reasonBusy:
+		return http.StatusConflict, shorten(a.Name) + " is busy with another change. Try again in a minute."
+	case client.Reason(err) == reasonCannotStop:
+		return http.StatusConflict, shorten(a.Name) + " is built from your code, so it can't be stopped here."
+	case client.StatusCode(err) == http.StatusConflict && client.Reason(err) == "":
+		return http.StatusConflict, "Stopping isn't available on this workspace."
 	case client.StatusCode(err) == http.StatusNotFound:
 		s.logFrom(r.Context()).InfoContext(r.Context(), "the workspace has no app control routes", "install_id", in.ID, "err", errText(err))
 		return http.StatusNotImplemented, oldGatewayText
@@ -170,6 +192,8 @@ func controlNotice(done, name string) string {
 		return name + " is starting. It shows as Setting up until it is running."
 	case "not-running":
 		return name + " is already stopped."
+	case "start-not-stopped":
+		return name + " isn't stopped."
 	case "restart-not-running":
 		return name + " isn't running, so it can't be restarted. Start it first."
 	}

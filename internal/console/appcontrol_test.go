@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -191,7 +192,7 @@ func TestAppControlOldGateway(t *testing.T) {
 
 func TestAppControlNotRunning(t *testing.T) {
 	f := newAppTeam(t)
-	_, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
 	f.g.controlRefuse = controlRefusal{status: http.StatusConflict, reason: "not_running"}
 	res := control(f.admin, path, "stop")
 	if res.code != http.StatusSeeOther {
@@ -205,7 +206,8 @@ func TestAppControlNotRunning(t *testing.T) {
 	if !strings.Contains(body, `<p class="notice" role="status">crm is already stopped.</p>`) {
 		t.Error("the calm line is not a notice")
 	}
-	// A Restart of an app that is not running says so, calmly.
+	// A Restart of an app that is stopped says so, calmly.
+	f.g.changeApp(appID, func(a *gateway.App) { a.State = "stopped" })
 	res = control(f.admin, path, "restart")
 	if res.code != http.StatusSeeOther || !strings.Contains(res.loc, "done=restart-not-running") {
 		t.Fatalf("a restart of a stopped app: %d %q", res.code, res.loc)
@@ -335,5 +337,93 @@ func TestAppStoppedRefusal(t *testing.T) {
 	}
 	if got := appStoppedText(""); got != "This app is stopped. Start it first, then try again." {
 		t.Errorf("unnamed: %q", got)
+	}
+}
+
+// A starting app (the gateway's state while Start brings it back) shows as
+// Setting up.
+func TestStartingShowsSettingUp(t *testing.T) {
+	if shownState("starting") != shownSettingUp || stateLabel("starting") != "Setting up" || shownTone("starting") != "warn" {
+		t.Errorf("starting: %q %q %q", shownState("starting"), stateLabel("starting"), shownTone("starting"))
+	}
+}
+
+// controlRefused posts action with the fake refusing it (409, reason) and
+// returns the answer.
+func controlRefused(t *testing.T, f *appTeam, path, action, reason string) *controlResult {
+	t.Helper()
+	f.g.mu.Lock()
+	f.g.controlRefuse = controlRefusal{status: http.StatusConflict, reason: reason}
+	f.g.mu.Unlock()
+	return control(f.admin, path, action)
+}
+
+func TestAppControlRefusalWords(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	for _, c := range []struct{ action, reason, want string }{
+		{"restart", "busy", "crm is busy with another change. Try again in a minute."},
+		{"stop", "busy", "crm is busy with another change. Try again in a minute."},
+		{"stop", "cannot_stop", "crm is built from your code, so it can't be stopped here."},
+		{"stop", "", "Stopping isn't available on this workspace."},
+		{"start", "", "Stopping isn't available on this workspace."},
+	} {
+		res := controlRefused(t, f, path, c.action, c.reason)
+		if res.code != http.StatusConflict {
+			t.Errorf("%s refused with %q: %d", c.action, c.reason, res.code)
+		}
+		assertCustomerPage(t, c.action+" "+c.reason, res.body, c.want)
+		if strings.Contains(res.body, "secret gateway words") {
+			t.Errorf("%s %q: the gateway's own text reached the page", c.action, c.reason)
+		}
+	}
+}
+
+// A second Start is calm: the app is not stopped.
+func TestAppControlNotStopped(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	res := controlRefused(t, f, path, "start", "not_stopped")
+	if res.code != http.StatusSeeOther {
+		t.Fatalf("a second start: %d %s", res.code, res.body)
+	}
+	body := f.admin.do("GET", res.loc, nil).Body.String()
+	if !strings.Contains(body, `<p class="notice" role="status">crm isn&#39;t stopped.</p>`) || strings.Contains(body, `class="error"`) {
+		t.Errorf("a second start: %s", between(body, `<main`, `id="ap-head"`))
+	}
+}
+
+// A sleeping app is running to the customer: the gateway answers its
+// restart with not_running, and the page treats it as restarted.
+func TestAppControlRestartSleeping(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "sleeping")
+	res := controlRefused(t, f, path, "restart", "not_running")
+	if res.code != http.StatusSeeOther || !strings.Contains(res.loc, "done=restarted") {
+		t.Fatalf("restart of a sleeping app: %d %q", res.code, res.loc)
+	}
+	assertCustomerPage(t, "restart of a sleeping app", f.admin.do("GET", res.loc, nil).Body.String(), "crm is restarting. It stays up while it does.")
+	if f.auditCount("app_restarted", "stack "+gwInstallID+" app "+appID) != 1 {
+		t.Error("no app_restarted audit row")
+	}
+}
+
+// An app built from the customer's code has no Stop: the gateway cannot
+// stop it. Restart stays.
+func TestAppControlNoStopForCode(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "site", "running")
+	f.e.srv.recipes["site"] = &recipes.Recipe{Name: "site", Category: "website", Source: recipes.Source{Build: &recipes.Build{Git: "https://git.example.com/acme/site"}}}
+	f.g.changeApp(appID, func(a *gateway.App) { a.Recipe = "site" })
+	page := f.admin.do("GET", path, nil).Body.String()
+	head := between(page, `id="ap-head"`, `</header>`)
+	if !strings.Contains(page, "Built from your code") {
+		t.Fatal("the app is not built from code")
+	}
+	if strings.Contains(head, "Stop site") || !strings.Contains(head, "Restart site") {
+		t.Errorf("the head of an app built from code: %s", head)
+	}
+	if strings.Contains(f.admin.do("GET", path+"?confirm=stop", nil).Body.String(), "can't reach site until") {
+		t.Error("the stop confirm shows for an app built from code")
 	}
 }

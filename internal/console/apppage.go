@@ -450,7 +450,7 @@ func (s *Server) appFactsOf(r *http.Request, in *Install, a gateway.App, rec *re
 		}
 	}
 	switch {
-	case rec != nil && rec.Source.Build != nil:
+	case builtFromCode(rec):
 		f.How = "Built from your code"
 	case a.Template != "":
 		f.How = "From a setup"
@@ -512,7 +512,8 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 		}
 	}
 	v.CanRestart = t.State == shownRunning
-	v.CanStop = t.State == shownRunning || t.State == shownSettingUp
+	// The gateway cannot stop an app built from the customer's code.
+	v.CanStop = (t.State == shownRunning || t.State == shownSettingUp) && !builtFromCode(rec)
 	v.CanStart = t.State == shownStopped
 	v.ConfirmStop = v.CanStop && r.URL.Query().Get("confirm") == "stop"
 	if t.State == shownRunning && t.Open != "" && strings.Contains(t.Address, ".") && !strings.ContainsAny(t.Address, " ") {
@@ -572,3 +573,7 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	}
 	return v
 }
+
+// builtFromCode reports whether an app of recipe rec is built from the
+// customer's code (Facts' How says "Built from your code").
+func builtFromCode(rec *recipes.Recipe) bool { return rec != nil && rec.Source.Build != nil }
