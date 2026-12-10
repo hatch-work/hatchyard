@@ -17,6 +17,10 @@ import (
 // its own recipe and template maps (tests replace entries in them), and its
 // own clone of each page, never executed, as New would have parsed it. The
 // bundle catalog is only read, so it is shared.
+//
+// The clones are shallow: every console shares the same *hb.Catalog,
+// *recipes.Recipe and *templates.Template values and the trees under them.
+// Tests must not change those values in place; replace a map entry instead.
 func init() {
 	prodCatalog, prodRecipes, prodTemplates, prodPage := loadShippedCatalog, loadShippedRecipes, loadShippedTemplates, parsePage
 	catalogOnce := sync.OnceValues(prodCatalog)

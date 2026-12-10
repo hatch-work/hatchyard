@@ -110,10 +110,17 @@ func TestOverviewRefreshGapAndDetachedRead(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
 	// The viewer leaves as soon as the read's first request reaches the
 	// stack, while that request waits out the 300ms. Later requests answer
-	// at once: one slow request in flight is enough, and ten took 3s.
-	before := g.hits.Load()
+	// at once: one slow request in flight is enough, and ten took 3s. The
+	// gateway notes a request's path under g.mu as it reads g.slow, so once
+	// the path shows, that request has taken the 300ms.
+	paths := func() int {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.paths)
+	}
+	before := paths()
 	go func() {
-		for end := time.Now().Add(5 * time.Second); g.hits.Load() == before && time.Now().Before(end); {
+		for end := time.Now().Add(5 * time.Second); paths() == before && time.Now().Before(end); {
 			time.Sleep(time.Millisecond)
 		}
 		cancel()
