@@ -1,0 +1,201 @@
+name: gvisor-smoke
+
+# Which recipes work under gVisor, the sandbox every customer pod runs in on
+# a shared server (phase 0 of the shared servers design). Each shipped
+# recipe, in a job of its own with its own throwaway k3d cluster, is
+# installed at size small with fake credentials, its pods in the
+# RuntimeClass gvisor (runsc), and must reach Running and answer its check
+# as the app smoke test defines it. The shared databases stay on runc. Each
+# job also measures the app's memory under gVisor and, after a fresh
+# install, under runc. The test is TestLiveGVisorRecipes in
+# internal/livetest; the comment at its top says how gVisor is wired into
+# k3d and how the pods are switched to it.
+#
+# Results: a table in the run's summary, every recipe's result in the
+# artifact gvisor-results (results.json), and the list of recipes that pass
+# in the artifact gvisor-passing (gvisor-passing.txt). A person reviews that
+# list and commits it; this workflow commits nothing.
+#
+# Weekly and by hand. By hand you may name some recipes.
+on:
+  schedule:
+    - cron: "17 5 * * 2"
+  workflow_dispatch:
+    inputs:
+      recipes:
+        description: "Recipes to try under gVisor, separated by spaces (empty: all of them)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gvisor-smoke-${{ github.ref }}-${{ github.event_name }}-${{ inputs.recipes || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  list:
+    name: choose the recipes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      recipes: ${{ steps.list.outputs.recipes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Choose the recipes
+        id: list
+        env:
+          WANTED: ${{ github.event.inputs.recipes }}
+        run: |
+          set -euo pipefail
+          all=$(for f in recipes/*/recipe.yaml; do basename "$(dirname "$f")"; done | grep -Ex '[a-z][a-z0-9-]{0,40}' | sort)
+          is_recipe() { printf '%s\n' "$all" | grep -qx -- "$1"; }
+          chosen="$all"
+          if [ -n "${WANTED:-}" ]; then
+            chosen=""
+            for name in $WANTED; do
+              if ! printf '%s' "$name" | grep -Eqx '[a-z][a-z0-9-]{0,40}' || ! is_recipe "$name"; then
+                echo "::error title=Unknown recipe::There is no shipped recipe named \"$name\". The shipped recipes are: $(echo $all)."
+                exit 1
+              fi
+              chosen="$chosen $name"
+            done
+          fi
+          json=$(printf '%s\n' $chosen | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
+          echo "Recipes to try under gVisor: $json"
+          echo "recipes=$json" >> "$GITHUB_OUTPUT"
+
+  gvisor:
+    name: gvisor ${{ matrix.recipe }}
+    needs: list
+    if: needs.list.outputs.recipes != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: ${{ fromJSON(needs.list.outputs.recipes) }}
+    env:
+      K3D_VERSION: v5.9.0
+      K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+      # A dated gVisor release, pinned by its SHA-512. To move to a newer
+      # one, take its gvisor.tar.bz2.sha512 from the same folder and check
+      # it against a second download before changing both lines.
+      GVISOR_RELEASE: "20261207.2"
+      GVISOR_SHA512: 367dd8f567b409d19e4ed84136d15fe4957fa6704661cf925bff4c722844c48e5c62b94f437c986d260136b6eedfeb3c9d75ca60212dc8b181a2960915fbf490
+      HATCHYARD_GVISOR_RECIPE: ${{ matrix.recipe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          rm k3d
+          k3d version
+      - name: Install gVisor (runsc and its containerd shim)
+        # Unpacked into a folder of its own; the test mounts runsc, the shim
+        # and gvisor-bin/ into the k3d node. Nothing is installed into the
+        # runner's own Docker.
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/gvisor-download"
+          mkdir -p "$dl" "$RUNNER_TEMP/gvisor"
+          url="https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/x86_64"
+          curl -fsSL -o "$dl/gvisor.tar.bz2" "$url/gvisor.tar.bz2"
+          curl -fsSL -o "$dl/gvisor.tar.bz2.sha512" "$url/gvisor.tar.bz2.sha512"
+          echo "${GVISOR_SHA512}  $dl/gvisor.tar.bz2" | sha512sum -c -
+          (cd "$dl" && sha512sum -c gvisor.tar.bz2.sha512)
+          tar -xjf "$dl/gvisor.tar.bz2" -C "$RUNNER_TEMP/gvisor" --no-same-owner
+          rm -rf "$dl"
+          "$RUNNER_TEMP/gvisor/runsc" --version
+          echo "HATCHYARD_GVISOR_BIN=$RUNNER_TEMP/gvisor" >> "$GITHUB_ENV"
+      - name: Try the recipe under gVisor
+        # The test gives itself 26 minutes and then cleans up; go test's own
+        # limit is a backstop under the job's 30.
+        env:
+          HATCHYARD_GVISOR_OUT: ${{ runner.temp }}/gvisor-result
+        run: go test -tags live -timeout 28m -run '^TestLiveGVisorRecipes$' ./internal/livetest/ -v
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gvisor-${{ matrix.recipe }}
+          path: ${{ runner.temp }}/gvisor-result/
+          if-no-files-found: warn
+          retention-days: 90
+
+  summary:
+    name: gvisor results
+    needs: [list, gvisor]
+    if: always() && needs.list.result == 'success' && needs.list.outputs.recipes != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # A run where no job got far enough has nothing to download; the
+        # table below says so per recipe.
+        continue-on-error: true
+        with:
+          pattern: gvisor-*
+          path: gvisor
+          merge-multiple: true
+      - name: Write the table, the results file and the list of recipes that pass
+        env:
+          WANTED: ${{ needs.list.outputs.recipes }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          files=()
+          for name in $(printf '%s' "$WANTED" | jq -r '.[]'); do
+            [ -f "gvisor/$name.json" ] && files+=("gvisor/$name.json")
+          done
+          if [ ${#files[@]} -gt 0 ]; then jq -s . "${files[@]}" > out/results.json; else echo '[]' > out/results.json; fi
+          {
+            echo "### gVisor results"
+            echo
+            echo "| Recipe | Version | gVisor | Seconds to Running | Memory gVisor | Memory runc | Overhead | Failed at |"
+            echo "|---|---|---|---|---|---|---|---|"
+            for name in $(printf '%s' "$WANTED" | jq -r '.[]'); do
+              f="gvisor/$name.json"
+              if [ -f "$f" ]; then
+                jq -r '
+                  def mib(x): if (x // 0) > 0 then "\(x) MiB" else "-" end;
+                  "| \(.recipe) | \(.version) r\(.revision) | \(if .passed then "passed" elif .setup_failed then "not tried (setup failed)" else "FAILED" end) | \(.seconds_to_running // "-") | \(mib(.memory_gvisor_mib)) | \(mib(.memory_runc_mib)) | \(if (.memory_gvisor_mib // 0) > 0 and (.memory_runc_mib // 0) > 0 then "\(.memory_gvisor_mib - .memory_runc_mib) MiB" else "-" end) | \(.failed_step // "-" | gsub("\\|"; "/")) |"' "$f"
+              else
+                echo "| $name | - | no result (the job stopped before writing one; see its log) | - | - | - | - | - |"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "# Recipes that pass under gVisor, so may be offered on shared servers."
+            echo "# Made by the gvisor-smoke workflow on $(date -u +%Y-%m-%d) from ${GITHUB_SHA}."
+            echo "# Run: ${RUN_URL}"
+            echo "# A person checks this list before committing it."
+            jq -r '.[] | select(.passed) | "\(.recipe) \(.version) r\(.revision)"' out/results.json | sort
+          } > out/gvisor-passing.txt
+          {
+            echo
+            echo "Recipes that pass under gVisor (artifact gvisor-passing):"
+            echo
+            echo '```'
+            grep -v '^#' out/gvisor-passing.txt || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gvisor-results
+          path: out/results.json
+          retention-days: 90
+      - name: Keep the list of recipes that pass
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gvisor-passing
+          path: out/gvisor-passing.txt
+          retention-days: 90
