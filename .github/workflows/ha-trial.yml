@@ -1,0 +1,121 @@
+name: ha-trial
+
+# A measurement, started by hand only: on a k3d cluster of one server and
+# two agents, Longhorn (2 replicas) holds the apps' volumes and
+# CloudNativePG (a primary and a standby) holds listmonk's and Umami's
+# databases. Each round kills the agent that holds the database primary and
+# the apps (docker kill), and measures how long each app takes to answer
+# again, how long the database takes to fail over, and whether any row or
+# file was lost. Then it starts the node again, waits until everything is
+# whole, and repeats. It also measures what Longhorn and CloudNativePG cost
+# per node.
+#
+# It changes nothing in Hatchyard; the apps are moved onto CloudNativePG by
+# the test alone. The results are in the job summary and in the artifact
+# ha-trial. The test is TestHATrial in internal/livetest/ha_trial_test.go,
+# which explains how Longhorn is made to run in k3d.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "How many times to kill a node (1 to 6)"
+        required: false
+        default: "3"
+      cnpg_storage:
+        description: "Storage for the database instances: local-path or longhorn"
+        required: false
+        default: "local-path"
+      cnpg_sync:
+        description: "Database replication: async, or sync (each commit waits for the standby while it is there)"
+        required: false
+        default: "async"
+      toleration_seconds:
+        description: "Seconds before pods leave a node that stopped answering (10 to 300; Kubernetes' default is 300)"
+        required: false
+        default: "30"
+      bind_dev:
+        description: "Bind the runner's /dev into the nodes (true or false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ha-trial-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 175
+    env:
+      K3D_VERSION: v5.9.0
+      K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Make room on the disk for three nodes' images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /mnt || df -h /
+      - name: Install the iSCSI initiator Longhorn's volumes need
+        # Longhorn serves each volume as an iSCSI target; the runner's own
+        # initiator logs in to it (the kernel's iSCSI works only in the
+        # runner's network namespace). multipathd would take the disks.
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q open-iscsi
+          sudo modprobe iscsi_tcp
+          sudo systemctl enable --now iscsid.socket iscsid.service
+          if systemctl list-unit-files multipathd.service | grep -q multipathd; then
+            sudo systemctl stop multipathd.socket multipathd.service || true
+          fi
+          pgrep -x iscsid
+          iscsiadm --version
+          uname -r
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          rm k3d
+          k3d version
+          kubectl version --client
+          helm version
+      - name: Check the inputs
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          CNPG_STORAGE: ${{ inputs.cnpg_storage }}
+          CNPG_SYNC: ${{ inputs.cnpg_sync }}
+          TOLERATION: ${{ inputs.toleration_seconds }}
+          BIND_DEV: ${{ inputs.bind_dev }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ROUNDS" | grep -Eqx '[1-6]' || { echo "::error::rounds must be 1 to 6"; exit 1; }
+          printf '%s' "$CNPG_STORAGE" | grep -Eqx 'local-path|longhorn' || { echo "::error::cnpg_storage must be local-path or longhorn"; exit 1; }
+          printf '%s' "$CNPG_SYNC" | grep -Eqx 'async|sync' || { echo "::error::cnpg_sync must be async or sync"; exit 1; }
+          printf '%s' "$TOLERATION" | grep -Eqx '[0-9]{2,3}' || { echo "::error::toleration_seconds must be 10 to 300"; exit 1; }
+          printf '%s' "$BIND_DEV" | grep -Eqx 'true|false' || { echo "::error::bind_dev must be true or false"; exit 1; }
+      - name: HA trial
+        # The test gives itself 155 minutes and then cleans up; go test's
+        # own limit is a backstop under the job's 175.
+        env:
+          HY_TRIAL_ROUNDS: ${{ inputs.rounds }}
+          HY_TRIAL_CNPG_STORAGE: ${{ inputs.cnpg_storage }}
+          HY_TRIAL_CNPG_SYNC: ${{ inputs.cnpg_sync }}
+          HY_TRIAL_TOLERATION: ${{ inputs.toleration_seconds }}
+          HY_TRIAL_BIND_DEV: ${{ inputs.bind_dev }}
+          HATCHYARD_HA_OUT: ${{ runner.temp }}/ha-trial
+        run: go test -tags live -timeout 165m -run '^TestHATrial$' ./internal/livetest/ -v
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ha-trial
+          path: ${{ runner.temp }}/ha-trial/
+          if-no-files-found: warn
+          retention-days: 90
