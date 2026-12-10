@@ -64,7 +64,7 @@ func appHealth(byState map[string]int) []donutSlice {
 }
 
 // barDay is one day of the build chart: how many builds passed and how
-// many failed or were blocked by a scan.
+// many were stopped by a check (a failed build or a blocking scan).
 type barDay struct {
 	Label          string
 	Passed, Failed int
@@ -160,8 +160,8 @@ type barsView struct {
 	LastX, Last  string
 }
 
-// stackedBars is the build chart: one bar a day, passed below and failed
-// or blocked on top, or a sentence when nothing was built.
+// stackedBars is the build chart: one bar a day, passed below and stopped
+// by a check on top, or a sentence when nothing was built.
 func stackedBars(days []barDay) template.HTML {
 	most, passed, failed, busiest := 0, 0, 0, ""
 	for _, d := range days {
@@ -175,7 +175,7 @@ func stackedBars(days []barDay) template.HTML {
 		return execChart("bars-empty", nil)
 	}
 	v := barsView{Days: days}
-	v.Label = fmt.Sprintf("Builds over the last %d days: %d passed, %d failed or blocked. The busiest day, %s, had %s.",
+	v.Label = fmt.Sprintf("Builds over the last %d days: %d passed, %d stopped by a check. The busiest day, %s, had %s.",
 		len(days), passed, failed, busiest, plural(most, "build", "builds"))
 	v.Grid = []barTick{{num(barBase - barPlot), strconv.Itoa(most)}}
 	if half := (most + 1) / 2; most >= 2 && half < most {
@@ -190,7 +190,7 @@ func stackedBars(days []barDay) template.HTML {
 		x := num(barX0 + float64(i)*barStep)
 		title := d.Label + ": " + strconv.Itoa(d.Passed) + " passed"
 		if d.Failed > 0 {
-			title += ", " + strconv.Itoa(d.Failed) + " failed or blocked"
+			title += ", " + strconv.Itoa(d.Failed) + " stopped by a check"
 		}
 		full := barPlot * float64(total) / float64(most)
 		hp, hf := full, 0.0
@@ -208,13 +208,13 @@ func stackedBars(days []barDay) template.HTML {
 		if hp > 0 {
 			hp = math.Max(hp, 1)
 			y -= hp
-			v.Rects = append(v.Rects, barRect{Class: "seg-good", X: x, Y: num(y), Height: num(hp), Title: title})
+			v.Rects = append(v.Rects, barRect{Class: "seg-pass", X: x, Y: num(y), Height: num(hp), Title: title})
 			y -= chartGap
 		}
 		if hf > 0 {
 			hf = math.Max(hf, 1)
 			y -= hf
-			v.Rects = append(v.Rects, barRect{Class: "seg-bad", X: x, Y: num(y), Height: num(hf), Title: title})
+			v.Rects = append(v.Rects, barRect{Class: "seg-stop", X: x, Y: num(y), Height: num(hf), Title: title})
 		}
 	}
 	mid := len(days) / 2
@@ -224,6 +224,134 @@ func stackedBars(days []barDay) template.HTML {
 	}
 	v.Last, v.LastX = days[len(days)-1].Label, num(barX0+float64(len(days)-1)*barStep+barWidth/2)
 	return execChart("bars", v)
+}
+
+// The MCP tool calls line: the same plot height as the build chart (top at
+// lineTop, zero at lineBase), its first day at lineX0 and its last
+// lineRight from the edge. lineWide is its width alone, lineNarrow beside
+// the build chart.
+const (
+	lineTop    = 20.0
+	lineBase   = 120.0
+	lineX0     = 36.0
+	lineRight  = 16.0
+	lineWide   = 720.0
+	lineNarrow = 420.0
+)
+
+// niceTop is the top of a calls axis that holds most, at least 4, and its
+// step: 1, 2 or 5 times a power of ten, at most five steps.
+func niceTop(most int) (top, step int) {
+	most = max(most, 4)
+	for mag := 1; ; mag *= 10 {
+		for _, f := range []int{1, 2, 5} {
+			step = f * mag
+			if n := (most + step - 1) / step; n <= 5 {
+				return n * step, step
+			}
+		}
+	}
+}
+
+type lineTick struct {
+	Y, Label string
+	Base     bool
+}
+
+type lineLabel struct{ X, Label string }
+
+type lineHit struct{ X, Width, Title string }
+
+type lineView struct {
+	W, X2, Label string
+	Ticks        []lineTick
+	XLabels      []lineLabel
+	Hits         []lineHit
+	Days         []lineDay
+	// Empty is the sentence drawn instead of a line, at MidX.
+	Empty, MidX  string
+	Points, Area string
+	// The peak's dot and number, and today's dot (when it is not the
+	// peak).
+	PeakX, PeakY, AnnX, AnnY, AnnAnchor, Peak string
+	TodayX, TodayY                            string
+}
+
+// callsLine is the MCP tool calls chart at its full width.
+func callsLine(u mcpUsage) template.HTML { return drawCallsLine(u, lineWide) }
+
+// drawCallsLine draws u.Days as a line on real axes, w wide: "Calls per
+// day" from 0 to a round top, every other day named up to "Today", the
+// busiest day marked with its number. With no calls it is the axes and
+// one sentence. A hidden table holds the same numbers.
+func drawCallsLine(u mcpUsage, w float64) template.HTML {
+	n := len(u.Days)
+	if n == 0 {
+		return ""
+	}
+	most, total, peak := 0, 0, -1
+	for i, d := range u.Days {
+		total += d.Calls
+		if d.Calls > 0 && d.Calls >= most {
+			most, peak = d.Calls, i
+		}
+	}
+	top, step := niceTop(most)
+	v := lineView{W: num(w), X2: num(w - 8), Days: u.Days}
+	for t := 0; t <= top; t += step {
+		y := num(lineBase - (lineBase-lineTop)*float64(t)/float64(top))
+		v.Ticks = append(v.Ticks, lineTick{Y: y, Label: strconv.Itoa(t), Base: t == 0})
+	}
+	dx := 0.0
+	if n > 1 {
+		dx = (w - lineX0 - lineRight) / float64(n-1)
+	}
+	px := func(i int) float64 { return lineX0 + float64(i)*dx }
+	py := func(c int) float64 { return lineBase - (lineBase-lineTop)*float64(c)/float64(top) }
+	for i := n - 1; i >= 0; i -= 2 {
+		v.XLabels = append([]lineLabel{{X: num(px(i)), Label: u.Days[i].Label}}, v.XLabels...)
+	}
+	hw := math.Max(dx, 12)
+	for i, d := range u.Days {
+		v.Hits = append(v.Hits, lineHit{X: num(px(i) - hw/2), Width: num(hw), Title: d.Label + ": " + plural(d.Calls, "MCP tool call", "MCP tool calls")})
+	}
+	days := plural(n, "day", "days")
+	if n == 1 {
+		days = "day"
+	}
+	if total == 0 {
+		v.Empty, v.MidX = "No MCP tool calls in the last "+days+".", num((lineX0+w-lineRight)/2)
+		v.Label = "MCP tool calls per day, last " + days + ": none."
+		return execChart("calls-line", v)
+	}
+	pts := make([]string, n)
+	for i, d := range u.Days {
+		pts[i] = num(px(i)) + "," + num(py(d.Calls))
+	}
+	v.Points = strings.Join(pts, " ")
+	v.Area = "M" + num(px(0)) + "," + num(lineBase) + " L" + strings.Join(pts, " L") + " L" + num(px(n-1)) + "," + num(lineBase) + " Z"
+	v.PeakX, v.PeakY, v.Peak = num(px(peak)), num(py(most)), strconv.Itoa(most)
+	v.AnnX, v.AnnY, v.AnnAnchor = v.PeakX, num(py(most)-8), "middle"
+	if py(most)-8 < lineTop-4 {
+		// No room above the top line: the number goes beside the dot.
+		v.AnnY = num(py(most) + 4)
+		if peak == n-1 {
+			v.AnnX, v.AnnAnchor = num(px(peak)-7), "end"
+		} else {
+			v.AnnX, v.AnnAnchor = num(px(peak)+7), "start"
+		}
+	}
+	if peak != n-1 {
+		v.TodayX, v.TodayY = num(px(n-1)), num(py(u.Days[n-1].Calls))
+	}
+	peakDay := u.Days[peak].Label
+	if peakDay == "Today" {
+		peakDay = "today"
+	} else {
+		peakDay = "on " + peakDay
+	}
+	v.Label = fmt.Sprintf("MCP tool calls per day, last %s: %d in all, peak %d %s, %d today.", days, total, most, peakDay, u.Days[n-1].Calls)
+	return execChart("calls-line", v)
 }
 
 func execChart(name string, v any) template.HTML {
@@ -253,6 +381,7 @@ var chartTmpl = template.Must(template.New("charts").Parse(`
 </div>{{end}}
 {{define "bars-empty"}}<p class="chart-empty">No builds in the last 14 days. A push to a repository builds and scans it.</p>{{end}}
 {{define "bars"}}<svg class="bars" viewBox="0 0 420 145" width="420" height="145" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+<text class="chart-tick" x="0" y="9">Builds per day</text>
 {{range .Grid}}<line class="chart-grid" x1="28" x2="420" y1="{{.Y}}" y2="{{.Y}}"/>{{if .Label}}<text class="chart-tick" x="22" y="{{.Y}}" dy="3" text-anchor="end">{{.Label}}</text>{{end}}
 {{end}}<line class="chart-base" x1="28" x2="420" y1="120" y2="120"/><text class="chart-tick" x="22" y="120" dy="3" text-anchor="end">0</text>
 <g>{{range .Rects}}
@@ -260,5 +389,15 @@ var chartTmpl = template.Must(template.New("charts").Parse(`
 </g>
 <text class="chart-tick" x="{{.FirstX}}" y="138" text-anchor="middle">{{.First}}</text>{{if .Mid}}<text class="chart-tick" x="{{.MidX}}" y="138" text-anchor="middle">{{.Mid}}</text>{{end}}<text class="chart-tick" x="{{.LastX}}" y="138" text-anchor="middle">{{.Last}}</text>
 </svg>
-<table class="sr-only"><caption>Builds per day</caption><tr><th>Day</th><th>Passed</th><th>Failed or blocked</th></tr>{{range .Days}}<tr><td>{{.Label}}</td><td>{{.Passed}}</td><td>{{.Failed}}</td></tr>{{end}}</table>{{end}}
+<table class="sr-only"><caption>Builds per day</caption><tr><th>Day</th><th>Passed</th><th>Stopped by a check</th></tr>{{range .Days}}<tr><td>{{.Label}}</td><td>{{.Passed}}</td><td>{{.Failed}}</td></tr>{{end}}</table>{{end}}
+{{define "calls-line"}}<svg class="chart calls-line" viewBox="0 0 {{.W}} 145" width="{{.W}}" height="145" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+<text class="chart-tick" x="0" y="9">Calls per day</text>
+{{range .Ticks}}<line class="{{if .Base}}chart-base{{else}}chart-grid{{end}}" x1="28" x2="{{$.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text class="chart-tick" x="22" y="{{.Y}}" dy="3" text-anchor="end">{{.Label}}</text>
+{{end}}{{range .XLabels}}<text class="chart-tick chart-x" x="{{.X}}" y="138" text-anchor="middle">{{.Label}}</text>{{end}}
+{{if .Empty}}<text class="chart-note" x="{{.MidX}}" y="74" text-anchor="middle">{{.Empty}}</text>{{else}}<path class="chart-area" d="{{.Area}}"/>
+<polyline class="chart-line" points="{{.Points}}"/>
+<circle class="chart-pt" cx="{{.PeakX}}" cy="{{.PeakY}}" r="3"/><text class="chart-ann" x="{{.AnnX}}" y="{{.AnnY}}" text-anchor="{{.AnnAnchor}}">{{.Peak}}</text>{{if .TodayX}}<circle class="chart-pt" cx="{{.TodayX}}" cy="{{.TodayY}}" r="3"/>{{end}}{{end}}
+<g>{{range .Hits}}<rect class="chart-hit" x="{{.X}}" y="20" width="{{.Width}}" height="100"><title>{{.Title}}</title></rect>{{end}}</g>
+</svg>
+<table class="sr-only"><caption>MCP tool calls per day</caption><tr><th>Day</th><th>MCP tool calls</th></tr>{{range .Days}}<tr><td>{{.Label}}</td><td>{{.Calls}}</td></tr>{{end}}</table>{{end}}
 `))

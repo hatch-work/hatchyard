@@ -45,6 +45,9 @@ type wsView struct {
 	Input []inputItem
 	// Fresh is "Updated <n>s ago · refreshes every 5s" (fresh.go).
 	Fresh *freshLine
+	// MCP is MCP tool calls: the chart, the builds chart beside it on a
+	// workspace that builds code, and Recent tool calls (mcpcalls.go).
+	MCP *mcpView
 }
 
 // appTile is one app on the Overview, as a customer sees it.
@@ -207,6 +210,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		p.Reach = s.keyUnreadableNote(r, in)
 		ws.Fresh = s.freshCached(in)
 		ws.Input = s.inputItems(r, in, nil, p.Reach)
+		ws.MCP = s.mcpSection(r, in, nil, problemNoKey, nil, mcpUsage{}, problemNoKey)
 		s.render(w, http.StatusOK, "install", p)
 		return
 	}
@@ -215,33 +219,45 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		apps             []gateway.App
 		keys             []gateway.Key
 		calls            []gateway.Call
+		usage            mcpUsage
 		errA, errK, errC error
+		errU             error
 		wg               sync.WaitGroup
 	)
-	// The newest calls are read only for the freshness version, which is
-	// worked out from this page's own apps read: the page never carries a
-	// newer version than the state it shows.
+	// The newest calls are Recent tool calls, and the freshness version is
+	// worked out from them and this page's own apps read: the page never
+	// carries a newer version than the state it shows.
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
-		calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: freshCalls})
+		calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: recentRead})
 	})
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
 		apps, errA = c.ListApps(ctx)
 	})
+	// The chart's numbers are read per API key, so after the keys.
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
 		keys, errK = c.ListKeys(ctx)
+		if errK != nil {
+			errU = errK
+			return
+		}
+		ctx, cancel = context.WithTimeout(r.Context(), gatewayTimeout)
+		defer cancel()
+		usage, errU = s.mcpUsageOf(ctx, c, keys, s.now())
 	})
 	wg.Wait()
+	// The version looks at the same newest calls the poll reads.
+	newest := calls[:min(len(calls), freshCalls)]
 	if appsKnown := errA == nil || client.StatusCode(errA) == http.StatusNotFound; appsKnown && errC == nil {
 		if errA != nil {
-			ws.Fresh = s.freshPut(in, freshHash(nil, calls))
+			ws.Fresh = s.freshPut(in, freshHash(nil, newest))
 		} else {
-			ws.Fresh = s.freshPut(in, freshHash(apps, calls))
+			ws.Fresh = s.freshPut(in, freshHash(apps, newest))
 		}
 	} else {
 		ws.Fresh = s.freshCached(in)
@@ -291,6 +307,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		}
 	}
 	ws.Input = s.inputItems(r, in, tiles, p.Reach)
+	ws.MCP = s.mcpSection(r, in, calls, errC, apps, usage, errU)
 	s.render(w, http.StatusOK, "install", p)
 }
 

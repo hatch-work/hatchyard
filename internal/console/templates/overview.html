@@ -24,7 +24,7 @@
 </section>
 <section class="card" aria-labelledby="h-builds">
   <div class="card-head"><div><h2 id="h-builds">Builds and deploys</h2><p class="card-sub">Last 14 days, {{if .Repo}}{{.Repo}}{{else}}every repository{{end}}.</p></div>
-    <ul class="chart-keys" aria-hidden="true"><li><span class="chart-key seg-good"></span>Passed</li><li><span class="chart-key seg-bad"></span>Failed or blocked</li></ul>
+    <ul class="chart-keys" aria-hidden="true"><li><span class="chart-key seg-pass"></span>Passed</li><li><span class="chart-key seg-stop"></span>Stopped by a check</li></ul>
     <a class="see-all" href="/builds">See all builds</a></div>
   {{.Builds}}
 </section>

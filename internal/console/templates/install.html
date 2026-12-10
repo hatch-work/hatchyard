@@ -38,6 +38,37 @@
     </div>{{else}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>
+  {{with .MCP}}<section class="blk" aria-labelledby="h-mcp">
+    <div data-live id="mcp">
+    <div class="charts{{if .BuildsCode}} two{{end}}">
+      <div>
+        <div class="sh"><h2 id="h-mcp">MCP tool calls · last {{.Span}} days</h2></div>
+        {{if .Chart}}{{with .Line}}<p class="figs">{{.}}</p>{{end}}{{.Chart}}{{else}}<p class="calm">Not known right now.</p>{{end}}
+      </div>
+      {{if .BuildsCode}}<div>
+        <div class="sh"><h2 id="h-builds">Builds · last 14 days</h2></div>
+        {{with .BuildsLine}}<p class="figs">{{.}}</p>{{end}}{{.Builds}}
+        <ul class="chart-keys" aria-hidden="true"><li><span class="chart-key seg-pass"></span>Passed</li><li><span class="chart-key seg-stop"></span>Stopped by a check</li></ul>
+      </div>{{end}}
+    </div>
+    <h3 class="h3" id="h-calls">Recent tool calls</h3>
+    {{if .Recent}}<table class="calls" aria-labelledby="h-calls">
+      <thead><tr><th scope="col">Time</th><th scope="col">Tool</th><th scope="col" class="c-app">App</th><th scope="col" class="c-key">API key</th><th scope="col" class="c-member">Member</th><th scope="col">Result</th><th scope="col" class="c-dur">Duration</th></tr></thead>
+      <tbody>
+      {{range .Recent}}<tr data-key="{{.ID}}">
+        <td class="t"><time title="{{.At}}">{{.When}}</time></td>
+        <td class="c-tool"><code>{{.Tool}}</code></td>
+        <td class="c-app">{{.App}}</td>
+        <td class="c-key">{{.Key}}</td>
+        <td class="c-member"><span class="who">{{if .HasMember}}{{template "avatar" .Member}}{{end}}{{.MemberName}}</span></td>
+        <td>{{if .Refused}}<span class="st st-input ref" title="{{.Reason}}"><span class="dot" aria-hidden="true"></span>{{.Result}}</span><span class="sr-only">: {{.Reason}}</span>{{else}}{{.Result}}{{end}}</td>
+        <td class="c-dur">{{.Duration}}</td>
+      </tr>
+      {{end}}</tbody>
+    </table>{{else if .CallsRead}}<p class="calm">No tool calls yet. Calls show here as soon as an MCP client uses an API key.</p>{{else}}<p class="calm">Not known right now.</p>{{end}}
+    <div class="callsfoot"><a class="lnk" href="{{.Calls}}">View all calls</a>{{with .Kept}}<span>{{.}}</span>{{end}}</div>
+    </div>
+  </section>{{end}}
 </div>
 
 <aside class="rail" aria-label="Workspace status">

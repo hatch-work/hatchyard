@@ -190,7 +190,7 @@ func TestStackedBars(t *testing.T) {
 	var p8, f8 []string
 	for _, b := range bars {
 		if strings.HasPrefix(b[6], "Nov 30:") {
-			if b[1] == "seg-good" {
+			if b[1] == "seg-pass" {
 				p8 = b
 			} else {
 				f8 = b
@@ -206,7 +206,7 @@ func TestStackedBars(t *testing.T) {
 	}
 	for _, want := range []string{
 		`role="img"`, `aria-label="Builds over the last 14 days: `, `<table class="sr-only">`,
-		"<title>Nov 30: 7 passed, 3 failed or blocked</title>", "<title>Today: 4 passed</title>",
+		"<title>Nov 30: 7 passed, 3 stopped by a check</title>", "<title>Today: 4 passed</title>",
 		"<td>Nov 28</td><td>0</td><td>0</td>", `class="chart-grid"`, `class="chart-base"`,
 	} {
 		if !strings.Contains(html, want) {

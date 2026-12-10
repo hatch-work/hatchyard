@@ -65,6 +65,10 @@ type fakeGateway struct {
 	calls        []gateway.Call
 	scans        []gateway.Scan
 	callsLimit   string
+	// retainDays is the RetainDays GET /api/calls/stats answers (default
+	// 7); statsFail, when set, is the status that route answers instead.
+	retainDays int
+	statsFail  int
 	// apps
 	apps      []gateway.App
 	appInputs []gateway.AppInput
@@ -325,6 +329,37 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		out := g.calls
 		if out == nil {
 			out = []gateway.Call{}
+		}
+		writeJSON(w, out)
+	}))
+	// GET /api/calls/stats sums g.calls for the key (key or client) since
+	// a time, per tool and per day (UTC), like the gateway.
+	mux.HandleFunc("GET /api/calls/stats", readable(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		fail, retain := g.statsFail, cmp.Or(g.retainDays, 7)
+		g.mu.Unlock()
+		if fail != 0 {
+			w.WriteHeader(fail)
+			return
+		}
+		q := r.URL.Query()
+		key := cmp.Or(q.Get("key"), q.Get("client"))
+		var since time.Time
+		if s := q.Get("since"); s != "" {
+			since, _ = time.Parse(time.RFC3339, s)
+		}
+		out := gateway.CallStats{RetainDays: retain, Tools: []gateway.ToolCounts{}, Days: []gateway.DayCounts{}}
+		type dayTool struct{ day, tool string }
+		days := map[dayTool]int64{}
+		for _, c := range g.calls {
+			if (key != "" && c.KeyName != key) || c.At.Before(since) {
+				continue
+			}
+			out.Totals.Calls++
+			days[dayTool{c.At.UTC().Format(time.DateOnly), c.Tool}]++
+		}
+		for k, n := range days {
+			out.Days = append(out.Days, gateway.DayCounts{Day: k.day, Tool: k.tool, CallCounts: gateway.CallCounts{Calls: n}})
 		}
 		writeJSON(w, out)
 	}))

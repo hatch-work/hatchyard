@@ -131,9 +131,9 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha needs your input to finish its setup.",
 		"gitea.repo_create_file", "API key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
 		// The charts: three stacks of one running app and one waiting for
-		// setup; today each built two repositories, both failed or blocked.
+		// setup; today each built two repositories, both stopped by a check.
 		`aria-label="App health: 3 running, 0 setting up, 3 needs your input, of 6 apps."`,
-		"<title>Today: 0 passed, 6 failed or blocked</title>",
+		"<title>Today: 0 passed, 6 stopped by a check</title>",
 		`<a class="see-all" href="/apps">See all apps</a>`, `<a class="see-all" href="/builds">See all builds</a>`,
 		`<a class="see-all" href="/activity">See all activity</a>`, "Recent activity",
 	} {
@@ -223,13 +223,13 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	// Filters: by stack, then by repository.
 	body = a.do("GET", "/?stack=Alpha", nil).Body.String()
 	if !strings.Contains(body, "deploy of yard/alpha-web on Alpha") || strings.Contains(body, "on Bravo") || strings.Contains(body, "Couldn&#39;t reach Bravo") ||
-		!strings.Contains(body, "<title>Today: 0 passed, 2 failed or blocked</title>") || !strings.Contains(body, "1 running, 0 setting up, 1 needs your input") {
+		!strings.Contains(body, "<title>Today: 0 passed, 2 stopped by a check</title>") || !strings.Contains(body, "1 running, 0 setting up, 1 needs your input") {
 		t.Error("the stack filter does not keep to Alpha")
 	}
 	body = a.do("GET", "/?repo=yard/alpha-api", nil).Body.String()
 	// (yard/alpha-web is still a choice in the filter's list.)
 	if !strings.Contains(body, "yard-alpha-api is degraded on Alpha.") || strings.Contains(body, "deploy of yard/alpha-web") || strings.Contains(body, "yard-alpha-web") ||
-		!strings.Contains(body, "<title>Today: 0 passed, 1 failed or blocked</title>") ||
+		!strings.Contains(body, "<title>Today: 0 passed, 1 stopped by a check</title>") ||
 		// Apps belong to no repository: the ring still counts all of them.
 		!strings.Contains(body, `aria-label="App health: 3 running, 0 setting up, 3 needs your input, of 6 apps."`) {
 		t.Error("the repository filter does not keep to yard/alpha-api")

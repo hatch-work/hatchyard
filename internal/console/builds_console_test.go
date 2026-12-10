@@ -153,11 +153,11 @@ func TestOverviewReadsTheBuildQueue(t *testing.T) {
 	}{
 		// The queue: api's commit b failed, a docs build passed, api's
 		// newest build runs; web's blocked scan counts as failed.
-		{"queue", []gateway.Bundle{gitea, argocd, queue}, "full", false, "observer,gitea:read,argocd:read,builds:read", "Today: 1 passed, 2 failed or blocked"},
-		{"queue empty, Jenkins", []gateway.Bundle{gitea, jenkins, argocd, queue}, "empty", true, "observer,gitea:read,jenkins:read,argocd:read,builds:read", "Today: 0 passed, 2 failed or blocked"},
-		{"no builds.list, Jenkins", []gateway.Bundle{gitea, jenkins, argocd, queue}, "", true, "observer,gitea:read,jenkins:read,argocd:read,builds:read", "Today: 0 passed, 2 failed or blocked"},
+		{"queue", []gateway.Bundle{gitea, argocd, queue}, "full", false, "observer,gitea:read,argocd:read,builds:read", "Today: 1 passed, 2 stopped by a check"},
+		{"queue empty, Jenkins", []gateway.Bundle{gitea, jenkins, argocd, queue}, "empty", true, "observer,gitea:read,jenkins:read,argocd:read,builds:read", "Today: 0 passed, 2 stopped by a check"},
+		{"no builds.list, Jenkins", []gateway.Bundle{gitea, jenkins, argocd, queue}, "", true, "observer,gitea:read,jenkins:read,argocd:read,builds:read", "Today: 0 passed, 2 stopped by a check"},
 		// Neither: the scans alone, and no note that builds are missing.
-		{"neither", []gateway.Bundle{gitea, argocd}, "", false, "observer,gitea:read,argocd:read", "Today: 1 passed, 1 failed or blocked"},
+		{"neither", []gateway.Bundle{gitea, argocd}, "", false, "observer,gitea:read,argocd:read", "Today: 1 passed, 1 stopped by a check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newInstallEnv(t)
