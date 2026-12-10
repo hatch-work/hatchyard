@@ -649,13 +649,15 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	p.AppsRead = true
 	p.TeamAdmin = s.canAdmin(r)
 	if p.View == "fit" {
-		// The MCP clients entry counts the API keys in use; when they
-		// cannot be read the picture still draws, with none counted.
-		keys, err := c.ListKeys(ctx)
-		if err != nil {
-			s.logFrom(r.Context()).Warn("the API keys could not be read for How it fits together", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", errText(err))
+		// No read of the API keys only to count them: the MCP clients
+		// entry here says "MCP clients" with no count (the Overview,
+		// which reads the keys anyway, shows it).
+		var tiles []appTile
+		now := s.now()
+		for _, a := range shownApps(apps) {
+			tiles = append(tiles, s.appTileOf(in, a, now))
 		}
-		p.Fit = buildFit(s.fitInputOf(in, apps, activeAPIKeys(keys, s.now()), false))
+		p.Fit = buildFit(s.fitInputOf(in, apps, fitReads{Tiles: tiles, BuildsCode: s.workspaceBuildsCode(in.TeamID, in)}))
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}

@@ -327,7 +327,8 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	ws.Input = s.inputItems(r, in, tiles, p.Reach)
 	ws.MCP = s.mcpSection(in, calls, errC, apps, usage, errU)
 	if errA == nil {
-		ws.Fit = buildFit(s.fitInputOf(in, apps, ws.KeysActive, true))
+		ws.Fit = buildFit(s.fitInputOf(in, apps, fitReads{Tiles: tiles, BuildsCode: ws.MCP != nil && ws.MCP.BuildsCode,
+			Keys: ws.KeysActive, KeysKnown: ws.KeysRead, Small: true}))
 	}
 	s.render(w, http.StatusOK, "install", p)
 }

@@ -6,7 +6,8 @@ package console
 // with the lines between them. Its page is gone (How it fits together,
 // fit.go, replaced it, and /installs/<id>/map redirects there); the
 // marketplace's "What it sets up" preview still draws a template's stack
-// with it (templates_preview.go).
+// with it (templates_preview.go). The site admins' infrastructure picture
+// that the spec moves to the admin area is Later.
 //
 // The diagram is an <svg> drawn by the template from a layout computed
 // here: fixed rows (gateway, platform, apps, what the apps bring), each

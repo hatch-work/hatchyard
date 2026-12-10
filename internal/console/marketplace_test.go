@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/listing"
 )
 
@@ -619,7 +620,10 @@ func TestCardSaysOnePart(t *testing.T) {
 // reader and the keyboard can reach, and the lines are hidden from readers.
 // How it fits together keeps its single labelled image.
 func TestTemplateMapReadmeIsReachable(t *testing.T) {
-	_, a, _, id := marketSetup(t)
+	_, a, g, id := marketSetup(t)
+	g.mu.Lock()
+	g.apps = []gateway.App{{ID: hex32("1"), Name: "status", Recipe: "uptime-kuma", State: "running"}}
+	g.mu.Unlock()
 	body := a.e.browser("192.0.2.99").do("GET", "/marketplace/templates/website", nil).Body.String()
 	svg := between(body, `<svg class="map"`, `>`)
 	if strings.Contains(svg, `role="img"`) || !strings.Contains(svg, `aria-label="What the`) {
@@ -633,7 +637,7 @@ func TestTemplateMapReadmeIsReachable(t *testing.T) {
 		t.Errorf("the README link cannot be reached: %s", readme)
 	}
 	m := a.do("GET", "/installs/"+id+"/apps?view=fit", nil).Body.String()
-	if svg := between(m, `<svg class="fit"`, `>`); svg != "" && !strings.Contains(svg, `role="img"`) {
+	if svg := between(m, `<svg class="fit"`, `>`); svg == "" || !strings.Contains(svg, `role="img"`) {
 		t.Error("How it fits together is no longer one labelled image")
 	}
 }

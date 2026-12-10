@@ -59,6 +59,7 @@ type fakeGateway struct {
 	keyRefuse  string // when set, POST /api/keys answers 400 with this
 	revoked    []string
 	revokeFail bool  // DELETE /api/keys answers 502
+	keysFail   int   // when set under mu, GET /api/keys answers this status
 	keyTTLs    []int // expires_in_seconds of each create request
 	// overviewTTLs are the expires_in_seconds of the overview keys.
 	overviewTTLs []int
@@ -300,6 +301,13 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		writeJSON(w, map[string]any{"key": "hy_CLIENTKEY" + fresh, "name": in.Name, "grants": in.Grants})
 	}))
 	mux.HandleFunc("GET /api/keys", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		fail := g.keysFail
+		g.mu.Unlock()
+		if fail != 0 {
+			http.Error(w, "no", fail)
+			return
+		}
 		out := g.keys
 		if out == nil {
 			out = []gateway.Key{}

@@ -18,7 +18,7 @@ attributes). Below 640px wide the SVG is hidden and ol.fit-list, the same nodes 
     <text class="map-name" x="{{.TextX}}" y="{{.NameY}}">{{.Short}}</text>
     <text class="map-state" x="{{.TextX}}" y="{{.WordY}}">{{.Word}}</text>
   </g>{{end}}{{range .Nodes}}
-  {{if .Href}}<a class="fn" href="{{.Href}}">{{else}}<g class="fn">{{end}}
+  {{if .Href}}<a class="fn" href="{{.Href}}" aria-label="Open {{.Name}}">{{else}}<g class="fn">{{end}}
     <title>{{.Name}} · {{.Word}}</title>
     {{if .Mark}}<image href="{{.Mark}}" x="{{.X}}" y="{{.Y}}" width="24" height="24"/>{{else}}<circle class="fit-ini" cx="{{.MarkX}}" cy="{{.MarkY}}" r="12"/><text class="fit-ini" x="{{.MarkX}}" y="{{.IniY}}" text-anchor="middle">{{initial .Name}}</text>{{end}}
     <text class="map-name" x="{{.TextX}}" y="{{.NameY}}">{{.Short}}</text>
@@ -59,6 +59,6 @@ attributes). Below 640px wide the SVG is hidden and ol.fit-list, the same nodes 
 </ul>{{end}}
 
 {{/* fitwords is "The same, in words": the picture as sentences. */}}
-{{define "fitwords"}}{{with .}}<ul class="fwords">{{range .Words}}
+{{define "fitwords"}}{{with .}}{{if .Words}}<ul class="fwords">{{range .Words}}
   <li>{{.}}</li>{{end}}
-</ul>{{end}}{{end}}
+</ul>{{else}}<p class="calm">No apps yet.</p>{{end}}{{end}}{{end}}

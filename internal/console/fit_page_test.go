@@ -45,7 +45,7 @@ func TestFitViewOnAppsPage(t *testing.T) {
 	}
 	assertCustomerPage(t, "fit", body, "How it fits together", "List", "left to right by flow",
 		"Every app in Boss box, left to right by flow. Anything you add to Boss box shows here.",
-		"Visitors", "MCP clients · 2 API keys", "Your apps don't use each other yet.",
+		"Visitors", "MCP clients", "Your apps don't use each other yet.",
 		"Running", "Setting up", "Needs your input", "Uses (arrow points to the app used)", "Visitors reach it", "MCP clients call its tools",
 		"How it is laid out", "The same, in words", "Visitors reach crm at crm.example.com.")
 	if strings.Contains(body, "style=") {
@@ -61,7 +61,7 @@ func TestFitViewOnAppsPage(t *testing.T) {
 		}
 	}
 	for _, want := range []string{`role="img"`, `aria-labelledby="fit-title"`, `<title id="fit-title">`, `viewBox="0 0 `,
-		`class="e-visit"`, `class="e-mcp"`, `href="/installs/` + f.devIn + `/apps/` + hex32("1") + `"`,
+		`class="e-visit"`, `class="e-mcp"`, `href="/installs/` + f.devIn + `/apps/` + hex32("1") + `" aria-label="Open crm"`,
 		">crm.example.com</text>", ">Running</text>", ">Setting up</text>", ">Needs your input</text>"} {
 		if !strings.Contains(svg, want) {
 			t.Errorf("the picture lacks %s", want)
@@ -207,5 +207,40 @@ func TestFitLabelAtLineStart(t *testing.T) {
 	}
 	if n != 2 {
 		t.Errorf("%d links out of Twenty, want 2", n)
+	}
+}
+
+// The Apps page reads no API keys only to count them: its MCP clients
+// entry has no count. The Overview, which reads them anyway, counts them,
+// and says no number when they cannot be read.
+func TestFitKeyCountOnlyWhenKnown(t *testing.T) {
+	f := newAppTeam(t)
+	threeApps(f)
+	f.g.mu.Lock()
+	f.g.paths = nil
+	f.g.mu.Unlock()
+	body := f.dev.do("GET", "/installs/"+f.devIn+"/apps?view=fit", nil).Body.String()
+	if strings.Contains(body, "MCP clients ·") || strings.Contains(body, "API key") {
+		t.Error("the Apps page counts the API keys")
+	}
+	f.g.mu.Lock()
+	for _, p := range f.g.paths {
+		if strings.Contains(p, "/api/keys") {
+			t.Errorf("the fit view reads %s", p)
+		}
+	}
+	f.g.mu.Unlock()
+	fit := func() string {
+		return between(f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String(), `data-live id="fit"`, `</ol>`)
+	}
+	if got := fit(); !strings.Contains(got, "MCP clients · 2 API keys") {
+		t.Errorf("the Overview does not count the keys: %s", got)
+	}
+	f.g.mu.Lock()
+	f.g.keysFail = http.StatusBadGateway
+	f.g.mu.Unlock()
+	got := fit()
+	if !strings.Contains(got, "<b>MCP clients</b>") || strings.Contains(got, "API key") {
+		t.Errorf("unknown keys are counted: %s", got)
 	}
 }

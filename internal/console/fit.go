@@ -39,9 +39,9 @@ const (
 	// columns (fitColW - fitNodeW, 224) holds a label of MaxSays (40)
 	// characters, about 220 units at 11px.
 	fitLabelUp = 6
-	// fitLabelIn is how far after its line's start a label at the start
-	// begins.
-	fitLabelIn = 10
+	// fitLabelIn is how far into the gap a label at its line's start
+	// begins: the gap then still holds MaxSays characters.
+	fitLabelIn = 4
 	// fitNameMax is the most characters of a name that fit beside the
 	// mark (fitNodeW less the mark and its gap, about 7 units each); a
 	// longer name is clipped with an ellipsis (Short).
@@ -104,7 +104,9 @@ type fitApp struct {
 type fitInput struct {
 	Workspace string
 	Apps      []fitApp
+	// Keys is the API keys in use, shown only when KeysKnown.
 	Keys      int
+	KeysKnown bool
 	// BuildsCode and Repos are the Code group: the repositories in the
 	// cached read, on a workspace that builds code. BuildsFrom maps an
 	// app's id to the repository it is built from.
@@ -351,8 +353,14 @@ func buildFit(in fitInput) *fitView {
 		}
 	}
 	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return n.State == shownRunning }) {
-		keys := plural(in.Keys, "API key", "API keys")
-		e := entry("mcp", "MCP clients · "+keys, "MCP clients", keys, "mcp")
+		// The count shows only when the keys were read: an unknown count
+		// is not "0 API keys".
+		name, word := "MCP clients", ""
+		if in.KeysKnown {
+			word = plural(in.Keys, "API key", "API keys")
+			name += " · " + word
+		}
+		e := entry("mcp", name, "MCP clients", word, "mcp")
 		for _, n := range v.Nodes {
 			if n.State == shownRunning {
 				v.Edges = append(v.Edges, fitLine("mcp", "", v.Entries[e], n))
@@ -576,14 +584,29 @@ func fitCapital(s string) string {
 	return string(unicode.ToUpper(r)) + s[n:]
 }
 
+// fitReads is what the page already read that the picture uses, so the
+// picture reads nothing twice: the shown apps' tiles (appTileOf), whether
+// the workspace builds code (workspaceBuildsCode), and the API keys in use
+// when the page read them.
+type fitReads struct {
+	Tiles      []appTile
+	BuildsCode bool
+	Keys       int
+	KeysKnown  bool
+	Small      bool
+}
+
 // fitInputOf is the picture's input for workspace in: the shown apps as
 // their tiles show them, the API keys in use, the Code group from stored
 // reads when the workspace builds code, and the links' words.
-func (s *Server) fitInputOf(in *Install, apps []gateway.App, keys int, small bool) fitInput {
-	fi := fitInput{Workspace: in.Name, Keys: keys, Says: s.wireWords, Small: small}
+func (s *Server) fitInputOf(in *Install, apps []gateway.App, rd fitReads) fitInput {
+	fi := fitInput{Workspace: in.Name, Keys: rd.Keys, KeysKnown: rd.KeysKnown, Says: s.wireWords, Small: rd.Small, BuildsCode: rd.BuildsCode}
 	shown := shownApps(apps)
+	tiles := make(map[string]appTile, len(rd.Tiles))
+	for _, t := range rd.Tiles {
+		tiles[t.ID] = t
+	}
 	now := s.now()
-	fi.BuildsCode = s.workspaceBuildsCode(in.TeamID, in)
 	if fi.BuildsCode {
 		if c, err := s.store.OverviewCache(in.ID); err == nil {
 			if sn := decodeSnap(c.Body); sn != nil {
@@ -594,7 +617,10 @@ func (s *Server) fitInputOf(in *Install, apps []gateway.App, keys int, small boo
 		}
 	}
 	for _, a := range shown {
-		t := s.appTileOf(in, a, now)
+		t, ok := tiles[a.ID]
+		if !ok {
+			t = s.appTileOf(in, a, now)
+		}
 		fi.Apps = append(fi.Apps, fitApp{ID: a.ID, Name: t.Name, Kind: t.Kind, State: t.State, Word: t.Word,
 			Address: t.Address, Href: t.Href, Mark: t.Mark, Recipe: a.Recipe, Wires: a.Wires})
 		if r := s.buildRepoOf(a, fi.Repos); r != "" {

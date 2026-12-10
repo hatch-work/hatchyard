@@ -39,7 +39,7 @@ var (
 // (setting up), with words for the three links.
 func fiveApps() fitInput {
 	return fitInput{
-		Workspace: "Hatch", Keys: 2,
+		Workspace: "Hatch", Keys: 2, KeysKnown: true,
 		Apps: []fitApp{
 			fitOf("site", "Website", "site", shownRunning, true, "stats"),
 			fitOf("crm", "Twenty", "twenty", shownRunning, false, "lists"),
@@ -214,7 +214,7 @@ func TestFitOneAppAndNoLinks(t *testing.T) {
 	}
 
 	// One app: the one-app sentence, one node in column 2, Visitors to it.
-	v := buildFit(fitInput{Workspace: "Hatch", Keys: 1, Apps: []fitApp{fitOf("crm", "Twenty", "twenty", shownRunning, true)}})
+	v := buildFit(fitInput{Workspace: "Hatch", Keys: 1, KeysKnown: true, Apps: []fitApp{fitOf("crm", "Twenty", "twenty", shownRunning, true)}})
 	if v.Note != "One app so far. When you add an app that works with it, the link shows here." {
 		t.Errorf("note %q", v.Note)
 	}
@@ -349,8 +349,8 @@ func TestFitInputOf(t *testing.T) {
 		{ID: hex32("2"), Name: "lists", Recipe: "listmonk", State: "sleeping"},
 		{ID: hex32("3"), Name: "old", Recipe: "ghost", State: "removed"},
 	}
-	fi := e.srv.fitInputOf(in, apps, 3, true)
-	if fi.Workspace != "Hatch" || fi.Keys != 3 || !fi.Small || len(fi.Apps) != 2 {
+	fi := e.srv.fitInputOf(in, apps, fitReads{Keys: 3, KeysKnown: true, Small: true})
+	if fi.Workspace != "Hatch" || fi.Keys != 3 || !fi.KeysKnown || !fi.Small || len(fi.Apps) != 2 {
 		t.Fatalf("input %+v", fi)
 	}
 	a := fi.Apps[0]
@@ -364,7 +364,7 @@ func TestFitInputOf(t *testing.T) {
 
 // With no links at all, every app stays in the flow, in column 2.
 func TestFitNoLinksKeepsEveryApp(t *testing.T) {
-	in := fitInput{Workspace: "Hatch", Keys: 1}
+	in := fitInput{Workspace: "Hatch", Keys: 1, KeysKnown: true}
 	for _, n := range []string{"a", "b", "c", "d", "e"} {
 		in.Apps = append(in.Apps, fitOf(n, "App "+n, "r"+n, shownRunning, false))
 	}
@@ -416,7 +416,7 @@ func TestFitPublicAppsStayInFlow(t *testing.T) {
 
 // MCP clients are drawn only when an app in the picture is running.
 func TestFitMCPOnlyWithRunningApps(t *testing.T) {
-	v := buildFit(fitInput{Workspace: "Hatch", Keys: 2, Apps: []fitApp{
+	v := buildFit(fitInput{Workspace: "Hatch", Keys: 2, KeysKnown: true, Apps: []fitApp{
 		fitOf("a", "Alpha", "ra", shownSettingUp, false), fitOf("b", "Beta", "rb", shownNeedsInput, false),
 	}})
 	if len(v.Entries) != 0 || len(edgesOf(v, "mcp")) != 0 || slices.Contains(v.Words, fitWordsMCP) {
@@ -445,7 +445,7 @@ var fitNumRe = regexp.MustCompile(`-?\d+`)
 // 40 apps with chains, a cycle and lone apps: everything inside the view
 // box, labels clear of the nodes, the same in any order.
 func TestFitManyAppsInsideTheView(t *testing.T) {
-	in := fitInput{Workspace: "Hatch", Keys: 3, BuildsCode: true, Repos: []string{"hatch/app07"},
+	in := fitInput{Workspace: "Hatch", Keys: 3, KeysKnown: true, BuildsCode: true, Repos: []string{"hatch/app07"},
 		BuildsFrom: map[string]string{"app07": "hatch/app07"}, Says: map[wireKey]templates.WireSays{}}
 	states := []string{shownRunning, shownSettingUp, shownNeedsInput}
 	long := templates.WireSays{Uses: strings.Repeat("w", templates.MaxSays), UsedBy: "is used by"}
@@ -486,11 +486,19 @@ func TestFitManyAppsInsideTheView(t *testing.T) {
 			inside(e.Kind+" path", x, y)
 		}
 		inside(e.Kind+" label", e.LX, e.LY)
-		if e.Kind == "uses" {
-			// The label's middle is in a gap between columns, wide enough
-			// for MaxSays characters.
-			if (e.LX-fitPad)%fitColW < fitNodeW && e.LX > fitPad {
-				t.Errorf("label at %d sits over a column of nodes", e.LX)
+		if e.Kind == "uses" && !e.Bow {
+			// The whole label, MaxSays characters at about 5.5 units
+			// each, stays in one gap between columns: from its start
+			// (anchor start) or either side of its centre (middle).
+			w := templates.MaxSays * 11 / 2
+			from, to := e.LX-w/2, e.LX+w/2
+			if e.Anchor == "start" {
+				from, to = e.LX, e.LX+w
+			}
+			gap := (from - fitPad) / fitColW
+			left, right := fitPad+gap*fitColW+fitNodeW, fitPad+(gap+1)*fitColW
+			if from < left || to > right {
+				t.Errorf("%s label %d..%d is outside the gap %d..%d", e.Anchor, from, to, left, right)
 			}
 		}
 	}
