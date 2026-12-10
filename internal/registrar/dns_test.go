@@ -16,6 +16,7 @@ type fakeZone struct {
 	ops        []string
 	failAdd    []error // returned by the next adds, in turn
 	failDelete bool
+	deletesOK  int // with failDelete: how many deletes pass first
 }
 
 func (z *fakeZone) Records(context.Context, string) ([]Record, error) {
@@ -35,7 +36,10 @@ func (z *fakeZone) AddRecord(_ context.Context, _ string, r Record) (Record, err
 }
 func (z *fakeZone) DeleteRecord(_ context.Context, _ string, id int64) error {
 	if z.failDelete {
-		return errors.New("registrar down")
+		if z.deletesOK <= 0 {
+			return errors.New("registrar down")
+		}
+		z.deletesOK--
 	}
 	for i, r := range z.recs {
 		if r.ID == id {

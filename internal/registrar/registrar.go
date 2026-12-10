@@ -205,10 +205,12 @@ const (
 	CodeInvalidContact = "invalid_contact"
 	CodeInvalid        = "invalid"
 	CodeNotFound       = "not_found"
-	// CodeAlreadyOwned: a retried purchase (same Key) found the name
-	// already in Hatch's account, most likely bought by an earlier attempt
-	// whose answer was lost. Register returns the Domain with it. Do not
-	// refund; match it to the order.
+	// CodeAlreadyOwned: the registrar refused a keyed purchase, and the
+	// name is in Hatch's account, created after the order was paid
+	// (Registration.Since): most likely bought by an earlier attempt whose
+	// answer was lost. Register returns the Domain with it. Do not refund
+	// blindly: the console must also confirm that no bought_domains row
+	// exists for the name before attaching it to this order.
 	CodeAlreadyOwned = "already_owned"
 	// CodeOvercharged: the purchase or renewal went through, but the
 	// registrar charged more than MaxCents (tax, for example). The Domain is
@@ -467,10 +469,20 @@ type Registration struct {
 	AllowPremium bool
 	// Key makes a repeat of the same purchase a replay at Name.com
 	// (X-Idempotency-Key, which Name.com remembers for about an hour): the
-	// console's order id. With a Key, a purchase refused for any definitive
-	// reason checks whether the name is already Hatch's (CodeAlreadyOwned).
+	// console's order id. With a Key and Since, a purchase the registrar
+	// refuses is checked against the account (CodeAlreadyOwned).
 	Key string
+	// Since is when the order was paid. A refused purchase is claimed as
+	// this order's only when the name in the account was created no
+	// earlier than five minutes before it; a name bought earlier (for
+	// another team, or lapsed and in its grace period) stays a refusal.
+	// Zero: never claimed.
+	Since time.Time
 }
+
+// claimSlack allows for clock skew between Hatch and the registrar when
+// matching a name's creation to Registration.Since.
+const claimSlack = 5 * time.Minute
 
 // Renewal is a domain to renew.
 type Renewal struct {
@@ -743,17 +755,21 @@ func (c *Client) Register(ctx context.Context, r Registration) (Domain, error) {
 	if err != nil {
 		return Domain{}, err
 	}
-	// owned: a keyed purchase that is refused, at the quote or at the
-	// registrar, may be a retry of one that in fact bought the name (and
+	// owned: a keyed purchase that Name.com refuses, at the quote or at
+	// the create, may be a retry of one that in fact bought the name (and
 	// Name.com forgot the key after an hour). Look before the caller
-	// refunds.
+	// refunds, but claim only a name created since the order was paid.
+	// Refusals made here (Status 0) never look.
 	owned := func(err error) (Domain, error) {
-		if r.Key != "" && CodeOf(err) != "" {
-			if d, gerr := c.Get(context.WithoutCancel(ctx), name); gerr == nil {
-				return d, refuse(CodeAlreadyOwned, "%s is already in Hatch's registrar account, most likely bought by an earlier attempt of this order; match it to the order instead of refunding", name)
-			}
+		var e *Error
+		if r.Key == "" || r.Since.IsZero() || CodeOf(err) == "" || !errors.As(err, &e) || e.Status == 0 {
+			return Domain{}, err
 		}
-		return Domain{}, err
+		d, gerr := c.Get(context.WithoutCancel(ctx), name)
+		if gerr != nil || d.Created.Before(r.Since.Add(-claimSlack)) {
+			return Domain{}, err
+		}
+		return d, refuse(CodeAlreadyOwned, "%s is already in Hatch's registrar account, created after this order was paid, most likely by an earlier attempt of it; check it is not another order's before attaching it instead of refunding", name)
 	}
 	price, err := c.quote(ctx, name, r.Years, r.MaxCents, r.AllowPremium, false)
 	if err != nil {

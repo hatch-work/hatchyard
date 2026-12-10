@@ -109,7 +109,7 @@ func TestRenewOutcomeUnknownNamesTheSafeRetry(t *testing.T) {
 func TestRegisterAlreadyOwnedAfterKeyExpiry(t *testing.T) {
 	c, fake := newClient(t)
 	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
-	r := Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-7"}
+	r := Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-7", Since: time.Now()}
 	d1, err := c.Register(bg, r)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestRegisterAlreadyOwnedAfterKeyExpiry(t *testing.T) {
 	// A 409 for a name that is not ours stays a refusal.
 	fake.SetPrice("other.example", registrartest.Price{Purchase: "10.99"})
 	fake.FailNext("/core/v1/domains", 409, `{"message":"Conflict","details":"Idempotency key has been reused for a different request"}`)
-	if _, err := c.Register(bg, Registration{Domain: "other.example", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-8"}); CodeOf(err) != CodeInvalid {
+	if _, err := c.Register(bg, Registration{Domain: "other.example", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-8", Since: time.Now()}); CodeOf(err) != CodeInvalid {
 		t.Fatalf("409, not ours: %v (%s)", err, CodeOf(err))
 	}
 	// After Name.com forgets the key, the retry is "not available": the
@@ -156,7 +156,7 @@ func TestRegisterAlreadyOwnedAfterKeyExpiry(t *testing.T) {
 func TestRegisterRetryWhoseQuoteFailsFindsTheName(t *testing.T) {
 	c, fake := newClient(t)
 	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99"})
-	r := Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-9"}
+	r := Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-9", Since: time.Now()}
 	if _, err := c.Register(bg, r); err != nil {
 		t.Fatal(err)
 	}
@@ -174,8 +174,55 @@ func TestRegisterRetryWhoseQuoteFailsFindsTheName(t *testing.T) {
 	if _, err := c.Register(bg, r); CodeOf(err) != CodeNotFound {
 		t.Fatalf("no key: %v (%s)", err, CodeOf(err))
 	}
-	if _, err := c.Register(bg, Registration{Domain: "nobody.example", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-10"}); CodeOf(err) != CodeNotFound {
+	if _, err := c.Register(bg, Registration{Domain: "nobody.example", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-10", Since: time.Now()}); CodeOf(err) != CodeNotFound {
 		t.Fatalf("not ours: %v (%s)", err, CodeOf(err))
+	}
+}
+
+func TestRegisterClaimsOnlyANameBoughtSinceTheOrder(t *testing.T) {
+	c, fake := newClient(t)
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99"})
+	paid := time.Now()
+	// Another team's name, bought a year ago: a plain refusal, no claim.
+	fake.AddDomain("example.com", paid.AddDate(0, 0, 1)) // created a year before
+	r := Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-11", Since: paid}
+	if d, err := c.Register(bg, r); CodeOf(err) != CodeUnavailable || d.Name != "" {
+		t.Fatalf("older name = %+v %v (%s)", d, err, CodeOf(err))
+	}
+	// A name created after the order was paid (less the slack): claimed.
+	fake.SetPrice("example.net", registrartest.Price{Purchase: "10.99"})
+	fake.Now = func() time.Time { return paid.Add(-4 * time.Minute) }
+	if _, err := c.Register(bg, Registration{Domain: "example.net", Years: 1, MaxCents: 1099, Contact: contact}); err != nil {
+		t.Fatal(err)
+	}
+	r = Registration{Domain: "example.net", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-12", Since: paid}
+	if d, err := c.Register(bg, r); CodeOf(err) != CodeAlreadyOwned || d.Name != "example.net" {
+		t.Fatalf("newer name = %+v %v (%s)", d, err, CodeOf(err))
+	}
+	// The same, with no Since: never claimed.
+	r.Since = time.Time{}
+	if d, err := c.Register(bg, r); CodeOf(err) != CodeUnavailable || d.Name != "" {
+		t.Fatalf("zero Since = %+v %v (%s)", d, err, CodeOf(err))
+	}
+}
+
+func TestRegisterLocalRefusalDoesNotLook(t *testing.T) {
+	c, fake := newClient(t)
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99"})
+	fake.AddDomain("example.com", time.Now().AddDate(1, 0, 0))
+	for name, r := range map[string]Registration{
+		"over the ceiling": {Domain: "example.com", Years: 1, MaxCents: 1000, Contact: contact},
+		"bad years":        {Domain: "example.com", Years: 11, MaxCents: 5000, Contact: contact},
+	} {
+		r.Key, r.Since = "order-13", time.Now().AddDate(-2, 0, 0)
+		if _, err := c.Register(bg, r); CodeOf(err) == CodeAlreadyOwned || CodeOf(err) == "" {
+			t.Errorf("%s: err = %v (%s)", name, err, CodeOf(err))
+		}
+	}
+	for _, q := range fake.Requests() {
+		if q.URI == "/core/v1/domains/example.com" {
+			t.Fatalf("a local refusal read the domain: %+v", q)
+		}
 	}
 }
 
@@ -523,12 +570,28 @@ func TestPointErrorSaysWhatIsLeft(t *testing.T) {
 	if len(z.recs) != 1 || z.recs[0].TTL != 600 || z.recs[0].ID == 1 {
 		t.Fatalf("recs = %+v", z.recs)
 	}
-	// A CNAME's add fails after the old record went: the error says the
-	// host is dark, so the caller can act.
+	// A CNAME's add fails after the old record went: it is put back.
 	z = &fakeZone{recs: []Record{{ID: 1, Host: "www", Type: "A", Answer: "192.0.2.10"}}, failAdd: []error{errors.New("timeout")}}
+	err = PointAt(bg, z, "example.com", "www", "app.example.net")
+	if err == nil || !strings.Contains(err.Error(), "put back") || !strings.Contains(err.Error(), "www.example.com now has: A 192.0.2.10") {
+		t.Fatalf("err = %v", err)
+	}
+	// And when the put-back fails too, the error says the host is dark,
+	// so the caller can act.
+	z = &fakeZone{recs: []Record{{ID: 1, Host: "www", Type: "A", Answer: "192.0.2.10"}}, failAdd: []error{errors.New("timeout"), errors.New("timeout")}}
 	err = PointAt(bg, z, "example.com", "www", "app.example.net")
 	if err == nil || !strings.Contains(err.Error(), "www.example.com now has no records") {
 		t.Fatalf("err = %v", err)
+	}
+	// A CNAME's deletes fail part-way: the ones removed are put back.
+	z = &fakeZone{nextID: 100, recs: []Record{{ID: 1, Host: "www", Type: "A", Answer: "192.0.2.10"}, {ID: 2, Host: "www", Type: "AAAA", Answer: "2001:db8::1"}},
+		failDelete: true, deletesOK: 1}
+	err = PointAt(bg, z, "example.com", "www", "app.example.net")
+	if err == nil || !strings.Contains(err.Error(), "put back") || !strings.Contains(err.Error(), "AAAA 2001:db8::1, A 192.0.2.10") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := strings.Join(z.ops, "\n"); got != `delete A "www" 192.0.2.10`+"\n"+`add A "www" 192.0.2.10` {
+		t.Fatalf("ops = %v", z.ops)
 	}
 	// A failed delete names what is still there.
 	z = &fakeZone{recs: []Record{{ID: 1, Host: "", Type: "A", Answer: "192.0.2.10"}}, failDelete: true}

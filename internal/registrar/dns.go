@@ -88,10 +88,27 @@ func Point(ctx context.Context, z Zone, zone string, want []Record) error {
 	}
 
 	cur := append([]Record(nil), have...)
-	del := func(rs []Record) error {
+	// putBack re-adds records removed by this call, as far as it can.
+	putBack := func(rs []Record) {
 		for _, h := range rs {
+			h.ID = 0
+			if r, err := z.AddRecord(ctx, zone, h); err == nil {
+				r.Host, r.Type, r.Answer = h.Host, h.Type, h.Answer
+				cur = append(cur, r)
+			}
+		}
+	}
+	// del removes rs. With undo, a failure part-way puts back the ones
+	// already removed, for when nothing new answers for the host yet.
+	del := func(rs []Record, undo bool) error {
+		for k, h := range rs {
 			if err := z.DeleteRecord(ctx, zone, h.ID); err != nil {
-				return fmt.Errorf("remove %s record %s on %s: %w; %s", h.Type, h.Answer, fqdn(h.Host, zone), err, left(cur, h.Host, zone))
+				note := ""
+				if undo && k > 0 {
+					putBack(rs[:k])
+					note = "; the records already removed were put back where possible"
+				}
+				return fmt.Errorf("remove %s record %s on %s: %w%s; %s", h.Type, h.Answer, fqdn(h.Host, zone), err, note, left(cur, h.Host, zone))
 			}
 			for j := range cur {
 				if cur[j].ID == h.ID {
@@ -102,10 +119,16 @@ func Point(ctx context.Context, z Zone, zone string, want []Record) error {
 		}
 		return nil
 	}
-	add := func(w Record) error {
+	// replace removes old and then adds w; when either step fails, the old
+	// records go back, so the host answers as before.
+	replace := func(w Record, old []Record) error {
+		if err := del(old, true); err != nil {
+			return err
+		}
 		r, err := z.AddRecord(ctx, zone, w)
 		if err != nil {
-			return fmt.Errorf("add %s record %s on %s: %w; %s", w.Type, w.Answer, fqdn(w.Host, zone), err, left(cur, w.Host, zone))
+			putBack(old)
+			return fmt.Errorf("add %s record %s on %s: %w; the records it replaced were put back where possible; %s", w.Type, w.Answer, fqdn(w.Host, zone), err, left(cur, w.Host, zone))
 		}
 		r.Host, r.Type, r.Answer = w.Host, w.Type, w.Answer
 		cur = append(cur, r)
@@ -114,15 +137,12 @@ func Point(ctx context.Context, z Zone, zone string, want []Record) error {
 	for i, w := range want {
 		switch {
 		case found[i]:
-			if err := del(old[i]); err != nil {
+			if err := del(old[i], false); err != nil {
 				return err
 			}
 		case w.Type == "CNAME" && len(old[i]) > 0:
 			// A CNAME cannot be added while anything else holds the name.
-			if err := del(old[i]); err != nil {
-				return err
-			}
-			if err := add(w); err != nil {
+			if err := replace(w, old[i]); err != nil {
 				return err
 			}
 		default:
@@ -132,26 +152,13 @@ func Point(ctx context.Context, z Zone, zone string, want []Record) error {
 				if CodeOf(err) == "" || len(old[i]) == 0 {
 					return fmt.Errorf("add %s record %s on %s: %w; %s", w.Type, w.Answer, fqdn(w.Host, zone), err, left(cur, w.Host, zone))
 				}
-				if err := del(old[i]); err != nil {
+				if err := replace(w, old[i]); err != nil {
 					return err
 				}
-				if _, err := z.AddRecord(ctx, zone, w); err != nil {
-					// Put back what was just removed, so the host answers
-					// as before.
-					for _, h := range old[i] {
-						h.ID = 0
-						if r, aerr := z.AddRecord(ctx, zone, h); aerr == nil {
-							r.Host, r.Type, r.Answer = h.Host, h.Type, h.Answer
-							cur = append(cur, r)
-						}
-					}
-					return fmt.Errorf("add %s record %s on %s: %w; the records it replaced were put back where possible; %s", w.Type, w.Answer, fqdn(w.Host, zone), err, left(cur, w.Host, zone))
-				}
-				cur = append(cur, w)
 				continue
 			}
 			cur = append(cur, w)
-			if err := del(old[i]); err != nil {
+			if err := del(old[i], false); err != nil {
 				return err
 			}
 		}
