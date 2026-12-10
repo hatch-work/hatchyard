@@ -117,8 +117,19 @@ func TestPlatformInstallRefusesASmallServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok := a.csrf("/installs/" + id + "/market")
+	// A standard team hears about room, never CPUs or memory.
 	rec := a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"jenkins"}})
 	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || !strings.Contains(body, "Jenkins needs more room than this workspace has, so nothing was queued") ||
+		strings.Contains(body, "CPUs and") || strings.Contains(body, "GB of memory") {
+		t.Fatalf("standard too small: %d %s", rec.Code, body)
+	}
+	// An Enterprise team sees the numbers.
+	if _, err := e.store.db.Exec(`UPDATE teams SET plan = 'enterprise' WHERE id = ?`, teamOf(t, e, acct)); err != nil {
+		t.Fatal(err)
+	}
+	rec = a.do("POST", "/installs/"+id+"/requests", url.Values{"csrf": {tok}, "action": {"add"}, "bundle": {"jenkins"}})
+	body = rec.Body.String()
 	if rec.Code != http.StatusConflict || !strings.Contains(body, "Jenkins needs a server with at least 4 CPUs and 8 GB of memory") ||
 		!strings.Contains(body, "has 2 CPUs and 4 GB, so nothing was queued") || strings.Contains(body, "This template") {
 		t.Fatalf("too small: %d %s", rec.Code, body)

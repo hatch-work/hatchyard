@@ -118,6 +118,9 @@ func (s *Server) blocksProblem(r *http.Request, in *Install, blocks []string) st
 		return "This template needs " + blockNames(blocks) + ", which this workspace does not have yet. Deploy installs them first, and only admins and developers of your team can install building blocks. Ask one of them to deploy it."
 	}
 	if b, need, have, small := s.tooSmall(r, in, blocks); small {
+		if !s.teamSeesSizes(r) {
+			return "This template needs " + platformTitle(b) + ", which needs more room than this workspace has, so nothing was started. Deploy the template on another workspace, or ask us for more room."
+		}
 		return fmt.Sprintf("This template needs %s, which needs a server with at least %s and %d GB of memory. This workspace's server has %s and %d GB, so nothing was started. Deploy the template on a workspace with a larger server.",
 			platformTitle(b), plural(need.cpus, "CPU", "CPUs"), need.gb, plural(have.cpus, "CPU", "CPUs"), have.gb)
 	}

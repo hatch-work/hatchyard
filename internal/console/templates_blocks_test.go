@@ -276,6 +276,13 @@ func TestTemplateBlocksRefuseASmallServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := a.do("GET", "/installs/"+id+"/market/templates/web-app-postgres/install", nil).Body.String()
+	if !strings.Contains(form, "needs more room than this workspace has") || strings.Contains(form, "CPUs and") {
+		t.Fatalf("standard form: %s", form)
+	}
+	if _, err := e.store.db.Exec(`UPDATE teams SET plan = 'enterprise' WHERE id = ?`, teamOf(t, e, acct)); err != nil {
+		t.Fatal(err)
+	}
+	form = a.do("GET", "/installs/"+id+"/market/templates/web-app-postgres/install", nil).Body.String()
 	if !strings.Contains(form, "at least 2 CPUs and 4 GB of memory") || !strings.Contains(form, "has 1 CPU and 2 GB") {
 		t.Fatalf("form: %s", form)
 	}

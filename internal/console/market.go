@@ -239,8 +239,11 @@ func (s *Server) queueRequest(w http.ResponseWriter, r *http.Request, in *Instal
 	if action == "add" {
 		first := s.blocksFirst(bundle, func(b string) bool { return there[b] })
 		if b, need, have, small := s.tooSmall(r, in, append(first, bundle)); small {
-			msg := fmt.Sprintf("%s needs a server with at least %d CPUs and %d GB of memory. This workspace's server has %d CPUs and %d GB, so nothing was queued. Install it on a workspace with a larger server.",
-				platformTitle(b), need.cpus, need.gb, have.cpus, have.gb)
+			msg := platformTitle(b) + " needs more room than this workspace has, so nothing was queued. Install it on another workspace, or ask us for more room."
+			if s.teamSeesSizes(r) {
+				msg = fmt.Sprintf("%s needs a server with at least %d CPUs and %d GB of memory. This workspace's server has %d CPUs and %d GB, so nothing was queued. Install it on a workspace with a larger server.",
+					platformTitle(b), need.cpus, need.gb, have.cpus, have.gb)
+			}
 			if b != bundle {
 				msg = "Installing " + platformTitle(bundle) + " installs " + platformTitle(b) + " first. " + msg
 			}
