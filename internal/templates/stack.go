@@ -94,7 +94,7 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 			got := recipes.PlannedHosts(r, app, in.Domain, a.Prefixes)
 			for i := range got {
 				if got[i] != want[i] {
-					p.Notes = append(p.Notes, fmt.Sprintf("%s is in use already, so %s gets %s.", want[i], app, got[i]))
+					p.Notes = append(p.Notes, fmt.Sprintf("%s is used by another app already, so %s will be at %s.", want[i], app, got[i]))
 				}
 			}
 			taken = append(taken, got...)

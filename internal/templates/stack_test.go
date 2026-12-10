@@ -337,7 +337,7 @@ func TestAppStackPlanPicksAFreeAddress(t *testing.T) {
 		t.Errorf("blog prefixes %v, want acme-blog: blog.example.com is taken", blog.Prefixes)
 	}
 	if !slices.ContainsFunc(p.Notes, func(n string) bool {
-		return strings.Contains(n, "blog.example.com is in use already, so acme-blog gets acme-blog.example.com")
+		return strings.Contains(n, "blog.example.com is used by another app already, so acme-blog will be at acme-blog.example.com")
 	}) {
 		t.Errorf("notes %v", p.Notes)
 	}
