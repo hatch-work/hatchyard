@@ -108,7 +108,19 @@ func TestOverviewRefreshGapAndDetachedRead(t *testing.T) {
 	req.RemoteAddr = "192.0.2.71:40000"
 	c := a.cookies[sessionCookie]
 	req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
-	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	// The viewer leaves as soon as the read's first request reaches the
+	// stack, while that request waits out the 300ms. Later requests answer
+	// at once: one slow request in flight is enough, and ten took 3s.
+	before := g.hits.Load()
+	go func() {
+		for end := time.Now().Add(5 * time.Second); g.hits.Load() == before && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+		g.mu.Lock()
+		g.slow = 0
+		g.mu.Unlock()
+	}()
 	e.h.ServeHTTP(httptest.NewRecorder(), req)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
