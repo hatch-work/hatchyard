@@ -7,7 +7,8 @@ import (
 )
 
 func TestEntriesLoaded(t *testing.T) {
-	srv := newEnv(t, "admin@example.test").srv
+	// New loads the shipped entries itself, as in production.
+	srv := newEnvWith(t, "admin@example.test", func(c *Config) { c.Entries = nil }).srv
 	all := srv.entries()
 	if len(all) == 0 {
 		t.Fatal("no catalog entries loaded")

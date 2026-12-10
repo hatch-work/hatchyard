@@ -6,12 +6,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/catalog"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 const testPublicURL = "https://console.example.test"
@@ -55,7 +60,7 @@ func newEnv(t *testing.T, adminEmail string) *testEnv {
 // newEnvWith is newEnv with tweak applied to the console's Config.
 func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
 	t.Helper()
-	st, err := OpenStore(filepath.Join(t.TempDir(), "console.db"))
+	st, err := OpenStore(freshStorePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +78,9 @@ func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
 		AdminEmail: adminEmail,
 		Now:        clock.Now,
 		Log:        log,
+		// Each console gets its own copy of the shipped entries, loaded once
+		// for the run; a tweak may set Entries to nil to load them in New.
+		Entries: slices.Clone(shippedEntries(t)),
 	}
 	if tweak != nil {
 		tweak(&cfg)
@@ -83,6 +91,74 @@ func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
 	}
 	srv.params = cheapParams
 	return &testEnv{t: t, srv: srv, store: st, clock: clock, log: log, h: srv.Handler()}
+}
+
+// storeTemplate is an empty console database with every migration applied,
+// made once per run. Each test's database starts as a copy of it, so the
+// migrations run once rather than once per test.
+var storeTemplate struct {
+	once sync.Once
+	dir  string
+	data []byte
+	err  error
+}
+
+// freshStorePath is the path of a new, fully migrated, empty console
+// database in the test's own temporary directory.
+func freshStorePath(t *testing.T) string {
+	t.Helper()
+	storeTemplate.once.Do(func() {
+		dir, err := os.MkdirTemp("", "console-store-template-")
+		if err != nil {
+			storeTemplate.err = err
+			return
+		}
+		storeTemplate.dir = dir
+		path := filepath.Join(dir, "console.db")
+		st, err := OpenStore(path)
+		if err != nil {
+			storeTemplate.err = err
+			return
+		}
+		// Closing checkpoints the write-ahead log into the file.
+		if err := st.Close(); err != nil {
+			storeTemplate.err = err
+			return
+		}
+		storeTemplate.data, storeTemplate.err = os.ReadFile(path)
+	})
+	if storeTemplate.err != nil {
+		t.Fatalf("the template database: %v", storeTemplate.err)
+	}
+	path := filepath.Join(t.TempDir(), "console.db")
+	if err := os.WriteFile(path, storeTemplate.data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// removeStoreTemplate deletes the template database's directory, at the end
+// of the run.
+func removeStoreTemplate() {
+	if storeTemplate.dir != "" {
+		os.RemoveAll(storeTemplate.dir)
+	}
+}
+
+// shippedEntries are the catalog entries New loads, loaded once per run.
+// Servers only read them (Server.entries), and each test's console gets its
+// own copy of the slice.
+var shippedOnce = sync.OnceValues(func() ([]catalog.Entry, error) {
+	return catalog.LoadShipped(recipes.BuiltinTypes)
+})
+
+func shippedEntries(t *testing.T) []catalog.Entry {
+	t.Helper()
+	entries, err := shippedOnce()
+	if err != nil {
+		t.Fatalf("catalog: %v", err)
+	}
+	return entries
 }
 
 // addAccount creates an account directly in the store.

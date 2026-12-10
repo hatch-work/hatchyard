@@ -54,6 +54,7 @@ import (
 func TestMain(m *testing.M) {
 	responseHook = theScanner.wrap
 	code := m.Run()
+	removeStoreTemplate()
 	if probs := theScanner.report(); len(probs) > 0 {
 		fmt.Fprintf(os.Stderr, "the response scanner found secrets in %d responses:\n", len(probs))
 		for _, p := range probs {
