@@ -184,7 +184,11 @@ func TestWorkspaceStatusWords(t *testing.T) {
 		{"a server, every app stopped", false, func(e *tokenEnv) {
 			e.addTeamInstall("i1")
 			e.putApps("i1", "stopped", "stopped", "removed")
-		}, "Stopped", "Your workspace's apps are stopped. Start them in the console.", true},
+		}, "Stopped", "Your workspace's apps are stopped. Their data is kept. Start them in the console.", true},
+		{"a server, every app stopped, contributor", false, func(e *tokenEnv) {
+			e.addTeamInstall("i1")
+			e.putApps("i1", "stopped")
+		}, "Stopped", "Your workspace's apps are stopped. Their data is kept. Ask a team admin or developer to start them.", true},
 		{"two servers, one with a running app", false, func(e *tokenEnv) {
 			e.addTeamInstall("i1")
 			e.addTeamInstall("i2")
@@ -199,6 +203,9 @@ func TestWorkspaceStatusWords(t *testing.T) {
 			b := e.b
 			if c.dev {
 				b, _ = joinTeam(t, e.b, "dev@example.test", "developer", "", "192.0.2.41")
+			}
+			if strings.HasSuffix(c.name, "contributor") {
+				b, _ = joinTeam(t, e.b, "con@example.test", "contributor", "30", "192.0.2.42")
 			}
 			rec := e.workspace(e.tokensOf(b).AccessToken)
 			status, line := wordsOf(t, rec)
@@ -234,8 +241,12 @@ func TestWorkspaceWords(t *testing.T) {
 		{"no plan, contributor", workspaceFacts{NoPlan: true}, RoleContributor,
 			"Needs your input", "Your team has no hosting plan yet. Ask a team admin to choose one in Billing."},
 		{"a server outranks an order", workspaceFacts{Servers: true, Waiting: true}, RoleAdmin, "Running", "Your workspace is running."},
-		{"stopped", workspaceFacts{Servers: true, AllStopped: true}, RoleDeveloper,
-			"Stopped", "Your workspace's apps are stopped. Start them in the console."},
+		{"stopped, admin", workspaceFacts{Servers: true, AllStopped: true}, RoleAdmin,
+			"Stopped", "Your workspace's apps are stopped. Their data is kept. Start them in the console."},
+		{"stopped, developer", workspaceFacts{Servers: true, AllStopped: true}, RoleDeveloper,
+			"Stopped", "Your workspace's apps are stopped. Their data is kept. Start them in the console."},
+		{"stopped, contributor", workspaceFacts{Servers: true, AllStopped: true}, RoleContributor,
+			"Stopped", "Your workspace's apps are stopped. Their data is kept. Ask a team admin or developer to start them."},
 	}
 	for _, c := range cases {
 		got := workspaceWords(c.f, c.role)
@@ -304,5 +315,39 @@ func TestTeamOrdersNewestFirstAndOwnTeamOnly(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].ID != "o2" || got[1].ID != "o1" {
 		t.Errorf("orders %+v", got)
+	}
+}
+
+// M4: a token of team A gets nothing of team B from either endpoint.
+func TestBearerSeesOnlyItsOwnTeam(t *testing.T) {
+	e := newTokenEnv(t)
+	tb := e.signInTokens()
+	other := e.addAccount("other@example.test", "a long test password", false)
+	otherTeam := teamOf(t, e.testEnv, other)
+	if _, err := e.store.db.Exec(`UPDATE teams SET name = 'Other Bakery', short_name = 'other-bakery' WHERE id = ?`, otherTeam); err != nil {
+		t.Fatal(err)
+	}
+	in := Install{ID: "theirs", TeamID: otherTeam, AccountID: other, Name: "Their box", URL: "https://theirs.example.test",
+		InstallID: "gw-theirs", SealedKey: []byte{1}, CreatedAt: e.clock.Now(), PinIP: fixtureIP}
+	if err := e.store.CreateInstall(in); err != nil {
+		t.Fatal(err)
+	}
+	theirID := strconv.FormatInt(otherTeam, 10)
+	for _, p := range []string{"/api/oauth/userinfo", "/api/workspace"} {
+		rec := e.bearerGet(p, tb.AccessToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d", p, rec.Code)
+		}
+		body := rec.Body.String()
+		for _, bad := range []string{`"` + theirID + `"`, "Other Bakery", "other-bakery", "other@example.test", "Their box", fixtureIP} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s shows team B's %q: %s", p, bad, body)
+			}
+		}
+	}
+	// Team A has no server: team B's does not count.
+	status, line := wordsOf(t, e.workspace(tb.AccessToken))
+	if status != "Needs your input" || line != "Your team has no workspace yet. Add one in the console." {
+		t.Errorf("%q %q", status, line)
 	}
 }

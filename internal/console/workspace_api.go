@@ -23,7 +23,8 @@ const (
 // spec §5.6). Never an IP, a size, "failed", "down" or "sleeping".
 const (
 	lineRunning      = "Your workspace is running."
-	lineStopped      = "Your workspace's apps are stopped. Start them in the console."
+	lineStopped      = "Your workspace's apps are stopped. Their data is kept. Start them in the console."
+	lineStoppedAsk   = "Your workspace's apps are stopped. Their data is kept. Ask a team admin or developer to start them."
 	lineSettingUp    = "We're setting up your workspace. This takes a few minutes."
 	lineTakingLonger = "This is taking longer than usual. We have been told and are working on it."
 	lineNoneAdmin    = "Your team has no workspace yet. Add one in the console."
@@ -58,8 +59,11 @@ type workspaceFacts struct {
 // its way, then nothing yet.
 func workspaceWords(f workspaceFacts, role Role) workspaceState {
 	switch {
-	case f.Servers && f.AllStopped:
+	case f.Servers && f.AllStopped && (role == RoleAdmin || role == RoleDeveloper):
 		return workspaceState{shownLabel(shownStopped), lineStopped, true}
+	case f.Servers && f.AllStopped:
+		// Only admins and developers start apps (canDeploy, apps.go).
+		return workspaceState{shownLabel(shownStopped), lineStoppedAsk, true}
 	case f.Servers:
 		return workspaceState{shownLabel(shownRunning), lineRunning, true}
 	case f.Waiting:

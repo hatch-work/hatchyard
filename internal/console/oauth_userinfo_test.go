@@ -2,6 +2,7 @@ package console
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -167,6 +168,17 @@ func TestUserinfoBadTokens(t *testing.T) {
 	call("in the query beside the header", func(r *http.Request) {
 		r.URL.RawQuery = "access_token=" + url.QueryEscape(tb.AccessToken)
 		r.Header.Set("Authorization", "Bearer "+tb.AccessToken)
+	})
+	call("in the body beside the header", func(r *http.Request) {
+		r.Body = io.NopCloser(strings.NewReader("access_token=" + url.QueryEscape(tb.AccessToken)))
+		r.ContentLength = -1
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Authorization", "Bearer "+tb.AccessToken)
+	})
+	call("in the body", func(r *http.Request) {
+		r.Body = io.NopCloser(strings.NewReader("access_token=" + url.QueryEscape(tb.AccessToken)))
+		r.ContentLength = -1
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	})
 	// The scheme is case-insensitive (RFC 7235); the token is still good.
 	req := httptest.NewRequest("GET", testPublicURL+"/api/oauth/userinfo", nil)

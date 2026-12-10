@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,13 +48,13 @@ func (v accessView) hasScope(scope string) bool {
 
 // bearer is the access token of r: from the Authorization header only
 // ("Bearer hya_…", one header, the scheme in any case). A token in the
-// query is refused even beside a good header, as a token in an address
+// query or the body is refused even beside a good header, as a token in an address
 // ends up in logs. The token is looked up by its SHA-256 (no token is
 // compared byte by byte), then checked: not expired, its grant not
 // revoked, its client on, its account on and still a member. A store
 // error is returned as it is, and is a refusal too.
 func (s *Server) bearer(r *http.Request) (accessView, error) {
-	if r.URL.Query().Has("access_token") {
+	if r.URL.Query().Has("access_token") || bodyHasToken(r) {
 		return accessView{}, errBadToken
 	}
 	h := r.Header.Values("Authorization")
@@ -71,6 +73,24 @@ func (s *Server) bearer(r *http.Request) (accessView, error) {
 		return accessView{}, errBadToken
 	}
 	return v, nil
+}
+
+// bodyHasToken says whether r's body carries an access_token (RFC 6750
+// §2.2), or cannot be read: a token there is refused like one in the
+// query, never ignored. The body is already capped by sessionAndCSRF.
+func bodyHasToken(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return false
+	}
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return true
+	}
+	if len(b) == 0 {
+		return false
+	}
+	q, err := url.ParseQuery(string(b))
+	return err != nil || q.Has("access_token")
 }
 
 // AccessToken is the access token whose hash is tokenHash, as it stands at
