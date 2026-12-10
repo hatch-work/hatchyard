@@ -5,8 +5,9 @@ package engine
 //
 // The engine applies the app without its Ingress (deleting one left from
 // before), waits for it, then sends the recipe's steps to a ready pod
-// through the cluster (Cluster.AppRequest: a port-forward stream, nothing
-// listening on the box). Generated values are kept in the gateway before the
+// (Cluster.AppRequest: a port-forward stream, or for a pod in gVisor a
+// connection to the pod's address from the server; nothing listens on the
+// box). Generated values are kept in the gateway before the
 // first request, so every try uses the same ones; captures (a session token)
 // are never kept. When a step's answer says the work was done before (the
 // admin exists), the recipe's on_conflict steps run instead, from the start,

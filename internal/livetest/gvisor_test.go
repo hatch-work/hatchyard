@@ -33,7 +33,14 @@
 // failure the pods' states and the namespace's warning events. Pod logs
 // are never kept: they may hold secrets.
 //
-// Run it by hand for one recipe, on Linux with docker and k3d, after
+// The first-run setup reaches the app's pod the way the agent does on a
+// server: at the pod's address, from the node (port-forward cannot enter
+// gVisor's sandbox). The node is a Docker container here, so the test runs
+// its own binary as a relay inside the node's network namespace, through
+// sudo nsenter (gvisor_dial_test.go).
+//
+// Run it by hand for one recipe, on Linux with docker, k3d, nsenter and
+// sudo without a password, after
 // unpacking a gVisor release (runsc, containerd-shim-runsc-v1 and
 // gvisor-bin/) into a folder:
 //
@@ -266,6 +273,9 @@ func TestLiveGVisorRecipes(t *testing.T) {
 		if hk, _, err = cluster.Connect(kubeconfig); err != nil {
 			s.fatalf("Hatchyard's own cluster client could not connect to the k3d cluster: %v", err)
 		}
+		// The first-run setup reaches a pod in gVisor at its address, from
+		// inside the node, as the agent does from the server.
+		hk.DialPodsWith(nodeDialer(ctx, s))
 		v, err := kube.Discovery().ServerVersion()
 		if err != nil {
 			s.fatalf("could not read the cluster's Kubernetes version: %v", err)

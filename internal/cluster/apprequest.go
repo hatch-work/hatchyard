@@ -1,21 +1,38 @@
 package cluster
 
 // AppRequest is how the engine talks to an app before it has a public
-// address: one HTTP request to a ready pod of the app, sent over a
-// port-forward stream of the Kubernetes API (the same path kubectl
-// port-forward takes), held in memory.
+// address: one HTTP request to a ready pod of the app, on a connection held
+// in memory. Which connection depends on the pod:
 //
-// Why this path, and not another:
+//   - A pod on the plain runtime (runc) is reached over a port-forward
+//     stream of the Kubernetes API (the same path kubectl port-forward
+//     takes): the kubelet on the pod's node connects to the port inside the
+//     pod's network namespace.
+//   - A pod in a RuntimeClass (gVisor on a shared server) is reached at its
+//     own address on the pod network, from this machine: the agent runs on
+//     the server, as root, beside the kubelet. Port-forward cannot reach
+//     such a pod: the kubelet dials the port inside the pod's network
+//     namespace, but gVisor keeps the pod's network inside its sandbox, so
+//     nothing listens there. The pod's own address goes through the sandbox,
+//     the same way the kubelet's health checks do.
+//
+// Why these paths, and not another:
 //   - Nothing listens on the box, unlike kubectl port-forward's local port,
 //     so no other process can reach the app's open setup page meanwhile.
 //   - No pod is started: no image to pin, no ServiceAccount token, and the
 //     values the requests carry (an admin password) are in no object's spec,
 //     no environment and no log.
-//   - Headers reach the app as sent. The API server's service proxy drops
-//     the Authorization header after authenticating the caller, so an app
-//     that wants a bearer token could not be set up through it.
-//   - The app's NetworkPolicy stays as it is: the stream enters the pod's
-//     own network, so no rule has to be opened for it.
+//   - Headers reach the app as sent. The API server's service and pod
+//     proxies drop the Authorization header after authenticating the caller
+//     (every request, k8s.io/apiserver's authentication filter), so an app
+//     that wants a bearer token in a setup step (AnythingLLM, Paperless-ngx,
+//     Twenty, Umami) could not be set up through them.
+//   - The app's NetworkPolicy stays as it is: the port-forward stream enters
+//     the pod's own network, and the cluster's network policy lets a pod's
+//     own node reach it (k3s's policy controller allows a source address
+//     local to the node, which is how the kubelet's health checks get in).
+//     A pod on another node of a cluster with several would not let this
+//     machine in; shared servers have one node.
 
 import (
 	"bufio"
@@ -24,11 +41,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -78,19 +98,28 @@ func (k *Kube) AppRequest(ctx context.Context, ns, appID, app string, port int, 
 	if !strings.HasPrefix(call.Path, "/") || strings.HasPrefix(call.Path, "//") || strings.ContainsAny(call.Path, " \r\n") {
 		return AppAnswer{}, fmt.Errorf("%q is not a request path", call.Path)
 	}
-	pod, err := k.readyPod(ctx, ns, app)
+	p, err := k.readyPod(ctx, ns, app)
 	if err != nil {
 		return AppAnswer{}, err
 	}
+	pod := p.Name
 	ctx, cancel := context.WithTimeout(ctx, appRequestTimeout)
 	defer cancel()
-	open := k.podStream
-	if open == nil {
-		open = k.spdyStream
-	}
-	stream, err := open(ctx, ns, pod, port)
-	if err != nil {
-		return AppAnswer{}, fmt.Errorf("could not reach %s's pod %s: %w", app, pod, err)
+	var stream io.ReadWriteCloser
+	if sandboxed(p) {
+		stream, err = k.dialPod(ctx, p, port)
+		if err != nil {
+			return AppAnswer{}, fmt.Errorf("could not reach %s's pod %s: %s", app, pod, err)
+		}
+	} else {
+		open := k.podStream
+		if open == nil {
+			open = k.spdyStream
+		}
+		stream, err = open(ctx, ns, pod, port)
+		if err != nil {
+			return AppAnswer{}, fmt.Errorf("could not reach %s's pod %s: %w", app, pod, err)
+		}
 	}
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
@@ -175,22 +204,79 @@ func (c *capReader) Read(p []byte) (int, error) {
 }
 
 // readyPod is a running, ready pod of app in ns.
-func (k *Kube) readyPod(ctx context.Context, ns, app string) (string, error) {
+func (k *Kube) readyPod(ctx context.Context, ns, app string) (*corev1.Pod, error) {
 	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: AppLabel + "=" + app})
 	if err != nil {
-		return "", fmt.Errorf("could not list %s's pods: %w", app, err)
+		return nil, fmt.Errorf("could not list %s's pods: %w", app, err)
 	}
-	for _, p := range pods.Items {
+	for i, p := range pods.Items {
 		if p.Status.Phase != corev1.PodRunning || p.DeletionTimestamp != nil {
 			continue
 		}
 		for _, c := range p.Status.Conditions {
 			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-				return p.Name, nil
+				return &pods.Items[i], nil
 			}
 		}
 	}
-	return "", fmt.Errorf("%s has no ready pod", app)
+	return nil, fmt.Errorf("%s has no ready pod", app)
+}
+
+// sandboxed says the pod runs in a RuntimeClass (gVisor), whose network a
+// port-forward stream cannot enter.
+func sandboxed(p *corev1.Pod) bool {
+	return p.Spec.RuntimeClassName != nil && *p.Spec.RuntimeClassName != ""
+}
+
+// podDialTimeout bounds opening the connection to a pod's address.
+const podDialTimeout = 10 * time.Second
+
+// PodDialer opens a connection to port at ip, a pod's address.
+type PodDialer func(ctx context.Context, ip string, port int) (io.ReadWriteCloser, error)
+
+// DialPodsWith replaces how this connection reaches a pod in a
+// RuntimeClass at its address. The agent dials from the server itself; a
+// test whose cluster runs elsewhere (k3d in Docker) dials from inside the
+// cluster's node instead.
+func (k *Kube) DialPodsWith(dial PodDialer) { k.podDial = dial }
+
+// dialPod opens a connection to port at the pod's own address. The error
+// is in plain words and never holds the address.
+func (k *Kube) dialPod(ctx context.Context, p *corev1.Pod, port int) (io.ReadWriteCloser, error) {
+	ip, err := netip.ParseAddr(p.Status.PodIP)
+	if err != nil || ip.IsUnspecified() {
+		return nil, errors.New("the pod has no address on the cluster's network yet")
+	}
+	dial := k.podDial
+	if dial == nil {
+		dial = dialTCP
+	}
+	conn, err := dial(ctx, ip.String(), port)
+	if err != nil {
+		return nil, errors.New(dialTrouble(err, port))
+	}
+	return conn, nil
+}
+
+// dialTCP connects from this machine.
+func dialTCP(ctx context.Context, ip string, port int) (io.ReadWriteCloser, error) {
+	d := net.Dialer{Timeout: podDialTimeout}
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+}
+
+// dialTrouble says in plain words why a connection to a pod failed. It
+// never quotes err, whose text holds the pod's address.
+func dialTrouble(err error, port int) string {
+	var ne net.Error
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return fmt.Sprintf("nothing in it takes connections on port %d", port)
+	case errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH):
+		return "this machine has no way into the cluster's pod network. The agent has to run on the server the app runs on"
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (errors.As(err, &ne) && ne.Timeout()):
+		return fmt.Sprintf("it did not take the connection within %s", podDialTimeout)
+	}
+	return fmt.Sprintf("the connection to port %d in it failed", port)
 }
 
 // spdyStream opens a port-forward data stream to port of pod.

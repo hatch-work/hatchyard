@@ -83,6 +83,9 @@ type Kube struct {
 	// tests. podStream, when set, replaces those streams (tests).
 	cfg       *rest.Config
 	podStream func(ctx context.Context, ns, pod string, port int) (io.ReadWriteCloser, error)
+	// podDial, when set, replaces the connection to a sandboxed pod's
+	// address (DialPodsWith).
+	podDial PodDialer
 }
 
 // Clientset is the connection's typed client, for packages that build
