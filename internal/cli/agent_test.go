@@ -42,7 +42,10 @@ type fakeQueue struct {
 	stopAfterNext int
 	// conflictFinal answers a final report with 409.
 	conflictFinal bool
-	idCalls       int
+	// downReports answers this many reports with 503, as a gateway does
+	// while it restarts; downSeen counts them.
+	downReports, downSeen int
+	idCalls               int
 	// heartbeat is told about every running report.
 	heartbeat chan gateway.InstallUpdate
 	authOK    bool
@@ -109,6 +112,13 @@ func (q *fakeQueue) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/installs/")
 		q.mu.Lock()
+		if q.downReports > 0 {
+			q.downReports--
+			q.downSeen++
+			q.mu.Unlock()
+			http.Error(w, `{"error":"the gateway is starting"}`, http.StatusServiceUnavailable)
+			return
+		}
 		q.updates = append(q.updates, queueUpdate{id, u, r.Header.Get("traceparent"), r.Header.Get("X-Request-ID")})
 		hb := q.heartbeat
 		final := u.State == "done" || u.State == "failed"

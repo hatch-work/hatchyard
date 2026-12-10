@@ -224,11 +224,13 @@ const MaxFindings = 200
 // InstallInput is what a caller asks the install queue for. The gateway only
 // stores it; the installer agent on the box runs it.
 type InstallInput struct {
-	// Kind is "bundle" (the default) or "recipe". A recipe request names an
-	// app record by its id (App); the recipe, size and settings come from
-	// that record, never from the request.
+	// Kind is "bundle" (the default), "recipe", "template", "backup" or
+	// "policy". A recipe request names an app record by its id (App); the
+	// recipe, size and settings come from that record, never from the
+	// request. A policy request has action "set" and one set key,
+	// "retain_days" (1 to 3650, as text).
 	Kind        string            `json:"kind,omitempty"`
-	Action      string            `json:"action"` // add, upgrade or remove
+	Action      string            `json:"action"` // add, upgrade or remove; now or restore (backup); set (policy)
 	Bundle      string            `json:"bundle,omitempty"`
 	App         string            `json:"app,omitempty"`
 	Set         map[string]string `json:"set,omitempty"`
@@ -252,7 +254,7 @@ type InstallRequest struct {
 	ID        string `json:"id"`
 	InstallID string `json:"install_id"`
 	Nonce     string `json:"nonce"`
-	Kind      string `json:"kind"` // bundle or recipe
+	Kind      string `json:"kind"` // bundle, recipe, template, backup or policy
 	Action    string `json:"action"`
 	Bundle    string `json:"bundle"`
 	App       string `json:"app,omitempty"`    // a recipe request's app id

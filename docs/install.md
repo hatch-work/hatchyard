@@ -766,6 +766,17 @@ AI's keys, the call log and scan results. To use one:
 
    It runs as a system service and only connects out to your own gateway.
 
+The agent takes requests from the gateway's install queue, one at a time,
+under the same lock as your own hatchyard commands. Each request has a kind:
+
+| Kind | Actions | What the agent does |
+|---|---|---|
+| `bundle` | `add`, `upgrade`, `remove` | adds, upgrades or removes a building block, as `hatchyard add`, `upgrade` and `remove` do |
+| `recipe` | `add`, `upgrade`, `publish`, `remove` | deploys, upgrades, publishes or removes an app |
+| `template` | `add`, `remove` | prepares or removes a template install's namespace and parts |
+| `backup` | `now`, `restore` | backs up now, or puts a snapshot back |
+| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "7"}`, 1 to 3650), as `hatchyard upgrade --retain-days` does, and restarts the gateway; see [Connect your AI](connect-your-ai.md) |
+
 To run a console yourself, see [The Hatchyard console](console.md).
 
 ## Trust

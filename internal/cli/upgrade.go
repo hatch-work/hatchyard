@@ -334,37 +334,21 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	if err != nil {
 		return fail2(io, err.Error())
 	}
-	policy, err := os.ReadFile(filepath.Join(env.dir, policyFile))
-	if errors.Is(err, os.ErrNotExist) {
-		policy, err = yaml.Marshal(config.DefaultPolicy(env.cfg.Email))
-	}
-	if err != nil {
-		return fail(io, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", filepath.Join(env.dir, policyFile)))
-	}
 	// --retain-days: the new policy, saved below once the lock is held.
 	// oldRetain is what the gateway keeps now.
 	oldRetain := env.policy.Audit.RetainDays
-	newPolicy := false
-	if retain > 0 && retain != oldRetain {
-		if policy, err = config.WithRetainDays(policy, retain); err != nil {
-			return fail(io, fmt.Errorf("%s Fix %s, then run again.", sentence(err), filepath.Join(env.dir, policyFile)))
-		}
-		newPolicy = true
+	policy, newPolicy, err := gatewayPolicy(env, retain)
+	if err != nil {
+		return fail(io, err)
 	}
-	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
-	if ipMode {
-		opts.IP, opts.Listen = env.cfg.IP, listen
-	}
-	if dns != nil {
-		opts.Wildcard = env.cfg.Domain
+	opts, err := gatewayOpts(env, image, listen, dns != nil, policy)
+	if err != nil {
+		return fail(io, err)
 	}
 	// HATCHYARD_SENTRY_DSN set means use it ("" turns reporting off); unset
 	// keeps what the running gateway has, read below.
 	var dsnSet bool
 	opts.SentryDSN, dsnSet = os.LookupEnv("HATCHYARD_SENTRY_DSN")
-	if !bundles.ValidIngressClass(opts.IngressClass) {
-		return fail(io, fmt.Errorf("the ingress class %q saved in %s is not a valid name. Fix ingressClass there (for example: traefik), then run again: hatchyard upgrade", opts.IngressClass, filepath.Join(env.dir, "hatchyard.yaml")))
-	}
 	if _, err := cluster.GatewayManifests(opts); err != nil {
 		return fail2(io, err.Error())
 	}
@@ -495,6 +479,46 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	unlock()
 	restartAgentAfterUpgrade(io, env.dir, log)
 	return 0
+}
+
+// gatewayPolicy is the policy the gateway gets: policy.yaml as it is, or
+// the default policy when there is no file yet. With retain above 0 and
+// different from the saved audit.retain_days (env.policy), it is the file
+// with that number instead, the rest of the file and its comments kept,
+// and changed is true. upgrade and the agent's policy requests share it.
+func gatewayPolicy(env *installEnv, retain int) (policy []byte, changed bool, err error) {
+	path := filepath.Join(env.dir, policyFile)
+	policy, err = os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		policy, err = yaml.Marshal(config.DefaultPolicy(env.cfg.Email))
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", path)
+	}
+	if retain <= 0 || retain == env.policy.Audit.RetainDays {
+		return policy, false, nil
+	}
+	if policy, err = config.WithRetainDays(policy, retain); err != nil {
+		return nil, false, fmt.Errorf("%s Fix %s, then run again.", sentence(err), path)
+	}
+	return policy, true, nil
+}
+
+// gatewayOpts is the gateway's settings from the saved install, with the
+// given image, IP mode listen choice, wildcard certificates and policy. The
+// Sentry DSN is left for the caller.
+func gatewayOpts(env *installEnv, image, listen string, wildcard bool, policy []byte) (cluster.GatewayOpts, error) {
+	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
+	if env.cfg.IPMode() {
+		opts.IP, opts.Listen = env.cfg.IP, listen
+	}
+	if wildcard {
+		opts.Wildcard = env.cfg.Domain
+	}
+	if !bundles.ValidIngressClass(opts.IngressClass) {
+		return opts, fmt.Errorf("the ingress class %q saved in %s is not a valid name. Fix ingressClass there (for example: traefik), then run again: hatchyard upgrade", opts.IngressClass, filepath.Join(env.dir, "hatchyard.yaml"))
+	}
+	return opts, nil
 }
 
 // ensureAgentKeyOnUpgrade gives an install made before the agent key existed

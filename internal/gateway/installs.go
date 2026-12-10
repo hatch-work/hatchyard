@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -151,8 +153,11 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 		}
 		summary = fmt.Sprintf(`{"id":%q,"kind":"template","app":%q,"template":%q,"action":%q,"state":%q%s}`, r.ID, r.App, tmpl, r.Action, r.State, extra)
 	}
-	if r.Kind == "backup" {
+	switch r.Kind {
+	case "backup":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
+	case "policy":
+		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.State, extra)
 	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
@@ -195,6 +200,12 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		}
 		in.Bundle = BackupBundle
 	}
+	if in.Kind == "policy" {
+		if err := checkPolicyRequest(in); err != nil {
+			return InstallRequest{}, err
+		}
+		in.Bundle = PolicyBundle
+	}
 	switch in.Action {
 	case "now", "restore":
 		if in.Kind != "backup" {
@@ -203,6 +214,13 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	case "add", "upgrade", "remove":
 		if in.Kind == "backup" {
 			return InstallRequest{}, refuse(http.StatusBadRequest, "a backup request's action is now or restore")
+		}
+		if in.Kind == "policy" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "a policy request's action is set")
+		}
+	case PolicyAction:
+		if in.Kind != "policy" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "set is only for policy requests")
 		}
 	case "publish":
 		// Publishing an app whose setup was done by hand: recipe requests only.
@@ -232,10 +250,10 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		if err := g.queueTemplate(in, &recipeReq); err != nil {
 			return InstallRequest{}, err
 		}
-	case "backup":
-		recipeReq.Kind = "backup"
+	case "backup", "policy":
+		recipeReq.Kind = in.Kind
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe, template or backup")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe, template, backup or policy")
 	}
 	if in.Kind != "template" && in.Template != nil {
 		return InstallRequest{}, refuse(http.StatusBadRequest, "only a template request carries template work")
@@ -268,15 +286,19 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		name, _, _ := strings.Cut(r.Recipe, "@")
 		r.Recipe, r.RecipeSHA256 = name+"@"+to.Version, to.SHA256
 	}
-	if recipeReq.Kind == "backup" {
-		r.Kind = "backup"
+	if recipeReq.Kind == "backup" || recipeReq.Kind == "policy" {
+		r.Kind = recipeReq.Kind
 	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
 		if errors.Is(err, store.ErrOpenRequest) {
 			what := in.Bundle
-			if r.Kind == "backup" {
+			switch r.Kind {
+			case "backup":
 				what = "backups"
-			} else if r.Kind != "bundle" {
+			case "policy":
+				what = "the policy"
+			case "bundle":
+			default:
 				what = "app " + r.App
 			}
 			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", what)
@@ -403,7 +425,7 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 
 // InstallKind names the work of an install request in a log line: deploy,
 // upgrade, publish or remove for an app or a template install; backup or
-// restore; building_block_add (and _upgrade, _remove) for a building block.
+// restore; policy; building_block_add (and _upgrade, _remove) for a building block.
 func InstallKind(r InstallRequest) string {
 	switch r.Kind {
 	case "recipe", "template":
@@ -416,6 +438,8 @@ func InstallKind(r InstallRequest) string {
 			return "restore"
 		}
 		return "backup"
+	case "policy":
+		return "policy"
 	}
 	return "building_block_" + r.Action
 }
@@ -452,6 +476,8 @@ func (g *Gateway) logInstallFailure(ctx context.Context, r InstallRequest) {
 		attrs = append(attrs, "recipe", recipe)
 	case "backup":
 		attrs = append(attrs, "item", r.Set["item"])
+	case "policy":
+		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays])
 	default:
 		attrs = append(attrs, "building_block", r.Bundle)
 	}
@@ -495,9 +521,21 @@ func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {
 	key, _ := keyFrom(r.Context())
-	var in InstallInput
-	if !readJSON(w, r, &in) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "the request body could not be read: "+err.Error())
 		return
+	}
+	var in InstallInput
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "the request body is not valid JSON: "+err.Error())
+		return
+	}
+	if in.Kind == "policy" {
+		if err := strictPolicyBody(body); err != nil {
+			writeQueueError(w, err)
+			return
+		}
 	}
 	req, err := g.QueueInstall(r.Context(), key.Name, in)
 	if err != nil {

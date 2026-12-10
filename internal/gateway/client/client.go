@@ -347,6 +347,19 @@ func (c *Client) QueueInstall(ctx context.Context, in gateway.InstallInput) (gat
 	return out, err
 }
 
+// QueueRetainDays queues a {kind: policy} request: the installer agent sets
+// audit.retain_days in the stack's policy.yaml to days (1 to 3650) and
+// restarts the gateway with it. A second open policy request is
+// ErrConflict. The request is done once the gateway answers again; its
+// message says what changed.
+func (c *Client) QueueRetainDays(ctx context.Context, days int, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueueInstall(ctx, gateway.InstallInput{
+		Kind: "policy", Action: gateway.PolicyAction,
+		Set:         map[string]string{gateway.PolicyRetainDays: strconv.Itoa(days)},
+		RequestedBy: requestedBy,
+	})
+}
+
 // NextInstall takes the oldest pending request under a lease, waiting up to
 // wait (at most a minute) for one. False means none came in time.
 func (c *Client) NextInstall(ctx context.Context, wait time.Duration) (gateway.InstallRequest, bool, error) {

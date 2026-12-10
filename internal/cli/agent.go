@@ -359,6 +359,8 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.logf(ctx, slog.LevelInfo, "request %s: %s template install %s", req.ID, req.Action, req.App)
 	case "backup":
 		a.logf(ctx, slog.LevelInfo, "request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
+	case "policy":
+		a.logf(ctx, slog.LevelInfo, "request %s: keep tool call records %s days", req.ID, req.Set[gateway.PolicyRetainDays])
 	default:
 		a.logf(ctx, slog.LevelInfo, "request %s: %s %s", req.ID, req.Action, req.Bundle)
 	}
@@ -389,7 +391,7 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.logf(ctx, slog.LevelInfo, "stopping: request %s is left running; the gateway hands it out again when its lease ends", req.ID)
 		return
 	}
-	a.finish(ctx, req.ID, state, msg, true)
+	a.finishWithin(ctx, req.ID, state, msg, true, reportPatience(req))
 }
 
 // check refuses a request this agent must not run, saying why. Nothing is
@@ -408,12 +410,14 @@ func (a *agent) check(req gateway.InstallRequest) string {
 			return "A backup request carries no template plan, so nothing was run."
 		}
 		return a.checkBackup(req)
+	case "policy":
+		return a.checkPolicy(req)
 	case "", "bundle":
 		if req.Template != nil {
 			return "A building block request carries no template plan, so nothing was run."
 		}
 	default:
-		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template or backup), so nothing was run.", req.Kind)
+		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template, backup or policy), so nothing was run.", req.Kind)
 	}
 	switch req.Action {
 	case "add", "upgrade", "remove":
@@ -504,7 +508,13 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	}()
 
 	var err error
+	// summary, when set, is the whole message of a request that went well.
+	var summary string
 	switch {
+	case req.Kind == "policy":
+		rctx, cancel := start()
+		summary, err = a.runPolicyRequest(rctx, runIO, req)
+		cancel()
 	case req.Kind == "recipe" || req.Kind == "template":
 		rctx, cancel := start()
 		err = a.runRecipe(rctx, runIO, req)
@@ -537,6 +547,9 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 		return "failed", c.tail(), false
 	}
 	c.flush()
+	if summary != "" {
+		return "done", summary, false
+	}
 	return "done", c.tail(), false
 }
 
@@ -544,6 +557,14 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 // state. A 409 means the request was already finished elsewhere, after its
 // lease ran out; it stays recorded here.
 func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) {
+	a.finishWithin(ctx, id, state, msg, record, 0)
+}
+
+// finishWithin is finish, trying the report agentReportTries times and,
+// beyond that, until the waits between tries add up to patience: a request
+// that restarts the gateway is reported once the gateway is back. The
+// bound keeps a gateway that never comes back from holding the agent.
+func (a *agent) finishWithin(ctx context.Context, id, state, msg string, record bool, patience time.Duration) {
 	if record {
 		if err := recordAgentDone(a.dir, agentDoneEntry{ID: id, State: state}); err != nil {
 			a.logf(ctx, slog.LevelError, "%s", sentence(err))
@@ -551,6 +572,7 @@ func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) 
 	}
 	u := gateway.InstallUpdate{State: state, Message: capTail(msg, agentMaxMessage)}
 	b := backoff{}
+	var waited time.Duration
 	for try := 1; ; try++ {
 		// The report is sent even when the agent is stopping.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentReportTimeout)
@@ -570,11 +592,12 @@ func (a *agent) finish(ctx context.Context, id, state, msg string, record bool) 
 		case errors.Is(err, client.ErrNotFound):
 			a.logf(ctx, slog.LevelWarn, "the gateway no longer knows request %s, so its result (%s) was not reported", id, state)
 			return
-		case try >= agentReportTries || ctx.Err() != nil:
+		case (try >= agentReportTries && waited >= patience) || ctx.Err() != nil:
 			a.logf(ctx, slog.LevelError, "could not report request %s as %s: %s If the gateway hands it out again, it is acknowledged without running again.", id, state, sentence(err))
 			return
 		}
 		d := b.next()
+		waited += d
 		a.logf(ctx, slog.LevelWarn, "could not report request %s as %s: %s Trying again in %s.", id, state, sentence(err), d)
 		agentDeps.sleep(ctx, d)
 	}

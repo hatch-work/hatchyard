@@ -147,6 +147,23 @@ set it with `hatchyard up --retain-days 7` at install time, or later with
 restarts the gateway, which then deletes the older rows. When the new number is
 lower, upgrade says so: "Tool call records older than 7 days will be deleted."
 
+A console changes it remotely with a policy request in the install queue
+(operator key; the gateway client's `QueueRetainDays`):
+
+```json
+{ "kind": "policy", "action": "set", "set": { "retain_days": "7" }, "requested_by": "console:billing" }
+```
+
+`retain_days` is text holding a whole number from 1 to 3650, and nothing else
+may be in the request. The installer agent does what
+`hatchyard upgrade --retain-days` does, keeping the gateway's image: it saves
+the number in `policy.yaml` and restarts the gateway. The request stays
+`running` while the gateway restarts, and is `done` once it answers again,
+with a message such as "Tool call records are now kept 7 days; records older
+than 7 days will be deleted." When the number is already the one asked for,
+nothing restarts and the message is "Already 7 days; nothing changed." The
+activity API's `retain_days` shows the new number from then on.
+
 ### The activity API
 
 For a dashboard, such as the console's. Both routes take an operator key or an
