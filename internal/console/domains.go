@@ -775,10 +775,12 @@ func (s *Server) redeploy(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return
 	}
 	if _, err := c.QueueInstall(ctx, appInput("upgrade", a.ID, false, st.account.Email)); err != nil {
-		_, msg, ok := appStoppedProblem(err, a.Name)
-		if !ok {
-			_, msg = s.appGatewayProblem(r, in, err)
+		if appStoppedSaved(err) {
+			// Stopped: the gateway keeps the deploy for when it starts.
+			s.renderDomains(w, r, in, c, a, http.StatusOK, "", appStoppedSavedText(a.Name), nil, "")
+			return
 		}
+		_, msg := s.appGatewayProblem(r, in, err)
 		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, "The domains are saved, but the deploy was not queued. "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
 		return
 	}

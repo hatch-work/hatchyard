@@ -63,6 +63,9 @@ type appView struct {
 	// it runs, Stop while it runs or sets up, Start while it is stopped.
 	// ConfirmStop draws Stop's second step (?confirm=stop) in their place.
 	CanRestart, CanStop, CanStart, ConfirmStop bool
+	// Pending is the State line when a change saved while the app was
+	// stopped waits for its start (the gateway's deploy_pending).
+	Pending string
 	// LastBuild is the newest build of the repository the app is built
 	// from, on a workspace that builds code; nil hides it.
 	LastBuild *buildLine
@@ -515,6 +518,9 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	// The gateway cannot stop an app built from the customer's code.
 	v.CanStop = (t.State == shownRunning || t.State == shownSettingUp) && !builtFromCode(rec)
 	v.CanStart = t.State == shownStopped
+	if a.DeployPending {
+		v.Pending = "Changes are saved and apply when " + t.Name + " starts."
+	}
 	v.ConfirmStop = v.CanStop && r.URL.Query().Get("confirm") == "stop"
 	if t.State == shownRunning && t.Open != "" && strings.Contains(t.Address, ".") && !strings.ContainsAny(t.Address, " ") {
 		v.Copy = t.Address

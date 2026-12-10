@@ -186,7 +186,7 @@ a member types into are outside them. */}}
   </section>
   <section aria-labelledby="h-state">
     <div class="rh"><h2 id="h-state">State</h2></div>
-    <div data-live id="ap-state"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
+    <div data-live id="ap-state"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p>{{with $v.Pending}}<p class="l">{{.}}</p>{{end}}</div>
   </section>
   {{$tech := and $.Account $.Account.Admin .SizeNote}}{{if or $v.ShowSize $tech}}<section aria-labelledby="h-size">
     <div class="rh"><h2 id="h-size">Size</h2></div>

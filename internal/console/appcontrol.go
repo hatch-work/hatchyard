@@ -45,6 +45,16 @@ func appStoppedText(name string) string {
 	return shorten(name) + " is stopped. Start it first, then try again."
 }
 
+// appStoppedSaved reports whether err is the gateway's app_stopped answer
+// to a deploy of the app as it is (its domains changed): the change is
+// saved, and the gateway deploys it when the app is started.
+func appStoppedSaved(err error) bool { return client.Reason(err) == reasonAppStopped }
+
+// appStoppedSavedText is the notice for such a change.
+func appStoppedSavedText(name string) string {
+	return "Saved. It applies when " + shorten(name) + " starts."
+}
+
 // appStoppedProblem is the status and sentence for err when it is the
 // gateway's app_stopped refusal of a change to the app named name.
 func appStoppedProblem(err error, name string) (int, string, bool) {
@@ -121,7 +131,11 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 		// A second Stop, or a Restart of an app that is stopped: calm, not
 		// an error.
 		done := "not-running"
-		if ctl.action == "restart" {
+		switch {
+		case ctl.action == "restart" && shownState(a.State) == shownSettingUp:
+			// Starting (or otherwise on its way): not one to start.
+			done = "restart-setting-up"
+		case ctl.action == "restart":
 			done = "restart-not-running"
 		}
 		http.Redirect(w, r, page+"?done="+done, http.StatusSeeOther)
@@ -194,6 +208,8 @@ func controlNotice(done, name string) string {
 		return name + " is already stopped."
 	case "start-not-stopped":
 		return name + " isn't stopped."
+	case "restart-setting-up":
+		return name + " is setting up. Restart it once it is running."
 	case "restart-not-running":
 		return name + " isn't running, so it can't be restarted. Start it first."
 	}

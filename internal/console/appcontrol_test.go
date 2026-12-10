@@ -366,6 +366,7 @@ func TestAppControlRefusalWords(t *testing.T) {
 		{"stop", "busy", "crm is busy with another change. Try again in a minute."},
 		{"stop", "cannot_stop", "crm is built from your code, so it can't be stopped here."},
 		{"stop", "", "Stopping isn't available on this workspace."},
+		{"start", "busy", "crm is busy with another change. Try again in a minute."},
 		{"start", "", "Stopping isn't available on this workspace."},
 	} {
 		res := controlRefused(t, f, path, c.action, c.reason)
@@ -425,5 +426,65 @@ func TestAppControlNoStopForCode(t *testing.T) {
 	}
 	if strings.Contains(f.admin.do("GET", path+"?confirm=stop", nil).Body.String(), "can't reach site until") {
 		t.Error("the stop confirm shows for an app built from code")
+	}
+}
+
+// A Restart of an app that is starting (Setting up) does not tell the
+// customer to start it.
+func TestAppControlRestartSettingUp(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := controlApp(t, f, "uptime-kuma", "crm", "starting")
+	res := controlRefused(t, f, path, "restart", "not_running")
+	if res.code != http.StatusSeeOther {
+		t.Fatalf("restart of a starting app: %d %s", res.code, res.body)
+	}
+	body := f.admin.do("GET", res.loc, nil).Body.String()
+	if !strings.Contains(body, `<p class="notice" role="status">crm is setting up. Restart it once it is running.</p>`) {
+		t.Errorf("restart of a starting app: %s", between(body, `<main`, `id="ap-head"`))
+	}
+	for _, bad := range []string{"Start it first", "is restarting", `class="error"`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("restart of a starting app says %q", bad)
+		}
+	}
+}
+
+// A change saved while the app is stopped says when it applies.
+func TestDeployPendingLine(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "stopped")
+	want := "Changes are saved and apply when crm starts."
+	if strings.Contains(f.admin.do("GET", path, nil).Body.String(), want) {
+		t.Fatal("the line shows with no change waiting")
+	}
+	f.g.changeApp(appID, func(a *gateway.App) { a.DeployPending = true })
+	body := f.admin.do("GET", path, nil).Body.String()
+	assertCustomerPage(t, "deploy pending", body, want)
+	if !strings.Contains(between(body, `id="ap-state"`, `</section>`), want) {
+		t.Error("the line is not in the state area")
+	}
+}
+
+// A domain change on a stopped app is saved: the gateway deploys it when
+// the app starts (409 app_stopped on the deploy), and the page says so.
+func TestDomainChangeOnStoppedApp(t *testing.T) {
+	f, _, appID := newDomainTeam(t)
+	f.g.changeApp(appID, func(a *gateway.App) {
+		a.State, a.ExtraHosts = "stopped", []string{"status.acme.org"}
+	})
+	f.g.mu.Lock()
+	f.g.refuse, f.g.refuseReason, f.g.refuseMsg = http.StatusConflict, "app_stopped", "secret gateway words"
+	f.g.mu.Unlock()
+	base := "/installs/" + f.devIn + "/apps/" + appID + "/domains"
+	p := domainPoster{f.dev, base, f.dev.csrf(base)}
+	code, body := p.post("remove", "status.acme.org")
+	if code != http.StatusOK {
+		t.Fatalf("remove on a stopped app: %d", code)
+	}
+	assertCustomerPage(t, "domain change on a stopped app", body, "Saved. It applies when status starts.")
+	for _, bad := range []string{"secret gateway words", "not deployed again", "was not queued", `class="error"`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("domain change on a stopped app says %q", bad)
+		}
 	}
 }
