@@ -157,6 +157,8 @@ var problemLabels = map[string]string{
 	model.ProblemDataNotReady:    "Database server not ready",
 	model.ProblemDataConnections: "Database connections running out",
 	model.ProblemBuildPlatform:   "Build system problem",
+	model.ProblemArchiveSize:     "Call record archive is over 1 GiB",
+	model.ProblemArchiveFailed:   "Old call records could not be archived and stay in the database",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
@@ -522,6 +524,7 @@ func (s *Server) SweepHealth(ctx context.Context) {
 	for {
 		s.sweepHealthOnce(ctx, s.now())
 		s.countInstallsOnce(s.now())
+		s.syncCallDaysOnce(ctx)
 		select {
 		case <-ctx.Done():
 			return

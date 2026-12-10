@@ -167,6 +167,10 @@ type fakeGateway struct {
 	controlCalls  []string
 	controlRefuse controlRefusal
 	noControl     bool
+	// info, when any field is set under mu, is what GET /api/install
+	// answers besides the id, as a v0.3.11 gateway does; unset, the
+	// answer is the id alone, as from an older gateway.
+	info gateway.InstallInfo
 }
 
 // controlRefusal is how the fake refuses an app control: the status and,
@@ -239,7 +243,15 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("GET /api/install", readable(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]string{"id": g.installID})
+		g.mu.Lock()
+		info := g.info
+		g.mu.Unlock()
+		if info.VisibleDays == 0 && info.RetainDays == 0 && info.MaxSize == "" {
+			writeJSON(w, map[string]string{"id": g.installID})
+			return
+		}
+		info.ID = g.installID
+		writeJSON(w, info)
 	}))
 	mux.HandleFunc("GET /api/bundles", readable(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.bundles) }))
 	mux.HandleFunc("GET /api/backups", authed(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.backups) }))

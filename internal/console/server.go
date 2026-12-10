@@ -311,6 +311,7 @@ type Server struct {
 	// (healthReportDeadline) and sweepDeadline for the sweep
 	// (healthSweepDeadline). Tests shorten them.
 	health          *healthState
+	callDays        callDaysState
 	capture         func(ctx context.Context, msg, key string, attrs ...slog.Attr)
 	healthTimeout   time.Duration
 	healthDeadline  time.Duration

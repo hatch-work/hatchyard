@@ -7,21 +7,39 @@ import (
 )
 
 // A team's plan (teams.plan). There is no page to change it: the owner sets
-// it in the database. It decides how long a new server keeps MCP tool call
-// records, and whether the team sees app sizes.
+// it in the database. It decides how many days of MCP tool call records the
+// team's servers show, and whether the team sees app sizes.
 const (
 	planStandard   = "standard"
 	planEnterprise = "enterprise"
 )
 
-// retainDaysFor is how many days of MCP tool call records a plan keeps:
-// 90 on Enterprise, 7 on every other plan, including one this console does
-// not know.
-func retainDaysFor(plan string) int {
+// visibleDaysFor is how many days of MCP tool call records a plan's
+// members see: 90 on Enterprise, 7 on every other plan, including one this
+// console does not know.
+func visibleDaysFor(plan string) int {
 	if plan == planEnterprise {
 		return 90
 	}
 	return 7
+}
+
+// keptCallDays is how many days of MCP tool call records every server
+// keeps from visibleDaysSince on, whatever the plan; older ones the
+// gateway archives as metadata.
+const keptCallDays = 90
+
+// callDaysFor is how many days of MCP tool call records a new server for
+// the plan keeps (hatchyard up --retain-days) and shows (--visible-days)
+// when it installs release version. From visibleDaysSince every server
+// keeps keptCallDays and shows the plan's days. An older release (or none
+// pinned) keeps the plan's days, as before, and is given no days to show
+// (0): it would refuse --visible-days.
+func callDaysFor(plan, version string) (retain, visible int) {
+	if versionAtLeast(version, visibleDaysSince) {
+		return keptCallDays, visibleDaysFor(plan)
+	}
+	return visibleDaysFor(plan), 0
 }
 
 // planName is a plan as a team admin reads it.
@@ -71,6 +89,10 @@ const retainDaysSince = "v0.3.8"
 
 // maxSizeSince is the first release whose hatchyard up takes --max-size.
 const maxSizeSince = "v0.3.9"
+
+// visibleDaysSince is the first release whose hatchyard up takes
+// --visible-days, and whose gateway archives old tool call records.
+const visibleDaysSince = "v0.3.11"
 
 // versionAtLeast reports whether release v (vX.Y.Z, or a pre-release such
 // as vX.Y.Z-rc.1) is min or later, comparing numbers, not text: v0.3.10 is

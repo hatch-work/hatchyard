@@ -399,7 +399,9 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		if slug, err = checkSlug(slug); err != nil {
 			continue
 		}
-		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain, RetainDays: retainDaysFor(plan), MaxSize: maxSizeFor(plan)})
+		version := pinnedVersion(s.provision.Version)
+		retain, visible := callDaysFor(plan, version)
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: version, SentryDSN: dsn, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan)})
 		if errors.Is(err, errUnsafeEmail) {
 			again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 			return

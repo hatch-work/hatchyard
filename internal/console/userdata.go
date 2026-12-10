@@ -65,6 +65,11 @@ type userDataInput struct {
 	// (the team's plan, plan.go); 0 leaves hatchyard up's own default. It
 	// is passed only to a release that takes --retain-days.
 	RetainDays int
+	// VisibleDays is how many of those days the server shows (the team's
+	// plan); 0 shows all it keeps. It must not be more than RetainDays,
+	// and is passed, with RetainDays, only to a release that takes
+	// --visible-days.
+	VisibleDays int
 	// MaxSize is the largest app size the server allows (the team's plan,
 	// plan.go); "" leaves it uncapped. It is passed only to a release that
 	// takes --max-size.
@@ -172,7 +177,7 @@ done
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
-{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}|| fail
+{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .VisibleFlag}}--visible-days {{.VisibleDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}|| fail
 rm -f /root/hatchyard-install.sh
 
 step starting_agent
@@ -215,6 +220,8 @@ func renderUserData(in userDataInput) (string, error) {
 		return "", errors.New("the workspace address cannot be written into the server setup")
 	case in.RetainDays != 0 && config.ValidateRetainDays(in.RetainDays) != nil:
 		return "", errors.New("the days to keep tool call records are out of range")
+	case in.VisibleDays < 0 || in.VisibleDays > 0 && (in.RetainDays == 0 || in.VisibleDays > in.RetainDays):
+		return "", errors.New("the days to show tool call records are not within the days they are kept")
 	case in.MaxSize != "" && !slices.Contains(recipes.SizeNames, in.MaxSize):
 		return "", errors.New("the largest app size is not a size")
 	}
@@ -238,11 +245,15 @@ func renderUserData(in userDataInput) (string, error) {
 	// no flag the server allows every size, and the console still installs
 	// small for a team whose plan does not show sizes.
 	maxSizeFlag := in.MaxSize != "" && versionAtLeast(in.Version, maxSizeSince)
+	// --visible-days the same way, and always with --retain-days, since
+	// the days shown must fit in the days kept.
+	visibleFlag := retainFlag && in.VisibleDays > 0 && versionAtLeast(in.Version, visibleDaysSince)
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
 		Script      string
 		RetainFlag  bool
+		VisibleFlag bool
 		MaxSizeFlag bool
-	}{in, script, retainFlag, maxSizeFlag})
+	}{in, script, retainFlag, visibleFlag, maxSizeFlag})
 	return b.String(), err
 }

@@ -36,7 +36,7 @@ func TestOverviewMCPCallsFromDailyNumbers(t *testing.T) {
 	f := v038Fixture(t)
 	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
 	assertCustomerPage(t, "overview", body, "MCP tool calls · last 14 days", "3 calls · 2 API keys · peak 2 on",
-		"Kept for 7 days on this plan.")
+		"Shown for 7 days on this plan.")
 	if m := pointsRe.FindStringSubmatch(body); m == nil || len(strings.Fields(m[1])) != 14 {
 		t.Errorf("the 14-day chart: %v", m)
 	}

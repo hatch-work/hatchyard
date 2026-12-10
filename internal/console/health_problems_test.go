@@ -89,6 +89,8 @@ func TestHealthProblemsEveryKindHasALabel(t *testing.T) {
 		gateway.ProblemNodeNotReady:  "Part of the server not ready",
 		gateway.ProblemDataNotReady:  "Database server not ready",
 		gateway.ProblemBuildPlatform: "Build system problem",
+		gateway.ProblemArchiveSize:   "Call record archive is over 1 GiB",
+		gateway.ProblemArchiveFailed: "Old call records could not be archived and stay in the database",
 	}
 	for kind, label := range want {
 		if got := problemLabel(kind); got != label {

@@ -71,7 +71,7 @@ type mcpView struct {
 	// Recent is Recent tool calls, when CallsRead.
 	Recent    []recentCall
 	CallsRead bool
-	// Kept is "Kept for <n> days on this plan.", "" when not known.
+	// Kept is "Shown for <n> days on this plan.", "" when not known.
 	Kept string
 	// Calls is the Activity page's address.
 	Calls string
@@ -450,7 +450,7 @@ func (s *Server) mcpSection(in *Install, calls []gateway.Call, errC error, apps 
 		}
 		v.Chart = drawCallsLine(u, w)
 		if u.RetainDays > 0 {
-			v.Kept = "Kept for " + plural(u.RetainDays, "day", "days") + " on this plan."
+			v.Kept = "Shown for " + plural(u.RetainDays, "day", "days") + " on this plan."
 		}
 	}
 	if errC == nil {

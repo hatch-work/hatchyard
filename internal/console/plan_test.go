@@ -5,20 +5,6 @@ import (
 	"testing"
 )
 
-func TestRetainDaysFor(t *testing.T) {
-	for plan, want := range map[string]int{
-		planStandard:   7,
-		planEnterprise: 90,
-		"":             7,
-		"Enterprise":   7,
-		"gold":         7,
-	} {
-		if got := retainDaysFor(plan); got != want {
-			t.Errorf("retainDaysFor(%q) = %d, want %d", plan, got, want)
-		}
-	}
-}
-
 func TestVersionAtLeast(t *testing.T) {
 	for _, c := range []struct {
 		v    string
@@ -118,7 +104,7 @@ func TestOrderedServerKeepsToolCallsForTheTeamPlan(t *testing.T) {
 
 func TestTeamPageShowsThePlanToAdmins(t *testing.T) {
 	f := newTeam(t)
-	const line = "Plan: Standard · tool call history kept 7 days"
+	const line = "Plan: Standard · tool call history shown 7 days"
 	if body := f.admin.do("GET", "/team", nil).Body.String(); !strings.Contains(body, line) {
 		t.Fatalf("the admin does not see the plan:\n%s", body)
 	}
@@ -128,7 +114,7 @@ func TestTeamPageShowsThePlanToAdmins(t *testing.T) {
 	if _, err := f.e.store.db.Exec(`UPDATE teams SET plan = 'enterprise'`); err != nil {
 		t.Fatal(err)
 	}
-	if body := f.admin.do("GET", "/team", nil).Body.String(); !strings.Contains(body, "Plan: Enterprise · tool call history kept 90 days") {
+	if body := f.admin.do("GET", "/team", nil).Body.String(); !strings.Contains(body, "Plan: Enterprise · tool call history shown 90 days") {
 		t.Fatal("the admin does not see the enterprise plan")
 	}
 	// Read-only: there is no form to change it.

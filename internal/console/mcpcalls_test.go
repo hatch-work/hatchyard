@@ -126,7 +126,7 @@ func TestOverviewMCPCalls(t *testing.T) {
 	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
 	assertCustomerPage(t, "overview", body, "MCP tool calls · last 7 days", "2 calls · 2 API keys · peak 2 on",
 		"Recent tool calls", "Time", "Tool", "App", "API key", "Member", "Result", "Duration",
-		"crm.add_contact", "240 ms", "Done", "Refused", "View all calls", "Kept for 7 days on this plan.")
+		"crm.add_contact", "240 ms", "Done", "Refused", "View all calls", "Shown for 7 days on this plan.")
 	calls := between(body, `id="h-calls"`, `</table>`)
 	if strings.Contains(calls, "apps.list") {
 		t.Error("the operator's call is listed")
@@ -174,7 +174,7 @@ func TestOverviewMCPCallsLongRetention(t *testing.T) {
 	f := mcpFixture(t)
 	f.g.retainDays = 90
 	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
-	assertCustomerPage(t, "overview", body, "MCP tool calls · last 14 days", "Kept for 90 days on this plan.")
+	assertCustomerPage(t, "overview", body, "MCP tool calls · last 14 days", "Shown for 90 days on this plan.")
 	if m := pointsRe.FindStringSubmatch(body); m == nil || len(strings.Fields(m[1])) != 14 {
 		t.Errorf("the 14-day chart: %v", m)
 	}
