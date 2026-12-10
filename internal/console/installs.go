@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -462,11 +463,15 @@ func (s *Server) reachNoteOf(r *http.Request, in *Install, errs ...error) *reach
 		case problemUnreachable:
 			details = append(details, "the gateway did not answer")
 		default:
-			details = append(details, "the gateway answered with status "+strconv.Itoa(client.StatusCode(err)))
+			if client.StatusCode(err) == http.StatusNotFound {
+				details = append(details, "nothing at this workspace's address answers as a gateway. If its server moved, record the new address under the workspace's settings, \"This workspace moved\"")
+			} else {
+				details = append(details, "the gateway answered with status "+strconv.Itoa(client.StatusCode(err)))
+			}
 		}
 		s.log.WarnContext(r.Context(), "a workspace could not be read; the customer sees a calm note", "install_id", in.ID, "err", err)
 	}
-	n.Detail = strings.Join(details, "; ") + "."
+	n.Detail = strings.Join(slices.Compact(slices.Sorted(slices.Values(details))), "; ") + "."
 	return n
 }
 
