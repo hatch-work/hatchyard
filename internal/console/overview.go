@@ -270,7 +270,11 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				if a.ID != "" {
 					link += "/" + a.ID
 				}
-				v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " needs your input to finish its setup.", Link: link, LinkText: "Finish setup"})
+				row := attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " needs your input to finish its setup."}
+				if !v.ReadOnly { // a contributor cannot finish it
+					row.Link, row.LinkText = link, "Finish setup"
+				}
+				v.Attention = append(v.Attention, row)
 			}
 			for _, c := range sn.Calls {
 				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "API key " + c.Key, Avatar: aiAvatar, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}

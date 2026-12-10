@@ -198,14 +198,19 @@ func (s *Server) inputItems(r *http.Request, in *Install, tiles []appTile, reach
 		}
 		it := inputItem{Todo: t.Todo + " (" + t.Name + ")", Why: t.Why}
 		// An app with no page of its own (an id the console cannot link)
-		// gets no button.
-		if t.Href != "" {
+		// gets no button, and a member who cannot finish it reads the
+		// to-do only.
+		if t.Href != "" && s.canDeploy(r) {
 			it.Href, it.Button = t.Href+"#setup", "Finish setup"
 		}
 		out = append(out, it)
 	}
 	if reach != nil && reach.NeedsInput {
-		out = append(out, inputItem{Todo: reach.Text, Href: "/installs/" + in.ID + "/edit", Button: "Open settings"})
+		it := inputItem{Todo: reach.Text}
+		if s.canAdmin(r) {
+			it.Href, it.Button = "/installs/"+in.ID+"/edit", "Open settings"
+		}
+		out = append(out, it)
 	}
 	if m := stateOf(r).member; m != nil {
 		for _, a := range s.teamAttention(m, []Install{*in}, "") {
@@ -219,7 +224,7 @@ func (s *Server) inputItems(r *http.Request, in *Install, tiles []appTile, reach
 func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r), OwnHead: true, Wide: true}
+	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r), CanDeploy: s.canDeploy(r), OwnHead: true, Wide: true}
 	base := "/installs/" + in.ID
 	ws := &wsView{Name: in.Name, Domain: row.Domain, AddApps: base + "/market", Connect: base + "/keys"}
 	p.WS = ws

@@ -104,6 +104,9 @@ type appsList struct {
 	// Base is the page's address, Clear where "Clear the search" goes and
 	// AddHref the marketplace.
 	Base, Clear, AddHref string
+	// CanDeploy shows Finish setup and Add an app: a contributor reads
+	// the list only.
+	CanDeploy bool
 	// Workspace is the workspace's name; None is the empty line when a
 	// state filter alone finds nothing.
 	Workspace, None string
