@@ -91,15 +91,26 @@ func TestMaxSizeMCPInstall(t *testing.T) {
 		t.Fatalf("large: %q", text)
 	}
 	text, isErr = callText(t, deploy, "apps.install", map[string]any{"recipe": "uptime-kuma", "name": "status"})
-	if isErr || !strings.Contains(text, "queued") || !strings.Contains(text, `"size":"small"`) {
+	// Only small is allowed, so there is no size to choose: the tools
+	// leave sizes out of what they show and take.
+	if isErr || !strings.Contains(text, "queued") || strings.Contains(text, `"size"`) {
 		t.Fatalf("no size: %q", text)
 	}
-	b := AppsBundle(h.g)
-	for _, tool := range b.Tools {
-		if tool.Name != "apps.install" {
-			continue
+	for _, tool := range AppsBundle(h.g).Tools {
+		if strings.Contains(string(tool.InputSchema), `"size"`) || strings.Contains(tool.Description, "size") {
+			t.Fatalf("%s shows sizes: %s %s", tool.Name, tool.Description, tool.InputSchema)
 		}
-		if !strings.Contains(string(tool.InputSchema), `"enum":["small"]`) {
+	}
+	if text, _ := callText(t, deploy, "apps.list", map[string]any{}); strings.Contains(text, `"size"`) {
+		t.Fatalf("list: %q", text)
+	}
+	// With more than one size allowed, the sizes show again.
+	h.g.opts.MaxSize = "medium"
+	if text, _ := callText(t, deploy, "apps.get", map[string]any{"name": "status"}); !strings.Contains(text, `"size":"small"`) {
+		t.Fatalf("get, medium: %q", text)
+	}
+	for _, tool := range AppsBundle(h.g).Tools {
+		if tool.Name == "apps.install" && !strings.Contains(string(tool.InputSchema), `"enum":["small","medium"]`) {
 			t.Fatalf("schema %s", tool.InputSchema)
 		}
 	}

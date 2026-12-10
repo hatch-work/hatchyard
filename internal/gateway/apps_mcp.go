@@ -23,10 +23,14 @@ import (
 // console.
 func AppsBundle(g *Gateway) Bundle {
 	nameSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"}},"required":["name"]}`)
+	sizeProp, listWords, getWords := `"size":{"type":"string","enum":`+sizeEnum(g)+`,"description":"How much CPU, memory and disk it gets; small when left out"},`, "name, recipe, version, size, state and addresses", "state, addresses, recipe, size and settings"
+	if g.sizesHidden() {
+		sizeProp, listWords, getWords = "", "name, recipe, version, state and addresses", "state, addresses, recipe and settings"
+	}
 	installSchema := json.RawMessage(`{"type":"object","properties":{` +
 		`"recipe":{"type":"string","description":"The recipe to install, such as uptime-kuma"},` +
 		`"name":{"type":"string","description":"The app's name: lower-case letters, digits and dashes"},` +
-		`"size":{"type":"string","enum":` + sizeEnum(g) + `,"description":"How much CPU, memory and disk it gets; small when left out"},` +
+		sizeProp +
 		`"config":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's settings, by name"}` +
 		`},"required":["recipe","name"],"additionalProperties":false}`)
 	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once instead of keeping it 7 days"}},"required":["name"],"additionalProperties":false}`)
@@ -36,7 +40,7 @@ func AppsBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name: "apps",
 		Tools: []Tool{
-			{Name: "apps.list", Description: "List the apps on this stack: name, recipe, version, size, state and addresses.", InputSchema: json.RawMessage(`{"type":"object"}`),
+			{Name: "apps.list", Description: "List the apps on this stack: " + listWords + ".", InputSchema: json.RawMessage(`{"type":"object"}`),
 				Handler: func(ctx HandlerContext, _ json.RawMessage) (json.RawMessage, error) {
 					apps, err := g.ListApps(context.Background())
 					if err != nil {
@@ -44,11 +48,11 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					out := make([]appView, 0, len(apps))
 					for _, a := range apps {
-						out = append(out, viewOf(a))
+						out = append(out, g.viewOf(a))
 					}
 					return json.Marshal(map[string]any{"apps": out, "recipes": g.RecipeNames()})
 				}},
-			{Name: "apps.get", Description: "One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).", InputSchema: nameSchema,
+			{Name: "apps.get", Description: "One app's " + getWords + ", and which credentials are bound (never their values).", InputSchema: nameSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name string `json:"name"`
@@ -60,7 +64,7 @@ func AppsBundle(g *Gateway) Bundle {
 					if err != nil {
 						return nil, err
 					}
-					return json.Marshal(viewOf(a))
+					return json.Marshal(g.viewOf(a))
 				}},
 			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
@@ -93,7 +97,7 @@ func AppsBundle(g *Gateway) Bundle {
 					if err != nil {
 						return nil, err
 					}
-					return json.Marshal(map[string]any{"app": viewOf(a), "request": req.ID, "message": "The remove is queued; the agent on the box runs it."})
+					return json.Marshal(map[string]any{"app": g.viewOf(a), "request": req.ID, "message": "The remove is queued; the agent on the box runs it."})
 				}},
 		},
 		Scopes: map[string][]string{"read": read, "deploy": deploy, "admin": admin},
@@ -152,7 +156,7 @@ type appView struct {
 	Name        string            `json:"name"`
 	Recipe      string            `json:"recipe"`
 	Version     string            `json:"version"`
-	Size        string            `json:"size"`
+	Size        string            `json:"size,omitempty"`
 	Config      map[string]string `json:"config"`
 	State       string            `json:"state"`
 	Message     string            `json:"message,omitempty"`
@@ -160,7 +164,14 @@ type appView struct {
 	Credentials []string          `json:"credentials_bound"`
 }
 
-func viewOf(a App) appView {
+// sizesHidden says the server allows only the smallest size, as a hosted
+// standard plan does: there is no size to choose, so the MCP tools leave
+// sizes out entirely.
+func (g *Gateway) sizesHidden() bool {
+	return len(g.AllowedSizes()) == 1
+}
+
+func (g *Gateway) viewOf(a App) appView {
 	bound := map[string]bool{}
 	for _, c := range a.Credentials {
 		need, _, _ := strings.Cut(c, ".")
@@ -171,7 +182,11 @@ func viewOf(a App) appView {
 		needs = append(needs, n)
 	}
 	sort.Strings(needs)
-	return appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: a.Size, Config: a.Config,
+	size := a.Size
+	if g.sizesHidden() {
+		size = ""
+	}
+	return appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: size, Config: a.Config,
 		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs}
 }
 
@@ -210,7 +225,7 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"app": viewOf(a), "request": req.ID, "message": "The install is queued; the agent on the box runs it. Check on it with apps.get."})
+	return json.Marshal(map[string]any{"app": g.viewOf(a), "request": req.ID, "message": "The install is queued; the agent on the box runs it. Check on it with apps.get."})
 }
 
 func isNotFound(err error) bool {
