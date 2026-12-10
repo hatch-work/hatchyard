@@ -24,7 +24,7 @@ without a script; console.js only submits the form for [data-autosubmit] fields.
 <table class="apps">
   <thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col" class="c-addr">Address</th><th scope="col" class="c-ww">Works with</th><th scope="col" class="c-lu">Last used</th>{{if .BuildsCode}}<th scope="col" class="c-lb">Last build</th>{{end}}<th scope="col"><span class="sr-only">Open</span></th></tr></thead>
   <tbody data-live id="apps-rows">
-  {{range .Rows}}<tr{{if eq .State "needs-input"}} class="input"{{end}} data-key="{{.ID}}" data-state="{{.State}}">
+  {{range .Rows}}<tr{{if eq .State "needs-input"}} class="input"{{end}}{{if .ID}} data-key="{{.ID}}"{{end}} data-state="{{.State}}">
     <td><div class="an">{{if .Mark}}<img class="mk" src="{{.Mark}}" alt="" width="20" height="20" loading="lazy">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<div>
       <b>{{if .Href}}<a href="{{.Href}}">{{.NameHTML}}</a>{{else}}{{.NameHTML}}{{end}}</b>{{if .Kind}}<small>{{.KindHTML}}</small>{{end}}{{if .NotInCatalog}}<small>No longer in the catalog; it keeps running.</small>{{end}}
       <span class="addr2 muted">{{.AddressHTML}}</span>

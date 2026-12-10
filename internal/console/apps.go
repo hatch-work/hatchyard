@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -640,9 +641,35 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	apps, err := c.ListApps(ctx)
+	// The list's freshness version is worked out from this page's own apps
+	// read and the newest calls, so the page never carries a newer version
+	// than the state it shows (the Overview does the same).
+	var (
+		apps      []gateway.App
+		calls     []gateway.Call
+		err, errC error
+		wg        sync.WaitGroup
+	)
+	wg.Go(func() { apps, err = c.ListApps(ctx) })
+	wg.Go(func() { calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: freshCalls}) })
+	wg.Wait()
+	// A gateway from before the apps API answers 404: its apps are not
+	// known, which is nothing to tell anyone about.
+	appsKnown := err == nil || client.StatusCode(err) == http.StatusNotFound
+	switch {
+	case !appsKnown || errC != nil:
+		p.Fresh = s.freshCached(in)
+	case err != nil:
+		p.Fresh = s.freshPut(in, freshHash(nil, calls[:min(len(calls), freshCalls)]))
+	default:
+		p.Fresh = s.freshPut(in, freshHash(apps, calls[:min(len(calls), freshCalls)]))
+	}
 	if err != nil {
-		p.Reach = s.reachNoteOf(r, in, err)
+		// Without a list there is nothing to refresh.
+		p.Fresh = nil
+		if client.StatusCode(err) != http.StatusNotFound {
+			p.Reach = s.reachNoteOf(r, in, err)
+		}
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}
@@ -664,7 +691,6 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	// The list is drawn from the apps just read: search, filter and sort
 	// read nothing more.
 	p.List = s.appsListOf(in, apps, parseAppsQuery(r.URL.Query()), s.now(), s.workspaceBuildsCode(in.TeamID, in))
-	p.Fresh = s.freshLineOf(ctx, in, c)
 	s.render(w, http.StatusOK, "apps", p)
 }
 

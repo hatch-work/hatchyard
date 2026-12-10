@@ -165,3 +165,40 @@ func TestAppsListScriptAndStyle(t *testing.T) {
 		t.Error("console.js writes HTML")
 	}
 }
+
+// A cold load carries the version of the apps it drew, from its own single
+// read of them.
+func TestAppsListVersionIsFromItsOwnRead(t *testing.T) {
+	f := newAppTeam(t)
+	listApps(f)
+	f.g.mu.Lock()
+	f.g.paths = nil
+	f.g.mu.Unlock()
+	body := f.dev.do("GET", "/installs/"+f.devIn+"/apps", nil).Body.String()
+	want := freshHash(f.g.apps, f.g.calls)
+	if !strings.Contains(body, `data-v="`+want+`"`) {
+		t.Errorf("the page's version is not the hash of the apps it drew (want %s)", want)
+	}
+	f.g.mu.Lock()
+	n := 0
+	for _, p := range f.g.paths {
+		if p == "/api/apps" {
+			n++
+		}
+	}
+	f.g.mu.Unlock()
+	if n != 1 {
+		t.Errorf("%d reads of the apps for one cold load, want 1 (paths %v)", n, f.g.paths)
+	}
+}
+
+// Search finds a row exactly when something in it is marked.
+func TestMatchSpansAgreeWithMark(t *testing.T) {
+	for _, c := range []struct{ s, q string }{{"Straße", "ss"}, {"İstanbul", "i"}, {"crm", "CR"}, {"a.b", "."}} {
+		marked := strings.Contains(string(markMatch(c.s, c.q)), "<mark>")
+		found := listRow{appTile: appTile{Name: c.s}}.matches(c.q)
+		if marked != found {
+			t.Errorf("%q in %q: marked %v, found %v", c.q, c.s, marked, found)
+		}
+	}
+}

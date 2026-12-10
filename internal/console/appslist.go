@@ -115,18 +115,36 @@ func markMatch(s, q string) template.HTML {
 	if q == "" {
 		return template.HTML(html.EscapeString(s))
 	}
-	rs, n := []rune(s), utf8.RuneCountInString(q)
+	rs := []rune(s)
 	var b strings.Builder
-	for i := 0; i < len(rs); {
-		if i+n <= len(rs) && strings.EqualFold(string(rs[i:i+n]), q) {
-			b.WriteString("<mark>" + html.EscapeString(string(rs[i:i+n])) + "</mark>")
+	at := 0
+	for _, sp := range matchSpans(s, q) {
+		b.WriteString(html.EscapeString(string(rs[at:sp[0]])) + "<mark>" + html.EscapeString(string(rs[sp[0]:sp[1]])) + "</mark>")
+		at = sp[1]
+	}
+	b.WriteString(html.EscapeString(string(rs[at:])))
+	return template.HTML(b.String())
+}
+
+// matchSpans is where q is in s, as [from, to) rune positions that do not
+// overlap: a literal match without regard to case. Search and highlight
+// both use it, so a row is found exactly when something in it is marked.
+func matchSpans(s, q string) [][2]int {
+	n := utf8.RuneCountInString(q)
+	if n == 0 {
+		return nil
+	}
+	rs := []rune(s)
+	var out [][2]int
+	for i := 0; i+n <= len(rs); {
+		if strings.EqualFold(string(rs[i:i+n]), q) {
+			out = append(out, [2]int{i, i + n})
 			i += n
 			continue
 		}
-		b.WriteString(html.EscapeString(string(rs[i])))
 		i++
 	}
-	return template.HTML(b.String())
+	return out
 }
 
 // matches reports whether q's text is in the row's name, kind or address,
@@ -135,9 +153,8 @@ func (r listRow) matches(q string) bool {
 	if q == "" {
 		return true
 	}
-	q = strings.ToLower(q)
 	for _, f := range []string{r.Name, r.Kind, r.Address} {
-		if strings.Contains(strings.ToLower(f), q) {
+		if len(matchSpans(f, q)) > 0 {
 			return true
 		}
 	}

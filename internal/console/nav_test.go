@@ -109,7 +109,7 @@ func TestTopBarHasSearchAndProfile(t *testing.T) {
 			t.Errorf("%s: no bell", p)
 		}
 		// The freshness line's first-party script is the only one.
-		low := strings.ToLower(regexp.MustCompile(`<script src="/static/[a-z.]+\?v=[0-9a-f]+" defer></script>`).ReplaceAllString(body, ""))
+		low := strings.ToLower(regexp.MustCompile(`<script src="/static/console\.js\?v=[0-9a-f]+" defer></script>`).ReplaceAllString(body, ""))
 		if strings.Contains(low, "<script") || strings.Contains(low, " style=") {
 			t.Errorf("%s: a script or an inline style", p)
 		}
