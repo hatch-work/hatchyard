@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
@@ -38,7 +39,11 @@ const problemCookieFilter = "cookie_filter"
 
 // cookieZoneState is what syncCookieZoneOnce remembers between sweeps, by
 // console install id. It holds only servers the console ordered whose
-// filter is not on yet, and lives in memory: a restart may send one more.
+// filter is not on yet. It lives in memory, so it is not what keeps the
+// 6-hour wait: before each request the gateway's own list of requests is
+// read, and the console's latest cookie zone request there is waited for,
+// or waited on for 6 hours after it ended. A restart, a lost reply or a
+// second console therefore does not restart Traefik again.
 type cookieZoneState struct {
 	mu        sync.Mutex
 	byInstall map[string]cookieZoneTry
@@ -46,11 +51,10 @@ type cookieZoneState struct {
 
 // cookieZoneTry is one server's attempts so far.
 type cookieZoneTry struct {
-	reqID     string    // the request waiting for the installer agent, or ""
-	sentAt    time.Time // when it was sent
-	notBefore time.Time // no request is sent before this
-	failedAt  time.Time // the last failure, zero when none
-	message   string    // why it failed, as the agent or gateway said
+	notBefore time.Time // no request is sent, nor the list read, before this
+	failedAt  time.Time // when the problem started, zero when none
+	message   string    // why the last attempt failed, as the agent or gateway said
+	seen      string    // the gateway's id of the last ended request logged
 }
 
 func (st *cookieZoneState) get(id string) cookieZoneTry {
@@ -150,60 +154,99 @@ func (s *Server) syncCookieZone(ctx context.Context, in *Install, zone string) {
 	}
 	now := s.now()
 	try := s.cookieZone.get(in.ID)
-	if try.reqID != "" {
-		state, msg, known := cookieRequestState(readCtx, c, try.reqID)
-		switch {
-		case !known || state == "pending" || state == "running":
-			return
-		case state == "failed":
-			try.reqID, try.failedAt, try.message, try.notBefore = "", now, msg, now.Add(cookieZoneBackOff)
-			s.cookieZone.put(in.ID, try)
-			s.log.ErrorContext(ctx, "cookie filter: the server could not turn it on; it is tried again in 6 hours",
-				"install_id", in.InstallID, "zone", zone, "message", msg)
-			return
-		default:
-			// Done without the zone in force, or gone from the recent
-			// requests: wait as after a failure, from when it was sent.
-			try.reqID, try.notBefore = "", try.sentAt.Add(cookieZoneBackOff)
-			s.cookieZone.put(in.ID, try)
-		}
-	}
 	if now.Before(try.notBefore) {
 		return
+	}
+	// The gateway's list is the record of what was sent: a request the
+	// console sent before it restarted, or whose reply was lost, counts.
+	last, known := lastCookieRequest(readCtx, c)
+	if !known {
+		return
+	}
+	if last != nil {
+		ended := last.FinishedAt
+		if ended.IsZero() {
+			ended = last.UpdatedAt
+		}
+		switch {
+		case last.State == "pending" || last.State == "running":
+			// Waiting for the installer agent.
+			return
+		case last.State == "failed" && now.Before(ended.Add(cookieZoneBackOff)):
+			if try.failedAt.IsZero() {
+				try.failedAt = ended
+			}
+			try.message, try.notBefore = last.Message, ended.Add(cookieZoneBackOff)
+			if try.seen != last.ID {
+				try.seen = last.ID
+				s.log.WarnContext(ctx, "cookie filter: the server could not turn it on; the console tries again in 6 hours",
+					"install_id", in.InstallID, "zone", zone, "message", last.Message)
+			}
+			s.cookieZone.put(in.ID, try)
+			return
+		case last.State == "done" && now.Before(ended.Add(cookieZoneBackOff)):
+			try.notBefore = ended.Add(cookieZoneBackOff)
+			if try.seen != last.ID {
+				try.seen = last.ID
+				s.log.WarnContext(ctx, "cookie filter: the request finished but the server does not report the zone in force; the console tries again in 6 hours",
+					"install_id", in.InstallID, "zone", zone)
+			}
+			s.cookieZone.put(in.ID, try)
+			return
+		}
 	}
 
 	sendCtx, cancelSend := context.WithTimeout(ctx, s.healthTimeout)
 	defer cancelSend()
-	q, err := c.QueueCookieZone(sendCtx, zone, cookieZoneRequestedBy)
+	_, err = c.QueueCookieZone(sendCtx, zone, cookieZoneRequestedBy)
 	code := client.StatusCode(err)
 	switch {
 	case err == nil:
-		try.reqID, try.sentAt = q.ID, now
-		s.cookieZone.put(in.ID, try)
 		s.log.InfoContext(ctx, "cookie filter: asked the server to turn it on", "install_id", in.InstallID, "zone", zone)
+		return
 	case code == 0 || code == http.StatusConflict:
-		// Not reached, or another policy request is open: the next sweep
-		// tries again.
-	default:
-		try.failedAt, try.message, try.notBefore = now, err.Error(), now.Add(cookieZoneBackOff)
-		s.cookieZone.put(in.ID, try)
-		s.log.ErrorContext(ctx, "cookie filter: the gateway refused the request to turn it on; it is tried again in 6 hours",
-			"install_id", in.InstallID, "zone", zone, "status", code, "err", err)
+		// Not reached in time, or another policy request is open: the
+		// next sweep reads the list again and sends only if nothing came
+		// of this one.
+		return
 	}
+	// Refused, or the gateway failed: the request may have been kept, so
+	// it waits like a failure.
+	if try.failedAt.IsZero() {
+		try.failedAt = now
+	}
+	try.message, try.notBefore = err.Error(), now.Add(cookieZoneBackOff)
+	s.cookieZone.put(in.ID, try)
+	what := "cookie filter: the gateway refused the request to turn it on; the console tries again in 6 hours"
+	if code >= 500 {
+		what = "cookie filter: the gateway had an error with the request to turn it on; the console tries again in 6 hours"
+	}
+	s.log.WarnContext(ctx, what, "install_id", in.InstallID, "zone", zone, "status", code, "err", err)
 }
 
-// cookieRequestState is the state and message of the request with id
-// among the gateway's recent requests: "" when it is no longer there.
-// known is false when the list could not be read.
-func cookieRequestState(ctx context.Context, c *client.Client, id string) (state, message string, known bool) {
-	reqs, err := c.ListInstalls(ctx, callDaysRequestLimit)
+// cookieZoneRequestLimit is how many of a gateway's recent requests are
+// read to find the console's last cookie zone request.
+const cookieZoneRequestLimit = 100
+
+// lastCookieRequest is the newest cookie zone request the console sent
+// among the gateway's recent requests, or nil. known is false when the
+// list could not be read.
+func lastCookieRequest(ctx context.Context, c *client.Client) (last *gateway.InstallRequest, known bool) {
+	reqs, err := c.ListInstalls(ctx, cookieZoneRequestLimit)
 	if err != nil {
-		return "", "", false
+		return nil, false
 	}
-	for _, q := range reqs {
-		if q.ID == id {
-			return q.State, q.Message, true
+	for i := range reqs {
+		q := &reqs[i]
+		if q.Kind != "policy" || q.RequestedBy != cookieZoneRequestedBy {
+			continue
+		}
+		if _, ok := q.Set[gateway.PolicyCookieZone]; !ok {
+			continue
+		}
+		if last == nil || !q.CreatedAt.Before(last.CreatedAt) {
+			last = q
 		}
 	}
-	return "", "", true
+	return last, true
 }

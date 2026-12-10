@@ -382,6 +382,9 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 				sp.Cleared = append(sp.Cleared, row)
 			}
 		}
+		// The console's own problem. While the gateway's list cannot be
+		// read the page shows only the Note, and the sweep leaves it as it
+		// was; the console cannot reach that gateway to retry either.
 		if row, ok := s.cookieProblemRow(ai.ID, now); ok {
 			sp.Open = append(sp.Open, row)
 		}
@@ -597,6 +600,17 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 		for _, p := range sp.Open {
+			if p.kind == problemCookieFilter {
+				// Raised by the console, not reported by the server: the
+				// one Sentry issue for it (the attempts log at Warn).
+				current[serverProblemKey(sp.id, p.id)] = healthProblem{
+					"health: the console could not turn on a server's cookie filter",
+					sp.installID + ":" + p.id,
+					[]slog.Attr{slog.String("install_id", sp.installID), slog.String("kind", p.kind), slog.String("message", p.Detail)},
+					true,
+				}
+				continue
+			}
 			current[serverProblemKey(sp.id, p.id)] = healthProblem{
 				"health: a server reports a lasting problem",
 				sp.installID + ":" + p.id,

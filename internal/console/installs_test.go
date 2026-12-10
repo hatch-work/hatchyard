@@ -42,6 +42,12 @@ type fakeGateway struct {
 	refuseReason string
 	// refuseBundle, when set, limits refuse to requests for that bundle.
 	refuseBundle string
+	// queueDelay, when set under mu, holds POST /api/installs that long
+	// before taking the request, and drops it if the caller gave up;
+	// with queueKept the request is taken first, so only the reply is
+	// late, as when it is lost.
+	queueDelay time.Duration
+	queueKept  bool
 	// keys, calls and scans pages
 	keys    []gateway.Key
 	keyReqs []gateway.Key // name and grants of each create request
@@ -320,6 +326,19 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		var in gateway.InstallInput
 		json.NewDecoder(r.Body).Decode(&in)
 		g.mu.Lock()
+		delay, kept := g.queueDelay, g.queueKept
+		g.mu.Unlock()
+		if delay > 0 && !kept {
+			time.Sleep(delay)
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+		if delay > 0 && kept {
+			// Runs after the unlock below: the reply is held, not the fake.
+			defer time.Sleep(delay)
+		}
+		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.refuse != 0 && (g.refuseBundle == "" || g.refuseBundle == in.Bundle) {
 			w.WriteHeader(g.refuse)
@@ -327,7 +346,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			return
 		}
 		g.queued = append(g.queued, in)
-		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Kind: in.Kind, Action: in.Action, Bundle: in.Bundle, App: in.App, RequestedBy: in.RequestedBy, State: "pending"}
+		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Kind: in.Kind, Action: in.Action, Bundle: in.Bundle, App: in.App, Set: in.Set, RequestedBy: in.RequestedBy, State: "pending"}
 		if in.Kind == "recipe" {
 			for _, a := range g.apps {
 				if a.ID == in.App {
