@@ -34,7 +34,7 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
       {{end}}</div>
     </fieldset>{{else}}<p class="callout callout-warn">The console cannot read this workspace's apps right now, so it cannot offer choices.</p>{{end}}
     <button type="submit">Make the key</button>
-  </form>{{else}}<p class="callout">Only a team admin can make or revoke keys. Ask one of them to make a key for your AI.</p>{{end}}
+  </form>{{else}}<p class="callout">Only a team admin can make or revoke keys. Ask one of them to create an API key for your MCP client.</p>{{end}}
 </section>
 <section class="card">
   <h2>Keys in this workspace</h2>
@@ -46,6 +46,6 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
     </form>{{end}}</td></tr>
     {{end}}
   </table></div>{{else if .KeysRead}}<div class="empty">
-    <p>No keys yet.{{if .TeamAdmin}} Make one above and hand it to your AI.{{end}}</p>
+    <p>No keys yet.{{if .TeamAdmin}} Create one above and add it to your MCP client.{{end}}</p>
   </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
 </section>{{end}}

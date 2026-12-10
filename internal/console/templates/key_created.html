@@ -10,7 +10,7 @@
   </div>
 </section>
 <section class="card">
-  <h2>Hand it to your AI</h2>
+  <h2>Give it to your MCP client</h2>
   {{if .NewKey.MCPURL}}<div class="code">
     <div class="code-label">Claude Code: run this on your computer <span>Select to copy</span></div>
     <pre>claude mcp add --transport http hatchyard {{.NewKey.MCPURL}} --header "Authorization: Bearer {{.NewKey.Key}}"</pre>
