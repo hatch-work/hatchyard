@@ -661,9 +661,10 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}
-	for _, a := range shownApps(apps) {
-		p.Apps = append(p.Apps, s.appRowOf(r, in, a))
-	}
+	// The list is drawn from the apps just read: search, filter and sort
+	// read nothing more.
+	p.List = s.appsListOf(in, apps, parseAppsQuery(r.URL.Query()), s.now(), s.workspaceBuildsCode(in.TeamID, in))
+	p.Fresh = s.freshLineOf(ctx, in, c)
 	s.render(w, http.StatusOK, "apps", p)
 }
 

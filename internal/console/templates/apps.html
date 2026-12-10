@@ -1,23 +1,47 @@
 {{define "actions"}}<nav class="viewsw" aria-label="Show apps as"><a href="/installs/{{.Install.ID}}/apps?view=list"{{if ne .View "fit"}} aria-current="page"{{end}}>List</a><a href="/installs/{{.Install.ID}}/apps?view=fit#fit"{{if eq .View "fit"}} aria-current="page"{{end}}>How it fits together</a></nav>{{if .TeamAdmin}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a>{{end}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
 {{define "content"}}
-<p class="lead">The apps installed on {{.Install.Name}} from the marketplace. Each runs in its own space, with its own address.</p>
-{{if eq .View "fit"}}{{template "fitview" .}}{{else}}<section class="card">
-  {{if .Apps}}<div class="table-wrap"><table>
-    <tr><th>Name</th><th>App</th><th>State</th><th>Address</th><th>Last change</th></tr>
-    {{range .Apps}}<tr>
-      <td>{{if .ID}}<a href="/installs/{{$.Install.ID}}/apps/{{.ID}}"><strong>{{.Name}}</strong></a>{{else}}<strong>{{.Name}}</strong>{{end}}</td>
-      <td>{{.RecipeTitle}}{{if .NotInCatalog}}<span class="sub">No longer in the catalog; it keeps running.</span>{{end}}</td>
-      <td><span class="pill pill-{{shownTone .State}}">{{stateLabel .State}}</span>{{if .NeedsCred}} <span class="pill pill-warn">needs a credential</span>{{end}}{{if .Message}}<span class="sub">{{.Message}}</span>{{end}}</td>
-      <td>{{range .URLs}}<a href="{{.}}" rel="noreferrer">{{.}}</a><br>{{else}}{{if .Open}}<a href="{{.Open}}" rel="noreferrer">Open</a>{{else}}<span class="muted">none yet</span>{{end}}{{end}}</td>
-      <td>{{.Updated}}</td>
-    </tr>
-    {{end}}
-  </table></div>{{else if .AppsRead}}<div class="empty">
+<p class="lead">Every app in {{.Install.Name}}. Open one to use it.</p>
+{{if eq .View "fit"}}{{template "fitview" .}}{{else}}{{template "fresh" .Fresh}}
+{{with .List}}{{if .Total}}{{template "appslist" .}}{{else}}<div class="empty">
     <p>No apps are installed on this workspace yet. Open-source apps from the marketplace run here in minutes.</p>
-    <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
-  </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
-</section>{{end}}
+    <div class="btn-row"><a class="btn" href="{{.AddHref}}">Browse the marketplace</a></div>
+  </div>{{end}}{{else}}<p class="hint">Not known right now.</p>{{end}}{{end}}
 {{end}}
+
+{{/* appslist is the list: a GET form (search, state tabs as links, sort), the table and its count. It works
+without a script; console.js only submits the form for [data-autosubmit] fields. */}}
+{{define "appslist"}}<form class="tools" method="get" action="{{.Base}}" role="search">
+  <label class="fsearch"><svg class="i" width="16" height="16" aria-hidden="true" focusable="false"><use href="#i-search"/></svg><span class="sr-only">Search apps</span><input type="search" name="q" value="{{.Query.Q}}" maxlength="100" placeholder="Search by name, type or address" autocomplete="off" data-autosubmit></label>
+  {{if .Query.State}}<input type="hidden" name="state" value="{{.Query.State}}">{{end}}
+  <div class="tabs" role="group" aria-label="Filter by state" data-live id="apps-tabs">{{range .Tabs}}<a class="tab" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{if .State}}<span class="dot dot-{{.State}}" aria-hidden="true"></span>{{end}}{{.Word}}<span class="n">{{.Count}}</span></a>{{end}}</div>
+  <label class="sort">Sort<select name="sort" data-autosubmit>
+    <option value="input"{{if eq .Query.Sort "input"}} selected{{end}}>Needs input first</option>
+    <option value="used"{{if eq .Query.Sort "used"}} selected{{end}}>Last used</option>
+    <option value="name"{{if eq .Query.Sort "name"}} selected{{end}}>Name</option>
+  </select></label>
+  <noscript><button type="submit" class="btn btn-secondary btn-sm">Sort</button></noscript>
+</form>
+<table class="apps">
+  <thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col" class="c-addr">Address</th><th scope="col" class="c-ww">Works with</th><th scope="col" class="c-lu">Last used</th>{{if .BuildsCode}}<th scope="col" class="c-lb">Last build</th>{{end}}<th scope="col"><span class="sr-only">Open</span></th></tr></thead>
+  <tbody data-live id="apps-rows">
+  {{range .Rows}}<tr{{if eq .State "needs-input"}} class="input"{{end}} data-key="{{.ID}}" data-state="{{.State}}">
+    <td><div class="an">{{if .Mark}}<img class="mk" src="{{.Mark}}" alt="" width="20" height="20" loading="lazy">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<div>
+      <b>{{if .Href}}<a href="{{.Href}}">{{.NameHTML}}</a>{{else}}{{.NameHTML}}{{end}}</b>{{if .Kind}}<small>{{.KindHTML}}</small>{{end}}{{if .NotInCatalog}}<small>No longer in the catalog; it keeps running.</small>{{end}}
+      <span class="addr2 muted">{{.AddressHTML}}</span>
+      {{if .Todo}}<span class="todo">{{.Todo}}. {{.Why}}</span>{{end}}
+    </div></div></td>
+    <td><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{if ne .State "running"}}<span class="hint">{{.Line}}</span>{{end}}</td>
+    <td class="c-addr">{{if and (eq .State "running") .Open}}<span class="mono addr">{{.AddressHTML}}</span>{{else}}<span class="muted addr">{{.AddressHTML}}</span>{{end}}</td>
+    <td class="ww c-ww">{{range .WorksWith}}<span>{{.}}</span>{{else}}<span class="muted">None</span>{{end}}</td>
+    <td class="lu c-lu">{{.LastUsed}}</td>
+    {{if $.BuildsCode}}<td class="lu c-lb">{{with .LastBuild}}{{.}}{{else}}<span class="muted">Not built from code</span>{{end}}</td>{{end}}
+    <td>{{if eq .State "needs-input"}}{{if .Href}}<a class="btn btn-sm btn-arrow" href="{{.Href}}#setup">Finish setup</a>{{end}}{{else if .Open}}<a class="lnk" href="{{.Open}}" rel="noreferrer" aria-label="Open {{.Name}}">Open</a>{{else if eq .State "setting-up"}}<span class="lnk" aria-disabled="true" title="Available when setup is done">Open<span class="sr-only"> {{.Name}}, available when setup is done</span></span>{{end}}</td>
+  </tr>
+  {{else}}<tr class="nomatch"><td colspan="{{if .BuildsCode}}7{{else}}6{{end}}">{{if .Query.Q}}No apps match "{{.Query.Q}}". <a class="lnk" href="{{.Clear}}">Clear the search</a>{{else}}{{.None}}{{end}}</td></tr>
+  {{end}}{{if and (not .Query.Q) (not .Query.State)}}<tr class="addrow"><td colspan="{{if .BuildsCode}}7{{else}}6{{end}}"><a href="{{.AddHref}}"><svg class="i" width="18" height="18" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><b>Add an app</b><span>Adds to {{.Workspace}}</span></a></td></tr>{{end}}
+  </tbody>
+</table>
+<p class="count" aria-live="polite" data-live id="apps-count">{{.Count}}.</p>{{end}}
 
 {{/* fitview is How it fits together on the Apps page (?view=fit): the picture with addresses, its key and the
 apps on their own in the main column; how it is laid out and the same in words in the rail. */}}

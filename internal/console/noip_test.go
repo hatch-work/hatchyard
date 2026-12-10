@@ -99,7 +99,7 @@ func TestMemberGetsOnlyTheCalmLine(t *testing.T) {
 var (
 	fitAppNode = regexp.MustCompile(`<(?:a|g) class="fn"[ >]`)
 	appsStat   = regexp.MustCompile(`<text class="donut-value"[^>]*>(\d+)</text>`)
-	appRowLink = regexp.MustCompile(`href="/installs/[0-9a-f]{32}/apps/[0-9a-f]{32}"><strong>`)
+	appRowLink = regexp.MustCompile(`<tr[^>]* data-key="[0-9a-f]{32}"`)
 )
 
 // Removed apps, and apps being removed, are gone from every customer view:

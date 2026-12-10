@@ -7,6 +7,69 @@
 // ([data-key]) that is new or whose data-state changed one soft highlight,
 // none with reduced motion. A failed fetch keeps the count growing and waits
 // longer before the next try.
+// [data-autosubmit] fields submit their form for the person: a search box 300 ms
+// after the last key, a select as soon as it changes. Without this script the
+// form still works with its own button and Enter. After a search reloads the
+// page the box gets the cursor back, at the end of its text.
+(function () {
+  "use strict";
+
+  var fields = document.querySelectorAll("[data-autosubmit]");
+  var KEEP = "hatchyard-keep-focus";
+  var timer = 0;
+
+  function send(el) {
+    if (!el.form) {
+      return;
+    }
+    try {
+      if (el.type === "search") {
+        sessionStorage.setItem(KEEP, el.name);
+      }
+    } catch (e) {
+      // No storage: the page just loads without the cursor.
+    }
+    if (el.form.requestSubmit) {
+      el.form.requestSubmit();
+    } else {
+      el.form.submit();
+    }
+  }
+
+  for (var i = 0; i < fields.length; i++) {
+    (function (el) {
+      if (el.type === "search") {
+        el.addEventListener("input", function () {
+          clearTimeout(timer);
+          timer = setTimeout(function () {
+            send(el);
+          }, 300);
+        });
+      } else {
+        el.addEventListener("change", function () {
+          send(el);
+        });
+      }
+    })(fields[i]);
+  }
+
+  try {
+    var keep = sessionStorage.getItem(KEEP);
+    if (keep) {
+      sessionStorage.removeItem(KEEP);
+      var box = document.querySelector('[data-autosubmit][name="' + keep + '"]');
+      if (box && box.focus) {
+        box.focus();
+        if (box.setSelectionRange && box.value) {
+          box.setSelectionRange(box.value.length, box.value.length);
+        }
+      }
+    }
+  } catch (e) {
+    // No storage.
+  }
+})();
+
 (function () {
   "use strict";
 

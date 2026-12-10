@@ -1162,6 +1162,8 @@ type page struct {
 	// together on it.
 	View string
 	Fit  *fitView
+	// List is the Apps page's list.
+	List *appsList
 	// Overview is the team's start page; WS is a workspace's Overview.
 	Overview *overviewView
 	WS       *wsView

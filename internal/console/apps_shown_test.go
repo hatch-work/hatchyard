@@ -32,6 +32,7 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 	const msg = "helm upgrade: context deadline exceeded on node pool-7"
 	f.g.changeApp(appID, func(a *gateway.App) { a.State, a.Message = "failed", msg })
 	settingUp := `<span class="pill pill-warn">Setting up</span>`
+	listSettingUp := `<span class="st st-setup"><span class="dot" aria-hidden="true"></span>Setting up</span>`
 	pages := map[string]string{
 		"app page":    path,
 		"apps list":   "/installs/" + f.adminIn + "/apps",
@@ -46,6 +47,10 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 			}
 		} else if what == "server page" {
 			if !strings.Contains(body, `<span class="st st-setup"><span class="dot" aria-hidden="true"></span>Setting up</span>`) {
+				t.Errorf("the %s does not say Setting up", what)
+			}
+		} else if what == "apps list" {
+			if !strings.Contains(body, listSettingUp) {
 				t.Errorf("the %s does not say Setting up", what)
 			}
 		} else if !strings.Contains(body, settingUp) {
@@ -87,7 +92,7 @@ func TestNeedsSetupShowsNeedsYourInput(t *testing.T) {
 	if !strings.Contains(body, want) || !strings.Contains(body, "Open the setup page and create the first admin.") {
 		t.Errorf("the app page: %s", body)
 	}
-	if !strings.Contains(f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(), want) {
+	if !strings.Contains(f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(), `<span class="st st-input"><span class="dot" aria-hidden="true"></span>Needs your input</span>`) {
 		t.Error("the apps list does not say Needs your input")
 	}
 	if body := f.admin.do("GET", "/workspaces", nil).Body.String(); !strings.Contains(body, "needs your input to finish its setup") ||

@@ -87,7 +87,7 @@ func TestSleepingAndWakingShowAsRunning(t *testing.T) {
 					}
 				}
 			}
-			for p, running := range map[string]string{"/installs/" + f.adminIn + "/apps": running,
+			for p, running := range map[string]string{"/installs/" + f.adminIn + "/apps": `<span class="st st-run"><span class="dot" aria-hidden="true"></span>Running</span>`,
 				"/installs/" + f.adminIn: `<span class="st st-run"><span class="dot" aria-hidden="true"></span>Running</span>`} {
 				body := f.admin.do("GET", p, nil).Body.String()
 				if !strings.Contains(body, running) {

@@ -2327,3 +2327,38 @@ svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px
 @media (prefers-reduced-motion: reduce) {
   .fit-edges .e-mcp { animation: none; }
 }
+
+/* The Apps list: search, state tabs and sort in one hairline bar above the table. */
+.tools { display: flex; align-items: center; gap: 0.5rem 1.25rem; flex-wrap: wrap; margin: 1.5rem 0 0.25rem; border-bottom: 1px solid var(--border); }
+.fsearch { display: flex; align-items: center; gap: 0.5rem; width: 18.75rem; max-width: 100%; height: 2.125rem; padding: 0 0.625rem; border: 1px solid var(--input); border-radius: 8px; color: var(--muted-foreground); margin-bottom: 0.5rem; }
+.fsearch:focus-within { border-color: var(--foreground); box-shadow: 0 0 0 3px color-mix(in oklab, var(--foreground) 8%, transparent); }
+.fsearch input { border: 0; background: none; outline: none; box-shadow: none; flex: 1; min-width: 0; height: auto; padding: 0; font-size: 0.84375rem; color: var(--foreground); }
+.fsearch input::placeholder { color: var(--muted-foreground); }
+.tools .tabs { display: flex; gap: 2px; align-self: flex-end; flex-wrap: wrap; }
+.tab { display: inline-flex; align-items: center; gap: 0.4375rem; height: 2.625rem; padding: 0 0.625rem; color: var(--muted-foreground); font-size: 0.8125rem; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab:hover { color: var(--foreground); }
+.tab[aria-current="true"] { color: var(--foreground); border-bottom-color: var(--foreground); }
+.tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 4px; }
+.tab .n { color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tab .dot { position: relative; width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.tab .dot-running { background: var(--st-run); }
+.tab .dot-needs-input { background: var(--st-input); }
+.tab .dot-setting-up { border: 1.5px solid var(--st-setup); }
+.sort { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; color: var(--muted-foreground); margin-bottom: 0.5rem; }
+.sort select { height: 2rem; border: 1px solid var(--input); border-radius: 7px; background: var(--background); color: var(--foreground); padding: 0 0.5rem; font-size: 0.8125rem; width: auto; }
+.apps .ww { font-size: 0.78rem; color: var(--muted-foreground); max-width: 15rem; }
+.apps .ww span { display: block; }
+.apps .lu { font-size: 0.78rem; color: var(--muted-foreground); white-space: nowrap; }
+.apps .addr { white-space: nowrap; }
+.apps .nomatch td, .apps .addrow td { text-align: left !important; padding-left: 0; }
+.apps .nomatch td { padding-top: 1.75rem; padding-bottom: 1.75rem; color: var(--muted-foreground); }
+.apps .nomatch .lnk { margin-left: 0.5rem; color: var(--foreground); text-decoration: underline; }
+.apps .addrow a { display: inline-flex; align-items: center; gap: 0.625rem; color: var(--muted-foreground); text-decoration: none; font-size: 0.84375rem; }
+.apps .addrow a:hover b { text-decoration: underline; }
+.apps .addrow a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.apps .addrow b { color: var(--foreground); font-weight: 500; }
+.apps tr.input .ww, .apps tr.input .lu { color: var(--foreground); }
+.count { color: var(--muted-foreground); font-size: 0.78rem; margin-top: 0.75rem; font-variant-numeric: tabular-nums; }
+mark { background: color-mix(in oklab, var(--st-input) 30%, transparent); color: inherit; border-radius: 2px; }
+@media (max-width: 1100px) { .apps .c-lb { display: none; } }
+@media (max-width: 900px) { .apps .c-ww { display: none; } .sort { margin-left: 0; } }
