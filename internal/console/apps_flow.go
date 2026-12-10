@@ -292,7 +292,12 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		again(http.StatusBadRequest, sentence(err.Error())+" Nothing was installed.")
 		return
 	}
+	// A team whose plan does not show sizes has no size picker, and every
+	// install of its asks for small, whatever was posted.
 	size := r.PostForm.Get("size")
+	if !s.teamSeesSizes(r) {
+		size = standardSize
+	}
 	cfg, settings, bad := readSettings(rec, r.PostForm, true)
 	if bad != "" {
 		again(http.StatusBadRequest, bad+" Nothing was installed.")

@@ -9,11 +9,11 @@
     <input id="app-name" type="text" name="name" value="{{.Name}}" maxlength="{{.MaxAppName}}" required aria-describedby="app-name-help">
     <p class="help" id="app-name-help">Lower-case letters, digits and dashes, starting with a letter. It becomes part of the app's address{{if .Install.BaseDomain}}, and the app also answers at &lt;name&gt;.{{.Install.BaseDomain}}{{end}}.</p>
   </div>
-  <fieldset>
+  {{if .Recipe.Sizes}}<fieldset>
     <legend>Size</legend>
     {{range .Recipe.Sizes}}<label class="check"><input type="radio" name="size" value="{{.Name}}"{{if .Checked}} checked{{end}}> <span><strong>{{.Name}}</strong> <span class="muted">· {{.CPU}}, {{.Memory}} memory{{if .Storage}}, {{.Storage}} disk{{end}}</span></span></label>
     {{end}}
-  </fieldset>
+  </fieldset>{{end}}
   {{if .ConfigFields}}<fieldset>
     <legend>Settings</legend>
     <div class="form">{{range .ConfigFields}}{{if eq .Type "bool"}}<div class="field"><label class="check"><input type="checkbox" name="{{.Input}}" value="true"{{if .Checked}} checked{{end}}> {{.Name}}</label>

@@ -27,6 +27,7 @@ func marketDocPath(it marketItem) string {
 // console it runs in: no address, no asset version, no date.
 func (s *Server) marketDoc(it marketItem) string {
 	v := s.itemViewOf(it, "")
+	v.ShowSizes = true
 	s.mktItemOf(it, &v)
 	m := v.Mkt
 	var b strings.Builder

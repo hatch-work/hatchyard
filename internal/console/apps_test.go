@@ -87,6 +87,8 @@ func TestMarketplaceShowsRecipesThenPlatform(t *testing.T) {
 
 func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 	f := newAppTeam(t)
+	// Enterprise, so the form has its size picker (sizes_test.go).
+	setTeamPlan(t, f.e, planEnterprise)
 	key := openAIKey("K")
 	credID := f.admin.mustAddCredential("openai.api_key", "Team OpenAI", "team", key)
 
@@ -191,6 +193,8 @@ func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 
 func TestInstallFormChecksLikeTheEngine(t *testing.T) {
 	f := newAppTeam(t)
+	// Enterprise, so the posted size is checked (sizes_test.go).
+	setTeamPlan(t, f.e, planEnterprise)
 	credID := f.admin.mustAddCredential("openai.api_key", "Team OpenAI", "team", openAIKey("C"))
 	base := url.Values{"recipe": {"open-webui"}, "name": {"chat"}, "size": {"small"}, "cred.openai": {credID}}
 	with := func(k, v string) url.Values {

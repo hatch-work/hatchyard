@@ -178,6 +178,7 @@ func (s *Server) readStackOrders(r *http.Request, t *templates.Template, p *temp
 		return nil, bad, err
 	}
 	var out []appOrder
+	shown := s.teamSeesSizes(r)
 	for _, a := range p.StackApps() {
 		rec, ok := s.recipes[a.Recipe]
 		if !ok {
@@ -187,7 +188,12 @@ func (s *Server) readStackOrders(r *http.Request, t *templates.Template, p *temp
 		for k, v := range a.Config {
 			cfg[k] = v
 		}
-		if err := recipes.CheckInputs(rec, a.Size, cfg); err != nil {
+		// A team whose plan does not show sizes installs every app small.
+		size := a.Size
+		if !shown {
+			size = standardSize
+		}
+		if err := recipes.CheckInputs(rec, size, cfg); err != nil {
 			return nil, s.stackPartTitle(t, a.Component) + ": " + sentence(err.Error()), nil
 		}
 		settings := map[string]string{}
@@ -205,7 +211,7 @@ func (s *Server) readStackOrders(r *http.Request, t *templates.Template, p *temp
 			}
 			settings[k] = v
 		}
-		o := appOrder{rec: rec, name: a.App, size: a.Size, cfg: cfg, settings: settings, prefixes: a.Prefixes}
+		o := appOrder{rec: rec, name: a.App, size: size, cfg: cfg, settings: settings, prefixes: a.Prefixes}
 		for _, w := range a.Wires {
 			// From names the giving component until stackCreate knows its
 			// app's id.

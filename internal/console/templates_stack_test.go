@@ -104,6 +104,16 @@ func TestAppStackInstallsAppByApp(t *testing.T) {
 		g.appInputs[2].Name != "promo-blog" || g.appInputs[2].Recipe != "ghost" || g.appInputs[0].Template != "" {
 		t.Fatalf("apps %+v", g.appInputs)
 	}
+	// A standard team's stack asks for small for every app, and its form
+	// has no size picker (sizes_test.go).
+	for _, in := range g.appInputs {
+		if in.Size != standardSize {
+			t.Errorf("%s asked for size %q", in.Name, in.Size)
+		}
+	}
+	if strings.Contains(body, `name="size"`) {
+		t.Error("the stack's form has a size picker")
+	}
 	if len(g.secretPuts) != 1 || g.secretPuts[0].Name != recipes.SettingsNeed+".admin_password" || g.secretPuts[0].Value != "correct-horse-battery" {
 		t.Fatalf("puts %+v", g.secretPuts)
 	}

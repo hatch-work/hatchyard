@@ -1004,6 +1004,10 @@ func (s *Server) renderAppNew(w http.ResponseWriter, r *http.Request, in *Instal
 		}
 	}
 	rr := s.recipeRowOf(rec, size)
+	if !s.teamSeesSizes(r) {
+		// No size picker: the install asks for small (appCreate).
+		rr.Sizes = nil
+	}
 	needs, err := s.needFields(r, rec, "", nil, picked)
 	if err != nil {
 		panic(err)

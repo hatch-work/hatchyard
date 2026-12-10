@@ -47,6 +47,32 @@ func assertCustomerPage(t *testing.T, path, body string, must ...string) {
 	}
 }
 
+// customerSizeBanned are the size words and numbers a team not on
+// Enterprise never reads (plan.go): the size names, the word size, and CPU,
+// memory or disk amounts.
+var customerSizeBanned = regexp.MustCompile(`(?i)\b(small|medium|large|sizes?|cpus?|memory|disk)\b|\b\d+(\.\d+)?\s?(KB|MB|GB|TB|KiB|MiB|GiB|Ki|Mi|Gi)\b`)
+
+// standardPageProblems is customerPageProblems for a page a team not on
+// Enterprise sees, plus each size word or number it shows.
+func standardPageProblems(body string, must ...string) []string {
+	out := customerPageProblems(body, must...)
+	text := visibleText(body)
+	for _, m := range customerSizeBanned.FindAllStringIndex(text, -1) {
+		from, to := max(0, m[0]-60), min(len(text), m[1]+60)
+		out = append(out, fmt.Sprintf("shows a size: %q: ...%s...", text[m[0]:m[1]], strings.Join(strings.Fields(text[from:to]), " ")))
+	}
+	return out
+}
+
+// assertStandardPage fails the test for each problem standardPageProblems
+// finds, naming the page.
+func assertStandardPage(t *testing.T, path, body string, must ...string) {
+	t.Helper()
+	for _, p := range standardPageProblems(body, must...) {
+		t.Errorf("%s: %s", path, p)
+	}
+}
+
 // assertOrder checks that words appear in s in the order given.
 func assertOrder(t *testing.T, s string, words ...string) {
 	t.Helper()

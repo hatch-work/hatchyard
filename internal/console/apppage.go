@@ -83,9 +83,11 @@ type appView struct {
 	// a domain; DomainsHref is the app's domains page.
 	OwnDomain   bool
 	DomainsHref string
-	// SizeWord, SizeNote and SizeBars are the size in plain words.
+	// SizeWord, SizeNote and SizeBars are the size in plain words, shown
+	// only when ShowSize: the team's plan shows sizes (plan.go).
 	SizeWord, SizeNote string
 	SizeBars           int
+	ShowSize           bool
 	// Backup is Backups, nil when the backups could not be read.
 	Backup *backupBox
 	Facts  appFacts
@@ -518,7 +520,9 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	if isInstallID(a.ID) {
 		v.DomainsHref = base + "/apps/" + a.ID + "/domains"
 	}
-	v.SizeWord, v.SizeNote, v.SizeBars = sizeWords(a.Size)
+	if v.ShowSize = s.teamSeesSizes(r); v.ShowSize {
+		v.SizeWord, v.SizeNote, v.SizeBars = sizeWords(a.Size)
+	}
 	if s.workspaceBuildsCode(in.TeamID, in) {
 		v.LastBuild = s.lastBuildLine(in, a, now)
 	}

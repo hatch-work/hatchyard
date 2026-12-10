@@ -1,5 +1,5 @@
 {{/* The app page (v4, apppage.go): two columns from 1200px. Main: the head, Works with, Logs, Requests
-(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, State, Size, Backups, Facts, Changes. Sections are separated by rules
+(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, State, Size (Enterprise teams only; site admins also see its Technical details), Backups, Facts, Changes. Sections are separated by rules
 and whitespace, not cards. The parts that change carry data-live regions the freshness poll swaps; forms
 a member types into are outside them. */}}
 {{define "content"}}{{$v := .AppV}}{{with .App}}{{if not (and $.Fresh $.Fresh.URL)}}<script src="{{script "console.js"}}" defer></script>
@@ -180,12 +180,12 @@ a member types into are outside them. */}}
     <div class="rh"><h2 id="h-state">State</h2></div>
     <div data-live id="ap-state"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else if eq $v.Tile.State "removed"}}off{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
   </section>
-  <section aria-labelledby="h-size">
+  {{$tech := and $.Account $.Account.Admin .SizeNote}}{{if or $v.ShowSize $tech}}<section aria-labelledby="h-size">
     <div class="rh"><h2 id="h-size">Size</h2></div>
-    <p class="size"><span class="szm" aria-hidden="true"><i class="b1{{if ge $v.SizeBars 1}} on{{end}}"></i><i class="b2{{if ge $v.SizeBars 2}} on{{end}}"></i><i class="b3{{if ge $v.SizeBars 3}} on{{end}}"></i></span><b>{{$v.SizeWord}}</b></p>
-    {{with $v.SizeNote}}<p class="l">{{.}}.</p>{{end}}
-    {{if and $.Account $.Account.Admin .SizeNote}}<details class="tech"><summary>Technical details (site admins)</summary><p class="l">{{.Size}}: {{.SizeNote}}</p></details>{{end}}
-  </section>
+    {{if $v.ShowSize}}<p class="size"><span class="szm" aria-hidden="true"><i class="b1{{if ge $v.SizeBars 1}} on{{end}}"></i><i class="b2{{if ge $v.SizeBars 2}} on{{end}}"></i><i class="b3{{if ge $v.SizeBars 3}} on{{end}}"></i></span><b>{{$v.SizeWord}}</b></p>
+    {{with $v.SizeNote}}<p class="l">{{.}}.</p>{{end}}{{end}}
+    {{if $tech}}<details class="tech"><summary>Technical details (site admins)</summary><p class="l">{{.Size}}: {{.SizeNote}}</p></details>{{end}}
+  </section>{{end}}
   <section aria-labelledby="h-bk">
     <div class="rh"><h2 id="h-bk">Backups</h2><a class="lnk" href="/installs/{{$.Install.ID}}/backups">All backups</a></div>
     <div data-live id="ap-bk">{{with $v.Backup}}<p class="bkl">{{.Last}}</p>

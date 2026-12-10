@@ -566,7 +566,10 @@ func setupLinesOf(it marketItem, v *itemView, mv *mktItemView) []string {
 		default:
 			lines = append(lines, "Nothing to set up: it is ready when it starts.")
 		}
-		asks = append(asks, "a name", "a size")
+		asks = append(asks, "a name")
+		if v.ShowSizes {
+			asks = append(asks, "a size")
+		}
 		for _, k := range x.rec.ConfigOrder {
 			c := x.rec.Config[k]
 			def := ""
@@ -689,6 +692,7 @@ func (s *Server) marketplaceItemPage(kind string) http.HandlerFunc {
 func (s *Server) marketplaceItem(w http.ResponseWriter, r *http.Request, it marketItem) {
 	st := stateOf(r)
 	v := s.itemViewOf(it, "")
+	v.ShowSizes = s.teamSeesSizes(r)
 	s.mktItemOf(it, &v)
 	if ti, ok := it.(templateItem); ok {
 		v.Preview = s.publicTemplatePreview(ti)

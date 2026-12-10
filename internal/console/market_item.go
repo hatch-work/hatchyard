@@ -304,8 +304,11 @@ type itemView struct {
 	SecretSettings []string
 	Public         bool
 	Sizes          []sizeRow
-	Tools          []string
-	AnyRoot        bool
+	// ShowSizes says the reader sees app sizes: the docs, and a team whose
+	// plan shows them (plan.go). Install then asks for a size.
+	ShowSizes bool
+	Tools     []string
+	AnyRoot   bool
 	// Preview is the stack a template sets up, drawn like the Stack map;
 	// nil for an app.
 	Preview *stackMap
@@ -436,6 +439,7 @@ func (s *Server) marketItemPage(w http.ResponseWriter, r *http.Request, in *Inst
 	st := stateOf(r)
 	row := rowOf(*in)
 	v := s.itemViewOf(it, in.ID)
+	v.ShowSizes = s.teamSeesSizes(r)
 	s.mktItemOf(it, &v)
 	v.Mkt.Mode, v.Mkt.ImportHref, v.Mkt.BackHref = "stack", v.InstallHref, "/installs/"+in.ID+"/market"
 	if ti, ok := it.(templateItem); ok {

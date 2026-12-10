@@ -68,6 +68,8 @@ func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func TestAppPageV4(t *testing.T) {
 	f := newAppTeam(t)
+	// Enterprise, so the rail has Size (sizes_test.go).
+	setTeamPlan(t, f.e, planEnterprise)
 	appPageApps(f)
 	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
 	path := "/installs/" + f.devIn + "/apps/" + hex32("1")

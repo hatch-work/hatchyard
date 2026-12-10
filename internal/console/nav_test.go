@@ -398,6 +398,15 @@ func TestCustomerPagesUseCustomerWords(t *testing.T) {
 			t.Errorf("%s says %q: …%s…", p, text[m[0]:m[1]], strings.Join(strings.Fields(text[from:to]), " "))
 		}
 	}
+	// The team is on the standard plan: the pages that would show an
+	// app's size show none (sizes_test.go).
+	for _, p := range []string{app, stack + "/apps", stack + "/apps?view=fit", stack + "/apps/new?recipe=uptime-kuma", "/marketplace/apps/uptime-kuma"} {
+		for _, prob := range standardPageProblems(dev.do("GET", p, nil).Body.String()) {
+			if strings.HasPrefix(prob, "shows a size") {
+				t.Errorf("%s %s", p, prob)
+			}
+		}
+	}
 }
 
 // Every page that says there is no workspace yet knows a team admin: it

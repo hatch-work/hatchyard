@@ -108,7 +108,7 @@ func TestAppPageSaysWhatYouGet(t *testing.T) {
 		"What you get", `href="/installs/` + id + `/market/postgres">PostgreSQL</a>`, // installs with it
 		"The PostgreSQL database, for apps that require one.",
 		`href="/installs/` + id + `/apps/new?recipe=open-webui">Install Open WebUI</a>`, "None. It offers your AI no tools.",
-		`href="` + marketDocsBase + `apps/open-webui.md">Docs</a>`, "At install it asks for a name, a size",
+		`href="` + marketDocsBase + `apps/open-webui.md">Docs</a>`, "At install it asks for a name, ",
 		`href="https://github.com/open-webui/open-webui" rel="noopener noreferrer">Code on GitHub</a>`, // the owner asked for it
 	} {
 		if !strings.Contains(body, want) {
