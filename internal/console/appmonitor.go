@@ -352,6 +352,10 @@ func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install
 	if !ok {
 		return
 	}
+	if appGone(a.State) {
+		s.appNotFound(w)
+		return
+	}
 	m := monitorQueryOf(r)
 	q := m.logQuery()
 	q.Tail = gateway.MaxLogTail
@@ -386,6 +390,35 @@ func (s *Server) appLogsText(w http.ResponseWriter, r *http.Request, in *Install
 	w.Write([]byte(buf.String()))
 }
 
+// streamStillAllowed checks again, on each heartbeat of a live tail, what
+// the request was let in on, without touching the session: the session is
+// still there and within its idle and total limits, the account is on, and
+// it is still a member of the install's team, not past its end date, who
+// may deploy.
+func (s *Server) streamStillAllowed(r *http.Request, in *Install) bool {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	se, err := s.store.SessionByHash(hashToken(c.Value))
+	if err != nil {
+		return false
+	}
+	now := s.now()
+	if now.Sub(se.LastSeenAt) > sessionIdle || now.Sub(se.CreatedAt) > sessionMax {
+		return false
+	}
+	acct, err := s.store.AccountByID(se.AccountID)
+	if err != nil || acct.Disabled {
+		return false
+	}
+	m, err := s.store.MembershipOf(acct.ID)
+	if err != nil || m.TeamID != in.TeamID || m.Expired(now) {
+		return false
+	}
+	return m.Role == RoleAdmin || m.Role == RoleDeveloper
+}
+
 // logEvent is a line or a gap as the live tail sends it to the browser:
 // the time as shown, the level and its word, the text. Never the pod.
 type logEvent struct {
@@ -413,9 +446,12 @@ func (s *Server) appLogStream(w http.ResponseWriter, r *http.Request, in *Instal
 	if !s.logsAllowed(w, r) {
 		return
 	}
-	c, ok := s.installClient(in)
+	c, a, ok := s.loadApp(w, r, in)
 	if !ok {
-		s.message(w, http.StatusInternalServerError, "This workspace is setting up", s.keyUnreadableText(r, in))
+		return
+	}
+	if appGone(a.State) {
+		s.appNotFound(w)
 		return
 	}
 	var since time.Duration
@@ -423,7 +459,7 @@ func (s *Server) appLogStream(w http.ResponseWriter, r *http.Request, in *Instal
 		since = min(d, maxStreamSince)
 	}
 	ctx := r.Context()
-	events, stop, err := c.StreamAppLogs(ctx, r.PathValue("app"), cmp.Or(since, time.Second))
+	events, stop, err := c.StreamAppLogs(ctx, a.ID, cmp.Or(since, time.Second))
 	h := w.Header()
 	rc := http.NewResponseController(w)
 	start := func() {
@@ -468,6 +504,10 @@ func (s *Server) appLogStream(w http.ResponseWriter, r *http.Request, in *Instal
 		case <-ctx.Done():
 			return
 		case <-ping.C:
+			if !s.streamStillAllowed(r, in) {
+				send("end", struct{}{})
+				return
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}

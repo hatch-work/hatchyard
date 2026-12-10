@@ -520,3 +520,85 @@ func TestAppLogsNotReadByRefresh(t *testing.T) {
 		t.Error("the log list is a live region")
 	}
 }
+
+// A removed or removing app has no logs to download or stream: both answer
+// as for a missing app, and the gateway is never asked for its logs.
+func TestAppLogsGoneApp(t *testing.T) {
+	for _, state := range []string{"removed", "removing"} {
+		f := newAppTeam(t)
+		monitorApps(f)
+		f.g.mu.Lock()
+		f.g.streamEvents = []string{"event: line\ndata: {\"t\":\"2026-12-04T09:00:01Z\",\"text\":\"x\",\"level\":\"info\"}\n\n", "event: end\ndata: {}\n\n"}
+		f.g.mu.Unlock()
+		f.g.changeApp(hex32("1"), func(a *gateway.App) { a.State = state })
+		if rec := f.dev.do("GET", crmPath(f.devIn)+"/logs.txt", nil); rec.Code != http.StatusNotFound {
+			t.Errorf("%s app's logs.txt: %d, want 404", state, rec.Code)
+		}
+		if rec := f.dev.do("GET", crmPath(f.devIn)+"/logs/stream", nil); rec.Code != http.StatusNotFound {
+			t.Errorf("%s app's stream: %d, want 404", state, rec.Code)
+		}
+		f.g.mu.Lock()
+		for _, p := range f.g.paths {
+			if strings.HasSuffix(p, "/logs") || strings.HasSuffix(p, "/logs/stream") {
+				t.Errorf("%s app: the gateway was asked %s", state, p)
+			}
+		}
+		f.g.mu.Unlock()
+	}
+}
+
+// A live tail ends, with an end event, once the person may no longer read
+// it: signed out elsewhere, turned off, or no longer a developer.
+func TestAppLogsStreamEndsWhenRightsEnd(t *testing.T) {
+	cases := []struct {
+		name   string
+		revoke func(f *appTeam)
+	}{
+		{"signed out", func(f *appTeam) {
+			if _, err := f.e.store.db.Exec(`DELETE FROM sessions WHERE account_id = ?`, f.devID); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"turned off", func(f *appTeam) {
+			if err := f.e.store.SetDisabled(f.devID, true); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"made a contributor", func(f *appTeam) {
+			m, err := f.e.store.MembershipOf(f.devID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.e.store.SetRole(m.TeamID, f.devID, RoleContributor, f.e.clock.Now().Add(24*time.Hour), f.e.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"idle too long", func(f *appTeam) { f.e.clock.Advance(sessionIdle + time.Minute) }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newAppTeam(t)
+			monitorApps(f)
+			f.e.srv.logPing = 20 * time.Millisecond
+			f.g.mu.Lock()
+			f.g.streamEvents = []string{"event: line\ndata: {\"t\":\"2026-12-04T09:00:01Z\",\"text\":\"hello\",\"level\":\"info\"}\n\n"}
+			f.g.streamHold = true
+			f.g.mu.Unlock()
+			w, cancel, done := openStream(f.dev, crmPath(f.devIn)+"/logs/stream")
+			defer cancel()
+			waitFor(t, "a line and a heartbeat", func() bool {
+				s := w.String()
+				return strings.Contains(s, "event: line") && strings.Contains(s, ": ping\n\n")
+			})
+			c.revoke(f)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the stream kept going after the rights ended")
+			}
+			if !strings.HasSuffix(w.String(), "event: end\ndata: {}\n\n") {
+				t.Errorf("the stream did not send end: %q", w.String())
+			}
+		})
+	}
+}
