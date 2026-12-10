@@ -234,7 +234,10 @@ the folder holds more than 1 GiB, the operators' health problems
 (`GET /api/health/problems`) show an `archive_size` problem; copy the files you
 want to keep to other storage and delete them there, or give the volume more
 room. If a day cannot be archived (a full disk, say), its rows stay in the
-database and an `archive_failed` problem says why.
+database and an `archive_failed` problem says why. A day's file that cannot be
+read is never deleted or overwritten: it is renamed to
+`calls-<day>.jsonl.gz.unreadable-<time>`, a new file is written for the day,
+and `archive_failed` stays until you move that file away.
 
 The server's backups copy the gateway's database and master key, not the
 whole volume, so the archive is not in them; copy it yourself if you need it

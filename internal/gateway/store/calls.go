@@ -243,10 +243,15 @@ type ArchiveCall struct {
 	ResponseBytes  int64
 }
 
-// CallDaysBefore lists the UTC days (2006-01-02), oldest first, that have
-// audit rows older than t.
-func (s *Store) CallDaysBefore(t time.Time) ([]string, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT substr(at, 1, 10) FROM calls WHERE at < ? ORDER BY 1`, t.UTC().Format(timeLayout))
+// CallDaysBefore lists the UTC days (2006-01-02), oldest first, before
+// day (2006-01-02) that have audit rows. Whole days are compared: every
+// at of a day starts with "2006-01-02T", which sorts after the bare day,
+// whatever its fraction of a second.
+func (s *Store) CallDaysBefore(day string) ([]string, error) {
+	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return nil, fmt.Errorf("a day must be written 2006-01-02, not %q", day)
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT substr(at, 1, 10) FROM calls WHERE at < ? ORDER BY 1`, day)
 	if err != nil {
 		return nil, err
 	}

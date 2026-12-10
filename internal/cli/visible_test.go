@@ -213,3 +213,42 @@ func TestServeVisibleDays(t *testing.T) {
 		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
 	}
 }
+
+// visible_days from the policy file over a --retain-days given to serve
+// is lowered to the days kept, with a warning, so the gateway starts.
+func TestServeClampsVisibleDaysFromTheFile(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "master-key")
+	os.WriteFile(keyFile, bytes.Repeat([]byte{8}, 32), 0o600)
+	policy := filepath.Join(dir, "policy.yaml")
+	os.WriteFile(policy, []byte("audit:\n  retain_days: 90\n  visible_days: 30\n"), 0o600)
+	t.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", sha256Hex("hy_x"))
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--policy", policy, "--retain-days", "7", "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
+	}()
+	waitForHealth(t, "http://"+addr)
+	req, _ := http.NewRequest("GET", "http://"+addr+"/api/install", nil)
+	req.Header.Set("Authorization", "Bearer hy_x")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info gateway.InstallInfo
+	json.NewDecoder(resp.Body).Decode(&info)
+	resp.Body.Close()
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if info.RetainDays != 7 || info.VisibleDays != 7 {
+		t.Fatalf("%+v", info)
+	}
+	if !strings.Contains(stderr.String(), "more than the 7 days kept") {
+		t.Fatalf("no warning: %q", stderr.String())
+	}
+}

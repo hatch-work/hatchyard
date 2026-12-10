@@ -106,14 +106,19 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *retain == 0 {
 		*retain = policy.Audit.RetainDays
 	}
-	if *visible == 0 {
-		// Not set in the policy either: every day kept is shown.
-		*visible = policy.Audit.VisibleDays
-	}
 	if *visible != 0 {
+		// Given on the command line: it must fit the days kept.
 		if err := config.ValidateVisibleDays(*visible, *retain); err != nil {
 			return fail(io, fmt.Errorf("--visible-days %v", err))
 		}
+	} else if v := policy.Audit.VisibleDays; v > *retain {
+		// From the policy file, over a --retain-days given here: show
+		// every day kept rather than not start.
+		logger.Warn(fmt.Sprintf("audit.visible_days in %s is %d, more than the %d days kept (--retain-days); showing %d days", *policyPath, v, *retain, *retain), "kind", "audit")
+		*visible = *retain
+	} else {
+		// 0 (not set) shows every day kept.
+		*visible = v
 	}
 	if *perMinute == 0 {
 		*perMinute = policy.Limits.CallsPerMinute

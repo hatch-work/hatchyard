@@ -39,6 +39,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,7 +154,7 @@ func (g *Gateway) archiveBefore(ctx context.Context, cut time.Time) (int64, erro
 }
 
 func (g *Gateway) archiveDays(ctx context.Context, cut time.Time) (int64, error) {
-	days, err := g.store.CallDaysBefore(cut)
+	days, err := g.store.CallDaysBefore(cut.UTC().Format(time.DateOnly))
 	if err != nil || len(days) == 0 {
 		return 0, err
 	}
@@ -161,41 +163,80 @@ func (g *Gateway) archiveDays(ctx context.Context, cut time.Time) (int64, error)
 		return 0, fmt.Errorf("the key kinds could not be read: %w", err)
 	}
 	var total int64
+	var notes []error
 	for _, day := range days {
 		if err := ctx.Err(); err != nil {
-			return total, err
+			return total, errors.Join(append(notes, err)...)
 		}
-		n, err := g.archiveDay(day, kinds)
+		n, note, err := g.archiveDay(day, kinds)
 		total += n
+		if note != nil {
+			notes = append(notes, note)
+		}
 		if err != nil {
-			return total, fmt.Errorf("the tool call records of %s could not be archived: %w", day, err)
+			notes = append(notes, fmt.Errorf("the tool call records of %s could not be archived: %w", day, err))
+			return total, errors.Join(notes...)
 		}
 	}
-	return total, nil
+	return total, errors.Join(notes...)
 }
 
 // archiveDay writes one day's rows to its archive file, merged with what
-// the file already holds, then deletes the rows written.
-func (g *Gateway) archiveDay(day string, kinds map[string]string) (int64, error) {
-	maxID, err := g.writeArchiveDay(day, kinds)
+// the file already holds, then deletes the rows written. note, when set,
+// says the day's file could not be read and was set aside; the day is
+// archived all the same.
+func (g *Gateway) archiveDay(day string, kinds map[string]string) (n int64, note, err error) {
+	maxID, note, err := g.writeArchiveDay(day, kinds)
 	if err != nil || maxID == 0 {
-		return 0, err
+		return 0, note, err
 	}
 	// Only now, with every row in a synced file, are the rows deleted.
-	return g.store.DeleteArchivedCalls(day, maxID)
+	n, err = g.store.DeleteArchivedCalls(day, maxID)
+	return n, note, err
+}
+
+// unreadableMark is in the name of an archive file set aside because it
+// could not be read: calls-<day>.jsonl.gz.unreadable-<unix time>. The
+// gateway never deletes one; while one is there, archive_failed stays.
+const unreadableMark = ".unreadable-"
+
+// setAside renames the unreadable archive file at path out of the way,
+// keeping it, and returns the new name.
+func (g *Gateway) setAside(path string) (string, error) {
+	base := path + unreadableMark + strconv.FormatInt(g.now().Unix(), 10)
+	aside := base
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(aside); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		aside = base + "-" + strconv.Itoa(i)
+	}
+	if err := os.Rename(path, aside); err != nil {
+		return "", err
+	}
+	syncDir(filepath.Dir(path))
+	return aside, nil
 }
 
 // writeArchiveDay writes one day's rows to its archive file, merged with
 // what the file already holds, and returns the highest row id it holds
-// (0 when the day has no rows). It deletes nothing.
-func (g *Gateway) writeArchiveDay(day string, kinds map[string]string) (maxID int64, err error) {
+// (0 when the day has no rows). It deletes nothing. A file that cannot be
+// read is set aside (never deleted) and a new one written; note says so.
+func (g *Gateway) writeArchiveDay(day string, kinds map[string]string) (maxID int64, note, err error) {
 	if _, err := time.Parse(time.DateOnly, day); err != nil {
-		return 0, fmt.Errorf("%q is not a day", day)
+		return 0, nil, fmt.Errorf("%q is not a day", day)
 	}
 	path := g.archivePath(day)
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	if _, rerr := copyArchive(path, io.Discard); rerr != nil {
+		aside, err := g.setAside(path)
+		if err != nil {
+			return 0, nil, fmt.Errorf("the archive file %s is not readable (%v) and could not be set aside: %w", path, rerr, err)
+		}
+		note = fmt.Errorf("the archive file %s was not readable (%v), so it was kept as %s and a new one written", path, rerr, aside)
 	}
 	// Temporary files left by a sweep that stopped part way.
 	if old, _ := filepath.Glob(filepath.Join(dir, ".calls-"+day+"-*.tmp")); len(old) > 0 {
@@ -205,7 +246,7 @@ func (g *Gateway) writeArchiveDay(day string, kinds map[string]string) (maxID in
 	}
 	tmp, err := os.CreateTemp(dir, ".calls-"+day+"-*.tmp")
 	if err != nil {
-		return 0, err
+		return 0, note, err
 	}
 	done := false
 	defer func() {
@@ -215,12 +256,12 @@ func (g *Gateway) writeArchiveDay(day string, kinds map[string]string) (maxID in
 		}
 	}()
 	if err := tmp.Chmod(0o600); err != nil && !errors.Is(err, os.ErrPermission) {
-		return 0, err
+		return 0, note, err
 	}
 	zw := gzip.NewWriter(tmp)
 	seen, err := copyArchive(path, zw)
 	if err != nil {
-		return 0, fmt.Errorf("the archive file %s is not readable, so nothing was added to it: %w", path, err)
+		return 0, note, fmt.Errorf("the archive file %s is not readable, so nothing was added to it: %w", path, err)
 	}
 	enc := json.NewEncoder(zw)
 	added := 0
@@ -232,25 +273,25 @@ func (g *Gateway) writeArchiveDay(day string, kinds map[string]string) (maxID in
 		return enc.Encode(g.archiveRecordOf(c, kinds))
 	})
 	if err != nil {
-		return 0, err
+		return 0, note, err
 	}
 	if added > 0 {
 		if err := zw.Close(); err != nil {
-			return 0, err
+			return 0, note, err
 		}
 		if err := tmp.Sync(); err != nil {
-			return 0, err
+			return 0, note, err
 		}
 		if err := tmp.Close(); err != nil {
-			return 0, err
+			return 0, note, err
 		}
 		if err := os.Rename(tmp.Name(), path); err != nil {
-			return 0, err
+			return 0, note, err
 		}
 		done = true
 		syncDir(dir)
 	}
-	return maxID, nil
+	return maxID, note, nil
 }
 
 // copyArchive copies the records of the archive file at path, if there
@@ -301,12 +342,15 @@ func syncDir(dir string) {
 	}
 }
 
-// archiveSize is the size of every file in the archive, in bytes.
-func (g *Gateway) archiveSize() (int64, error) {
-	var total int64
-	err := filepath.WalkDir(g.opts.ArchiveDir, func(_ string, d fs.DirEntry, err error) error {
+// archiveSize is the size of every file in the archive, in bytes, and
+// the files set aside because they could not be read.
+func (g *Gateway) archiveSize() (total int64, aside []string, err error) {
+	err = filepath.WalkDir(g.opts.ArchiveDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.Type().IsRegular() && strings.Contains(d.Name(), unreadableMark) {
+			aside = append(aside, path)
 		}
 		if d.Type().IsRegular() {
 			info, err := d.Info()
@@ -317,7 +361,7 @@ func (g *Gateway) archiveSize() (int64, error) {
 		}
 		return nil
 	})
-	return total, err
+	return total, aside, err
 }
 
 // findArchiveProblems reports an archive over archiveWarnBytes, and a
@@ -326,7 +370,7 @@ func (g *Gateway) findArchiveProblems(_ context.Context, _ time.Time, _ HealthCl
 	if g.opts.ArchiveDir == "" {
 		return nil, unknown
 	}
-	size, err := g.archiveSize()
+	size, aside, err := g.archiveSize()
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -339,9 +383,13 @@ func (g *Gateway) findArchiveProblems(_ context.Context, _ time.Time, _ HealthCl
 	g.archive.failMu.Lock()
 	failed := g.archive.failed
 	g.archive.failMu.Unlock()
-	if failed != "" {
+	switch {
+	case failed != "":
 		found = append(found, finding{base: "archive:failed", kind: model.ProblemArchiveFailed,
-			detail: "Tool call records older than the days the gateway keeps could not be moved to the archive, so they stay in its database, which keeps growing. Check the free space and permissions of the gateway's data volume (hatchyard-data). " + capText(failed, 300)})
+			detail: "Tool call records older than the days the gateway keeps could not all be moved to the archive as they should; any that could not stay in its database, which keeps growing. Check the free space and permissions of the gateway's data volume (hatchyard-data). " + capText(failed, 300)})
+	case len(aside) > 0:
+		found = append(found, finding{base: "archive:failed", kind: model.ProblemArchiveFailed,
+			detail: fmt.Sprintf("%d archive file(s) could not be read and were set aside, such as %s; the gateway wrote new files for those days and never deletes these. Look at them, keep what can be saved, and move or delete them to clear this problem.", len(aside), aside[0])})
 	}
 	return found, unknown
 }

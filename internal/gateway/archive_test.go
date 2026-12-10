@@ -163,7 +163,7 @@ func TestPruneArchiveCrashSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The write alone, as if the gateway stopped before the delete.
-	if maxID, err := g.writeArchiveDay("2026-12-02", kinds); err != nil || maxID == 0 {
+	if maxID, note, err := g.writeArchiveDay("2026-12-02", kinds); err != nil || note != nil || maxID == 0 {
 		t.Fatalf("%d, %v", maxID, err)
 	}
 	if got := rowCount(t, g); got != 3 {
@@ -204,13 +204,16 @@ func TestPruneArchiveCrashSafe(t *testing.T) {
 	}
 }
 
-// An archive file that cannot be read is never replaced: the rows stay
-// in the database and the health check says why.
-func TestPruneArchiveUnreadableKeepsRows(t *testing.T) {
+// An archive file that cannot be read is set aside, never deleted: the
+// day gets a new file, later days are archived too, and the health check
+// says so until the operator moves the file away.
+func TestPruneArchiveUnreadableSetAside(t *testing.T) {
 	g, _ := archiveGateway(t)
 	ctx := context.Background()
-	if err := g.Record(ctx, Call{At: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC), KeyName: "k", Tool: "fake.echo", Status: StatusOK}); err != nil {
-		t.Fatal(err)
+	for _, d := range []int{3, 4} {
+		if err := g.Record(ctx, Call{At: time.Date(2026, 12, d, 8, 0, 0, 0, time.UTC), KeyName: "k", Tool: "fake.echo", Status: StatusOK}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	path := g.archivePath("2026-12-03")
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -219,26 +222,103 @@ func TestPruneArchiveUnreadableKeepsRows(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not gzip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	n, err := g.Prune(ctx, 0)
+	if n != 2 || err == nil || !strings.Contains(err.Error(), "was not readable") {
+		t.Fatalf("pruned %d, %v", n, err)
+	}
+	if got := rowCount(t, g); got != 0 {
+		t.Fatalf("%d rows left", got)
+	}
+	aside, _ := filepath.Glob(path + ".unreadable-*")
+	if len(aside) != 1 {
+		t.Fatalf("set aside: %v", aside)
+	}
+	if b, _ := os.ReadFile(aside[0]); string(b) != "not gzip" {
+		t.Fatal("the unreadable file was changed")
+	}
+	for _, day := range []string{"2026-12-03", "2026-12-04"} {
+		if _, recs := readArchive(t, g, day); len(recs) != 1 {
+			t.Fatalf("%s: %+v", day, recs)
+		}
+	}
+	found, _ := g.findArchiveProblems(ctx, g.now(), nil)
+	if len(found) != 1 || found[0].kind != model.ProblemArchiveFailed || !strings.Contains(found[0].detail, "was not readable") {
+		t.Fatalf("problems %+v", found)
+	}
+	// The next sweep is clean, but the file set aside keeps the problem.
+	if n, err := g.Prune(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("second sweep %d, %v", n, err)
+	}
+	found, _ = g.findArchiveProblems(ctx, g.now(), nil)
+	if len(found) != 1 || found[0].kind != model.ProblemArchiveFailed || !strings.Contains(found[0].detail, "set aside") {
+		t.Fatalf("problems after %+v", found)
+	}
+	os.Remove(aside[0])
+	if found, _ := g.findArchiveProblems(ctx, g.now(), nil); len(found) != 0 {
+		t.Fatalf("still %+v", found)
+	}
+}
+
+// A day that cannot be written keeps its rows in the database, and the
+// health check says why.
+func TestPruneArchiveWriteFailureKeepsRows(t *testing.T) {
+	g, _ := archiveGateway(t)
+	ctx := context.Background()
+	if err := g.Record(ctx, Call{At: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC), KeyName: "k", Tool: "fake.echo", Status: StatusOK}); err != nil {
+		t.Fatal(err)
+	}
+	// A plain file where the year's folder should be.
+	if err := os.MkdirAll(filepath.Join(g.opts.ArchiveDir, "calls"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	year := filepath.Join(g.opts.ArchiveDir, "calls", "2026")
+	if err := os.WriteFile(year, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := g.Prune(ctx, 0); err == nil || n != 0 || !strings.Contains(err.Error(), "2026-12-03") {
 		t.Fatalf("pruned %d, %v", n, err)
 	}
 	if got := rowCount(t, g); got != 1 {
 		t.Fatalf("%d rows left, want 1", got)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "not gzip" {
-		t.Fatal("the unreadable file was replaced")
-	}
 	found, _ := g.findArchiveProblems(ctx, g.now(), nil)
 	if len(found) != 1 || found[0].kind != model.ProblemArchiveFailed || !strings.Contains(found[0].detail, "data volume") {
 		t.Fatalf("problems %+v", found)
 	}
-	// Fixed, the next sweep clears it.
-	os.Remove(path)
+	os.Remove(year)
 	if n, err := g.Prune(ctx, 0); err != nil || n != 1 {
 		t.Fatalf("after the fix %d, %v", n, err)
 	}
 	if found, _ := g.findArchiveProblems(ctx, g.now(), nil); len(found) != 0 {
 		t.Fatalf("still %+v", found)
+	}
+}
+
+// A row in the first fraction of a second of the cut day is not older
+// than the cut: its day is not archived early.
+func TestPruneArchiveFirstSecondOfCutDay(t *testing.T) {
+	g, _ := archiveGateway(t) // now 2026-12-20 12:00, 7 days kept: the cut is 2026-12-13
+	ctx := context.Background()
+	for _, at := range []time.Time{
+		time.Date(2026, 12, 12, 23, 59, 59, 999000000, time.UTC),
+		time.Date(2026, 12, 13, 0, 0, 0, 123000000, time.UTC),
+		time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC),
+	} {
+		if err := g.Record(ctx, Call{At: at, KeyName: "k", Tool: "fake.echo", Status: StatusOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := g.Prune(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("pruned %d, %v; want only the row of 12-12", n, err)
+	}
+	if _, err := os.Stat(g.archivePath("2026-12-13")); err == nil {
+		t.Fatal("2026-12-13 was archived early")
+	}
+	if got := rowCount(t, g); got != 2 {
+		t.Fatalf("%d rows left, want 2", got)
+	}
+	if days, err := g.store.CallDaysBefore("2026-12-13"); err != nil || len(days) != 0 {
+		t.Fatalf("days before the cut %v, %v", days, err)
 	}
 }
 
