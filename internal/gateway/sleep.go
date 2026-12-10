@@ -70,7 +70,8 @@ const (
 	lastRequestStep = time.Minute
 )
 
-// Workload is one Deployment, StatefulSet or Argo Rollout of an app.
+// Workload is one Deployment, StatefulSet or Argo Rollout of an app
+// (Kind "Deployment", "StatefulSet" or "Rollout").
 type Workload struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
@@ -94,6 +95,9 @@ type SleepCluster interface {
 	Workloads(ctx context.Context, ns, appID string) ([]Workload, error)
 	// Scale sets one workload's replicas.
 	Scale(ctx context.Context, ns, appID, kind, name string, replicas int32) error
+	// Restart replaces one Deployment's or Rollout's pods, the way
+	// kubectl rollout restart does (appctl.go).
+	Restart(ctx context.Context, ns, appID, kind, name string) error
 	// IngressServices names the Traefik services of the app's Ingress
 	// backends ("<ns>-<service>-<port>"), as Traefik's counters name them.
 	IngressServices(ctx context.Context, ns, appID string) ([]string, error)
@@ -779,8 +783,16 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
 func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 	s := &g.sleep
 	c, log := s.opts.Cluster, g.sleepLog()
+	// While a backup request runs, a restore may have started a stopped
+	// app's database for itself (cli/agent_sleep.go): left alone until it
+	// is done.
+	_, backups, berr := g.store.ActiveRequests()
 	for _, a := range apps {
 		switch {
+		case a.Stopped != nil:
+			if berr == nil && !backups {
+				g.keepStoppedLocked(ctx, a)
+			}
 		case a.Asleep == nil:
 		case a.State != "sleeping":
 			// The agent works on it (or did): its run owns the workloads.
@@ -834,7 +846,48 @@ func (g *Gateway) reconcileLocked(ctx context.Context, apps []App) {
 	}
 }
 
-// wakerHostsWanted are the hosts of every app that sleeps or wakes.
+// keepStoppedLocked keeps a stopped app's workloads at 0, and records the
+// replicas of any that started meanwhile, for its start. Holds s.mu.
+func (g *Gateway) keepStoppedLocked(ctx context.Context, a App) {
+	c, log := g.sleep.opts.Cluster, g.sleepLog()
+	ws, err := c.Workloads(ctx, a.Namespace, a.ID)
+	if err != nil {
+		g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not read a stopped app's workloads", "err", err.Error())
+		return
+	}
+	added := map[string]int32{}
+	for _, w := range ws {
+		if w.Replicas == 0 {
+			continue
+		}
+		if _, ok := a.Stopped.Replicas[w.Key()]; !ok {
+			added[w.Key()] = w.Replicas
+		}
+		if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, 0); err != nil {
+			g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not stop a stopped app's workload", "workload", w.Key(), "err", err.Error())
+		}
+	}
+	if len(added) == 0 {
+		return
+	}
+	if _, err := g.store.UpdateApp(a.ID, func(x *App) error {
+		if x.Stopped == nil {
+			return errSleepSkip
+		}
+		if x.Stopped.Replicas == nil {
+			x.Stopped.Replicas = map[string]int32{}
+		}
+		for k, n := range added {
+			x.Stopped.Replicas[k] = n
+		}
+		return nil
+	}); err != nil && !errors.Is(err, errSleepSkip) {
+		g.appLog(log, "stop", a).WarnContext(ctx, "stop: could not record the replicas of workloads that started while the app was stopped; trying again next minute", "err", err.Error())
+	}
+}
+
+// wakerHostsWanted are the hosts of every app that sleeps, wakes or is
+// stopped.
 func (g *Gateway) wakerHostsWanted() ([]string, error) {
 	apps, err := g.store.ListApps()
 	if err != nil {
@@ -842,7 +895,7 @@ func (g *Gateway) wakerHostsWanted() ([]string, error) {
 	}
 	var out []string
 	for _, a := range apps {
-		if a.State == "sleeping" && a.Asleep != nil {
+		if (a.State == "sleeping" && a.Asleep != nil) || (a.State == "stopped" && a.Stopped != nil) {
 			out = append(out, a.Hosts...)
 		}
 	}
@@ -851,7 +904,7 @@ func (g *Gateway) wakerHostsWanted() ([]string, error) {
 }
 
 // applyWaker makes the waker route exactly the hosts of the apps that
-// sleep or wake.
+// sleep, wake or are stopped.
 func (g *Gateway) applyWaker(ctx context.Context) error {
 	want, err := g.wakerHostsWanted()
 	if err != nil {

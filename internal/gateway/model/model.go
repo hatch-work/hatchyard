@@ -326,7 +326,9 @@ type App struct {
 	// State is new (recorded, never deployed), installing, running,
 	// needs-setup (deployed but private: its first-run setup is not done),
 	// sleeping (stopped after no requests for its sleep time; the next
-	// request or a wake starts it), failed, removing or removed.
+	// request or a wake starts it), stopped (stopped by a person through
+	// the API; only a start brings it back, never a visit), failed,
+	// removing or removed.
 	State string `json:"state"`
 	// Sleep is how long the app may go without a request before it
 	// sleeps ("30m", "2h") or "never": the value in effect, which the
@@ -345,12 +347,16 @@ type App struct {
 	// gateway restart counts as a request, so it is never too early.
 	LastRequest time.Time `json:"last_request,omitzero"`
 	// Asleep is set while the app sleeps or wakes; nil while it runs.
-	Asleep    *AppAsleep `json:"-"`
-	Message   string     `json:"message,omitempty"`
-	Hosts     []string   `json:"hosts"`
-	CreatedBy string     `json:"created_by,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	Asleep *AppAsleep `json:"-"`
+	// Stopped is set while a person has the app stopped (gateway/appctl.go);
+	// nil otherwise. StoppedAt is when it stopped, for answers.
+	Stopped   *AppStopped `json:"-"`
+	StoppedAt time.Time   `json:"stopped_at,omitzero"`
+	Message   string      `json:"message,omitempty"`
+	Hosts     []string    `json:"hosts"`
+	CreatedBy string      `json:"created_by,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
 	// Credentials lists the names of the credential fields stored for the
 	// app ("<need>.<field>"), never their values.
 	Credentials []string `json:"credentials"`
@@ -431,6 +437,18 @@ type AppAsleep struct {
 	WakeStarted time.Time `json:"wake_started,omitzero"`
 	// Replicas are its workloads' replicas before it slept, by
 	// "Kind/name": what a wake scales them back to.
+	Replicas map[string]int32 `json:"replicas"`
+}
+
+// AppStopped is the gateway's record of an app a person stopped
+// (gateway/appctl.go): what it stopped and how to start it again. Unlike a
+// sleeping app, a visit never starts it.
+type AppStopped struct {
+	// Since is when it stopped; By the key that stopped it.
+	Since time.Time `json:"since"`
+	By    string    `json:"by,omitempty"`
+	// Replicas are its workloads' replicas before it stopped, by
+	// "Kind/name": what a start scales them back to.
 	Replicas map[string]int32 `json:"replicas"`
 }
 

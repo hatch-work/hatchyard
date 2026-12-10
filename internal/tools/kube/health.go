@@ -22,8 +22,8 @@ type Health struct {
 
 var _ gateway.HealthCluster = Health{}
 
-// Workloads lists the app's Deployments and StatefulSets, after checking
-// ns is the app's own.
+// Workloads lists the app's Deployments, StatefulSets and Argo Rollouts,
+// after checking ns is the app's own.
 func (h Health) Workloads(ctx context.Context, ns, appID string) ([]gateway.Workload, error) {
 	return Sleep{E: h.E}.Workloads(ctx, ns, appID)
 }
@@ -81,7 +81,7 @@ func parseNodes(data []byte) ([]gateway.NodeHealth, error) {
 func (h Health) DataInstances(ctx context.Context) ([]gateway.Workload, error) {
 	var out []gateway.Workload
 	for _, kind := range []string{"Deployment", "StatefulSet"} {
-		data, err := h.E.do(ctx, "GET", "/apis/apps/v1/namespaces/"+shareddb.Namespace+"/"+scalable[kind], "", nil, "")
+		data, err := h.E.do(ctx, "GET", workloadPath(kind, shareddb.Namespace), "", nil, "")
 		if err != nil {
 			return nil, err
 		}

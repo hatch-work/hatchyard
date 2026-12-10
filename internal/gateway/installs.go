@@ -47,6 +47,9 @@ type queueError struct {
 	status int
 	msg    string
 	reason string
+	// usedBy names the apps that use the one refused, sent as the
+	// answer's "used_by" (ReasonBlockInUse).
+	usedBy []string
 }
 
 func (e *queueError) Error() string { return e.msg }
@@ -505,6 +508,10 @@ func (g *Gateway) ListInstalls(ctx context.Context, limit int) ([]InstallRequest
 func writeQueueError(w http.ResponseWriter, err error) {
 	var qe *queueError
 	if errors.As(err, &qe) {
+		if qe.usedBy != nil {
+			writeJSON(w, qe.status, map[string]any{"error": qe.msg, "reason": qe.reason, "used_by": qe.usedBy})
+			return
+		}
 		if qe.reason != "" {
 			writeJSON(w, qe.status, map[string]string{"error": qe.msg, "reason": qe.reason})
 			return

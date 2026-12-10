@@ -10,7 +10,11 @@ package cli
 //     backup that cannot be made says so;
 //   - a backup round wakes an app only when it has changed since its last
 //     good backup (agent_backup.go): an app that sleeps for weeks is not
-//     woken every hour for nothing.
+//     woken every hour for nothing;
+//   - an app a person stopped (gateway/appctl.go) is never started: its
+//     files and a dump from the shared database instance are backed up as
+//     usual, and a dump that runs in its own pod is skipped until it
+//     starts again.
 
 import (
 	"context"
@@ -21,6 +25,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/backup"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
 
 func (c backupClients) App(ctx context.Context, id string) (gateway.App, error) {
@@ -51,7 +56,7 @@ func (e *backupEnv) sleepAwareRound(log func(string)) {
 	if !ok {
 		return
 	}
-	asleep := map[string]gateway.App{}
+	asleep, stopped := map[string]gateway.App{}, map[string]gateway.App{}
 	listed := false
 	e.runner.Before = func(ctx context.Context, it backup.Item, lastGood time.Time) bool {
 		id := itemApp(it.ID)
@@ -62,11 +67,29 @@ func (e *backupEnv) sleepAwareRound(log func(string)) {
 			listed = true
 			if apps, err := e.gw.ListApps(ctx); err == nil {
 				for _, a := range apps {
-					if a.State == "sleeping" {
+					switch a.State {
+					case "sleeping":
 						asleep[a.ID] = a
+					case "stopped":
+						stopped[a.ID] = a
 					}
 				}
 			}
+		}
+		if a, ok := stopped[id]; ok {
+			// A person stopped it: it is never started for a backup. A
+			// dump from the shared database instance works without it;
+			// one that runs in the app's own pod cannot, and nothing can
+			// have changed since it stopped.
+			if it.Namespace == shareddb.Namespace {
+				return false
+			}
+			if !lastGood.IsZero() && !lastGood.Before(a.StoppedAt) {
+				log(fmt.Sprintf("Skipped %s: %s is stopped, and its last backup is from after it stopped.", it.Title, a.Name))
+			} else {
+				log(fmt.Sprintf("Skipped %s: %s is stopped, and its database dump needs it running. Start it to back up its database again.", it.Title, a.Name))
+			}
+			return true
 		}
 		a, ok := asleep[id]
 		if !ok {
@@ -164,4 +187,71 @@ func (a *agent) wakeForRequest(ctx context.Context, req gateway.InstallRequest, 
 		log("Note: " + err.Error() + ". Going ahead; the run starts the app itself.")
 	}
 	return nil
+}
+
+// startStoppedForRestore starts, for a restore only, the workloads of a
+// stopped app's item whose dump goes back through its own pod (a database
+// of the app's own), and returns what stops them again. Nothing else of
+// the app starts, and the app stays stopped: the gateway leaves its
+// workloads alone while a backup request runs. A files item needs no pod
+// of the app (the restore stops and starts its workloads at the replicas
+// they have, 0), and a dump on the shared database instance goes through
+// that instance.
+func (e *backupEnv) startStoppedForRestore(ctx context.Context, it backup.Item, log func(string)) (func(), error) {
+	none := func() {}
+	id := itemApp(it.ID)
+	if id == "" || it.Kind != backup.KindHook || it.Namespace == shareddb.Namespace || e.runner.Cluster == nil {
+		return none, nil
+	}
+	apps, err := e.gw.ListApps(ctx)
+	if err != nil {
+		return none, nil // the restore says so if it finds no pod
+	}
+	var app gateway.App
+	for _, a := range apps {
+		if a.ID == id {
+			app = a
+		}
+	}
+	if app.State != "stopped" {
+		return none, nil
+	}
+	c := e.runner.Cluster
+	was, err := c.ScaleDown(ctx, it.Namespace, it.Selector) // already 0: what there is
+	if err != nil {
+		return none, fmt.Errorf("%s is stopped, and its workloads could not be read for the restore: %w", app.Name, err)
+	}
+	up, down := map[string]int32{}, map[string]int32{}
+	for k := range was {
+		up[k], down[k] = 1, 0
+	}
+	stop := func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if err := c.ScaleTo(sctx, it.Namespace, down); err != nil {
+			log(fmt.Sprintf("Note: %s could not be stopped again after the restore (%v); the gateway stops it within a minute.", it.Title, err))
+			return
+		}
+		log(fmt.Sprintf("%s is stopped again.", it.Title))
+	}
+	log(fmt.Sprintf("%s is stopped; starting %s for the restore only.", app.Name, it.Title))
+	if err := c.ScaleTo(ctx, it.Namespace, up); err != nil {
+		stop()
+		return none, fmt.Errorf("%s is stopped, and %s could not be started for the restore: %w", app.Name, it.Title, err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, wakeTimeout)
+	defer cancel()
+	t := time.NewTicker(wakePoll)
+	defer t.Stop()
+	for {
+		if _, err := c.PodFor(wctx, it.Namespace, it.Selector); err == nil {
+			return stop, nil
+		}
+		select {
+		case <-wctx.Done():
+			stop()
+			return none, fmt.Errorf("%s is stopped, and %s did not start for the restore within %s, so nothing was restored", app.Name, it.Title, wakeTimeout)
+		case <-t.C:
+		}
+	}
 }

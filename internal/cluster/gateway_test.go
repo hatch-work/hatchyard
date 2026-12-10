@@ -288,6 +288,10 @@ func TestGatewayManifestsLeastPrivilege(t *testing.T) {
 		"metrics.k8s.io|pods|get": true, "metrics.k8s.io|pods|list": true,
 		// Sleeping apps, held to app namespaces by hatchyard-gateway-sleep.
 		"apps|deployments/scale|patch": true, "apps|statefulsets/scale|patch": true,
+		"argoproj.io|rollouts/scale|patch": true,
+		// Blue/green apps: read like a Deployment; patched only to restart
+		// them (spec.restartAt), held to that by hatchyard-gateway-sleep.
+		"argoproj.io|rollouts|get": true, "argoproj.io|rollouts|list": true, "argoproj.io|rollouts|patch": true,
 	}
 	for k := range want {
 		if !got[k] {

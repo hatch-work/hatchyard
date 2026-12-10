@@ -194,6 +194,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			// What an app uses now, for the operator's tracking
 			// (GET /api/apps/{id}/resources): read only.
 			{APIGroups: []string{"metrics.k8s.io"}, Resources: []string{"pods"}, Verbs: []string{"get", "list"}},
+			// An app that upgrades blue/green runs as an Argo Rollout: the
+			// sleeper and the health check read it like a Deployment.
+			{APIGroups: []string{"argoproj.io"}, Resources: []string{"rollouts"}, Verbs: []string{"get", "list"}},
 		},
 	}
 
@@ -203,6 +206,13 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		// policy below allows it only in an app's own namespace.
 		role.Rules = append(role.Rules, rbacv1.PolicyRule{
 			APIGroups: []string{"apps"}, Resources: []string{"deployments/scale", "statefulsets/scale"}, Verbs: []string{"patch"},
+		}, rbacv1.PolicyRule{
+			APIGroups: []string{"argoproj.io"}, Resources: []string{"rollouts/scale"}, Verbs: []string{"patch"},
+		}, rbacv1.PolicyRule{
+			// A person's restart of a blue/green app sets the Rollout's
+			// spec.restartAt; the policy below allows nothing else, and
+			// only in an app's own namespace.
+			APIGroups: []string{"argoproj.io"}, Resources: []string{"rollouts"}, Verbs: []string{"patch"},
 		})
 	}
 
@@ -444,24 +454,34 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 	return append(objs, pvc, cm, dep, svc, ing), nil
 }
 
-// sleepObjects are what lets the gateway put idle apps to sleep, and
-// holds it to that: a ValidatingAdmissionPolicy and its binding (first),
-// then a Role and its binding in the gateway's namespace for the waker
-// Ingress. The policy, for requests of the gateway's service account only:
+// sleepObjects are what lets the gateway put idle apps to sleep (and stop,
+// start and restart an app a person asks for), and holds it to that: a
+// ValidatingAdmissionPolicy and its binding (first), then a Role and its
+// binding in the gateway's namespace for the waker Ingress. The policy,
+// for requests of the gateway's service account only:
 //
 //   - a workload's replicas may change only in a namespace named app-...,
 //     made by Hatchyard and labelled with an app's id: never the shared
 //     databases (hatchyard-data), a building block or the cluster's own;
+//   - an Argo Rollout may be written only there too, and only to restart
+//     it (spec.restartAt): its pod template, strategy and replicas stay;
 //   - an Ingress may be written only as the waker, hatchyard/hatchyard-waker,
 //     whose every route goes to the gateway's own Service.
 func sleepObjects() []any {
 	sa := "system:serviceaccount:" + gatewayNamespace + ":" + gatewayName
 	fail := admissionv1.Fail
-	rule := func(group string, ops []admissionv1.OperationType, resources ...string) admissionv1.NamedRuleWithOperations {
+	ruleAt := func(group, version string, ops []admissionv1.OperationType, resources ...string) admissionv1.NamedRuleWithOperations {
 		return admissionv1.NamedRuleWithOperations{RuleWithOperations: admissionv1.RuleWithOperations{
 			Operations: ops,
-			Rule:       admissionv1.Rule{APIGroups: []string{group}, APIVersions: []string{"v1"}, Resources: resources},
+			Rule:       admissionv1.Rule{APIGroups: []string{group}, APIVersions: []string{version}, Resources: resources},
 		}}
+	}
+	rule := func(group string, ops []admissionv1.OperationType, resources ...string) admissionv1.NamedRuleWithOperations {
+		return ruleAt(group, "v1", ops, resources...)
+	}
+	// same says a field of the Rollout's spec is what it was.
+	same := func(f string) string {
+		return "has(object.spec." + f + ") == has(oldObject.spec." + f + ") && (!has(object.spec." + f + ") || object.spec." + f + " == oldObject.spec." + f + ")"
 	}
 	policy := &admissionv1.ValidatingAdmissionPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicy"},
@@ -471,6 +491,7 @@ func sleepObjects() []any {
 			MatchConstraints: &admissionv1.MatchResources{ResourceRules: []admissionv1.NamedRuleWithOperations{
 				rule("apps", []admissionv1.OperationType{admissionv1.Update}, "deployments/scale", "statefulsets/scale"),
 				rule("networking.k8s.io", []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}, "ingresses"),
+				ruleAt("argoproj.io", "v1alpha1", []admissionv1.OperationType{admissionv1.Update}, "rollouts", "rollouts/scale"),
 			}},
 			MatchConditions: []admissionv1.MatchCondition{{
 				Name:       "is-the-gateway",
@@ -490,6 +511,11 @@ func sleepObjects() []any {
 						"object.spec.rules.all(r, has(r.http) && r.http.paths.all(p, has(p.backend.service) && " +
 						"p.backend.service.name == '" + gatewayService + "')))",
 					Message: "The gateway may write only its waker Ingress, and only with routes to itself.",
+				},
+				{
+					Expression: "request.resource.resource != 'rollouts' || (has(request.subResource) && request.subResource != '') || (" +
+						same("template") + " && " + same("strategy") + " && " + same("replicas") + " && " + same("workloadRef") + ")",
+					Message: "The gateway may only restart a Rollout, never change what it runs.",
 				},
 			},
 		},

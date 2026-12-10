@@ -48,6 +48,27 @@ func newSleepAPI(t *testing.T) (Sleep, *sleepAPI) {
 		api.mu.Unlock()
 		w.Write([]byte(`{}`))
 	})
+	mux.HandleFunc("GET /apis/argoproj.io/v1alpha1/namespaces/app-chat/rollouts", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"items":[
+			{"metadata":{"name":"web","generation":4},"spec":{"replicas":1},"status":{"phase":"Healthy","replicas":1,"readyReplicas":1,"updatedReplicas":1}},
+			{"metadata":{"name":"web-next","generation":2},"spec":{"replicas":1},"status":{"phase":"Progressing","replicas":2,"readyReplicas":1,"updatedReplicas":0}}]}`))
+	})
+	record := func(w http.ResponseWriter, r *http.Request, what string) {
+		b, _ := io.ReadAll(r.Body)
+		api.mu.Lock()
+		api.calls = append(api.calls, what+" "+r.Header.Get("Content-Type")+" "+string(b))
+		api.mu.Unlock()
+		w.Write([]byte(`{}`))
+	}
+	mux.HandleFunc("PATCH /apis/argoproj.io/v1alpha1/namespaces/app-chat/rollouts/{name}/scale", func(w http.ResponseWriter, r *http.Request) {
+		record(w, r, "rollouts/"+r.PathValue("name")+"/scale")
+	})
+	mux.HandleFunc("PATCH /apis/argoproj.io/v1alpha1/namespaces/app-chat/rollouts/{name}", func(w http.ResponseWriter, r *http.Request) {
+		record(w, r, "rollouts/"+r.PathValue("name"))
+	})
+	mux.HandleFunc("PATCH /apis/apps/v1/namespaces/app-chat/deployments/{name}", func(w http.ResponseWriter, r *http.Request) {
+		record(w, r, "deployments/"+r.PathValue("name"))
+	})
 	mux.HandleFunc("GET /apis/networking.k8s.io/v1/namespaces/app-chat/ingresses", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"items":[{"spec":{"rules":[
 			{"host":"chat.example.com","http":{"paths":[{"backend":{"service":{"name":"chat","port":{"number":8080}}}},{"backend":{"service":{"name":"chat","port":{"number":8080}}}}]}},
@@ -103,7 +124,8 @@ func TestSleepWorkloadsAndScale(t *testing.T) {
 	for _, w := range ws {
 		got = append(got, w.Key()+" "+map[bool]string{true: "ready", false: "starting"}[w.Ready]+" "+string(rune('0'+w.Replicas)))
 	}
-	want := []string{"Deployment/chat ready 1", "Deployment/worker starting 2", "Deployment/off ready 0", "StatefulSet/chat-d-db ready 1"}
+	want := []string{"Deployment/chat ready 1", "Deployment/worker starting 2", "Deployment/off ready 0", "StatefulSet/chat-d-db ready 1",
+		"Rollout/web ready 1", "Rollout/web-next starting 1"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("workloads %v, want %v", got, want)
 	}
@@ -133,6 +155,41 @@ func TestSleepWorkloadsAndScale(t *testing.T) {
 	}
 	if len(api.calls) != 1 {
 		t.Fatalf("a refused scale reached the cluster: %v", api.calls)
+	}
+}
+
+// A Rollout scales through its scale subresource; a restart patches only
+// a Deployment's restart annotation or a Rollout's restartAt, and only in
+// the app's own namespace.
+func TestSleepRolloutScaleAndRestart(t *testing.T) {
+	s, api := newSleepAPI(t)
+	ctx := context.Background()
+	if err := s.Scale(ctx, "app-chat", sleepID, "Rollout", "web", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restart(ctx, "app-chat", sleepID, "Deployment", "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restart(ctx, "app-chat", sleepID, "Rollout", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.calls) != 3 || api.calls[0] != `rollouts/web/scale application/merge-patch+json {"spec":{"replicas":0}}` ||
+		!strings.HasPrefix(api.calls[1], `deployments/chat application/strategic-merge-patch+json {"spec":{"template":{"metadata":{"annotations":{"hatchyard.dev/restartedAt":"`) ||
+		!strings.HasPrefix(api.calls[2], `rollouts/web application/merge-patch+json {"spec":{"restartAt":"`) {
+		t.Fatalf("calls %v", api.calls)
+	}
+	for _, tc := range []struct{ ns, id, kind, name string }{
+		{"hatchyard-data", sleepID, "Deployment", "postgres"},
+		{"app-chat", "ffffffffffffffffffffffffffffffff", "Deployment", "chat"},
+		{"app-chat", sleepID, "StatefulSet", "chat-d-db"},
+		{"app-chat", sleepID, "Rollout", "../x"},
+	} {
+		if err := s.Restart(ctx, tc.ns, tc.id, tc.kind, tc.name); err == nil {
+			t.Errorf("restarted %+v", tc)
+		}
+	}
+	if len(api.calls) != 3 {
+		t.Fatalf("a refused restart reached the cluster: %v", api.calls)
 	}
 }
 

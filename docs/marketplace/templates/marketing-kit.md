@@ -46,7 +46,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Resources**: small: 0.25 CPU, 256 MB memory, 2 GB disk; medium: 0.5 CPU, 512 MB memory, 10 GB disk; large: 1 CPU, 1 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: listmonk: `/listmonk/uploads`, 2 GB on small, 10 GB on medium, 30 GB on large; Umami: nothing between restarts (makes its own app secret, kept in the secret store); Ghost: `/var/lib/ghost/content`, 2 GB on small, 10 GB on medium, 30 GB on large.
-- **AI tools**: 4 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 7 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -59,7 +59,7 @@ Not verified. It has not been through the verified review yet. Hatchyard's valid
 
 ## Tools your AI gets
 
-4 tools: 2 read, 2 write.
+7 tools: 2 read, 5 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -109,7 +109,7 @@ Example call:
 
 ### Apps deploy (write)
 
-Needs the right `apps:deploy`. 1 tool.
+Needs the right `apps:deploy`. 4 tools.
 
 #### `apps.install`
 
@@ -134,6 +134,72 @@ Example call:
       "recipe": "<recipe>",
       "config": {},
       "size": "small"
+    }
+  }
+}
+```
+
+#### `apps.restart`
+
+Restart a running app: its pods are replaced and it keeps running.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.restart",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `apps.stop`
+
+Stop an app until it is started again: it uses no CPU or memory, its address says it is stopped, and its data and backups stay. Refused while other apps use it.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.stop",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `apps.start`
+
+Start an app that was stopped. Nothing happens for an app that runs.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.start",
+    "arguments": {
+      "name": "<name>"
     }
   }
 }

@@ -14,7 +14,7 @@ import (
 // AppsBundle is the built-in bundle that lets an AI see and install apps:
 //
 //   - read:   apps.list, apps.get
-//   - deploy: read, plus apps.install
+//   - deploy: read, plus apps.install, apps.restart, apps.stop, apps.start
 //   - admin:  deploy, plus apps.remove
 //
 // The tools go through the same records and queue as the console. They
@@ -33,9 +33,10 @@ func AppsBundle(g *Gateway) Bundle {
 		sizeProp +
 		`"config":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's settings, by name"}` +
 		`},"required":["recipe","name"],"additionalProperties":false}`)
+	controlSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"}},"required":["name"],"additionalProperties":false}`)
 	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once instead of keeping it 7 days"}},"required":["name"],"additionalProperties":false}`)
 	read := []string{"apps.list", "apps.get"}
-	deploy := append(append([]string{}, read...), "apps.install")
+	deploy := append(append([]string{}, read...), "apps.install", "apps.restart", "apps.stop", "apps.start")
 	admin := append(append([]string{}, deploy...), "apps.remove")
 	return Bundle{
 		Name: "apps",
@@ -79,6 +80,12 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					return g.mcpInstall(ctxOf(ctx), in.Recipe, in.Name, in.Size, in.Config)
 				}},
+			{Name: "apps.restart", Description: "Restart a running app: its pods are replaced and it keeps running.", InputSchema: controlSchema,
+				Handler: g.mcpAppControl("restart", g.RestartApp, "The restart has started; the app keeps running.")},
+			{Name: "apps.stop", Description: "Stop an app until it is started again: it uses no CPU or memory, its address says it is stopped, and its data and backups stay. Refused while other apps use it.", InputSchema: controlSchema,
+				Handler: g.mcpAppControl("stop", g.StopApp, "The app is stopped. Start it with apps.start.")},
+			{Name: "apps.start", Description: "Start an app that was stopped. Nothing happens for an app that runs.", InputSchema: controlSchema,
+				Handler: g.mcpAppControl("start", g.StartApp, "The app is starting; check on it with apps.get.")},
 			{Name: "apps.remove", Description: "Remove an app. Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
@@ -101,6 +108,31 @@ func AppsBundle(g *Gateway) Bundle {
 				}},
 		},
 		Scopes: map[string][]string{"read": read, "deploy": deploy, "admin": admin},
+	}
+}
+
+// mcpAppControl is the handler of apps.restart, apps.stop or apps.start:
+// the app by name, then do with the calling key's name.
+func (g *Gateway) mcpAppControl(verb string, do func(ctx context.Context, keyName, id string) error, done string) func(HandlerContext, json.RawMessage) (json.RawMessage, error) {
+	return func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+		var in struct {
+			Name string `json:"name"`
+		}
+		if err := strictJSON(args, &in); err != nil {
+			return nil, fmt.Errorf("the only argument of apps.%s is name", verb)
+		}
+		c := ctxOf(ctx)
+		a, err := g.AppByName(c, in.Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := do(c, mcpKeyName(c), a.ID); err != nil {
+			return nil, err
+		}
+		if a, err = g.GetApp(c, a.ID); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"app": g.viewOf(a), "message": done})
 	}
 }
 

@@ -318,4 +318,11 @@ CREATE TABLE call_days_done (
   rolled_at TEXT NOT NULL
 );
 `,
+	`
+-- Stopped apps (gateway/appctl.go): while a person has an app stopped,
+-- its stop record (model.AppStopped: since when, by which key, and the
+-- replicas to start it again with); '' otherwise. A visit never starts a
+-- stopped app; only a start through the API does.
+ALTER TABLE apps ADD COLUMN stopped_json TEXT NOT NULL DEFAULT '';
+`,
 }

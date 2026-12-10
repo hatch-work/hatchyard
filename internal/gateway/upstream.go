@@ -61,6 +61,9 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 			timeout = min(w, MaxUpstreamWait)
 		}
 	}
+	if err := g.appToolStopped(tool); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if tool.Handler != nil {
@@ -88,6 +91,22 @@ func (g *Gateway) Execute(ctx context.Context, tool Tool, args json.RawMessage) 
 		args = withOptionalArgs(tool.InputSchema, args)
 	}
 	return exec.Invoke(ctx, tool.Upstream, secret, args)
+}
+
+// appToolStopped refuses a tool of an app's own (its bundle is
+// AppToolBundle(name)) while a person has the app stopped (appctl.go): the
+// call would reach nothing.
+func (g *Gateway) appToolStopped(tool Tool) error {
+	bundle, _, _ := strings.Cut(tool.Name, ".")
+	name, ok := strings.CutPrefix(bundle, AppToolBundlePrefix)
+	if !ok || name == "" {
+		return nil
+	}
+	a, err := g.store.AppByName(name)
+	if err == nil && a.State == "stopped" {
+		return fmt.Errorf("%s is stopped", a.Name)
+	}
+	return nil
 }
 
 // withOptionalArgs adds an empty string for every argument the schema lists

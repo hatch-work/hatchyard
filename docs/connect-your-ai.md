@@ -95,6 +95,13 @@ to see the building blocks on this gateway and the tools its own key can call.
   `app_autosync` turns it back on.
 - **Cluster:** list namespaces and workloads, read a pod's log, restart a
   deployment, and `kube.ingress_hosts` for the public URLs in a namespace.
+- **Apps** (`apps:read`, `apps:deploy`, `apps:admin`): `apps.list` and
+  `apps.get` show the apps and their state. With `apps:deploy` the AI may also
+  `apps.install` an app, and `apps.restart`, `apps.stop` and `apps.start` one by
+  its name (`{"name": "crm"}`): a restart replaces its pods and it keeps running;
+  a stopped app uses no CPU or memory and stays stopped until it is started; a
+  stop is refused while other running apps use the app, and names them.
+  `apps:admin` adds `apps.remove`. The AI never sees or sets a credential.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools.
 - **Templates, read** (`templates:read`): `templates.find` helps the AI pick a stack

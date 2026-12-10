@@ -30,6 +30,10 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	// Nothing a person does needs either: a visit wakes an app by itself.
 	mux.HandleFunc("PATCH /api/apps/{id}", g.apiPatchApp)
 	mux.HandleFunc("POST /api/apps/{id}/wake", g.apiWakeApp)
+	// A person's restart, stop and start of an app (appctl.go).
+	mux.HandleFunc("POST /api/apps/{id}/restart", g.apiRestartApp)
+	mux.HandleFunc("POST /api/apps/{id}/stop", g.apiStopApp)
+	mux.HandleFunc("POST /api/apps/{id}/start", g.apiStartApp)
 	// Upgrade to the newer revision of the app's recipe built into the
 	// gateway (apps_upgrade.go).
 	mux.HandleFunc("POST /api/apps/{id}/upgrade", g.apiUpgradeApp)

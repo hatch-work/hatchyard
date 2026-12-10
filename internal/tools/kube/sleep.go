@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/ingress"
@@ -46,25 +47,80 @@ type Sleep struct {
 
 var _ gateway.SleepCluster = Sleep{}
 
-// scalable are the workload kinds an app may have, by Kind.
-var scalable = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets"}
+// scalable are the workload kinds an app may have, by Kind: the
+// collection path of each under a namespace.
+var scalable = map[string]string{
+	"Deployment":  "/apis/apps/v1/namespaces/%s/deployments",
+	"StatefulSet": "/apis/apps/v1/namespaces/%s/statefulsets",
+	// An app that upgrades blue/green runs as an Argo Rollout.
+	"Rollout": "/apis/argoproj.io/v1alpha1/namespaces/%s/rollouts",
+}
 
-// Workloads lists the Deployments and StatefulSets in the app's namespace.
+// workloadPath is the collection of kind in ns.
+func workloadPath(kind, ns string) string {
+	return fmt.Sprintf(scalable[kind], url.PathEscape(ns))
+}
+
+// Workloads lists the Deployments, StatefulSets and Argo Rollouts in the
+// app's namespace. A cluster without Argo Rollouts (or a gateway not yet
+// granted to read them) has none.
 func (s Sleep) Workloads(ctx context.Context, ns, appID string) ([]gateway.Workload, error) {
 	if err := s.E.AppNamespaceOwned(ctx, ns, appID); err != nil {
 		return nil, err
 	}
 	var out []gateway.Workload
-	for _, kind := range []string{"Deployment", "StatefulSet"} {
-		data, err := s.E.do(ctx, "GET", "/apis/apps/v1/namespaces/"+url.PathEscape(ns)+"/"+scalable[kind], "", nil, "")
+	for _, kind := range []string{"Deployment", "StatefulSet", "Rollout"} {
+		data, err := s.E.do(ctx, "GET", workloadPath(kind, ns), "", nil, "")
+		if kind == "Rollout" && (notFound(err) || forbidden(err)) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		ws, err := parseWorkloads(kind, data)
+		var ws []gateway.Workload
+		if kind == "Rollout" {
+			ws, err = parseRollouts(data)
+		} else {
+			ws, err = parseWorkloads(kind, data)
+		}
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, ws...)
+	}
+	return out, nil
+}
+
+// parseRollouts reads a list of Argo Rollouts: each one's replicas, and
+// whether it is Healthy with every replica it asks for ready.
+func parseRollouts(data []byte) ([]gateway.Workload, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Replicas *int32 `json:"replicas"`
+			} `json:"spec"`
+			Status struct {
+				Phase           string `json:"phase"`
+				ReadyReplicas   int32  `json:"readyReplicas"`
+				UpdatedReplicas int32  `json:"updatedReplicas"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("the cluster's answer was not understood")
+	}
+	out := make([]gateway.Workload, 0, len(list.Items))
+	for _, it := range list.Items {
+		want := int32(1)
+		if it.Spec.Replicas != nil {
+			want = *it.Spec.Replicas
+		}
+		st := it.Status
+		ready := want == 0 || (st.Phase == "Healthy" && st.ReadyReplicas >= want && st.UpdatedReplicas >= want)
+		out = append(out, gateway.Workload{Kind: "Rollout", Name: it.Metadata.Name, Replicas: want, Ready: ready})
 	}
 	return out, nil
 }
@@ -109,10 +165,10 @@ func parseWorkloads(kind string, data []byte) ([]gateway.Workload, error) {
 // Scale sets one workload's replicas through its scale subresource, which
 // changes nothing else.
 func (s Sleep) Scale(ctx context.Context, ns, appID, kind, name string, replicas int32) error {
-	res, ok := scalable[kind]
-	if !ok {
+	if _, ok := scalable[kind]; !ok {
 		return fmt.Errorf("%s is not a kind of workload that sleeps", kind)
 	}
+	res := workloadPath(kind, ns)
 	if err := needName("workload", name); err != nil {
 		return err
 	}
@@ -123,7 +179,37 @@ func (s Sleep) Scale(ctx context.Context, ns, appID, kind, name string, replicas
 		return err
 	}
 	body := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	_, err := s.E.do(ctx, "PATCH", "/apis/apps/v1/namespaces/"+url.PathEscape(ns)+"/"+res+"/"+url.PathEscape(name)+"/scale", "", []byte(body), "application/merge-patch+json")
+	_, err := s.E.do(ctx, "PATCH", res+"/"+url.PathEscape(name)+"/scale", "", []byte(body), "application/merge-patch+json")
+	return err
+}
+
+// RestartedAtAnnotation is the pod-template annotation Restart sets on a
+// Deployment, as kubectl rollout restart sets kubectl.kubernetes.io/restartedAt.
+const RestartedAtAnnotation = "hatchyard.dev/restartedAt"
+
+// Restart replaces the pods of one Deployment (a new restart annotation on
+// its pod template: a rollout like any other) or Argo Rollout (its own
+// restart, spec.restartAt), in the app's own namespace. The cluster lets
+// the gateway change nothing else of a Rollout (internal/cluster/gateway.go).
+func (s Sleep) Restart(ctx context.Context, ns, appID, kind, name string) error {
+	if kind != "Deployment" && kind != "Rollout" {
+		return fmt.Errorf("%s is not a kind of workload the gateway restarts", kind)
+	}
+	if err := needName("workload", name); err != nil {
+		return err
+	}
+	if err := s.E.AppNamespaceOwned(ctx, ns, appID); err != nil {
+		return err
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	path := workloadPath(kind, ns) + "/" + url.PathEscape(name)
+	if kind == "Rollout" {
+		// A merge patch: a custom resource takes no strategic merge.
+		_, err := s.E.do(ctx, "PATCH", path, "", []byte(fmt.Sprintf(`{"spec":{"restartAt":%q}}`, at)), "application/merge-patch+json")
+		return err
+	}
+	body := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, RestartedAtAnnotation, at)
+	_, err := s.E.do(ctx, "PATCH", path, "", []byte(body), "application/strategic-merge-patch+json")
 	return err
 }
 
@@ -217,6 +303,12 @@ func wakerPath() string {
 func notFound(err error) bool {
 	var ue *gateway.UpstreamError
 	return errors.As(err, &ue) && ue.Status == http.StatusNotFound
+}
+
+// forbidden reports whether err is the API's 403.
+func forbidden(err error) bool {
+	var ue *gateway.UpstreamError
+	return errors.As(err, &ue) && ue.Status == http.StatusForbidden
 }
 
 // WakerHosts lists the hosts the waker routes; none when it is absent.

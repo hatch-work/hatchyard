@@ -8,7 +8,10 @@ package gateway
 //   - starts the app's wake (any request but HEAD and OPTIONS; wakes are
 //     rate limited across apps, and a waking app is not started twice);
 //   - answers 503 with Retry-After: a short page that reloads itself for
-//     a browser's GET, a plain sentence for anything else.
+//     a browser's GET, a plain sentence for anything else;
+//   - for an app a person stopped (appctl.go), starts nothing and answers
+//     503 without Retry-After: a calm page that says it is stopped, with
+//     nothing of Hatchyard on it (it is the customer's address).
 //
 // It reads nothing from the request but its method, its host and its
 // Accept header, proxies nothing, and names nothing but the app of that
@@ -42,6 +45,8 @@ type wakerEntry struct {
 	// State is the app's state: the waker starts a sleeping app only.
 	State  string
 	Asleep bool
+	// Stopped says a person stopped the app: a visit never starts it.
+	Stopped bool
 }
 
 // refreshWakerTable rebuilds the host table from the records: every host
@@ -59,7 +64,8 @@ func (g *Gateway) refreshWakerTable() {
 			continue
 		}
 		for _, h := range a.Hosts {
-			t[strings.ToLower(h)] = wakerEntry{ID: a.ID, Name: a.Name, State: a.State, Asleep: a.Asleep != nil && a.State == "sleeping"}
+			t[strings.ToLower(h)] = wakerEntry{ID: a.ID, Name: a.Name, State: a.State, Asleep: a.Asleep != nil && a.State == "sleeping",
+				Stopped: a.Stopped != nil && a.State == "stopped"}
 		}
 	}
 	g.sleep.table.Store(&t)
@@ -118,6 +124,11 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 		http.Error(w, "Too many requests. Wait a minute and try again.", http.StatusTooManyRequests)
 		return
 	}
+	if e.Stopped {
+		// Checked first: a stopped app is never started by a visit.
+		serveStopped(w, r, e)
+		return
+	}
 	starting := e.Asleep || e.State == "running"
 	if e.Asleep && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 		g.requestWake(e.ID)
@@ -144,6 +155,30 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 </head><body><main>
 <h1>Starting ` + name + `…</h1>
 <p>This page opens it by itself in a few seconds.</p>
+</main></body></html>
+`))
+}
+
+// serveStopped answers a visit of a stopped app: 503 with no Retry-After
+// (it does not come back by itself), a calm page for a browser's GET and
+// the same sentence as plain text for anything else.
+func serveStopped(w http.ResponseWriter, r *http.Request, e wakerEntry) {
+	if r.Method != http.MethodGet || !acceptsHTML(r) {
+		http.Error(w, StoppedPageText, http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	name := html.EscapeString(e.Name)
+	_, _ = w.Write([]byte(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>` + name + ` is stopped</title>
+<style>body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#1c1c1c;background:#fafaf7}main{max-width:32rem;margin:20vh auto;padding:0 1.5rem}h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:0;color:#555}</style>
+</head><body><main>
+<h1>This app is stopped.</h1>
+<p>A team admin can start it.</p>
 </main></body></html>
 `))
 }

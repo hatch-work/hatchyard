@@ -25,6 +25,7 @@ type fakeSleepCluster struct {
 	autoReady bool
 	wakerErr  error
 	scales    []string
+	restarts  []string
 }
 
 func newFakeSleepCluster() *fakeSleepCluster {
@@ -45,6 +46,18 @@ func (f *fakeSleepCluster) Scale(_ context.Context, ns, _, kind, name string, n 
 			f.workloads[ns][i].Replicas = n
 			f.workloads[ns][i].Ready = n == 0 || f.autoReady
 			f.scales = append(f.scales, fmt.Sprintf("%s/%s/%s=%d", ns, kind, name, n))
+			return nil
+		}
+	}
+	return errors.New("no such workload")
+}
+
+func (f *fakeSleepCluster) Restart(_ context.Context, ns, _, kind, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, w := range f.workloads[ns] {
+		if w.Kind == kind && w.Name == name {
+			f.restarts = append(f.restarts, fmt.Sprintf("%s/%s/%s", ns, kind, name))
 			return nil
 		}
 	}

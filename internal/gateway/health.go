@@ -472,7 +472,9 @@ func (g *Gateway) findAppProblems(ctx context.Context, now time.Time, c HealthCl
 	for _, a := range apps {
 		listed[a.ID] = true
 		base := "app:" + a.ID
-		if a.Template != "" || a.State == "removing" || a.State == "removed" {
+		// A stopped app is stopped on purpose (appctl.go): nothing to
+		// find and nothing to fix.
+		if a.Template != "" || a.State == "removing" || a.State == "removed" || a.State == "stopped" {
 			g.forgetWake(a.ID)
 			continue
 		}

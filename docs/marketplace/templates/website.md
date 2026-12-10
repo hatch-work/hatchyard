@@ -47,7 +47,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea.
-- **AI tools**: 57 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 60 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -58,7 +58,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-57 tools: 27 read, 30 write.
+60 tools: 27 read, 33 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -1892,7 +1892,7 @@ Example call:
 
 ### Apps deploy (write)
 
-Needs the right `apps:deploy`. 1 tool. The template's own key does not hold this right.
+Needs the right `apps:deploy`. 4 tools. The template's own key does not hold this right.
 
 #### `apps.install`
 
@@ -1917,6 +1917,72 @@ Example call:
       "recipe": "<recipe>",
       "config": {},
       "size": "small"
+    }
+  }
+}
+```
+
+#### `apps.restart`
+
+Restart a running app: its pods are replaced and it keeps running.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.restart",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `apps.stop`
+
+Stop an app until it is started again: it uses no CPU or memory, its address says it is stopped, and its data and backups stay. Refused while other apps use it.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.stop",
+    "arguments": {
+      "name": "<name>"
+    }
+  }
+}
+```
+
+#### `apps.start`
+
+Start an app that was stopped. Nothing happens for an app that runs.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.start",
+    "arguments": {
+      "name": "<name>"
     }
   }
 }

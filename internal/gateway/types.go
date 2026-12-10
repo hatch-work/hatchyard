@@ -68,6 +68,7 @@ type (
 	AppPeer           = model.AppPeer
 	AppDependency     = model.AppDependency
 	AppAsleep         = model.AppAsleep
+	AppStopped        = model.AppStopped
 	AppHostsInput     = model.AppHostsInput
 	AppSecrets        = model.AppSecrets
 	AppStatus         = model.AppStatus

@@ -575,6 +575,64 @@ not the app's). `used` is what the app uses now, read from the cluster's
 metrics; it is `null` when those cannot be read. Observer keys and AI keys
 cannot read it.
 
+## Stop, start and restart an app
+
+An operator key (the console) may restart, stop and start one app:
+
+```sh
+key=$(sudo cat /etc/hatchyard/operator.key)
+curl -X POST -H "Authorization: Bearer $key" https://hatchyard.example.com/api/apps/<app id>/restart
+curl -X POST -H "Authorization: Bearer $key" https://hatchyard.example.com/api/apps/<app id>/stop
+curl -X POST -H "Authorization: Bearer $key" https://hatchyard.example.com/api/apps/<app id>/start
+```
+
+Each answers `204` when done (a start returns at once; the app is running a
+minute or so later). Other keys get `403`, an unknown app `404`. The gateway
+client has `RestartApp`, `StopApp` and `StartApp`; each call is in the audit
+log as `apps.restart`, `apps.stop` or `apps.start` with the key's name.
+
+- **Restart** replaces the app's pods and the app stays running. An app that
+  upgrades blue/green (an Argo Rollout) restarts through the Rollout's own
+  restart; any other app gets a new pod before the old one goes, except an app
+  with a volume, whose old pod stops first because the volume mounts on one pod
+  at a time.
+- **Stop** stops the app and the parts it started for itself (its own
+  database, say) until someone starts it. Its state becomes `stopped`. It uses
+  no CPU or memory, but its room on the server stays reserved, so starting it
+  never fails for room. A visit to its address gets a plain page that says
+  "This app is stopped. A team admin can start it.", and a visit never starts
+  it, unlike a sleeping app. Its data stays, its files are backed up as usual,
+  and so is a database on the server's shared database; a database of its own
+  can only be dumped while it runs, so that dump waits until it is started.
+  Its own AI tools answer that it is stopped. A sleeping app may be stopped.
+  Work on a stopped app keeps it stopped: an upgrade, or deploying it again
+  (to apply new domains, say), is refused with `app_stopped` until it is
+  started, because a deploy starts the app and waits for it; a change of its
+  domains is kept and is deployed after the start. A restore of its files
+  leaves it at 0, and a restore of a database of its own starts that database
+  for the restore only and stops it after. It may be removed as it is.
+- **Start** starts a stopped app again. While it starts it reads `sleeping`,
+  and visitors see the same "Starting" page as for a sleeping app. Starting an
+  app that runs does nothing.
+
+A refusal is a `409` with a `reason` (the client's `Reason`):
+
+| `reason` | When |
+| --- | --- |
+| `not_running` | Stop or restart of an app that is not running (new, installing, failed, stopped). A sleeping app cannot be restarted: it starts fresh on its next visit. |
+| `block_in_use` | Stop of an app other apps take values from and that run. The answer names them in `used_by` (the client's `UsedBy`); stop those first. |
+| `busy` | Stop or restart while an install, upgrade, remove or backup runs. Try again once it is done. |
+| `cannot_stop` | Stop of an app built from source: its deploy tool keeps it running. |
+| `not_stopped` | Start of an app that is neither stopped nor running (being installed, failed or removed). |
+| `app_stopped` | An upgrade, or any other deploy of the app but a remove, while it is stopped. Start it first. |
+
+```json
+{ "error": "docs is in use by crm, which would stop working. Stop crm first.", "reason": "block_in_use", "used_by": ["crm"] }
+```
+
+On a server reached by its IP address apps cannot be stopped, started or
+restarted this way; the answer says so.
+
 ## Remove a tool
 
 ```sh

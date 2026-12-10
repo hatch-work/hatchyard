@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/backup"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
 
 // fakeWaker is a gateway whose sleeping apps run again after `after`
@@ -133,6 +136,111 @@ func TestSleepAwareRound(t *testing.T) {
 		t.Fatalf("woken %v", f.woken)
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "Skipped app:idle/db: notes sleeps") {
+		t.Fatalf("log %q", lines)
+	}
+}
+
+// A backup round never starts a stopped app: its files and a dump from
+// the shared database instance go as usual, a dump in its own pod is
+// skipped.
+func TestSleepAwareRoundStoppedApp(t *testing.T) {
+	ctx := context.Background()
+	stoppedAt := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	f := &fakeWaker{apps: map[string]gateway.App{
+		"off": {ID: "off", Name: "crm", State: "stopped", StoppedAt: stoppedAt},
+	}}
+	var lines []string
+	env := &backupEnv{gw: f, runner: &backup.Runner{}}
+	env.sleepAwareRound(func(s string) { lines = append(lines, s) })
+	own := backup.Item{ID: "app:off/db", Title: "crm (db)", Namespace: "app-crm", Kind: backup.KindHook}
+	if !env.runner.Before(ctx, own, stoppedAt.Add(-time.Hour)) || !env.runner.Before(ctx, own, stoppedAt.Add(time.Hour)) {
+		t.Fatal("a stopped app's own dump was not skipped")
+	}
+	if env.runner.Before(ctx, backup.Item{ID: "app:off/db", Namespace: shareddb.Namespace, Kind: backup.KindHook}, stoppedAt) {
+		t.Fatal("a dump from the shared instance was skipped")
+	}
+	if env.runner.Before(ctx, backup.Item{ID: "app:off", Namespace: "app-crm", Kind: backup.KindFiles}, stoppedAt) {
+		t.Fatal("a files item was skipped")
+	}
+	if len(f.woken) != 0 {
+		t.Fatalf("a stopped app was started: %v", f.woken)
+	}
+	log := strings.Join(lines, "\n")
+	if !strings.Contains(log, "crm is stopped, and its database dump needs it running") || !strings.Contains(log, "its last backup is from after it stopped") {
+		t.Fatalf("log %q", lines)
+	}
+}
+
+// restoreCluster records scales; a pod is there once the item is scaled
+// up. Every other method panics (it is not called).
+type restoreCluster struct {
+	backup.Cluster
+	scales []string
+	up     bool
+}
+
+func (c *restoreCluster) ScaleDown(_ context.Context, ns, sel string) (map[string]int32, error) {
+	c.scales = append(c.scales, "down "+ns+" "+sel)
+	return map[string]int32{"Deployment/crm-d-db": 0}, nil
+}
+
+func (c *restoreCluster) ScaleTo(_ context.Context, ns string, r map[string]int32) error {
+	c.scales = append(c.scales, fmt.Sprintf("to %s %v", ns, r))
+	c.up = r["Deployment/crm-d-db"] > 0
+	return nil
+}
+
+func (c *restoreCluster) PodFor(context.Context, string, string) (string, error) {
+	if !c.up {
+		return "", errors.New("no pod is running and ready")
+	}
+	return "crm-d-db-0", nil
+}
+
+// A restore of a stopped app's own database starts that database for the
+// restore only and stops it after; nothing is started for a files item,
+// a shared database, or an app that runs.
+func TestStartStoppedForRestore(t *testing.T) {
+	fastWake(t)
+	ctx := context.Background()
+	f := &fakeWaker{apps: map[string]gateway.App{
+		"off": {ID: "off", Name: "crm", State: "stopped"},
+		"up":  {ID: "up", Name: "wiki", State: "running"},
+	}}
+	c := &restoreCluster{}
+	env := &backupEnv{gw: f, runner: &backup.Runner{Cluster: c}}
+	var lines []string
+	log := func(s string) { lines = append(lines, s) }
+	for _, it := range []backup.Item{
+		{ID: "app:off", Namespace: "app-crm", Kind: backup.KindFiles},
+		{ID: "app:off/db", Namespace: shareddb.Namespace, Kind: backup.KindHook},
+		{ID: "app:up/db", Namespace: "app-wiki", Kind: backup.KindHook},
+	} {
+		done, err := env.startStoppedForRestore(ctx, it, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+	}
+	if len(c.scales) != 0 {
+		t.Fatalf("started for nothing: %v", c.scales)
+	}
+	done, err := env.startStoppedForRestore(ctx, backup.Item{ID: "app:off/db", Title: "crm (db)", Namespace: "app-crm", Selector: "app=crm-d-db", Kind: backup.KindHook}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.up {
+		t.Fatalf("not started for the restore: %v", c.scales)
+	}
+	done()
+	want := []string{"down app-crm app=crm-d-db", "to app-crm map[Deployment/crm-d-db:1]", "to app-crm map[Deployment/crm-d-db:0]"}
+	if !slices.Equal(c.scales, want) || c.up {
+		t.Fatalf("scales %v, want %v", c.scales, want)
+	}
+	if len(f.woken) != 0 {
+		t.Fatalf("the app was woken: %v", f.woken)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "crm is stopped; starting crm (db) for the restore only.") {
 		t.Fatalf("log %q", lines)
 	}
 }

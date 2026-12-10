@@ -640,8 +640,10 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		// The agent's run owns the app's workloads now: whatever it
 		// does starts or removes them, so the sleep record goes, and a
 		// start counts as a visit (sleep.go).
-		hadAsleep = a.Asleep != nil
-		a.Asleep = nil
+		// A stopped app's stop record goes the same way: only a remove
+		// is queued for a stopped app (queueRecipe), and it ends it.
+		hadAsleep = a.Asleep != nil || a.Stopped != nil
+		a.Asleep, a.Stopped = nil, nil
 		if st.State == "running" {
 			a.LastRequest = now
 		}
@@ -795,6 +797,11 @@ func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 	if in.Action != "remove" {
 		if a.State == "removing" {
 			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		if a.State == "stopped" {
+			// A deploy sets the workloads' replicas and waits for them
+			// to be ready: it would start the app behind the stop.
+			return refuseFor(ReasonAppStopped, http.StatusConflict, "%s is stopped. Start it first, then try again.", a.Name)
 		}
 		if in.Action == "add" {
 			if err := g.checkReinstallSize(a); err != nil {

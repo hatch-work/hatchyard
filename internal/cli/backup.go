@@ -535,6 +535,13 @@ func (e *backupEnv) restore(ctx context.Context, id, snap string, src backup.Sou
 		}
 	}
 	e.runner.Log = log
+	// A database dump of a stopped app goes back through its own pod:
+	// started for the restore only, and stopped again after.
+	restop, err := e.startStoppedForRestore(ctx, it, log)
+	if err != nil {
+		return err
+	}
+	defer restop()
 	undo, err := e.runner.Restore(ctx, it, snap, src)
 	if err != nil {
 		return err

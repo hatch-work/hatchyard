@@ -58,6 +58,27 @@ func (c *Client) WakeApp(ctx context.Context, id string) error {
 	return c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/wake", nil, nil)
 }
 
+// RestartApp replaces a running app's pods; the app keeps running. A
+// refusal (409) carries a reason (Reason): gateway.ReasonNotRunning,
+// gateway.ReasonBusy.
+func (c *Client) RestartApp(ctx context.Context, id string) error {
+	return c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/restart", nil, nil)
+}
+
+// StopApp stops a running (or sleeping) app until StartApp: its state
+// becomes "stopped". A refusal (409) carries a reason (Reason):
+// gateway.ReasonBlockInUse, with the apps that use it in UsedBy;
+// gateway.ReasonNotRunning; gateway.ReasonBusy; gateway.ReasonCannotStop.
+func (c *Client) StopApp(ctx context.Context, id string) error {
+	return c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/stop", nil, nil)
+}
+
+// StartApp starts a stopped app again; it is a no-op for an app that
+// runs. A refusal (409) carries gateway.ReasonNotStopped.
+func (c *Client) StartApp(ctx context.Context, id string) error {
+	return c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/start", nil, nil)
+}
+
 // SetAppSleep sets how long an app may go without a request before it
 // sleeps: a time such as "30m" or "2h", "never", or "" to go back to its
 // recipe's value.

@@ -63,9 +63,11 @@ type apiError struct {
 func (e *apiError) Error() string { return e.Message }
 
 // refusal is a 409 that carries a reason code (gateway.ReasonNoRoom,
-// gateway.ReasonAppLimit, gateway.ReasonSizeNotAllowed). It is ErrConflict too.
+// gateway.ReasonAppLimit, gateway.ReasonSizeNotAllowed,
+// gateway.ReasonBlockInUse with the apps in use, ...). It is ErrConflict too.
 type refusal struct {
 	reason, msg string
+	usedBy      []string
 }
 
 func (e *refusal) Error() string { return ErrConflict.Error() + ": " + e.msg }
@@ -79,6 +81,16 @@ func Reason(err error) string {
 		return e.reason
 	}
 	return ""
+}
+
+// UsedBy names the apps that use the one a stop was refused for
+// (gateway.ReasonBlockInUse), or nil for any other error.
+func UsedBy(err error) []string {
+	var e *refusal
+	if errors.As(err, &e) {
+		return e.usedBy
+	}
+	return nil
 }
 
 // RefusalText is the gateway's own sentence of a refusal, without the
@@ -153,8 +165,9 @@ func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string
 func answerError(status int, data []byte) error {
 	msg := strings.TrimSpace(string(data))
 	var e struct {
-		Error  string `json:"error"`
-		Reason string `json:"reason"`
+		Error  string   `json:"error"`
+		Reason string   `json:"reason"`
+		UsedBy []string `json:"used_by"`
 	}
 	if json.Unmarshal(data, &e) == nil && e.Error != "" {
 		msg = e.Error
@@ -167,7 +180,7 @@ func answerError(status int, data []byte) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, msg)
 	case http.StatusConflict:
 		if e.Reason != "" {
-			return &refusal{reason: e.Reason, msg: msg}
+			return &refusal{reason: e.Reason, msg: msg, usedBy: e.UsedBy}
 		}
 		return fmt.Errorf("%w: %s", ErrConflict, msg)
 	}
