@@ -5,7 +5,10 @@
 // console's app page installs a single app, until the server has no room
 // for the next one: the gateway refuses it, or a pod cannot be placed. It measures how many apps fit on the runner's node,
 // what they ask for and what they use, and projects that onto a server of
-// 4 vCPU and 12 GB.
+// 4 vCPU and 12 GB. An app that starts data instances of its own (a valkey,
+// a temporal, a postgres of its own) is installed with them, the way any
+// install does it; its numbers count them, and each instance is also
+// measured apart, by the recipe that made it.
 //
 // Reaching the end of the room is what this phase is for, so it does not
 // fail the test. It fails only on a real error: an install request that
@@ -20,6 +23,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/hatch-work/hatchyard/internal/engine"
+	"github.com/hatch-work/hatchyard/internal/engine/generate"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/recipes"
@@ -57,7 +63,8 @@ const (
 // fillRecipes are the apps the phase installs, in turn, unless
 // fillRecipesEnv names others: light, common recipes that need no build,
 // no special hardware and no credential, and run alone or with the
-// server's shared databases.
+// server's shared databases. fillRecipesEnv may name heavier ones that
+// start data instances of their own.
 var fillRecipes = []string{"umami", "listmonk", "vaultwarden", "ghost", "uptime-kuma"}
 
 // fillRecipesEnv, when set, names the recipes the fill installs instead
@@ -153,7 +160,21 @@ type tmplFill struct {
 	AvgUseCPUm int64 `json:"avg_used_cpu_m"`
 	AvgUseMemB int64 `json:"avg_used_memory_bytes"`
 
+	// PerRecipe is, per recipe, what its instances in the running fill
+	// apps asked for and used at most: the app recipes and the data
+	// recipes the apps started for themselves, each apart.
+	PerRecipe map[string]*tmplRecipeUse `json:"per_recipe,omitempty"`
+
 	Estimate *tmplEstimate `json:"estimate,omitempty"`
+}
+
+// tmplRecipeUse is one recipe's instances in the running fill apps.
+type tmplRecipeUse struct {
+	Copies     int   `json:"copies"`
+	MaxUseCPUm int64 `json:"max_used_cpu_m"`
+	MaxUseMemB int64 `json:"max_used_memory_bytes"`
+	MaxReqCPUm int64 `json:"max_requested_cpu_m"`
+	MaxReqMemB int64 `json:"max_requested_memory_bytes"`
 }
 
 // tmplFillApp is one app the phase installed.
@@ -164,11 +185,32 @@ type tmplFillApp struct {
 	Up      bool   `json:"up"`
 	Seconds int    `json:"seconds"`
 	// Restarts counts its containers' restarts by the time it ran.
-	Restarts int   `json:"restarts,omitempty"`
-	ReqCPUm  int64 `json:"requested_cpu_m"`
-	ReqMemB  int64 `json:"requested_memory_bytes"`
-	UseCPUm  int64 `json:"used_cpu_m"`
-	UseMemB  int64 `json:"used_memory_bytes"`
+	Restarts int `json:"restarts,omitempty"`
+	// What the whole app asks for and uses: every pod of its namespace,
+	// the data instances it started for itself included, as they take
+	// room on the server with it.
+	ReqCPUm int64 `json:"requested_cpu_m"`
+	ReqMemB int64 `json:"requested_memory_bytes"`
+	UseCPUm int64 `json:"used_cpu_m"`
+	UseMemB int64 `json:"used_memory_bytes"`
+	// Components splits that by instance: the app itself (role app) and
+	// each data instance of its own (role data), by the recipe that made
+	// it.
+	Components []tmplFillPart `json:"components,omitempty"`
+}
+
+// tmplFillPart is one instance of a fill app: the app or a data instance
+// it started for itself, told apart by the labels the installer puts on
+// their pods (generate.LabelApp, generate.LabelRecipe).
+type tmplFillPart struct {
+	Instance string `json:"instance"`
+	Recipe   string `json:"recipe"`
+	Role     string `json:"role"` // "app" or "data"
+	Pods     int    `json:"pods"`
+	ReqCPUm  int64  `json:"requested_cpu_m"`
+	ReqMemB  int64  `json:"requested_memory_bytes"`
+	UseCPUm  int64  `json:"used_cpu_m"`
+	UseMemB  int64  `json:"used_memory_bytes"`
 }
 
 // tmplUsage is what the node and the pods use, from metrics-server.
@@ -178,7 +220,12 @@ type tmplUsage struct {
 	PodsCPUm   int64       `json:"pods_cpu_m"`
 	PodsMemB   int64       `json:"pods_memory_bytes"`
 	Namespaces []tmplNSUse `json:"namespaces"`
+	// pods is each pod's use, by namespace/name.
+	pods map[string]podUse
 }
+
+// podUse is one pod's use, from metrics-server.
+type podUse struct{ CPUm, MemB int64 }
 
 // tmplEstimate projects the count onto estServer.
 type tmplEstimate struct {
@@ -224,7 +271,7 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 	}
 	cands := r.fillCandidates(f, list)
 	if len(cands) == 0 {
-		t.Fatalf("None of the fill recipes (%s) can be installed alone on this checkout:\n%s\nPick light recipes that run alone or with the shared databases.", strings.Join(list, ", "), strings.Join(f.Notes, "\n"))
+		t.Fatalf("None of the fill recipes (%s) can be installed alone on this checkout:\n%s\nPick recipes that need no credential and nothing with a first-run setup of its own.", strings.Join(list, ", "), strings.Join(f.Notes, "\n"))
 	}
 	f.Recipes = cands
 
@@ -261,8 +308,13 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 }
 
 // fillCandidates are the recipes of list this checkout can install alone
-// at size small, with no credential a person must give and every database
-// it requires on the shared instances.
+// at size small, with no credential a person must give. What a recipe
+// requires is either on the server's shared databases or, as on any
+// install, started by the app itself as data instances of its own (valkey,
+// temporal, a postgres of its own); the gateway and the installer decide
+// which, and the fill measures each instance apart. A requirement the
+// installer cannot start on its own (a first-run setup or a credential of
+// its own) leaves the recipe out.
 func (r *tmplRun) fillCandidates(f *tmplFill, list []string) []string {
 	var out []string
 	for _, n := range list {
@@ -281,18 +333,52 @@ func (r *tmplRun) fillCandidates(f *tmplFill, list []string) []string {
 				why = "it needs a credential (" + nd.Type + ")"
 			}
 		}
+		var own []string
 		for _, q := range rec.Requires {
-			if !shareddb.Decide(q, r.recs).Shared {
-				why = "it requires " + q.Recipe + " of its own, not a shared database"
+			if shareddb.Decide(q, r.recs).Shared {
+				continue
 			}
+			if w := ownDataProblem(r.recs, q.Recipe, 1); w != "" {
+				why = w
+			}
+			own = append(own, q.Recipe)
 		}
 		if why != "" {
 			f.Notes = append(f.Notes, n+": left out, "+why+".")
 			continue
 		}
+		if len(own) > 0 {
+			f.Notes = append(f.Notes, fmt.Sprintf("%s: each copy starts its own %s; the fill counts them with the app and measures each apart.", n, strings.Join(own, ", ")))
+		}
 		out = append(out, n)
 	}
 	return out
+}
+
+// ownDataProblem says why the installer cannot start the recipe dep as a
+// data instance of an app's own, as it does on any install, or "": the
+// same checks the installer makes, so the fill leaves the app out rather
+// than fail on it. depth is dep's depth below the app.
+func ownDataProblem(recs map[string]*recipes.Recipe, dep string, depth int) string {
+	if depth > engine.MaxDepth {
+		return fmt.Sprintf("what it requires goes more than %d deep", engine.MaxDepth)
+	}
+	d := recs[dep]
+	switch {
+	case d == nil:
+		return "it requires " + dep + ", which this checkout does not ship"
+	case d.Bootstrap != nil:
+		return "it requires " + dep + ", which has a first-run setup of its own"
+	case len(d.RequiredCredentialFields()) > 0:
+		return "it requires " + dep + ", which needs a credential of its own"
+	}
+	// What a data instance requires is always its own too.
+	for _, q := range d.Requires {
+		if w := ownDataProblem(recs, q.Recipe, depth+1); w != "" {
+			return w
+		}
+	}
+	return ""
 }
 
 // fillStop is why the phase stops at an app.
@@ -587,11 +673,29 @@ func (r *tmplRun) measureFill(f *tmplFill) {
 		}
 		f.Apps[i].ReqCPUm, f.Apps[i].ReqMemB = reqNS[ns].CPUm, reqNS[ns].MemB
 	}
+	// Each fill namespace's pods, to split each app by instance.
+	podsNS := map[string][]fillPod{}
+	if pods, err := r.kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{}); err != nil {
+		f.Notes = append(f.Notes, "The fill apps' pods could not be listed, so no app is split by instance: "+err.Error()+".")
+	} else {
+		for _, p := range pods.Items {
+			if !fillNS[p.Namespace] || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			cpu, mem := podRequests(p)
+			podsNS[p.Namespace] = append(podsNS[p.Namespace], fillPod{
+				Namespace: p.Namespace, Name: p.Name, Instance: p.Labels[generate.LabelApp], Recipe: p.Labels[generate.LabelRecipe],
+				Placed: p.Spec.NodeName != "", ReqCPUm: cpu, ReqMemB: mem,
+			})
+		}
+	}
 	use, err := r.usage(up)
+	var perPod map[string]podUse
 	if err != nil {
 		f.UsedNote = "Not read: metrics-server did not answer (" + err.Error() + ")."
 		t.Logf("What the pods use could not be read: %v", err)
 	} else {
+		perPod = use.pods
 		f.Used = use
 		useNS := map[string]tmplNSUse{}
 		for _, u := range use.Namespaces {
@@ -602,6 +706,10 @@ func (r *tmplRun) measureFill(f *tmplFill) {
 			f.Apps[i].UseCPUm, f.Apps[i].UseMemB = useNS[ns].CPUm, useNS[ns].MemB
 		}
 	}
+	for i, a := range f.Apps {
+		f.Apps[i].Components = fillParts(a.Name, a.Recipe, podsNS[byName[a.Name].Namespace], perPod)
+	}
+	f.PerRecipe = perRecipe(f.Apps)
 
 	var n int64
 	for _, a := range f.Apps {
@@ -622,6 +730,101 @@ func (r *tmplRun) measureFill(f *tmplFill) {
 		f.Estimate = estimate(baseCPU, baseMem, f.BaseApps, f.AvgReqCPUm, f.AvgReqMemB)
 	}
 	t.Logf("The fill:\n%s", f.text())
+}
+
+// fillPod is one pod of a fill app's namespace: the instance and recipe
+// its labels name, and what it asks for.
+type fillPod struct {
+	Namespace, Name  string
+	Instance, Recipe string
+	Placed           bool
+	ReqCPUm, ReqMemB int64
+}
+
+// fillParts splits the pods of the fill app app (of recipe recipe) by the
+// instance that made them: the app itself first, then each data instance
+// of its own by name. A pod's requests count only once it is placed, as
+// in the snapshot; its use comes from use, by namespace/name (nil when
+// metrics-server did not answer). A pod with no app label counts with the
+// app.
+func fillParts(app, recipe string, pods []fillPod, use map[string]podUse) []tmplFillPart {
+	by := map[string]*tmplFillPart{}
+	for _, p := range pods {
+		inst := p.Instance
+		if inst == "" {
+			inst = app
+		}
+		x := by[inst]
+		if x == nil {
+			x = &tmplFillPart{Instance: inst, Recipe: p.Recipe, Role: "data"}
+			if inst == app {
+				x.Role, x.Recipe = "app", recipe
+			}
+			by[inst] = x
+		}
+		if x.Recipe == "" {
+			x.Recipe = p.Recipe
+		}
+		x.Pods++
+		if p.Placed {
+			x.ReqCPUm += p.ReqCPUm
+			x.ReqMemB += p.ReqMemB
+		}
+		u := use[p.Namespace+"/"+p.Name]
+		x.UseCPUm += u.CPUm
+		x.UseMemB += u.MemB
+	}
+	out := make([]tmplFillPart, 0, len(by))
+	for _, x := range by {
+		if x.Recipe == "" {
+			x.Recipe = "unknown"
+		}
+		out = append(out, *x)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if (out[i].Role == "app") != (out[j].Role == "app") {
+			return out[i].Role == "app"
+		}
+		return out[i].Instance < out[j].Instance
+	})
+	return out
+}
+
+// perRecipe is, per recipe, its instances in the running fill apps and
+// the most any of them asked for and used, or nil when none ran.
+func perRecipe(apps []tmplFillApp) map[string]*tmplRecipeUse {
+	out := map[string]*tmplRecipeUse{}
+	for _, a := range apps {
+		if !a.Up {
+			continue
+		}
+		for _, c := range a.Components {
+			x := out[c.Recipe]
+			if x == nil {
+				x = &tmplRecipeUse{}
+				out[c.Recipe] = x
+			}
+			x.Copies++
+			x.MaxUseCPUm = max(x.MaxUseCPUm, c.UseCPUm)
+			x.MaxUseMemB = max(x.MaxUseMemB, c.UseMemB)
+			x.MaxReqCPUm = max(x.MaxReqCPUm, c.ReqCPUm)
+			x.MaxReqMemB = max(x.MaxReqMemB, c.ReqMemB)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// recipeNames is m's recipes in order.
+func recipeNames(m map[string]*tmplRecipeUse) []string {
+	out := make([]string, 0, len(m))
+	for n := range m {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // estimate projects the count onto estServer: the measured base plus as
@@ -680,7 +883,7 @@ func (r *tmplRun) readUsage(need []string) (*tmplUsage, error) {
 	if r.dyn == nil {
 		return nil, errors.New("no client for the metrics API")
 	}
-	u := &tmplUsage{}
+	u := &tmplUsage{pods: map[string]podUse{}}
 	nodes, err := r.dyn.Resource(nodeMetrics).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
@@ -709,6 +912,7 @@ func (r *tmplRun) readUsage(need []string) (*tmplUsage, error) {
 			}
 		}
 		ns := p.GetNamespace()
+		u.pods[ns+"/"+p.GetName()] = podUse{CPUm: cpu, MemB: mem}
 		x := byNS[ns]
 		if x == nil {
 			x = &tmplNSUse{Namespace: ns}
@@ -778,6 +982,15 @@ func (f *tmplFill) text() string {
 	fmt.Fprintf(&b, "  apps running: %d (%d before the fill, %d fill apps); sleeping: %s\n", f.AppsUp, f.BaseApps, f.FillApps, listOrNone(f.Sleeping))
 	for _, a := range f.Apps {
 		fmt.Fprintf(&b, "    %-24s %-12s %-16s asks %s CPU, %s; uses %s CPU, %s\n", a.Name, a.Recipe, a.State, cores(a.ReqCPUm), gib(a.ReqMemB), cores(a.UseCPUm), gib(a.UseMemB))
+		if len(a.Components) > 1 {
+			for _, c := range a.Components {
+				fmt.Fprintf(&b, "      %-30s %-16s %-4s asks %s CPU, %s; uses %s CPU, %s\n", c.Instance, c.Recipe, c.Role, cores(c.ReqCPUm), gib(c.ReqMemB), cores(c.UseCPUm), gib(c.UseMemB))
+			}
+		}
+	}
+	for _, n := range recipeNames(f.PerRecipe) {
+		x := f.PerRecipe[n]
+		fmt.Fprintf(&b, "  recipe %-16s %d running; at most asks %s CPU, %s; uses %s CPU, %s\n", n, x.Copies, cores(x.MaxReqCPUm), gib(x.MaxReqMemB), cores(x.MaxUseCPUm), gib(x.MaxUseMemB))
 	}
 	fmt.Fprintf(&b, "  per fill app: asks %s CPU, %s; uses %s CPU, %s\n", cores(f.AvgReqCPUm), gib(f.AvgReqMemB), cores(f.AvgUseCPUm), gib(f.AvgUseMemB))
 	if u := f.Used; u != nil {
@@ -835,6 +1048,28 @@ func (f *tmplFill) markdown() string {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", a.Name, a.Recipe, a.State, (time.Duration(a.Seconds) * time.Second).String(), cores(a.ReqCPUm), gib(a.ReqMemB), cores(a.UseCPUm), gib(a.UseMemB))
 	}
 	fmt.Fprintf(&b, "| **Average per running fill app** | | | | %s | %s | %s | %s |\n\n", cores(f.AvgReqCPUm), gib(f.AvgReqMemB), cores(f.AvgUseCPUm), gib(f.AvgUseMemB))
+	if len(f.PerRecipe) > 0 {
+		b.WriteString("Per recipe, each instance apart (an app's data instances of its own under their own recipe):\n\n")
+		b.WriteString("| Recipe | Running | Most asked CPU | Most asked memory | Most used CPU | Most used memory |\n|---|---|---|---|---|---|\n")
+		for _, n := range recipeNames(f.PerRecipe) {
+			x := f.PerRecipe[n]
+			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s |\n", n, x.Copies, cores(x.MaxReqCPUm), gib(x.MaxReqMemB), cores(x.MaxUseCPUm), gib(x.MaxUseMemB))
+		}
+		b.WriteString("\n")
+	}
+	var split bool
+	for _, a := range f.Apps {
+		split = split || len(a.Components) > 1
+	}
+	if split {
+		b.WriteString("<details><summary>Fill apps split by instance</summary>\n\n| Fill app | Instance | Recipe | Role | Asks CPU | Asks memory | Uses CPU | Uses memory |\n|---|---|---|---|---|---|---|---|\n")
+		for _, a := range f.Apps {
+			for _, c := range a.Components {
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", a.Name, c.Instance, c.Recipe, c.Role, cores(c.ReqCPUm), gib(c.ReqMemB), cores(c.UseCPUm), gib(c.UseMemB))
+			}
+		}
+		b.WriteString("\n</details>\n\n")
+	}
 	if u := f.Used; u != nil {
 		b.WriteString("<details><summary>Use by namespace</summary>\n\n| Namespace | Pods | CPU | Memory |\n|---|---|---|---|\n")
 		for _, x := range u.Namespaces {
@@ -866,4 +1101,86 @@ func (f *tmplFill) markdown() string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// These check the fill's pure helpers; they need no cluster:
+// go test -tags live -run 'TestFill(Parts|PerRecipe|OwnData)' ./internal/livetest/
+
+func TestFillPartsSplitsByInstance(t *testing.T) {
+	ns := "app-fill-01-immich"
+	pods := []fillPod{
+		{Namespace: ns, Name: "web-1", Instance: "fill-01-immich", Recipe: "immich", Placed: true, ReqCPUm: 100, ReqMemB: 300},
+		{Namespace: ns, Name: "web-2", Instance: "fill-01-immich", Recipe: "immich", Placed: true, ReqCPUm: 50, ReqMemB: 100},
+		{Namespace: ns, Name: "pg-0", Instance: "fill-01-immich-d-db", Recipe: "immich-postgres", Placed: true, ReqCPUm: 200, ReqMemB: 500},
+		{Namespace: ns, Name: "kv-0", Instance: "fill-01-immich-d-cache", Recipe: "valkey", Placed: false, ReqCPUm: 10, ReqMemB: 64},
+		{Namespace: ns, Name: "job-x"},
+	}
+	use := map[string]podUse{ns + "/web-1": {CPUm: 7, MemB: 1000}, ns + "/web-2": {CPUm: 3, MemB: 500}, ns + "/pg-0": {CPUm: 5, MemB: 2000}, ns + "/kv-0": {CPUm: 1, MemB: 40}}
+	got := fillParts("fill-01-immich", "immich", pods, use)
+	want := []tmplFillPart{
+		{Instance: "fill-01-immich", Recipe: "immich", Role: "app", Pods: 3, ReqCPUm: 150, ReqMemB: 400, UseCPUm: 10, UseMemB: 1500},
+		{Instance: "fill-01-immich-d-cache", Recipe: "valkey", Role: "data", Pods: 1, UseCPUm: 1, UseMemB: 40},
+		{Instance: "fill-01-immich-d-db", Recipe: "immich-postgres", Role: "data", Pods: 1, ReqCPUm: 200, ReqMemB: 500, UseCPUm: 5, UseMemB: 2000},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("fillParts:\n got %+v\nwant %+v", got, want)
+	}
+	// No use read: the requests still split.
+	if got := fillParts("fill-01-immich", "immich", pods, nil); got[0].UseMemB != 0 || got[0].ReqMemB != 400 {
+		t.Fatalf("without use: %+v", got[0])
+	}
+	if got := fillParts("a", "r", nil, nil); len(got) != 0 {
+		t.Fatalf("no pods: %+v", got)
+	}
+}
+
+func TestFillPerRecipeTakesTheMost(t *testing.T) {
+	apps := []tmplFillApp{
+		{Name: "a1", Recipe: "immich", Up: true, Components: []tmplFillPart{
+			{Recipe: "immich", Role: "app", UseCPUm: 10, UseMemB: 100, ReqCPUm: 1, ReqMemB: 9},
+			{Recipe: "valkey", Role: "data", UseCPUm: 2, UseMemB: 20},
+		}},
+		{Name: "a2", Recipe: "immich", Up: true, Components: []tmplFillPart{
+			{Recipe: "immich", Role: "app", UseCPUm: 5, UseMemB: 300, ReqCPUm: 2, ReqMemB: 3},
+			{Recipe: "valkey", Role: "data", UseCPUm: 4, UseMemB: 10},
+		}},
+		{Name: "a3", Recipe: "immich", Up: false, Components: []tmplFillPart{{Recipe: "immich", UseMemB: 9999}}},
+	}
+	got := perRecipe(apps)
+	if im := got["immich"]; im == nil || *im != (tmplRecipeUse{Copies: 2, MaxUseCPUm: 10, MaxUseMemB: 300, MaxReqCPUm: 2, MaxReqMemB: 9}) {
+		t.Fatalf("immich: %+v", im)
+	}
+	if v := got["valkey"]; v == nil || *v != (tmplRecipeUse{Copies: 2, MaxUseCPUm: 4, MaxUseMemB: 20}) {
+		t.Fatalf("valkey: %+v", v)
+	}
+	if fmt.Sprint(recipeNames(got)) != "[immich valkey]" {
+		t.Fatalf("names: %v", recipeNames(got))
+	}
+	if perRecipe(apps[2:]) != nil {
+		t.Fatal("no running app: want nil")
+	}
+}
+
+func TestFillOwnDataProblem(t *testing.T) {
+	recs := map[string]*recipes.Recipe{
+		"valkey":   {Name: "valkey"},
+		"postgres": {Name: "postgres"},
+		"temporal": {Name: "temporal", Requires: []recipes.Require{{Recipe: "postgres", As: "db"}}},
+		"setup":    {Name: "setup", Bootstrap: &recipes.Bootstrap{}},
+		"wraps":    {Name: "wraps", Requires: []recipes.Require{{Recipe: "setup", As: "s"}}},
+		"loop":     {Name: "loop", Requires: []recipes.Require{{Recipe: "loop", As: "l"}}},
+	}
+	for dep, want := range map[string]string{
+		"valkey":   "",
+		"temporal": "",
+		"missing":  "does not ship",
+		"setup":    "first-run setup",
+		"wraps":    "first-run setup",
+		"loop":     "deep",
+	} {
+		got := ownDataProblem(recs, dep, 1)
+		if (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: got %q, want %q", dep, got, want)
+		}
+	}
 }
