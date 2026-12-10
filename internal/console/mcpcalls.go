@@ -43,14 +43,17 @@ type lineDay struct {
 
 // mcpUsage is the workspace's MCP tool calls per day. Days holds callDays
 // days, oldest first, the last labelled "Today"; from a gateway older than
-// v0.3.8, min(callDays, RetainDays) days (callDays when RetainDays is not
+// v0.3.8, min(callDays, ShownDays) days (callDays when ShownDays is not
 // known).
 type mcpUsage struct {
 	Days              []lineDay
 	Total, Keys, Peak int
 	PeakDay           string
 	PerKey            map[string]int // calls per API key in Days
-	RetainDays        int
+	// ShownDays is how many days of tool call records the gateway shows:
+	// its stats' retain_days, a name kept for older gateways, which has
+	// carried the days shown (audit.visible_days) since v0.3.11. 0: not known.
+	ShownDays int
 }
 
 // recentCall is one row of Recent tool calls.
@@ -170,7 +173,7 @@ func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gatewa
 	}
 	y, m, d := now.UTC().Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	u := mcpUsage{PerKey: map[string]int{}, RetainDays: st.RetainDays}
+	u := mcpUsage{PerKey: map[string]int{}, ShownDays: st.RetainDays}
 	first := today.AddDate(0, 0, -(callDays - 1)).Format(time.DateOnly)
 	perDay := map[string]int{}
 	for _, dc := range st.Days {
@@ -190,9 +193,9 @@ func (s *Server) mcpUsageOf(ctx context.Context, c *client.Client, keys []gatewa
 // the MCP tool calls of each key that counts (statKey) and was used since
 // the chart's first day (at most maxStatKeys, the most recently used
 // first), all at once, and adds them up per day over min(callDays, the
-// days the plan keeps). retain is the days the plan keeps, as the first
+// days the gateway shows). shown is the days it shows, as the first
 // read said.
-func (s *Server) mcpUsagePerKey(ctx context.Context, c *client.Client, keys []gateway.Key, now time.Time, retain int) (mcpUsage, error) {
+func (s *Server) mcpUsagePerKey(ctx context.Context, c *client.Client, keys []gateway.Key, now time.Time, shown int) (mcpUsage, error) {
 	y, m, d := now.UTC().Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	day0 := today.AddDate(0, 0, -(callDays - 1))
@@ -205,9 +208,9 @@ func (s *Server) mcpUsagePerKey(ctx context.Context, c *client.Client, keys []ga
 	}
 	slices.SortStableFunc(ai, func(a, b gateway.Key) int { return b.LastUsedAt.Compare(a.LastUsedAt) })
 	ai = ai[:min(len(ai), maxStatKeys)]
-	u := mcpUsage{PerKey: map[string]int{}, RetainDays: retain}
+	u := mcpUsage{PerKey: map[string]int{}, ShownDays: shown}
 	if len(ai) == 0 {
-		u.Days = chartDays(today, spanOf(u.RetainDays), nil)
+		u.Days = chartDays(today, spanOf(u.ShownDays), nil)
 		return u, nil
 	}
 	stats := make([]gateway.CallStats, len(ai))
@@ -222,11 +225,11 @@ func (s *Server) mcpUsagePerKey(ctx context.Context, c *client.Client, keys []ga
 	}
 	for _, st := range stats {
 		if st.RetainDays > 0 {
-			u.RetainDays = st.RetainDays
+			u.ShownDays = st.RetainDays
 			break
 		}
 	}
-	span := spanOf(u.RetainDays)
+	span := spanOf(u.ShownDays)
 	first := today.AddDate(0, 0, -(span - 1)).Format(time.DateOnly)
 	perDay := map[string]int{}
 	for i, st := range stats {
@@ -449,8 +452,8 @@ func (s *Server) mcpSection(in *Install, calls []gateway.Call, errC error, apps 
 			w = lineNarrow
 		}
 		v.Chart = drawCallsLine(u, w)
-		if u.RetainDays > 0 {
-			v.Kept = "Shown for " + plural(u.RetainDays, "day", "days") + " on this plan."
+		if u.ShownDays > 0 {
+			v.Kept = "Shown for " + plural(u.ShownDays, "day", "days") + " on this plan."
 		}
 	}
 	if errC == nil {

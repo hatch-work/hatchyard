@@ -206,3 +206,145 @@ func TestCallDaysPolicyRetriedAfterConflict(t *testing.T) {
 		t.Fatalf("%d policy requests after the conflict cleared, want 1", n)
 	}
 }
+
+// setPlan sets the team's plan, as the owner does in the database.
+func setPlan(t *testing.T, e *orderEnv, team int64, plan string) {
+	t.Helper()
+	if _, err := e.store.db.Exec(`UPDATE teams SET plan = ? WHERE id = ?`, plan, team); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An Enterprise team that moves to Standard: its server ends showing 7
+// days, and keeps its 90.
+func TestCallDaysPolicyAfterDowngrade(t *testing.T) {
+	e := newOrderEnv(t)
+	_, team := readyOrderedServer(t, e)
+	setPlan(t, e, team, planEnterprise)
+	e.gw.setInfo(90, 90)
+	ctx := context.Background()
+	e.srv.syncCallDaysOnce(ctx)
+	setPlan(t, e, team, planStandard)
+	e.srv.syncCallDaysOnce(ctx)
+	q := policyRequests(e.gw)
+	if len(q) != 1 || q[0].Set[gateway.PolicyVisibleDays] != "7" || q[0].Set[gateway.PolicyRetainDays] != "" {
+		t.Fatalf("the requests: %+v", q)
+	}
+	e.gw.setInfo(90, 7)
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 1 {
+		t.Fatalf("%d policy requests once it shows 7 days, want 1", n)
+	}
+}
+
+// A Standard team that moves to Enterprise: its server ends showing 90.
+func TestCallDaysPolicyAfterUpgrade(t *testing.T) {
+	e := newOrderEnv(t)
+	_, team := readyOrderedServer(t, e)
+	e.gw.setInfo(90, 7)
+	ctx := context.Background()
+	e.srv.syncCallDaysOnce(ctx)
+	setPlan(t, e, team, planEnterprise)
+	e.srv.syncCallDaysOnce(ctx)
+	q := policyRequests(e.gw)
+	if len(q) != 1 || q[0].Set[gateway.PolicyVisibleDays] != "90" || q[0].Set[gateway.PolicyRetainDays] != "" {
+		t.Fatalf("the requests: %+v", q)
+	}
+	e.gw.setInfo(90, 90)
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 1 {
+		t.Fatalf("%d policy requests once it shows 90 days, want 1", n)
+	}
+}
+
+// A server the customer connected themselves is theirs to set.
+func TestCallDaysPolicyLeavesConnectedServers(t *testing.T) {
+	e := newOrderEnv(t)
+	b, _ := e.signedInBrowser("owner@example.test", "192.0.2.72")
+	b.mustAddInstall("Own box", e.gw.URL(), gwKeyA)
+	e.gw.setInfo(7, 7)
+	e.srv.syncCallDaysOnce(context.Background())
+	if q := policyRequests(e.gw); len(q) != 0 {
+		t.Fatalf("a connected server was sent %+v", q)
+	}
+}
+
+// A refusal other than 409 is logged once and not sent again.
+func TestCallDaysPolicyRefusedIsNotResent(t *testing.T) {
+	e := newOrderEnv(t)
+	readyOrderedServer(t, e)
+	errs := e.orderErrors()
+	e.gw.setInfo(7, 7)
+	e.gw.mu.Lock()
+	e.gw.refuse, e.gw.refuseMsg = http.StatusBadRequest, "visible_days is not a number"
+	e.gw.mu.Unlock()
+	ctx := context.Background()
+	e.srv.syncCallDaysOnce(ctx)
+	e.gw.mu.Lock()
+	e.gw.refuse = 0
+	e.gw.mu.Unlock()
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 0 {
+		t.Fatalf("%d policy requests taken after a refusal, want 0", n)
+	}
+	got := errs()
+	if len(got) != 1 || got[0]["msg"] != "tool call records: the gateway refused the request to change the days kept and shown" {
+		t.Fatalf("error lines: %v", got)
+	}
+}
+
+// The plan changes while the first request is still open: the new one is
+// refused (409) until the first is applied, then sent.
+func TestCallDaysPolicyPlanChangeWhileOpen(t *testing.T) {
+	e := newOrderEnv(t)
+	_, team := readyOrderedServer(t, e)
+	e.gw.setInfo(7, 7)
+	ctx := context.Background()
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 1 {
+		t.Fatalf("%d policy requests, want 1", n)
+	}
+	setPlan(t, e, team, planEnterprise)
+	e.gw.mu.Lock()
+	e.gw.refuse, e.gw.refuseMsg = http.StatusConflict, "a policy request is already open"
+	e.gw.mu.Unlock()
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 1 {
+		t.Fatalf("%d policy requests while the first is open, want 1", n)
+	}
+	// The first is applied; the open request is gone.
+	e.gw.mu.Lock()
+	e.gw.refuse = 0
+	e.gw.mu.Unlock()
+	e.gw.setInfo(90, 7)
+	e.srv.syncCallDaysOnce(ctx)
+	q := policyRequests(e.gw)
+	if len(q) != 2 || q[1].Set[gateway.PolicyVisibleDays] != "90" || q[1].Set[gateway.PolicyRetainDays] != "" {
+		t.Fatalf("the requests: %+v", q)
+	}
+}
+
+// A request the installer agent failed is sent again on a later sweep.
+func TestCallDaysPolicyResentAfterAgentFailed(t *testing.T) {
+	e := newOrderEnv(t)
+	readyOrderedServer(t, e)
+	e.gw.setInfo(7, 7)
+	ctx := context.Background()
+	e.srv.syncCallDaysOnce(ctx)
+	e.gw.mu.Lock()
+	for i := range e.gw.requests {
+		if e.gw.requests[i].Kind == "policy" {
+			e.gw.requests[i].State = "failed"
+		}
+	}
+	e.gw.mu.Unlock()
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 2 {
+		t.Fatalf("%d policy requests after the first failed, want 2", n)
+	}
+	// The second waits: not sent again.
+	e.srv.syncCallDaysOnce(ctx)
+	if n := len(policyRequests(e.gw)); n != 2 {
+		t.Fatalf("%d policy requests while the second waits, want 2", n)
+	}
+}

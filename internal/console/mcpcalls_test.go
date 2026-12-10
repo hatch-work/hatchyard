@@ -32,7 +32,7 @@ var xLabelRe = regexp.MustCompile(`<text class="chart-tick chart-x"[^>]*>([^<]+)
 var pointsRe = regexp.MustCompile(`<polyline class="chart-line" points="([^"]+)"`)
 
 func TestCallsLineAxesAndPeak(t *testing.T) {
-	u := mcpUsage{Days: daysWith(map[int]int{4: 31, 9: 12, 13: 5}), Total: 48, Keys: 2, Peak: 31, PeakDay: "Dec 1", RetainDays: 90}
+	u := mcpUsage{Days: daysWith(map[int]int{4: 31, 9: 12, 13: 5}), Total: 48, Keys: 2, Peak: 31, PeakDay: "Dec 1", ShownDays: 90}
 	svg := string(callsLine(u))
 	noBadNumbers(t, svg)
 	for _, want := range []string{"Calls per day", ">0<", ">10<", ">20<", ">30<", ">40<", "Today", ">31<", "<table", `role="img"`,
@@ -66,7 +66,7 @@ func TestCallsLineAxesAndPeak(t *testing.T) {
 
 // The chart spans the days the plan keeps, at most 14.
 func TestCallsLineSpan(t *testing.T) {
-	svg := string(callsLine(mcpUsage{Days: daysOf(7, map[int]int{2: 3}), Total: 3, Keys: 1, Peak: 3, PeakDay: "Dec 6", RetainDays: 7}))
+	svg := string(callsLine(mcpUsage{Days: daysOf(7, map[int]int{2: 3}), Total: 3, Keys: 1, Peak: 3, PeakDay: "Dec 6", ShownDays: 7}))
 	m := pointsRe.FindStringSubmatch(svg)
 	if m == nil || len(strings.Fields(m[1])) != 7 {
 		t.Fatalf("the line has not 7 points: %v", m)
@@ -82,7 +82,7 @@ func TestCallsLineSpan(t *testing.T) {
 // No calls: one sentence, and the axes are still drawn.
 func TestCallsLineZero(t *testing.T) {
 	for _, n := range []int{7, 14} {
-		svg := string(callsLine(mcpUsage{Days: daysOf(n, nil), RetainDays: n}))
+		svg := string(callsLine(mcpUsage{Days: daysOf(n, nil), ShownDays: n}))
 		noBadNumbers(t, svg)
 		want := fmt.Sprintf("No MCP tool calls in the last %d days.", n)
 		if !strings.Contains(svg, want) || !strings.Contains(svg, "Calls per day") || !strings.Contains(svg, `class="chart-base"`) {

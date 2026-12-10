@@ -59,7 +59,7 @@ func TestMCPUsagePerKeyFromOneRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.PerKey["anas-laptop"] != 1 || u.PerKey["ci"] != 2 || u.PerKey["crm-tool"] != 0 || u.Keys != 2 || u.Total != 3 || len(u.Days) != callDays || u.RetainDays != 7 {
+	if u.PerKey["anas-laptop"] != 1 || u.PerKey["ci"] != 2 || u.PerKey["crm-tool"] != 0 || u.Keys != 2 || u.Total != 3 || len(u.Days) != callDays || u.ShownDays != 7 {
 		t.Errorf("usage %+v", u)
 	}
 	if n := statsReads(f.g); n != 1 {

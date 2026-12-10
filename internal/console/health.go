@@ -157,8 +157,8 @@ var problemLabels = map[string]string{
 	model.ProblemDataNotReady:    "Database server not ready",
 	model.ProblemDataConnections: "Database connections running out",
 	model.ProblemBuildPlatform:   "Build system problem",
-	model.ProblemArchiveSize:     "Call record archive is over 1 GiB",
-	model.ProblemArchiveFailed:   "Old call records could not be archived and stay in the database",
+	model.ProblemArchiveSize:     "Tool call record archive is over 1 GiB",
+	model.ProblemArchiveFailed:   "Old tool call records could not be archived and stay in the database",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
