@@ -185,6 +185,10 @@ the script again. */}}
     {{else if .TeamAdmin}}<div class="btn-row"><a class="btn btn-secondary" href="/installs/new">Connect a workspace</a></div>
     {{end}}{{end}}
 
+{{define "changes"}}{{if .}}<ol class="changes">
+  {{range .}}<li>{{template "avatar" .Member}}<div>{{if .AppHref}}<a href="{{.AppHref}}">{{.What}}</a>{{else}}<b>{{.What}}</b>{{end}}<small><time>{{.When}}</time>{{if .AppState}}<span class="st st-{{if eq .AppState "running"}}run{{else if eq .AppState "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.AppWord}}</span>{{end}}</small></div></li>
+  {{end}}</ol>{{else}}<p class="calm">No changes yet. Adding, changing or removing an app is listed here.</p>{{end}}{{end}}
+
 {{/* avatar draws a person's avatar (avatar.go) as inline SVG: geometry in
 attributes, colour from the av-<colour> class in app.css, no style
 attribute. It is decorative: the person's name or "Your account" is always

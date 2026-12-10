@@ -2224,3 +2224,25 @@ div.stack-item { color: var(--foreground); }
 .health-find input { font-family: var(--font-mono); }
 .health-find button { height: 2.25rem; }
 @media (max-width: 560px) { .health-find { flex-direction: column; align-items: stretch; } }
+
+/* API keys and Workspace changes: the rail's lists, and Activity's. */
+.keylist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.keylist li { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.625rem 0; border-bottom: 1px solid var(--border); font-size: 0.8125rem; }
+.keylist li > div { min-width: 0; }
+.keylist b { font-weight: 600; overflow-wrap: anywhere; }
+.keylist small { display: block; color: var(--muted-foreground); font-size: 0.75rem; margin-top: 0.1875rem; }
+.keylist li > span { text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; flex: none; }
+.keylist li > span b { color: var(--foreground); }
+.keylist .who { display: flex; align-items: center; gap: 0.375rem; }
+.keylist .av { width: 16px; height: 16px; }
+.changes { list-style: none; margin: 0; padding: 0; }
+.changes li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0.625rem; padding: 0.625rem 0; border-bottom: 1px solid var(--border); font-size: 0.8125rem; }
+.changes li:first-child { padding-top: 0; }
+.changes .av { width: 20px; height: 20px; margin-top: 1px; }
+.changes b, .changes a { font-weight: 500; overflow-wrap: anywhere; }
+.changes a { color: var(--foreground); text-decoration: none; }
+.changes a:hover { text-decoration: underline; }
+.changes small { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.75rem; color: var(--muted-foreground); font-size: 0.75rem; margin-top: 0.125rem; }
+.changes small .st { gap: 0.3125rem; }
+.changes small .st .dot { width: 6px; height: 6px; }
+#changes { margin-top: 2.5rem; }

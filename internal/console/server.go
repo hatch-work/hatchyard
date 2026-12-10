@@ -1112,6 +1112,8 @@ type page struct {
 	NewKey    *createdKey
 	Calls     []callRow
 	CallsRead bool
+	// Changes is Workspace changes on Activity.
+	Changes   []changeRow
 	Scans     []scanRow
 	ScansRead bool
 	// Ordered servers.

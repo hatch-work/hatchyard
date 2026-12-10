@@ -88,6 +88,20 @@
       {{end}}</ul>{{end}}</div>{{else}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>
+  <section aria-labelledby="h-keys">
+    <div class="rh"><h2 id="h-keys">API keys</h2><a class="lnk" href="/installs/{{$.Install.ID}}/keys">Manage</a></div>
+    <div data-live id="ws-keys">
+    {{if .Keys}}<ul class="keylist">
+      {{range .Keys}}<li><div><b>{{.Name}}</b><small class="who">{{if .HasMember}}{{template "avatar" .Member}}{{end}}{{.MemberName}}</small></div><span><b>{{.Calls}}</b> {{if eq .Calls 1}}call{{else}}calls{{end}}<small>{{.LastCall}}</small></span></li>
+      {{end}}</ul>{{else if .KeysRead}}<p class="calm">No API keys yet.</p>{{else}}<p class="calm">Not known right now.</p>{{end}}
+    </div>
+  </section>
+  <section aria-labelledby="h-changes">
+    <div class="rh"><h2 id="h-changes">Workspace changes</h2><a class="lnk" href="/installs/{{$.Install.ID}}/calls#changes">View all</a></div>
+    <div data-live id="ws-changes">
+    {{template "changes" .Changes}}
+    </div>
+  </section>
 </aside>
 </div>
 </div>{{end}}{{end}}

@@ -32,6 +32,10 @@ type wsView struct {
 	// KeysActive is the members' API keys in use, when KeysRead.
 	KeysActive int
 	KeysRead   bool
+	// Keys is API keys in the rail: at most wsKeys, the most called
+	// first, when KeysRead. Changes is Workspace changes (changes.go).
+	Keys    []keyTile
+	Changes []changeRow
 	// Apps is Your apps: at most wsApps, sorted (sortTiles). AppTotal is
 	// every app the customer sees, when AppsRead.
 	Apps     []appTile
@@ -209,6 +213,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	if err != nil {
 		p.Reach = s.keyUnreadableNote(r, in)
 		ws.Fresh = s.freshCached(in)
+		ws.Changes = s.workspaceChanges(r, in, nil, wsChanges)
 		ws.Input = s.inputItems(r, in, nil, p.Reach)
 		ws.MCP = s.mcpSection(in, nil, problemNoKey, nil, mcpUsage{}, problemNoKey)
 		s.render(w, http.StatusOK, "install", p)
@@ -272,9 +277,12 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	case errA != nil && client.StatusCode(errA) != http.StatusNotFound:
 		p.Reach = s.reachNoteOf(r, in, errA)
 	}
+	ws.Changes = s.workspaceChanges(r, in, apps, wsChanges)
 	if errK == nil {
 		ws.KeysRead = true
 		now := s.now()
+		ws.Keys = s.keyTiles(in.TeamID, in, keys, usage, now)
+		ws.Keys = ws.Keys[:min(len(ws.Keys), wsKeys)]
 		for _, k := range keys {
 			if aiKey(k) && (k.ExpiresAt.IsZero() || k.ExpiresAt.After(now)) {
 				ws.KeysActive++

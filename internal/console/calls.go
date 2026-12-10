@@ -35,6 +35,7 @@ func (s *Server) callsPage(w http.ResponseWriter, r *http.Request, in *Install) 
 	st := stateOf(r)
 	row := rowOf(*in)
 	p := page{Title: "Activity", Account: st.account, CSRF: st.session.CSRF, Install: &row}
+	p.Changes = s.workspaceChanges(r, in, nil, wsChangesAll)
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Reach = s.keyUnreadableNote(r, in)

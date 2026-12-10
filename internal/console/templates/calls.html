@@ -9,4 +9,9 @@
     <p>No calls yet. Once an MCP client is connected, every tool call it makes shows up here.</p>
     <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/keys">Connect your AI</a></div>
   </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
+</section>
+<section class="blk" id="changes" aria-labelledby="h-changes">
+  <div class="sh"><h2 id="h-changes">Workspace changes</h2></div>
+  <p class="sl">Who added, changed or removed an app on {{.Install.Name}}. The newest 50, newest first.</p>
+  {{template "changes" .Changes}}
 </section>{{end}}
