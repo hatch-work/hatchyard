@@ -17,6 +17,8 @@ type navInfo struct {
 	// is about, or the account's only one.
 	Team  string
 	Stack string
+	// StackShort tells Stack apart from another workspace with its name.
+	StackShort string
 	// Base is "/installs/<id>" for Stack, or empty: the sidebar then links
 	// to the pages that ask which workspace.
 	Base string
@@ -53,7 +55,9 @@ type crumb struct{ Label, Href string }
 // switchLink is one workspace in the switcher.
 type switchLink struct {
 	Name, Href string
-	Current    bool
+	// Short tells it apart from another workspace with the same name.
+	Short   string
+	Current bool
 }
 
 // pageSections maps each page to its sidebar item.
@@ -162,8 +166,10 @@ func (s *Server) navFor(name string, p *page) navInfo {
 			if p.Install == nil && len(ins) == 1 {
 				n.Stack, n.Base = ins[0].Name, "/installs/"+ins[0].ID
 			}
+			short := s.shortIDs(p.Account.TeamID, ins)
+			n.StackShort = short[current]
 			for _, in := range ins {
-				n.Switch = append(n.Switch, switchLink{Name: in.Name, Href: "/installs/" + in.ID + sectionSubs[n.Section], Current: in.ID == current})
+				n.Switch = append(n.Switch, switchLink{Name: in.Name, Short: short[in.ID], Href: "/installs/" + in.ID + sectionSubs[n.Section], Current: in.ID == current})
 			}
 		}
 	}
@@ -356,9 +362,7 @@ func (s *Server) hubPage(rt hubRoute) http.HandlerFunc {
 		}
 		hub := rt.hub
 		p := page{Title: rt.title, Account: st.account, CSRF: st.session.CSRF, Hub: &hub, TeamAdmin: st.member.Role == RoleAdmin}
-		for _, in := range ins {
-			p.Installs = append(p.Installs, rowOf(in))
-		}
+		p.Installs = s.installRows(st.member.TeamID, ins)
 		s.render(w, http.StatusOK, "hub", p)
 	}
 }

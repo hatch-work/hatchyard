@@ -135,6 +135,8 @@ type orderRow struct {
 	Address   string // <slug>.<domain>, when the workspace has one
 	Suspended bool
 	Named     bool // the workspace has its own address (a slug)
+	// Short tells it apart from another listed order with the same name.
+	Short string
 	// SuspendReason is shown to site admins only.
 	SuspendReason string
 }
@@ -248,15 +250,18 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	p := page{Title: "Hosting", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.orderingUnavailable(), TeamAdmin: s.canAdmin(r)}
+	var slugs []string
 	for _, o := range list {
 		s.expireOrder(r.Context(), &o)
 		p.Orders = append(p.Orders, orderRowOf(o))
+		slugs = append(slugs, o.Slug)
 	}
+	orderShortIDs(p.Orders, slugs)
 	s.render(w, http.StatusOK, "servers", p)
 }
 
 func (s *Server) orderNewPage(w http.ResponseWriter, r *http.Request) {
-	s.renderOrderNew(w, r, http.StatusOK, "", "", "", ownTeamID(stateOf(r)))
+	s.renderOrderNew(w, r, http.StatusOK, "", "", ownTeamID(stateOf(r)))
 }
 
 // ownTeamID is the signed-in account's team, or 0 when it is in no team
@@ -268,13 +273,13 @@ func ownTeamID(st *reqState) int64 {
 	return st.member.TeamID
 }
 
-func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name, slug string, teamID int64) {
+func (s *Server) renderOrderNew(w http.ResponseWriter, r *http.Request, status int, errMsg, name string, teamID int64) {
 	st := stateOf(r)
 	teams, err := s.store.AllTeams()
 	if err != nil {
 		panic(err)
 	}
-	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, Slug: slug, Domain: s.workspaceDomain(), OrderingOff: s.orderingUnavailable(), TeamAdmin: s.canAdmin(r)}
+	p := page{Teams: teams, TeamID: teamID, Title: "Order a server", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Name: name, Domain: s.workspaceDomain(), OrderingOff: s.orderingUnavailable(), TeamAdmin: s.canAdmin(r)}
 	if s.provision != nil {
 		p.Order = &orderRow{Region: s.provision.Region, Size: s.provision.Size}
 	}
@@ -314,7 +319,6 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	// Every ordered server gets its own address under this domain; with
 	// none, nothing is ordered (see below).
 	domain := s.workspaceDomain()
-	rawSlug := strings.TrimSpace(r.PostForm.Get("slug"))
 	// The team comes first: nothing is created for one that does not exist.
 	// Every later refusal draws the form with the team that was chosen.
 	teamID, err := s.orderTeam(r.PostForm.Get("team"))
@@ -325,7 +329,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if shown == 0 {
 		shown = ownTeamID(st)
 	}
-	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, rawSlug, shown) }
+	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, shown) }
 	if s.provision == nil {
 		again(http.StatusServiceUnavailable, orderingOff)
 		return
@@ -361,14 +365,6 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "That Sentry DSN can't be used, so nothing was ordered. Copy it from your Sentry project's settings (Client Keys): it starts with https:// and has no spaces or quotes. Or leave the field empty.")
 		return
 	}
-	if rawSlug == "" {
-		rawSlug = slugFromName(name)
-	}
-	slug, err := checkSlug(rawSlug)
-	if err != nil {
-		again(http.StatusBadRequest, err.Error())
-		return
-	}
 	id, err := newRowID()
 	if err != nil {
 		panic(err)
@@ -377,35 +373,57 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	userData, err := renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain})
-	if errors.Is(err, errUnsafeEmail) {
-		again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
-		return
-	}
-	if err != nil {
-		panic(err)
-	}
-	now := s.now()
-	o := Order{ID: id, TeamID: teamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
-		Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now, Slug: slug}
+	// The address is made at random, never from the name: names may repeat
+	// and stay out of DNS. A made address that is taken or held is simply
+	// made again.
+	var o Order
+	var userData string
 	var limit *errOrderLimit
-	if err := s.store.CreateOrder(o, s.orderLimits()); errors.Is(err, errSlugTaken) || errors.Is(err, errSlugHeld) {
-		again(http.StatusBadRequest, err.Error())
-		return
-	} else if errors.As(err, &limit) {
-		s.audit(st.account.ID, "order_limited", limit.which)
-		s.log.WarnContext(r.Context(), "an order was refused: the limit on "+limit.which+" is reached")
-		switch limit.which {
-		case limitAccountLive:
-			again(http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders))
-		case limitAccountPerHour:
-			again(http.StatusTooManyRequests, "You have ordered servers too many times in the last hour, so nothing was ordered. Please wait and try again later.")
-		default:
-			again(http.StatusServiceUnavailable, "We cannot take more server orders right now, so nothing was ordered. Please try again later.")
+	for try := 0; ; try++ {
+		if try == slugTries {
+			s.log.ErrorContext(r.Context(), "order: no free workspace address was found", "tries", slugTries)
+			again(http.StatusServiceUnavailable, "We couldn't make a free address for this workspace, so nothing was ordered. Please try again.")
+			return
 		}
-		return
-	} else if err != nil {
-		panic(err)
+		slug, err := s.newSlug()
+		if err != nil {
+			panic(err)
+		}
+		if slug, err = checkSlug(slug); err != nil {
+			continue
+		}
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain})
+		if errors.Is(err, errUnsafeEmail) {
+			again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
+			return
+		}
+		if err != nil {
+			panic(err)
+		}
+		now := s.now()
+		o = Order{ID: id, TeamID: teamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
+			Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now, Slug: slug}
+		err = s.store.CreateOrder(o, s.orderLimits())
+		if errors.Is(err, errSlugTaken) || errors.Is(err, errSlugHeld) {
+			continue
+		}
+		if errors.As(err, &limit) {
+			s.audit(st.account.ID, "order_limited", limit.which)
+			s.log.WarnContext(r.Context(), "an order was refused: the limit on "+limit.which+" is reached")
+			switch limit.which {
+			case limitAccountLive:
+				again(http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders))
+			case limitAccountPerHour:
+				again(http.StatusTooManyRequests, "You have ordered servers too many times in the last hour, so nothing was ordered. Please wait and try again later.")
+			default:
+				again(http.StatusServiceUnavailable, "We cannot take more server orders right now, so nothing was ordered. Please try again later.")
+			}
+			return
+		}
+		if err != nil {
+			panic(err)
+		}
+		break
 	}
 	s.audit(st.account.ID, "order_created", "order "+id)
 	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)

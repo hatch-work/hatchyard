@@ -245,6 +245,9 @@ type Server struct {
 	// public IP may register (see orderGatewayURL). Tests point it at their
 	// httptest gateways.
 	orderGatewayURL func(o *Order, ip, domain string) string
+	// slugGen, when set, makes new workspace addresses in place of
+	// randomSlug. Only tests set it.
+	slugGen func() (string, error)
 	// checkOrderGateway checks an ordered server's gateway before it is
 	// stored, connecting to ip whatever DNS says for url. Only tests replace
 	// it, for gateways at a workspace name they cannot serve.
@@ -1072,9 +1075,8 @@ type page struct {
 	// AbuseEmail is the support address the suspended banner names, if set.
 	AbuseEmail string
 	Name       string
-	// Slug and Domain are the order form's workspace address; Domain is ""
+	// Domain is the workspace domain new orders get an address under, ""
 	// when names are off.
-	Slug         string
 	Domain       string
 	GatewayURL   string
 	Bundles      []bundleRow

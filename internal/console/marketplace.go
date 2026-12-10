@@ -750,9 +750,7 @@ func (s *Server) importItem(w http.ResponseWriter, r *http.Request, it marketIte
 		sub := strings.TrimPrefix(it.InstallPath("x"), "/installs/x")
 		hub := hubInfo{Section: "marketplace", Sub: sub, Lead: "Pick the workspace to import " + it.Title() + " onto."}
 		p := page{Title: "Import " + it.Title(), Account: st.account, CSRF: st.session.CSRF, Hub: &hub, TeamAdmin: st.member.Role == RoleAdmin}
-		for _, in := range ins {
-			p.Installs = append(p.Installs, rowOf(in))
-		}
+		p.Installs = s.installRows(st.member.TeamID, ins)
 		s.render(w, http.StatusOK, "hub", p)
 	})(w, r)
 }

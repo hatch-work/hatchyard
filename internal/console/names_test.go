@@ -141,7 +141,8 @@ func (e *orderEnv) orderAcme() (int64, string, string) {
 	t := e.t
 	t.Helper()
 	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
-	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"}, "slug": {"acme"},
+	e.srv.slugGen = slugSequence("acme")
+	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"},
 		"team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
 	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
 	if rec.Code != http.StatusSeeOther || m == nil {

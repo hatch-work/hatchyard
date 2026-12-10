@@ -92,7 +92,7 @@ func TestOrderRefusedWhileNamesConfiguredButOff(t *testing.T) {
 	if body := unescape(b.do("GET", "/servers/new", nil).Body.String()); !strings.Contains(body, namesDownOrder) {
 		t.Fatalf("the form does not say ordering is held: %s", body)
 	}
-	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"}, "slug": {"acme"},
+	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"},
 		"team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(unescape(rec.Body.String()), namesDownOrder) {
 		t.Fatalf("order: %d %s", rec.Code, rec.Body.String())
@@ -177,9 +177,11 @@ func TestDeleteKeepsServerWhenDomainChanged(t *testing.T) {
 	}
 }
 
-// orderAgain orders a workspace named Acme at acme from b for team.
-func orderAgain(b *browser, team int64) *http.Response {
-	b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"}, "slug": {"acme"}, "team": {strconv.FormatInt(team, 10)}})
+// orderAgain orders a workspace named Acme from b for team, offering the
+// address acme first and then another.
+func orderAgain(e *orderEnv, b *browser, team int64) *http.Response {
+	e.srv.slugGen = slugSequence("acme", "bcde2345")
+	b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Acme"}, "team": {strconv.FormatInt(team, 10)}})
 	return b.last.Result()
 }
 
@@ -202,13 +204,19 @@ func TestFailedOrderFreesItsName(t *testing.T) {
 			if rec := b.do("POST", "/admin/servers/"+id+"/delete", url.Values{"csrf": {b.csrf("/admin/servers/" + id + "/delete")}, "confirm": {"Acme"}}); rec.Code != http.StatusSeeOther {
 				t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 			}
-			res := orderAgain(b, teamOf(t, e.testEnv, acct))
-			held := strings.Contains(b.last.Body.String(), "That name was used recently and can&#39;t be reused for 30 days.")
-			if named && (res.StatusCode != http.StatusBadRequest || !held) {
-				t.Fatalf("a named workspace's address was free again: %d", res.StatusCode)
+			res := orderAgain(e, b, teamOf(t, e.testEnv, acct))
+			m := orderLink.FindStringSubmatch(res.Header.Get("Location"))
+			if res.StatusCode != http.StatusSeeOther || m == nil {
+				t.Fatalf("order again: %d %s", res.StatusCode, b.last.Body.String())
 			}
-			if !named && res.StatusCode != http.StatusSeeOther {
-				t.Fatalf("a never-named address was held: %d %s", res.StatusCode, b.last.Body.String())
+			// A held address is skipped for a new one; a free one is used.
+			want := "acme"
+			if named {
+				want = "bcde2345"
+			}
+			var got string
+			if err := e.store.db.QueryRow(`SELECT slug FROM orders WHERE id = ?`, m[1]).Scan(&got); err != nil || got != want {
+				t.Fatalf("named=%v: the new order got %q (%v), want %q", named, got, err, want)
 			}
 		})
 	}

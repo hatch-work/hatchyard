@@ -61,6 +61,9 @@ type installRow struct {
 	BaseDomain string
 	URL        string // site admins only, and never one made from the IP
 	Install    string // site admins only: the gateway's install id
+	// Short tells it apart from another of the team's workspaces with the
+	// same name; empty when no other shares it (see shortids.go).
+	Short string
 }
 
 type bundleRow struct {

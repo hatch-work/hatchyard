@@ -3,7 +3,7 @@
   <h2>Pick a workspace</h2>
   <ul class="stack-list">
     {{range .Installs}}<li><a class="stack-item" href="/installs/{{.ID}}{{$.Hub.Sub}}">
-      <span class="stack-item-main"><strong>{{.Name}}</strong>{{if .Domain}}<span>{{.Domain}}</span>{{end}}</span>
+      <span class="stack-item-main"><strong>{{.Name}}{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</strong>{{if .Domain}}<span>{{.Domain}}</span>{{end}}</span>
       <span class="btn btn-secondary">Open</span>
     </a></li>
     {{end}}

@@ -49,7 +49,7 @@
   <div class="card-head"><div><h2 id="h-stacks">Workspaces</h2><p class="card-sub">Every workspace on this page. You can open the ones you added.</p></div></div>
   <ul class="stack-list">
     {{range .Stacks}}<li>{{if .Link}}<a class="stack-item" href="{{.Link}}">{{else}}<div class="stack-item">{{end}}
-      <span class="stack-item-main"><strong>{{.Name}}</strong><span>{{if .Domain}}{{.Domain}} · {{end}}{{.Read}}</span></span>
+      <span class="stack-item-main"><strong>{{.Name}}{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</strong><span>{{if .Domain}}{{.Domain}} · {{end}}{{.Read}}</span></span>
     {{if .Link}}</a>{{else}}</div>{{end}}
     {{if .Tools}}<p class="hint">Open {{range $i, $t := .Tools}}{{if $i}} · {{end}}<a href="{{$t.URL}}" rel="noreferrer">{{$t.Title}}</a>{{end}}</p>{{end}}</li>
     {{end}}

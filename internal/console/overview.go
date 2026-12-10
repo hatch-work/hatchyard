@@ -74,6 +74,8 @@ type ovActivity struct {
 
 type ovStack struct {
 	Name, Domain, Link, Read string
+	// Short tells it apart from another workspace with the same name.
+	Short string
 	// Tools are links to the platform tools the stack's data shows it has.
 	Tools []ovToolLink
 }
@@ -164,11 +166,12 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	var activity []ovActivity
 	byRowID, byGatewayID := map[string]string{}, map[string]string{}
 	stackRepo := func(name string) bool { return v.Repo == "" || name == v.Repo }
+	short := s.shortIDs(st.member.TeamID, ins)
 	for _, sr := range reads {
 		byRowID[sr.In.ID], byGatewayID[sr.In.InstallID] = sr.In.Name, sr.In.Name
 		row := rowOf(sr.In)
 		// Every stack listed is the team's, so every member may open it.
-		stk := ovStack{Name: row.Name, Domain: row.Domain, Link: "/installs/" + sr.In.ID}
+		stk := ovStack{Name: row.Name, Domain: row.Domain, Link: "/installs/" + sr.In.ID, Short: short[sr.In.ID]}
 		switch {
 		// A workspace the console cannot reach is ours to fix: it shows
 		// no status of its own, only when its data is from; site admins

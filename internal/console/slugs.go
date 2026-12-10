@@ -1,7 +1,9 @@
 package console
 
 import (
+	"crypto/rand"
 	"errors"
+	"math/big"
 	"regexp"
 	"strings"
 )
@@ -22,7 +24,6 @@ const reservedSlugs = "www api app admin console docs status mail smtp mx ns1 ns
 var (
 	reserved  = map[string]bool{}
 	slugShape = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}[a-z0-9]$`)
-	notSlug   = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
 func init() {
@@ -44,23 +45,44 @@ func checkSlug(raw string) (string, error) {
 	return s, nil
 }
 
-// slugFromName makes a valid address from a workspace's name, or returns ""
-// when nothing valid can be made.
-func slugFromName(name string) string {
-	s := strings.Trim(notSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
-	if s == "" {
-		return ""
+// slugLetters and slugDigits are what a made address is built from: no
+// 0/o, 1/l or i, so it reads back without mistakes.
+const (
+	slugLetters = "abcdefghjkmnpqrstuvwxyz"
+	slugDigits  = "23456789"
+	slugLen     = 8
+	// slugTries is how many made addresses an order tries before it gives up.
+	slugTries = 5
+)
+
+// randomSlug makes a new workspace address: a letter, then seven letters
+// and digits, all from crypto/rand. It never comes from the workspace's
+// name, so two workspaces may share a name and no name reaches DNS.
+func randomSlug() (string, error) {
+	rest := slugLetters + slugDigits
+	for {
+		b := make([]byte, slugLen)
+		for i := range b {
+			set := rest
+			if i == 0 {
+				set = slugLetters
+			}
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(set))))
+			if err != nil {
+				return "", err
+			}
+			b[i] = set[n.Int64()]
+		}
+		if s, err := checkSlug(string(b)); err == nil {
+			return s, nil
+		}
 	}
-	if s[0] >= '0' && s[0] <= '9' {
-		s = "ws-" + s
+}
+
+// newSlug is the address for a new order: s.slugGen in tests, else random.
+func (s *Server) newSlug() (string, error) {
+	if s.slugGen != nil {
+		return s.slugGen()
 	}
-	cut := func(s string, n int) string { return strings.TrimRight(s[:min(len(s), n)], "-") }
-	s = cut(s, 32)
-	if reserved[s] {
-		s = cut(s, 29) + "-ws"
-	}
-	if got, err := checkSlug(s); err == nil {
-		return got
-	}
-	return ""
+	return randomSlug()
 }

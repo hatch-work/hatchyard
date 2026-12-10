@@ -22,10 +22,10 @@
 <aside class="sidebar" aria-label="Main">
   <div class="sidebar-top">{{template "wordmark"}}</div>
   {{if .Nav.Member}}<details class="switcher">
-    <summary><span class="switcher-text"><span class="switcher-label">Workspace</span><span class="switcher-name">{{if .Install}}{{.Install.Name}}{{else}}All workspaces{{end}}</span></span>{{template "icon" "chevrons"}}</summary>
+    <summary><span class="switcher-text"><span class="switcher-label">Workspace</span><span class="switcher-name">{{if .Install}}{{.Install.Name}}{{with .Nav.StackShort}} <span class="short-id">{{.}}</span>{{end}}{{else}}All workspaces{{end}}</span></span>{{template "icon" "chevrons"}}</summary>
     <ul class="switcher-list">
       <li><a href="/"{{if eq .Nav.Section "overview"}}{{if not .Install}} aria-current="true"{{end}}{{end}}>All workspaces</a></li>
-      {{range .Nav.Switch}}<li><a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}</a></li>
+      {{range .Nav.Switch}}<li><a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</a></li>
       {{else}}<li class="switcher-empty">No workspace of your own yet</li>
       {{end}}</ul>
   </details>{{end}}

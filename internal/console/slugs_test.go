@@ -4,6 +4,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,24 +55,49 @@ func TestCheckSlug(t *testing.T) {
 	}
 }
 
-func TestSlugFromName(t *testing.T) {
-	for in, want := range map[string]string{
-		"Acme Corp!": "acme-corp",
-		"42 Labs":    "ws-42-labs",
-		"!!":         "",
-		"Admin":      "admin-ws",
-		"ab":         "",
-	} {
-		if got := slugFromName(in); got != want {
-			t.Errorf("slugFromName(%q) = %q, want %q", in, got, want)
+// slugSequence makes the given addresses in turn, then random ones, for a
+// Server's slugGen.
+func slugSequence(slugs ...string) func() (string, error) {
+	var mu sync.Mutex
+	return func() (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(slugs) == 0 {
+			return randomSlug()
 		}
+		next := slugs[0]
+		slugs = slugs[1:]
+		return next, nil
 	}
-	got := slugFromName(strings.Repeat("word ", 12))
-	if len(got) < 3 || len(got) > 32 || strings.HasSuffix(got, "-") {
-		t.Errorf("long name gave %q", got)
+}
+
+var madeSlug = regexp.MustCompile(`^[abcdefghjkmnpqrstuvwxyz][abcdefghjkmnpqrstuvwxyz23456789]{7}$`)
+
+// A made address is 8 characters, a letter first, from the alphabet with
+// no 0/o, 1/l or i, valid, never reserved, and different each time.
+func TestRandomSlugShape(t *testing.T) {
+	seen := map[string]bool{}
+	firsts := map[byte]bool{}
+	for i := 0; i < 5000; i++ {
+		got, err := randomSlug()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !madeSlug.MatchString(got) {
+			t.Fatalf("made address %q has the wrong shape", got)
+		}
+		if c, err := checkSlug(got); err != nil || c != got || reserved[got] {
+			t.Fatalf("made address %q does not pass checkSlug: %v", got, err)
+		}
+		if seen[got] {
+			t.Fatalf("made address %q twice", got)
+		}
+		seen[got] = true
+		firsts[got[0]] = true
 	}
-	if _, err := checkSlug(got); err != nil {
-		t.Errorf("long name suggestion %q is not valid: %v", got, err)
+	// Every letter turns up first, so the choice is not stuck.
+	if len(firsts) != len(slugLetters) {
+		t.Fatalf("only %d of %d letters came first", len(firsts), len(slugLetters))
 	}
 }
 
@@ -150,10 +176,12 @@ func TestOrderFormShowsAddress(t *testing.T) {
 	withNames(e)
 	b, _ := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
 	body := b.do("GET", "/servers/new", nil).Body.String()
-	for _, want := range []string{`name="slug"`, ".example.com", "Workspace address", "Leave it empty to use one made from the name."} {
-		if !strings.Contains(body, want) {
-			t.Errorf("order form lacks %q", want)
-		}
+	want := "Your workspace gets its own private address, like <code>yard.k7mq2xvp.example.com</code>. You can add your own domain later."
+	if !strings.Contains(body, want) {
+		t.Errorf("order form lacks %q", want)
+	}
+	if strings.Contains(body, `name="slug"`) || strings.Contains(body, "Workspace address") {
+		t.Error("the order form still asks for an address")
 	}
 }
 
@@ -171,7 +199,7 @@ func TestOrderRefusedWithoutNames(t *testing.T) {
 	if list := b.do("GET", "/servers", nil).Body.String(); strings.Contains(list, `href="/servers/new"`) {
 		t.Fatal("the servers page still offers ordering")
 	}
-	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Plain"}, "slug": {"acme"},
+	rec := b.do("POST", "/servers", url.Values{"csrf": {tok}, "name": {"Plain"},
 		"team": {strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)}})
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), html.EscapeString(namesUnsetOrdering)) {
 		t.Fatalf("order without names: %d %s", rec.Code, rec.Body.String())
@@ -185,58 +213,102 @@ func TestOrderRefusedWithoutNames(t *testing.T) {
 	}
 }
 
-func TestOrderCreateWithNamesStoresAndShowsSlug(t *testing.T) {
+// orderNamed orders a workspace called name for team from b, with any
+// extra form values, and returns the status and the order id.
+func orderNamed(b *browser, team, name string, extra url.Values) (int, string) {
+	v := url.Values{"csrf": {b.csrf("/servers/new")}, "name": {name}, "team": {team}}
+	for k, vs := range extra {
+		v[k] = vs
+	}
+	rec := b.do("POST", "/servers", v)
+	m := orderLink.FindStringSubmatch(rec.Header().Get("Location"))
+	if m == nil {
+		return rec.Code, ""
+	}
+	return rec.Code, m[1]
+}
+
+// Two orders with the same name both go through, each at its own made
+// address; the name never becomes the address.
+func TestOrderSameNameTwiceGetsTwoAddresses(t *testing.T) {
 	e := newOrderEnv(t)
 	withNames(e)
 	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
 	team := strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)
-	order := func(name, slug string) (int, string) {
-		rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {name}, "slug": {slug}, "team": {team}})
-		return rec.Code, rec.Header().Get("Location")
+	var slugs []string
+	for i := 0; i < 2; i++ {
+		code, id := orderNamed(b, team, "Acme", nil)
+		if code != http.StatusSeeOther || id == "" {
+			t.Fatalf("order %d: %d", i, code)
+		}
+		o := e.order(acct, id)
+		if !madeSlug.MatchString(o.Slug) || o.Name != "Acme" {
+			t.Fatalf("order %d: name %q, address %q", i, o.Name, o.Slug)
+		}
+		if body := b.do("GET", "/servers/"+id, nil).Body.String(); !strings.Contains(body, o.Slug+".example.com") {
+			t.Fatalf("order page lacks the address %s.example.com", o.Slug)
+		}
+		slugs = append(slugs, o.Slug)
 	}
-	code, loc := order("Acme Corp!", "")
-	m := orderLink.FindStringSubmatch(loc)
-	if code != http.StatusSeeOther || m == nil {
-		t.Fatalf("order: %d %q", code, loc)
+	if slugs[0] == slugs[1] {
+		t.Fatalf("both orders got %q", slugs[0])
 	}
-	if o := e.order(acct, m[1]); o.Slug != "acme-corp" {
-		t.Fatalf("slug %q", o.Slug)
-	}
-	if body := b.do("GET", loc, nil).Body.String(); !strings.Contains(body, "acme-corp.example.com") {
-		t.Fatalf("order page lacks the address: %s", body)
-	}
-	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Other"}, "slug": {"acme-corp"}, "team": {team}})
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "That name is taken. Pick another.") {
-		t.Fatalf("taken: %d %s", rec.Code, rec.Body.String())
-	}
-	if rec = b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"!!"}, "team": {team}}); rec.Code != http.StatusBadRequest ||
-		!strings.Contains(rec.Body.String(), "Use 3 to 32 lowercase letters") {
-		t.Fatalf("no suggestion: %d %s", rec.Code, rec.Body.String())
-	}
-	if n := e.do.createdCount(); n != 1 {
+	if n := e.do.createdCount(); n != 2 {
 		t.Fatalf("%d droplets", n)
+	}
+	// The list tells them apart by their addresses.
+	list := b.do("GET", "/servers", nil).Body.String()
+	for _, sl := range slugs {
+		if !strings.Contains(list, `<span class="short-id">`+sl+`</span>`) {
+			t.Errorf("the servers list does not show %q beside the name", sl)
+		}
 	}
 }
 
-func TestOrderCreateBadSlugCreatesNoDroplet(t *testing.T) {
+// An address sent with the form is ignored: the order gets a made one.
+func TestOrderFormSlugIgnored(t *testing.T) {
 	e := newOrderEnv(t)
 	withNames(e)
 	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
-	custTeam := teamOf(t, e.testEnv, e.addAccount("customer@example.test", "a long test password", false))
-	own := teamOf(t, e.testEnv, acct)
-	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Fine"}, "slug": {"admin"}, "team": {strconv.FormatInt(custTeam, 10)}})
-	body := rec.Body.String()
-	// The same status the other order-form errors use.
-	if rec.Code != http.StatusBadRequest || !strings.Contains(body, errSlugReserved.Error()) {
-		t.Fatalf("%d %s", rec.Code, body)
+	team := strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)
+	for _, sent := range []string{"acme", "admin", "!!"} {
+		code, id := orderNamed(b, team, "Fine", url.Values{"slug": {sent}})
+		if code != http.StatusSeeOther || id == "" {
+			t.Fatalf("slug %q: %d", sent, code)
+		}
+		if o := e.order(acct, id); o.Slug == sent || !madeSlug.MatchString(o.Slug) {
+			t.Fatalf("slug %q: the order got %q", sent, o.Slug)
+		}
 	}
-	if n := e.do.createdCount(); n != 0 {
-		t.Fatalf("%d droplets created", n)
+}
+
+// A made address that is taken or held is made again; after five that
+// are not free, nothing is ordered and the form says so plainly.
+func TestOrderRetriesTakenAddress(t *testing.T) {
+	e := newOrderEnv(t)
+	withNames(e)
+	b, acct := e.signedInSiteAdmin("ops@example.test", "192.0.2.70")
+	team := strconv.FormatInt(teamOf(t, e.testEnv, acct), 10)
+	e.srv.slugGen = slugSequence("abcd2345")
+	if code, _ := orderNamed(b, team, "First", nil); code != http.StatusSeeOther {
+		t.Fatalf("first: %d", code)
 	}
-	if !strings.Contains(body, `value="`+strconv.FormatInt(custTeam, 10)+`" selected`) || strings.Contains(body, `value="`+strconv.FormatInt(own, 10)+`" selected`) {
-		t.Fatal("the chosen team is not kept")
+	e.srv.slugGen = slugSequence("abcd2345", "abcd2345", "wxyz6789")
+	code, id := orderNamed(b, team, "Second", nil)
+	if code != http.StatusSeeOther || e.order(acct, id).Slug != "wxyz6789" {
+		t.Fatalf("second: %d %q", code, id)
 	}
-	if !strings.Contains(body, `value="admin"`) {
-		t.Fatal("the typed address is not kept")
+	calls := 0
+	e.srv.slugGen = func() (string, error) { calls++; return "abcd2345", nil }
+	rec := b.do("POST", "/servers", url.Values{"csrf": {b.csrf("/servers/new")}, "name": {"Third"}, "team": {team}})
+	body := strings.ReplaceAll(rec.Body.String(), "&#39;", "'")
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(body, "We couldn't make a free address for this workspace, so nothing was ordered. Please try again.") {
+		t.Fatalf("third: %d %s", rec.Code, body)
+	}
+	if calls != slugTries {
+		t.Fatalf("%d addresses tried, want %d", calls, slugTries)
+	}
+	if n := e.do.createdCount(); n != 2 {
+		t.Fatalf("%d droplets", n)
 	}
 }

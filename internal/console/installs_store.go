@@ -272,3 +272,24 @@ func (s *Store) AllInstalls() ([]adminInstall, error) {
 	}
 	return out, rows.Err()
 }
+
+// InstallSlugs is the address (slug) of each of the team's installs that
+// came from an order with one, by install row id.
+func (s *Store) InstallSlugs(teamID int64) (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT install_row, slug FROM orders
+		WHERE team_id = ? AND install_row IS NOT NULL AND slug <> '' AND state <> ?
+		ORDER BY created_at`, teamID, orderDeleted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, slug string
+		if err := rows.Scan(&id, &slug); err != nil {
+			return nil, err
+		}
+		out[id] = slug
+	}
+	return out, rows.Err()
+}

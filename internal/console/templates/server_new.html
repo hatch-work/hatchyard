@@ -9,14 +9,10 @@
   <div class="field">
     <label for="server-name">Name</label>
     <input id="server-name" name="name" value="{{.Name}}" maxlength="100" required>
-    <p class="help">What your team calls this server, such as Production.</p>
+    <p class="help">What your team calls this server, such as Production.</p>{{if .Domain}}
+    <p class="help">Your workspace gets its own private address, like <code>yard.k7mq2xvp.{{.Domain}}</code>. You can add your own domain later.</p>{{end}}
   </div>
-  {{if .Domain}}<div class="field">
-    <label for="server-slug">Workspace address</label>
-    <input id="server-slug" name="slug" value="{{.Slug}}" maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="none">.{{.Domain}}
-    <p class="help">Its sites will live under <code>&lt;slug&gt;.{{.Domain}}</code>, for example <code>yard.&lt;slug&gt;.{{.Domain}}</code>. Leave it empty to use one made from the name.</p>
-  </div>
-  {{end}}<div class="field">
+  <div class="field">
     <label for="server-team">Workspace for team</label>
     <select id="server-team" name="team" required>{{$sel := .TeamID}}{{range .Teams}}
       <option value="{{.ID}}"{{if eq .ID $sel}} selected{{end}}>{{.Name}}</option>{{end}}

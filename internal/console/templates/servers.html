@@ -4,7 +4,7 @@
 <section class="card">
   {{if .Orders}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>State</th><th>Ordered</th></tr>
-    {{range .Orders}}<tr><td><a href="/servers/{{.ID}}"><strong>{{.Name}}</strong></a></td><td><span class="pill pill-{{tone .State}}">{{.Status}}</span></td><td>{{.Created}}</td></tr>
+    {{range .Orders}}<tr><td><a href="/servers/{{.ID}}"><strong>{{.Name}}</strong>{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</a></td><td><span class="pill pill-{{tone .State}}">{{.Status}}</span></td><td>{{.Created}}</td></tr>
     {{end}}
   </table></div>{{else}}<div class="empty">
     <p>You have not ordered a server yet.</p>
