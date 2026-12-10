@@ -509,8 +509,10 @@ func (in *Installer) policyValue(path string) (string, error) {
 		return strconv.Itoa(p.Audit.RetainDays), nil
 	case "limits.calls_per_minute":
 		return strconv.Itoa(p.Limits.CallsPerMinute), nil
+	case "apps.max_size":
+		return p.MaxSize(), nil
 	}
-	return "", fmt.Errorf("there is no policy setting %q; use scans.block_on, audit.retain_days or limits.calls_per_minute", path)
+	return "", fmt.Errorf("there is no policy setting %q; use scans.block_on, audit.retain_days, limits.calls_per_minute or apps.max_size", path)
 }
 
 // generateSecret returns n characters from secretAlphabet, drawn from

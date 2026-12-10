@@ -67,6 +67,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	maxApps := fs.Int("max-apps", 0, fmt.Sprintf("the most apps the workspace holds, a ceiling only against runaway installs (or HATCHYARD_MAX_APPS; default %d)", gateway.DefaultMaxApps))
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
+	maxSize := fs.String("max-size", "", "the biggest size an app may be given: small, medium or large (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -107,6 +108,12 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *perMinute == 0 {
 		*perMinute = policy.Limits.CallsPerMinute
 	}
+	if *maxSize == "" {
+		*maxSize = policy.MaxSize()
+	}
+	if err := config.ValidateMaxSize(*maxSize); err != nil {
+		return fail(io, fmt.Errorf("--max-size %v", err))
+	}
 	if *keyFile == "" {
 		return fail(io, errors.New("the gateway needs its master key: pass --master-key-file or set HATCHYARD_MASTER_KEY_FILE"))
 	}
@@ -129,7 +136,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
 		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {
@@ -189,6 +196,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		g.SetHostsInUse(kx.IngressHosts)
 		// A new app is recorded only when the server has room for it.
 		g.SetRoomCluster(kube.Room{E: kx})
+		// What an app uses now, for the operator's tracking.
+		g.SetAppUsage(kube.Usage{E: kx})
 		// An app's own log, for its page in the console.
 		g.SetAppLogs(kube.AppLogs{E: kx})
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {

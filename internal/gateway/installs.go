@@ -157,7 +157,7 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 	case "backup":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
 	case "policy":
-		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.State, extra)
+		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"max_size":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyMaxSize], r.State, extra)
 	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
@@ -477,7 +477,7 @@ func (g *Gateway) logInstallFailure(ctx context.Context, r InstallRequest) {
 	case "backup":
 		attrs = append(attrs, "item", r.Set["item"])
 	case "policy":
-		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays])
+		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays], "max_size", r.Set[PolicyMaxSize])
 	default:
 		attrs = append(attrs, "building_block", r.Bundle)
 	}
@@ -516,7 +516,9 @@ func writeQueueError(w http.ResponseWriter, err error) {
 }
 
 func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"id": g.installID})
+	// max_size is the biggest size an app may be given here, for the
+	// console to offer no bigger one.
+	writeJSON(w, http.StatusOK, map[string]string{"id": g.installID, "max_size": g.MaxSize()})
 }
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {

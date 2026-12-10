@@ -102,6 +102,7 @@ func runUp(args []string, io IO) int {
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	allowUntestedOS := fs.Bool("allow-untested-os", false, "install on a system other than Ubuntu 22.04 or 24.04, which Hatchyard is not tested on")
 	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d (default %d); saved as audit.retain_days in policy.yaml", config.MaxRetainDays, gateway.DefaultRetainDays))
+	maxSize := fs.String("max-size", "", "the biggest size an app may be given on this server: small, medium or large (default large); saved as apps.max_size in policy.yaml")
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
@@ -184,9 +185,18 @@ func runUp(args []string, io IO) int {
 			return fail2(io, "--retain-days "+err.Error())
 		}
 	}
+	maxSizeSet := flagGiven(fs, "max-size")
+	if maxSizeSet {
+		if err := config.ValidateMaxSize(*maxSize); err != nil {
+			return fail2(io, "--max-size "+err.Error())
+		}
+	}
 	defaultPolicy := config.DefaultPolicy(*email)
 	if retainSet {
 		defaultPolicy.Audit.RetainDays = *retain
+	}
+	if maxSizeSet {
+		defaultPolicy.Apps.MaxSize = *maxSize
 	}
 	policy, err := yaml.Marshal(defaultPolicy)
 	if err != nil {
@@ -214,6 +224,9 @@ func runUp(args []string, io IO) int {
 	if err == nil {
 		if retainSet {
 			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To change how long tool call records are kept, run: hatchyard upgrade --retain-days %d", *retain))
+		}
+		if maxSizeSet {
+			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To change the biggest size an app may have, run: hatchyard upgrade --max-size %s", *maxSize))
 		}
 		if in.IPMode() {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)

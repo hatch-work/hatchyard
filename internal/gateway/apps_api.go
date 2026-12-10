@@ -23,6 +23,9 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}/logs", g.apiAppLogs)
 	mux.HandleFunc("GET /api/apps/{id}/logs/stream", g.apiAppLogStream)
 	mux.HandleFunc("GET /api/apps/{id}/traffic", g.apiAppTraffic)
+	// The app's size, limits, reserved and used CPU and memory, for the
+	// operator's own tracking (resources.go). Operator keys only.
+	mux.HandleFunc("GET /api/apps/{id}/resources", g.apiAppResources)
 	// Sleeping apps (sleep.go): the app's own sleep, and starting one now.
 	// Nothing a person does needs either: a visit wakes an app by itself.
 	mux.HandleFunc("PATCH /api/apps/{id}", g.apiPatchApp)

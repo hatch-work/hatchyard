@@ -517,6 +517,64 @@ its setup signs in with the first admin password, which is deleted once ArgoCD
 is installed, so `hatchyard upgrade argocd --rotate` says so and changes
 nothing.
 
+## App sizes
+
+Each app runs at a size: small, medium or large. The size sets how much CPU
+and memory the app may use. By default a server allows every size. To allow
+only smaller ones, set the biggest size when you install:
+
+```sh
+sudo hatchyard up --domain example.com --email you@example.com --max-size small
+```
+
+or later:
+
+```sh
+sudo hatchyard upgrade --max-size small
+```
+
+This saves `apps.max_size` in `policy.yaml` and restarts the gateway with it.
+From then on the gateway refuses a bigger size wherever one is picked: a new
+app in the console or through the API, `apps.install` from an AI, an app stack,
+a template, and the parts an app starts for itself. The refusal says, for
+example: "This server allows apps up to size small. A bigger size needs a
+server that allows it." An app installed with no size gets small.
+
+Apps that already run at a bigger size keep running and can still be upgraded
+at their size. Only new apps, bigger sizes, and installing again an app that
+was removed are refused. To allow every size again, run
+`sudo hatchyard upgrade --max-size large`.
+
+A console changes it with a policy request in the install queue (operator key;
+the gateway client's `QueueMaxSize`, or `QueuePolicy` for both settings):
+
+```json
+{ "kind": "policy", "action": "set", "set": { "max_size": "small" }, "requested_by": "console:billing" }
+```
+
+`set` may hold `max_size` (small, medium or large), `retain_days`, or both,
+and nothing else. The gateway tells the console the current biggest size in
+`GET /api/install`, as `max_size`.
+
+For your own tracking, an operator key reads what one app is given and uses:
+
+```sh
+curl -H "Authorization: Bearer $(sudo cat /etc/hatchyard/operator.key)"   https://hatchyard.example.com/api/apps/<app id>/resources
+```
+
+```json
+{ "app": "<app id>", "name": "blog", "size": "small",
+  "limit": { "cpu_millicores": 250, "memory_bytes": 268435456 },
+  "reserved": { "cpu_millicores": 25, "memory_bytes": 134217728 },
+  "used": { "cpu_millicores": 4, "memory_bytes": 98566144 } }
+```
+
+`limit` is the most the app may use, `reserved` what the server holds for it,
+both with the parts it started for itself (a shared database is the server's,
+not the app's). `used` is what the app uses now, read from the cluster's
+metrics; it is `null` when those cannot be read. Observer keys and AI keys
+cannot read it.
+
 ## Remove a tool
 
 ```sh
@@ -738,7 +796,8 @@ run the same command again. It will not make a second operator key.
 ## Where things live
 
 - `/etc/hatchyard/hatchyard.yaml`: what you installed (domain, tools, versions).
-- `/etc/hatchyard/policy.yaml`: the policy for scans (whether findings block or warn).
+- `/etc/hatchyard/policy.yaml`: the policy for scans (whether findings block or
+  warn), how long tool call records are kept, and the biggest app size.
 - `/etc/hatchyard/operator.key`: your operator key. Root only.
 - The DNS token file, only with [wildcard certificates](#wildcard-certificates-dns-01):
   wherever you put it, such as `/etc/hatchyard/dns-token`. Root only.
@@ -775,7 +834,7 @@ under the same lock as your own hatchyard commands. Each request has a kind:
 | `recipe` | `add`, `upgrade`, `publish`, `remove` | deploys, upgrades, publishes or removes an app |
 | `template` | `add`, `remove` | prepares or removes a template install's namespace and parts |
 | `backup` | `now`, `restore` | backs up now, or puts a snapshot back |
-| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "7"}`, 1 to 3650), as `hatchyard upgrade --retain-days` does, and restarts the gateway; see [Connect your AI](connect-your-ai.md) |
+| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "7"}`, 1 to 3650), the biggest size an app may have (`set: {max_size: "small"}`), or both, as `hatchyard upgrade --retain-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md) |
 
 To run a console yourself, see [The Hatchyard console](console.md).
 

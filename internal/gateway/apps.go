@@ -166,10 +166,14 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 		return App{}, err
 	}
 	if in.Size == "" {
-		in.Size = "small"
+		// The default, never above the server's biggest size.
+		in.Size = g.capSize("small")
 	}
 	if err := recipes.CheckInputs(r, in.Size, in.Config); err != nil {
 		return App{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	if !g.sizeAllowed(in.Size) {
+		return App{}, g.sizeRefusal()
 	}
 	digest, err := recipes.Digest(g.recipeFS, r.Name)
 	if err != nil {
@@ -212,6 +216,10 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 		return App{}, fmt.Errorf("the app's address could not be chosen: %w", err)
 	}
 	deps := g.decideDependencies(r)
+	// The app's own instances of what it requires have sizes too.
+	if err := g.checkAppSize(r, in.Size, deps); err != nil {
+		return App{}, err
+	}
 	if err := g.checkRoom(room, in.Name, []roomPart{{recipe: r, size: in.Size, deps: deps}}, existing); err != nil {
 		return App{}, err
 	}
@@ -787,6 +795,11 @@ func (g *Gateway) queueRecipe(in InstallInput, r *InstallRequest) error {
 	if in.Action != "remove" {
 		if a.State == "removing" {
 			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		if in.Action == "add" {
+			if err := g.checkReinstallSize(a); err != nil {
+				return err
+			}
 		}
 		missing, err := g.missingCredentials(a)
 		if err != nil {

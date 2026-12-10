@@ -191,6 +191,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			// The health check reads the nodes' conditions (memory and
 			// disk pressure, Ready): read only.
 			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list"}},
+			// What an app uses now, for the operator's tracking
+			// (GET /api/apps/{id}/resources): read only.
+			{APIGroups: []string{"metrics.k8s.io"}, Resources: []string{"pods"}, Verbs: []string{"get", "list"}},
 		},
 	}
 

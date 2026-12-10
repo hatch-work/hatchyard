@@ -261,3 +261,81 @@ func TestAgentPolicyLockBusy(t *testing.T) {
 		t.Fatal("the gateway was touched")
 	}
 }
+
+// max_size is saved as apps.max_size, alone or with retain_days, and the
+// gateway restarts with it; the message says what changed.
+func TestAgentPolicySetsMaxSize(t *testing.T) {
+	h := policyHarness(t, hostedPolicy)
+	h.q.pending = []gateway.InstallRequest{policyRequest("p1", map[string]string{"max_size": "small", "retain_days": "7"})}
+	h.q.wantFinals = 1
+	code, out, errOut := h.run(t)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	finals := h.q.finalUpdates()
+	want := "Tool call records are now kept 7 days; records older than 7 days will be deleted. Apps may now be up to size small; apps already bigger keep running at their size."
+	if len(finals) != 1 || finals[0].State != "done" || finals[0].Message != want {
+		t.Fatalf("finals %+v", finals)
+	}
+	saved, _ := os.ReadFile(filepath.Join(h.dir, "policy.yaml"))
+	pol, err := config.ParsePolicy(saved)
+	if err != nil || pol.Apps.MaxSize != "small" || pol.Audit.RetainDays != 7 || !strings.Contains(string(saved), "# hosted plan") {
+		t.Fatalf("saved %q: %+v, %v", saved, pol, err)
+	}
+	if h.f.ensureCalls != 1 || string(h.f.gatewayOpts.Policy) != string(saved) {
+		t.Fatalf("gateway applied %d times", h.f.ensureCalls)
+	}
+	if !strings.Contains(out, "Saved apps.max_size: small") {
+		t.Fatalf("stdout %q", out)
+	}
+}
+
+// Raising max_size says so; the same size, or large on a policy without
+// one, changes nothing and restarts nothing.
+func TestAgentPolicyMaxSizeRaiseAndNoOp(t *testing.T) {
+	h := policyHarness(t, hostedPolicy+"apps:\n    max_size: small\n")
+	h.q.pending = []gateway.InstallRequest{policyRequest("p1", map[string]string{"max_size": "large"})}
+	h.q.wantFinals = 1
+	if code, _, errOut := h.run(t); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, errOut)
+	}
+	finals := h.q.finalUpdates()
+	if len(finals) != 1 || finals[0].Message != "Apps may now be up to size large instead of small." || h.f.ensureCalls != 1 {
+		t.Fatalf("finals %+v, %d applies", finals, h.f.ensureCalls)
+	}
+
+	for _, policy := range []string{hostedPolicy, hostedPolicy + "apps:\n    max_size: large\n"} {
+		h := policyHarness(t, policy)
+		h.q.pending = []gateway.InstallRequest{policyRequest("p1", map[string]string{"max_size": "large", "retain_days": "90"})}
+		h.q.wantFinals = 1
+		if code, _, errOut := h.run(t); code != 0 {
+			t.Fatalf("exit %d; stderr %q", code, errOut)
+		}
+		finals := h.q.finalUpdates()
+		if len(finals) != 1 || finals[0].Message != "Already 90 days and apps up to size large; nothing changed." {
+			t.Fatalf("finals %+v", finals)
+		}
+		if h.f.ensureCalls != 0 || h.f.connected {
+			t.Fatal("the gateway was touched")
+		}
+		if saved, _ := os.ReadFile(filepath.Join(h.dir, "policy.yaml")); string(saved) != policy {
+			t.Fatalf("policy rewritten: %q", saved)
+		}
+	}
+}
+
+// A bad max_size is refused without touching the policy or the gateway.
+func TestAgentPolicyMaxSizeRefused(t *testing.T) {
+	for _, set := range []map[string]string{{"max_size": "huge"}, {"max_size": ""}, {"max_size": "small", "retain_days": "0"}, {}} {
+		h := policyHarness(t, hostedPolicy)
+		h.q.pending = []gateway.InstallRequest{policyRequest("p1", set)}
+		h.q.wantFinals = 1
+		assertRefused(t, h, "Nothing was run.")
+		if h.f.ensureCalls != 0 || h.f.connected {
+			t.Fatalf("%v: a refused request touched the gateway", set)
+		}
+		if saved, _ := os.ReadFile(filepath.Join(h.dir, "policy.yaml")); string(saved) != hostedPolicy {
+			t.Fatalf("%v: policy rewritten: %q", set, saved)
+		}
+	}
+}

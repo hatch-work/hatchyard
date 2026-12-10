@@ -66,6 +66,9 @@ func (g *Gateway) createTemplateApp(ctx context.Context, keyName string, in AppI
 	if err != nil {
 		return App{}, err
 	}
+	if err := g.checkTemplateSize(t); err != nil {
+		return App{}, err
+	}
 	g.appsMu.Lock()
 	defer g.appsMu.Unlock()
 	existing, err := g.store.ListApps()
@@ -184,6 +187,9 @@ func (g *Gateway) queueTemplate(in InstallInput, r *InstallRequest) error {
 	}
 	if a.State == "removing" {
 		return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+	}
+	if err := g.checkReinstallSize(a); err != nil {
+		return err
 	}
 	w := in.Template
 	if w == nil {

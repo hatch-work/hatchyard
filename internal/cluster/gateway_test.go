@@ -284,6 +284,8 @@ func TestGatewayManifestsLeastPrivilege(t *testing.T) {
 		"networking.k8s.io|ingresses|get": true, "networking.k8s.io|ingresses|list": true,
 		// The health check: node conditions, read only.
 		"|nodes|get": true, "|nodes|list": true,
+		// What an app uses now, for the operator's tracking: read only.
+		"metrics.k8s.io|pods|get": true, "metrics.k8s.io|pods|list": true,
 		// Sleeping apps, held to app namespaces by hatchyard-gateway-sleep.
 		"apps|deployments/scale|patch": true, "apps|statefulsets/scale|patch": true,
 	}

@@ -113,6 +113,11 @@ type Policy struct {
 	Audit struct {
 		RetainDays int `yaml:"retain_days"`
 	} `yaml:"audit"`
+	Apps struct {
+		// MaxSize is the biggest size an app may be given on this server:
+		// small, medium or large. Empty means large, so every size.
+		MaxSize string `yaml:"max_size,omitempty"`
+	} `yaml:"apps,omitempty"`
 	Limits struct {
 		CallsPerMinute int `yaml:"calls_per_minute"`
 	} `yaml:"limits"`
@@ -224,7 +229,48 @@ func ParsePolicy(b []byte) (*Policy, error) {
 	if p.Limits.CallsPerMinute < 1 {
 		return nil, fmt.Errorf("policy.yaml: limits.calls_per_minute must be 1 or more (found %d)", p.Limits.CallsPerMinute)
 	}
+	if p.Apps.MaxSize != "" {
+		if err := ValidateMaxSize(p.Apps.MaxSize); err != nil {
+			return nil, fmt.Errorf("policy.yaml: apps.max_size %s", err.Error())
+		}
+	}
 	return p, nil
+}
+
+// AppSizes are the sizes an app may have, smallest first. They are the
+// recipes' size presets (recipes.SizeNames).
+var AppSizes = []string{"small", "medium", "large"}
+
+// LargestSize is the biggest app size, what apps.max_size means when it is
+// not set.
+const LargestSize = "large"
+
+// ValidateMaxSize checks an apps.max_size value (a --max-size flag).
+func ValidateMaxSize(size string) error {
+	if SizeRank(size) < 0 {
+		return fmt.Errorf("must be small, medium or large (found %q)", size)
+	}
+	return nil
+}
+
+// SizeRank is the place of size in AppSizes, smallest 0, or -1 when it is
+// no app size.
+func SizeRank(size string) int {
+	for i, s := range AppSizes {
+		if s == size {
+			return i
+		}
+	}
+	return -1
+}
+
+// MaxSize is the biggest size an app may be given under p: apps.max_size,
+// or large when it is not set.
+func (p *Policy) MaxSize() string {
+	if p == nil || p.Apps.MaxSize == "" {
+		return LargestSize
+	}
+	return p.Apps.MaxSize
 }
 
 // MaxRetainDays is the most days of tool call records a --retain-days
@@ -247,6 +293,21 @@ func WithRetainDays(b []byte, days int) ([]byte, error) {
 	if err := ValidateRetainDays(days); err != nil {
 		return nil, fmt.Errorf("audit.retain_days %s", err.Error())
 	}
+	return withSetting(b, "audit", "retain_days", "!!int", fmt.Sprint(days), func(p *Policy) bool { return p.Audit.RetainDays == days })
+}
+
+// WithMaxSize returns the policy file b with apps.max_size set to size,
+// keeping the rest of the file as WithRetainDays does.
+func WithMaxSize(b []byte, size string) ([]byte, error) {
+	if err := ValidateMaxSize(size); err != nil {
+		return nil, fmt.Errorf("apps.max_size %s", err.Error())
+	}
+	return withSetting(b, "apps", "max_size", "!!str", size, func(p *Policy) bool { return p.Apps.MaxSize == size })
+}
+
+// withSetting returns the policy file b with section.key set to value (a
+// scalar of tag), everything else kept. ok checks the result holds it.
+func withSetting(b []byte, section, key, tag, value string, ok func(*Policy) bool) ([]byte, error) {
 	if _, err := ParsePolicy(b); err != nil {
 		return nil, err
 	}
@@ -261,15 +322,15 @@ func WithRetainDays(b []byte, days int) ([]byte, error) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("policy.yaml is not valid: it must be a mapping of settings")
 	}
-	audit, err := mappingValue(doc.Content[0], "audit", yaml.MappingNode)
+	m, err := mappingValue(doc.Content[0], section, yaml.MappingNode)
 	if err != nil {
 		return nil, err
 	}
-	n, err := mappingValue(audit, "retain_days", yaml.ScalarNode)
+	n, err := mappingValue(m, key, yaml.ScalarNode)
 	if err != nil {
 		return nil, err
 	}
-	n.Tag, n.Value, n.Style = "!!int", fmt.Sprint(days), 0
+	n.Tag, n.Value, n.Style = tag, value, 0
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return nil, fmt.Errorf("could not encode the policy: %w", err)
@@ -278,8 +339,8 @@ func WithRetainDays(b []byte, days int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.Audit.RetainDays != days {
-		return nil, fmt.Errorf("could not set audit.retain_days in the policy")
+	if !ok(p) {
+		return nil, fmt.Errorf("could not set %s.%s in the policy", section, key)
 	}
 	return out, nil
 }

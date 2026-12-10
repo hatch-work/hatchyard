@@ -26,7 +26,7 @@ func AppsBundle(g *Gateway) Bundle {
 	installSchema := json.RawMessage(`{"type":"object","properties":{` +
 		`"recipe":{"type":"string","description":"The recipe to install, such as uptime-kuma"},` +
 		`"name":{"type":"string","description":"The app's name: lower-case letters, digits and dashes"},` +
-		`"size":{"type":"string","enum":["small","medium","large"],"description":"How much CPU, memory and disk it gets; small when left out"},` +
+		`"size":{"type":"string","enum":` + sizeEnum(g) + `,"description":"How much CPU, memory and disk it gets; small when left out"},` +
 		`"config":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's settings, by name"}` +
 		`},"required":["recipe","name"],"additionalProperties":false}`)
 	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once instead of keeping it 7 days"}},"required":["name"],"additionalProperties":false}`)
@@ -173,6 +173,13 @@ func viewOf(a App) appView {
 	sort.Strings(needs)
 	return appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: a.Size, Config: a.Config,
 		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs}
+}
+
+// sizeEnum is the sizes apps.install offers, as a JSON array: only those
+// the server allows (Gateway.MaxSize).
+func sizeEnum(g *Gateway) string {
+	b, _ := json.Marshal(g.AllowedSizes())
+	return string(b)
 }
 
 // mcpInstall records the app (or takes the one a person recorded in the

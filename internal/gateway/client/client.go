@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
@@ -62,7 +63,7 @@ type apiError struct {
 func (e *apiError) Error() string { return e.Message }
 
 // refusal is a 409 that carries a reason code (gateway.ReasonNoRoom,
-// gateway.ReasonAppLimit). It is ErrConflict too.
+// gateway.ReasonAppLimit, gateway.ReasonSizeNotAllowed). It is ErrConflict too.
 type refusal struct {
 	reason, msg string
 }
@@ -358,6 +359,45 @@ func (c *Client) QueueRetainDays(ctx context.Context, days int, requestedBy stri
 		Set:         map[string]string{gateway.PolicyRetainDays: strconv.Itoa(days)},
 		RequestedBy: requestedBy,
 	})
+}
+
+// QueueMaxSize queues a {kind: policy} request: the installer agent sets
+// apps.max_size in the stack's policy.yaml to size (small, medium or
+// large), the biggest size an app may be given, and restarts the gateway
+// with it. Apps already bigger keep running. A second open policy request
+// is ErrConflict.
+func (c *Client) QueueMaxSize(ctx context.Context, size, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueuePolicy(ctx, 0, size, requestedBy)
+}
+
+// QueuePolicy queues one {kind: policy} request for both settings: days
+// above 0 sets audit.retain_days, a size sets apps.max_size. At least one
+// must be given.
+func (c *Client) QueuePolicy(ctx context.Context, days int, size, requestedBy string) (gateway.InstallRequest, error) {
+	set := map[string]string{}
+	if days > 0 {
+		set[gateway.PolicyRetainDays] = strconv.Itoa(days)
+	}
+	if size != "" {
+		set[gateway.PolicyMaxSize] = size
+	}
+	return c.QueueInstall(ctx, gateway.InstallInput{Kind: "policy", Action: gateway.PolicyAction, Set: set, RequestedBy: requestedBy})
+}
+
+// MaxSize reads the biggest size an app may be given on the stack: small,
+// medium or large. A gateway from before the setting allows every size,
+// so it reads as large.
+func (c *Client) MaxSize(ctx context.Context) (string, error) {
+	var out struct {
+		MaxSize string `json:"max_size"`
+	}
+	if err := c.do(ctx, "GET", "/api/install", nil, &out); err != nil {
+		return "", err
+	}
+	if out.MaxSize == "" {
+		return config.LargestSize, nil
+	}
+	return out.MaxSize, nil
 }
 
 // NextInstall takes the oldest pending request under a lease, waiting up to

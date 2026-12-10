@@ -1205,7 +1205,7 @@ func TestAddErrorWording(t *testing.T) {
 func TestInstallerPolicy(t *testing.T) {
 	in := &Installer{Policy: config.DefaultPolicy("")}
 	for path, want := range map[string]string{
-		"scans.block_on": "critical", "audit.retain_days": "90", "limits.calls_per_minute": "600",
+		"scans.block_on": "critical", "audit.retain_days": "90", "limits.calls_per_minute": "600", "apps.max_size": "large",
 	} {
 		got, err := in.policyValue(path)
 		if err != nil || got != want {

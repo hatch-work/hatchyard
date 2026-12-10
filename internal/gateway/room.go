@@ -60,6 +60,9 @@ const (
 	ReasonAppLimit = "app_limit"
 )
 
+// A size above the server's biggest is refused with ReasonSizeNotAllowed
+// (maxsize.go), a 409 like these.
+
 // AppLimitRaise is the last sentence of the ceiling refusals, which a
 // caller may replace with words of its own.
 const AppLimitRaise = "An operator can raise it."
@@ -208,16 +211,10 @@ func (t *roomTally) addPart(p roomPart) {
 // size the engine picks (engine.resolve), and its own requirements.
 func (t *roomTally) addDependency(q recipes.Require, size string, depth int) {
 	dep := t.g.recipes[q.Recipe]
-	if dep == nil || depth > 8 {
+	if dep == nil || depth > maxDependencyDepth {
 		return
 	}
-	s := q.Size
-	if s == "" || s == "inherit" {
-		s = size
-	}
-	if _, ok := dep.Sizes[s]; !ok {
-		s = "small"
-	}
+	s := dependencySize(dep, q, size)
 	t.need.add(recipeNeed(dep, s))
 	for _, qq := range dep.Requires {
 		t.addDependency(qq, s, depth+1)
@@ -361,7 +358,11 @@ func (g *Gateway) CheckRoom(ctx context.Context, in RoomInput) error {
 		if _, ok := r.Sizes[size]; !ok {
 			return refuse(http.StatusBadRequest, "%s has no size %q", r.Name, size)
 		}
-		parts = append(parts, roomPart{recipe: r, size: size, deps: g.decideDependencies(r)})
+		deps := g.decideDependencies(r)
+		if err := g.checkAppSize(r, size, deps); err != nil {
+			return err
+		}
+		parts = append(parts, roomPart{recipe: r, size: size, deps: deps})
 	}
 	room := g.readRoom(ctx)
 	g.appsMu.Lock()

@@ -191,3 +191,61 @@ func TestPolicyRequestAcrossGatewayRestart(t *testing.T) {
 		t.Fatalf("after: %d, %v", st.RetainDays, err)
 	}
 }
+
+// A policy request may set max_size, alone or with retain_days; it is
+// audited with both.
+func TestQueuePolicyRequestMaxSize(t *testing.T) {
+	h, _ := queueHarness(t)
+	finish := func() {
+		t.Helper()
+		_, _, raw := h.do(t, h.operator, "GET", "/api/installs/next", nil)
+		var got InstallRequest
+		json.Unmarshal([]byte(raw), &got)
+		if got.Kind != "policy" {
+			t.Fatalf("next: %s", raw)
+		}
+		h.do(t, h.operator, "PATCH", "/api/installs/"+got.ID, map[string]any{"state": "done"})
+	}
+	for _, set := range []map[string]string{
+		{"max_size": "small"},
+		{"max_size": "large"},
+		{"retain_days": "7", "max_size": "medium"},
+	} {
+		code, m, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "policy", "action": "set", "set": set})
+		if code != http.StatusCreated {
+			t.Fatalf("%v: %d %s", set, code, raw)
+		}
+		got, _ := m["set"].(map[string]any)
+		if got["max_size"] != set["max_size"] || len(got) != len(set) {
+			t.Fatalf("%v: created %v", set, m)
+		}
+		finish()
+	}
+	rows := installRows(t, h)
+	found := false
+	for _, r := range rows {
+		found = found || strings.Contains(r.ArgsSummary, `"retain_days":"7","max_size":"medium"`)
+	}
+	if !found {
+		t.Fatalf("audit rows %+v", rows)
+	}
+	for name, set := range map[string]map[string]string{
+		"empty":      {"max_size": ""},
+		"unknown":    {"max_size": "huge"},
+		"upper case": {"max_size": "Small"},
+		"spaces":     {"max_size": "small "},
+		"bad days":   {"max_size": "small", "retain_days": "0"},
+		"extra key":  {"max_size": "small", "block_on": "low"},
+	} {
+		code, m, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "policy", "action": "set", "set": set})
+		if code != http.StatusBadRequest || m["error"] == "" {
+			t.Fatalf("%s: %d %s", name, code, raw)
+		}
+	}
+	var list []InstallRequest
+	_, _, raw := h.do(t, h.operator, "GET", "/api/installs", nil)
+	json.Unmarshal([]byte(raw), &list)
+	if len(list) != 3 {
+		t.Fatalf("a refused request queued something: %s", raw)
+	}
+}

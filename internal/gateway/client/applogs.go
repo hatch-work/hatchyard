@@ -92,6 +92,16 @@ func (c *Client) AppTraffic(ctx context.Context, id, window string) (gateway.App
 	return out, err
 }
 
+// AppResources reads an app's size, limits, reserved and used CPU and
+// memory: for the operator's own tracking, never for a customer's page.
+// Used is nil when the cluster's metrics could not be read. Operator keys
+// only.
+func (c *Client) AppResources(ctx context.Context, id string) (gateway.AppResources, error) {
+	var out gateway.AppResources
+	err := c.do(ctx, http.MethodGet, "/api/apps/"+url.PathEscape(id)+"/resources", nil, &out)
+	return out, err
+}
+
 // Kinds of AppLogEvent.
 const (
 	LogEventLine = "line"

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -58,6 +59,9 @@ type Options struct {
 	// AuditRetainDays is how many days of audit log Prune keeps; 0 means
 	// DefaultRetainDays (90).
 	AuditRetainDays int
+	// MaxSize is the biggest size an app may be given (apps.max_size in
+	// the policy): small, medium or large. Empty means large.
+	MaxSize string
 	// ProblemAfter is how long a problem must last before the health
 	// check sends it to Sentry; 0 means DefaultProblemAfter (15m).
 	ProblemAfter time.Duration
@@ -118,12 +122,19 @@ type Gateway struct {
 	// An app's own logs (applogs.go) and its traffic (traffic.go).
 	logs    appLogState
 	traffic trafficState
+	// What an app uses now (resources.go).
+	usage usageState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
 func New(s *store.Store, opts Options) (*Gateway, error) {
 	if opts.CallsPerMinute == 0 {
 		opts.CallsPerMinute = 600
+	}
+	if opts.MaxSize != "" {
+		if err := config.ValidateMaxSize(opts.MaxSize); err != nil {
+			return nil, fmt.Errorf("the biggest app size %v", err)
+		}
 	}
 	if opts.IP != "" {
 		if opts.Domain != "" {

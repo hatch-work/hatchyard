@@ -360,7 +360,7 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 	case "backup":
 		a.logf(ctx, slog.LevelInfo, "request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
 	case "policy":
-		a.logf(ctx, slog.LevelInfo, "request %s: keep tool call records %s days", req.ID, req.Set[gateway.PolicyRetainDays])
+		a.logf(ctx, slog.LevelInfo, "request %s: policy retain_days %q, max_size %q", req.ID, req.Set[gateway.PolicyRetainDays], req.Set[gateway.PolicyMaxSize])
 	default:
 		a.logf(ctx, slog.LevelInfo, "request %s: %s %s", req.ID, req.Action, req.Bundle)
 	}

@@ -48,6 +48,14 @@ func BuiltSize(size string) (cpu, memory string, ok bool) {
 	return sz.cpu, sz.memory, ok
 }
 
+// BuiltRequest is what a built component of the named size asks the
+// scheduler for: its CPU and memory requests. ok is false for a size there
+// is none of.
+func BuiltRequest(size string) (cpu, memory string, ok bool) {
+	sz, ok := builtSizes[size]
+	return sz.request, sz.memRequest, ok
+}
+
 // tmpLimit caps each writable empty folder, so a pod cannot fill the
 // node's disk through one.
 const tmpLimit = "256Mi"
