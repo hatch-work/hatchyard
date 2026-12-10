@@ -22,7 +22,7 @@ func TestAdminLoginIsShownOnceToTheInstaller(t *testing.T) {
 	}
 	path := "/installs/" + f.adminIn + "/apps/" + appID
 	page := f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(page, "Show the admin login") || !strings.Contains(page, "Sign in to Open WebUI") || strings.Contains(page, fakeAdminPassword) {
+	if !strings.Contains(page, "Show the admin login") || !strings.Contains(page, "Open Open WebUI") || strings.Contains(page, fakeAdminPassword) {
 		t.Fatalf("page before:\n%s", page)
 	}
 	// A developer of the same team did not install it: no button, and the

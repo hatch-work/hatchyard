@@ -252,10 +252,10 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				v.Attention = append(v.Attention, attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " needs your input to finish its setup.", Link: link, LinkText: "Finish setup"})
 			}
 			for _, c := range sn.Calls {
-				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "AI key " + c.Key, Avatar: aiAvatar, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
+				act := ovActivity{at: c.At, When: day(c.At), Stack: sr.In.Name, Who: "API key " + c.Key, Avatar: aiAvatar, AI: true, What: c.Tool, Result: callWords(c.Status), Tone: tone(c.Status)}
 				if v.ReadOnly {
 					// A contributor sees the tool, not whose key or what it touched.
-					act.Who = "a teammate's AI key"
+					act.Who = "a teammate's API key"
 				} else {
 					act.Detail = c.Target
 				}
@@ -490,7 +490,7 @@ func callWords(status string) string {
 	case "rate_limited":
 		return "Over the limit"
 	case "upstream_error", "handler_error":
-		return "Failed"
+		return "Not completed"
 	case "upstream_timeout":
 		return "Timed out"
 	case "not_found":
@@ -507,13 +507,13 @@ var peopleActions = map[string]string{
 	"install_request_queued":       "asked a workspace to add or remove a tool",
 	"install_base_domain":          "set a workspace's base domain",
 	"install_base_domain_verified": "checked a workspace's base domain",
-	"app_created":                  "installed an app",
+	"app_created":                  "added an app",
 	"app_request_queued":           "asked a workspace to change an app",
 	"app_setup_opened":             "opened an app's setup page",
 	"app_credentials_changed":      "changed an app's credentials",
 	"app_forgotten":                "cleared a removed app",
-	"key_created":                  "made a key for an AI",
-	"key_revoked":                  "revoked an AI key",
+	"key_created":                  "created an API key",
+	"key_revoked":                  "revoked an API key",
 	"order_created":                "set up a workspace",
 	"order_deleted":                "removed a workspace",
 	"workspace_suspended":          "suspended a workspace",

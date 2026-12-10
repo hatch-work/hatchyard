@@ -347,8 +347,8 @@ type hubRoute struct {
 var hubRoutes = []hubRoute{
 	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each workspace runs its own apps. Pick one to see what is installed and what it is doing."}},
 	{"/map", "Map", hubInfo{"map", "/map", "See how a workspace's apps, platform tools and your AI fit together. Pick a workspace."}},
-	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Give your AI one address and one key, and it can commit, fork, build and deploy. Pick the workspace it should work on."}},
-	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every call your AI makes is logged. Pick a workspace to see its calls."}},
+	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Connect an MCP client with this workspace's MCP address and an API key. Pick the workspace."}},
+	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every MCP tool call is recorded. Pick a workspace to see its calls."}},
 	{"/builds", "Code & builds", hubInfo{"builds", "/scans", "Every push is scanned before it deploys. Pick a workspace to see its repositories."}},
 	{"/backups", "Backups", hubInfo{"backups", "/backups", "Each workspace backs up its own apps and data. Pick a workspace to see its backups."}},
 }

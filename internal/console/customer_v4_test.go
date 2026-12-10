@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // customerV4Banned are the words and shapes no customer page shows in v4:
@@ -116,4 +118,22 @@ func TestCustomerPageProblems(t *testing.T) {
 			t.Errorf("%q: problems %v", body, got)
 		}
 	}
+}
+
+func TestProfessionalWords(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.apps = append(f.g.apps, gateway.App{ID: strings.Repeat("1", 32), Name: "status", Recipe: "uptime-kuma", RecipeVersion: "1.23", State: "running", Hosts: []string{"status.example.org"}})
+	app := "/installs/" + f.devIn + "/apps/" + f.g.apps[0].ID
+	stale := regexp.MustCompile(`\bAI keys?\b|Sign in to |\byour AI makes\b|made a key for an AI`)
+	for _, p := range []string{"/connect", "/activity", "/installs/" + f.devIn + "/calls", app} {
+		body := f.dev.do("GET", p, nil).Body.String()
+		if m := stale.FindString(visibleText(body)); m != "" {
+			t.Errorf("%s still says %q", p, m)
+		}
+	}
+	if callWords("upstream_error") != "Not completed" {
+		t.Error("callWords says failed")
+	}
+	body := f.dev.do("GET", app, nil).Body.String()
+	assertCustomerPage(t, app, body, "Open ")
 }

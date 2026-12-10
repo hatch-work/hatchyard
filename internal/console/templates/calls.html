@@ -1,6 +1,6 @@
 {{define "content"}}
 <section class="card">
-  <div class="card-head"><div><h2>What your AI did</h2><p class="card-sub">Every call an AI key made on {{.Install.Name}}. The newest 200, newest first.</p></div></div>
+  <div class="card-head"><div><h2>What your AI did</h2><p class="card-sub">Every MCP tool call an API key made on {{.Install.Name}}. The newest 200, newest first.</p></div></div>
   {{if .Calls}}<div class="table-wrap"><table>
     <tr><th>When</th><th>Key</th><th>Tool</th><th>Result</th><th class="num">Took</th><th>Details</th></tr>
     {{range .Calls}}<tr><td>{{.At}}</td><td>{{.Key}}</td><td><code>{{.Tool}}</code></td><td><span class="pill pill-{{tone .Status}}">{{.Status}}</span></td><td class="num">{{.Duration}}</td><td>{{.Args}}{{if .Error}}<span class="sub">{{.Error}}</span>{{end}}</td></tr>

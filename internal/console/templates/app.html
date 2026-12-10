@@ -1,5 +1,5 @@
 {{define "pill"}}{{if .App}}<span class="pill pill-{{shownTone .App.State}}">{{stateLabel .App.State}}</span>{{if .App.NeedsCred}} <span class="pill pill-warn">needs a credential</span>{{end}}{{end}}{{end}}
-{{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{break}}{{else}}{{if .Open}}<a class="btn btn-arrow" href="{{.Open}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a>{{end}}{{end}}{{end}}{{end}}
+{{define "actions"}}{{with .App}}{{range .URLs}}<a class="btn btn-arrow" href="{{.}}" rel="noreferrer">Open {{$.App.RecipeTitle}}</a>{{break}}{{else}}{{if .Open}}<a class="btn btn-arrow" href="{{.Open}}" rel="noreferrer">Open {{$.App.RecipeTitle}}</a>{{end}}{{end}}{{end}}{{end}}
 {{define "content"}}
 {{with .Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
 <section class="card">
@@ -12,7 +12,7 @@
     <div class="code-label">Password <span>Select to copy</span></div>
     <pre class="code-hero secret">{{.Password}}</pre>
   </div>
-  {{if .URL}}<div class="btn-row"><a class="btn btn-arrow" href="{{.URL}}" rel="noreferrer">Sign in to {{$.App.RecipeTitle}}</a></div>{{end}}
+  {{if .URL}}<div class="btn-row"><a class="btn btn-arrow" href="{{.URL}}" rel="noreferrer">Open {{$.App.RecipeTitle}}</a></div>{{end}}
 </section>{{end}}
 {{with .App}}<div class="cols">
 <div>

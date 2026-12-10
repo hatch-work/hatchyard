@@ -129,7 +129,7 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 		"Needs attention", "yard/alpha-web", "yard/bravo-api", "yard/charlie-web",
 		"A security scan stopped the deploy of yard/alpha-web on Alpha: 2 secrets, 3 high.",
 		"yard-alpha-api is degraded on Alpha.", "alpha-wiki on Alpha needs your input to finish its setup.",
-		"gitea.repo_create_file", "AI key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
+		"gitea.repo_create_file", "API key claude-laptop", "connected a workspace", "<small>Lead · ", // the name before the @, not the email
 		// The charts: three stacks of one running app and one waiting for
 		// setup; today each built two repositories, both failed or blocked.
 		`aria-label="App health: 3 running, 0 setting up, 3 needs your input. 50% healthy."`,
@@ -342,10 +342,10 @@ func TestOverviewRolesAndTeams(t *testing.T) {
 			t.Errorf("the %s does not see the AI's tool", who)
 		}
 	}
-	if !strings.Contains(adminBody, `<span class="sub">yard/alpha-web</span>`) || !strings.Contains(adminBody, "AI key claude-laptop") {
+	if !strings.Contains(adminBody, `<span class="sub">yard/alpha-web</span>`) || !strings.Contains(adminBody, "API key claude-laptop") {
 		t.Error("the admin does not see what the AI call touched, or its key")
 	}
-	if strings.Contains(conBody, `<span class="sub">yard/alpha-web</span>`) || strings.Contains(conBody, "claude-laptop") || !strings.Contains(conBody, "a teammate&#39;s AI key") {
+	if strings.Contains(conBody, `<span class="sub">yard/alpha-web</span>`) || strings.Contains(conBody, "claude-laptop") || !strings.Contains(conBody, "a teammate&#39;s API key") {
 		t.Error("the contributor sees the AI call's target or key")
 	}
 	// People: a contributor sees only their own actions, and no admin's.
