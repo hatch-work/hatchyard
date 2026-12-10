@@ -474,7 +474,7 @@ func New(cfg Config) (*Server, error) {
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
-		"marketplace", "search"} {
+		"marketplace", "search", "abuse"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -669,6 +669,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	}
 	handle("GET /robots.txt", s.robots)
 	handle("GET /.well-known/security.txt", s.securityTxt)
+	handle("GET /abuse", s.abusePage)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {

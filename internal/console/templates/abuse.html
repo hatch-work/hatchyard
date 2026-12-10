@@ -1,0 +1,54 @@
+{{/* The public abuse page (/abuse): how to report a hosted site, and where.
+The same page for everyone; it reads nothing but the abuse address. */}}
+{{define "content"}}<a class="skip" href="#main">Skip to content</a>
+{{template "sitehead" .}}
+
+<main id="main" class="site-doc">
+<div class="site-wrap site-doc-wrap">
+  <header class="site-doc-head">
+    <p class="site-label">Trust and safety</p>
+    <h1>Report abuse</h1>
+    <p class="site-lead">Sites on Hatchyard are run by our customers. If one of them is being used to harm people, tell us and we will look into it.</p>
+  </header>
+
+  {{if .AbuseEmail}}<section class="site-doc-contact" aria-labelledby="h-contact">
+    <h2 id="h-contact">Where to send it</h2>
+    <p>Email <a href="mailto:{{.AbuseEmail}}">{{.AbuseEmail}}</a>.</p>
+  </section>
+  {{else}}<p class="callout callout-warn site-doc-contact" role="status">Abuse reporting isn't set up on this console yet. The people who run it have not given an address for reports.</p>
+  {{end}}
+
+  <section aria-labelledby="h-what">
+    <h2 id="h-what">What to report</h2>
+    <dl class="site-facts">
+      <div><dt>Phishing</dt><dd>A page that pretends to be someone else to get passwords, card numbers or other personal details.</dd></div>
+      <div><dt>Malware</dt><dd>A site that serves viruses or other harmful software, or tries to run it on visitors' devices.</dd></div>
+      <div><dt>Spam</dt><dd>Unwanted mail sent from a hosted site, or a site that only exists to be linked from spam.</dd></div>
+      <div><dt>Copyright</dt><dd>Material shared without the owner's permission. Tell us what the work is and that you own it or act for the owner.</dd></div>
+    </dl>
+  </section>
+
+  <section aria-labelledby="h-include">
+    <h2 id="h-include">What to include</h2>
+    <ul class="site-doc-list">
+      <li>The full address of the page, starting with https://.</li>
+      <li>What is wrong with it, in a sentence or two.</li>
+      <li>Screenshots, or the full headers of a spam or phishing email, if you have them.</li>
+    </ul>
+    <p class="site-small">Do not send passwords or other private data, even if a phishing page asked you for them. If you already gave a password to one, change it where you use it.</p>
+  </section>
+
+  <section aria-labelledby="h-next">
+    <h2 id="h-next">What happens next</h2>
+    <p>We aim to review every report within two working days. While we look into it, we may suspend the workspace that runs the site, which takes it offline.</p>
+  </section>
+
+  {{if .AbuseEmail}}<section aria-labelledby="h-security">
+    <h2 id="h-security">Security problems with Hatchyard</h2>
+    <p>If you found a security problem in Hatchyard itself, send it to the same address. Our contact details are also in <a href="/.well-known/security.txt">security.txt</a>.</p>
+  </section>
+  {{end}}
+</div>
+</main>
+
+{{template "sitefoot" .}}{{end}}

@@ -240,6 +240,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/tools/{name}/import":     http.StatusSeeOther,
 		"GET /robots.txt":                          http.StatusOK,
 		"GET /.well-known/security.txt":            http.StatusOK,
+		"GET /abuse":                               http.StatusOK,
 		"GET /install.sh":                          http.StatusOK,
 	}
 	// Routes that carry no id of another account. The second account uses
@@ -258,7 +259,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /marketplace/assets/templates/{template}/{file}": true,
 		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
 		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
-		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /install.sh": true,
+		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /abuse": true, "GET /install.sh": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 
