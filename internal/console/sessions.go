@@ -183,15 +183,23 @@ func anonCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
 	return tok, nil
 }
 
-// PruneSessions deletes expired sessions, and expired pending app sign-ins
-// and codes. The console calls it hourly; each is refused at use past its
-// time whether or not it was pruned.
+// PruneSessions deletes expired sessions, expired pending app sign-ins, and
+// app sign-in codes a day past their time (codeKeep). The console calls it
+// hourly; each is refused at use past its time whether or not it was
+// pruned.
 func (s *Server) PruneSessions() error {
 	now := s.now()
 	if err := s.store.DeleteExpiredSessions(now.Add(-sessionIdle), now.Add(-sessionMax)); err != nil {
 		return err
 	}
 	return s.store.DeleteExpiredOAuth(now)
+}
+
+// PruneAuthRequests deletes expired pending app sign-ins. The console calls
+// it every minute, so rows anyone can make by opening /oauth/authorize do
+// not wait an hour to go.
+func (s *Server) PruneAuthRequests() error {
+	return s.store.DeleteExpiredAuthRequests(s.now())
 }
 
 func withState(r *http.Request, st *reqState) *http.Request {

@@ -16,6 +16,11 @@ const (
 	authRequestLife = 15 * time.Minute
 	// codeLife is how long a code may be exchanged, once.
 	codeLife = 60 * time.Second
+	// codeKeep is how long a code's row (hashes only) is kept after it
+	// expires, so a second use of it is still recognised and revokes its
+	// grant (spec §3.3, §8). A code is always used, if at all, before it
+	// expires, so this is also at least 24 hours after its use.
+	codeKeep = 24 * time.Hour
 )
 
 // authRequest is a pending authorize request, checked and stored.
@@ -130,14 +135,18 @@ func (s *Store) IssueCode(reqHash string, g grant, codeHash string, expires time
 	return tx.Commit()
 }
 
-// DeleteExpiredOAuth drops pending requests and codes past their time at
-// now. A code's grant stays, with any tokens it has. A spent code is kept
-// until then, so a replay inside that time can still be told from a code
-// that never existed.
+// DeleteExpiredAuthRequests drops pending requests past their time at now.
+func (s *Store) DeleteExpiredAuthRequests(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM oauth_requests WHERE expires_at <= ?`, ts(now))
+	return err
+}
+
+// DeleteExpiredOAuth drops pending requests past their time at now, and
+// codes codeKeep past theirs. A code's grant stays, with any tokens it has.
 func (s *Store) DeleteExpiredOAuth(now time.Time) error {
-	if _, err := s.db.Exec(`DELETE FROM oauth_requests WHERE expires_at <= ?`, ts(now)); err != nil {
+	if err := s.DeleteExpiredAuthRequests(now); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM oauth_codes WHERE expires_at <= ?`, ts(now))
+	_, err := s.db.Exec(`DELETE FROM oauth_codes WHERE expires_at <= ?`, ts(now.Add(-codeKeep)))
 	return err
 }

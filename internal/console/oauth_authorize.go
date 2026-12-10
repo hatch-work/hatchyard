@@ -30,6 +30,11 @@ const (
 	// minState is the shortest state accepted: a client's state must be
 	// random enough to bind the answer to its own browser.
 	minState = 8
+	// authorizePerMinute is how many authorize requests one address may make
+	// in a minute. Each can store a 15-minute row, so a stranger must not be
+	// able to make them without end; 30 is far above what a person signing in
+	// (or a few people behind one office address) ever needs.
+	authorizePerMinute = 30
 	// continuePath is where a pending request is finished.
 	continuePath = "/oauth/continue"
 	// signInToContinue is the sign-in page that goes on to continuePath.
@@ -183,6 +188,12 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorizeLimit.take(clientIP(r, s.proxyHops), s.now()) {
+		w.Header().Set("Retry-After", "60")
+		s.render(w, http.StatusTooManyRequests, "oauth", page{Title: "Too many sign-in attempts",
+			Message: "Too many sign-in attempts from this network. Wait a minute and try again."})
 		return
 	}
 	q := r.URL.Query()
@@ -346,8 +357,10 @@ func (s *Server) sendBackToClient(w http.ResponseWriter, r *http.Request, se *Se
 		if err != nil {
 			s.log.ErrorContext(r.Context(), "the app to go back to could not be read", "err", err)
 		}
-		if c, ok := s.enabledClient(id); id != "" && ok && c.AfterSignupURI != "" {
-			to = c.AfterSignupURI
+		if id != "" {
+			if c, ok := s.enabledClient(id); ok && c.AfterSignupURI != "" {
+				to = c.AfterSignupURI
+			}
 		}
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)

@@ -672,24 +672,75 @@ func TestAuthorizeQueryNotLogged(t *testing.T) {
 func TestPruneRemovesExpiredRequestsAndCodes(t *testing.T) {
 	e := newOIDCEnv(t)
 	b := e.ssoOnly("192.0.2.34")
-	e.mustCode(b, nil)                    // a code, 60 seconds
-	b.do("GET", authorizeQuery(nil), nil) // a pending request, 15 minutes
+	code := e.mustCode(b, nil).Get("code") // a code, 60 seconds
+	b.do("GET", authorizeQuery(nil), nil)  // a pending request, 15 minutes
+	// codeGrant is the live grant a second use of the code would revoke
+	// (Task 5): found through the code's hash alone.
+	codeGrant := func() string {
+		t.Helper()
+		var id string
+		err := e.store.db.QueryRow(`SELECT g.id FROM oauth_codes c JOIN oauth_grants g ON g.id = c.grant_id
+			WHERE c.code_hash = ? AND g.revoked_at IS NULL`, hashToken(code)).Scan(&id)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
 	e.clock.Advance(61 * time.Second)
 	if err := e.srv.PruneSessions(); err != nil {
 		t.Fatal(err)
 	}
-	if e.count("oauth_codes") != 0 || e.count("oauth_requests") != 1 {
+	if e.count("oauth_codes") != 1 || e.count("oauth_requests") != 1 || codeGrant() == "" {
 		t.Errorf("after 61s: codes %d requests %d", e.count("oauth_codes"), e.count("oauth_requests"))
 	}
-	if e.count("oauth_grants") != 1 {
-		t.Error("pruning a code removed its grant")
-	}
-	e.clock.Advance(15 * time.Minute)
-	if err := e.srv.PruneSessions(); err != nil {
+	// The 1-minute tick drops the expired request; the hourly sweep keeps
+	// the code: two hours after issue a reuse still finds its grant.
+	e.clock.Advance(2 * time.Hour)
+	if err := e.srv.PruneAuthRequests(); err != nil {
 		t.Fatal(err)
 	}
 	if e.count("oauth_requests") != 0 {
-		t.Errorf("after 16 minutes: %d requests", e.count("oauth_requests"))
+		t.Errorf("after the minute tick: %d requests", e.count("oauth_requests"))
+	}
+	if err := e.srv.PruneSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if codeGrant() == "" {
+		t.Error("two hours after issue the code no longer leads to its grant")
+	}
+	// A day after it expired, the code row goes; the grant stays.
+	e.clock.Advance(codeKeep)
+	if err := e.srv.PruneSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if e.count("oauth_codes") != 0 || e.count("oauth_grants") != 1 {
+		t.Errorf("after a day: codes %d grants %d", e.count("oauth_codes"), e.count("oauth_grants"))
+	}
+}
+
+func TestAuthorizeLimitedPerAddress(t *testing.T) {
+	e := newOIDCEnv(t)
+	b := e.browser("192.0.2.35")
+	for i := 0; i < authorizePerMinute; i++ {
+		if rec := b.do("GET", authorizeQuery(nil), nil); rec.Code != http.StatusSeeOther {
+			t.Fatalf("request %d: %d", i+1, rec.Code)
+		}
+	}
+	rows := e.count("oauth_requests")
+	rec := b.do("GET", authorizeQuery(nil), nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Location") != "" || rec.Header().Get("Retry-After") == "" ||
+		!strings.Contains(rec.Body.String(), "Too many sign-in attempts from this network. Wait a minute and try again.") {
+		t.Errorf("over the limit: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if cookieIn(rec, authzCookie) != nil || e.count("oauth_requests") != rows {
+		t.Error("a refused request stored a row or set a cookie")
+	}
+	if rec := e.browser("192.0.2.36").do("GET", authorizeQuery(nil), nil); rec.Code != http.StatusSeeOther {
+		t.Errorf("another address: %d", rec.Code)
+	}
+	e.clock.Advance(time.Minute + time.Second)
+	if rec := b.do("GET", authorizeQuery(nil), nil); rec.Code != http.StatusSeeOther {
+		t.Errorf("a minute later: %d", rec.Code)
 	}
 }
 

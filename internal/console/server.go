@@ -346,6 +346,8 @@ type Server struct {
 	devClients      bool
 	clientFails     *clientLockout
 	onSecretCompare func()
+	// authorizeLimit caps GET /oauth/authorize per address (oauth_authorize.go).
+	authorizeLimit *rateLimit
 }
 
 // New checks the configuration and builds the server.
@@ -415,8 +417,9 @@ func New(cfg Config) (*Server, error) {
 		sweepDeadline:   healthSweepDeadline,
 		sentryIssuesURL: cfg.SentryIssuesURL,
 
-		devClients:  cfg.OIDCDevClients,
-		clientFails: newClientLockout(),
+		devClients:     cfg.OIDCDevClients,
+		clientFails:    newClientLockout(),
+		authorizeLimit: newRateLimit(authorizePerMinute, time.Minute),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
