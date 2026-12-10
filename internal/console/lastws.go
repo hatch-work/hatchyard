@@ -3,6 +3,7 @@ package console
 import (
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -31,12 +32,24 @@ func (s *Server) noteLastInstall(accountID int64, in *Install) {
 	if v, ok := s.lastNoted.Load(accountID); ok && v == in.ID {
 		return
 	}
+	mu, _ := s.lastNoteMu.LoadOrStore(accountID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	if v, ok := s.lastNoted.Load(accountID); ok && v == in.ID {
+		return
+	}
 	if err := s.store.SetLastInstall(accountID, in.ID, s.now()); err != nil {
+		s.lastNoted.Delete(accountID)
 		s.log.Warn("last workspace not saved", "err", err)
 		return
 	}
+	lastInstallWritten()
 	s.lastNoted.Store(accountID, in.ID)
 }
+
+// lastInstallWritten runs between the stored write and the cache update; a
+// test holds it to show the two stay in step.
+var lastInstallWritten = func() {}
 
 // landingInstall is the workspace GET / opens: the account's last one when it
 // is still among the team's installs now, else the only one, else "". The

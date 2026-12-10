@@ -1,2 +1,2 @@
 {{define "content"}}<p>{{.Message}}</p>
-<div class="btn-row"><a class="btn" href="/">Go to the start page</a></div>{{end}}
+<div class="btn-row">{{if .ToWorkspaces}}<a class="btn" href="/workspaces">All workspaces</a>{{else}}<a class="btn" href="/">Go to the start page</a>{{end}}</div>{{end}}

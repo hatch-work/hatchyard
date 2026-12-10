@@ -604,7 +604,7 @@ CREATE INDEX market_installs_when ON market_installs(counted_at);
 ALTER TABLE stack_apps ADD COLUMN recipe TEXT NOT NULL DEFAULT '';
 `,
 	sectionsMigration(),
-	`CREATE TABLE last_install (account_id INTEGER PRIMARY KEY, install_id TEXT NOT NULL, at TEXT NOT NULL);`,
+	`CREATE TABLE last_install (account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, install_id TEXT NOT NULL, at TEXT NOT NULL);`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies

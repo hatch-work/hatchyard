@@ -200,8 +200,8 @@ func (s *Server) loadInstall(_ context.Context, teamID int64, id string) (Instal
 }
 
 func (s *Server) installNotFound(w http.ResponseWriter) {
-	s.message(w, http.StatusNotFound, "Workspace not found",
-		"There is no workspace at this address in your team. Go to the start page to see your team's workspaces.")
+	s.render(w, http.StatusNotFound, "message", page{Title: "Workspace not found", ToWorkspaces: true,
+		Message: "There is no workspace at this address in your team. All workspaces lists your team's workspaces."})
 }
 
 // newRowID is a console install row id: 16 random bytes as hex.
