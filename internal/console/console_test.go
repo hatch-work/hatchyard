@@ -754,7 +754,13 @@ func TestCookieFlags(t *testing.T) {
 		if !strings.HasPrefix(c.Name, "__Host-") || c.Domain != "" {
 			t.Errorf("%s: cookie %s must use the __Host- prefix with no Domain", stage, c.Name)
 		}
-		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
+		// Every cookie is Strict but the sign-in cookie, the one Lax
+		// cookie (oauth_sso.go).
+		want := http.SameSiteStrictMode
+		if c.Name == ssoCookie {
+			want = http.SameSiteLaxMode
+		}
+		if !c.HttpOnly || !c.Secure || c.SameSite != want || c.Path != "/" {
 			t.Errorf("%s: cookie %s has HttpOnly=%v Secure=%v SameSite=%v Path=%q", stage, c.Name, c.HttpOnly, c.Secure, c.SameSite, c.Path)
 		}
 	}

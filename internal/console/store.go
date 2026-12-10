@@ -633,6 +633,15 @@ CREATE TABLE oauth_clients (
   after_signup_uri TEXT NOT NULL DEFAULT '', dev INTEGER NOT NULL DEFAULT 0,
   disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 `,
+	`
+-- The Lax sign-in cookie (oauth_sso.go): the SHA-256 of __Host-hy_sso, set
+-- with every session and read only to finish an app's sign-in. NULL on a
+-- session from before this migration, which no cookie then finds. And the
+-- app a session goes back to after Choose a plan, read once.
+ALTER TABLE sessions ADD COLUMN sso_hash TEXT;
+ALTER TABLE sessions ADD COLUMN return_client TEXT;
+CREATE UNIQUE INDEX sessions_sso ON sessions(sso_hash) WHERE sso_hash IS NOT NULL;
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
@@ -909,28 +918,51 @@ func (s *Store) DeleteSetupToken() error {
 
 // --- sessions ---
 
-// Session is a signed-in browser. Only the hash of its id is stored.
+// Session is a signed-in browser. Only the hashes of its id and of its
+// sign-in cookie are stored.
 type Session struct {
 	IDHash     string
 	AccountID  int64
 	CSRF       string
 	CreatedAt  time.Time
 	LastSeenAt time.Time
+	// SSOHash is the hash of the Lax __Host-hy_sso cookie; "" on a session
+	// from before it existed.
+	SSOHash string
+	// ReturnClient is the sign-in client this session goes back to after
+	// Choose a plan, or "".
+	ReturnClient string
 }
 
-// CreateSession stores a new session by the hash of its id.
-func (s *Store) CreateSession(idHash string, accountID int64, csrf string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO sessions (id_hash, account_id, csrf, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)`,
-		idHash, accountID, csrf, ts(at), ts(at))
+// NewSession is what CreateSession stores.
+type NewSession struct {
+	IDHash, SSOHash, CSRF, ReturnClient string
+	AccountID                           int64
+	At                                  time.Time
+}
+
+// nullIfEmpty stores "" as NULL.
+func nullIfEmpty(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+// CreateSession stores a new session by the hashes of its id and its
+// sign-in cookie.
+func (s *Store) CreateSession(ns NewSession) error {
+	_, err := s.db.Exec(`INSERT INTO sessions (id_hash, account_id, csrf, created_at, last_seen_at, sso_hash, return_client) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		ns.IDHash, ns.AccountID, ns.CSRF, ts(ns.At), ts(ns.At), nullIfEmpty(ns.SSOHash), nullIfEmpty(ns.ReturnClient))
 	return err
 }
 
-// SessionByHash loads a session by the hash of the cookie value.
-func (s *Store) SessionByHash(idHash string) (Session, error) {
+const sessionColumns = `id_hash, account_id, csrf, created_at, last_seen_at, coalesce(sso_hash, ''), coalesce(return_client, '')`
+
+func scanSession(row *sql.Row) (Session, error) {
 	var se Session
 	var created, seen string
-	err := s.db.QueryRow(`SELECT id_hash, account_id, csrf, created_at, last_seen_at FROM sessions WHERE id_hash = ?`, idHash).
-		Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen)
+	err := row.Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen, &se.SSOHash, &se.ReturnClient)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -939,6 +971,44 @@ func (s *Store) SessionByHash(idHash string) (Session, error) {
 	}
 	se.CreatedAt, se.LastSeenAt = parseTS(created), parseTS(seen)
 	return se, nil
+}
+
+// SessionByHash loads a session by the hash of the cookie value.
+func (s *Store) SessionByHash(idHash string) (Session, error) {
+	return scanSession(s.db.QueryRow(`SELECT `+sessionColumns+` FROM sessions WHERE id_hash = ?`, idHash))
+}
+
+// SessionBySSO loads a session by the hash of its sign-in cookie. "" finds
+// nothing, without asking the database.
+func (s *Store) SessionBySSO(ssoHash string) (Session, error) {
+	if ssoHash == "" {
+		return Session{}, ErrNotFound
+	}
+	return scanSession(s.db.QueryRow(`SELECT `+sessionColumns+` FROM sessions WHERE sso_hash = ?`, ssoHash))
+}
+
+// TakeReturnClient reads and clears the client the session remembered: ""
+// when there is none or no such session. The clear only succeeds while the
+// value is still the one read, so of two calls at once only one gets it.
+// (SQLite's RETURNING reports the row after the change, so it cannot hand
+// back the value an UPDATE cleared.)
+func (s *Store) TakeReturnClient(idHash string) (string, error) {
+	var client sql.NullString
+	err := s.db.QueryRow(`SELECT return_client FROM sessions WHERE id_hash = ?`, idHash).Scan(&client)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !client.Valid) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	res, err := s.db.Exec(`UPDATE sessions SET return_client = NULL WHERE id_hash = ? AND return_client = ?`, idHash, client.String)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return "", err
+	}
+	return client.String, nil
 }
 
 // TouchSession records activity on the account's session.

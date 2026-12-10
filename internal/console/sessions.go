@@ -76,27 +76,34 @@ func stateOf(r *http.Request) *reqState {
 	return &reqState{}
 }
 
-// loadSession finds the request's live session and its account. An expired
-// session is deleted and its cookie cleared; a disabled account counts as
-// signed out. Activity moves the idle timeout forward; a passive request
-// (passive) does not.
+// loadSession finds the request's live session and its account, through
+// the Strict session cookie only (browserSession is the one other way). An
+// unknown session id clears its cookie.
 func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
-	st := &reqState{}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
-		return st
+		return &reqState{}
 	}
 	se, err := s.store.SessionByHash(hashToken(c.Value))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			setCookie(w, sessionCookie, "", -1)
 		}
-		return st
+		return &reqState{}
 	}
+	return s.stateForSession(w, r, se)
+}
+
+// stateForSession checks a session found by either cookie. An expired
+// session is deleted and both its cookies cleared; a disabled account
+// counts as signed out. Activity moves the idle timeout forward; a passive
+// request (passive) does not.
+func (s *Server) stateForSession(w http.ResponseWriter, r *http.Request, se Session) *reqState {
+	st := &reqState{}
 	now := s.now()
 	if now.Sub(se.LastSeenAt) > sessionIdle || now.Sub(se.CreatedAt) > sessionMax {
 		s.store.DeleteSession(se.IDHash, se.AccountID)
-		setCookie(w, sessionCookie, "", -1)
+		s.endBrowserSession(w)
 		return st
 	}
 	acct, err := s.store.AccountByID(se.AccountID)
@@ -124,13 +131,25 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *reqState {
 }
 
 // startSession signs the account in on this browser: a new random session id
-// in the cookie, only its hash stored, and a fresh CSRF token. Any session the
-// browser already had is ended first.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, accountID int64) error {
+// in the Strict cookie and a second random value in the Lax sign-in cookie
+// (oauth_sso.go), only their hashes stored, and a fresh CSRF token.
+// returnClient is the sign-in client to go back to after Choose a plan, or
+// "". Any session the browser already had, found by either cookie, is ended
+// first, so both cookies change whenever the session does.
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, accountID int64, returnClient string) error {
 	if old := stateOf(r).session; old != nil {
 		s.store.DeleteSession(old.IDHash, old.AccountID)
 	}
+	if c, err := r.Cookie(ssoCookie); err == nil && len(c.Value) == 43 {
+		if old, err := s.store.SessionBySSO(hashToken(c.Value)); err == nil {
+			s.store.DeleteSession(old.IDHash, old.AccountID)
+		}
+	}
 	id, err := randomToken()
+	if err != nil {
+		return err
+	}
+	sso, err := randomToken()
 	if err != nil {
 		return err
 	}
@@ -138,10 +157,15 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, accountID 
 	if err != nil {
 		return err
 	}
-	if err := s.store.CreateSession(hashToken(id), accountID, csrf, s.now()); err != nil {
+	if err := s.store.CreateSession(NewSession{
+		IDHash: hashToken(id), SSOHash: hashToken(sso), CSRF: csrf,
+		ReturnClient: returnClient, AccountID: accountID, At: s.now(),
+	}); err != nil {
 		return err
 	}
-	setCookie(w, sessionCookie, id, int(sessionMax/time.Second))
+	maxAge := int(sessionMax / time.Second)
+	setCookie(w, sessionCookie, id, maxAge)
+	setLaxCookie(w, ssoCookie, sso, maxAge)
 	return nil
 }
 

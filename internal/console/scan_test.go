@@ -38,6 +38,9 @@ import (
 //     every token_hash in the orders table, so a token is caught even if it
 //     only ever travelled in a droplet's user data
 //   - session ids: every session cookie sent or set
+//   - sign-in cookie values (__Host-hy_sso): every one sent or set, and by
+//     hash every sso_hash in sessions; never in any body or header but the
+//     cookie itself
 //   - the setup token and session ids again by hash: every 43-character
 //     token-shaped run in a body is hashed and compared with the stored
 //     hashes, so a token is caught even if no test ever posts it
@@ -90,6 +93,8 @@ type scanner struct {
 	serverIPs   map[string]bool
 	sealedIdx   substrIndex // sealed, indexed for check
 	sessionIdx  substrIndex // sessionIDs, indexed for check
+	ssoValues   map[string]bool
+	ssoIdx      substrIndex // ssoValues, indexed for check
 	problems    []string
 	responses   int
 }
@@ -101,6 +106,7 @@ func newScanner() *scanner {
 		regTokens:   map[string]bool{},
 		credValues:  map[string]bool{},
 		sessionIDs:  map[string]bool{},
+		ssoValues:   map[string]bool{},
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
 		inviteHash:  map[string]bool{},
@@ -234,6 +240,9 @@ func (sc *scanner) noteRequest(r *http.Request, form url.Values) {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
 		sc.noteSessionID(c.Value)
 	}
+	if c, err := r.Cookie(ssoCookie); err == nil && c.Value != "" {
+		sc.noteSSO(c.Value)
+	}
 }
 
 func (sc *scanner) noteSetCookies(h http.Header) {
@@ -244,6 +253,9 @@ func (sc *scanner) noteSetCookies(h http.Header) {
 		if c.Name == sessionCookie && c.Value != "" {
 			sc.noteSessionID(c.Value)
 		}
+		if c.Name == ssoCookie && c.Value != "" {
+			sc.noteSSO(c.Value)
+		}
 	}
 }
 
@@ -252,6 +264,15 @@ func (sc *scanner) noteSessionID(v string) {
 	if !sc.sessionIDs[v] {
 		sc.sessionIDs[v] = true
 		sc.sessionIdx.add(v)
+	}
+}
+
+// noteSSO adds a sign-in cookie value to the set and its index. sc.mu is
+// held.
+func (sc *scanner) noteSSO(v string) {
+	if !sc.ssoValues[v] {
+		sc.ssoValues[v] = true
+		sc.ssoIdx.add(v)
 	}
 }
 
@@ -277,6 +298,15 @@ func (sc *scanner) noteStore(s *Server) {
 			var h string
 			if rows.Scan(&h) == nil {
 				hashes = append(hashes, struct{ h, kind string }{h, "a session id"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT sso_hash FROM sessions WHERE sso_hash IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "a sign-in cookie"})
 			}
 		}
 		rows.Close()
@@ -481,6 +511,10 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 	if sc.sessionIdx.containsAny(text, 0) {
 		add("a session id")
 	}
+	sc.ssoIdx.sync(sc.ssoValues)
+	if sc.ssoIdx.containsAny(text, 0) {
+		add("a sign-in cookie")
+	}
 	if privateJWK.MatchString(text) {
 		add("a private signing key")
 	}
@@ -561,6 +595,10 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	regTok, _ := randomToken()
 	sc.tokenHashes[hashToken(regTok)] = "a registration token"
 	sc.sessionIDs[sessionID] = true
+	ssoValue, _ := randomToken()
+	ssoHashed, _ := randomToken()
+	sc.ssoValues[ssoValue] = true
+	sc.tokenHashes[hashToken(ssoHashed)] = "a sign-in cookie"
 	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
 	clientSecret, _ := randomToken()
 	sc.tokenHashes[hashToken(clientSecret)] = "a sign-in client secret"
@@ -580,6 +618,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"operator key", "GET", "/", gwKeyA, 1},
 		{"sealed", "GET", "/", base64.StdEncoding.EncodeToString(sealed), 1},
 		{"session", "GET", "/", "x" + sessionID + "x", 1},
+		{"sign-in cookie", "GET", "/oauth/continue", "x" + ssoValue + "x", 1},
+		{"sign-in cookie by hash", "GET", "/oauth/authorize", "<code>" + ssoHashed + "</code>", 1},
 		{"setup token", "GET", "/setup", "<code>" + setupTok + "</code>", 1},
 		{"invite on its own page", "POST", "/admin/invites", "/invite/" + inviteTok + "<", 0},
 		{"invite again", "GET", "/invite/x", `action="/invite/` + inviteTok + `"`, 1},
@@ -613,12 +653,12 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	// A header counts too, except the session cookie.
 	before := len(sc.problems)
 	sc.check("GET", "/", http.StatusOK, http.Header{"Location": {"/x?k=" + gwKeyA}}, nil)
-	sc.check("GET", "/", http.StatusOK, http.Header{"Set-Cookie": {sessionCookie + "=" + sessionID}}, nil)
+	sc.check("GET", "/", http.StatusOK, http.Header{"Set-Cookie": {sessionCookie + "=" + sessionID, ssoCookie + "=" + ssoValue}}, nil)
 	if got := len(sc.problems) - before; got != 1 {
 		t.Errorf("headers: %d findings, want 1", got)
 	}
 	for _, p := range sc.problems {
-		for _, secret := range []string{sessionID, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret} {
+		for _, secret := range []string{sessionID, ssoValue, ssoHashed, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

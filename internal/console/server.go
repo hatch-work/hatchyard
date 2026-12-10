@@ -1428,7 +1428,7 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.TouchSignIn(acct.ID, now); err != nil {
 		panic(err)
 	}
-	if err := s.startSession(w, r, acct.ID); err != nil {
+	if err := s.startSession(w, r, acct.ID, ""); err != nil {
 		panic(err)
 	}
 	s.audit(acct.ID, "signin", "")
@@ -1460,7 +1460,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteSession(st.session.IDHash, st.session.AccountID); err != nil {
 		panic(err)
 	}
-	setCookie(w, sessionCookie, "", -1)
+	s.endBrowserSession(w)
 	s.audit(st.session.AccountID, "signout", "")
 	http.Redirect(w, r, "/signin", http.StatusSeeOther)
 }
@@ -1470,7 +1470,7 @@ func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteAccountSessions(st.session.AccountID); err != nil {
 		panic(err)
 	}
-	setCookie(w, sessionCookie, "", -1)
+	s.endBrowserSession(w)
 	s.audit(st.session.AccountID, "signout_everywhere", "")
 	http.Redirect(w, r, "/signin", http.StatusSeeOther)
 }
@@ -1559,7 +1559,7 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		panic(err)
 	}
-	if err := s.startSession(w, r, id); err != nil {
+	if err := s.startSession(w, r, id, ""); err != nil {
 		panic(err)
 	}
 	s.audit(id, "setup_admin", "")

@@ -138,7 +138,7 @@ func (s *Server) inviteSubmit(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.TouchSignIn(id, s.now()); err != nil {
 		panic(err)
 	}
-	if err := s.startSession(w, r, id); err != nil {
+	if err := s.startSession(w, r, id, ""); err != nil {
 		panic(err)
 	}
 	s.audit(id, "signup_invite", "")
