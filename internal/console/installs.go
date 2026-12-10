@@ -114,6 +114,7 @@ type installRoute struct {
 func installRoutes(s *Server) []installRoute {
 	return []installRoute{
 		{"GET /installs/{id}", s.installOverview},
+		{"GET /installs/{id}/fresh", s.freshVersion},
 		{"GET /installs/{id}/edit", s.installEditPage},
 		{"POST /installs/{id}/edit", s.installEdit},
 		{"GET /installs/{id}/remove", s.installRemovePage},

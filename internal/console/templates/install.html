@@ -1,7 +1,7 @@
 {{define "content"}}{{with .WS}}<div class="ws">
 <div class="hd">
   <div><h1>{{.Name}}</h1><p class="sub">Your workspace{{with .Domain}} · <b class="mono">{{.}}</b>{{end}}</p></div>
-  {{if .Fresh.Shown}}<p class="fresh" data-fresh>Updated <b>{{.Fresh.Seconds}}s</b> ago · refreshes every 5s</p>{{end}}
+  {{template "fresh" .Fresh}}
 </div>
 <p class="lead">Add apps from the marketplace; each one runs in Hatch at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.</p>
 <div class="go">

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-var allowedScriptRE = regexp.MustCompile(`^<script src="/static/(market|field)\.js\?v=[0-9a-f]{12}" defer></script>`)
+var allowedScriptRE = regexp.MustCompile(`^<script src="/static/(market|field|console)\.js\?v=[0-9a-f]{12}" defer></script>`)
 
 // allowedScriptTag is true when every <script in the page is a first-party
 // script tag of exactly the form the console emits.
@@ -43,7 +43,7 @@ func TestAllowedScriptTag(t *testing.T) {
 func TestScriptsServed(t *testing.T) {
 	e := newEnv(t, "")
 	b := e.browser("192.0.2.80")
-	for _, n := range []string{"market.js", "field.js"} {
+	for _, n := range []string{"market.js", "field.js", "console.js"} {
 		u := scriptURL(n)
 		if !regexp.MustCompile(`^/static/` + regexp.QuoteMeta(n) + `\?v=[0-9a-f]{12}$`).MatchString(u) {
 			t.Fatalf("scriptURL(%q) = %q", n, u)
@@ -74,7 +74,7 @@ func TestVersionedFilesCacheOnlyOnCurrentHash(t *testing.T) {
 	for n, h := range scriptHashes {
 		files = append(files, file{"/static/" + n, h})
 	}
-	if len(files) != 3 {
+	if len(files) != 4 {
 		t.Fatalf("%d versioned files", len(files))
 	}
 	for _, f := range files {
@@ -162,7 +162,7 @@ func marketJSFault(src string) string {
 // The scripts swap only server-rendered HTML, through DOMParser, and fetch
 // only the marketplace on this origin.
 func TestMarketJSRules(t *testing.T) {
-	for _, n := range []string{"market.js", "field.js"} {
+	for _, n := range []string{"market.js", "field.js", "console.js"} {
 		b, err := scriptFS.ReadFile("static/" + n)
 		if err != nil {
 			t.Fatal(err)

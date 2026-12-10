@@ -43,15 +43,8 @@ type wsView struct {
 	HealthRows []healthRow
 	// Input is Needs your input.
 	Input []inputItem
-	// Fresh is "Updated <n>s ago" (Task 6); the zero value draws nothing.
-	Fresh freshLine
-}
-
-// freshLine is the time since the page's last read. Its poll comes later;
-// for now it is always empty.
-type freshLine struct {
-	Seconds int
-	Shown   bool
+	// Fresh is "Updated <n>s ago · refreshes every 5s" (fresh.go).
+	Fresh *freshLine
 }
 
 // appTile is one app on the Overview, as a customer sees it.
@@ -212,6 +205,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	key, err := s.sealer.Open(in.ID, in.SealedKey)
 	if err != nil {
 		p.Reach = s.keyUnreadableNote(r, in)
+		ws.Fresh = s.freshLineOf(r.Context(), in, nil)
 		ws.Input = s.inputItems(r, in, nil, p.Reach)
 		s.render(w, http.StatusOK, "install", p)
 		return
@@ -223,6 +217,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		errA, errK error
 		wg         sync.WaitGroup
 	)
+	wg.Go(func() { ws.Fresh = s.freshLineOf(r.Context(), in, c) })
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()

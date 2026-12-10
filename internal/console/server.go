@@ -59,10 +59,10 @@ var demoModTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 //go:embed static/favicon.svg
 var faviconSVG []byte
 
-// scriptFS holds the console's two first-party scripts. Pages link them as
+// scriptFS holds the console's first-party scripts. Pages link them as
 // /static/<name>?v=<hash of the bytes>; no other script is ever served.
 //
-//go:embed static/market.js static/field.js
+//go:embed static/market.js static/field.js static/console.js
 var scriptFS embed.FS
 
 // hashOf is the first 12 hex digits of the SHA-256 of body: the ?v= value
@@ -76,7 +76,7 @@ func hashOf(body []byte) string {
 // bytes, worked out once at start. It is the only list of scripts served.
 var scriptHashes = func() map[string]string {
 	m := map[string]string{}
-	for _, name := range []string{"market.js", "field.js"} {
+	for _, name := range []string{"market.js", "field.js", "console.js"} {
 		if body, err := scriptFS.ReadFile("static/" + name); err == nil {
 			m[name] = hashOf(body)
 		}
@@ -85,7 +85,7 @@ var scriptHashes = func() map[string]string {
 }()
 
 // scriptURL is a first-party script's address with a hash of its bytes, or ""
-// for any name but market.js and field.js.
+// for any name but market.js, field.js and console.js.
 func scriptURL(name string) string {
 	h, ok := scriptHashes[name]
 	if !ok {
@@ -202,6 +202,10 @@ type Server struct {
 	// lastNoted is each account's last workspace as stored, so a page view
 	// that changes nothing writes nothing.
 	lastNoted sync.Map
+	// fresh caches each workspace's version for freshTTL (fresh.go);
+	// freshMu guards the map.
+	freshMu sync.Mutex
+	fresh   map[string]*freshEntry
 
 	params   argonParams
 	dummyMu  sync.Mutex
@@ -1147,6 +1151,9 @@ type page struct {
 	// Overview is the team's start page; WS is a workspace's Overview.
 	Overview *overviewView
 	WS       *wsView
+	// Fresh is the freshness line on a workspace page without WS (the
+	// Overview's is WS.Fresh); nil draws nothing.
+	Fresh *freshLine
 	// TitleIcon is an icon drawn next to the page title.
 	TitleIcon string
 	// The marketplace: templates first, then building blocks (apps), and

@@ -163,6 +163,11 @@ marketplace pages. */}}
   </div>
 </footer>{{end}}
 
+{{/* fresh is "Updated <n>s ago · refreshes every 5s", with the script that
+runs it: console.js polls URL every 5 seconds, ticks the count and swaps the
+page's [data-live] regions when the version changes. Only pages with the
+line load a script. A nil or zero line draws nothing. */}}
+{{define "fresh"}}{{with .}}{{if .URL}}<p class="fresh" data-fresh="{{.URL}}" data-v="{{.V}}" data-at="{{.AtMS}}">Updated <b data-ago>0s</b> ago · refreshes every 5s</p><script src="{{script "console.js"}}" defer></script>{{end}}{{end}}{{end}}
 {{define "wordmark"}}<a class="wordmark" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.75C8.4 2.75 5.25 8.1 5.25 13.1C5.25 17.6 8.3 21.25 12 21.25C15.7 21.25 18.75 17.6 18.75 13.1C18.75 8.1 15.6 2.75 12 2.75Z"/><path d="M5.6 12.4L8.3 14.3L10.5 11.6L13 14.1L15.4 11.6L18.4 13.7"/></svg>Hatchyard</a>{{end}}
 
 {{define "appicon"}}{{if .Icon}}<img class="app-icon" src="{{.Icon}}" alt="" width="40" height="40" loading="lazy">{{else}}<span class="app-icon app-icon-letter" aria-hidden="true">{{initial (or .Title .Name)}}</span>{{end}}{{end}}
