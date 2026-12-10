@@ -116,7 +116,11 @@ func TestFitColumnsAndWords(t *testing.T) {
 		t.Errorf("column 3 %v", got)
 	}
 	for _, n := range v.Nodes {
-		if n.X != fitPad+(n.Col-1)*fitColW || n.Y != fitPad+(n.Row-1)*fitRowH {
+		x := fitPad
+		if n.Col > 1 {
+			x += fitEntryColW + (n.Col-2)*fitColW
+		}
+		if n.X != x || n.Y != fitPad+(n.Row-1)*fitRowH {
 			t.Errorf("%s at %d,%d (col %d row %d)", n.Name, n.X, n.Y, n.Col, n.Row)
 		}
 		if n.X+fitNodeW > v.W || n.Y+fitNodeH > v.H {
@@ -495,8 +499,9 @@ func TestFitManyAppsInsideTheView(t *testing.T) {
 			if e.Anchor == "start" {
 				from, to = e.LX, e.LX+w
 			}
-			gap := (from - fitPad) / fitColW
-			left, right := fitPad+gap*fitColW+fitNodeW, fitPad+(gap+1)*fitColW
+			// Gap k is after column k+2; column 1's gap holds no label.
+			gap := (from - fitPad - fitEntryColW) / fitColW
+			left, right := fitPad+fitEntryColW+gap*fitColW+fitNodeW, fitPad+fitEntryColW+(gap+1)*fitColW
 			if from < left || to > right {
 				t.Errorf("%s label %d..%d is outside the gap %d..%d", e.Anchor, from, to, left, right)
 			}

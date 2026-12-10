@@ -22,14 +22,13 @@
 {{/* fitview is How it fits together on the Apps page (?view=fit): the picture with addresses, its key and the
 apps on their own in the main column; how it is laid out and the same in words in the rail. */}}
 {{define "fitview"}}<section class="fitview" id="fit" aria-labelledby="h-fit">
-<div class="v4cols">
 <div class="mainc">
   <div class="sh"><h2 id="h-fit">How it fits together</h2></div>
   <p class="sl">Every app in {{.Install.Name}}, left to right by flow. Anything you add to {{.Install.Name}} shows here.</p>
   {{with .Fit}}{{if .Nodes}}{{template "fit" .}}
   {{template "fitkey"}}{{else}}<p class="calm">No apps in {{$.Install.Name}} yet. Each app you add shows here, with the apps it uses.</p>{{end}}{{else}}<p class="calm">Not known right now.</p>{{end}}
 </div>
-<aside class="rail" aria-label="About this picture">
+<div class="fitabout">
   <section aria-labelledby="h-rule">
     <div class="rh"><h2 id="h-rule">How it is laid out</h2></div>
     <p class="rule">Column 1 holds the entry points: visitors, MCP clients{{if .Nav.BuildsCode}} and your repositories{{end}}. Each app sits in the column of its depth along "uses" links: apps that no other app uses come first, and each app used by another sits one column to its right.</p>
@@ -39,6 +38,5 @@ apps on their own in the main column; how it is laid out and the same in words i
     <p class="sl">For reading, and for screen readers.</p>
     {{with .Fit}}{{template "fitwords" .}}{{else}}<p class="calm">Not known right now.</p>{{end}}
   </section>
-</aside>
 </div>
 </section>{{end}}

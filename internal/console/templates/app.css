@@ -2253,13 +2253,21 @@ div.stack-item { color: var(--foreground); }
    the two pictures read alike. Below 640px of the main column the picture
    gives way to the same nodes as a list. */
 .fit { margin-top: 1.25rem; }
-svg.fit { display: block; max-width: 100%; height: auto; overflow: visible; font-family: var(--font-sans); }
+/* Drawn at its own size so names stay at 13.5px: a wide picture scrolls
+   sideways instead of shrinking. */
+.fit-pic { overflow-x: auto; padding-bottom: 0.25rem; }
+svg.fit { display: block; max-width: none; overflow: visible; font-family: var(--font-sans); }
+/* Every word in the picture has a halo of the page ground, so it reads
+   over any line that passes under it. */
+svg.fit text { paint-order: stroke; stroke: var(--background); stroke-width: 4px; stroke-linejoin: round; }
+svg.fit text.fit-ini { stroke: none; }
+.fit-ico-sm { stroke-width: 2.4; }
 .fit-edges path { fill: none; stroke-width: 1.25; stroke-linecap: round; }
 .fit-edges .e-uses, .fit-edges .e-code { stroke: var(--foreground); }
 .fit-edges .e-visit { stroke: var(--muted-foreground); }
 .fit-edges .e-mcp { stroke: var(--ring); stroke-dasharray: 3 4; animation: fit-dash 1.6s linear infinite; }
 @keyframes fit-dash { to { stroke-dashoffset: -14; } }
-svg.fit .e-label { fill: var(--muted-foreground); font-size: 11px; paint-order: stroke; stroke: var(--background); stroke-width: 4px; stroke-linejoin: round; }
+svg.fit .e-label { fill: var(--muted-foreground); font-size: 11px; }
 .fit-ico { fill: none; stroke: var(--foreground); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 circle.fit-ini { fill: var(--muted); }
 text.fit-ini { fill: var(--foreground); font-size: 11px; font-weight: 600; }
@@ -2275,7 +2283,7 @@ svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px
 .fit-list .ad, .fit-list .uses { color: var(--muted-foreground); font-size: 0.75rem; }
 .fit-list .fl-entry b { font-weight: 500; }
 @container mainc (max-width: 640px) {
-  svg.fit { display: none; }
+  .fit-pic { display: none; }
   .fit-list { display: block; }
 }
 .fnote { color: var(--muted-foreground); font-size: var(--text-compact); max-width: 60ch; margin: 1.25rem 0 0; }
@@ -2295,9 +2303,13 @@ svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px
 .fkey i { display: inline-block; width: 22px; border-top: 1.25px solid var(--foreground); }
 .fkey i.k-visit { border-top-color: var(--muted-foreground); }
 .fkey i.k-mcp { border-top-style: dashed; border-top-color: var(--ring); }
-.fitview .v4cols { margin-top: 0.5rem; }
-.fitview .rail .rh { display: flex; align-items: baseline; gap: 0.75rem; margin-bottom: 0.75rem; }
-.fitview .rail .rh h2 { margin: 0; }
+/* The fit view: the picture across the full width, then How it is laid
+   out and The same, in words under it, side by side from 1000px. */
+.fitabout { display: grid; gap: 2.5rem; margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--border); }
+@media (min-width: 1000px) { .fitabout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 3rem; } }
+.fitabout h2 { font-size: 0.9375rem; letter-spacing: -0.015em; line-height: 1.35; }
+.fitabout .rh { display: flex; align-items: baseline; gap: 0.75rem; margin-bottom: 0.75rem; }
+.fitabout .rh h2 { margin: 0; }
 .fitview .rule { font-size: var(--text-compact); line-height: 1.6; margin: 0; }
 .fitview .calm, .ws #fit .calm { color: var(--muted-foreground); font-size: 0.84375rem; margin: 0; }
 .fwords { margin: 0; padding-left: 1.125rem; font-size: var(--text-compact); line-height: 1.65; }

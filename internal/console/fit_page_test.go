@@ -85,7 +85,7 @@ func TestFitViewOnAppsPage(t *testing.T) {
 			t.Errorf("the narrow list lacks %q", want)
 		}
 	}
-	assertOrder(t, body, `id="fit"`, `<svg class="fit"`, "Your apps don&#39;t use each other yet.", `class="fkey"`, `class="rail"`, "How it is laid out", "The same, in words")
+	assertOrder(t, body, `id="fit"`, `<svg class="fit"`, "Your apps don&#39;t use each other yet.", `class="fkey"`, `class="fitabout"`, "How it is laid out", "The same, in words")
 }
 
 // The list view is still the default, with the switch on List.
@@ -242,5 +242,45 @@ func TestFitKeyCountOnlyWhenKnown(t *testing.T) {
 	got := fit()
 	if !strings.Contains(got, "<b>MCP clients</b>") || strings.Contains(got, "API key") {
 		t.Errorf("unknown keys are counted: %s", got)
+	}
+}
+
+// The entries' lines are buses: one trunk per entry left of column 2, a
+// straight stub into each column-2 app, and a later app gets only a short
+// stub with the entry's small mark.
+func TestFitEntryBuses(t *testing.T) {
+	v := buildFit(fiveApps())
+	col2 := fitPad + fitEntryColW
+	trunks := map[string]map[string]bool{"visit": {}, "mcp": {}}
+	for _, e := range v.Edges {
+		if e.Kind != "visit" && e.Kind != "mcp" {
+			continue
+		}
+		nums := fitNumRe.FindAllString(e.Path, -1)
+		if strings.Contains(e.Path, "C") {
+			t.Errorf("%s line is a curve: %s", e.Kind, e.Path)
+		}
+		switch len(nums) {
+		case 8: // entry, trunk top, trunk bottom, app
+			if nums[2] != nums[4] || nums[6] != strconv.Itoa(col2) || nums[5] != nums[7] || nums[1] != nums[3] {
+				t.Errorf("%s bus %s", e.Kind, e.Path)
+			}
+			trunks[e.Kind][nums[2]] = true
+		case 4: // a short stub into a later column
+			if nums[1] != nums[3] {
+				t.Errorf("%s stub %s", e.Kind, e.Path)
+			}
+		default:
+			t.Errorf("%s line %s", e.Kind, e.Path)
+		}
+	}
+	if len(trunks["visit"]) != 1 || len(trunks["mcp"]) != 1 || !trunks["visit"][strconv.Itoa(col2-fitTrunkVisit)] || !trunks["mcp"][strconv.Itoa(col2-fitTrunkMCP)] {
+		t.Errorf("trunks %v", trunks)
+	}
+	if n := fitNodeNamed(v, "listmonk"); n == nil || !n.MCPIn || n.VisitIn {
+		t.Errorf("listmonk, running in column 3: %+v", n)
+	}
+	if n := fitNodeNamed(v, "Website"); n.MCPIn || n.VisitIn {
+		t.Error("a column-2 app is drawn with a short stub")
 	}
 }

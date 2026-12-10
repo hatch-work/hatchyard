@@ -1,8 +1,9 @@
 {{/* How it fits together (fit.go): one picture of a workspace, drawn on the server. It takes a *fitView.
 The picture is one SVG image with a title; every position is an SVG attribute (the CSP allows no style
-attributes). Below 640px wide the SVG is hidden and ol.fit-list, the same nodes in order, shows instead.
+attributes). It is drawn at its own size, never smaller: a wide one scrolls sideways in .fit-pic. Below 640px wide the SVG is hidden and ol.fit-list, the same nodes in order, shows instead.
 "The same, in words" (fitwords) is the version for reading and screen readers. */}}
 {{define "fit"}}<div class="fit{{if .Small}} fit-small{{end}}">
+<div class="fit-pic">
 <svg class="fit" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-labelledby="fit-title" focusable="false" xmlns="http://www.w3.org/2000/svg">
   <title id="fit-title">{{if .Small}}How your apps fit together. The full picture, with the same in words, is on the Apps page.{{else}}How your apps fit together, left to right by flow. The same is in words beside it.{{end}}</title>
   <defs><marker id="fit-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="map-arrowhead-strong" d="M 0 1 L 9 5 L 0 9 z"/></marker></defs>
@@ -17,7 +18,9 @@ attributes). Below 640px wide the SVG is hidden and ol.fit-list, the same nodes 
     <g class="fit-ico" transform="translate({{.X}} {{.Y}})">{{if eq .Kind "visitors"}}<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.7-3.2 2.9-5 5.5-5s4.8 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M15.5 14.2c2.4-.3 4.4 1.3 5 4.3"/>{{else if eq .Kind "repo"}}<path d="M6 4h10a2 2 0 0 1 2 2v14H8a2 2 0 0 1-2-2z"/><path d="M6 18a2 2 0 0 1 2-2h10"/>{{else}}<path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/>{{end}}</g>
     <text class="map-name" x="{{.TextX}}" y="{{.NameY}}">{{.Short}}</text>
     <text class="map-state" x="{{.TextX}}" y="{{.WordY}}">{{.Word}}</text>
-  </g>{{end}}{{range .Nodes}}
+  </g>{{end}}{{range .Nodes}}{{if .VisitIn}}
+  <g class="fit-ico fit-ico-sm" transform="translate({{.SmallX}} {{.VisitInY}}) scale(0.5)"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.7-3.2 2.9-5 5.5-5s4.8 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M15.5 14.2c2.4-.3 4.4 1.3 5 4.3"/></g>{{end}}{{if .MCPIn}}
+  <g class="fit-ico fit-ico-sm" transform="translate({{.SmallX}} {{.MCPInY}}) scale(0.5)"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/></g>{{end}}
   {{if .Href}}<a class="fn" href="{{.Href}}" aria-label="Open {{.Name}}">{{else}}<g class="fn">{{end}}
     <title>{{.Name}} · {{.Word}}</title>
     {{if .Mark}}<image href="{{.Mark}}" x="{{.X}}" y="{{.Y}}" width="24" height="24"/>{{else}}<circle class="fit-ini" cx="{{.MarkX}}" cy="{{.MarkY}}" r="12"/><text class="fit-ini" x="{{.MarkX}}" y="{{.IniY}}" text-anchor="middle">{{initial .Name}}</text>{{end}}
@@ -27,6 +30,7 @@ attributes). Below 640px wide the SVG is hidden and ol.fit-list, the same nodes 
     <text class="fit-addr" x="{{.TextX}}" y="{{.AddrY}}">{{.Address}}</text>{{end}}
   {{if .Href}}</a>{{else}}</g>{{end}}{{end}}
 </svg>
+</div>
 <ol class="fit-list">{{range .Entries}}
   <li class="fl-entry"><b>{{.Name}}</b>{{if ne .Kind "mcp"}}<span class="ad">{{.Word}}</span>{{end}}</li>{{end}}{{range .Nodes}}
   <li>{{template "fitnode" .}}{{range .UsesWords}}<span class="uses">{{.}}</span>{{end}}</li>{{end}}

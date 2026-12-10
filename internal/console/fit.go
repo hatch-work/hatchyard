@@ -28,13 +28,16 @@ import (
 // The picture's geometry, in SVG units. A node is its mark (24 square),
 // with the name beside it and the state word under the name.
 const (
-	fitColW    = 384 // one column: a node and the gap after it
-	fitRowH    = 64  // one row
-	fitNodeW   = 160 // a node's width: where edges leave and arrive
-	fitNodeH   = 40  // a node's height: name and state word
-	fitPad     = 16  // around the picture
-	fitMarkMid = 12  // edges meet a node level with its mark's middle
-	fitBend    = 40  // how far a line between nodes of one column bows out
+	fitColW = 384 // one column: a node and the gap after it
+	// fitEntryColW is column 1, the entry points, and the gap after it:
+	// no label sits there, only the entries' trunks (fitBus).
+	fitEntryColW = 264
+	fitRowH      = 64  // one row
+	fitNodeW     = 160 // a node's width: where edges leave and arrive
+	fitNodeH     = 40  // a node's height: name and state word
+	fitPad       = 16  // around the picture
+	fitMarkMid   = 12  // edges meet a node level with its mark's middle
+	fitBend      = 40  // how far a line between nodes of one column bows out
 	// fitLabelUp lifts a link's label above its line. The gap between
 	// columns (fitColW - fitNodeW, 224) holds a label of MaxSays (40)
 	// characters, about 220 units at 11px.
@@ -131,6 +134,10 @@ type fitNode struct {
 	// the email for Twenty".
 	UsesWords []string
 	WorksWith []string
+	// VisitIn and MCPIn mark an app beyond column 2 that visitors reach
+	// or MCP clients call: a short line with the entry's mark at its left
+	// edge stands for the line from the entry (fitBus).
+	VisitIn, MCPIn bool
 	// Short is the name as drawn: clipped to the node's width with an
 	// ellipsis, since the page cannot measure text. Name stays whole for
 	// the title and the words.
@@ -331,9 +338,10 @@ func buildFit(in fitInput) *fitView {
 	}
 	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return fitPublic(n.fitApp) }) {
 		e := entry("visitors", "Visitors", "Visitors", "The internet", "visitors")
-		for _, n := range v.Nodes {
+		for k, n := range v.Nodes {
 			if fitPublic(n.fitApp) {
-				v.Edges = append(v.Edges, fitLine("visit", "", v.Entries[e], n))
+				v.Nodes[k].VisitIn = n.Col > 2
+				v.Edges = append(v.Edges, fitBus("visit", v.Entries[e], n))
 			}
 		}
 	}
@@ -361,9 +369,10 @@ func buildFit(in fitInput) *fitView {
 			name += " · " + word
 		}
 		e := entry("mcp", name, "MCP clients", word, "mcp")
-		for _, n := range v.Nodes {
+		for k, n := range v.Nodes {
 			if n.State == shownRunning {
-				v.Edges = append(v.Edges, fitLine("mcp", "", v.Entries[e], n))
+				v.Nodes[k].MCPIn = n.Col > 2
+				v.Edges = append(v.Edges, fitBus("mcp", v.Entries[e], n))
 			}
 		}
 	}
@@ -423,7 +432,8 @@ func buildFit(in fitInput) *fitView {
 	for _, n := range v.Nodes {
 		cols, rows = max(cols, n.Col), max(rows, n.Row)
 	}
-	v.W = 2*fitPad + (cols-1)*fitColW + fitNodeW
+	right, _ := fitXY(cols, 1)
+	v.W = right + fitNodeW + fitPad
 	v.H = 2*fitPad + (max(rows, 1)-1)*fitRowH + fitNodeH
 	return v
 }
@@ -495,7 +505,11 @@ func fitDepths(takers [][]int) []int {
 
 // fitXY is the top left corner of the node at col and row.
 func fitXY(col, row int) (x, y int) {
-	return fitPad + (col-1)*fitColW, fitPad + (row-1)*fitRowH
+	y = fitPad + (row-1)*fitRowH
+	if col <= 1 {
+		return fitPad, y
+	}
+	return fitPad + fitEntryColW + (col-2)*fitColW, y
 }
 
 // fitLine is a line from node a to node b: a horizontal cubic curve from
@@ -692,3 +706,42 @@ func (n fitNode) Tone() string {
 	}
 	return ""
 }
+
+// The entries' lines run as buses: one vertical trunk per entry just left
+// of column 2 (Visitors', then MCP clients' nearer the apps), a line from
+// the entry to its trunk, and a short stub from the trunk to each app in
+// column 2: visitors' level with the top of the mark, MCP clients' with
+// its bottom. An app in a later column gets only a short stub at its left
+// edge, with the entry's small mark (VisitIn, MCPIn), above and below the
+// level where links from other apps arrive.
+const (
+	fitTrunkVisit = 40 // the trunks, left of column 2
+	fitTrunkMCP   = 24
+	fitStubVisit  = 7 // where the stubs meet a column-2 app, from its top
+	fitStubMCP    = 17
+	fitDeepVisit  = 2 // where the short stubs meet a later app
+	fitDeepMCP    = 22
+	fitStubLen    = 20 // a short stub's length
+	fitSmallMark  = 34 // a short stub's mark, left of the app
+)
+
+// fitBus is the line from entry e to app n: kind "visit" or "mcp".
+func fitBus(kind string, e, n fitNode) fitEdge {
+	trunk, stub, deep := fitTrunkVisit, fitStubVisit, fitDeepVisit
+	if kind == "mcp" {
+		trunk, stub, deep = fitTrunkMCP, fitStubMCP, fitDeepMCP
+	}
+	if n.Col > 2 {
+		y := n.Y + deep
+		return fitEdge{Kind: kind, Anchor: "middle", LX: n.X, LY: y, Path: fmt.Sprintf("M %d %d L %d %d", n.X-fitStubLen, y, n.X, y)}
+	}
+	ey, x, y := e.Y+fitMarkMid, n.X-trunk, n.Y+stub
+	return fitEdge{Kind: kind, Anchor: "middle", LX: n.X, LY: y,
+		Path: fmt.Sprintf("M %d %d L %d %d L %d %d L %d %d", e.X+fitNodeW, ey, x, ey, x, y, n.X, y)}
+}
+
+// SmallX is where a short stub's mark starts; VisitInY and MCPInY are the
+// tops of the visitors' and MCP clients' small marks (12 square).
+func (n fitNode) SmallX() int   { return n.X - fitSmallMark }
+func (n fitNode) VisitInY() int { return n.Y + fitDeepVisit - 6 }
+func (n fitNode) MCPInY() int   { return n.Y + fitDeepMCP - 6 }
