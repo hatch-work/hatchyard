@@ -252,6 +252,9 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		// The token and revoke endpoints: no client credentials.
 		"POST /api/oauth/token":  http.StatusUnauthorized,
 		"POST /api/oauth/revoke": http.StatusUnauthorized,
+		// Userinfo and the workspace summary: no access token.
+		"GET /api/oauth/userinfo": http.StatusUnauthorized,
+		"GET /api/workspace":      http.StatusUnauthorized,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -272,6 +275,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /abuse": true, "GET /install.sh": true,
 		"GET /.well-known/openid-configuration": true, "GET /api/oauth/jwks": true,
 		"GET /oauth/authorize": true, "GET /oauth/continue": true, "POST /api/oauth/token": true, "POST /api/oauth/revoke": true,
+		"GET /api/oauth/userinfo": true, "GET /api/workspace": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 

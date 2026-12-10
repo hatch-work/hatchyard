@@ -77,8 +77,11 @@ func shownApps(apps []gateway.App) []gateway.App {
 
 // stateLabel is an app's state as the pages' labels show it: "Running",
 // "Setting up", "Needs your input", "Stopped" or "Removed".
-func stateLabel(state string) string {
-	switch shownState(state) {
+func stateLabel(state string) string { return shownLabel(shownState(state)) }
+
+// shownLabel is the label of a shown state (shownRunning and the rest).
+func shownLabel(shown string) string {
+	switch shown {
 	case shownRunning:
 		return "Running"
 	case shownNeedsInput:

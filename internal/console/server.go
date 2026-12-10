@@ -357,6 +357,9 @@ type Server struct {
 	// addresses together (oauth_limits.go).
 	tokenFails       *addrFails
 	clientAuthAudits *authAuditCap
+	// workspaceCalls caps GET /api/workspace per access token
+	// (workspace_api.go).
+	workspaceCalls *rateLimit
 }
 
 // New checks the configuration and builds the server.
@@ -431,6 +434,7 @@ func New(cfg Config) (*Server, error) {
 		authorizeLimit:   newRateLimit(authorizePerMinute, time.Minute),
 		tokenFails:       newAddrFails(),
 		clientAuthAudits: &authAuditCap{},
+		workspaceCalls:   newRateLimit(workspaceCallsPerMinute, time.Minute),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -735,6 +739,10 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// HTTP Basic; there is no session.
 	handle("POST /api/oauth/token", s.tokenEndpoint)
 	handle("POST /api/oauth/revoke", s.revokeEndpoint)
+	// Bearer calls from a client's server (oauth_userinfo.go,
+	// workspace_api.go): an access token in the Authorization header.
+	handle("GET /api/oauth/userinfo", s.userinfo)
+	handle("GET /api/workspace", s.workspaceAPI)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {

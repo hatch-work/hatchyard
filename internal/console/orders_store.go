@@ -214,6 +214,24 @@ func (s *Store) ListOrders(accountID int64) ([]Order, error) {
 	return out, rows.Err()
 }
 
+// TeamOrders returns teamID's orders that are not deleted, newest first.
+func (s *Store) TeamOrders(teamID int64) ([]Order, error) {
+	rows, err := s.db.Query(`SELECT `+orderColumns+` FROM orders WHERE team_id = ? AND state != ? ORDER BY created_at DESC, id`, teamID, orderDeleted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 // CountLiveOrders is the number of the account's orders that are not deleted.
 func (s *Store) CountLiveOrders(accountID int64) (int, error) {
 	var n int

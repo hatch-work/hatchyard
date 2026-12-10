@@ -1,0 +1,236 @@
+package console
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// GET /api/workspace (spec §3.4): the state of the caller's team's
+// workspace for Hatch, in the customer's words only. Every member may ask;
+// the links are for team admins. A bearer token with scope hatchyard:team.
+
+const (
+	// workspaceCallsPerMinute caps the calls of one access token.
+	workspaceCallsPerMinute = 60
+
+	// The plan statuses billing will report (spec §3.4).
+	planNone = "none"
+)
+
+// The workspace's lines, the same words as the console's pages (billing
+// spec §5.6). Never an IP, a size, "failed", "down" or "sleeping".
+const (
+	lineRunning      = "Your workspace is running."
+	lineStopped      = "Your workspace's apps are stopped. Start them in the console."
+	lineSettingUp    = "We're setting up your workspace. This takes a few minutes."
+	lineTakingLonger = "This is taking longer than usual. We have been told and are working on it."
+	lineNoneAdmin    = "Your team has no workspace yet. Add one in the console."
+	lineNoneMember   = "Your team has no workspace yet. Ask a team admin to add one."
+	lineNoPlanAdmin  = "Your team has no hosting plan yet. Choose one in Billing."
+	lineNoPlanMember = "Your team has no hosting plan yet. Ask a team admin to choose one in Billing."
+)
+
+// workspaceState is a team's workspace as a customer sees it: one of the
+// four words, its line, and whether a server is there.
+type workspaceState struct {
+	Status, Line string
+	ServerExists bool
+}
+
+// workspaceFacts are what decides a team's workspaceState.
+type workspaceFacts struct {
+	// Servers: the team has a server (an install).
+	Servers bool
+	// AllStopped: the last reads of its servers show apps, and every one
+	// that is not removed was stopped by a member.
+	AllStopped bool
+	// Waiting: an order of the team waits for its server; Failed: one went
+	// wrong (ours to fix).
+	Waiting, Failed bool
+	// NoPlan: billing is on and the team has no hosting plan.
+	NoPlan bool
+}
+
+// workspaceWords is the state for f, as a member with role reads it: a
+// server means running (or stopped, when every app is), then an order on
+// its way, then nothing yet.
+func workspaceWords(f workspaceFacts, role Role) workspaceState {
+	switch {
+	case f.Servers && f.AllStopped:
+		return workspaceState{shownLabel(shownStopped), lineStopped, true}
+	case f.Servers:
+		return workspaceState{shownLabel(shownRunning), lineRunning, true}
+	case f.Waiting:
+		return workspaceState{shownLabel(shownSettingUp), lineSettingUp, false}
+	case f.Failed:
+		return workspaceState{shownLabel(shownSettingUp), lineTakingLonger, false}
+	case f.NoPlan && role == RoleAdmin:
+		return workspaceState{shownLabel(shownNeedsInput), lineNoPlanAdmin, false}
+	case f.NoPlan:
+		return workspaceState{shownLabel(shownNeedsInput), lineNoPlanMember, false}
+	case role == RoleAdmin:
+		return workspaceState{shownLabel(shownNeedsInput), lineNoneAdmin, false}
+	}
+	return workspaceState{shownLabel(shownNeedsInput), lineNoneMember, false}
+}
+
+// teamWorkspace is the state of teamID's workspace for a member with role.
+// Billing's overview calls it too, so the two never disagree.
+func (s *Server) teamWorkspace(teamID int64, role Role) (workspaceState, error) {
+	var f workspaceFacts
+	ins, err := s.store.ListInstalls(teamID)
+	if err != nil {
+		return workspaceState{}, err
+	}
+	f.Servers = len(ins) > 0
+	if f.Servers {
+		if f.AllStopped, err = s.allAppsStopped(ins); err != nil {
+			return workspaceState{}, err
+		}
+	}
+	orders, err := s.store.TeamOrders(teamID)
+	if err != nil {
+		return workspaceState{}, err
+	}
+	for _, o := range orders {
+		f.Waiting = f.Waiting || o.waiting()
+		f.Failed = f.Failed || o.State == orderFailed
+	}
+	p, err := s.teamPlan(teamID)
+	if err != nil {
+		return workspaceState{}, err
+	}
+	f.NoPlan = p != nil && p.Status == planNone
+	return workspaceWords(f, role), nil
+}
+
+// allAppsStopped says whether the last reads of ins show at least one app
+// and every app not gone is stopped. A server never read counts as not
+// stopped: the console does not know, so it does not say.
+func (s *Server) allAppsStopped(ins []Install) (bool, error) {
+	seen := false
+	for _, in := range ins {
+		c, err := s.store.OverviewCache(in.ID)
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		sn := decodeSnap(c.Body)
+		if sn == nil {
+			return false, nil
+		}
+		for _, a := range sn.Apps {
+			if appGone(a.State) {
+				continue
+			}
+			if shownState(a.State) != shownStopped {
+				return false, nil
+			}
+			seen = true
+		}
+	}
+	return seen, nil
+}
+
+// workspacePlan is the team's hosting plan, once billing is on.
+type workspacePlan struct {
+	Status string `json:"status"`
+	Name   string `json:"name,omitempty"`
+}
+
+// billingOn says whether billing is on. Billing hook: while false, plan is
+// null and there is no billing link.
+func (s *Server) billingOn() bool { return false }
+
+// teamPlan is teamID's hosting plan, nil while billing is off. Billing
+// hook: billing reads the team's subscription here, and a team without one
+// is planNone, which teamWorkspace shows as the no-plan line.
+func (s *Server) teamPlan(teamID int64) (*workspacePlan, error) {
+	return nil, nil
+}
+
+// adminLinks are the console pages Hatch links to for m: nil unless m is
+// a team admin; then the team page, and billing and domains once those
+// features are on (both off for now).
+func (s *Server) adminLinks(m Membership) map[string]string {
+	if m.Role != RoleAdmin {
+		return nil
+	}
+	links := map[string]string{"team": s.publicURL + "/team"}
+	if s.billingOn() {
+		links["billing"] = s.publicURL + "/billing"
+	}
+	return links
+}
+
+// workspaceAnswer is the body of GET /api/workspace.
+type workspaceAnswer struct {
+	Team struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		// ShortName is null for a team that has none yet.
+		ShortName *string `json:"short_name"`
+	} `json:"team"`
+	Role      string `json:"role"`
+	Workspace struct {
+		Status string `json:"status"`
+		Line   string `json:"line"`
+	} `json:"workspace"`
+	Plan   *workspacePlan `json:"plan"`
+	Server struct {
+		Exists bool `json:"exists"`
+	} `json:"server"`
+	Links map[string]string `json:"links,omitempty"`
+}
+
+// workspaceAPI is GET /api/workspace.
+func (s *Server) workspaceAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	v, ok := s.bearerFor(w, r, true)
+	if !ok {
+		return
+	}
+	if !v.hasScope("hatchyard:team") {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="hatchyard:team"`)
+		writeAPIError(w, http.StatusForbidden, "insufficient_scope")
+		return
+	}
+	if !s.workspaceCalls.take(v.TokenHash, s.now()) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(time.Minute.Seconds())))
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	m := v.Member
+	st, err := s.teamWorkspace(m.TeamID, m.Role)
+	if err != nil {
+		s.workspaceFailed(w, r, err)
+		return
+	}
+	p, err := s.teamPlan(m.TeamID)
+	if err != nil {
+		s.workspaceFailed(w, r, err)
+		return
+	}
+	var a workspaceAnswer
+	a.Team.ID, a.Team.Name = strconv.FormatInt(m.TeamID, 10), m.TeamName
+	if m.TeamShortName != "" {
+		short := m.TeamShortName
+		a.Team.ShortName = &short
+	}
+	a.Role = string(m.Role)
+	a.Workspace.Status, a.Workspace.Line = st.Status, st.Line
+	a.Plan = p
+	a.Server.Exists = st.ServerExists
+	a.Links = s.adminLinks(m)
+	writeAPIJSON(w, a)
+}
+
+// workspaceFailed answers a store error: 500, logged.
+func (s *Server) workspaceFailed(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.ErrorContext(r.Context(), "a workspace summary could not be read", "err", err)
+	writeAPIError(w, http.StatusInternalServerError, "server_error")
+}
