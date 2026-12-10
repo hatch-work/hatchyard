@@ -3,8 +3,11 @@ package oidckeys
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -15,12 +18,13 @@ import (
 	"github.com/hatch-work/hatchyard/internal/seal"
 )
 
-// memStore is an in-memory KeyStore that can be told to fail saves.
+// memStore is an in-memory KeyStore that enforces the forward-only rule and
+// can be told to fail writes.
 type memStore struct {
-	mu       sync.Mutex
-	rows     map[string]Sealed
-	saves    int
-	failFrom int // fail every Save numbered >= failFrom (1-based); 0 = never
+	mu    sync.Mutex
+	rows  map[string]Sealed
+	fail  int // fail this many of the next writes
+	saves int
 }
 
 func newMemStore() *memStore { return &memStore{rows: map[string]Sealed{}} }
@@ -36,40 +40,91 @@ func (m *memStore) Load(context.Context) ([]Sealed, error) {
 	return out, nil
 }
 
-func (m *memStore) Save(_ context.Context, k Sealed) error {
+func (m *memStore) Save(ctx context.Context, k Sealed) error { return m.SaveAll(ctx, k) }
+
+func (m *memStore) SaveAll(_ context.Context, rows ...Sealed) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.saves++
-	if m.failFrom > 0 && m.saves >= m.failFrom {
+	if m.fail > 0 {
+		m.fail--
 		return errors.New("store is down")
 	}
-	k.Sealed = bytes.Clone(k.Sealed)
-	m.rows[k.KID] = k
+	for _, r := range rows {
+		if prev, ok := m.rows[r.KID]; ok {
+			if err := CheckUpdate(prev, r); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range rows {
+		r.Sealed = bytes.Clone(r.Sealed)
+		m.rows[r.KID] = r
+	}
+	m.saves++
 	return nil
 }
 
-func testSealer(t *testing.T) Sealer {
+func (m *memStore) Prune(_ context.Context, before time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for kid, r := range m.rows {
+		retiredGone := !r.RetiredAt.IsZero() && !r.UnpublishAt.After(before)
+		stalePending := r.RetiredAt.IsZero() && r.ActivatedAt.IsZero() && r.CreatedAt.Before(before)
+		if retiredGone || stalePending {
+			delete(m.rows, kid)
+		}
+	}
+	return nil
+}
+
+func (m *memStore) row(kid string) Sealed {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rows[kid]
+}
+
+func (m *memStore) put(r Sealed) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows[r.KID] = r
+}
+
+func testSealer(t *testing.T, b byte) Sealer {
 	t.Helper()
-	s, err := seal.New(bytes.Repeat([]byte{7}, seal.KeyLen))
+	s, err := seal.New(bytes.Repeat([]byte{b}, seal.KeyLen))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
-var t0 = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+var (
+	t0  = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	ctx = context.Background()
+)
 
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
 }
 
-func (c *clock) Now() time.Time  { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
-func (c *clock) Set(t time.Time) { c.mu.Lock(); c.now = t; c.mu.Unlock() }
+func (c *clock) Now() time.Time      { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *clock) Set(t time.Time)     { c.mu.Lock(); c.now = t; c.mu.Unlock() }
+func (c *clock) Add(d time.Duration) { c.Set(c.Now().Add(d)) }
 
-func newKeys(t *testing.T, st *memStore, s Sealer, c *clock) *Keys {
+type fixture struct {
+	st *memStore
+	c  *clock
+	s  Sealer
+}
+
+func newFixture(t *testing.T) *fixture {
+	return &fixture{st: newMemStore(), c: &clock{now: t0}, s: testSealer(t, 7)}
+}
+
+func (f *fixture) keys(t *testing.T) *Keys {
 	t.Helper()
-	k, err := New(context.Background(), st, s, Options{Now: c.Now})
+	k, err := New(ctx, f.st, f.s, Options{Now: f.c.Now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -89,57 +144,76 @@ func jwksKIDs(t *testing.T, k *Keys) []string {
 	return kids
 }
 
-func TestFirstStartGeneratesAndPersists(t *testing.T) {
-	st, c := newMemStore(), &clock{now: t0}
-	k := newKeys(t, st, testSealer(t), c)
-	cur := k.Current()
-	if cur.KID == "" || cur.Private == nil {
-		t.Fatal("no current key")
+func signedKID(t *testing.T, k *Keys) string {
+	t.Helper()
+	tok, err := k.Sign(map[string]string{"sub": "1"})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
 	}
-	row, ok := st.rows[cur.KID]
-	if !ok {
-		t.Fatal("key was not saved")
+	obj, err := jose.ParseSigned(tok, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return obj.Signatures[0].Header.KeyID
+}
+
+func TestFirstStartGeneratesAndPersists(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	cur := k.Current()
+	row, ok := f.st.rows[cur.KID]
+	if cur.KID == "" || !ok {
+		t.Fatal("key was not made and saved")
 	}
 	if !row.ActivatedAt.Equal(t0) || !row.RetiredAt.IsZero() {
-		t.Fatalf("unexpected row times: %+v", row.ActivatedAt)
+		t.Fatal("unexpected row times")
 	}
 	if bytes.Contains(row.PublicJWK, []byte(`"d"`)) {
 		t.Fatal("stored public JWK holds a private field")
 	}
+	if len(k.Warnings()) != 0 {
+		t.Fatalf("warnings on first start: %v", k.Warnings())
+	}
 }
 
 func TestReloadKeepsSameKID(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	first := newKeys(t, st, s, c).Current()
-	c.Set(t0.Add(time.Hour))
-	again := newKeys(t, st, s, c).Current()
-	if first.KID != again.KID || !first.Private.Equal(again.Private) {
+	f := newFixture(t)
+	first := f.keys(t)
+	f.c.Add(time.Hour)
+	again := f.keys(t)
+	if first.Current().KID != again.Current().KID || !first.st.current.sk.priv.Equal(again.st.current.sk.priv) {
 		t.Fatal("reload gave a different key")
 	}
-	if len(st.rows) != 1 {
-		t.Fatalf("reload saved extra keys: %d", len(st.rows))
+	if len(f.st.rows) != 1 {
+		t.Fatalf("reload saved extra keys: %d", len(f.st.rows))
 	}
 }
 
 func TestJWKSHasNoPrivateFields(t *testing.T) {
-	st, c := newMemStore(), &clock{now: t0}
-	k := newKeys(t, st, testSealer(t), c)
-	if err := k.Rotate(context.Background(), t0.Add(time.Minute)); err != nil {
+	f := newFixture(t)
+	k := f.keys(t)
+	f.c.Add(time.Minute)
+	if err := k.Rotate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish + time.Minute))
+	if _, err := k.RotateIfDue(ctx); err != nil { // adds a pending key
+		t.Fatal(err)
+	}
+	f.c.Set(t0.Add(2 * time.Minute)) // old key still published
 	var raw struct {
 		Keys []map[string]any `json:"keys"`
 	}
 	if err := json.Unmarshal(k.JWKS(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw.Keys) != 2 {
-		t.Fatalf("want 2 keys, got %d", len(raw.Keys))
+	if len(raw.Keys) != 3 {
+		t.Fatalf("want current, pending and retired, got %d", len(raw.Keys))
 	}
 	for _, key := range raw.Keys {
-		for _, f := range []string{"d", "p", "q", "dp", "dq", "qi", "k"} {
-			if _, ok := key[f]; ok {
-				t.Fatalf("JWKS holds private field %q", f)
+		for _, fld := range []string{"d", "p", "q", "dp", "dq", "qi", "k"} {
+			if _, ok := key[fld]; ok {
+				t.Fatalf("JWKS holds private field %q", fld)
 			}
 		}
 		if key["kty"] != "EC" || key["crv"] != "P-256" || key["alg"] != "ES256" || key["use"] != "sig" {
@@ -149,8 +223,8 @@ func TestJWKSHasNoPrivateFields(t *testing.T) {
 }
 
 func TestSignVerifiesAgainstJWKS(t *testing.T) {
-	st, c := newMemStore(), &clock{now: t0}
-	k := newKeys(t, st, testSealer(t), c)
+	f := newFixture(t)
+	k := f.keys(t)
 	tok, err := k.Sign(map[string]any{"iss": "https://example.com", "sub": "42"})
 	if err != nil {
 		t.Fatal(err)
@@ -169,16 +243,12 @@ func TestSignVerifiesAgainstJWKS(t *testing.T) {
 	}
 	keys := set.Key(h.KeyID)
 	if len(keys) != 1 {
-		t.Fatalf("kid not in JWKS")
+		t.Fatal("kid not in JWKS")
 	}
 	payload, err := obj.Verify(keys[0])
-	if err != nil {
-		t.Fatalf("verify: %v", err)
+	if err != nil || !strings.Contains(string(payload), `"sub":"42"`) {
+		t.Fatalf("verify: %s %v", payload, err)
 	}
-	if !strings.Contains(string(payload), `"sub":"42"`) {
-		t.Fatalf("payload: %s", payload)
-	}
-	// Raw bytes are signed as given.
 	tok2, err := k.Sign([]byte(`{"a":1}`))
 	if err != nil {
 		t.Fatal(err)
@@ -189,316 +259,188 @@ func TestSignVerifiesAgainstJWKS(t *testing.T) {
 	}
 }
 
-func TestRotateKeepsOldUntilWindowPasses(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
+// I1: nothing exported prints the private key.
+func TestNothingExportedLeaksPrivateKey(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	if _, err := k.RotateIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var secrets []string
+	for _, e := range []entry{k.st.current, *k.st.pending} {
+		d := e.sk.priv.D
+		secrets = append(secrets, d.String(), d.Text(16),
+			base64.RawURLEncoding.EncodeToString(d.Bytes()), base64.StdEncoding.EncodeToString(d.Bytes()))
+	}
+	pend, _ := k.Pending()
+	values := map[string]any{"keys": k, "current": k.Current(), "pending": pend, "warnings": k.Warnings()}
+
+	var outs []string
+	for name, v := range values {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json %s: %v", name, err)
+		}
+		outs = append(outs, string(b), fmt.Sprintf("%v", v), fmt.Sprintf("%+v", v), fmt.Sprintf("%#v", v))
+		var jb, tb bytes.Buffer
+		slog.New(slog.NewJSONHandler(&jb, nil)).Info("x", name, v)
+		slog.New(slog.NewTextHandler(&tb, nil)).Info("x", name, v)
+		outs = append(outs, jb.String(), tb.String())
+	}
+	for _, out := range outs {
+		for _, s := range secrets {
+			if strings.Contains(out, s) {
+				t.Fatalf("private key printed: %.80s", out)
+			}
+		}
+	}
+}
+
+func TestRotateKeepsOldForKeepAfter(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
 	oldKID := k.Current().KID
 	oldTok, _ := k.Sign(map[string]any{"sub": "1"})
 
 	rot := t0.Add(time.Hour)
-	c.Set(rot)
-	if err := k.Rotate(context.Background(), rot); err != nil {
+	f.c.Set(rot)
+	if err := k.Rotate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	newKID := k.Current().KID
-	if newKID == oldKID {
-		t.Fatal("rotate kept the same key")
+	if newKID == oldKID || signedKID(t, k) != newKID {
+		t.Fatal("rotate did not change the signing key")
 	}
 	if got := jwksKIDs(t, k); len(got) != 2 || got[0] != newKID || got[1] != oldKID {
 		t.Fatalf("after rotate: %v", got)
 	}
-	// A token from before the rotation still verifies.
 	var set jose.JSONWebKeySet
 	_ = json.Unmarshal(k.JWKS(), &set)
 	obj, _ := jose.ParseSigned(oldTok, []jose.SignatureAlgorithm{jose.ES256})
 	if _, err := obj.Verify(set.Key(oldKID)[0]); err != nil {
 		t.Fatalf("old token: %v", err)
 	}
-
-	c.Set(rot.Add(DefaultKeepAfter - time.Second))
+	f.c.Set(rot.Add(23 * time.Hour))
 	if got := jwksKIDs(t, k); len(got) != 2 {
-		t.Fatalf("old key gone too early: %v", got)
+		t.Fatalf("old key gone before 24h: %v", got)
 	}
-	// A restart inside the window still publishes both.
-	if got := jwksKIDs(t, newKeys(t, st, s, c)); len(got) != 2 {
-		t.Fatalf("reload inside window: %v", got)
+	if got := jwksKIDs(t, f.keys(t)); len(got) != 2 {
+		t.Fatalf("reload inside KeepAfter: %v", got)
 	}
-	c.Set(rot.Add(DefaultKeepAfter))
+	f.c.Set(rot.Add(24 * time.Hour))
 	if got := jwksKIDs(t, k); len(got) != 1 || got[0] != newKID {
-		t.Fatalf("after window: %v", got)
+		t.Fatalf("after 24h: %v", got)
 	}
-	reloaded := newKeys(t, st, s, c)
-	if reloaded.Current().KID != newKID {
-		t.Fatal("reload picked the wrong current key")
-	}
-	if got := jwksKIDs(t, reloaded); len(got) != 1 {
-		t.Fatalf("reload after window: %v", got)
+	if got := jwksKIDs(t, f.keys(t)); len(got) != 1 || got[0] != newKID {
+		t.Fatalf("reload after 24h: %v", got)
 	}
 }
-
-func TestRetireNowDropsOldAtOnce(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
-	oldKID := k.Current().KID
-	if err := k.RetireNow(context.Background(), t0); err != nil {
-		t.Fatal(err)
-	}
-	got := jwksKIDs(t, k)
-	if len(got) != 1 || got[0] == oldKID || got[0] != k.Current().KID {
-		t.Fatalf("after RetireNow: %v", got)
-	}
-	if got := jwksKIDs(t, newKeys(t, st, s, c)); len(got) != 1 || got[0] == oldKID {
-		t.Fatalf("reload after RetireNow: %v", got)
-	}
-}
-
-func TestRotateIfDue(t *testing.T) {
-	st, c := newMemStore(), &clock{now: t0}
-	k := newKeys(t, st, testSealer(t), c)
-	kid := k.Current().KID
-	rotated, err := k.RotateIfDue(context.Background(), t0.Add(DefaultMaxAge-time.Second))
-	if err != nil || rotated || k.Current().KID != kid {
-		t.Fatalf("rotated too early: %v %v", rotated, err)
-	}
-	due := t0.Add(DefaultMaxAge)
-	rotated, err = k.RotateIfDue(context.Background(), due)
-	if err != nil || !rotated || k.Current().KID == kid {
-		t.Fatalf("did not rotate when due: %v %v", rotated, err)
-	}
-	// The new key is young again.
-	rotated, _ = k.RotateIfDue(context.Background(), due.Add(time.Hour))
-	if rotated {
-		t.Fatal("rotated the fresh key")
-	}
-}
-
-func TestSaveErrorLeavesCurrentUnchanged(t *testing.T) {
-	for _, failFrom := range []int{2, 3} { // 2: saving the new key; 3: retiring the old
-		st, c := newMemStore(), &clock{now: t0}
-		k := newKeys(t, st, testSealer(t), c) // save #1
-		before := k.Current().KID
-		beforeJWKS := k.JWKS()
-		st.failFrom = failFrom
-		err := k.Rotate(context.Background(), t0.Add(time.Hour))
-		if err == nil || !strings.Contains(err.Error(), "store is down") {
-			t.Fatalf("failFrom %d: want store error, got %v", failFrom, err)
-		}
-		if k.Current().KID != before || !bytes.Equal(k.JWKS(), beforeJWKS) {
-			t.Fatalf("failFrom %d: current key changed after a failed save", failFrom)
-		}
-		if err := k.RetireNow(context.Background(), t0.Add(time.Hour)); err == nil || k.Current().KID != before {
-			t.Fatalf("failFrom %d: RetireNow changed the key on a failed save", failFrom)
-		}
-	}
-	// New with a failing store reports the error.
-	st := newMemStore()
-	st.failFrom = 1
-	if _, err := New(context.Background(), st, testSealer(t), Options{}); err == nil {
-		t.Fatal("New ignored a failed save")
-	}
-}
-
-func TestHalfDoneRotationReloadsSafely(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
-	oldKID := k.Current().KID
-	st.failFrom = 3 // the new key saves, the old one is not marked retired
-	rot := t0.Add(time.Hour)
-	_ = k.Rotate(context.Background(), rot)
-	st.failFrom = 0
-	c.Set(rot)
-	r := newKeys(t, st, s, c)
-	if r.Current().KID == oldKID {
-		t.Fatal("reload kept the old key current")
-	}
-	c.Set(rot.Add(DefaultKeepAfter))
-	if got := jwksKIDs(t, r); len(got) != 1 {
-		t.Fatalf("old key stays published forever: %v", got)
-	}
-}
-
-func TestTamperedSealedBlobFails(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	kid := newKeys(t, st, s, c).Current().KID
-	row := st.rows[kid]
-	row.Sealed[len(row.Sealed)-1] ^= 1
-	st.rows[kid] = row
-	_, err := New(context.Background(), st, s, Options{Now: c.Now})
-	if !errors.Is(err, ErrOpenKey) {
-		t.Fatalf("want ErrOpenKey, got %v", err)
-	}
-}
-
-func TestWrongMasterKeyOrSwappedRowFails(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	newKeys(t, st, s, c)
-	other, _ := seal.New(bytes.Repeat([]byte{9}, seal.KeyLen))
-	if _, err := New(context.Background(), st, other, Options{Now: c.Now}); !errors.Is(err, ErrOpenKey) {
-		t.Fatalf("wrong master key: %v", err)
-	}
-
-	// A sealed blob moved onto another kid's row fails: the aad binds the kid.
-	st2 := newMemStore()
-	a := newKeys(t, st2, s, c)
-	if err := a.Rotate(context.Background(), t0.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	var cur, prev Sealed
-	for _, r := range st2.rows {
-		if r.RetiredAt.IsZero() {
-			cur = r
-		} else {
-			prev = r
-		}
-	}
-	cur.Sealed = prev.Sealed
-	st2.rows[cur.KID] = cur
-	if _, err := New(context.Background(), st2, s, Options{Now: c.Now}); !errors.Is(err, ErrOpenKey) {
-		t.Fatalf("swapped row: %v", err)
-	}
-}
-
-func TestBadPublicJWKFails(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	kid := newKeys(t, st, s, c).Current().KID
-	row := st.rows[kid]
-	row.KID = "not-the-thumbprint"
-	delete(st.rows, kid)
-	st.rows[row.KID] = row
-	if _, err := New(context.Background(), st, s, Options{Now: c.Now}); !errors.Is(err, ErrBadKeyRow) {
-		t.Fatalf("want ErrBadKeyRow, got %v", err)
-	}
-}
-
-func TestConcurrentUse(t *testing.T) {
-	st, c := newMemStore(), &clock{now: t0}
-	k := newKeys(t, st, testSealer(t), c)
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := range 20 {
-				if i == 0 && j%5 == 0 {
-					_ = k.Rotate(context.Background(), t0.Add(time.Duration(j)*time.Second))
-				}
-				if _, err := k.Sign(map[string]int{"n": j}); err != nil {
-					t.Error(err)
-				}
-				_ = k.JWKS()
-			}
-		}()
-	}
-	wg.Wait()
-}
-
-// ageOf is t0 plus d: the first key is activated at t0.
-func ageOf(d time.Duration) time.Time { return t0.Add(d) }
 
 func TestPendingIsPublishedButDoesNotSign(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
+	f := newFixture(t)
+	k := f.keys(t)
 	curKID := k.Current().KID
 
-	// Not yet: one second before MaxAge - PrePublish.
-	early := ageOf(DefaultMaxAge - DefaultPrePublish - time.Second)
-	c.Set(early)
-	if rotated, err := k.RotateIfDue(context.Background(), early); err != nil || rotated {
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish - time.Second))
+	if rotated, err := k.RotateIfDue(ctx); err != nil || rotated {
 		t.Fatalf("early: %v %v", rotated, err)
 	}
-	if _, ok := k.PendingInfo(); ok {
+	if _, ok := k.Pending(); ok {
 		t.Fatal("pending key made too early")
 	}
-
-	pre := ageOf(DefaultMaxAge - DefaultPrePublish)
-	c.Set(pre)
-	if rotated, err := k.RotateIfDue(context.Background(), pre); err != nil || rotated {
+	pre := t0.Add(DefaultMaxAge - DefaultPrePublish)
+	f.c.Set(pre)
+	if rotated, err := k.RotateIfDue(ctx); err != nil || rotated {
 		t.Fatalf("pre-publish: %v %v", rotated, err)
 	}
-	p, ok := k.PendingInfo()
+	p, ok := k.Pending()
 	if !ok || !p.ActivatedAt.IsZero() || !p.CreatedAt.Equal(pre) {
-		t.Fatalf("no pending key, or wrong times: %v", ok)
+		t.Fatal("no pending key, or wrong times")
 	}
-	if _, saved := st.rows[p.KID]; !saved {
+	if _, saved := f.st.rows[p.KID]; !saved {
 		t.Fatal("pending key not saved")
 	}
 	if got := jwksKIDs(t, k); len(got) != 2 || got[0] != curKID || got[1] != p.KID {
 		t.Fatalf("JWKS with pending: %v", got)
 	}
-	tok, err := k.Sign(map[string]string{"sub": "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	obj, _ := jose.ParseSigned(tok, []jose.SignatureAlgorithm{jose.ES256})
-	if obj.Signatures[0].Header.KeyID != curKID {
+	if signedKID(t, k) != curKID {
 		t.Fatal("signed with the pending key")
 	}
-	// A second sweep does not make another pending key.
-	_, _ = k.RotateIfDue(context.Background(), pre.Add(time.Hour))
-	if p2, _ := k.PendingInfo(); p2.KID != p.KID || len(st.rows) != 2 {
+	f.c.Add(time.Hour)
+	_, _ = k.RotateIfDue(ctx)
+	if p2, _ := k.Pending(); p2.KID != p.KID || len(f.st.rows) != 2 {
 		t.Fatal("second pending key made")
 	}
 }
 
 func TestActivationAtMaxAgeAndKeepAfter(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
+	f := newFixture(t)
+	k := f.keys(t)
 	oldKID := k.Current().KID
-	pre := ageOf(DefaultMaxAge - DefaultPrePublish)
-	if _, err := k.RotateIfDue(context.Background(), pre); err != nil {
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	if _, err := k.RotateIfDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := k.PendingInfo()
+	p, _ := k.Pending()
 
-	due := ageOf(DefaultMaxAge)
-	if rotated, err := k.RotateIfDue(context.Background(), due.Add(-time.Second)); err != nil || rotated {
+	due := t0.Add(DefaultMaxAge)
+	f.c.Set(due.Add(-time.Second))
+	if rotated, err := k.RotateIfDue(ctx); err != nil || rotated {
 		t.Fatalf("rotated before MaxAge: %v %v", rotated, err)
 	}
-	c.Set(due)
-	if rotated, err := k.RotateIfDue(context.Background(), due); err != nil || !rotated {
+	f.c.Set(due)
+	if rotated, err := k.RotateIfDue(ctx); err != nil || !rotated {
 		t.Fatalf("did not rotate at MaxAge: %v %v", rotated, err)
 	}
-	if k.Current().KID != p.KID {
+	if k.Current().KID != p.KID || signedKID(t, k) != p.KID {
 		t.Fatal("the pending key did not become current")
 	}
-	if _, ok := k.PendingInfo(); ok {
+	if _, ok := k.Pending(); ok {
 		t.Fatal("pending key still set after activation")
 	}
-	old := st.rows[oldKID]
+	old := f.st.row(oldKID)
 	if !old.RetiredAt.Equal(due) || !old.UnpublishAt.Equal(due.Add(DefaultKeepAfter)) {
 		t.Fatal("old key retired with the wrong times")
 	}
-	c.Set(due.Add(23 * time.Hour))
+	f.c.Set(due.Add(23 * time.Hour))
 	if got := jwksKIDs(t, k); len(got) != 2 || got[1] != oldKID {
 		t.Fatalf("old key gone before 24h: %v", got)
 	}
-	c.Set(due.Add(24 * time.Hour))
+	f.c.Set(due.Add(24 * time.Hour))
 	if got := jwksKIDs(t, k); len(got) != 1 || got[0] != p.KID {
 		t.Fatalf("old key still published at 24h: %v", got)
 	}
-	// The new key is young: no new pending key yet.
-	if _, err := k.RotateIfDue(context.Background(), due.Add(24*time.Hour)); err != nil {
+	if _, err := k.RotateIfDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := k.PendingInfo(); ok {
+	if _, ok := k.Pending(); ok {
 		t.Fatal("pending key made for a fresh key")
 	}
 }
 
-func TestCatchUpWhenServerWasDown(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
-	oldKID := k.Current().KID
-	late := ageOf(DefaultMaxAge + 3*24*time.Hour) // no sweep ran in the pre-publish window
-	c.Set(late)
-	k = newKeys(t, st, s, c) // restart
-	rotated, err := k.RotateIfDue(context.Background(), late)
-	if err != nil || !rotated {
-		t.Fatalf("no catch-up rotation: %v %v", rotated, err)
+// I3: a late sweep makes a pending key and waits PrePublish before it signs.
+func TestLateSweepStillPrePublishes(t *testing.T) {
+	f := newFixture(t)
+	oldKID := f.keys(t).Current().KID
+	late := t0.Add(DefaultMaxAge + 3*24*time.Hour) // no sweep ran in the window
+	f.c.Set(late)
+	k := f.keys(t) // restart
+	rotated, err := k.RotateIfDue(ctx)
+	if err != nil || rotated || k.Current().KID != oldKID {
+		t.Fatalf("signed with an unpublished key: %v %v", rotated, err)
 	}
-	cur := k.CurrentInfo()
-	if cur.KID == oldKID || !cur.ActivatedAt.Equal(late) || !cur.CreatedAt.Equal(late) {
-		t.Fatal("catch-up key not activated at once")
+	p, ok := k.Pending()
+	if !ok || !p.CreatedAt.Equal(late) {
+		t.Fatal("no pending key made late")
+	}
+	f.c.Set(late.Add(DefaultPrePublish - time.Second))
+	if rotated, _ := k.RotateIfDue(ctx); rotated {
+		t.Fatal("activated before PrePublish passed")
+	}
+	f.c.Set(late.Add(DefaultPrePublish))
+	if rotated, err := k.RotateIfDue(ctx); err != nil || !rotated || k.Current().KID != p.KID {
+		t.Fatalf("did not activate after PrePublish: %v %v", rotated, err)
 	}
 	if got := jwksKIDs(t, k); len(got) != 2 || got[1] != oldKID {
 		t.Fatalf("old key should stay for KeepAfter: %v", got)
@@ -506,72 +448,65 @@ func TestCatchUpWhenServerWasDown(t *testing.T) {
 }
 
 func TestReloadWhilePending(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
-	// Make a retired key too, so all three sets are present.
-	r1 := t0.Add(time.Hour)
-	if err := k.Rotate(context.Background(), r1); err != nil {
+	f := newFixture(t)
+	k := f.keys(t)
+	f.c.Set(t0.Add(time.Hour))
+	if err := k.Rotate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := k.Rotate(context.Background(), r1.Add(time.Minute)); err != nil {
+	f.c.Add(time.Minute)
+	if err := k.Rotate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Two retired keys now; make a pending one.
-	base := k.CurrentInfo().ActivatedAt
-	pre := base.Add(DefaultMaxAge - DefaultPrePublish)
-	c.Set(base.Add(2 * time.Hour)) // retired keys still inside KeepAfter
-	if _, err := k.RotateIfDue(context.Background(), pre); err != nil {
+	base := k.Current().ActivatedAt
+	f.c.Set(base.Add(DefaultMaxAge - DefaultPrePublish))
+	if _, err := k.RotateIfDue(ctx); err != nil {
 		t.Fatal(err)
 	}
+	f.c.Set(base.Add(2 * time.Hour)) // retired keys still inside KeepAfter
 	want := jwksKIDs(t, k)
 	if len(want) != 4 {
 		t.Fatalf("want current + pending + 2 retired, got %v", want)
 	}
-	r := newKeys(t, st, s, c)
+	r := f.keys(t)
 	if got := jwksKIDs(t, r); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("reload changed JWKS:\n got %v\nwant %v", got, want)
 	}
-	if r.Current().KID != k.Current().KID {
-		t.Fatal("reload changed the current key")
+	if err := k.Reload(ctx); err != nil {
+		t.Fatal(err)
 	}
-	kp, _ := k.PendingInfo()
-	rp, ok := r.PendingInfo()
-	if !ok || rp.KID != kp.KID {
-		t.Fatal("reload lost the pending key")
+	if got := jwksKIDs(t, k); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("Reload changed JWKS: %v", got)
 	}
-	// After reload the pending key activates and signs.
-	due := base.Add(DefaultMaxAge)
-	if rotated, err := r.RotateIfDue(context.Background(), due); err != nil || !rotated || r.Current().KID != kp.KID {
+	kp, _ := k.Pending()
+	rp, ok := r.Pending()
+	if !ok || rp.KID != kp.KID || r.Current().KID != k.Current().KID {
+		t.Fatal("reload lost the pending or current key")
+	}
+	f.c.Set(base.Add(DefaultMaxAge))
+	if rotated, err := r.RotateIfDue(ctx); err != nil || !rotated || signedKID(t, r) != kp.KID {
 		t.Fatalf("reloaded pending key did not activate: %v %v", rotated, err)
-	}
-	if r.Current().Private == nil {
-		t.Fatal("reloaded pending key has no private half")
 	}
 }
 
 func TestRotateUsesPendingAndRetireNowDropsIt(t *testing.T) {
-	st, c, s := newMemStore(), &clock{now: t0}, testSealer(t)
-	k := newKeys(t, st, s, c)
-	pre := ageOf(DefaultMaxAge - DefaultPrePublish)
-	if _, err := k.RotateIfDue(context.Background(), pre); err != nil {
-		t.Fatal(err)
-	}
-	p, _ := k.PendingInfo()
-	if err := k.Rotate(context.Background(), pre.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if k.Current().KID != p.KID {
-		t.Fatal("manual Rotate did not use the pending key")
+	f := newFixture(t)
+	k := f.keys(t)
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	_, _ = k.RotateIfDue(ctx)
+	p, _ := k.Pending()
+	f.c.Add(time.Minute)
+	if err := k.Rotate(ctx); err != nil || k.Current().KID != p.KID {
+		t.Fatalf("manual Rotate did not use the pending key: %v", err)
 	}
 
-	// A new pending key, then a compromise: the fresh key is neither.
-	k2 := newKeys(t, newMemStore(), s, c)
-	st2 := k2.store.(*memStore)
+	g := newFixture(t)
+	k2 := g.keys(t)
 	oldKID := k2.Current().KID
-	_, _ = k2.RotateIfDue(context.Background(), pre)
-	p2, _ := k2.PendingInfo()
-	c.Set(pre)
-	if err := k2.RetireNow(context.Background(), pre); err != nil {
+	g.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	_, _ = k2.RotateIfDue(ctx)
+	p2, _ := k2.Pending()
+	if err := k2.RetireNow(ctx); err != nil {
 		t.Fatal(err)
 	}
 	cur := k2.Current().KID
@@ -581,7 +516,324 @@ func TestRotateUsesPendingAndRetireNowDropsIt(t *testing.T) {
 	if got := jwksKIDs(t, k2); len(got) != 1 || got[0] != cur {
 		t.Fatalf("after RetireNow: %v", got)
 	}
-	if got := jwksKIDs(t, newKeys(t, st2, s, c)); len(got) != 1 || got[0] != cur {
+	if got := jwksKIDs(t, g.keys(t)); len(got) != 1 || got[0] != cur {
 		t.Fatalf("reload after RetireNow: %v", got)
 	}
+}
+
+func TestSaveErrorChangesNothing(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	before, beforeJWKS := k.Current().KID, k.JWKS()
+	rows := len(f.st.rows)
+
+	f.st.fail = 1
+	f.c.Add(time.Hour)
+	if err := k.Rotate(ctx); err == nil || !strings.Contains(err.Error(), "store is down") {
+		t.Fatalf("want store error, got %v", err)
+	}
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	f.st.fail = 1
+	if _, err := k.RotateIfDue(ctx); err == nil {
+		t.Fatal("pending save error ignored")
+	}
+	if _, ok := k.Pending(); ok {
+		t.Fatal("pending key kept after a failed save")
+	}
+	if k.Current().KID != before || !bytes.Equal(k.JWKS(), beforeJWKS) || len(f.st.rows) != rows {
+		t.Fatal("a failed save changed something")
+	}
+	if signedKID(t, k) != before {
+		t.Fatal("a failed Rotate stopped signing")
+	}
+	st := newMemStore()
+	st.fail = 1
+	if _, err := New(ctx, st, testSealer(t, 7), Options{}); err == nil {
+		t.Fatal("New ignored a failed save")
+	}
+}
+
+// I2: a failed RetireNow saves nothing and stops signing until a retry works.
+func TestFailedRetireNowStopsSigning(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	oldKID := k.Current().KID
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	_, _ = k.RotateIfDue(ctx)
+	p, _ := k.Pending()
+	rows := len(f.st.rows)
+
+	f.st.fail = 1
+	if err := k.RetireNow(ctx); err == nil {
+		t.Fatal("RetireNow error ignored")
+	}
+	if len(f.st.rows) != rows || !f.st.row(oldKID).RetiredAt.IsZero() || !f.st.row(p.KID).RetiredAt.IsZero() {
+		t.Fatal("a failed RetireNow saved part of the change")
+	}
+	if _, err := k.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
+		t.Fatalf("signed with a compromised key: %v", err)
+	}
+	if err := k.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Sign(map[string]int{"a": 1}); !errors.Is(err, ErrCompromised) {
+		t.Fatal("Reload unblocked a compromised key")
+	}
+	if err := k.RetireNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cur := signedKID(t, k)
+	if cur == oldKID || cur == p.KID {
+		t.Fatal("retry did not make a fresh key")
+	}
+	if got := jwksKIDs(t, f.keys(t)); len(got) != 1 || got[0] != cur {
+		t.Fatalf("after retry: %v", got)
+	}
+}
+
+// I4: a RetireNow from another process reaches the console on Reload, and the
+// console's stale view cannot undo it.
+func TestRetireNowFromCLIReachesConsole(t *testing.T) {
+	f := newFixture(t)
+	console := f.keys(t)
+	oldKID := console.Current().KID
+	f.c.Add(time.Hour)
+
+	cli := f.keys(t)
+	if err := cli.RetireNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	newKID := cli.Current().KID
+
+	// Before its reload the console tries a rotation: the store refuses to
+	// bring the retired key back.
+	if err := console.Rotate(ctx); !errors.Is(err, ErrStaleUpdate) {
+		t.Fatalf("want ErrStaleUpdate, got %v", err)
+	}
+	if r := f.st.row(oldKID); !r.UnpublishAt.Equal(r.RetiredAt) {
+		t.Fatal("console extended a retired key")
+	}
+	if err := console.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if signedKID(t, console) != newKID {
+		t.Fatal("console did not pick up the new key")
+	}
+	if got := jwksKIDs(t, console); len(got) != 1 || got[0] != newKID {
+		t.Fatalf("console still publishes the retired key: %v", got)
+	}
+}
+
+func TestCheckUpdate(t *testing.T) {
+	retired := Sealed{KID: "a", ActivatedAt: t0, RetiredAt: t0.Add(time.Hour), UnpublishAt: t0.Add(time.Hour)}
+	bad := []Sealed{
+		{KID: "a", ActivatedAt: t0}, // un-retire
+		{KID: "a", ActivatedAt: t0, RetiredAt: t0.Add(2 * time.Hour), UnpublishAt: t0.Add(time.Hour)},                // later retire
+		{KID: "a", ActivatedAt: t0, RetiredAt: t0.Add(time.Hour), UnpublishAt: t0.Add(25 * time.Hour)},               // extend
+		{KID: "a", ActivatedAt: t0, RetiredAt: t0.Add(time.Hour), UnpublishAt: t0.Add(time.Hour), Sealed: []byte{1}}, // key change
+	}
+	for i, n := range bad {
+		if err := CheckUpdate(retired, n); !errors.Is(err, ErrStaleUpdate) {
+			t.Errorf("case %d: want ErrStaleUpdate, got %v", i, err)
+		}
+	}
+	if err := CheckUpdate(Sealed{KID: "a", ActivatedAt: t0}, Sealed{KID: "a"}); !errors.Is(err, ErrStaleUpdate) {
+		t.Error("made an active key pending again")
+	}
+	if err := CheckUpdate(retired, retired); err != nil {
+		t.Errorf("same row refused: %v", err)
+	}
+	shorter := retired
+	shorter.UnpublishAt = retired.RetiredAt.Add(-time.Minute)
+	if err := CheckUpdate(retired, shorter); err != nil {
+		t.Errorf("shortening refused: %v", err)
+	}
+}
+
+// I5: a key that cannot be opened is replaced, with a warning, not a failure.
+func TestWrongMasterKeyMeansNewKey(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	oldKID := k.Current().KID
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	_, _ = k.RotateIfDue(ctx)
+	p, _ := k.Pending()
+	f.c.Add(time.Hour)
+
+	other, err := New(ctx, f.st, testSealer(t, 9), Options{Now: f.c.Now})
+	if err != nil {
+		t.Fatalf("New with a lost master key: %v", err)
+	}
+	w := strings.Join(other.Warnings(), "\n")
+	if !strings.Contains(w, oldKID) || !strings.Contains(w, p.KID) {
+		t.Fatalf("warnings do not name the keys: %q", w)
+	}
+	cur := signedKID(t, other)
+	if cur == oldKID || cur == p.KID {
+		t.Fatal("signed with an unopenable key")
+	}
+	if got := jwksKIDs(t, other); len(got) != 1 || got[0] != cur {
+		t.Fatalf("unopenable keys still published: %v", got)
+	}
+	if r := f.st.row(oldKID); r.RetiredAt.IsZero() || !r.UnpublishAt.Equal(f.c.Now()) {
+		t.Fatal("unopenable current key not retired in the store")
+	}
+	if r := f.st.row(p.KID); r.RetiredAt.IsZero() {
+		t.Fatal("unopenable pending key not dropped in the store")
+	}
+	if err := other.Reload(ctx); err != nil || len(other.Warnings()) != 0 {
+		t.Fatalf("repairs not saved: %v %v", err, other.Warnings())
+	}
+}
+
+func TestTamperedOrSwappedRowIsReplaced(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	kid := k.Current().KID
+	row := f.st.row(kid)
+	row.Sealed = bytes.Clone(row.Sealed)
+	row.Sealed[len(row.Sealed)-1] ^= 1
+	f.st.put(row)
+	if err := k.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if k.Current().KID == kid || !strings.Contains(strings.Join(k.Warnings(), ""), kid) {
+		t.Fatal("tampered key not replaced with a warning")
+	}
+
+	// A sealed blob moved onto another kid's row: the aad binds the kid.
+	g := newFixture(t)
+	a := g.keys(t)
+	g.c.Add(time.Minute)
+	if err := a.Rotate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cur, prev := g.st.row(a.Current().KID), Sealed{}
+	for _, r := range g.st.rows {
+		if !r.RetiredAt.IsZero() {
+			prev = r
+		}
+	}
+	cur.Sealed = prev.Sealed
+	g.st.put(cur)
+	b := g.keys(t)
+	if b.Current().KID == cur.KID || len(b.Warnings()) != 1 {
+		t.Fatalf("swapped row used: %v", b.Warnings())
+	}
+}
+
+func TestDamagedRetiredRowIsSkipped(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	oldKID := k.Current().KID
+	f.c.Add(time.Minute)
+	if err := k.Rotate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := f.st.row(oldKID)
+	r.PublicJWK = []byte(`{"kty":"EC"}`)
+	f.st.put(r)
+	if err := k.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(k.Warnings(), ""), oldKID) {
+		t.Fatal("no warning for a damaged retired key")
+	}
+	if got := jwksKIDs(t, k); len(got) != 1 {
+		t.Fatalf("damaged key published: %v", got)
+	}
+	if err := k.Reload(ctx); err != nil || len(k.Warnings()) != 0 {
+		t.Fatalf("damaged key warned again: %v", k.Warnings())
+	}
+}
+
+func TestFutureActivatedAtIsClamped(t *testing.T) {
+	f := newFixture(t)
+	kid := f.keys(t).Current().KID
+	r := f.st.row(kid)
+	r.ActivatedAt = t0.Add(10 * 365 * 24 * time.Hour)
+	f.st.put(r)
+	k := f.keys(t)
+	if !k.Current().ActivatedAt.Equal(t0) || !f.st.row(kid).ActivatedAt.Equal(t0) {
+		t.Fatal("future ActivatedAt not clamped")
+	}
+	f.c.Set(t0.Add(DefaultMaxAge - DefaultPrePublish))
+	if _, err := k.RotateIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := k.Pending(); !ok {
+		t.Fatal("clamped key does not rotate")
+	}
+}
+
+// M1
+func TestPrune(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	oldKID := k.Current().KID
+	f.c.Add(time.Minute)
+	if err := k.Rotate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stale := Sealed{KID: "stale-pending", CreatedAt: t0.Add(-time.Hour)}
+	f.st.put(stale)
+	retiredAt := f.c.Now()
+
+	// Still published, or unpublished too recently: kept.
+	f.c.Set(retiredAt.Add(DefaultKeepAfter + DefaultPrePublish - time.Second))
+	if err := k.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.st.rows[oldKID]; !ok {
+		t.Fatal("pruned too early")
+	}
+	// A live pending key made now is kept.
+	f.c.Set(t0.Add(DefaultMaxAge))
+	if _, err := k.RotateIfDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := k.Pending()
+	if err := k.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.st.rows[oldKID]; ok {
+		t.Fatal("old retired key not pruned")
+	}
+	if _, ok := f.st.rows[stale.KID]; ok {
+		t.Fatal("stale pending row not pruned")
+	}
+	if _, ok := f.st.rows[live.KID]; !ok {
+		t.Fatal("live pending key pruned")
+	}
+	if _, ok := f.st.rows[k.Current().KID]; !ok {
+		t.Fatal("current key pruned")
+	}
+}
+
+func TestConcurrentUse(t *testing.T) {
+	f := newFixture(t)
+	k := f.keys(t)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range 20 {
+				switch {
+				case i == 0 && j%5 == 0:
+					f.c.Add(time.Second)
+					_ = k.Rotate(ctx)
+				case i == 1 && j%5 == 0:
+					_ = k.Reload(ctx)
+				case i == 2 && j%7 == 0:
+					_, _ = k.RotateIfDue(ctx)
+				}
+				if _, err := k.Sign(map[string]int{"n": j}); err != nil {
+					t.Error(err)
+				}
+				_ = k.JWKS()
+			}
+		}()
+	}
+	wg.Wait()
 }
