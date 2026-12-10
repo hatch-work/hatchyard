@@ -91,6 +91,7 @@ var newRecipeRunner = func(cfg *config.Install, opKey, agentKey string, log func
 		Recipes:      recipeCatalogFS,
 		Domain:       cfg.Domain,
 		IngressClass: class,
+		Wildcard:     cfg.WildcardZone(),
 		Log:          log,
 	}}, nil
 }

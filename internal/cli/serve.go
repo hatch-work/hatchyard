@@ -62,6 +62,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	setupURL := fs.String("setup-url", envOr("HATCHYARD_SETUP_URL", ""), "IP mode: the setup proxy's address for links, such as http://127.0.0.1:8081 (or HATCHYARD_SETUP_URL)")
 	traefikMetrics := fs.String("traefik-metrics", envOr("HATCHYARD_TRAEFIK_METRICS", ""), "Traefik's metrics address, such as http://traefik-metrics.kube-system.svc:9100/metrics (or HATCHYARD_TRAEFIK_METRICS); with it, apps nobody uses go to sleep")
 	ingressClass := fs.String("ingress-class", envOr("HATCHYARD_INGRESS_CLASS", "traefik"), "the Ingress class of the waker of sleeping apps (or HATCHYARD_INGRESS_CLASS)")
+	wildcardZone := fs.String("wildcard-zone", envOr("HATCHYARD_WILDCARD_ZONE", ""), "the stack's domain when wildcard certificates (DNS-01) are on, so the waker of sleeping apps uses that certificate (or HATCHYARD_WILDCARD_ZONE)")
 	problemAfter := fs.Duration("problem-after", 0, "how long a problem must last before the health check sends it to Sentry, such as 15m (or HATCHYARD_PROBLEM_AFTER; default 15m)")
 	maxApps := fs.Int("max-apps", 0, fmt.Sprintf("the most apps the workspace holds, a ceiling only against runaway installs (or HATCHYARD_MAX_APPS; default %d)", gateway.DefaultMaxApps))
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
@@ -77,6 +78,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			}
 			*problemAfter = d
 		}
+	}
+	if *wildcardZone != "" && *wildcardZone != *domain {
+		return fail(io, fmt.Errorf("--wildcard-zone must be the stack's domain %q, not %q", *domain, *wildcardZone))
 	}
 	if *problemAfter != 0 && *problemAfter < time.Minute {
 		return fail(io, errors.New("--problem-after must be at least a minute, such as 15m"))
@@ -205,7 +209,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		// (a server with a domain). SetSleep does nothing in IP mode.
 		if *traefikMetrics != "" {
 			g.SetSleep(gateway.SleepOptions{
-				Cluster:  kube.Sleep{E: kx, IngressClass: *ingressClass},
+				Cluster:  kube.Sleep{E: kx, IngressClass: *ingressClass, Wildcard: *wildcardZone},
 				Requests: gateway.TraefikRequests(*traefikMetrics, nil),
 			})
 		}

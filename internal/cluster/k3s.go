@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,6 +22,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/ingress"
 )
 
 // K3sVersion is the k3s release Hatchyard installs.
@@ -333,6 +335,9 @@ type traefikValues struct {
 	Ports                 traefikPorts               `json:"ports"`
 	PodSecurityContext    traefikPodSecurity         `json:"podSecurityContext"`
 	Metrics               traefikMetrics             `json:"metrics"`
+	// Env is set only with wildcard certificates on: the DNS provider's
+	// token, as a reference to its Secret.
+	Env []corev1.EnvVar `json:"env,omitempty"`
 }
 
 // traefikMetrics turns on Traefik's request counts per service, on its
@@ -358,13 +363,18 @@ type traefikResolver struct {
 }
 
 type traefikACMEValues struct {
-	Email         string               `json:"email"`
-	Storage       string               `json:"storage"`
-	HTTPChallenge traefikHTTPChallenge `json:"httpChallenge"`
+	Email         string                `json:"email"`
+	Storage       string                `json:"storage"`
+	HTTPChallenge *traefikHTTPChallenge `json:"httpChallenge,omitempty"`
+	DNSChallenge  *traefikDNSChallenge  `json:"dnsChallenge,omitempty"`
 }
 
 type traefikHTTPChallenge struct {
 	EntryPoint string `json:"entryPoint"`
+}
+
+type traefikDNSChallenge struct {
+	Provider string `json:"provider"`
 }
 
 type traefikPersistence struct {
@@ -421,17 +431,20 @@ type helmChartConfigValues struct {
 // TraefikACME returns the HelmChartConfig kube-system/traefik that makes
 // k3s's bundled Traefik get Let's Encrypt certificates over HTTP-01,
 // redirect http to https, and count requests per service for the gateway
-// (sleeping apps).
-func TraefikACME(email string) ([]byte, error) {
+// (sleeping apps). With dns (wildcard certificates on) it also defines the
+// letsencrypt-dns resolver, which gets wildcard certificates over DNS-01,
+// and gives Traefik the provider's token from its Secret. Only the
+// Secret's name is in these settings, never the token.
+func TraefikACME(email string, dns *DNSChallenge) ([]byte, error) {
 	if err := config.ValidateEmail(email); err != nil {
 		return nil, err
 	}
 	values := traefikValues{
 		CertificatesResolvers: map[string]traefikResolver{
-			"letsencrypt": {ACME: traefikACMEValues{
+			ingress.Resolver: {ACME: traefikACMEValues{
 				Email:         email,
 				Storage:       "/data/acme.json",
-				HTTPChallenge: traefikHTTPChallenge{EntryPoint: "web"},
+				HTTPChallenge: &traefikHTTPChallenge{EntryPoint: "web"},
 			}},
 		},
 		Persistence: traefikPersistence{Enabled: true, Path: "/data", Size: "128Mi"},
@@ -447,6 +460,14 @@ func TraefikACME(email string) ([]byte, error) {
 			EntryPoint: "metrics", AddServicesLabels: true, Service: traefikMetricsServiceOpt{Enabled: true},
 		}},
 	}
+	if dns != nil {
+		env, err := dnsTokenEnvVar(dns.Provider)
+		if err != nil {
+			return nil, err
+		}
+		values.CertificatesResolvers[ingress.WildcardResolver] = dnsResolver(email, dns.Provider)
+		values.Env = []corev1.EnvVar{env}
+	}
 	return traefikHelmChartConfig(values)
 }
 
@@ -459,13 +480,23 @@ const customTraefikNote = "Note: Traefik already had custom settings on this mac
 // k3s from a file in its manifests folder), log gets a note first. k3s
 // itself ships no HelmChartConfig for Traefik, so any other manager means
 // custom settings.
-func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(string)) error {
+//
+// With dns, the token is saved in its Secret first, so Traefik finds it
+// when it restarts; when only the token changed, Traefik is restarted to
+// read it. Without dns, a token Secret left from before is removed.
+func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChallenge, log func(string)) error {
 	if log == nil {
 		log = func(string) {}
 	}
-	data, err := TraefikACME(email)
+	data, err := TraefikACME(email, dns)
 	if err != nil {
 		return err
+	}
+	tokenChanged := false
+	if dns != nil {
+		if tokenChanged, err = k.putDNSToken(ctx, dns.Token); err != nil {
+			return err
+		}
 	}
 	// A fresh k3s answers on its API a few seconds before its Helm
 	// controller registers the helm.cattle.io kinds. Give it time; when
@@ -486,15 +517,33 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, log func(strin
 		// Already in effect: applying again restarts nothing. A run that was
 		// cut off mid-restart may have left Traefik unsettled, so wait that
 		// out too.
-		log("HTTPS settings in Traefik are unchanged.")
 		if err := k.applySystemObject(ctx, u); err != nil {
 			return err
 		}
-		return k.waitTraefikSettled(ctx, log)
+		if dns == nil {
+			if err := k.dropDNSToken(ctx); err != nil {
+				return err
+			}
+		}
+		if !tokenChanged {
+			log("HTTPS settings in Traefik are unchanged.")
+			return k.waitTraefikSettled(ctx, log)
+		}
+		before := k.traefikGeneration(ctx)
+		if err := k.restartTraefik(ctx); err != nil {
+			return err
+		}
+		log("Waiting for Traefik to restart with the new DNS token…")
+		return k.waitTraefikRollout(ctx, before)
 	}
 	before := k.traefikGeneration(ctx)
 	if err := k.applySystemObject(ctx, u); err != nil {
 		return err
+	}
+	if dns == nil {
+		if err := k.dropDNSToken(ctx); err != nil {
+			return err
+		}
 	}
 	// New settings restart Traefik, and a starting Traefik asks Let's
 	// Encrypt for certificates before traffic reaches it. Nothing that

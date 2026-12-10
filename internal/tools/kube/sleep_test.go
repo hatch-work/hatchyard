@@ -216,9 +216,43 @@ func TestSleepWaker(t *testing.T) {
 
 func mustManifest(t *testing.T, h string) []byte {
 	t.Helper()
-	b, err := WakerManifest([]string{h}, "")
+	b, err := WakerManifest([]string{h}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// The waker uses the wildcard certificate only when it covers every host
+// it routes; otherwise each host keeps its own, as before.
+func TestWakerManifestWildcard(t *testing.T) {
+	annotations := func(hosts []string, wildcard string) map[string]string {
+		b, err := WakerManifest(hosts, "", wildcard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ing struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(b, &ing); err != nil {
+			t.Fatal(err)
+		}
+		return ing.Metadata.Annotations
+	}
+	const res = "traefik.ingress.kubernetes.io/router.tls.certresolver"
+	const prio = "traefik.ingress.kubernetes.io/router.priority"
+	off := annotations([]string{"a.example.com"}, "")
+	if off[res] != "letsencrypt" || len(off) != 3 || off[prio] == "" {
+		t.Fatalf("off: %v", off)
+	}
+	on := annotations([]string{"a.example.com", "b.example.com"}, "example.com")
+	if on[res] != "letsencrypt-dns" || on["traefik.ingress.kubernetes.io/router.tls.domains.0.sans"] != "*.example.com" || on[prio] == "" {
+		t.Fatalf("on: %v", on)
+	}
+	mixed := annotations([]string{"a.example.com", "shop.example.test"}, "example.com")
+	if mixed[res] != "letsencrypt" || len(mixed) != 3 {
+		t.Fatalf("mixed: %v", mixed)
+	}
 }

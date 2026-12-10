@@ -29,6 +29,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/ingress"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/ports"
 )
@@ -84,6 +85,10 @@ type GatewayOpts struct {
 	// SentryDSN is HATCHYARD_SENTRY_DSN for the gateway: where it reports
 	// scrubbed errors. Empty means it reports nowhere.
 	SentryDSN string
+	// Wildcard is Domain when wildcard certificates are on (DNS-01): the
+	// gateway's names and the waker of sleeping apps use the domain's one
+	// wildcard certificate. Empty means one certificate per name.
+	Wildcard string
 }
 
 var gatewayLabels = map[string]string{
@@ -140,6 +145,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		if err := config.ValidateDomain(o.Domain); err != nil {
 			return nil, err
 		}
+	}
+	if o.Wildcard != "" && (ipMode || o.Wildcard != o.Domain) {
+		return nil, fmt.Errorf("the wildcard certificate must be for the stack's own domain %q, not %q", o.Domain, o.Wildcard)
 	}
 	if strings.TrimSpace(o.Image) == "" || strings.ContainsAny(o.Image, " \t\r\n") {
 		return nil, fmt.Errorf("the gateway image %q is not a valid image reference", o.Image)
@@ -379,10 +387,7 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 	}
 
 	ingMeta := objMeta(gatewayService, gatewayNamespace)
-	ingMeta.Annotations = map[string]string{
-		"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",
-		"traefik.ingress.kubernetes.io/router.entrypoints":      "websecure",
-	}
+	ingMeta.Annotations = ingress.TLSAnnotations(o.Wildcard, host, setupHost)
 	rule := func(h string) networkingv1.IngressRule {
 		return networkingv1.IngressRule{
 			Host: h,
@@ -414,6 +419,10 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 		corev1.EnvVar{Name: "HATCHYARD_TRAEFIK_METRICS", Value: traefikMetricsURL},
 		corev1.EnvVar{Name: "HATCHYARD_INGRESS_CLASS", Value: class},
 	)
+	if o.Wildcard != "" {
+		dep.Spec.Template.Spec.Containers[0].Env = append(dep.Spec.Template.Spec.Containers[0].Env,
+			corev1.EnvVar{Name: "HATCHYARD_WILDCARD_ZONE", Value: o.Wildcard})
+	}
 	sleepObjs := sleepObjects()
 	// The policy goes in before the grants it limits.
 	objs := []any{ns, BuildNamespaceObject(), sa}

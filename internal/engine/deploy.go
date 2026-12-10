@@ -84,6 +84,9 @@ type Engine struct {
 	Types        recipes.CredentialTypes
 	Domain       string
 	IngressClass string
+	// Wildcard is Domain when wildcard certificates (DNS-01) are on, else
+	// empty: generate.App.Wildcard.
+	Wildcard string
 	// Log gets progress lines; they are scrubbed of every value the engine
 	// handles before they are written.
 	Log func(string)
@@ -591,7 +594,7 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 	var closedPolicy *generate.Object
 	var sets [][]generate.Object
 	for _, n := range nodes {
-		place := generate.App{IngressClass: e.IngressClass, NodeIPs: ips, Dependency: n.resolved != top}
+		place := generate.App{IngressClass: e.IngressClass, Wildcard: e.Wildcard, NodeIPs: ips, Dependency: n.resolved != top}
 		if n.resolved == top {
 			place.Deps = deps
 			place.Reach, place.ReachedBy = wirePeers(app)

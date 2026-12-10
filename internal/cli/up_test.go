@@ -45,6 +45,8 @@ type fakeUpCluster struct {
 	agentInactive  bool
 	// loopbackErr is what the 127.0.0.1 guard check says (IP mode).
 	loopbackErr error
+	// dns is the DNS-01 setting Traefik was given (nil: off).
+	dns *cluster.DNSChallenge
 }
 
 func (f *fakeUpCluster) called(name string) bool {
@@ -95,8 +97,9 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 		}
 		return nil, f.connectPath, f.connectErr
 	}
-	upDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error {
+	upDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error {
 		f.calls = append(f.calls, "applyTraefikACME")
+		f.dns = dns
 		return f.traefikErr
 	}
 	upDeps.applyTraefikIPMode = func(ctx context.Context, k *cluster.Kube, log func(string)) error {

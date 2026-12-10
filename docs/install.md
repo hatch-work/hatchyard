@@ -568,9 +568,99 @@ renews it. Let's Encrypt checks the name over plain HTTP, so:
   Until then the name does not answer or shows a certificate warning; nothing
   is broken, the certificate is issued once the name points at the box.
 
-Each name gets its own certificate. A wildcard DNS record is fine, but there
-is no wildcard certificate: that would need a DNS challenge, which Hatchyard
-does not use.
+By default each name gets its own certificate. A wildcard DNS record is fine;
+a wildcard certificate needs the DNS challenge below, which is off unless you
+turn it on.
+
+### Wildcard certificates (DNS-01)
+
+Let's Encrypt issues at most 50 certificates a week for one registered
+domain. When many servers have names under one parent domain (for example
+`acme.example.com` and `blog.example.com`, both under `example.com`), one
+certificate per name uses that up. With wildcard certificates on, the server
+gets one certificate for `example.com` and `*.example.com` (its own domain
+and every name directly under it), and all its names share it.
+
+Let's Encrypt then checks the domain through DNS rather than over port 80:
+Traefik writes a TXT record, `_acme-challenge.example.com`, at your DNS
+provider, and removes it afterwards. So Hatchyard needs an API token for your
+DNS. So far Hatchyard supports one DNS provider for this: DigitalOcean DNS.
+This is optional; without it, any DNS host works.
+
+Names that are not directly under the domain, such as an app's own domain
+(`shop.example.test`), still get their own certificate over HTTP, as before.
+Without the two settings below nothing changes, and IP mode has no
+certificates at all.
+
+**1. Make the token.** In DigitalOcean, create an API token with a custom
+scope: only `domain:read`, `domain:create`, `domain:update` and
+`domain:delete`. A DigitalOcean token cannot be limited to one domain: it
+reaches every domain of the account or team that makes it. So keep the
+domain in a DigitalOcean team of its own, and make the token there. Where a
+DNS provider lets you limit a token to one zone, do that.
+
+Anyone with root on the server can read the token. Turn this on only on
+servers you run yourself.
+
+**2. Save it in a file only root can read.** The file holds the token and
+nothing else. Hatchyard refuses a file that other users can read, a file
+owned by another user, and a link.
+
+```sh
+sudo install -m 600 -o root -g root /dev/null /etc/hatchyard/dns-token
+sudoedit /etc/hatchyard/dns-token
+```
+
+Paste the token on one line, then save. Never put it in a command line, an
+environment variable, a commit or a chat.
+
+**3. Turn it on.** On a new server, add the two flags to `up`:
+
+```sh
+sudo hatchyard up --domain example.com --email you@example.com \
+  --dns-provider digitalocean --dns-token-file /etc/hatchyard/dns-token
+```
+
+On a server that is already installed, use `upgrade`:
+
+```sh
+sudo hatchyard upgrade --dns-provider digitalocean --dns-token-file /etc/hatchyard/dns-token
+```
+
+Hatchyard checks the file, copies the token into the Kubernetes Secret
+`kube-system/traefik-dns-token`, and restarts Traefik with a second
+certificate resolver that uses it. It never prints the token, and never puts
+it in `hatchyard.yaml` or a ConfigMap: `hatchyard.yaml` keeps only the
+provider and the file's path. Every later `upgrade` and `move` reads the file
+again, so to change the token, change the file and run
+`sudo hatchyard upgrade`.
+
+The gateway's names and every app or tool deployed from then on use the
+shared certificate. Apps and tools that were deployed before keep their own
+certificates, which go on working and renewing, until they are next deployed
+or upgraded.
+
+**4. Check it.** The first certificate takes a minute or two, while the DNS
+record spreads.
+
+```sh
+sudo k3s kubectl -n kube-system get secret traefik-dns-token
+sudo k3s kubectl -n kube-system logs deployment/traefik | grep -i acme
+echo | openssl s_client -connect yard.example.com:443 -servername yard.example.com 2>/dev/null \
+  | openssl x509 -noout -issuer -ext subjectAltName
+```
+
+The Secret is listed (do not print its contents), the log has no errors from
+`letsencrypt-dns`, and the certificate's names are `example.com` and
+`*.example.com`, issued by Let's Encrypt. If the log says the token was
+refused, check its scopes and that its team holds the domain.
+
+**To turn it off**, run `sudo hatchyard upgrade --dns-provider none`. Traefik
+goes back to one certificate per name, and Hatchyard deletes its token
+Secret. Delete the token in DigitalOcean too.
+
+`hatchyard move` keeps wildcard certificates on for the new domain, so the
+token must reach that domain as well.
 
 ## Move a server to a new domain
 
@@ -650,6 +740,8 @@ run the same command again. It will not make a second operator key.
 - `/etc/hatchyard/hatchyard.yaml`: what you installed (domain, tools, versions).
 - `/etc/hatchyard/policy.yaml`: the policy for scans (whether findings block or warn).
 - `/etc/hatchyard/operator.key`: your operator key. Root only.
+- The DNS token file, only with [wildcard certificates](#wildcard-certificates-dns-01):
+  wherever you put it, such as `/etc/hatchyard/dns-token`. Root only.
 - The gateway runs in the Kubernetes namespace `hatchyard`.
 - Each tool gets its own namespace, named after it.
 

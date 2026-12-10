@@ -38,7 +38,7 @@ const gatewayHealthTimeout = 10 * time.Minute
 var upDeps = struct {
 	connect          func(kubeconfig string) (*cluster.Kube, string, error)
 	ensureK3s        func(ctx context.Context, log func(string)) (string, error)
-	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error
+	applyTraefikACME func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error
 	// applyTraefikIPMode keeps k3s's Traefik off ports 80 and 443 (IP mode).
 	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
 	// checkLoopback checks that other machines cannot reach this
@@ -101,6 +101,9 @@ func runUp(args []string, io IO) int {
 	dir := fs.String("config-dir", config.Dir(), "where Hatchyard keeps its settings and the operator key")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	allowUntestedOS := fs.Bool("allow-untested-os", false, "install on a system other than Ubuntu 22.04 or 24.04, which Hatchyard is not tested on")
+	var dnsF dnsFlags
+	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
+	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -156,11 +159,32 @@ func runUp(args []string, io IO) int {
 		return fail2(io, err.Error())
 	}
 	*image = img
+	// Wildcard certificates: checked, and the token file read, before
+	// anything is installed. The token itself is never printed.
+	certs, err := dnsF.certificates(false)
+	if err != nil {
+		return fail2(io, err.Error())
+	}
+	var dns *cluster.DNSChallenge
+	if certs != nil {
+		switch {
+		case ipMode:
+			return fail2(io, errDNSInIPMode.Error())
+		case *kubeconfig != "":
+			return fail2(io, errDNSNeedsK3s.Error())
+		}
+		if dns, err = cluster.LoadDNSChallenge(certs.DNSProvider, certs.TokenFile); err != nil {
+			return fail2(io, "--dns-token-file: "+err.Error())
+		}
+	}
 	policy, err := yaml.Marshal(config.DefaultPolicy(*email))
 	if err != nil {
 		return fail(io, fmt.Errorf("could not build the default policy: %v", err))
 	}
 	opts := cluster.GatewayOpts{Domain: *domain, Image: *image, IngressClass: *ingressClass, Policy: policy, SentryDSN: os.Getenv("HATCHYARD_SENTRY_DSN")}
+	if dns != nil {
+		opts.Wildcard = *domain
+	}
 	mode := config.ModeDomain
 	if ipMode {
 		opts.IP, opts.Listen = *ipFlag, *listen
@@ -180,6 +204,9 @@ func runUp(args []string, io IO) int {
 		if in.IPMode() {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)
 			return 0
+		}
+		if certs != nil {
+			return fail2(io, fmt.Sprintf("Hatchyard is already installed for %s, so up changes nothing. To turn on wildcard certificates, run: hatchyard upgrade --dns-provider %s --dns-token-file %s", in.Domain, certs.DNSProvider, certs.TokenFile))
 		}
 		fmt.Fprintf(io.Stdout, "Hatchyard is already installed for %s. Building blocks are installed when a setup that needs them is deployed; to add one yourself, run: hatchyard add gitea. To bring in a newer version's settings, run: hatchyard upgrade\n", in.Domain)
 		return 0
@@ -267,7 +294,7 @@ func runUp(args []string, io IO) int {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
 	case onK3s:
-		if err := upDeps.applyTraefikACME(ctx, kube, *email, log); err != nil {
+		if err := upDeps.applyTraefikACME(ctx, kube, *email, dns, log); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway is not installed yet; fix this, then run again: %s", sentence(err), rerun))
 		}
 	}
@@ -328,6 +355,7 @@ func runUp(args []string, io IO) int {
 		IngressClass: *ingressClass,
 		Gateway:      config.GatewayConf{URL: url, Namespace: gatewayNamespace},
 		Bundles:      map[string]config.Installed{},
+		Certificates: certs,
 	}
 	if ipMode {
 		saved.Mode, saved.IP, saved.Listen = mode, *ipFlag, *listen

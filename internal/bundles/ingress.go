@@ -13,8 +13,9 @@ import (
 // gateway is published. The Ingress itself comes from internal/ingress,
 // shared with recipe apps. It gives nil when the bundle has no hosts. The
 // domain and class must be checked already (config.ValidateDomain,
-// ValidIngressClass).
-func hostIngresses(m *Manifest, domain, class string) ([]byte, error) {
+// ValidIngressClass). wildcard is the domain when wildcard certificates
+// are on, so every host shares its one certificate; empty otherwise.
+func hostIngresses(m *Manifest, domain, class, wildcard string) ([]byte, error) {
 	var buf bytes.Buffer
 	for i, h := range m.Hosts {
 		if !ValidIngressClass(h.Name) {
@@ -25,7 +26,7 @@ func hostIngresses(m *Manifest, domain, class string) ([]byte, error) {
 		}
 		host := h.Name + "." + domain
 		b, err := ingress.YAML(ingress.Build(ingress.Spec{
-			Name: m.Name + "-" + h.Name, Host: host, Service: h.Service, Port: int32(h.Port), Class: class,
+			Name: m.Name + "-" + h.Name, Host: host, Service: h.Service, Port: int32(h.Port), Class: class, Wildcard: wildcard,
 		}))
 		if err != nil {
 			return nil, fmt.Errorf("could not build the route for %s: %v", host, err)

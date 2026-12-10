@@ -48,6 +48,10 @@ type App struct {
 	Deps []*recipes.Resolved
 	// IngressClass defaults to traefik.
 	IngressClass string
+	// Wildcard is the stack's domain when wildcard certificates (DNS-01)
+	// are on: hosts directly under it share that domain's one
+	// certificate (internal/ingress). Empty means one per host.
+	Wildcard string
 	// NodeIPs are the node's own public IPv4 and IPv6 addresses (from
 	// Node.status.addresses). Egress to them is denied: traffic from a pod
 	// to its node never passes the cloud firewall.
@@ -223,7 +227,7 @@ func Generate(r *recipes.Resolved, app App) ([]Object, error) {
 			},
 		})
 	}
-	for _, i := range ingresses(r, labels, class) {
+	for _, i := range ingresses(r, labels, class, app.Wildcard) {
 		add(i)
 	}
 	np, err := networkPolicy(r, labels, selector, app)

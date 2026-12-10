@@ -260,7 +260,7 @@ certificate. Never add a host in deploy/.
 // ArgoCD never prunes them.
 func HostIngresses(install, app string, hosts []string) (string, error) {
 	var docs []string
-	for _, ing := range HostIngressObjects(install, app, hosts, "traefik") {
+	for _, ing := range HostIngressObjects(install, app, hosts, "traefik", "") {
 		b, err := ingress.YAML(ing)
 		if err != nil {
 			return "", err
@@ -272,7 +272,7 @@ func HostIngresses(install, app string, hosts []string) (string, error) {
 
 // HostIngressObjects is HostIngresses as objects, with the stack's ingress
 // class: what the agent applies after checking the hosts again.
-func HostIngressObjects(install, app string, hosts []string, class string) []*networkingv1.Ingress {
+func HostIngressObjects(install, app string, hosts []string, class, wildcard string) []*networkingv1.Ingress {
 	labels := map[string]string{"app.kubernetes.io/name": app, "app.kubernetes.io/part-of": install, "app.kubernetes.io/managed-by": "hatchyard"}
 	var out []*networkingv1.Ingress
 	for i, h := range hosts {
@@ -280,7 +280,7 @@ func HostIngressObjects(install, app string, hosts []string, class string) []*ne
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d", app, i+1)
 		}
-		out = append(out, ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: class}))
+		out = append(out, ingress.Build(ingress.Spec{Name: name, Labels: labels, Host: h, Service: app, Port: 80, Class: class, Wildcard: wildcard}))
 	}
 	return out
 }

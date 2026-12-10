@@ -796,3 +796,54 @@ func TestGatewayManifestsSentryDSN(t *testing.T) {
 		t.Fatalf("an unsafe DSN: %v", err)
 	}
 }
+
+// Wildcard certificates on: the gateway's two names share the domain's one
+// certificate, and the gateway hears the zone for its waker. Off, neither.
+func TestGatewayManifestsWildcard(t *testing.T) {
+	envOf := func(docs map[string][]byte) map[string]string {
+		var dep appsv1.Deployment
+		decodeDoc(t, docs, "Deployment/hatchyard-gateway", &dep)
+		out := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			out[e.Name] = e.Value
+		}
+		return out
+	}
+	o := testGatewayOpts()
+	docs, _ := gatewayDocs(t, o)
+	var ing networkingv1.Ingress
+	decodeDoc(t, docs, "Ingress/hatchyard", &ing)
+	if len(ing.Annotations) != 2 || ing.Annotations["traefik.ingress.kubernetes.io/router.tls.certresolver"] != "letsencrypt" {
+		t.Fatalf("off: annotations %v", ing.Annotations)
+	}
+	if _, ok := envOf(docs)["HATCHYARD_WILDCARD_ZONE"]; ok {
+		t.Fatal("off: the gateway was given a wildcard zone")
+	}
+
+	o.Wildcard = o.Domain
+	docs, _ = gatewayDocs(t, o)
+	ing = networkingv1.Ingress{}
+	decodeDoc(t, docs, "Ingress/hatchyard", &ing)
+	want := map[string]string{
+		"traefik.ingress.kubernetes.io/router.tls.certresolver":   "letsencrypt-dns",
+		"traefik.ingress.kubernetes.io/router.entrypoints":        "websecure",
+		"traefik.ingress.kubernetes.io/router.tls.domains.0.main": "example.com",
+		"traefik.ingress.kubernetes.io/router.tls.domains.0.sans": "*.example.com",
+	}
+	for k, v := range want {
+		if ing.Annotations[k] != v {
+			t.Errorf("on: %s = %q, want %q", k, ing.Annotations[k], v)
+		}
+	}
+	if len(ing.Spec.TLS) != 2 || ing.Spec.TLS[0].Hosts[0] != "yard.example.com" {
+		t.Fatalf("on: the TLS hosts changed: %+v", ing.Spec.TLS)
+	}
+	if got := envOf(docs)["HATCHYARD_WILDCARD_ZONE"]; got != "example.com" {
+		t.Fatalf("on: HATCHYARD_WILDCARD_ZONE = %q", got)
+	}
+
+	o.Wildcard = "other.example.com"
+	if _, err := GatewayManifests(o); err == nil {
+		t.Fatal("a wildcard for another domain was taken")
+	}
+}

@@ -81,7 +81,7 @@ func services(r *recipes.Resolved, labels, selector map[string]string) []*corev1
 
 // ingresses routes https://<host>/ to the app's Service for each public
 // port, with the Ingress the bundles use too (internal/ingress).
-func ingresses(r *recipes.Resolved, labels map[string]string, class string) []*networkingv1.Ingress {
+func ingresses(r *recipes.Resolved, labels map[string]string, class, wildcard string) []*networkingv1.Ingress {
 	var out []*networkingv1.Ingress
 	for _, h := range r.Hosts {
 		name := ingressName(r.App, h.Port)
@@ -90,7 +90,7 @@ func ingresses(r *recipes.Resolved, labels map[string]string, class string) []*n
 		}
 		out = append(out, ingress.Build(ingress.Spec{
 			Name: name, Namespace: r.Namespace, Labels: meta("", "", labels).Labels,
-			Host: h.Host, Service: r.App, Port: int32(h.Number), Class: class,
+			Host: h.Host, Service: r.App, Port: int32(h.Number), Class: class, Wildcard: wildcard,
 		}))
 	}
 	return out

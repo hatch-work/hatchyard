@@ -218,7 +218,7 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 	}
 	var sets [][]generate.Object
 	for _, n := range nodes {
-		objs, err := generate.Generate(n.resolved, generate.App{IngressClass: e.IngressClass, NodeIPs: ips, Dependency: true})
+		objs, err := generate.Generate(n.resolved, generate.App{IngressClass: e.IngressClass, Wildcard: e.Wildcard, NodeIPs: ips, Dependency: true})
 		if err != nil {
 			return Result{}, fmt.Errorf("could not build %s's objects: %w", n.resolved.App, err)
 		}
@@ -244,7 +244,7 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 	var ings []generate.Object
 	res := Result{Hosts: []string{}, URLs: []string{}}
 	for _, h := range w.Hosts {
-		for _, ing := range templates.HostIngressObjects(app.Name, h.Service, h.Hosts, class) {
+		for _, ing := range templates.HostIngressObjects(app.Name, h.Service, h.Hosts, class, e.Wildcard) {
 			o, err := generate.IngressObject(ing)
 			if err != nil {
 				return Result{}, err

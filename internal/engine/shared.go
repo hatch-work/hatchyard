@@ -162,7 +162,7 @@ func (e *Engine) ensureInstance(ctx context.Context, r *run, in shareddb.Instanc
 	if err != nil {
 		return err
 	}
-	objs, err := generate.Generate(res, generate.App{Dependency: true, IngressClass: e.IngressClass, NodeIPs: ips})
+	objs, err := generate.Generate(res, generate.App{Dependency: true, IngressClass: e.IngressClass, Wildcard: e.Wildcard, NodeIPs: ips})
 	if err != nil {
 		return fmt.Errorf("could not build the shared %s's objects: %w", in.Title, err)
 	}

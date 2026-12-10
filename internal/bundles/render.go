@@ -31,6 +31,9 @@ type Data struct {
 	// IngressClass is the ingress class the bundle's routes use. Empty
 	// means "traefik". It must be a DNS label, so it is safe unquoted.
 	IngressClass string
+	// Wildcard is Target.Wildcard. It reaches only the host Ingresses
+	// Hatchyard builds, not the bundle's templates.
+	Wildcard string
 	// Policy reads one setting of the install's policy by its dotted path,
 	// for {{ .Policy "scans.block_on" | quote }}. An unknown path is an
 	// error that names it.

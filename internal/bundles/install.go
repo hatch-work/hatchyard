@@ -89,6 +89,10 @@ type Target struct {
 	Domain, Email string
 	// IngressClass overrides the manifest's install.ingressClass.
 	IngressClass string
+	// Wildcard is Domain when wildcard certificates (DNS-01) are on: the
+	// bundle's hosts share the domain's one certificate. Empty means one
+	// certificate per host.
+	Wildcard string
 	// Set holds the --set values.
 	Set map[string]string
 	// Rotate makes the setup job issue every output again, also those the
@@ -214,7 +218,7 @@ func (in *Installer) RenderHash(ctx context.Context, name string, t Target) (str
 		fmt.Fprintf(h, "%s %d\n", p, len(b))
 		h.Write(b)
 	}
-	routes, err := hostIngresses(m, d.Domain, d.IngressClass)
+	routes, err := hostIngresses(m, d.Domain, d.IngressClass, d.Wildcard)
 	if err != nil {
 		return "", err
 	}
@@ -437,7 +441,7 @@ func (in *Installer) data(ctx context.Context, m *Manifest, t Target, seen func(
 	declared := declaredSecrets(m)
 	return Data{
 		Domain: t.Domain, Host: hostFor(m, t.Domain), Email: t.Email, Set: t.Set,
-		IngressClass: class,
+		IngressClass: class, Wildcard: t.Wildcard,
 		Secrets: func(name string) (string, error) {
 			if !slices.Contains(declared, name) {
 				return "", fmt.Errorf("%s does not declare it in secrets or setup.outputs", m.Name)
@@ -702,7 +706,7 @@ func (r *addRun) install() error {
 			return err
 		}
 	}
-	routes, err := hostIngresses(r.m, r.d.Domain, r.d.IngressClass)
+	routes, err := hostIngresses(r.m, r.d.Domain, r.d.IngressClass, r.d.Wildcard)
 	if err != nil {
 		return err
 	}
@@ -1266,7 +1270,7 @@ func (in *Installer) uninstall(ctx context.Context, m *Manifest, files fs.FS) er
 			return err
 		}
 	}
-	routes, err := hostIngresses(m, "removed.invalid", DefaultIngressClass)
+	routes, err := hostIngresses(m, "removed.invalid", DefaultIngressClass, "")
 	if err != nil {
 		return err
 	}

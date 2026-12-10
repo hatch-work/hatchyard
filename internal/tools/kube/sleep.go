@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/ingress"
 )
 
 // The waker Ingress: its name and namespace, and the gateway's Service it
@@ -38,6 +39,9 @@ type Sleep struct {
 	E *Executor
 	// IngressClass is the waker's class ("traefik" when empty).
 	IngressClass string
+	// Wildcard is the stack's domain when wildcard certificates are on;
+	// empty when each name has its own certificate.
+	Wildcard string
 }
 
 var _ gateway.SleepCluster = Sleep{}
@@ -250,7 +254,7 @@ func (s Sleep) SetWakerHosts(ctx context.Context, hosts []string) error {
 		}
 		return err
 	}
-	body, err := WakerManifest(hosts, s.IngressClass)
+	body, err := WakerManifest(hosts, s.IngressClass, s.Wildcard)
 	if err != nil {
 		return err
 	}
@@ -275,8 +279,9 @@ func validHost(h string) bool {
 
 // WakerManifest is the waker Ingress for hosts, as JSON: one rule per
 // host, "/" to the gateway's Service, HTTPS through the same certificate
-// resolver as the apps' own Ingresses.
-func WakerManifest(hosts []string, class string) ([]byte, error) {
+// resolver as the apps' own Ingresses: the wildcard certificate of
+// wildcard when it covers every host, else one certificate per host.
+func WakerManifest(hosts []string, class, wildcard string) ([]byte, error) {
 	if class == "" {
 		class = "traefik"
 	}
@@ -296,18 +301,16 @@ func WakerManifest(hosts []string, class string) ([]byte, error) {
 			}}},
 		})
 	}
+	ann := ingress.TLSAnnotations(wildcard, hs...)
+	ann["traefik.ingress.kubernetes.io/router.priority"] = wakerPriority
 	return json.Marshal(map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "Ingress",
 		"metadata": map[string]any{
-			"name":      WakerIngress,
-			"namespace": wakerNamespace,
-			"labels":    map[string]string{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": "hatchyard"},
-			"annotations": map[string]string{
-				"traefik.ingress.kubernetes.io/router.entrypoints":      "websecure",
-				"traefik.ingress.kubernetes.io/router.tls.certresolver": "letsencrypt",
-				"traefik.ingress.kubernetes.io/router.priority":         wakerPriority,
-			},
+			"name":        WakerIngress,
+			"namespace":   wakerNamespace,
+			"labels":      map[string]string{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": "hatchyard"},
+			"annotations": ann,
 		},
 		"spec": map[string]any{
 			"ingressClassName": class,

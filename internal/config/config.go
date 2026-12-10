@@ -45,6 +45,43 @@ type Install struct {
 	IngressClass string               `yaml:"ingressClass,omitempty"`
 	Gateway      GatewayConf          `yaml:"gateway"`
 	Bundles      map[string]Installed `yaml:"bundles"`
+	// Certificates turns on wildcard certificates by DNS-01. Nil (the
+	// default) keeps one certificate per name by HTTP-01.
+	Certificates *Certificates `yaml:"certificates,omitempty"`
+}
+
+// Certificates is how the stack gets one wildcard certificate for its
+// domain (<domain> and *.<domain>) by a DNS-01 challenge. It names the
+// token file; the token itself is never in hatchyard.yaml.
+type Certificates struct {
+	// DNSProvider is the DNS host Traefik writes the challenge record at:
+	// DNSProviderDigitalOcean.
+	DNSProvider string `yaml:"dnsProvider"`
+	// TokenFile is the file holding the provider's API token, read at every
+	// up, upgrade and move.
+	TokenFile string `yaml:"tokenFile"`
+}
+
+// DNSProviderDigitalOcean is DigitalOcean DNS, the one DNS provider
+// wildcard certificates support so far.
+const DNSProviderDigitalOcean = "digitalocean"
+
+// ValidateDNSProvider accepts a DNS provider wildcard certificates support.
+func ValidateDNSProvider(s string) error {
+	if s == DNSProviderDigitalOcean {
+		return nil
+	}
+	return fmt.Errorf("%q is not a DNS provider Hatchyard supports for wildcard certificates; the one it supports is %s", s, DNSProviderDigitalOcean)
+}
+
+// WildcardZone is the domain whose wildcard certificate serves the
+// stack's names, or "" when wildcard certificates are off (the default,
+// and always in IP mode).
+func (in *Install) WildcardZone() string {
+	if in.IPMode() || in.Certificates == nil || in.Certificates.DNSProvider == "" {
+		return ""
+	}
+	return in.Domain
 }
 
 type GatewayConf struct {
@@ -246,6 +283,17 @@ func (in *Install) checkMode() error {
 		}
 	default:
 		return fmt.Errorf("mode must be domain or ip (found %q)", in.Mode)
+	}
+	if c := in.Certificates; c != nil {
+		if in.Mode == ModeIP {
+			return errors.New("certificates: IP mode has no names, so no certificates")
+		}
+		if err := ValidateDNSProvider(c.DNSProvider); err != nil {
+			return fmt.Errorf("certificates.dnsProvider: %v", err)
+		}
+		if !filepath.IsAbs(c.TokenFile) && !strings.HasPrefix(c.TokenFile, "/") {
+			return fmt.Errorf("certificates.tokenFile must be a full path, like /etc/hatchyard/dns-token (found %q)", c.TokenFile)
+		}
 	}
 	return nil
 }

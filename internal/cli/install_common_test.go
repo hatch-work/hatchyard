@@ -141,6 +141,8 @@ type fakeInstall struct {
 	// order records the cluster steps of upgrade in the order they ran.
 	order       []string
 	traefikMail []string
+	// traefikDNS is the DNS-01 setting of each Traefik apply (nil: off).
+	traefikDNS []*cluster.DNSChallenge
 	// traefikIP counts IP-mode Traefik applies.
 	traefikIP  int
 	traefikErr error
@@ -177,9 +179,10 @@ func installFakes(t *testing.T) *fakeInstall {
 		return f.ensureKey, f.created, f.ensureErr
 	}
 	installDeps.gatewaySentryDSN = func(ctx context.Context, k *cluster.Kube) (string, error) { return "", nil }
-	installDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, log func(string)) error {
+	installDeps.applyTraefikACME = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, log func(string)) error {
 		f.order = append(f.order, "traefik")
 		f.traefikMail = append(f.traefikMail, email)
+		f.traefikDNS = append(f.traefikDNS, dns)
 		return f.traefikErr
 	}
 	installDeps.applyTraefikIPMode = func(ctx context.Context, k *cluster.Kube, log func(string)) error {

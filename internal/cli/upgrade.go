@@ -31,9 +31,15 @@ func runUpgrade(args []string, io IO) int {
 	rotate := fs.Bool("rotate", false, "issue the tool's tokens again and re-apply every installed tool that uses them")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	listen := fs.String("listen", "", "IP mode only: local opens the ports on 127.0.0.1 only; public opens them on the server's IP address, without TLS")
+	var dnsF dnsFlags
+	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
+	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if dnsF.given() && len(pos) != 0 {
+		return fail2(io, "--dns-provider and --dns-token-file are for the stack's certificates: run hatchyard upgrade --dns-provider digitalocean --dns-token-file <file> without a tool name")
 	}
 	if *listen != "" && len(pos) != 0 {
 		return fail2(io, "--listen is for the gateway: run hatchyard upgrade --listen local|public without a tool name")
@@ -46,7 +52,7 @@ func runUpgrade(args []string, io IO) int {
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent, *listen)
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -269,12 +275,36 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
 	}
 	ipMode := env.cfg.IPMode()
+	onK3s := env.cfg.Kubeconfig == cluster.K3sKubeconfig
+	// Wildcard certificates: the flags change the saved settings; without
+	// them the saved ones stay. The token file is read (and checked) on
+	// every upgrade, before anything changes.
+	certs := env.cfg.Certificates
+	if dnsF.given() {
+		if certs, err = dnsF.certificates(true); err != nil {
+			return fail2(io, err.Error())
+		}
+		switch {
+		case certs != nil && ipMode:
+			return fail2(io, errDNSInIPMode.Error())
+		case certs != nil && !onK3s:
+			return fail2(io, errDNSNeedsK3s.Error())
+		}
+	}
+	var dns *cluster.DNSChallenge
+	if dnsF.given() && certs != nil {
+		if dns, err = cluster.LoadDNSChallenge(certs.DNSProvider, certs.TokenFile); err != nil {
+			return fail2(io, "--dns-token-file: "+err.Error())
+		}
+	} else if dns, err = loadDNSChallenge(certs); err != nil {
+		return fail(io, err)
+	}
 	switch {
 	case listen != "" && !ipMode:
 		return fail2(io, "--listen is only for a server in IP mode; this one has the domain "+env.cfg.Domain)
@@ -302,6 +332,9 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	opts := cluster.GatewayOpts{Domain: env.cfg.Domain, Image: image, IngressClass: env.ingressClass(), Policy: policy}
 	if ipMode {
 		opts.IP, opts.Listen = env.cfg.IP, listen
+	}
+	if dns != nil {
+		opts.Wildcard = env.cfg.Domain
 	}
 	// HATCHYARD_SENTRY_DSN set means use it ("" turns reporting off); unset
 	// keeps what the running gateway has, read below.
@@ -343,7 +376,19 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}
-	onK3s := env.cfg.Kubeconfig == cluster.K3sKubeconfig
+	if dnsF.given() {
+		// Saved first, so a run that stops part way is finished by a plain
+		// hatchyard upgrade, and the agent's next deploy uses it.
+		env.cfg.Certificates = certs
+		if err := config.SaveInstall(env.dir, env.cfg); err != nil {
+			return fail(io, fmt.Errorf("%s Nothing was changed. Then run again.", sentence(err)))
+		}
+		if certs != nil {
+			log("Wildcard certificates are on: names under " + env.cfg.Domain + " share one certificate, from " + certs.DNSProvider + " DNS.")
+		} else {
+			log("Wildcard certificates are off: each name gets its own certificate again.")
+		}
+	}
 	switch {
 	case ipMode && onK3s:
 		// IP mode has no certificates, and ports 80 and 443 are the
@@ -354,7 +399,7 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 	case ipMode:
 	case onK3s:
-		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, log); err != nil {
 			return fail(io, fmt.Errorf("%s Fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}

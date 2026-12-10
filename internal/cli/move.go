@@ -372,6 +372,15 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 		return fmt.Errorf("%s Nothing was changed. Then run again: %s", sentence(err), rerun)
 	}
 	opts := cluster.GatewayOpts{Domain: to, Image: image, IngressClass: env.ingressClass(), Policy: policy, SentryDSN: dsn}
+	// Wildcard certificates stay on across the move, for the new domain:
+	// the DNS token must be able to write records in its zone.
+	dns, err := loadDNSChallenge(env.cfg.Certificates)
+	if err != nil {
+		return fmt.Errorf("%s Nothing was changed.", sentence(err))
+	}
+	if dns != nil {
+		opts.Wildcard = to
+	}
 	if _, err := cluster.GatewayManifests(opts); err != nil {
 		return usageError(err.Error())
 	}
@@ -392,7 +401,7 @@ func moveServer(start ctxFunc, io IO, dir, to, email string) error {
 
 	// 3. Certificates and the gateway.
 	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
-		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, log); err != nil {
+		if err := installDeps.applyTraefikACME(ctx, kube, env.cfg.Email, dns, log); err != nil {
 			return fmt.Errorf("%s The move is not finished; fix this, then run again: %s", sentence(err), rerun)
 		}
 	}

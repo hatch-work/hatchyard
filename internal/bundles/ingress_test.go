@@ -110,11 +110,11 @@ func TestRemoveDeletesHostIngresses(t *testing.T) {
 
 func TestHostIngressesRefuseOddNames(t *testing.T) {
 	m := &Manifest{Name: "git", Hosts: []HostSpec{{Name: "Git Web", Service: "git-http", Port: 3000}}}
-	if _, err := hostIngresses(m, "example.com", "traefik"); err == nil || !strings.Contains(err.Error(), `"Git Web"`) {
+	if _, err := hostIngresses(m, "example.com", "traefik", ""); err == nil || !strings.Contains(err.Error(), `"Git Web"`) {
 		t.Errorf("host name: got %v", err)
 	}
 	m.Hosts[0] = HostSpec{Name: "git", Service: "git http", Port: 3000}
-	if _, err := hostIngresses(m, "example.com", "traefik"); err == nil || !strings.Contains(err.Error(), `"git http"`) {
+	if _, err := hostIngresses(m, "example.com", "traefik", ""); err == nil || !strings.Contains(err.Error(), `"git http"`) {
 		t.Errorf("service: got %v", err)
 	}
 }
