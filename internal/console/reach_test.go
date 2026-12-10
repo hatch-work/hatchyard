@@ -42,7 +42,7 @@ func TestRefusedKeyNeedsYourInput(t *testing.T) {
 	f.g.mu.Unlock()
 	body := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String()
 	if !strings.Contains(body, `<p class="callout callout-warn" role="status"><strong>Needs your input.</strong> `) ||
-		!strings.Contains(body, "remove this install and add it again with the new key") {
+		!strings.Contains(body, "A team admin can reconnect it in settings.") {
 		t.Errorf("a refused key does not ask for input:\n%s", body)
 	}
 	if strings.Contains(body, `class="error"`) {

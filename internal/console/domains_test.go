@@ -554,7 +554,7 @@ func TestStackPagesHideTheIP(t *testing.T) {
 	}
 	keys := ub.do("GET", "/installs/"+userIn+"/keys", nil).Body.String()
 	if strings.Contains(keys, ip) || strings.Contains(keys, "sslip.io") || strings.Contains(keys, "/mcp") || strings.Contains(keys, "Add your own domain") ||
-		!strings.Contains(keys, "Your AI address is being set up. It will appear here shortly.") || strings.Contains(keys, "Admin: ") {
+		!strings.Contains(keys, "The MCP address is being set up. It will appear here shortly.") || strings.Contains(keys, "Admin: ") {
 		t.Errorf("Connect your AI on an sslip stack:\n%s", keys)
 	}
 
@@ -577,13 +577,13 @@ func TestStackPagesHideTheIP(t *testing.T) {
 		}
 	}
 	keys = ab.do("GET", "/installs/"+adminIn+"/keys", nil).Body.String()
-	if !strings.Contains(keys, "Your AI address is being set up. It will appear here shortly.") ||
+	if !strings.Contains(keys, "The MCP address is being set up. It will appear here shortly.") ||
 		!strings.Contains(keys, "Admin: this workspace still uses its temporary address; it is being moved to its own name.") {
 		t.Errorf("the site admin's Connect your AI lacks the calm line or the admin line:\n%s", keys)
 	}
 	rec := ab.do("POST", "/installs/"+adminIn+"/keys", url.Values{"csrf": {ab.csrf("/installs/" + adminIn + "/keys")}, "name": {"laptop"}, "grant": {"gitea:read"}})
 	if made := rec.Body.String(); strings.Contains(made, ip) || strings.Contains(made, "sslip.io") || strings.Contains(made, "claude mcp add") ||
-		(rec.Code == http.StatusOK && strings.Contains(made, "Copy it now") && !strings.Contains(made, "Your AI address is being set up.")) {
+		(rec.Code == http.StatusOK && strings.Contains(made, "Copy it now") && !strings.Contains(made, "The MCP address is being set up.")) {
 		t.Errorf("the site admin's new key page: %d\n%s", rec.Code, made)
 	}
 }

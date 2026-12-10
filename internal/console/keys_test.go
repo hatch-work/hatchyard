@@ -270,7 +270,7 @@ func TestCallsAndScansRender(t *testing.T) {
 	}
 	// a gateway that is down is plain words
 	g.key = "changed"
-	if b := a.do("GET", "/installs/"+id+"/calls", nil).Body.String(); !strings.Contains(b, "no longer accepts") {
+	if b := a.do("GET", "/installs/"+id+"/calls", nil).Body.String(); !strings.Contains(b, "can&#39;t reach this workspace with its key") {
 		t.Error("calls page hides a bad key")
 	}
 }

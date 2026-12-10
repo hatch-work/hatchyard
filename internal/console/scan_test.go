@@ -741,7 +741,7 @@ func TestConnectYourAIAddressOnlyForTeamAdmins(t *testing.T) {
 	ids := map[string]string{"admin": team, "dev": team, "con": team}
 	domainInstallAt(t, e, adminAcct.ID, team, "yard."+ip+".sslip.io", g, gwKeyA)
 
-	const ask = "Your AI address is being set up. It will appear here shortly."
+	const ask = "The MCP address is being set up. It will appear here shortly."
 	showsIP := func(body string) bool {
 		return strings.Contains(body, ip) || strings.Contains(body, strings.ReplaceAll(ip, ".", "-")) || strings.Contains(body, "sslip.io")
 	}

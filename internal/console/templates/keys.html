@@ -1,5 +1,5 @@
 {{define "content"}}
-<p class="lead">Connect Claude Code, Hatch or any MCP client to {{.Install.Name}}. Your AI gets one address and one key, and can then commit code, fork, build and deploy with the apps in this workspace.</p>
+<p class="lead">Connect Claude Code, Hatch or any MCP client to {{.Install.Name}}. An MCP client gets one address and one key, and can then commit code, fork, build and deploy with the apps in this workspace.</p>
 <section class="card">
   <div class="card-head"><h2>Your MCP address</h2><span class="pill pill-info pill-plain">Step 1</span></div>
   {{if .MCPURL}}<div class="code">
@@ -33,13 +33,13 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
       {{range .Grants}}<label class="check"><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}</label>
       {{end}}</div>
     </fieldset>{{else}}<p class="callout callout-warn">The console cannot read this workspace's apps right now, so it cannot offer choices.</p>{{end}}
-    <button type="submit">Make the key</button>
+    <button type="submit">Create API key</button>
   </form>{{else}}<p class="callout">Only a team admin can make or revoke keys. Ask one of them to create an API key for your MCP client.</p>{{end}}
 </section>
 <section class="card">
   <h2>Keys in this workspace</h2>
   {{if .Keys}}<div class="table-wrap"><table>
-    <tr><th>Name</th><th>May do</th><th>Made</th><th>Last used</th><th></th></tr>
+    <tr><th>Name</th><th>May do</th><th>Created</th><th>Last used</th><th></th></tr>
     {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="btn-danger-ghost">Revoke</button>

@@ -381,7 +381,7 @@ func gatewayReadProblem(errs ...error) string {
 
 // keyRefused is what a team reads when its workspace no longer accepts the
 // operator key the console keeps: only they can reconnect it.
-const keyRefused = "The gateway no longer accepts the stored operator key. If the key was changed on the box, remove this install and add it again with the new key."
+const keyRefused = "Hatchyard can't reach this workspace with its key. A team admin can reconnect it in settings."
 
 // reachNote is the line a page shows when the console could not read the
 // workspace behind it. It is calm: a failure to reach the workspace is

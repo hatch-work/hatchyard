@@ -174,7 +174,7 @@ func TestOverviewUnreachableIsCalm(t *testing.T) {
 	f.g.mu.Unlock()
 	body = f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
 	input := between(body, `id="input"`, "</section>")
-	if !strings.Contains(input, keyRefused) || !strings.Contains(input, "Open settings") || !strings.Contains(input, "/installs/"+f.adminIn+"/edit") {
+	if !strings.Contains(input, "can&#39;t reach this workspace with its key") || !strings.Contains(input, "Open settings") || !strings.Contains(input, "/installs/"+f.adminIn+"/edit") {
 		t.Errorf("Needs your input lacks the refused key: %s", input)
 	}
 	assertCustomerPage(t, "overview", body, "Not known right now")

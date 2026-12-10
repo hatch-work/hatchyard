@@ -39,7 +39,7 @@ func showsIPAddress(body string) bool {
 }
 
 const (
-	calmLine  = "Your AI address is being set up. It will appear here shortly."
+	calmLine  = "The MCP address is being set up. It will appear here shortly."
 	adminLine = "Admin: this workspace still uses its temporary address; it is being moved to its own name."
 )
 

@@ -124,15 +124,17 @@ func TestProfessionalWords(t *testing.T) {
 	f := newAppTeam(t)
 	f.g.apps = append(f.g.apps, gateway.App{ID: strings.Repeat("1", 32), Name: "status", Recipe: "uptime-kuma", RecipeVersion: "1.23", State: "running", Hosts: []string{"status.example.org"}})
 	app := "/installs/" + f.devIn + "/apps/" + f.g.apps[0].ID
-	stale := regexp.MustCompile(`\bAI keys?\b|Sign in to |\byour AI makes\b|made a key for an AI|key for your AI|What your AI did`)
-	for _, p := range []string{"/workspaces", "/connect", "/activity", "/installs/" + f.devIn + "/calls", "/installs/" + f.devIn + "/keys", app} {
+	stale := regexp.MustCompile(`\bAI keys?\b|Sign in to |\byour AI makes\b|made a key for an AI|key for your AI|What your AI did|(?i:people and your AI)|Your AI gets|Your AI address|Make the key|operator key|gateway`)
+	for _, p := range []string{"/workspaces", "/connect", "/activity", "/installs/" + f.devIn, "/installs/" + f.devIn + "/calls", "/installs/" + f.devIn + "/keys", app} {
 		body := f.dev.do("GET", p, nil).Body.String()
 		if m := stale.FindString(visibleText(body)); m != "" {
 			t.Errorf("%s still says %q", p, m)
 		}
 	}
-	if callWords("upstream_error") != "Not completed" {
-		t.Error("callWords says failed")
+	for _, st := range []string{"upstream_error", "handler_error", "failed", "tool_failed"} {
+		if callWords(st) != "Not completed" {
+			t.Errorf("callWords(%q) = %q", st, callWords(st))
+		}
 	}
 	body := f.dev.do("GET", app, nil).Body.String()
 	assertCustomerPage(t, app, body, "Open ")

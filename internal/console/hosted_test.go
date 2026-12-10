@@ -107,7 +107,7 @@ func TestHostedActionRefusedKey(t *testing.T) {
 		if got := strings.Contains(body, template.HTMLEscapeString(hostedActionProblem)); got != hosted {
 			t.Errorf("queue, hosted=%v: the calm words shown %v:\n%s", hosted, got, body)
 		}
-		if got := strings.Contains(body, "no longer accepts the stored operator key"); got == hosted {
+		if got := strings.Contains(body, "can&#39;t reach this workspace with its key"); got == hosted {
 			t.Errorf("queue, hosted=%v: the key words shown %v", hosted, got)
 		}
 
@@ -124,7 +124,7 @@ func TestHostedActionRefusedKey(t *testing.T) {
 		if got := strings.Contains(body, template.HTMLEscapeString(hostedActionProblem)); got != hosted {
 			t.Errorf("app, hosted=%v: the calm words shown %v:\n%s", hosted, got, body)
 		}
-		if got := strings.Contains(body, "no longer accepts the stored operator key"); got == hosted {
+		if got := strings.Contains(body, "can&#39;t reach this workspace with its key"); got == hosted {
 			t.Errorf("app, hosted=%v: the key words shown %v", hosted, got)
 		}
 	}

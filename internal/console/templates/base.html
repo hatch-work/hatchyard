@@ -196,7 +196,7 @@ next to it in text. */}}{{define "avatar"}}{{if .Photo}}<img class="av av-photo"
 
 {{/* What a page shows instead of the MCP address while the workspace's
 address is still one made from its server's IP: that address is never
-shown, to anyone. */}}{{define "mcppending"}}<p class="hint">Your AI address is being set up. It will appear here shortly.</p>
+shown, to anyone. */}}{{define "mcppending"}}<p class="hint">The MCP address is being set up. It will appear here shortly.</p>
 {{if and .Account .Account.Admin}}<p class="hint">Admin: this workspace still uses its temporary address; it is being moved to its own name.</p>{{end}}{{end}}
 
 {{define "techdetails"}}{{if and .Account .Account.Admin .Install}}<details class="tech">
