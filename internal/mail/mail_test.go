@@ -1,0 +1,260 @@
+package mail_test
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	netmail "net/mail"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/mail"
+	"github.com/hatch-work/hatchyard/internal/mail/mailtest"
+)
+
+const secretBody = "SECRET-BODY-TEXT-9f3a one-time link"
+
+func cfgFor(s *mailtest.Server, implicit bool) mail.Config {
+	return mail.Config{
+		Host: s.Host(), Port: s.Port(), User: s.User(), Password: s.Password(),
+		From: "console@example.com", ImplicitTLS: implicit,
+		TLSConfig: &tls.Config{RootCAs: s.RootCAs()},
+		Timeout:   5 * time.Second,
+	}
+}
+
+func parse(t *testing.T, data string) *netmail.Message {
+	t.Helper()
+	m, err := netmail.ReadMessage(strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return m
+}
+
+func TestSTARTTLSHappyPath(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.StartTLS})
+	err := mail.New(cfgFor(s, false)).Send(context.Background(), mail.Message{
+		To: "person@example.com", Subject: "Réinitialiser le mot de passe", Text: "Hello\nthere. " + secretBody,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.Messages()
+	if len(got) != 1 || got[0].User != "user" || got[0].From != "console@example.com" || got[0].To[0] != "person@example.com" {
+		t.Fatalf("unexpected capture: %+v", got)
+	}
+	m := parse(t, got[0].Data)
+	for _, h := range []string{"Date", "Message-Id", "Mime-Version", "To", "From"} {
+		if m.Header.Get(h) == "" {
+			t.Errorf("missing header %s", h)
+		}
+	}
+	subj, err := new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject"))
+	if err != nil || subj != "Réinitialiser le mot de passe" {
+		t.Errorf("subject = %q, %v", subj, err)
+	}
+	body, _ := io.ReadAll(quotedprintable.NewReader(m.Body))
+	if !strings.Contains(string(body), "Hello\r\nthere. "+secretBody) {
+		t.Errorf("body = %q", body)
+	}
+}
+
+func TestImplicitTLS(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.Implicit})
+	err := mail.New(cfgFor(s, true)).Send(context.Background(), mail.Message{To: "person@example.com", Subject: "Hi", Text: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Messages()) != 1 {
+		t.Fatal("message not delivered")
+	}
+}
+
+func TestRefusesWithoutSTARTTLS(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.NoTLS, Password: "hunter2-test"})
+	err := mail.New(cfgFor(s, false)).Send(context.Background(), mail.Message{To: "person@example.com", Subject: "Hi", Text: secretBody})
+	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("want STARTTLS refusal, got %v", err)
+	}
+	if s.AuthAttempts() != 0 || len(s.Messages()) != 0 {
+		t.Fatalf("auth attempts %d, messages %d", s.AuthAttempts(), len(s.Messages()))
+	}
+	if strings.Contains(err.Error(), secretBody) || strings.Contains(err.Error(), s.Password()) {
+		t.Errorf("error leaks: %v", err)
+	}
+}
+
+func TestUntrustedCertificateRefused(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.StartTLS})
+	c := cfgFor(s, false)
+	c.TLSConfig = nil // system roots do not trust the test certificate
+	err := mail.New(c).Send(context.Background(), mail.Message{To: "person@example.com", Subject: "Hi", Text: "x"})
+	if err == nil || s.AuthAttempts() != 0 {
+		t.Fatalf("want refusal before auth, got %v (auth %d)", err, s.AuthAttempts())
+	}
+}
+
+func TestWrongPassword(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{})
+	c := cfgFor(s, false)
+	c.Password = "wrong-password-value"
+	err := mail.New(c).Send(context.Background(), mail.Message{To: "person@example.com", Subject: "Hi", Text: secretBody})
+	if err == nil || strings.Contains(err.Error(), c.Password) || strings.Contains(err.Error(), secretBody) {
+		t.Fatalf("want login failure without secrets, got %v", err)
+	}
+}
+
+func TestHeaderInjectionRejected(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{})
+	snd := mail.New(cfgFor(s, false))
+	for name, m := range map[string]mail.Message{
+		"to lf":      {To: "a@example.com\nBcc: b@example.com", Subject: "s", Text: "x"},
+		"to cr":      {To: "a@example.com\rBcc: b@example.com", Subject: "s", Text: "x"},
+		"subject lf": {To: "a@example.com", Subject: "s\r\nBcc: b@example.com", Text: "x"},
+		"two":        {To: "a@example.com, b@example.com", Subject: "s", Text: "x"},
+		"bad":        {To: "not an address", Subject: "s", Text: "x"},
+		"no text":    {To: "a@example.com", Subject: "s"},
+	} {
+		if err := snd.Send(context.Background(), m); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	c := cfgFor(s, false)
+	c.From = "console@example.com\nBcc: b@example.com"
+	if err := mail.New(c).Send(context.Background(), mail.Message{To: "a@example.com", Subject: "s", Text: "x"}); err == nil {
+		t.Error("from: accepted")
+	}
+	if len(s.Commands()) != 0 {
+		t.Errorf("server was contacted: %v", s.Commands())
+	}
+}
+
+func TestMultipartAlternative(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{})
+	err := mail.New(cfgFor(s, false)).Send(context.Background(), mail.Message{
+		To: "person@example.com", Subject: "Hi", Text: "plain ünï text\n.dot line", HTML: "<p>html ünï <b>text</b></p>",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parse(t, s.Messages()[0].Data)
+	mt, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	if err != nil || mt != "multipart/alternative" {
+		t.Fatalf("content type %q %v", mt, err)
+	}
+	mr := multipart.NewReader(m.Body, params["boundary"])
+	var types, bodies []string
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(p) // multipart reader decodes quoted-printable
+		pt, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
+		types = append(types, pt)
+		bodies = append(bodies, string(b))
+	}
+	if len(types) != 2 || types[0] != "text/plain" || types[1] != "text/html" {
+		t.Fatalf("parts %v", types)
+	}
+	if bodies[0] != "plain ünï text\r\n.dot line" || bodies[1] != "<p>html ünï <b>text</b></p>" {
+		t.Errorf("bodies %q", bodies)
+	}
+}
+
+func TestTimeoutRespected(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.Stall})
+	c := cfgFor(s, false)
+	c.Timeout = 300 * time.Millisecond
+	start := time.Now()
+	err := mail.New(c).Send(context.Background(), mail.Message{To: "a@example.com", Subject: "s", Text: secretBody})
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want deadline error, got %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %s", d)
+	}
+	// implicit TLS handshake stalls too
+	c.ImplicitTLS = true
+	if err := mail.New(c).Send(context.Background(), mail.Message{To: "a@example.com", Subject: "s", Text: "x"}); err == nil {
+		t.Error("implicit stall: want error")
+	}
+}
+
+func TestContextCancel(t *testing.T) {
+	s := mailtest.Start(t, mailtest.Options{Mode: mailtest.Stall})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	err := mail.New(cfgFor(s, false)).Send(ctx, mail.Message{To: "a@example.com", Subject: "s", Text: "x"})
+	if !errors.Is(err, context.Canceled) || time.Since(start) > 3*time.Second {
+		t.Fatalf("err %v after %s", err, time.Since(start))
+	}
+}
+
+func TestConfigFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	pwFile := filepath.Join(dir, "smtp-password")
+	if err := os.WriteFile(pwFile, []byte("s3cret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	full := map[string]string{
+		mail.EnvHost: "smtp.example.com", mail.EnvPort: "465", mail.EnvUser: "console",
+		mail.EnvPasswordFile: pwFile, mail.EnvFrom: "console@example.com",
+	}
+	get := func(env map[string]string) func(string) string { return func(k string) string { return env[k] } }
+
+	cfg, on, err := mail.ConfigFromEnv(get(full))
+	if err != nil || !on || cfg.Password != "s3cret-value" || !cfg.ImplicitTLS || cfg.Host != "smtp.example.com" {
+		t.Fatalf("full: %+v %v %v", cfg, on, err)
+	}
+	if s := cfg.String(); strings.Contains(s, "s3cret") {
+		t.Errorf("String leaks password: %s", s)
+	}
+	full587 := map[string]string{}
+	for k, v := range full {
+		full587[k] = v
+	}
+	full587[mail.EnvPort] = "587"
+	if cfg, _, _ := mail.ConfigFromEnv(get(full587)); cfg.ImplicitTLS {
+		t.Error("587 should use STARTTLS")
+	}
+
+	if _, on, err := mail.ConfigFromEnv(get(map[string]string{})); on || err != nil {
+		t.Errorf("unset: %v %v", on, err)
+	}
+	for _, missing := range []string{mail.EnvPort, mail.EnvUser, mail.EnvPasswordFile, mail.EnvFrom} {
+		env := map[string]string{}
+		for k, v := range full {
+			if k != missing {
+				env[k] = v
+			}
+		}
+		_, on, err := mail.ConfigFromEnv(get(env))
+		if on || err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("missing %s: on=%v err=%v", missing, on, err)
+		}
+	}
+	bad := map[string]string{mail.EnvPort: "abc", mail.EnvFrom: "nope", mail.EnvPasswordFile: filepath.Join(dir, "absent")}
+	for k, v := range bad {
+		env := map[string]string{}
+		for kk, vv := range full {
+			env[kk] = vv
+		}
+		env[k] = v
+		if _, _, err := mail.ConfigFromEnv(get(env)); err == nil {
+			t.Errorf("bad %s accepted", k)
+		}
+	}
+}
