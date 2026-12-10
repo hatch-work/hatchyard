@@ -839,6 +839,70 @@ func TestTwoMasterKeysDoNotFlap(t *testing.T) {
 	if got := jwksKIDs(t, b); len(got) != 2 || got[1] != aKID {
 		t.Fatalf("b's key set: %v", got)
 	}
+	// a too keeps publishing its normally retired key until UnpublishAt.
+	if got := jwksKIDs(t, a); len(got) != 1 || got[0] != aKID {
+		t.Fatalf("a's key set: %v", got)
+	}
+	f.c.Set(f.st.row(aKID).UnpublishAt)
+	if got := jwksKIDs(t, a); len(got) != 0 {
+		t.Fatalf("a's key set after UnpublishAt: %v", got)
+	}
+}
+
+// lossyStore keeps times to the microsecond in another zone, like a SQL
+// store might.
+type lossyStore struct {
+	*memStore
+	zone *time.Location
+}
+
+func (l lossyStore) conv(rows []Sealed) []Sealed {
+	out := make([]Sealed, len(rows))
+	for i, r := range rows {
+		for _, tp := range []*time.Time{&r.CreatedAt, &r.ActivatedAt, &r.RetiredAt, &r.UnpublishAt} {
+			if !tp.IsZero() {
+				*tp = tp.Truncate(time.Microsecond).In(l.zone)
+			}
+		}
+		out[i] = r
+	}
+	return out
+}
+
+func (l lossyStore) Save(ctx context.Context, r Sealed) error { return l.SaveAll(ctx, r) }
+func (l lossyStore) SaveAll(ctx context.Context, rows ...Sealed) error {
+	return l.memStore.SaveAll(ctx, l.conv(rows)...)
+}
+
+// C1: nanosecond clocks and a store in another zone still let RetireNow and
+// Rotate work on the first try.
+func TestTimesRoundTripThroughLossyStore(t *testing.T) {
+	st := lossyStore{memStore: newMemStore(), zone: time.FixedZone("example", 5*3600+1800)}
+	c := &clock{now: t0.Add(123456789 * time.Nanosecond).In(time.FixedZone("other", -7*3600))}
+	opts := Options{Now: c.Now}
+	k, err := New(ctx, st, testSealer(t, 7), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Add(time.Hour + 987*time.Nanosecond)
+	if err := k.Rotate(ctx); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	c.Add(time.Minute + 1)
+	if err := k.RetireNow(ctx); err != nil {
+		t.Fatalf("RetireNow: %v", err)
+	}
+	c.Add(time.Minute + 1)
+	r, err := New(ctx, st, testSealer(t, 7), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Rotate(ctx); err != nil {
+		t.Fatalf("Rotate after reload: %v", err)
+	}
+	if loc := r.Current().ActivatedAt.Location(); loc != time.UTC {
+		t.Fatalf("times not normalised to UTC: %v", loc)
+	}
 }
 
 // A1: rotate --now on a lost master key leaves only the fresh key published.

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +65,58 @@ func StoreConformance(t *testing.T, newStore func(t *testing.T) oidckeys.KeyStor
 		}
 		if got := load(t, s); len(got) != 1 || !same(got["a"], a) {
 			t.Fatal("Save did not replace the row with the same KID")
+		}
+	})
+
+	t.Run("TimesRoundTrip", func(t *testing.T) {
+		s := newStore(t)
+		zone := time.FixedZone("example", -(3*3600 + 1800))
+		at := time.Date(2026, 3, 4, 5, 6, 7, 123456000, zone) // microseconds, not UTC
+		a := row("a")
+		a.CreatedAt, a.ActivatedAt, a.RetiredAt, a.UnpublishAt = at, at.Add(time.Microsecond), at.Add(time.Hour), at.Add(25*time.Hour)
+		if err := s.Save(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		if got := load(t, s)["a"]; !same(got, a) {
+			t.Fatalf("times changed on the way through the store: %+v", got)
+		}
+		// Saving the same row again, as loaded, is not refused.
+		if err := s.Save(ctx, load(t, s)["a"]); err != nil {
+			t.Fatalf("saving a loaded row back refused: %v", err)
+		}
+	})
+
+	t.Run("ConflictingWritesOneWins", func(t *testing.T) {
+		for i := 0; i < 20; i++ {
+			s := newStore(t)
+			one, two := row("c"), row("c")
+			one.Sealed, two.Sealed = []byte("one"), []byte("two")
+			errs := make([]error, 2)
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for j, rows := range [][]oidckeys.Sealed{{one, row("d1")}, {two, row("d2")}} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					errs[j] = s.SaveAll(ctx, rows...)
+				}()
+			}
+			close(start)
+			wg.Wait()
+			got := load(t, s)
+			switch {
+			case errs[0] == nil && errors.Is(errs[1], oidckeys.ErrStaleUpdate):
+				if !same(got["c"], one) || got["d2"].KID != "" || got["d1"].KID == "" {
+					t.Fatal("loser's rows were written")
+				}
+			case errs[1] == nil && errors.Is(errs[0], oidckeys.ErrStaleUpdate):
+				if !same(got["c"], two) || got["d1"].KID != "" || got["d2"].KID == "" {
+					t.Fatal("loser's rows were written")
+				}
+			default:
+				t.Fatalf("want exactly one winner and ErrStaleUpdate, got %v and %v", errs[0], errs[1])
+			}
 		}
 	})
 
@@ -146,24 +199,34 @@ func StoreConformance(t *testing.T, newStore func(t *testing.T) oidckeys.KeyStor
 		stale := row("stale") // pending, old
 		fresh := row("fresh") // pending, new
 		fresh.CreatedAt = cut.Add(time.Hour)
-		if err := s.SaveAll(ctx, gone, kept, cur, marked, stale, fresh); err != nil {
+		edge := row("edge") // retired, UnpublishAt exactly the cutoff: pruned
+		edge.ActivatedAt, edge.RetiredAt, edge.UnpublishAt = t0, cut.Add(-time.Hour), cut
+		edgePending := row("edge-pending") // pending, CreatedAt exactly the cutoff: kept
+		edgePending.CreatedAt = cut
+		dropped := row("dropped") // pending that was dropped unused
+		dropped.RetiredAt, dropped.UnpublishAt = t0.Add(time.Hour), t0.Add(time.Hour)
+		if err := s.SaveAll(ctx, gone, kept, cur, marked, stale, fresh, edge, edgePending, dropped); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Prune(ctx, cut); err != nil {
 			t.Fatal(err)
 		}
 		got := load(t, s)
-		for _, r := range []oidckeys.Sealed{kept, cur, marked, fresh} {
+		for _, r := range []oidckeys.Sealed{kept, cur, marked, fresh, edgePending} {
 			if !same(got[r.KID], r) {
 				t.Errorf("Prune changed %s", r.KID)
 			}
 		}
-		if r, ok := got["gone"]; ok {
-			if len(r.PublicJWK) != 0 || len(r.Sealed) != 0 || r.RetiredAt.IsZero() {
-				t.Error("pruned retired row kept its key or lost its retirement")
+		for _, orig := range []oidckeys.Sealed{gone, edge, dropped} {
+			r, ok := got[orig.KID]
+			if !ok {
+				continue // deleted
 			}
-			if err := s.Save(ctx, gone); !errors.Is(err, oidckeys.ErrStaleUpdate) {
-				t.Errorf("tombstone let the key be written back: %v", err)
+			if len(r.PublicJWK) != 0 || len(r.Sealed) != 0 || r.RetiredAt.IsZero() {
+				t.Errorf("%s: pruned row kept its key or lost its retirement", orig.KID)
+			}
+			if err := s.Save(ctx, orig); !errors.Is(err, oidckeys.ErrStaleUpdate) {
+				t.Errorf("%s: tombstone let the key be written back: %v", orig.KID, err)
 			}
 		}
 		if r, ok := got["stale"]; ok {

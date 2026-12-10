@@ -75,7 +75,13 @@ type Sealed struct {
 // and UnpublishAt are never cleared or moved later, an activated row is never
 // made pending again, and a row's key never changes. This is what lets a
 // RetireNow from the command line win over a running console that has not
-// reloaded yet. SaveAll applies all rows or none (one SQL transaction).
+// reloaded yet. SaveAll applies all rows or none. The store must apply
+// CheckUpdate and write inside one write-locked transaction (for example
+// SQLite BEGIN IMMEDIATE), so of two conflicting writes exactly one wins.
+//
+// Times are kept to the microsecond, in any zone: Load must return times
+// Equal to the ones saved at microsecond precision. The package itself
+// truncates every time it makes or reads to UTC microseconds.
 //
 // A current row (ActivatedAt set, RetiredAt zero) with UnpublishAt set is a
 // key reported compromised whose replacement has not been saved yet: it
@@ -129,7 +135,7 @@ type Options struct {
 // carries key material.
 var (
 	ErrNoStore     = errors.New("oidckeys: a key store and a sealer are needed")
-	ErrOpenKey     = errors.New("oidckeys: a signing key could not be opened (wrong master key or damaged row)")
+	ErrOpenKey     = errors.New("oidckeys: a signing key could not be opened (wrong master key or damaged row); restart the console with the current master key")
 	ErrBadKeyRow   = errors.New("oidckeys: a stored signing key is not valid")
 	ErrStaleUpdate = errors.New("oidckeys: refused to move a key row backwards; reload the keys and try again")
 	ErrCompromised = errors.New("oidckeys: the signing key was reported compromised and replacing it failed; run the retire again")
@@ -201,9 +207,11 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 	if opts.MaxAge <= 0 {
 		opts.MaxAge = DefaultMaxAge
 	}
-	if opts.Now == nil {
-		opts.Now = time.Now
+	base := opts.Now
+	if base == nil {
+		base = time.Now
 	}
+	opts.Now = func() time.Time { return normTime(base()) }
 	if opts.Rand == nil {
 		opts.Rand = rand.Reader
 	}
@@ -212,6 +220,7 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 	if err != nil {
 		return nil, fmt.Errorf("oidckeys: load keys: %w", err)
 	}
+	normRows(rows)
 	ls, err := k.loadState(ctx, rows, true)
 	if err != nil {
 		return nil, err
@@ -236,10 +245,11 @@ func (k *Keys) Reload(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("oidckeys: load keys: %w", err)
 	}
+	normRows(rows)
 	ls, err := k.loadState(ctx, rows, false)
 	if err != nil {
 		if errors.Is(err, ErrOpenKey) {
-			k.applyStoreView(rows)
+			k.applyStoreView(rows, gen)
 		}
 		return err
 	}
@@ -257,9 +267,27 @@ func (k *Keys) Reload(ctx context.Context) error {
 	return nil
 }
 
+// normTime is the one precision the package works in: UTC microseconds.
+func normTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.UTC().Truncate(time.Microsecond)
+}
+
+func normRows(rows []Sealed) {
+	for i := range rows {
+		r := &rows[i]
+		r.CreatedAt, r.ActivatedAt = normTime(r.CreatedAt), normTime(r.ActivatedAt)
+		r.RetiredAt, r.UnpublishAt = normTime(r.RetiredAt), normTime(r.UnpublishAt)
+	}
+}
+
 // applyStoreView tightens the in-memory keys to what the store says about
 // them, without writing: used when Reload cannot open the new current key.
-func (k *Keys) applyStoreView(rows []Sealed) {
+// A current key the store retired or marked stops signing at once; one
+// retired normally stays published until its UnpublishAt.
+func (k *Keys) applyStoreView(rows []Sealed, gen uint64) {
 	now := k.opts.Now()
 	byKID := make(map[string]Sealed, len(rows))
 	for _, r := range rows {
@@ -267,9 +295,16 @@ func (k *Keys) applyStoreView(rows []Sealed) {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	cur := k.st.current.row
-	if r, ok := byKID[cur.KID]; ok && (!r.RetiredAt.IsZero() || !r.UnpublishAt.IsZero()) {
-		k.blocked = cur.KID
+	if k.gen != gen {
+		return // a local change won; the next Reload catches up
+	}
+	cur := k.st.current
+	var stillPublished *entry
+	if r, ok := byKID[cur.row.KID]; ok && (!r.RetiredAt.IsZero() || !r.UnpublishAt.IsZero()) {
+		k.blocked = cur.row.KID
+		if !r.RetiredAt.IsZero() && now.Before(r.UnpublishAt) {
+			stillPublished = &entry{row: r, pub: cur.pub}
+		}
 	}
 	if p := k.st.pending; p != nil {
 		if r, ok := byKID[p.row.KID]; !ok || !r.RetiredAt.IsZero() || !r.ActivatedAt.IsZero() {
@@ -279,8 +314,8 @@ func (k *Keys) applyStoreView(rows []Sealed) {
 	var kept []entry
 	for _, e := range k.st.retired {
 		r, ok := byKID[e.row.KID]
-		if !ok {
-			continue // deleted by Prune
+		if !ok || (stillPublished != nil && e.row.KID == cur.row.KID) {
+			continue // deleted by Prune, or re-added below
 		}
 		if !r.UnpublishAt.IsZero() && r.UnpublishAt.Before(e.row.UnpublishAt) {
 			e.row.UnpublishAt = r.UnpublishAt
@@ -288,6 +323,9 @@ func (k *Keys) applyStoreView(rows []Sealed) {
 		if now.Before(e.row.UnpublishAt) {
 			kept = append(kept, e)
 		}
+	}
+	if stillPublished != nil {
+		kept = append([]entry{*stillPublished}, kept...)
 	}
 	k.st.retired = kept
 	k.gen++
@@ -360,7 +398,10 @@ func (k *Keys) loadState(ctx context.Context, rows []Sealed, initial bool) (load
 				out.marked = r.KID
 			}
 		case !repair:
-			return loaded{}, fmt.Errorf("%w: key %s; check the master key; if it is lost, run `hatchyard console oidc rotate --now`", ErrOpenKey, r.KID)
+			if !initial {
+				return loaded{}, fmt.Errorf("%w (key %s)", ErrOpenKey, r.KID)
+			}
+			return loaded{}, fmt.Errorf("%w (key %s); check the master key; if it is lost, run `hatchyard console oidc rotate --now`", ErrOpenKey, r.KID)
 		default:
 			// Its public half is still good: tokens it signed keep verifying
 			// for KeepAfter.
@@ -559,7 +600,8 @@ func (k *Keys) JWKS() []byte {
 // key then stays published for KeepAfter. A late sweep delays rotation by
 // at most PrePublish and never skips the pre-publish. While the current key
 // is reported compromised it does what RetireNow does. It reports whether
-// the signing key changed.
+// the signing key changed. An error that Is ErrStaleUpdate means another
+// process changed the keys first: Reload and try again, no alert needed.
 func (k *Keys) RotateIfDue(ctx context.Context) (bool, error) {
 	now := k.opts.Now()
 	k.mu.RLock()
@@ -721,7 +763,7 @@ func (k *Keys) activateLocked(ctx context.Context, now time.Time, next entry, dr
 			}
 		}
 	}
-	if err := k.store.SaveAll(ctx, rows...); err != nil {
+	if err := k.store.SaveAll(ctx, dedupe(rows)...); err != nil {
 		return fmt.Errorf("oidckeys: save key change: %w", err)
 	}
 
