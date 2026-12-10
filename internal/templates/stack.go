@@ -21,7 +21,7 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 		return nil, vs
 	}
 	if in.MaxApps > 0 && len(in.Taken.Apps)+len(t.Components) > in.MaxApps {
-		return nil, fmt.Errorf("this workspace holds %d apps and %s adds %d, but a workspace holds at most %d; remove an app and delete its record first",
+		return nil, fmt.Errorf("this workspace holds %d apps, and %s would add %d, past its limit of %d apps, which guards against runaway installs. An operator can raise it",
 			len(in.Taken.Apps), t.titleOrName(), len(t.Components), in.MaxApps)
 	}
 	p := &Plan{Template: t.Name, Name: in.Name, Hosts: map[string]string{}, Tools: slices.Clone(t.AI.Tools), Prompts: slices.Clone(t.AI.Prompts)}

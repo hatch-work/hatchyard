@@ -64,9 +64,15 @@ type fakeGateway struct {
 	appRefuse int // when set, POST /api/apps answers this status
 	// appRefuseName, when set, refuses POST /api/apps for that name only.
 	appRefuseName string
-	secretPuts    []secretPut
-	secretDels    []string // <app>/<name>
-	appDeletes    []string
+	// roomRefuse, when set, refuses POST /api/apps/room with this (409);
+	// rooms are the room checks asked. noRoomRoute answers 405 for the
+	// route, as a gateway from before room checks does.
+	roomRefuse  string
+	rooms       []gateway.RoomInput
+	noRoomRoute bool
+	secretPuts  []secretPut
+	secretDels  []string // <app>/<name>
+	appDeletes  []string
 	// putFailAfter, when set to n, lets n-1 more secret PUTs through and
 	// fails the next ones; appDeleteRefuse fails DELETE /api/apps/{id}.
 	putFailAfter    int
@@ -309,6 +315,23 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			out = []gateway.Call{}
 		}
 		writeJSON(w, out)
+	}))
+	mux.HandleFunc("POST /api/apps/room", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in gateway.RoomInput
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.noRoomRoute {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		g.rooms = append(g.rooms, in)
+		if g.roomRefuse != "" {
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(map[string]string{"error": g.roomRefuse})
+			return
+		}
+		writeJSON(w, map[string]bool{"fits": true})
 	}))
 	mux.HandleFunc("POST /api/apps", authed(func(w http.ResponseWriter, r *http.Request) {
 		var in gateway.AppInput

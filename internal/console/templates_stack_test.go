@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -224,6 +225,30 @@ func TestAppStackRecordFailureTakesBack(t *testing.T) {
 	}
 	if len(g.appInputs) != 1 || len(g.appDeletes) != 1 || len(g.apps) != 0 || len(g.queued) != 0 {
 		t.Fatalf("apps %+v deletes %v queued %+v", g.appInputs, g.appDeletes, g.queued)
+	}
+}
+
+// The gateway checks room for the stack's apps together before any is
+// recorded; a refusal is shown to the admin as the gateway said it, and
+// nothing is recorded. A gateway from before room checks is not asked.
+func TestAppStackChecksRoomFirst(t *testing.T) {
+	_, a, g, _, id := templateSetup(t)
+	msg := "This server doesn't have room for Marketing kit (it needs about 0.2 CPU and 1.2 GB of memory; 300 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
+	g.roomRefuse = msg
+	res := installMarketingKit(t, a, id, url.Values{"name": {"promo"}, "secret.mail.admin_password": {"correct-horse-battery"}})
+	if res.code != http.StatusConflict || !strings.Contains(res.body, html.EscapeString(msg)+" Nothing was installed.") || strings.Contains(res.body, "The gateway refused") {
+		t.Fatalf("install: %d %s", res.code, res.body)
+	}
+	if len(g.rooms) != 1 || len(g.rooms[0].Apps) != 3 || g.rooms[0].Apps[0].Recipe != "listmonk" || g.rooms[0].What == "" {
+		t.Fatalf("room checks %+v", g.rooms)
+	}
+	if len(g.appInputs) != 0 || len(g.queued) != 0 {
+		t.Fatalf("recorded %+v queued %+v", g.appInputs, g.queued)
+	}
+	g.roomRefuse, g.noRoomRoute = "", true
+	res = installMarketingKit(t, a, id, url.Values{"name": {"promo"}, "secret.mail.admin_password": {"correct-horse-battery"}})
+	if res.code != http.StatusSeeOther || len(g.appInputs) != 3 {
+		t.Fatalf("old gateway: %d %+v %s", res.code, g.appInputs, res.body)
 	}
 }
 

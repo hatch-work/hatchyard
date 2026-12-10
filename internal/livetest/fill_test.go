@@ -3,7 +3,7 @@
 // The fill phase of the templates live test: after the templates and the
 // wake time, it keeps installing ordinary apps, one at a time, the way the
 // console's app page installs a single app, until the server has no room
-// for the next one. It measures how many apps fit on the runner's node,
+// for the next one: the gateway refuses it, or a pod cannot be placed. It measures how many apps fit on the runner's node,
 // what they ask for and what they use, and projects that onto a server of
 // 4 vCPU and 12 GB.
 //
@@ -59,8 +59,8 @@ var fillRecipes = []string{"umami", "listmonk", "vaultwarden", "ghost", "uptime-
 // The reasons the phase stops.
 const (
 	stopRoom      = "room"       // a pod could not be placed: the node is full
+	stopNoRoom    = "no-room"    // the gateway refused the next app: no room on the server
 	stopSlow      = "slow"       // an app was not running within fillAppLimit
-	stopStack     = "stack"      // the gateway holds gateway.MaxApps apps already
 	stopCap       = "cap"        // fillHardCap apps installed
 	stopTime      = "time"       // the phase's or the test's time is short
 	stopNoAddress = "no-address" // no recipe left whose address is free
@@ -182,8 +182,6 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 		switch {
 		case len(f.Apps) >= fillHardCap:
 			f.Stop, f.StopWhy = stopCap, fmt.Sprintf("The fill installed %d apps, its most.", fillHardCap)
-		case len(apps) >= gateway.MaxApps:
-			f.Stop, f.StopWhy = stopStack, fmt.Sprintf("The gateway holds %d apps, the most one stack may hold (gateway.MaxApps), so it takes no more; the node still had room.", len(apps))
 		case time.Until(deadline) < fillAppLimit:
 			f.Stop, f.StopWhy = stopTime, "The fill stopped because "+why+"; the node still had room."
 		}
@@ -314,14 +312,20 @@ type fillStop struct {
 
 // fillOne orders one app the way the console's app page does (size small,
 // its values, its install request) and waits until it runs. It returns a
-// stop when the node has no room for it or it is not running in time, and
-// fails the test on a real error.
+// stop when the gateway refuses it for want of room, the node has no room
+// for it or it is not running in time, and fails the test on a real error.
 func (r *tmplRun) fillOne(name, recipe string) (tmplFillApp, *fillStop) {
 	t, ctx := r.t, r.ctx
 	t.Helper()
 	fa := tmplFillApp{Name: name, Recipe: recipe}
 	rec := r.recs[recipe]
 	app, err := r.gw.CreateApp(ctx, gateway.AppInput{Name: name, Recipe: recipe, Size: "small", CreatedBy: tmplRequestedBy})
+	if err != nil && gateway.IsNoRoom(err.Error()) {
+		fa.State = "refused: no room"
+		why := "The gateway refused the next app before recording it: " + err.Error()
+		t.Log(why)
+		return fa, &fillStop{kind: stopNoRoom, why: why}
+	}
 	if err != nil {
 		t.Fatalf("The gateway did not record the fill app %s: %v", name, err)
 	}
@@ -723,8 +727,8 @@ func stopWords(kind string) string {
 		return "the node had no room for the next app"
 	case stopSlow:
 		return fmt.Sprintf("an app was not running within %s", fillAppLimit)
-	case stopStack:
-		return fmt.Sprintf("the stack holds %d apps, the most it may", gateway.MaxApps)
+	case stopNoRoom:
+		return "the gateway refused: no room"
 	case stopCap:
 		return fmt.Sprintf("the fill's cap of %d apps", fillHardCap)
 	case stopTime:
@@ -809,8 +813,8 @@ func (f *tmplFill) markdown() string {
 		fmt.Fprintf(&b, "Assumed: %s. Measured base (everything but the fill apps: the system, the gateway, the building blocks and the %d apps before the fill): %s CPU, %s. ", e.Assumption, e.BaseApps, cores(e.BaseCPUm), gib(e.BaseMemB))
 		fmt.Fprintf(&b, "Per fill app, as requested: %s CPU, %s. ", cores(e.PerAppCPUm), gib(e.PerAppMemB))
 		fmt.Fprintf(&b, "More apps that fit: %d by CPU, %d by memory; %d + %d = %d.", e.FitByCPU, e.FitByMem, e.BaseApps, min(e.FitByCPU, e.FitByMem), e.Apps)
-		if e.Apps > gateway.MaxApps {
-			fmt.Fprintf(&b, " One stack holds at most %d apps today, so the gateway stops before the server is full.", gateway.MaxApps)
+		if e.Apps > gateway.DefaultMaxApps {
+			fmt.Fprintf(&b, " A workspace holds at most %d apps by default, a ceiling against runaway installs, so the gateway stops before the server is full.", gateway.DefaultMaxApps)
 		}
 		b.WriteString("\n\n")
 	} else {

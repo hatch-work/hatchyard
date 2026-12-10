@@ -61,6 +61,10 @@ type Options struct {
 	// ProblemAfter is how long a problem must last before the health
 	// check sends it to Sentry; 0 means DefaultProblemAfter (15m).
 	ProblemAfter time.Duration
+	// MaxApps is the most apps the workspace holds, a ceiling only against
+	// runaway installs (room on the server is the real limit); 0 means
+	// DefaultMaxApps.
+	MaxApps int
 	// HealthEvery is how often RunHealth looks; 0 means one minute.
 	HealthEvery time.Duration
 }
@@ -98,6 +102,8 @@ type Gateway struct {
 	appsMu   sync.Mutex // one app create at a time, for the cap
 	// hostsInUse reads the cluster's Ingress hosts (SetHostsInUse), or nil.
 	hostsInUse atomic.Pointer[hostLister]
+	// room reads the server's room for new apps (SetRoomCluster), or nil.
+	room atomic.Pointer[roomReader]
 
 	// Private setup sessions for manual apps (setup.go).
 	setup setupState

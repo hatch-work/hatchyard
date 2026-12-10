@@ -110,8 +110,9 @@ type PlanInput struct {
 	Vault []string
 	// Taken is what exists already.
 	Taken Taken
-	// MaxApps is how many apps the stack may hold (gateway.MaxApps); 0
-	// means no limit is checked. Only an app stack reads it: it adds an
+	// MaxApps is the workspace's ceiling on apps (gateway.DefaultMaxApps,
+	// a guard against runaway installs; room on the server is the real
+	// limit, which the gateway checks); 0 means no limit is checked. Only an app stack reads it: it adds an
 	// app per component.
 	MaxApps int
 }

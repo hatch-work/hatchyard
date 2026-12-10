@@ -259,6 +259,23 @@ func (s *Server) stackCreate(w http.ResponseWriter, r *http.Request, in *Install
 		again(http.StatusBadRequest, bad+" Nothing was installed.")
 		return
 	}
+	// Room on the server for every app of the stack, together, before
+	// any is recorded. A gateway from before room checks does not know
+	// the route: each app's record is then all that is checked.
+	room := gateway.RoomInput{What: t.Title, Apps: make([]gateway.RoomApp, 0, len(orders))}
+	if room.What == "" {
+		room.What = t.Name
+	}
+	for _, o := range orders {
+		room.Apps = append(room.Apps, gateway.RoomApp{Recipe: o.rec.Name, Size: o.size})
+	}
+	if err := c.CheckRoom(ctx, room); err != nil {
+		if st := client.StatusCode(err); st != http.StatusNotFound && st != http.StatusMethodNotAllowed {
+			status, msg := s.appGatewayProblem(r, in, err)
+			again(status, msg+" Nothing was installed.")
+			return
+		}
+	}
 	planJSON, err := json.Marshal(plan)
 	if err != nil {
 		panic(err)

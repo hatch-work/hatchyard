@@ -15,6 +15,14 @@ func (c *Client) CreateApp(ctx context.Context, in gateway.AppInput) (gateway.Ap
 	return out, err
 }
 
+// CheckRoom asks whether new apps fit on the server together, before any
+// is recorded: nil when they do, a refusal (409, gateway.PlainRefusal)
+// when they do not. A gateway from before room checks answers 404 or 405
+// (StatusCode).
+func (c *Client) CheckRoom(ctx context.Context, in gateway.RoomInput) error {
+	return c.do(ctx, "POST", "/api/apps/room", in, nil)
+}
+
 // ListApps lists the apps by name.
 func (c *Client) ListApps(ctx context.Context) ([]gateway.App, error) {
 	var out []gateway.App

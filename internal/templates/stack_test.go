@@ -108,7 +108,7 @@ func TestAppStackPlan(t *testing.T) {
 	if vs != nil {
 		t.Fatal(vs)
 	}
-	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 20,
+	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 200,
 		Taken: templates.Taken{Apps: []string{"acme"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestAppStackPlanRefuses(t *testing.T) {
 	}{
 		{"taken app", templates.PlanInput{Name: "acme", Catalog: cat, Taken: templates.Taken{Apps: []string{"acme-blog"}}}, "already an app named acme-blog"},
 		{"too long", templates.PlanInput{Name: "a-very-long-install-name-here", Catalog: cat}, "longer than 30 characters"},
-		{"full", templates.PlanInput{Name: "acme", Catalog: cat, MaxApps: 3, Taken: templates.Taken{Apps: []string{"a", "b"}}}, "at most 3"},
+		{"full", templates.PlanInput{Name: "acme", Catalog: cat, MaxApps: 3, Taken: templates.Taken{Apps: []string{"a", "b"}}}, "past its limit of 3 apps, which guards against runaway installs. An operator can raise it"},
 		{"reserved", templates.PlanInput{Name: "gitea", Catalog: cat}, "keeps for itself"},
 	}
 	for _, c := range cases {
@@ -323,7 +323,7 @@ func TestAppStackPlanPicksAFreeAddress(t *testing.T) {
 	if vs != nil {
 		t.Fatal(vs)
 	}
-	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 20,
+	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 200,
 		Taken: templates.Taken{Hosts: []string{"blog.example.com"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ ai:
 	if vs != nil {
 		t.Fatal(vs)
 	}
-	p, err = twice.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 20})
+	p, err = twice.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 200})
 	if err != nil {
 		t.Fatal(err)
 	}

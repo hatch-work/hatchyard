@@ -57,7 +57,7 @@ func TestAppStackWires(t *testing.T) {
 	if vs := templates.CheckCatalog(tp, cat); len(vs) > 0 {
 		t.Fatal(vs)
 	}
-	p, err := tp.Plan(templates.PlanInput{Name: "team", Domain: "example.com", Catalog: cat, MaxApps: 20})
+	p, err := tp.Plan(templates.PlanInput{Name: "team", Domain: "example.com", Catalog: cat, MaxApps: 200})
 	if err != nil {
 		t.Fatal(err)
 	}

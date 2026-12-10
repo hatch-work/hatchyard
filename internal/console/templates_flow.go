@@ -112,7 +112,7 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		return nil, "", err
 	}
-	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.MaxApps,
+	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.DefaultMaxApps,
 		Requires: s.blockRequires()}
 	for _, b := range bundles {
 		pin.Installed = append(pin.Installed, b.Name)

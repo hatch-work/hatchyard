@@ -10,6 +10,9 @@ import (
 // (RevealAppLogin) so the console can show it to the app's installer.
 func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps", g.apiCreateApp)
+	// Whether an app stack's apps fit, together, before any is recorded
+	// (room.go).
+	mux.HandleFunc("POST /api/apps/room", g.apiCheckRoom)
 	mux.HandleFunc("GET /api/apps", g.apiListApps)
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
 	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)

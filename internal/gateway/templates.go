@@ -72,8 +72,8 @@ func (g *Gateway) createTemplateApp(ctx context.Context, keyName string, in AppI
 	if err != nil {
 		return App{}, fmt.Errorf("the apps could not be counted: %w", err)
 	}
-	if len(existing) >= MaxApps {
-		return App{}, refuse(http.StatusConflict, "this stack already has %d apps, the most it may hold; remove one and delete its record first", MaxApps)
+	if len(existing) >= g.maxApps() {
+		return App{}, g.appLimitRefusal()
 	}
 	at := g.now().UTC()
 	a := App{

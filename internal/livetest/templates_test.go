@@ -539,7 +539,7 @@ func (r *tmplRun) plan(tp *templates.Template, name string) *templates.Plan {
 	if err != nil {
 		t.Fatalf("could not list the gateway's apps: %v", err)
 	}
-	pin := templates.PlanInput{Name: name, Domain: domain, Catalog: r.recs, Available: templates.Platform, MaxApps: gateway.MaxApps, Requires: r.requires}
+	pin := templates.PlanInput{Name: name, Domain: domain, Catalog: r.recs, Available: templates.Platform, MaxApps: gateway.DefaultMaxApps, Requires: r.requires}
 	for _, b := range bs {
 		pin.Installed = append(pin.Installed, b.Name)
 	}

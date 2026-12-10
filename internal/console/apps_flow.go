@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -250,7 +251,13 @@ func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int
 	s.logFrom(r.Context()).Log(r.Context(), level, "a workspace refused or did not answer an action", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", errText(err))
 	switch client.StatusCode(err) {
 	case http.StatusConflict:
-		return http.StatusConflict, "The gateway refused: " + shorten(strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": "))
+		msg := strings.TrimPrefix(err.Error(), client.ErrConflict.Error()+": ")
+		// No room on the server, or the app limit: whole, calm sentences
+		// that say why and what to do, shown as they are.
+		if gateway.PlainRefusal(msg) && utf8.RuneCountInString(msg) <= 2*maxShownField {
+			return http.StatusConflict, msg
+		}
+		return http.StatusConflict, "The gateway refused: " + shorten(msg)
 	case http.StatusBadRequest:
 		return http.StatusBadRequest, "The gateway refused: " + shorten(err.Error())
 	}

@@ -60,11 +60,20 @@ func TestDeleteAppFollowsWhatIsOnTheBox(t *testing.T) {
 
 func TestAppsAreCapped(t *testing.T) {
 	h := newAppsHarness(t)
-	for i := 0; i < MaxApps; i++ {
+	// The ceiling is no plan limit, only a guard against runaway installs.
+	if got := h.g.maxApps(); got != DefaultMaxApps || DefaultMaxApps != 200 {
+		t.Fatalf("the default ceiling is %d (DefaultMaxApps %d), want 200", got, DefaultMaxApps)
+	}
+	// An operator may set another (HATCHYARD_MAX_APPS); a small one keeps
+	// the test quick.
+	const ceiling = 4
+	h.g.opts.MaxApps = ceiling
+	for i := 0; i < ceiling; i++ {
 		h.createApp(t, fmt.Sprintf("app%d", i), "uptime-kuma")
 	}
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "onemore", "recipe": "uptime-kuma"})
-	if code != http.StatusConflict || !strings.Contains(raw, "the most it may hold") {
-		t.Fatalf("app %d: %d %s", MaxApps+1, code, raw)
+	want := "This workspace has reached its limit of 4 apps, which guards against runaway installs. An operator can raise it."
+	if code != http.StatusConflict || !strings.Contains(raw, want) {
+		t.Fatalf("app %d: %d %s", ceiling+1, code, raw)
 	}
 }

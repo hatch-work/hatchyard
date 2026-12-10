@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +31,9 @@ import (
 func init() {
 	Register(Command{Name: "serve", Summary: "Run the gateway", Run: runServe})
 }
+
+// maxAppsCeiling is the highest app ceiling an operator may set.
+const maxAppsCeiling = 10000
 
 func runServe(args []string, io IO) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,6 +63,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	traefikMetrics := fs.String("traefik-metrics", envOr("HATCHYARD_TRAEFIK_METRICS", ""), "Traefik's metrics address, such as http://traefik-metrics.kube-system.svc:9100/metrics (or HATCHYARD_TRAEFIK_METRICS); with it, apps nobody uses go to sleep")
 	ingressClass := fs.String("ingress-class", envOr("HATCHYARD_INGRESS_CLASS", "traefik"), "the Ingress class of the waker of sleeping apps (or HATCHYARD_INGRESS_CLASS)")
 	problemAfter := fs.Duration("problem-after", 0, "how long a problem must last before the health check sends it to Sentry, such as 15m (or HATCHYARD_PROBLEM_AFTER; default 15m)")
+	maxApps := fs.Int("max-apps", 0, fmt.Sprintf("the most apps the workspace holds, a ceiling only against runaway installs (or HATCHYARD_MAX_APPS; default %d)", gateway.DefaultMaxApps))
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
@@ -75,6 +80,18 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 	if *problemAfter != 0 && *problemAfter < time.Minute {
 		return fail(io, errors.New("--problem-after must be at least a minute, such as 15m"))
+	}
+	if *maxApps == 0 {
+		if v := os.Getenv("HATCHYARD_MAX_APPS"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > maxAppsCeiling {
+				return fail(io, fmt.Errorf("HATCHYARD_MAX_APPS must be a whole number from 1 to %d, such as %d", maxAppsCeiling, gateway.DefaultMaxApps))
+			}
+			*maxApps = n
+		}
+	}
+	if *maxApps < 0 || *maxApps > maxAppsCeiling {
+		return fail(io, fmt.Errorf("--max-apps must be a whole number from 1 to %d, such as %d", maxAppsCeiling, gateway.DefaultMaxApps))
 	}
 	policy, err := config.LoadPolicy(*policyPath)
 	if err != nil {
@@ -108,7 +125,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, ProblemAfter: *problemAfter, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
 		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {
@@ -166,6 +183,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		g.SetHealthCluster(kube.Health{E: kx})
 		// A new app's address is none the cluster's Ingresses serve.
 		g.SetHostsInUse(kx.IngressHosts)
+		// A new app is recorded only when the server has room for it.
+		g.SetRoomCluster(kube.Room{E: kx})
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube tools could not be registered: %v", err))
 		}

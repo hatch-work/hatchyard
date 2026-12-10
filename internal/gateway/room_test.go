@@ -1,0 +1,191 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"strings"
+	"testing"
+
+	bundlesfs "github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/internal/recipes"
+)
+
+// fakeRoom is a RoomCluster with a fixed answer.
+type fakeRoom struct {
+	room ServerRoom
+	err  error
+}
+
+func (f *fakeRoom) Room(context.Context) (ServerRoom, error) { return f.room, f.err }
+
+const mi = 1 << 20
+
+func roomOf(allocCPU, allocMemMi, usedCPU, usedMemMi int64) *fakeRoom {
+	return &fakeRoom{room: ServerRoom{AllocCPUm: allocCPU, AllocMemB: allocMemMi * mi, UsedCPUm: usedCPU, UsedMemB: usedMemMi * mi,
+		Placed: map[string]bool{}, Shared: map[string]bool{}}}
+}
+
+func TestRoomFits(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.SetRoomCluster(roomOf(4000, 8192, 1000, 2048))
+	h.createApp(t, "status", "uptime-kuma")
+}
+
+func TestRoomDoesNotFit(t *testing.T) {
+	h := newAppsHarness(t)
+	// 1 GiB allocatable, 900 MiB asked for already, 5% kept free: about
+	// 73 MB left, and uptime-kuma small asks for 128 MB (half its 256Mi).
+	h.g.SetRoomCluster(roomOf(4000, 1024, 100, 900))
+	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
+	want := "This server doesn't have room for status (it needs about 0.03 CPU and 128 MB of memory; 73 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
+	if code != http.StatusConflict || !strings.Contains(raw, want) {
+		t.Fatalf("no room: %d %s\nwant %s", code, raw, want)
+	}
+	if code, _, raw := h.do(t, h.operator, "GET", "/api/apps", nil); code != 200 || strings.Contains(raw, "status") {
+		t.Fatalf("a refused app was recorded: %d %s", code, raw)
+	}
+	// Short of CPU instead.
+	h.g.SetRoomCluster(roomOf(1000, 8192, 960, 0))
+	code, _, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
+	if code != http.StatusConflict || !strings.Contains(raw, "; 0 CPU is free)") {
+		t.Fatalf("no CPU: %d %s", code, raw)
+	}
+}
+
+func TestRoomUnreadableAllows(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.SetRoomCluster(&fakeRoom{err: errors.New("the Kubernetes API could not be reached")})
+	h.createApp(t, "status", "uptime-kuma")
+	// A cluster that reports no node is not read either.
+	h.g.SetRoomCluster(&fakeRoom{room: ServerRoom{}})
+	h.createApp(t, "status2", "uptime-kuma")
+}
+
+func TestRoomCountsPendingApps(t *testing.T) {
+	h := newAppsHarness(t)
+	// Room for two uptime-kuma apps (128 MiB each), not three: 1 GiB less
+	// 5% less 650 MiB is about 323 MiB.
+	f := roomOf(4000, 1024, 0, 650)
+	h.g.SetRoomCluster(f)
+	h.createApp(t, "one", "uptime-kuma")
+	h.createApp(t, "two", "uptime-kuma")
+	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "three", "recipe": "uptime-kuma", "size": "small"})
+	if code != http.StatusConflict || !strings.Contains(raw, NoRoomStart+"three") {
+		t.Fatalf("third: %d %s", code, raw)
+	}
+	// Once the first two are placed, their pods are in the room's numbers,
+	// not counted again.
+	f.room.Placed["app-one"], f.room.Placed["app-two"] = true, true
+	f.room.UsedMemB += 256 * mi
+	code, _, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "three", "recipe": "uptime-kuma", "size": "small"})
+	if code != http.StatusConflict {
+		t.Fatalf("third, placed: %d %s", code, raw)
+	}
+	f.room.UsedMemB -= 256 * mi
+	h.createApp(t, "three", "uptime-kuma")
+}
+
+func TestRoomCountsSharedInstanceOnce(t *testing.T) {
+	h := newAppsHarness(t)
+	// listmonk small asks 128 MiB, and the shared PostgreSQL (medium) it
+	// would start asks 512 MiB more.
+	f := roomOf(4000, 1024, 0, 400)
+	h.g.SetRoomCluster(f)
+	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "news", "recipe": "listmonk", "size": "small"})
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.1 CPU and 640 MB of memory") {
+		t.Fatalf("listmonk with a new shared instance: %d %s", code, raw)
+	}
+	f.room.Shared["postgres"] = true
+	h.createApp(t, "news", "listmonk")
+}
+
+func TestRoomCheckForAStack(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.SetRoomCluster(roomOf(4000, 1024, 0, 600))
+	stack := func(n int) (int, string) {
+		apps := []map[string]any{}
+		for range n {
+			apps = append(apps, map[string]any{"recipe": "uptime-kuma", "size": "small"})
+		}
+		code, _, raw := h.do(t, h.operator, "POST", "/api/apps/room", map[string]any{"what": "Status kit", "apps": apps})
+		return code, raw
+	}
+	if code, raw := stack(2); code != http.StatusOK {
+		t.Fatalf("two fit: %d %s", code, raw)
+	}
+	code, raw := stack(4)
+	if code != http.StatusConflict || !strings.Contains(raw, NoRoomStart+"Status kit (it needs about 0.1 CPU and 512 MB of memory;") {
+		t.Fatalf("four do not: %d %s", code, raw)
+	}
+	// The ceiling counts the stack's apps with the ones there.
+	h.g.opts.MaxApps = 3
+	h.createApp(t, "one", "uptime-kuma")
+	code, raw = stack(3)
+	if code != http.StatusConflict || !strings.Contains(raw, "This workspace holds 1 apps, and Status kit would add 3, past its limit of 3 apps, which guards against runaway installs. An operator can raise it.") {
+		t.Fatalf("past the ceiling: %d %s", code, raw)
+	}
+	if code, raw := stack(0); code != http.StatusBadRequest {
+		t.Fatalf("no apps: %d %s", code, raw)
+	}
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/apps/room", map[string]any{"what": "x", "apps": []map[string]any{{"recipe": "nope"}}}); code != http.StatusBadRequest {
+		t.Fatalf("unknown recipe: %d %s", code, raw)
+	}
+}
+
+func TestPlainRefusal(t *testing.T) {
+	for msg, want := range map[string]bool{
+		NoRoomStart + "x (it needs …).": true,
+		AppLimitStart + "200 apps, …":   true,
+		StackLimitStart + "3 apps, …":   true,
+		"an app named x already exists": false,
+	} {
+		if PlainRefusal(msg) != want {
+			t.Errorf("PlainRefusal(%q) = %v", msg, !want)
+		}
+	}
+}
+
+func TestRoomWords(t *testing.T) {
+	for m, want := range map[int64]string{0: "0", 25: "0.03", 100: "0.1", 250: "0.3", 1000: "1", 1500: "1.5", -5: "0"} {
+		if got := cpuWords(m); got != want {
+			t.Errorf("cpuWords(%d) = %q, want %q", m, got, want)
+		}
+	}
+	for b, want := range map[int64]string{128 * mi: "128 MB", 1 << 30: "1 GB", 3 << 29: "1.5 GB", -1: "0 MB"} {
+		if got := memWords(b); got != want {
+			t.Errorf("memWords(%d) = %q, want %q", b, got, want)
+		}
+	}
+}
+
+func TestRoomCountsTheBuildingBlockFirst(t *testing.T) {
+	h := newAppsHarness(t)
+	// umami upgrades blue/green, so Argo Rollouts comes first when the
+	// server lacks it: 25m and 256 MiB for umami small, 10m and 64 MiB
+	// for the controller. Its database is on the shared instance, there
+	// already.
+	f := roomOf(4000, 1024, 0, 900)
+	f.room.Shared["postgres"] = true
+	h.g.SetRoomCluster(f)
+	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "stats", "recipe": "umami", "size": "small"})
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.04 CPU and 320 MB of memory") {
+		t.Fatalf("umami with Rollouts first: %d %s", code, raw)
+	}
+}
+
+// TestBlockRequestsMatchTheBundles keeps blockRequests equal to what the
+// building blocks' values ask for.
+func TestBlockRequestsMatchTheBundles(t *testing.T) {
+	data, err := fs.ReadFile(bundlesfs.FS, "rollouts/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := blockRequests[recipes.RolloutsBlock]
+	want := fmt.Sprintf(`requests: { cpu: "%dm", memory: "%dMi" }`, n.cpuM, n.memB/mi)
+	if !strings.Contains(string(data), want) || strings.Count(string(data), "requests:") != 1 {
+		t.Fatalf("bundles/rollouts/values.yaml no longer asks for %s alone; update blockRequests", want)
+	}
+}

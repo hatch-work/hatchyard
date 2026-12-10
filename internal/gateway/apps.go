@@ -48,9 +48,7 @@ const (
 	// MaxAppName keeps every object name the generator makes from the app
 	// name (<app>-d-<alias>-v-<volume> and the like) inside 63 characters
 	// for ordinary recipes; the generator checks the rest.
-	MaxAppName = 30
-	// MaxApps is how many apps one stack may hold.
-	MaxApps          = 20
+	MaxAppName       = 30
 	maxAppValue      = 16 << 10
 	maxAppValues     = 50
 	maxAppMessage    = 4096
@@ -183,14 +181,15 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	}
 	// Read before the lock: the cluster may be slow to answer.
 	ingress := g.ingressHosts(ctx)
+	room := g.readRoom(ctx)
 	g.appsMu.Lock()
 	defer g.appsMu.Unlock()
 	existing, err := g.store.ListApps()
 	if err != nil {
 		return App{}, fmt.Errorf("the apps could not be counted: %w", err)
 	}
-	if len(existing) >= MaxApps {
-		return App{}, refuse(http.StatusConflict, "this stack already has %d apps, the most it may hold; remove one and delete its record first", MaxApps)
+	if len(existing) >= g.maxApps() {
+		return App{}, g.appLimitRefusal()
 	}
 	extra, err := checkExtraHosts(in.ExtraHosts, g.opts.Domain, "", existing)
 	if err != nil {
@@ -212,12 +211,16 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if err != nil {
 		return App{}, fmt.Errorf("the app's address could not be chosen: %w", err)
 	}
+	deps := g.decideDependencies(r)
+	if err := g.checkRoom(room, in.Name, []roomPart{{recipe: r, size: in.Size, deps: deps}}, existing); err != nil {
+		return App{}, err
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
-		ExtraHosts: extra, Prefixes: prefixes, Wires: wires, Dependencies: g.decideDependencies(r),
+		ExtraHosts: extra, Prefixes: prefixes, Wires: wires, Dependencies: deps,
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
