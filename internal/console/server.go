@@ -24,7 +24,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/deploy"
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/catalog"
@@ -33,7 +32,6 @@ import (
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
-	recipesfs "github.com/hatch-work/hatchyard/recipes"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
 	"golang.org/x/sync/singleflight"
 )
@@ -349,11 +347,11 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	cat, err := hb.NewShippedCatalog(bundles.FS)
+	cat, err := loadShippedCatalog()
 	if err != nil {
 		return nil, fmt.Errorf("the embedded marketplace is broken: %w", err)
 	}
-	recs, err := recipes.LoadShipped(recipesfs.FS, recipes.BuiltinTypes)
+	recs, err := loadShippedRecipes()
 	if err != nil {
 		return nil, fmt.Errorf("the embedded recipes are broken: %w", err)
 	}
@@ -395,7 +393,7 @@ func New(cfg Config) (*Server, error) {
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
 	}
-	if s.tmpls, err = templates.LoadShipped(templatesfs.FS, recs, recipes.BuiltinTypes); err != nil {
+	if s.tmpls, err = loadShippedTemplates(recs); err != nil {
 		return nil, fmt.Errorf("the embedded templates are broken: %w", err)
 	}
 	s.templateFS = templatesfs.FS
@@ -477,7 +475,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search"} {
-		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/mapsvg.html", "templates/fit.html", "templates/"+page+".html")
+		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
 		}
