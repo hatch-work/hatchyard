@@ -184,6 +184,12 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("mail not sent: the mail server did not answer in time (%s): %w", s.cfg.timeout(), ctx.Err())
 		}
+		// The connection deadline is the context's deadline, so it can fire
+		// a moment before the context notices. Report that the same way.
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return fmt.Errorf("mail not sent: the mail server did not answer in time (%s): %w", s.cfg.timeout(), context.DeadlineExceeded)
+		}
 		return err
 	}
 	return nil
