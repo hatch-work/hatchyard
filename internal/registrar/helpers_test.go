@@ -24,7 +24,7 @@ func newClient(t *testing.T) (*Client, *registrartest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Sleep = func(context.Context, time.Duration) error { return nil }
+	c.sleepFn = func(context.Context, time.Duration) error { return nil }
 	return c, fake
 }
 
@@ -41,7 +41,7 @@ func stub(t *testing.T, h http.HandlerFunc) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Sleep = func(context.Context, time.Duration) error { return nil }
+	c.sleepFn = func(context.Context, time.Duration) error { return nil }
 	return c
 }
 

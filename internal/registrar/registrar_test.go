@@ -55,7 +55,7 @@ func TestNewNeedsCredentials(t *testing.T) {
 		}
 	}
 	var nilClient *Client
-	if _, err := nilClient.Get(bg, "shop.com"); err == nil {
+	if _, err := nilClient.Get(bg, "example.com"); err == nil {
 		t.Fatal("nil client should refuse")
 	}
 }
@@ -75,7 +75,7 @@ func TestCredentialsNeverInErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Get(bg, "shop.com")
+	_, err = c.Get(bg, "example.com")
 	if err == nil {
 		t.Fatal("want error")
 	}
@@ -86,14 +86,14 @@ func TestCredentialsNeverInErrors(t *testing.T) {
 	}
 	// Connection failure to a dead server whose URL carries nothing secret.
 	c.baseURL = "http://127.0.0.1:1"
-	_, err = c.Get(bg, "shop.com")
+	_, err = c.Get(bg, "example.com")
 	if err == nil || strings.Contains(err.Error(), token) {
 		t.Fatalf("dead server err = %v", err)
 	}
 	// Wrong token against the fake: 401, still no secret in the text.
 	c2, fake := newClient(t)
 	fake.Token = "something-else-entirely"
-	_, err = c2.Get(bg, "shop.com")
+	_, err = c2.Get(bg, "example.com")
 	if CodeOf(err) != "" || err == nil || strings.Contains(err.Error(), registrartest.DefaultToken) {
 		t.Fatalf("401 err = %v", err)
 	}
@@ -115,10 +115,10 @@ func TestCents(t *testing.T) {
 
 func TestCheckRequestAndPrices(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
-	fake.SetPrice("shop.io", registrartest.Price{Purchase: "2500.00", Renewal: "45", Premium: true})
-	fake.SetPrice("shop.net", registrartest.Price{Unavailable: true, Reason: "Registry is in maintenance."})
-	res, err := c.Check(bg, []string{"Shop.com", "shop.io", "shop.net"})
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
+	fake.SetPrice("example.net", registrartest.Price{Purchase: "2500.00", Renewal: "45", Premium: true})
+	fake.SetPrice("shop.example", registrartest.Price{Unavailable: true, Reason: "Registry is in maintenance."})
+	res, err := c.Check(bg, []string{"Example.com", "example.net", "shop.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestCheckRequestAndPrices(t *testing.T) {
 	if names, _ := s.Body["domainNames"].([]any); len(names) != 3 || s.Body["purchaseType"] != "registration" {
 		t.Fatalf("body = %v", s.Body)
 	}
-	if len(res) != 3 || res[0].Domain != "shop.com" || res[0].Purchase.Cents != 1099 || res[0].Renewal.Cents != 1250 || res[0].Purchase.Raw != "10.99" {
+	if len(res) != 3 || res[0].Domain != "example.com" || res[0].Purchase.Cents != 1099 || res[0].Renewal.Cents != 1250 || res[0].Purchase.Raw != "10.99" {
 		t.Fatalf("com = %+v", res[0])
 	}
 	if !res[1].Premium || res[1].Purchase.Cents != 250000 {
@@ -142,25 +142,25 @@ func TestCheckRequestAndPrices(t *testing.T) {
 
 func TestSearchSkipsPremium(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
-	res, err := c.Search(bg, "shop.com")
-	if err != nil || len(res) != 1 || res[0].Domain != "shop.com" || res[0].Purchase.Cents != 1099 {
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
+	res, err := c.Search(bg, "example.com")
+	if err != nil || len(res) != 1 || res[0].Domain != "example.com" || res[0].Purchase.Cents != 1099 {
 		t.Fatalf("search = %+v %v", res, err)
 	}
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "99", Premium: true})
-	if res, err = c.Search(bg, "shop.com"); err != nil || len(res) != 0 {
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "99", Premium: true})
+	if res, err = c.Search(bg, "example.com"); err != nil || len(res) != 0 {
 		t.Fatalf("premium search = %+v %v", res, err)
 	}
 }
 
 func TestPricingNullAndPath(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("shop.co.uk", registrartest.Price{Purchase: "12.495"})
-	p, err := c.Pricing(bg, "shop.co.uk", 2)
+	fake.SetPrice("shop.co.example", registrartest.Price{Purchase: "12.495"})
+	p, err := c.Pricing(bg, "shop.co.example", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := fake.Requests()[0].URI; u != "/core/v1/domains/shop.co.uk:getPricing?years=2" {
+	if u := fake.Requests()[0].URI; u != "/core/v1/domains/shop.co.example:getPricing?years=2" {
 		t.Fatalf("uri = %s", u)
 	}
 	if p.Purchase.Cents != 2499 || p.Renewal.OK() {
@@ -173,8 +173,8 @@ var contact = Contact{FirstName: "Ada", LastName: "Lovelace", Email: "ada@exampl
 
 func TestRegisterRequest(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
-	d, err := c.Register(bg, Registration{Domain: "shop.com", Years: 2, MaxCents: 2198, Contact: contact, Key: "order-1"})
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
+	d, err := c.Register(bg, Registration{Domain: "example.com", Years: 2, MaxCents: 2198, Contact: contact, Key: "order-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestRegisterRequest(t *testing.T) {
 		t.Fatalf("contacts = %v", roles)
 	}
 	// The same key again is a replay: one domain, one order.
-	d2, err := c.Register(bg, Registration{Domain: "shop.com", Years: 2, MaxCents: 2198, Contact: contact, Key: "order-1"})
+	d2, err := c.Register(bg, Registration{Domain: "example.com", Years: 2, MaxCents: 2198, Contact: contact, Key: "order-1"})
 	if err != nil || d2.Order != d.Order {
 		t.Fatalf("replay = %+v %v", d2, err)
 	}
@@ -212,7 +212,7 @@ func TestRegisterRefusesBadContactLocally(t *testing.T) {
 	c, fake := newClient(t)
 	bad := contact
 	bad.Phone = "020 7123"
-	_, err := c.Register(bg, Registration{Domain: "shop.com", Years: 1, MaxCents: 1099, Contact: bad})
+	_, err := c.Register(bg, Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: bad})
 	if CodeOf(err) != CodeInvalidContact || len(fake.Requests()) != 0 {
 		t.Fatalf("err = %v (%s)", err, CodeOf(err))
 	}
@@ -220,9 +220,9 @@ func TestRegisterRefusesBadContactLocally(t *testing.T) {
 
 func TestPriceGuardOnRegister(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
 	// Ceiling below the quote: refused, nothing bought.
-	_, err := c.Register(bg, Registration{Domain: "shop.com", Years: 1, MaxCents: 1098, Contact: contact})
+	_, err := c.Register(bg, Registration{Domain: "example.com", Years: 1, MaxCents: 1098, Contact: contact})
 	if CodeOf(err) != CodePriceChanged {
 		t.Fatalf("err = %v (%s)", err, CodeOf(err))
 	}
@@ -232,16 +232,16 @@ func TestPriceGuardOnRegister(t *testing.T) {
 		}
 	}
 	// Exactly the ceiling is fine.
-	if _, err := c.Register(bg, Registration{Domain: "shop.com", Years: 1, MaxCents: 1099, Contact: contact}); err != nil {
+	if _, err := c.Register(bg, Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact}); err != nil {
 		t.Fatal(err)
 	}
 	for name, r := range map[string]Registration{
-		"no ceiling": {Domain: "a.com", Years: 1, Contact: contact},
-		"zero years": {Domain: "a.com", MaxCents: 5000, Contact: contact},
-		"many years": {Domain: "a.com", Years: 11, MaxCents: 5000, Contact: contact},
-		"bad domain": {Domain: "a.com/x", Years: 1, MaxCents: 5000, Contact: contact},
+		"no ceiling": {Domain: "a.example", Years: 1, Contact: contact},
+		"zero years": {Domain: "a.example", MaxCents: 5000, Contact: contact},
+		"many years": {Domain: "a.example", Years: 11, MaxCents: 5000, Contact: contact},
+		"bad domain": {Domain: "a.example/x", Years: 1, MaxCents: 5000, Contact: contact},
 		"empty":      {Years: 1, MaxCents: 5000, Contact: contact},
-		"with colon": {Domain: "a.com:renew", Years: 1, MaxCents: 5000, Contact: contact},
+		"with colon": {Domain: "a.example:renew", Years: 1, MaxCents: 5000, Contact: contact},
 	} {
 		if _, err := c.Register(bg, r); CodeOf(err) != CodeInvalid {
 			t.Errorf("%s: err = %v", name, err)
@@ -251,55 +251,71 @@ func TestPriceGuardOnRegister(t *testing.T) {
 
 func TestPremiumRefusedUnlessAllowed(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("rare.com", registrartest.Price{Purchase: "300", Renewal: "300", Premium: true})
-	_, err := c.Register(bg, Registration{Domain: "rare.com", Years: 1, MaxCents: 100000, Contact: contact})
+	fake.SetPrice("rare.example", registrartest.Price{Purchase: "300", Renewal: "300", Premium: true})
+	_, err := c.Register(bg, Registration{Domain: "rare.example", Years: 1, MaxCents: 100000, Contact: contact})
 	if CodeOf(err) != CodeUnavailable || !strings.Contains(err.Error(), "premium") {
 		t.Fatalf("err = %v", err)
 	}
-	fake.SetPrice("rare.com", registrartest.Price{Purchase: "300", Renewal: "300", Premium: true})
-	if _, err = c.Register(bg, Registration{Domain: "rare.com", Years: 1, MaxCents: 30000, Contact: contact, AllowPremium: true}); err != nil {
+	fake.SetPrice("rare.example", registrartest.Price{Purchase: "300", Renewal: "300", Premium: true})
+	if _, err = c.Register(bg, Registration{Domain: "rare.example", Years: 1, MaxCents: 30000, Contact: contact, AllowPremium: true}); err != nil {
 		t.Fatalf("allowed premium: %v", err)
 	}
-	if _, err = c.Renew(bg, Renewal{Domain: "rare.com", Years: 1, MaxCents: 30000}); CodeOf(err) != CodeUnavailable {
+	if _, err = c.Renew(bg, Renewal{Domain: "rare.example", Years: 1, MaxCents: 30000}); CodeOf(err) != CodeUnavailable {
 		t.Fatalf("premium renew: %v", err)
 	}
-	if _, err = c.Renew(bg, Renewal{Domain: "rare.com", Years: 1, MaxCents: 30000, AllowPremium: true}); err != nil {
+	if _, err = c.Renew(bg, Renewal{Domain: "rare.example", Years: 1, MaxCents: 30000, AllowPremium: true}); err != nil {
 		t.Fatalf("allowed premium renew: %v", err)
 	}
 }
 
 func TestRenew(t *testing.T) {
 	c, fake := newClient(t)
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
 	exp := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
-	fake.AddDomain("shop.com", exp)
-	d, err := c.Renew(bg, Renewal{Domain: "shop.com", Years: 1, MaxCents: 1250, Key: "renew-9"})
+	fake.AddDomain("example.com", exp)
+	d, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Key: "renew-9"})
 	if err != nil || d.Order == 0 || d.Expires.Year() != 2028 || d.Paid.Cents != 1250 {
 		t.Fatalf("renew = %+v %v", d, err)
 	}
 	reqs := fake.Requests()
-	if q := reqs[0]; q.Method != "GET" || q.URI != "/core/v1/domains/shop.com:getPricing?years=1" {
+	if g := reqs[0]; g.Method != "GET" || g.URI != "/core/v1/domains/example.com" {
+		t.Fatalf("expiry read = %+v", g)
+	}
+	if q := reqs[1]; q.Method != "GET" || q.URI != "/core/v1/domains/example.com:getPricing?years=1" {
 		t.Fatalf("quote = %+v", q)
 	}
-	s := reqs[1]
-	if s.Method != "POST" || s.URI != "/core/v1/domains/shop.com:renew" || s.Key != "renew-9" || s.Body["years"] != float64(1) || s.Body["purchasePrice"] != 12.5 {
+	s := reqs[2]
+	// No idempotency key: Name.com's renew takes none, and Go would resend
+	// a POST carrying one after a dropped connection.
+	if s.Method != "POST" || s.URI != "/core/v1/domains/example.com:renew" || s.Key != "" || s.Body["years"] != float64(1) || s.Body["purchasePrice"] != 12.5 {
 		t.Fatalf("renew request = %+v", s)
 	}
-	// Replay with the same key does not extend twice.
-	if _, err := c.Renew(bg, Renewal{Domain: "shop.com", Years: 1, MaxCents: 1250, Key: "renew-9"}); err != nil {
-		t.Fatal(err)
+	// A retry of the same order, made against the old expiry, sends nothing.
+	d2, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: exp})
+	if err != nil || d2.Expires.Year() != 2028 {
+		t.Fatalf("retry = %+v %v", d2, err)
 	}
-	if got := fake.Expires("shop.com"); got.Year() != 2028 {
+	if n := fake.Count(":renew"); n != 1 {
+		t.Fatalf("renewals sent = %d", n)
+	}
+	if got := fake.Expires("example.com"); got.Year() != 2028 {
 		t.Fatalf("renewed twice: %v", got)
+	}
+	// An expiry that is neither the order's nor a year on: refused, not sent.
+	if _, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: exp.AddDate(0, -6, 0)}); CodeOf(err) != CodeInvalid {
+		t.Fatalf("stale order: %v", err)
+	}
+	if n := fake.Count(":renew"); n != 1 {
+		t.Fatalf("renewals sent = %d", n)
 	}
 }
 
 func TestRenewPriceGuard(t *testing.T) {
 	c, fake := newClient(t)
 	exp := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
-	fake.AddDomain("shop.com", exp)
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99", Renewal: "14.99"})
-	_, err := c.Renew(bg, Renewal{Domain: "shop.com", Years: 1, MaxCents: 1250})
+	fake.AddDomain("example.com", exp)
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "14.99"})
+	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250})
 	if CodeOf(err) != CodePriceChanged {
 		t.Fatalf("err = %v (%s)", err, CodeOf(err))
 	}
@@ -308,49 +324,48 @@ func TestRenewPriceGuard(t *testing.T) {
 			t.Fatal("a renewal was sent")
 		}
 	}
-	if !fake.Expires("shop.com").Equal(exp) {
+	if !fake.Expires("example.com").Equal(exp) {
 		t.Fatal("expiry moved")
 	}
 	// No renewal price at all.
-	fake.SetPrice("shop.com", registrartest.Price{Purchase: "10.99"})
-	if _, err = c.Renew(bg, Renewal{Domain: "shop.com", Years: 1, MaxCents: 99999}); CodeOf(err) != CodeUnavailable {
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99"})
+	if _, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 99999}); CodeOf(err) != CodeUnavailable {
 		t.Fatalf("no price: %v", err)
 	}
 	// The registrar itself refuses a stale price (rise between quote and call).
-	fake.SetPrice("shop.com", registrartest.Price{Renewal: "12.50"})
-	c.Sleep = nil
+	fake.SetPrice("example.com", registrartest.Price{Renewal: "12.50"})
 	fake.FailNext(":renew", 400, `{"message":"Purchase price does not match"}`)
-	if _, err = c.Renew(bg, Renewal{Domain: "shop.com", Years: 1, MaxCents: 1250}); CodeOf(err) != CodePriceChanged {
+	if _, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250}); CodeOf(err) != CodePriceChanged {
 		t.Fatalf("stale price: %v", err)
 	}
 }
 
 func TestAutorenewLockAuthNameservers(t *testing.T) {
 	c, fake := newClient(t)
-	fake.AddDomain("shop.com", time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC))
-	if err := c.SetAutorenew(bg, "shop.com", true); err != nil {
+	fake.AddDomain("example.com", time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC))
+	if err := c.SetAutorenew(bg, "example.com", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetLock(bg, "shop.com", false); err != nil {
+	if err := c.SetLock(bg, "example.com", false); err != nil {
 		t.Fatal(err)
 	}
-	d, err := c.Get(bg, "shop.com")
+	d, err := c.Get(bg, "example.com")
 	if err != nil || !d.Autorenew || d.Locked || !IsDefaultNameservers(d.Nameservers) {
 		t.Fatalf("domain = %+v %v", d, err)
 	}
-	if s := fake.Requests()[0]; s.Method != "PATCH" || s.URI != "/core/v1/domains/shop.com" || s.Body["autorenewEnabled"] != true {
+	if s := fake.Requests()[0]; s.Method != "PATCH" || s.URI != "/core/v1/domains/example.com" || s.Body["autorenewEnabled"] != true {
 		t.Fatalf("patch = %+v", s)
 	}
-	if code, err := c.AuthCode(bg, "shop.com"); err != nil || code == "" {
+	if code, err := c.AuthCode(bg, "example.com"); err != nil || code == "" {
 		t.Fatalf("auth = %q %v", code, err)
 	}
-	if err := c.SetNameservers(bg, "shop.com", []string{"ns1.example.net", "ns2.example.net"}); err != nil {
+	if err := c.SetNameservers(bg, "example.com", []string{"ns1.example.net", "ns2.example.net"}); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ = c.Get(bg, "shop.com"); IsDefaultNameservers(d.Nameservers) {
+	if d, _ = c.Get(bg, "example.com"); IsDefaultNameservers(d.Nameservers) {
 		t.Fatalf("ns = %v", d.Nameservers)
 	}
-	if _, err := c.Get(bg, "gone.com"); CodeOf(err) != CodeNotFound {
+	if _, err := c.Get(bg, "gone.example"); CodeOf(err) != CodeNotFound {
 		t.Fatalf("missing: %v", err)
 	}
 }
@@ -368,6 +383,9 @@ func TestErrorCodes(t *testing.T) {
 		{451, `{"message":"Unavailable for Legal Reasons"}`, CodeUnavailable},
 		{422, `{"message":"Unsupported TLD"}`, CodeUnavailable},
 		{422, `{"message":"Domain pricing unavailable"}`, ""},
+		{409, `{"message":"Conflict","details":"Idempotency key has been reused for a different request"}`, CodeInvalid},
+		{409, `{"message":"Conflict"}`, ""},
+		{302, ``, ""},
 		{402, `{"message":"Payment failed","details":"Insufficient Funds"}`, ""},
 		{503, `{"message":"Service Unavailable"}`, ""},
 		{500, `not json`, ""},
@@ -377,7 +395,7 @@ func TestErrorCodes(t *testing.T) {
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, tc.body)
 		})
-		_, err := c.Get(bg, "shop.com")
+		_, err := c.Get(bg, "example.com")
 		var e *Error
 		if !errors.As(err, &e) || e.Code() != tc.out {
 			t.Errorf("%d %s: err = %v, code %q; want %q", tc.status, tc.body, err, CodeOf(err), tc.out)
@@ -395,11 +413,11 @@ func TestRetriesOnce429(t *testing.T) {
 			_, _ = io.WriteString(w, `{"message":"Rate Limit Exceeded"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"domainName":"shop.com","expireDate":"2027-01-01T00:00:00Z"}`)
+		_, _ = io.WriteString(w, `{"domainName":"example.com","expireDate":"2027-01-01T00:00:00Z"}`)
 	})
 	var waited time.Duration
-	c.Sleep = func(_ context.Context, d time.Duration) error { waited = d; return nil }
-	d, err := c.Get(bg, "shop.com")
+	c.sleepFn = func(_ context.Context, d time.Duration) error { waited = d; return nil }
+	d, err := c.Get(bg, "example.com")
 	if err != nil || d.Expires.Year() != 2027 || n != 2 || waited != 3*time.Second {
 		t.Fatalf("d = %+v, err %v, calls %d, waited %v", d, err, n, waited)
 	}
@@ -407,7 +425,7 @@ func TestRetriesOnce429(t *testing.T) {
 	// Twice in a row: the second 429 is the answer (transient).
 	n = 0
 	c = stub(t, func(w http.ResponseWriter, r *http.Request) { n++; w.WriteHeader(429) })
-	_, err = c.Get(bg, "shop.com")
+	_, err = c.Get(bg, "example.com")
 	var e *Error
 	if !errors.As(err, &e) || e.Status != 429 || CodeOf(err) != "" || n != 2 {
 		t.Fatalf("err = %v, calls %d", err, n)
@@ -443,13 +461,13 @@ func TestTimeoutAndContext(t *testing.T) {
 	c.timeout = 100 * time.Millisecond
 	c.hc.Timeout = 5 * time.Second
 	start := time.Now()
-	if _, err := c.Get(bg, "shop.com"); err == nil || time.Since(start) > 3*time.Second {
+	if _, err := c.Get(bg, "example.com"); err == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("timeout err = %v after %v", err, time.Since(start))
 	}
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
 	c.timeout = 5 * time.Second
-	if _, err := c.Get(ctx, "shop.com"); !errors.Is(err, context.Canceled) {
+	if _, err := c.Get(ctx, "example.com"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled err = %v", err)
 	}
 }

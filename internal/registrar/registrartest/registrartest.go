@@ -29,7 +29,9 @@ type Request struct {
 	User   string
 	Key    string // X-Idempotency-Key
 	Body   map[string]any
-	Status int // what the fake answered
+	Status int // what the fake answered (0: the answer was lost)
+	// Replayed: answered from the idempotency cache (X-Idempotent-Replay).
+	Replayed bool
 }
 
 // Price is a name's per-year price, as Name.com writes it (a JSON number).
@@ -47,6 +49,13 @@ type fail struct {
 	status int
 	body   string
 	once   bool
+	lose   bool // process the request, then drop the connection unanswered
+}
+
+// replay is a stored answer to an X-Idempotency-Key.
+type replay struct {
+	request string // the request it answered, to spot a reused key
+	answer  string
 }
 
 // Server is the fake. Create one with New; it closes itself with the test.
@@ -63,14 +72,16 @@ type Server struct {
 	records map[string][]record
 	nextRec int64
 	nextOrd int64
-	replays map[string]string // idempotency key -> stored response
+	replays map[string]replay // idempotency key -> stored answer (domain creation only)
 	fails   []fail
+	extra   float64 // added to every totalPaid (tax)
 	Now     func() time.Time
 }
 
 type testingT interface {
 	Helper()
 	Cleanup(func())
+	Fatalf(format string, args ...any)
 }
 
 type domain struct {
@@ -99,10 +110,10 @@ func New(t testingT) *Server {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		panic("registrartest: " + err.Error())
+		t.Fatalf("registrartest: cannot listen on 127.0.0.1: %v", err)
 	}
 	s := &Server{t: t, User: DefaultUser, Token: DefaultToken, Now: time.Now,
-		prices: map[string]Price{}, domains: map[string]*domain{}, records: map[string][]record{}, replays: map[string]string{}, nextRec: 100, nextOrd: 1000}
+		prices: map[string]Price{}, domains: map[string]*domain{}, records: map[string][]record{}, replays: map[string]replay{}, nextRec: 100, nextOrd: 1000}
 	s.ts = httptest.NewUnstartedServer(http.HandlerFunc(s.serve))
 	s.ts.Listener.Close()
 	s.ts.Listener = l
@@ -127,14 +138,38 @@ func (s *Server) SetPrice(name string, p Price) {
 func (s *Server) FailNext(substr string, status int, body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fails = append(s.fails, fail{substr, status, body, true})
+	s.fails = append(s.fails, fail{substr: substr, status: status, body: body, once: true})
+}
+
+// LoseAnswerNext makes the next request whose path contains substr go
+// through (a renewal renews, a purchase buys) and then drops the connection
+// without answering, as when a timeout hits after the registrar acted.
+func (s *Server) LoseAnswerNext(substr string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fails = append(s.fails, fail{substr: substr, once: true, lose: true})
+}
+
+// ForgetKeys empties the idempotency cache, as Name.com does after about
+// an hour.
+func (s *Server) ForgetKeys() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replays = map[string]replay{}
+}
+
+// Surcharge adds usd (like "1.50", tax) to every totalPaid from now on.
+func (s *Server) Surcharge(usd string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extra, _ = strconv.ParseFloat(usd, 64)
 }
 
 // FailAlways is FailNext without the end.
 func (s *Server) FailAlways(substr string, status int, body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fails = append(s.fails, fail{substr, status, body, false})
+	s.fails = append(s.fails, fail{substr: substr, status: status, body: body})
 }
 
 // AddDomain puts an owned domain in the account.
@@ -202,16 +237,33 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, &req, 401, `{"message":"Unauthorized"}`)
 		return
 	}
+	lose := false
 	for i, f := range s.fails {
 		if strings.Contains(r.URL.Path, f.substr) {
 			if f.once {
 				s.fails = append(s.fails[:i], s.fails[i+1:]...)
+			}
+			if f.lose {
+				lose = true
+				break
+			}
+			if f.status == http.StatusTooManyRequests {
+				// As Name.com does on a rate limit.
+				w.Header().Set("Retry-After", "1")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(s.Now().Add(time.Second).Unix(), 10))
 			}
 			s.reply(w, &req, f.status, f.body)
 			return
 		}
 	}
 	status, out := s.route(r, body, &req)
+	if lose {
+		s.reqs = append(s.reqs, req)
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+		return
+	}
 	s.reply(w, &req, status, out)
 }
 
@@ -219,6 +271,9 @@ func (s *Server) reply(w http.ResponseWriter, req *Request, status int, body str
 	req.Status = status
 	s.reqs = append(s.reqs, *req)
 	w.Header().Set("Content-Type", "application/json")
+	if req.Replayed {
+		w.Header().Set("X-Idempotent-Replay", "true")
+	}
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
 }
@@ -292,7 +347,7 @@ func (s *Server) route(r *http.Request, body map[string]any, req *Request) (int,
 		}
 		return 200, `{"premium":` + strconv.FormatBool(pr.Premium) + `,"purchasePrice":` + total(pr.Purchase, n) + `,"renewalPrice":` + total(pr.Renewal, n) + `}`
 	case action == "renew" && r.Method == "POST":
-		return s.renew(name, body, req)
+		return s.renew(name, body)
 	}
 	d := s.domains[name]
 	if d == nil {
@@ -361,10 +416,26 @@ func (s *Server) check(body map[string]any, search bool) (int, string) {
 	return 200, `{"results":[` + strings.Join(res, ",") + `]}`
 }
 
+// paid is a total plus any surcharge, as a JSON number.
+func (s *Server) paid(total string) json.Number {
+	if s.extra == 0 {
+		return json.Number(total)
+	}
+	f, _ := strconv.ParseFloat(total, 64)
+	return json.Number(strconv.FormatFloat(f+s.extra, 'f', 2, 64))
+}
+
+// create is CreateDomain. Like Name.com, it remembers X-Idempotency-Key:
+// the same key and request again is answered from the cache, the same key
+// with a different request is a 409.
 func (s *Server) create(body map[string]any, req *Request) (int, string) {
 	if req.Key != "" {
-		if prev, ok := s.replays["create:"+req.Key]; ok {
-			return 200, prev
+		if prev, ok := s.replays[req.Key]; ok {
+			if prev.request != jsonOf(body) {
+				return 409, errBody("Conflict", "Idempotency key has been reused for a different request")
+			}
+			req.Replayed = true
+			return 200, prev.answer
 		}
 	}
 	dm, _ := body["domain"].(map[string]any)
@@ -388,19 +459,16 @@ func (s *Server) create(body map[string]any, req *Request) (int, string) {
 	d := &domain{Name: name, Created: now, Expires: now.AddDate(n, 0, 0), Privacy: dm["privacyEnabled"] == true, Autorenew: dm["autorenewEnabled"] == true, Locked: true, NS: defaultNS(), Auth: "fake-auth-code"}
 	s.domains[name] = d
 	s.nextOrd++
-	out := jsonOf(map[string]any{"order": s.nextOrd, "totalPaid": json.Number(total(pr.Purchase, n)), "domain": s.domainJSON(d)})
+	out := jsonOf(map[string]any{"order": s.nextOrd, "totalPaid": s.paid(total(pr.Purchase, n)), "domain": s.domainJSON(d)})
 	if req.Key != "" {
-		s.replays["create:"+req.Key] = out
+		s.replays[req.Key] = replay{request: jsonOf(body), answer: out}
 	}
 	return 200, out
 }
 
-func (s *Server) renew(name string, body map[string]any, req *Request) (int, string) {
-	if req.Key != "" {
-		if prev, ok := s.replays["renew:"+req.Key]; ok {
-			return 200, prev
-		}
-	}
+// renew is RenewDomain. Name.com takes no idempotency key here, so neither
+// does the fake: every call renews and charges again.
+func (s *Server) renew(name string, body map[string]any) (int, string) {
 	d := s.domains[name]
 	if d == nil {
 		return 404, errBody("Not Found", "The requested domain does not exist.")
@@ -415,11 +483,7 @@ func (s *Server) renew(name string, body map[string]any, req *Request) (int, str
 	}
 	d.Expires = d.Expires.AddDate(n, 0, 0)
 	s.nextOrd++
-	out := jsonOf(map[string]any{"order": s.nextOrd, "totalPaid": json.Number(total(pr.Renewal, n)), "domain": s.domainJSON(d)})
-	if req.Key != "" {
-		s.replays["renew:"+req.Key] = out
-	}
-	return 200, out
+	return 200, jsonOf(map[string]any{"order": s.nextOrd, "totalPaid": s.paid(total(pr.Renewal, n)), "domain": s.domainJSON(d)})
 }
 
 func (s *Server) recordsRoute(r *http.Request, zone, tail string, body map[string]any) (int, string) {
