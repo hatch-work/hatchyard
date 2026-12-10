@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -312,6 +313,21 @@ func (s *Server) backupNow(w http.ResponseWriter, r *http.Request, in *Install) 
 		"backup_queued", "stack "+in.InstallID+" item "+item)
 }
 
+// backupAppName is the name of the app a backup item ("app:<id>/...") is
+// of, read from the workspace; "" when it is not an app's or cannot be read.
+func (s *Server) backupAppName(ctx context.Context, c *client.Client, item string) string {
+	id, ok := strings.CutPrefix(item, "app:")
+	if !ok {
+		return ""
+	}
+	id, _, _ = strings.Cut(id, "/")
+	a, err := c.App(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return a.Name
+}
+
 func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install, req gateway.InstallInput, action, detail string) {
 	st := stateOf(r)
 	c, ok := s.installClient(in)
@@ -323,7 +339,10 @@ func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install
 	defer cancel()
 	q, err := c.QueueInstall(ctx, req)
 	if err != nil {
-		status, msg := s.appGatewayProblem(r, in, err)
+		status, msg, ok := appStoppedProblem(err, s.backupAppName(ctx, c, req.Set["item"]))
+		if !ok {
+			status, msg = s.appGatewayProblem(r, in, err)
+		}
 		s.message(w, status, "Nothing was queued", msg+" Nothing was queued.")
 		return
 	}

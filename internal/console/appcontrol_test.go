@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
 // controlApp installs an app as the team's admin and leaves it in state;
@@ -203,6 +205,18 @@ func TestAppControlNotRunning(t *testing.T) {
 	if !strings.Contains(body, `<p class="notice" role="status">crm is already stopped.</p>`) {
 		t.Error("the calm line is not a notice")
 	}
+	// A Restart of an app that is not running says so, calmly.
+	res = control(f.admin, path, "restart")
+	if res.code != http.StatusSeeOther || !strings.Contains(res.loc, "done=restart-not-running") {
+		t.Fatalf("a restart of a stopped app: %d %q", res.code, res.loc)
+	}
+	body = f.admin.do("GET", res.loc, nil).Body.String()
+	if !strings.Contains(body, `<p class="notice" role="status">crm isn&#39;t running, so it can&#39;t be restarted. Start it first.</p>`) {
+		t.Errorf("a restart of a stopped app: %s", between(body, `<main`, `id="ap-head"`))
+	}
+	if strings.Contains(body, `class="error"`) || strings.Contains(body, "already stopped") {
+		t.Error("a restart of a stopped app reads as an error or as a stop")
+	}
 }
 
 func TestAppControlRemovedApp(t *testing.T) {
@@ -243,4 +257,83 @@ func TestChangesShowControl(t *testing.T) {
 	}
 	act := f.admin.do("GET", "/installs/"+f.adminIn+"/calls", nil).Body.String()
 	assertCustomerPage(t, "activity", act, "Boss restarted crm", "Boss stopped crm", "Boss started crm")
+}
+
+// stoppedOps is a workspace for the template runner whose apps are given;
+// it records every install it is asked to queue.
+type stoppedOps struct {
+	templateOps
+	apps   []gateway.App
+	queued []gateway.InstallInput
+}
+
+func (o *stoppedOps) ListApps(context.Context) ([]gateway.App, error) { return o.apps, nil }
+func (o *stoppedOps) QueueInstall(_ context.Context, in gateway.InstallInput) (gateway.InstallRequest, error) {
+	o.queued = append(o.queued, in)
+	return gateway.InstallRequest{ID: "req1", State: "pending"}, nil
+}
+
+// A template run never starts an app a member stopped: its step waits,
+// and says why; an app that takes a value from a stopped app waits too.
+func TestTemplateRunLeavesStoppedAppAlone(t *testing.T) {
+	f := newAppTeam(t)
+	crm := gateway.App{ID: hex32("c"), Name: "crm", State: "stopped"}
+	mail := gateway.App{ID: hex32("d"), Name: "mail", State: "new",
+		Wires: []gateway.AppWire{{To: "settings.token", From: crm.ID, Value: "api_token"}}}
+	ops := &stoppedOps{apps: []gateway.App{crm, mail}}
+	p := &templates.Plan{Steps: []templates.Step{
+		{Kind: templates.StepApp, App: &templates.AppStep{App: "crm"}},
+		{Kind: templates.StepApp, App: &templates.AppStep{App: "mail"}},
+	}}
+	steps := []templateStep{{Idx: 0, Kind: runApp, Ref: "app=" + crm.ID}, {Idx: 1, Kind: runApp, Ref: "app=" + mail.ID}}
+	res := f.e.srv.stepApp(context.Background(), ops, p, steps, steps[0])
+	if res.state != "running" || res.detail != "crm is stopped. Start it from its page to go on." {
+		t.Errorf("the stopped app's step: %+v", res)
+	}
+	res = f.e.srv.stepApp(context.Background(), ops, p, steps, steps[1])
+	if res.state != "running" || !strings.Contains(res.detail, "crm is stopped") || strings.Contains(res.detail, "Waiting for crm to run") {
+		t.Errorf("the step of an app that takes a value from it: %+v", res)
+	}
+	if len(ops.queued) != 0 {
+		t.Errorf("the run queued %+v", ops.queued)
+	}
+}
+
+// Requests on a stopped app says it gets none while stopped.
+func TestStoppedAppRequestsLine(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := controlApp(t, f, "uptime-kuma", "crm", "stopped")
+	body := f.admin.do("GET", path, nil).Body.String()
+	if !strings.Contains(body, "No requests while crm is stopped.") || strings.Contains(body, "once crm has its address") {
+		t.Error("Requests on a stopped app does not say it is stopped")
+	}
+}
+
+// The gateway refuses an upgrade of a stopped app (app_stopped): the page
+// says so in plain words, and Upgrade stays on the page.
+func TestAppStoppedRefusal(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := controlApp(t, f, "uptime-kuma", "crm", "stopped")
+	if !strings.Contains(f.admin.do("GET", path, nil).Body.String(), `value="upgrade"`) {
+		t.Fatal("a stopped app's page has no Upgrade")
+	}
+	f.g.mu.Lock()
+	f.g.refuse, f.g.refuseReason, f.g.refuseMsg = http.StatusConflict, "app_stopped", "secret gateway words"
+	f.g.mu.Unlock()
+	tok := f.admin.csrf(path)
+	rec := f.admin.do("POST", path+"/requests", url.Values{"csrf": {tok}, "action": {"upgrade"}})
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("upgrade of a stopped app: %d", rec.Code)
+	}
+	assertCustomerPage(t, "upgrade of a stopped app", body, "crm is stopped. Start it first, then try again.")
+	if strings.Contains(body, "secret gateway words") {
+		t.Error("the gateway's own text reached the page")
+	}
+	if !strings.Contains(body, `value="upgrade"`) {
+		t.Error("Upgrade is gone after the refusal")
+	}
+	if got := appStoppedText(""); got != "This app is stopped. Start it first, then try again." {
+		t.Errorf("unnamed: %q", got)
+	}
 }

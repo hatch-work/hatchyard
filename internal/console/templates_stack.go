@@ -488,6 +488,11 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 		if appUp(a.State) {
 			return appRunning(ref, a) // installed by an earlier turn, or by hand
 		}
+		if a.State == "stopped" {
+			// A member stopped it: queueing its install would start it
+			// behind their back. It waits until they start it.
+			return stepResult{state: "running", ref: sp.Ref, detail: a.Name + " is stopped. Start it from its page to go on."}
+		}
 		if res, wait := wiresReady(ref, a, apps); wait {
 			return res
 		}
@@ -546,6 +551,8 @@ func wiresReady(ref stackRef, a gateway.App, apps []gateway.App) (stepResult, bo
 		case "running", "sleeping", "waking": // a sleeping app wakes when the value is used
 		case "failed", "removed", "removing", "needs-setup":
 			return appFailed(ref, a.Name, "it takes a value from "+src.Name+", which is "+src.State+"; fix "+src.Name+" first"), true
+		case "stopped":
+			return stepResult{state: "running", ref: ref.String(), detail: src.Name + " is stopped: " + a.Name + " takes a value from it. Start " + src.Name + " from its page to go on."}, true
 		default:
 			return stepResult{state: "running", ref: ref.String(), detail: "Waiting for " + src.Name + " to run: " + a.Name + " takes a value from it."}, true
 		}

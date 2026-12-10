@@ -243,6 +243,9 @@ func (s *Server) appGatewayProblem(r *http.Request, in *Install, err error) (int
 	if status, msg, ok := s.roomProblem(r, in, err, "this app", nil); ok {
 		return status, msg
 	}
+	if status, msg, ok := appStoppedProblem(err, ""); ok {
+		return status, msg
+	}
 	// Every caller answers with what this returns and logs nothing, so the
 	// failure is logged here, once: a refusal (4xx) is the workspace saying
 	// no to what was asked, at Info; no answer or a 5xx is a Warn.
@@ -617,7 +620,10 @@ func (s *Server) queueApp(w http.ResponseWriter, r *http.Request, in *Install, c
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	if _, err := c.QueueInstall(ctx, appInput(action, a.ID, purge, st.account.Email)); err != nil {
-		status, msg := s.appGatewayProblem(r, in, err)
+		status, msg, ok := appStoppedProblem(err, a.Name)
+		if !ok {
+			status, msg = s.appGatewayProblem(r, in, err)
+		}
 		again(status, msg+" Nothing was queued.")
 		return
 	}

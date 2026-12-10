@@ -23,7 +23,28 @@ const (
 	reasonBlockInUse = "block_in_use"
 	// reasonNotRunning says the app is stopped already.
 	reasonNotRunning = "not_running"
+	// reasonAppStopped refuses an upgrade, a domain change or a restore
+	// of an app a member stopped.
+	reasonAppStopped = "app_stopped"
 )
+
+// appStoppedText is the sentence for a change the gateway refused because
+// the app is stopped; name "" reads "This app".
+func appStoppedText(name string) string {
+	if name == "" {
+		name = "This app"
+	}
+	return shorten(name) + " is stopped. Start it first, then try again."
+}
+
+// appStoppedProblem is the status and sentence for err when it is the
+// gateway's app_stopped refusal of a change to the app named name.
+func appStoppedProblem(err error, name string) (int, string, bool) {
+	if client.Reason(err) != reasonAppStopped {
+		return 0, "", false
+	}
+	return http.StatusConflict, appStoppedText(name), true
+}
 
 // oldGatewayText is the page's line when the workspace's gateway has no
 // route for a control: it is older than Restart, Stop and Start.
@@ -84,9 +105,13 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 		s.readsDrop(in.ID)
 		http.Redirect(w, r, page+"?done="+ctl.done, http.StatusSeeOther)
 	case client.Reason(err) == reasonNotRunning:
-		// A second Stop, or a control of an app that is stopped: calm, not
+		// A second Stop, or a Restart of an app that is stopped: calm, not
 		// an error.
-		http.Redirect(w, r, page+"?done=not-running", http.StatusSeeOther)
+		done := "not-running"
+		if ctl.action == "restart" {
+			done = "restart-not-running"
+		}
+		http.Redirect(w, r, page+"?done="+done, http.StatusSeeOther)
 	default:
 		status, msg := s.controlRefusal(r, in, err, a)
 		s.renderApp(w, r, in, c, a, status, msg, "")
@@ -145,6 +170,8 @@ func controlNotice(done, name string) string {
 		return name + " is starting. It shows as Setting up until it is running."
 	case "not-running":
 		return name + " is already stopped."
+	case "restart-not-running":
+		return name + " isn't running, so it can't be restarted. Start it first."
 	}
 	return ""
 }

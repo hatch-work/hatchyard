@@ -38,6 +38,8 @@ type fakeGateway struct {
 	queued    []gateway.InstallInput
 	refuse    int // when set, POST /api/installs answers this status
 	refuseMsg string
+	// refuseReason, when set, is the reason code of that refusal.
+	refuseReason string
 	// refuseBundle, when set, limits refuse to requests for that bundle.
 	refuseBundle string
 	// keys, calls and scans pages
@@ -309,7 +311,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		defer g.mu.Unlock()
 		if g.refuse != 0 && (g.refuseBundle == "" || g.refuseBundle == in.Bundle) {
 			w.WriteHeader(g.refuse)
-			json.NewEncoder(w).Encode(map[string]string{"error": g.refuseMsg})
+			json.NewEncoder(w).Encode(map[string]string{"error": g.refuseMsg, "reason": g.refuseReason})
 			return
 		}
 		g.queued = append(g.queued, in)

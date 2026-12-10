@@ -306,7 +306,10 @@ func (s *Server) requestsBoxOf(base string, a gateway.App, t appTile, m monitorQ
 	}
 	if tr.Since.IsZero() || len(tr.Series) == 0 || peak == 0 {
 		b.Empty = "No requests in this range yet."
-		if t.State != shownRunning || len(appHosts(a)) == 0 {
+		switch {
+		case t.State == shownStopped:
+			b.Empty = "No requests while " + t.Name + " is stopped."
+		case t.State != shownRunning || len(appHosts(a)) == 0:
 			b.Empty = "No requests yet. They show here once " + t.Name + " has its address."
 		}
 		return b

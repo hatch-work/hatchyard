@@ -737,7 +737,10 @@ func (s *Server) setDomains(ctx context.Context, w http.ResponseWriter, r *http.
 	st := stateOf(r)
 	updated, err := c.SetAppExtraHosts(ctx, a.ID, hosts)
 	if err != nil {
-		status, msg := s.appGatewayProblem(r, in, err)
+		status, msg, ok := appStoppedProblem(err, a.Name)
+		if !ok {
+			status, msg = s.appGatewayProblem(r, in, err)
+		}
 		s.renderDomains(w, r, in, c, a, status, msg+" Nothing was changed.", "", nil, "")
 		return
 	}
@@ -772,7 +775,10 @@ func (s *Server) redeploy(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return
 	}
 	if _, err := c.QueueInstall(ctx, appInput("upgrade", a.ID, false, st.account.Email)); err != nil {
-		_, msg := s.appGatewayProblem(r, in, err)
+		_, msg, ok := appStoppedProblem(err, a.Name)
+		if !ok {
+			_, msg = s.appGatewayProblem(r, in, err)
+		}
 		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, "The domains are saved, but the deploy was not queued. "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
 		return
 	}
