@@ -36,11 +36,11 @@ func TestRoomFits(t *testing.T) {
 
 func TestRoomDoesNotFit(t *testing.T) {
 	h := newAppsHarness(t)
-	// 1 GiB allocatable, 900 MiB asked for already, 5% kept free: about
-	// 73 MB left, and uptime-kuma small asks for 128 MB (half its 256Mi).
-	h.g.SetRoomCluster(roomOf(4000, 1024, 100, 900))
+	// 1 GiB allocatable, 800 MiB asked for already, 15% kept free: about
+	// 70 MB left, and uptime-kuma small asks for 128 MB (half its 256Mi).
+	h.g.SetRoomCluster(roomOf(4000, 1024, 100, 800))
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
-	want := "This server doesn't have room for status (it needs about 0.03 CPU and 128 MB of memory; 73 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
+	want := "This server doesn't have room for status (it needs about 0.03 CPU and 128 MB of memory; 70 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
 	if code != http.StatusConflict || !strings.Contains(raw, want) {
 		t.Fatalf("no room: %d %s\nwant %s", code, raw, want)
 	}
@@ -67,8 +67,8 @@ func TestRoomUnreadableAllows(t *testing.T) {
 func TestRoomCountsPendingApps(t *testing.T) {
 	h := newAppsHarness(t)
 	// Room for two uptime-kuma apps (128 MiB each), not three: 1 GiB less
-	// 5% less 650 MiB is about 323 MiB.
-	f := roomOf(4000, 1024, 0, 650)
+	// 15% less 550 MiB is about 320 MiB.
+	f := roomOf(4000, 1024, 0, 550)
 	h.g.SetRoomCluster(f)
 	h.createApp(t, "one", "uptime-kuma")
 	h.createApp(t, "two", "uptime-kuma")

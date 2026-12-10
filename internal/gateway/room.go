@@ -38,8 +38,9 @@ const (
 	// loop of installs.
 	DefaultMaxApps = 200
 	// roomHeadroomPercent of the server's allocatable CPU and memory is
-	// kept free, for the system's own spikes and a blue/green upgrade.
-	roomHeadroomPercent = 5
+	// kept free, so a server never runs right up to its limit: room for the
+	// system's own spikes, a blue/green upgrade and busy hours.
+	roomHeadroomPercent = 15
 	// roomTimeout bounds the cluster read.
 	roomTimeout = 5 * time.Second
 	// maxRoomApps is the most apps one room check may name.
