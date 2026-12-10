@@ -95,7 +95,7 @@ func TestSleepingAndWakingShowAsRunning(t *testing.T) {
 				}
 				noHiddenWords(t, p, body)
 			}
-			m := f.admin.do("GET", "/installs/"+f.adminIn+"/map", nil).Body.String()
+			m := f.admin.do("GET", "/installs/"+f.adminIn+"/apps?view=fit", nil).Body.String()
 			if !strings.Contains(m, "stats · Running") {
 				t.Error("the map does not show the app running")
 			}

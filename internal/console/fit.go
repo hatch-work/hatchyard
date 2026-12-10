@@ -39,6 +39,9 @@ const (
 	// columns (fitColW - fitNodeW, 224) holds a label of MaxSays (40)
 	// characters, about 220 units at 11px.
 	fitLabelUp = 6
+	// fitLabelIn is how far after its line's start a label at the start
+	// begins.
+	fitLabelIn = 10
 	// fitNameMax is the most characters of a name that fit beside the
 	// mark (fitNodeW less the mark and its gap, about 7 units each); a
 	// longer name is clipped with an ellipsis (Short).
@@ -137,6 +140,12 @@ type fitNode struct {
 type fitEdge struct {
 	Kind, Label, Path string
 	LX, LY            int
+	// Anchor is the label's text-anchor: "middle" (LX is its centre) or
+	// "start" (LX is where it begins).
+	Anchor string
+	// Bow is a line between two nodes of one column: its label would sit
+	// on the nodes, so it is drawn without one (the words still say it).
+	Bow bool
 }
 
 // fitView is How it fits together, ready to draw.
@@ -153,7 +162,9 @@ type fitView struct {
 	// MoreLone counts the apps on their own on the Small picture, which
 	// does not draw them.
 	MoreLone int
-	W, H     int
+	// Small is the Overview's version: no addresses on the nodes.
+	Small bool
+	W, H  int
 }
 
 // The picture's sentences.
@@ -177,7 +188,7 @@ type fitLink struct {
 
 // buildFit lays the picture out.
 func buildFit(in fitInput) *fitView {
-	v := &fitView{Workspace: in.Workspace}
+	v := &fitView{Workspace: in.Workspace, Small: in.Small}
 	apps := fitSorted(in.Apps)
 	if len(apps) == 0 {
 		return v
@@ -348,8 +359,21 @@ func buildFit(in fitInput) *fitView {
 			}
 		}
 	}
+	// A link's label sits in the middle of its gap, where two lines into
+	// one app could put two labels on one spot; an app that uses just one
+	// other app to its right has the label at the start of its line,
+	// level with itself, as the mockup draws it.
+	uses := map[int]int{}
 	for _, l := range links {
-		v.Edges = append(v.Edges, fitLine("uses", l.says.Uses, v.Nodes[node[l.t]], v.Nodes[node[l.g]]))
+		uses[l.t]++
+	}
+	for _, l := range links {
+		a, b := v.Nodes[node[l.t]], v.Nodes[node[l.g]]
+		e := fitLine("uses", l.says.Uses, a, b)
+		if uses[l.t] == 1 && b.Col > a.Col {
+			e.LX, e.LY, e.Anchor = a.X+fitNodeW+fitLabelIn, a.Y+fitMarkMid-fitLabelUp, "start"
+		}
+		v.Edges = append(v.Edges, e)
 	}
 
 	// 7. The same, in words.
@@ -486,7 +510,7 @@ func fitLine(kind, label string, a, b fitNode) fitEdge {
 		x1, x2 = a.X, b.X
 		c1, c2 = x1-fitBend, x2-fitBend
 	}
-	e := fitEdge{Kind: kind, Label: label, Path: fmt.Sprintf("M %d %d C %d %d, %d %d, %d %d", x1, y1, c1, y1, c2, y2, x2, y2)}
+	e := fitEdge{Kind: kind, Label: label, Path: fmt.Sprintf("M %d %d C %d %d, %d %d, %d %d", x1, y1, c1, y1, c2, y2, x2, y2), Bow: a.Col == b.Col, Anchor: "middle"}
 	// The label sits above the line in the first gap it crosses, never
 	// over a column of nodes: half a gap from where the line leaves (the
 	// middle of a line that crosses one gap). Within a column, at the
@@ -598,6 +622,47 @@ func (s *Server) buildRepoOf(a gateway.App, repos []string) string {
 		case want == "" && a.Template != "" && strings.EqualFold(path.Base(r), a.Name):
 			return r
 		}
+	}
+	return ""
+}
+
+// Where a node's parts are drawn, from its top left corner: the mark (24
+// square) at the corner, the name beside it, the state dot and word under
+// the name, and on the Apps page the address under those.
+const (
+	fitMark  = 24
+	fitTextX = 34 // the name, the word and the address
+	fitNameY = 13
+	fitDotX  = 37
+	fitDotY  = 25
+	fitWordX = 45
+	fitWordY = 29
+	fitAddrY = 45
+)
+
+// MarkX and MarkY are the mark's centre; IniY is its initial's baseline.
+func (n fitNode) MarkX() int { return n.X + fitMark/2 }
+func (n fitNode) MarkY() int { return n.Y + fitMark/2 }
+func (n fitNode) IniY() int  { return n.Y + fitMark/2 + 4 }
+
+// TextX is where the name, the word and the address start.
+func (n fitNode) TextX() int { return n.X + fitTextX }
+func (n fitNode) NameY() int { return n.Y + fitNameY }
+func (n fitNode) DotX() int  { return n.X + fitDotX }
+func (n fitNode) DotY() int  { return n.Y + fitDotY }
+func (n fitNode) WordX() int { return n.X + fitWordX }
+func (n fitNode) WordY() int { return n.Y + fitWordY }
+func (n fitNode) AddrY() int { return n.Y + fitAddrY }
+
+// Tone is the state dot's class: run, setup or input; "" for an entry.
+func (n fitNode) Tone() string {
+	switch n.State {
+	case shownRunning:
+		return "run"
+	case shownNeedsInput:
+		return "input"
+	case shownSettingUp:
+		return "setup"
 	}
 	return ""
 }

@@ -539,7 +539,7 @@ func TestStackPagesHideTheIP(t *testing.T) {
 	ub.mustSignIn("user@example.test", "a long test password")
 	for _, p := range []string{"/", "/apps", "/marketplace", "/installs/" + userIn, "/installs/" + userIn + "/edit", "/installs/" + userIn + "/remove",
 		"/installs/" + userIn + "/apps", "/installs/" + userIn + "/market", "/installs/" + userIn + "/calls", "/installs/" + userIn + "/scans",
-		"/installs/" + userIn + "/map", "/installs/" + userIn + "/market/templates/website"} {
+		"/installs/" + userIn + "/apps?view=fit", "/installs/" + userIn + "/market/templates/website"} {
 		rec := ub.do("GET", p, nil)
 		body := rec.Body.String()
 		if strings.Contains(body, ip) || strings.Contains(body, gwInstallID) {
@@ -570,7 +570,7 @@ func TestStackPagesHideTheIP(t *testing.T) {
 	if body := ab.do("GET", "/installs/"+adminIn+"/edit", nil).Body.String(); !strings.Contains(body, "Technical details") {
 		t.Error("the site admin's workspace settings lack the technical details")
 	}
-	for _, p := range []string{"/installs/" + adminIn + "/keys", "/installs/" + adminIn + "/map", "/installs/" + adminIn + "/edit"} {
+	for _, p := range []string{"/installs/" + adminIn + "/keys", "/installs/" + adminIn + "/apps?view=fit", "/installs/" + adminIn + "/edit"} {
 		body := ab.do("GET", p, nil).Body.String()
 		if strings.Contains(body, ip) || strings.Contains(body, "sslip.io") || strings.Contains(body, "/mcp") {
 			t.Errorf("%s shows the site admin an IP-based address", p)

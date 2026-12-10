@@ -68,6 +68,9 @@ func domainInstallAt(t *testing.T, e *testEnv, acct int64, id, host string, g *f
 	}
 }
 
+// The Map page, which linked the platform tools, is gone: its address
+// leads to How it fits together, which draws the apps only. The
+// marketplace still opens the tools (TestMarketOpenTool).
 func TestMapLinksPlatform(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
@@ -77,11 +80,11 @@ func TestMapLinksPlatform(t *testing.T) {
 	domainInstall(t, e, acct, id, g, gwKeyA)
 	b := e.browser("192.0.2.150")
 	b.mustSignIn("map@example.test", "a long test password")
-	body := b.do("GET", "/installs/"+id+"/map", nil).Body.String()
-	for _, want := range []string{`href="https://gitea.example.com" rel="noreferrer">https://gitea.example.com</a>`, `href="https://jenkins.example.com" rel="noreferrer">https://jenkins.example.com</a>`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the map lacks %q", want)
-		}
+	if rec := b.do("GET", "/installs/"+id+"/map", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/installs/"+id+"/apps?view=fit#fit" {
+		t.Errorf("the old Map: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if body := b.do("GET", "/installs/"+id+"/apps?view=fit", nil).Body.String(); strings.Contains(body, "gitea.example.com") {
+		t.Error("How it fits together links a platform tool")
 	}
 }
 
@@ -161,7 +164,7 @@ func TestPlatformLinksOnIPStackHideTheIP(t *testing.T) {
 	domainInstallAt(t, e, acct, id, "yard.127.0.0.1.sslip.io", g, gwKeyA)
 	b := e.browser("192.0.2.153")
 	b.mustSignIn("ip@example.test", "a long test password")
-	for _, p := range []string{"/installs/" + id + "/map", "/installs/" + id + "/market", "/workspaces"} {
+	for _, p := range []string{"/installs/" + id + "/apps?view=fit", "/installs/" + id + "/market", "/workspaces"} {
 		rec := b.do("GET", p, nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK || strings.Contains(body, "/open/gitea") || strings.Contains(body, "/open/jenkins") {
@@ -206,7 +209,7 @@ func TestOpenToolRedirect(t *testing.T) {
 	e.addAccount("other@example.test", "a long test password", false)
 	ob := e.browser("192.0.2.155")
 	ob.mustSignIn("other@example.test", "a long test password")
-	want := ob.do("GET", "/installs/"+id+"/map", nil)
+	want := ob.do("GET", "/installs/"+id+"/apps?view=fit", nil)
 	got := ob.do("GET", "/installs/"+id+"/open/gitea", nil)
 	if got.Code != want.Code || got.Code != http.StatusNotFound || got.Header().Get("Location") != "" || got.Body.String() != want.Body.String() {
 		t.Errorf("stranger: %d vs %d", got.Code, want.Code)

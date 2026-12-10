@@ -1,9 +1,12 @@
 package console
 
-// The stack map: one page that shows how a stack's parts fit together. The
-// gateway your AI connects to, the platform tools (Gitea, Jenkins, ArgoCD,
-// the registry), the apps from the marketplace and the services each app
-// brings with it, with the lines between them.
+// The stack map: how a stack's parts fit together. The gateway your AI
+// connects to, the platform tools (Gitea, Jenkins, ArgoCD, the registry),
+// the apps from the marketplace and the services each app brings with it,
+// with the lines between them. Its page is gone (How it fits together,
+// fit.go, replaced it, and /installs/<id>/map redirects there); the
+// marketplace's "What it sets up" preview still draws a template's stack
+// with it (templates_preview.go).
 //
 // The diagram is an <svg> drawn by the template from a layout computed
 // here: fixed rows (gateway, platform, apps, what the apps bring), each
@@ -16,7 +19,6 @@ package console
 // addresses; one without shows names only.
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -26,7 +28,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
-	"github.com/hatch-work/hatchyard/internal/vault"
 )
 
 // Layout, in SVG user units (1 unit = 1 CSS pixel at full width).
@@ -910,126 +911,12 @@ func toward(a, b [2]int, d int) [2]int {
 	return [2]int{a[0] + dx*d, a[1] + dy*d}
 }
 
-// --- the page ---
+// --- the old Map page ---
 
-func (s *Server) mapPage(w http.ResponseWriter, r *http.Request, in *Install) {
-	st := stateOf(r)
-	row := rowOf(*in)
-	p := page{Title: "Map", Account: st.account, CSRF: st.session.CSRF, Install: &row}
-	mi := mapInput{Stack: in.Name, Platform: map[string]platformInfo{}}
-	if domain, ipBased := stackDomainOf(in.URL); domain != "" && !ipBased {
-		mi.HasDomain = true
-	}
-	urls := s.platformURLs(*in)
-	for _, n := range s.catalog.Names() {
-		mf, _, err := s.catalog.Get(n)
-		if err != nil {
-			continue
-		}
-		info := platformInfo{Public: !mf.Internal() && len(mf.Hosts) > 0}
-		for _, h := range mf.Hosts {
-			info.Hosts = append(info.Hosts, h.Name)
-		}
-		if len(urls[n]) > 0 {
-			info.URLs = []string{openPath(in.ID, n)}
-			if mi.HasDomain {
-				info.Full = urls[n]
-			}
-		}
-		mi.Platform[n] = info
-	}
-	c, ok := s.installClient(in)
-	if !ok {
-		p.Reach = s.keyUnreadableNote(r, in)
-		p.Map = buildStackMap(mi)
-		s.render(w, http.StatusOK, "map", p)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-	defer cancel()
-	bundles, errB := c.ListBundles(ctx)
-	if errB == nil {
-		mi.Reached, mi.BundlesRead, mi.Bundles = true, true, bundles
-	}
-	if reqs, err := c.ListInstalls(ctx, maxRequestScan); err == nil {
-		mi.Requests = reqs[:min(len(reqs), maxRequestScan)]
-	}
-	apps, errA := c.ListApps(ctx)
-	if errA == nil {
-		mi.Reached, mi.AppsRead = true, true
-		for _, a := range shownApps(apps) {
-			mi.Apps = append(mi.Apps, s.mapApp(r, in, a))
-		}
-	}
-	if scans, err := c.LatestScans(ctx); err == nil {
-		mi.ScansRead, mi.Scans = true, scans
-	}
-	if errB != nil || errA != nil {
-		p.Reach = s.reachNoteOf(r, in, errB, errA)
-	}
-	p.AppsRead = mi.AppsRead
-	p.Map = buildStackMap(mi)
-	s.render(w, http.StatusOK, "map", p)
-}
-
-// mapApp gathers what the map says about one app: its recipe's
-// dependencies and hosts, and the labels of the credentials bound to it
-// when the member's team installed it through this connection.
-func (s *Server) mapApp(r *http.Request, in *Install, a gateway.App) mapAppIn {
-	out := mapAppIn{App: a, Title: shorten(s.recipeTitle(a.Recipe))}
-	rec, known := s.recipes[a.Recipe]
-	if known {
-		out.Public = len(rec.Hosts) > 0
-		for _, h := range rec.Hosts {
-			// The prefix the gateway chose for the app, when it kept one.
-			p := a.Prefixes[h.Port]
-			if p == "" {
-				p = h.Prefix
-			}
-			out.Prefixes = append(out.Prefixes, p)
-		}
-		for _, q := range rec.Requires {
-			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe)})
-		}
-		if b := rec.Source.Build; b != nil {
-			out.BuildRepo = repoOf(b.Git)
-		}
-	}
-	out.Public = out.Public || len(a.Hosts) > 0
-	m := stateOf(r).member
-	if m == nil || !isInstallID(a.ID) {
-		out.CredsNote = "Not shown: you are not in a team that can see them."
-		return out
-	}
-	sa, err := s.store.StackApp(m.TeamID, in.InstallID, a.ID)
-	if err != nil || !s.sameConnection(in, sa) {
-		out.CredsNote = "Not shown: another team or another connection to this workspace installed it."
-		return out
-	}
-	if known && a.State != "removed" && a.State != "removing" {
-		out.NeedsSetup = len(s.missingOnStack(r.Context(), m.TeamID, in.InstallID, a, rec)) > 0
-	}
-	rows, err := s.store.AppCreds(m.TeamID, in.InstallID, a.ID)
-	if err != nil {
-		panic(err)
-	}
-	vm := member(r)
-	ref := appRef(in.InstallID, a.ID)
-	for _, cr := range rows {
-		label, typ := s.credLabel(r, vm, cr.CredentialID)
-		v := label
-		if typ != "" {
-			v += " (" + typ + ")"
-		}
-		if b, err := s.vault.BindingOf(r.Context(), m.TeamID, cr.CredentialID, ref); err != nil || b.State != vault.BindingActive {
-			v += ", no longer allowed"
-		}
-		out.Creds = append(out.Creds, shorten(v))
-	}
-	if len(out.Creds) == 0 {
-		out.CredsNote = "None bound."
-	}
-	return out
+// mapRedirect sends the old Map page to the Apps page's How it fits
+// together, which replaced it.
+func (s *Server) mapRedirect(w http.ResponseWriter, r *http.Request, in *Install) {
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps?view=fit#fit", http.StatusSeeOther)
 }
 
 // repoOf is org/name from a Git address, or "".

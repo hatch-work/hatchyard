@@ -69,6 +69,13 @@
     <div class="callsfoot"><a class="lnk" href="{{.Calls}}">View all calls</a>{{with .Kept}}<span>{{.}}</span>{{end}}</div>
     </div>
   </section>{{end}}
+  <section class="blk" aria-labelledby="h-fit">
+    <div class="sh"><h2 id="h-fit">How it fits together</h2><a class="lnk" href="/installs/{{$.Install.ID}}/apps?view=fit#fit">See the full picture</a></div>
+    <p class="sl">Left to right by flow: visitors and MCP clients, the apps they reach, then the apps those use.</p>
+    <div data-live id="fit">
+    {{with .Fit}}{{if .Nodes}}{{template "fit" .}}{{else}}<p class="calm">No apps in {{$.WS.Name}} yet. Each app you add shows here, with the apps it uses.</p>{{end}}{{else}}<p class="calm">Not known right now.</p>{{end}}
+    </div>
+  </section>
 </div>
 
 <aside class="rail" aria-label="Workspace status">

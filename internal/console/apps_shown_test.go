@@ -36,7 +36,7 @@ func TestFailedAppShowsSettingUp(t *testing.T) {
 		"app page":    path,
 		"apps list":   "/installs/" + f.adminIn + "/apps",
 		"server page": "/installs/" + f.adminIn,
-		"map":         "/installs/" + f.adminIn + "/map",
+		"map":         "/installs/" + f.adminIn + "/apps?view=fit",
 	}
 	for what, p := range pages {
 		body := f.admin.do("GET", p, nil).Body.String()
@@ -133,7 +133,7 @@ func TestNoServerIPOnPages(t *testing.T) {
 	})
 	ipv4 := regexp.MustCompile(`\b(?:\d{1,3}[.-]){3}\d{1,3}\b`)
 	for _, p := range []string{path, path + "/domains", "/installs/" + f.adminIn + "/apps", "/installs/" + f.adminIn,
-		"/installs/" + f.adminIn + "/map", "/", "/apps"} {
+		"/installs/" + f.adminIn + "/apps?view=fit", "/", "/apps"} {
 		body := f.admin.do("GET", p, nil).Body.String()
 		for _, ip := range ipv4.FindAllString(body, -1) {
 			if !strings.HasPrefix(ip, "127.0.0.1") {

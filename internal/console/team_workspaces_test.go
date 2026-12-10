@@ -205,7 +205,7 @@ func newWorkspaceTeam(t *testing.T) *workspaceTeam {
 func TestDeveloperSeesAdminsWorkspace(t *testing.T) {
 	f := newWorkspaceTeam(t)
 	base := "/installs/" + f.id
-	for _, p := range []string{base, base + "/apps", base + "/map", base + "/calls", base + "/scans"} {
+	for _, p := range []string{base, base + "/apps", base + "/apps?view=fit", base + "/calls", base + "/scans"} {
 		if rec := f.dev.do("GET", p, nil); rec.Code != http.StatusOK {
 			t.Errorf("developer GET %s: %d", p, rec.Code)
 		}

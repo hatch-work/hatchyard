@@ -171,14 +171,15 @@ func TestAddressNameDropsIPs(t *testing.T) {
 // ipInText finds an IPv4 address with dots or dashes.
 var ipInText = regexp.MustCompile(`\b\d{1,3}[.-]\d{1,3}[.-]\d{1,3}[.-]\d{1,3}\b`)
 
-func TestStackMapPage(t *testing.T) {
+// How it fits together, which replaced the Map: the workspace's apps only
+// (no platform tools, no services they bring), no script, no inline style,
+// no outside link, no id and no address in its text.
+func TestFitViewShowsTheAppsOnly(t *testing.T) {
 	f := newAppTeam(t)
 	g := f.g
 	g.bundles = []gateway.Bundle{
 		{Name: "gitea", Revision: 3, Tools: toolsNamed("gitea", 5)},
 		{Name: "jenkins", Revision: 3, Tools: toolsNamed("jenkins", 3)},
-		{Name: "argocd", Revision: 2, Tools: toolsNamed("argocd", 2)},
-		{Name: "registry", Revision: 3},
 		{Name: "apps", Tools: toolsNamed("apps", 4)},
 	}
 	credID := f.admin.mustAddCredential("openai.api_key", "Team OpenAI", "team", openAIKey("M"))
@@ -191,52 +192,51 @@ func TestStackMapPage(t *testing.T) {
 	g.apps[0].Hosts = []string{"chat.203-0-113-7.sslip.io"}
 	g.mu.Unlock()
 
-	rec := f.admin.do("GET", "/installs/"+f.adminIn+"/map", nil)
+	rec := f.admin.do("GET", "/installs/"+f.adminIn+"/apps?view=fit", nil)
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK {
-		t.Fatalf("map: %d %s", rec.Code, body)
+		t.Fatalf("fit view: %d %s", rec.Code, body)
 	}
-	for _, want := range []string{
-		`<svg class="map"`, `role="img"`, `aria-label="Map of workspace Boss box`,
-		"Your AI connects here", "Gitea", "Jenkins", "ArgoCD", "Registry", "PostgreSQL", "chat",
-		"Team OpenAI (OpenAI API key)", "chat (on your workspace&#39;s address)", "5 tools", "webhook", "repository", "images",
-		`class="map-edge map-edge-dep"`, `class="map-edge map-edge-tools"`, "Running",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the map lacks %q", want)
+	svg := between(body, `<svg class="fit"`, `</svg>`)
+	for _, want := range []string{`role="img"`, ">chat</text>", "chat · Running", `class="e-mcp"`} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("the picture lacks %q", want)
 		}
 	}
-	// CSP: no scripts, no inline styles, no event handlers, nothing from
-	// another origin. The one link out allowed is the profile menu's Docs.
-	low := strings.ToLower(withoutDocsLink(body))
-	if strings.Contains(low, "<script") || strings.Contains(low, " style=") || strings.Contains(low, "<style") ||
-		regexp.MustCompile(`\son[a-z]+=`).MatchString(low) || regexp.MustCompile(`(src|href)="(https?:)?//`).MatchString(low) {
-		t.Error("the map page has a script, an inline style, a handler or an outside link")
+	for _, gone := range []string{"Gitea", "Jenkins", "PostgreSQL", "Gateway", "Team OpenAI"} {
+		if strings.Contains(svg, gone) {
+			t.Errorf("the picture draws %q", gone)
+		}
 	}
-	// No ids and no addresses.
-	for _, secret := range []string{gwInstallID, appID, credID, "127.0.0.1", g.URL(), "203-0-113-7", "203.0.113.7"} {
+	// CSP: no inline scripts, no inline styles, no event handlers, nothing
+	// from another origin. The one link out allowed is the profile menu's Docs.
+	low := strings.ToLower(withoutDocsLink(body))
+	if regexp.MustCompile(`<script(?:\s[^>]*)?>[^<]`).MatchString(low) || strings.Contains(low, " style=") || strings.Contains(low, "<style") ||
+		regexp.MustCompile(`\son[a-z]+=`).MatchString(low) || regexp.MustCompile(`(src|href)="(https?:)?//`).MatchString(low) {
+		t.Error("the fit view has an inline script, an inline style, a handler or an outside link")
+	}
+	for _, secret := range []string{gwInstallID, credID, "127.0.0.1", g.URL(), "203-0-113-7", "203.0.113.7"} {
 		if strings.Contains(body, secret) {
-			t.Errorf("the map page shows %q", secret)
+			t.Errorf("the fit view shows %q", secret)
 		}
 	}
 	if m := ipInText.FindString(body); m != "" {
-		t.Errorf("the map page shows an address: %q", m)
+		t.Errorf("the fit view shows an address: %q", m)
 	}
-	// The visible text has no install row id either (only links carry it).
-	text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(body, " ")
-	if strings.Contains(text, f.adminIn) {
-		t.Error("the map's text shows the install's id")
+	text := visibleText(body)
+	if strings.Contains(text, f.adminIn) || strings.Contains(text, appID) {
+		t.Error("the fit view's text shows an id")
 	}
 
 	// Another member of the team, through the same connection, sees the
-	// same labels.
-	rec = f.dev.do("GET", "/installs/"+f.devIn+"/map", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Team OpenAI") {
-		t.Fatalf("dev map: %d", rec.Code)
+	// same picture.
+	rec = f.dev.do("GET", "/installs/"+f.devIn+"/apps?view=fit", nil)
+	if rec.Code != http.StatusOK || between(rec.Body.String(), `<svg class="fit"`, `</svg>`) != svg {
+		t.Fatalf("dev fit view: %d", rec.Code)
 	}
 }
 
-func TestStackMapUnreachableGateway(t *testing.T) {
+func TestFitViewUnreachableGateway(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
 	e.addAccount("solo@example.test", "a long test password", false)
@@ -244,11 +244,12 @@ func TestStackMapUnreachableGateway(t *testing.T) {
 	b.mustSignIn("solo@example.test", "a long test password")
 	id := b.mustAddInstall("Solo", g.URL(), gwKeyA)
 	g.srv.Close()
-	rec := b.do("GET", "/installs/"+id+"/map", nil)
-	// Ours to fix: the gateway shows no state of its own, never down.
-	if body := rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(body, "Gateway ·") || strings.Contains(body, "not reachable") ||
-		strings.Contains(body, "127.0.0.1") {
-		t.Fatalf("unreachable map: %d", rec.Code)
+	rec := b.do("GET", "/installs/"+id+"/apps?view=fit", nil)
+	// Ours to fix: calm, never down, and no address.
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Not known right now.") || strings.Contains(body, "not reachable") ||
+		strings.Contains(body, "127.0.0.1") || strings.Contains(body, `<svg class="fit"`) {
+		t.Fatalf("unreachable fit view: %d", rec.Code)
 	}
 }
 
@@ -322,19 +323,11 @@ func TestStackMapLeavesOutRemovedApps(t *testing.T) {
 	}
 }
 
-// A stack with a domain of its own shows the full address of every tool and
-// app; removed apps are left out, with no note.
-func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
+// A workspace with a domain of its own shows each app's domain on the
+// picture; removed apps are left out, with no note.
+func TestFitViewShowsAddressesOnDomainStack(t *testing.T) {
 	e := newInstallEnv(t)
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
-	g.bundles = toolBundles()
-	for i, b := range g.bundles {
-		for _, names := range b.Scopes {
-			for _, n := range names {
-				g.bundles[i].Tools = append(g.bundles[i].Tools, gateway.Tool{Name: n})
-			}
-		}
-	}
 	g.apps = []gateway.App{
 		{ID: strings.Repeat("1", 32), Name: "status", Recipe: "uptime-kuma", State: "running", Hosts: []string{"status.example.com", "status.203.0.113.7.sslip.io"}},
 		{ID: strings.Repeat("2", 32), Name: "oldwiki", Recipe: "uptime-kuma", State: "removed", Hosts: []string{"oldwiki.example.com"}},
@@ -344,31 +337,26 @@ func TestStackMapShowsAddressesOnDomainStack(t *testing.T) {
 	domainInstall(t, e, acct, id, g, gwKeyA)
 	b := e.browser("192.0.2.160")
 	b.mustSignIn("addr@example.test", "a long test password")
-	rec := b.do("GET", "/installs/"+id+"/map", nil)
+	rec := b.do("GET", "/installs/"+id+"/apps?view=fit", nil)
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK {
-		t.Fatalf("map: %d", rec.Code)
+		t.Fatalf("fit view: %d", rec.Code)
 	}
-	for _, want := range []string{
-		`href="https://gitea.example.com" rel="noreferrer">https://gitea.example.com</a>`,
-		`href="https://status.example.com" rel="noreferrer">https://status.example.com</a>`,
-		"Gitea · Running\nRead: gitea.org_list_repos, gitea.repo_get_all_commits\nWrite: gitea.repo_create_file",
-		"Show the 3 tools", "gitea.repo_create_file", "argocd.app_sync", "jenkins.build_start",
-	} {
+	for _, want := range []string{">status.example.com</text>", "Visitors reach status at status.example.com."} {
 		if !strings.Contains(body, want) {
-			t.Errorf("the map lacks %q", want)
+			t.Errorf("the fit view lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "made from its server", "removed app"} {
+	for _, bad := range []string{"oldwiki", "203.0.113.7", "sslip.io", "removed app"} {
 		if strings.Contains(body, bad) {
-			t.Errorf("the map shows %q", bad)
+			t.Errorf("the fit view shows %q", bad)
 		}
 	}
 }
 
-// A stack without a domain of its own shows no addresses, and no note
-// about domains either.
-func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
+// A workspace without a domain of its own shows no IP-based address, no
+// note about domains and no link outside the console.
+func TestFitViewOnIPStack(t *testing.T) {
 	e := newInstallEnv(t)
 	g := stackFixture(t, gwKeyA, gwInstallID, "alpha", e.clock.Now())
 	acct := e.addAccount("iphint@example.test", "a long test password", false)
@@ -376,30 +364,21 @@ func TestStackMapOnIPStackHintsAtDomain(t *testing.T) {
 	domainInstallAt(t, e, acct, id, "yard.127.0.0.1.sslip.io", g, gwKeyA)
 	b := e.browser("192.0.2.161")
 	b.mustSignIn("iphint@example.test", "a long test password")
-	rec := b.do("GET", "/installs/"+id+"/map", nil)
+	rec := b.do("GET", "/installs/"+id+"/apps?view=fit", nil)
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK {
-		t.Fatalf("map: %d", rec.Code)
+		t.Fatalf("fit view: %d", rec.Code)
 	}
-	if strings.Contains(body, "domain of its own") {
-		t.Error("the map nags about a domain")
+	if strings.Contains(body, "domain of its own") || strings.Contains(body, "/open/gitea") {
+		t.Error("the fit view nags about a domain or links to a tool")
 	}
-	if strings.Contains(body, "/open/gitea") {
-		t.Error("the map links to a tool at an IP-based name")
-	}
-	// The page links nowhere outside but Docs, and its own content not to
-	// the settings (the profile menu has Workspace settings).
-	content := body[strings.Index(body, `<main`):]
 	for _, bad := range []string{"127.0.0.1", "sslip.io", "203.0.113.7"} {
 		if strings.Contains(body, bad) {
-			t.Errorf("the map shows %q", bad)
+			t.Errorf("the fit view shows %q", bad)
 		}
 	}
 	if strings.Contains(withoutDocsLink(body), `href="https://`) {
-		t.Error("the map links outside the console")
-	}
-	if strings.Contains(content, `/edit">`) {
-		t.Error("the map's content links to the settings")
+		t.Error("the fit view links outside the console")
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 func TestUnreachedWorkspaceIsCalm(t *testing.T) {
 	f := newAppTeam(t)
 	base := "/installs/" + f.adminIn
-	pages := []string{base, base + "/apps", base + "/backups", base + "/map", base + "/market", base + "/keys"}
+	pages := []string{base, base + "/apps", base + "/backups", base + "/apps?view=fit", base + "/market", base + "/keys"}
 	f.g.srv.Close()
 	for _, p := range pages {
 		body := f.admin.do("GET", p, nil).Body.String()

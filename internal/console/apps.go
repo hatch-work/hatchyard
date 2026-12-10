@@ -627,7 +627,11 @@ func (s *Server) otherConnection(w http.ResponseWriter) {
 func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Apps", Account: st.account, CSRF: st.session.CSRF, Install: &row, CanDeploy: s.canDeploy(r)}
+	p := page{Title: "Apps", Account: st.account, CSRF: st.session.CSRF, Install: &row, CanDeploy: s.canDeploy(r), View: "list"}
+	// ?view=fit is How it fits together; anything else is the list.
+	if r.URL.Query().Get("view") == "fit" {
+		p.View, p.Wide = "fit", true
+	}
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Reach = s.keyUnreadableNote(r, in)
@@ -644,6 +648,17 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	p.AppsRead = true
 	p.TeamAdmin = s.canAdmin(r)
+	if p.View == "fit" {
+		// The MCP clients entry counts the API keys in use; when they
+		// cannot be read the picture still draws, with none counted.
+		keys, err := c.ListKeys(ctx)
+		if err != nil {
+			s.logFrom(r.Context()).Warn("the API keys could not be read for How it fits together", "install_id", in.ID, "gateway_status", client.StatusCode(err), "err", errText(err))
+		}
+		p.Fit = buildFit(s.fitInputOf(in, apps, activeAPIKeys(keys, s.now()), false))
+		s.render(w, http.StatusOK, "apps", p)
+		return
+	}
 	for _, a := range shownApps(apps) {
 		p.Apps = append(p.Apps, s.appRowOf(r, in, a))
 	}

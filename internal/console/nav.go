@@ -87,7 +87,6 @@ var pageSections = map[string]string{
 	"template_run":      "apps",
 	"template_new":      "marketplace",
 	"backups":           "backups",
-	"map":               "apps",
 	"request":           "marketplace",
 	"keys":              "connect",
 	"key_created":       "connect",

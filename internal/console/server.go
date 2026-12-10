@@ -463,10 +463,10 @@ func New(cfg Config) (*Server, error) {
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
 		"ended", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
-		"apps", "app_new", "app", "apps_cleanup", "map", "market_app", "app_domains",
+		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search"} {
-		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/mapsvg.html", "templates/"+page+".html")
+		t, err := template.New("base.html").Funcs(templateFuncs).ParseFS(templateFS, "templates/base.html", "templates/mapsvg.html", "templates/fit.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
 		}
@@ -1156,8 +1156,12 @@ type page struct {
 	Blocked      bool
 	CanDeploy    bool
 	MaxAppName   int
-	// Stack map.
+	// Stack map: the marketplace's "What it sets up" preview.
 	Map *stackMap
+	// View is the Apps page's view, "list" or "fit"; Fit is How it fits
+	// together on it.
+	View string
+	Fit  *fitView
 	// Overview is the team's start page; WS is a workspace's Overview.
 	Overview *overviewView
 	WS       *wsView

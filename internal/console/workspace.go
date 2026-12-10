@@ -52,6 +52,8 @@ type wsView struct {
 	// MCP is MCP tool calls: the chart, the builds chart beside it on a
 	// workspace that builds code, and Recent tool calls (mcpcalls.go).
 	MCP *mcpView
+	// Fit is the small How it fits together, when AppsRead.
+	Fit *fitView
 }
 
 // appTile is one app on the Overview, as a customer sees it.
@@ -173,6 +175,18 @@ func aiKey(k gateway.Key) bool {
 	return true
 }
 
+// activeAPIKeys counts the API keys members made for MCP clients that
+// are in use at now: not revoked and not expired.
+func activeAPIKeys(keys []gateway.Key, now time.Time) int {
+	n := 0
+	for _, k := range keys {
+		if aiKey(k) && (k.ExpiresAt.IsZero() || k.ExpiresAt.After(now)) {
+			n++
+		}
+	}
+	return n
+}
+
 // inputItems is Needs your input: each app waiting on its setup, the
 // workspace's key when only the team can reconnect it, and a team admin's
 // own to-dos for this workspace.
@@ -283,11 +297,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		now := s.now()
 		ws.Keys = s.keyTiles(in.TeamID, in, keys, usage, now)
 		ws.Keys = ws.Keys[:min(len(ws.Keys), wsKeys)]
-		for _, k := range keys {
-			if aiKey(k) && (k.ExpiresAt.IsZero() || k.ExpiresAt.After(now)) {
-				ws.KeysActive++
-			}
-		}
+		ws.KeysActive = activeAPIKeys(keys, now)
 	}
 	var tiles []appTile
 	if errA == nil {
@@ -316,6 +326,9 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	}
 	ws.Input = s.inputItems(r, in, tiles, p.Reach)
 	ws.MCP = s.mcpSection(in, calls, errC, apps, usage, errU)
+	if errA == nil {
+		ws.Fit = buildFit(s.fitInputOf(in, apps, ws.KeysActive, true))
+	}
 	s.render(w, http.StatusOK, "install", p)
 }
 

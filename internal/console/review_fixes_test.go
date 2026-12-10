@@ -153,20 +153,21 @@ func TestPlatformInstallBlockRefusedAfterRequirements(t *testing.T) {
 	}
 }
 
-// The app page and the live map say what the app uses, from what the
-// gateway records, and never how it is met: shared or its own.
+// The app page says what the app uses, from what the gateway records, and
+// never how it is met: shared or its own. How it fits together, which
+// replaced the map, never draws databases.
 func TestDatabaseLineFromGateway(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := sleepyApp(t, f, "stats")
-	mapPath := "/installs/" + f.adminIn + "/map"
+	mapPath := "/installs/" + f.adminIn + "/apps?view=fit"
 	// Absent: no line on the app page, though the recipe requires
-	// PostgreSQL; the map still draws the box from the recipe.
+	// PostgreSQL.
 	body := f.admin.do("GET", path, nil).Body.String()
 	if strings.Contains(body, "<dt>Uses</dt>") {
 		t.Error("an older gateway: the app page says what it uses")
 	}
 	noHiddenWords(t, "an older gateway's app page", body)
-	noHiddenWords(t, "an older gateway's map", f.admin.do("GET", mapPath, nil).Body.String())
+	noHiddenWords(t, "an older gateway's fit view", f.admin.do("GET", mapPath, nil).Body.String())
 	for _, dep := range []gateway.AppDependency{
 		{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"},
 		{As: "db", Recipe: "postgres", Note: "recorded before this change"},
@@ -178,10 +179,10 @@ func TestDatabaseLineFromGateway(t *testing.T) {
 		}
 		noHiddenWords(t, "the app page", body)
 		m := f.admin.do("GET", mapPath, nil).Body.String()
-		if !strings.Contains(m, "Uses PostgreSQL (db)") || !strings.Contains(m, "PostgreSQL · Running") {
-			t.Errorf("shared=%v: the map does not say it uses PostgreSQL, running", dep.Shared)
+		if strings.Contains(m, "PostgreSQL") {
+			t.Errorf("shared=%v: How it fits together draws the database", dep.Shared)
 		}
-		noHiddenWords(t, "the map", m)
+		noHiddenWords(t, "the fit view", m)
 	}
 }
 

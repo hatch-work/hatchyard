@@ -2246,3 +2246,69 @@ div.stack-item { color: var(--foreground); }
 .changes small .st { gap: 0.3125rem; }
 .changes small .st .dot { width: 6px; height: 6px; }
 #changes { margin-top: 2.5rem; }
+
+/* How it fits together (fit.html): the picture on the page ground, no canvas
+   and no boxes. Names and state words share the marketplace preview's
+   classes (.map-name, .map-state, .map-arrowhead-strong) and line weight, so
+   the two pictures read alike. Below 640px of the main column the picture
+   gives way to the same nodes as a list. */
+.fit { margin-top: 1.25rem; }
+svg.fit { display: block; max-width: 100%; height: auto; overflow: visible; font-family: var(--font-sans); }
+.fit-edges path { fill: none; stroke-width: 1.25; stroke-linecap: round; }
+.fit-edges .e-uses, .fit-edges .e-code { stroke: var(--foreground); }
+.fit-edges .e-visit { stroke: var(--muted-foreground); }
+.fit-edges .e-mcp { stroke: var(--ring); stroke-dasharray: 3 4; animation: fit-dash 1.6s linear infinite; }
+@keyframes fit-dash { to { stroke-dashoffset: -14; } }
+svg.fit .e-label { fill: var(--muted-foreground); font-size: 11px; paint-order: stroke; stroke: var(--background); stroke-width: 4px; stroke-linejoin: round; }
+.fit-ico { fill: none; stroke: var(--foreground); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+circle.fit-ini { fill: var(--muted); }
+text.fit-ini { fill: var(--foreground); font-size: 11px; font-weight: 600; }
+.fit-addr { fill: var(--muted-foreground); font-size: 11.5px; }
+.fd-run { fill: var(--st-run); }
+.fd-input { fill: var(--st-input); }
+.fd-setup { fill: var(--background); stroke: var(--st-setup); stroke-width: 1.5; }
+svg.fit a.fn, svg.fit a.fn text { text-decoration: none; }
+svg.fit a.fn:hover .map-name, svg.fit a.fn:focus-visible .map-name { text-decoration: underline; text-underline-offset: 2px; }
+svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.fit-list { display: none; list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.fit-list li { display: grid; gap: 0.125rem; padding: 0.625rem 0; border-bottom: 1px solid var(--border); font-size: var(--text-compact); }
+.fit-list .ad, .fit-list .uses { color: var(--muted-foreground); font-size: 0.75rem; }
+.fit-list .fl-entry b { font-weight: 500; }
+@container mainc (max-width: 640px) {
+  svg.fit { display: none; }
+  .fit-list { display: block; }
+}
+.fnote { color: var(--muted-foreground); font-size: var(--text-compact); max-width: 60ch; margin: 1.25rem 0 0; }
+.alone { margin-top: 2rem; padding-top: 1.125rem; border-top: 1px dashed var(--border); }
+.alone h3 { font-size: var(--text-compact); font-weight: 500; color: var(--muted-foreground); margin: 0 0 0.875rem; }
+.alone .ag { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 1.125rem 1.25rem; list-style: none; margin: 0; padding: 0; }
+.fit .node { display: flex; align-items: flex-start; gap: 0.5625rem; min-width: 0; }
+.fit .node > span { display: grid; min-width: 0; }
+.fit .node b { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.fit .node a { color: var(--foreground); text-decoration: none; }
+.fit .node a:hover, .fit .node a:focus-visible { text-decoration: underline; }
+.fit .node .st { font-size: 0.75rem; color: var(--muted-foreground); gap: 0.375rem; }
+.fit .node .st .dot { width: 7px; height: 7px; }
+.fit .node .ad { font-size: 0.71875rem; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.fkey { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; list-style: none; margin: 1.875rem 0 0; padding: 0; font-size: 0.78rem; color: var(--muted-foreground); }
+.fkey li { display: inline-flex; align-items: center; gap: 0.4375rem; }
+.fkey i { display: inline-block; width: 22px; border-top: 1.25px solid var(--foreground); }
+.fkey i.k-visit { border-top-color: var(--muted-foreground); }
+.fkey i.k-mcp { border-top-style: dashed; border-top-color: var(--ring); }
+.fitview .v4cols { margin-top: 0.5rem; }
+.fitview .rail .rh { display: flex; align-items: baseline; gap: 0.75rem; margin-bottom: 0.75rem; }
+.fitview .rail .rh h2 { margin: 0; }
+.fitview .rule { font-size: var(--text-compact); line-height: 1.6; margin: 0; }
+.fitview .calm, .ws #fit .calm { color: var(--muted-foreground); font-size: 0.84375rem; margin: 0; }
+.fwords { margin: 0; padding-left: 1.125rem; font-size: var(--text-compact); line-height: 1.65; }
+.fwords li { margin-bottom: 0.375rem; }
+.fwords li::marker { color: var(--ring); }
+/* The view switch on the Apps page: two links, the chosen one raised. */
+.viewsw { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--muted); }
+.viewsw a { display: inline-flex; align-items: center; height: 28px; padding: 0 0.75rem; border-radius: 6px; color: var(--muted-foreground); font-size: var(--text-compact); font-weight: 500; text-decoration: none; white-space: nowrap; }
+.viewsw a:hover { color: var(--foreground); }
+.viewsw a[aria-current="page"] { background: var(--background); color: var(--foreground); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 1px var(--border); }
+.viewsw a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .fit-edges .e-mcp { animation: none; }
+}

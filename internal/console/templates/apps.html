@@ -1,7 +1,7 @@
-{{define "actions"}}{{if .TeamAdmin}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a>{{end}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
+{{define "actions"}}<nav class="viewsw" aria-label="Show apps as"><a href="/installs/{{.Install.ID}}/apps?view=list"{{if ne .View "fit"}} aria-current="page"{{end}}>List</a><a href="/installs/{{.Install.ID}}/apps?view=fit#fit"{{if eq .View "fit"}} aria-current="page"{{end}}>How it fits together</a></nav>{{if .TeamAdmin}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a>{{end}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
 {{define "content"}}
 <p class="lead">The apps installed on {{.Install.Name}} from the marketplace. Each runs in its own space, with its own address.</p>
-<section class="card">
+{{if eq .View "fit"}}{{template "fitview" .}}{{else}}<section class="card">
   {{if .Apps}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>App</th><th>State</th><th>Address</th><th>Last change</th></tr>
     {{range .Apps}}<tr>
@@ -16,5 +16,29 @@
     <p>No apps are installed on this workspace yet. Open-source apps from the marketplace run here in minutes.</p>
     <div class="btn-row"><a class="btn" href="/installs/{{.Install.ID}}/market">Browse the marketplace</a></div>
   </div>{{else}}<p class="hint">Not known right now.</p>{{end}}
-</section>
+</section>{{end}}
 {{end}}
+
+{{/* fitview is How it fits together on the Apps page (?view=fit): the picture with addresses, its key and the
+apps on their own in the main column; how it is laid out and the same in words in the rail. */}}
+{{define "fitview"}}<section class="fitview" id="fit" aria-labelledby="h-fit">
+<div class="v4cols">
+<div class="mainc">
+  <div class="sh"><h2 id="h-fit">How it fits together</h2></div>
+  <p class="sl">Every app in {{.Install.Name}}, left to right by flow. Anything you add to {{.Install.Name}} shows here.</p>
+  {{with .Fit}}{{if .Nodes}}{{template "fit" .}}
+  {{template "fitkey"}}{{else}}<p class="calm">No apps in {{$.Install.Name}} yet. Each app you add shows here, with the apps it uses.</p>{{end}}{{else}}<p class="calm">Not known right now.</p>{{end}}
+</div>
+<aside class="rail" aria-label="About this picture">
+  <section aria-labelledby="h-rule">
+    <div class="rh"><h2 id="h-rule">How it is laid out</h2></div>
+    <p class="rule">Column 1 holds the entry points: visitors, MCP clients{{if .Nav.BuildsCode}} and your repositories{{end}}. Each app sits in the column of its depth along "uses" links: apps that no other app uses come first, and each app used by another sits one column to its right.</p>
+  </section>
+  <section aria-labelledby="h-words">
+    <div class="rh"><h2 id="h-words">The same, in words</h2></div>
+    <p class="sl">For reading, and for screen readers.</p>
+    {{with .Fit}}{{template "fitwords" .}}{{else}}<p class="calm">Not known right now.</p>{{end}}
+  </section>
+</aside>
+</div>
+</section>{{end}}

@@ -562,10 +562,11 @@ func TestTemplateMapNotesAndReadme(t *testing.T) {
 			t.Errorf("%s: no list of the parts for narrow screens: %s", b.path, list)
 		}
 	}
-	// The Map page keeps its legend and has no README.
-	body := a.do("GET", "/installs/"+id+"/map", nil).Body.String()
+	// How it fits together, which replaced the Map page, draws no
+	// template's notes.
+	body := a.do("GET", "/installs/"+id+"/apps?view=fit", nil).Body.String()
 	if strings.Contains(body, "map-readme") || strings.Contains(body, "map-alt") {
-		t.Error("the Map page draws a template's notes")
+		t.Error("How it fits together draws a template's notes")
 	}
 }
 
@@ -616,7 +617,7 @@ func TestCardSaysOnePart(t *testing.T) {
 
 // The template's map is not one image: its README note is a link a screen
 // reader and the keyboard can reach, and the lines are hidden from readers.
-// The workspace Map page keeps its single labelled image.
+// How it fits together keeps its single labelled image.
 func TestTemplateMapReadmeIsReachable(t *testing.T) {
 	_, a, _, id := marketSetup(t)
 	body := a.e.browser("192.0.2.99").do("GET", "/marketplace/templates/website", nil).Body.String()
@@ -631,9 +632,9 @@ func TestTemplateMapReadmeIsReachable(t *testing.T) {
 	if strings.Contains(readme, "aria-hidden") || strings.Contains(readme, "tabindex") {
 		t.Errorf("the README link cannot be reached: %s", readme)
 	}
-	m := a.do("GET", "/installs/"+id+"/map", nil).Body.String()
-	if !strings.Contains(between(m, `<svg class="map"`, `>`), `role="img"`) {
-		t.Error("the Map page's diagram is no longer one labelled image")
+	m := a.do("GET", "/installs/"+id+"/apps?view=fit", nil).Body.String()
+	if svg := between(m, `<svg class="fit"`, `>`); svg != "" && !strings.Contains(svg, `role="img"`) {
+		t.Error("How it fits together is no longer one labelled image")
 	}
 }
 

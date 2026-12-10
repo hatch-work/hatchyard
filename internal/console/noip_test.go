@@ -51,7 +51,7 @@ const (
 func TestSiteAdminSeesNoIPBasedAddress(t *testing.T) {
 	_, b, _, id, running := noIPWorkspace(t)
 	base := "/installs/" + id
-	for _, p := range []string{base, base + "/keys", base + "/apps", base + "/apps/" + running, base + "/map", base + "/edit", "/workspaces"} {
+	for _, p := range []string{base, base + "/keys", base + "/apps", base + "/apps/" + running, base + "/apps?view=fit", base + "/edit", "/workspaces"} {
 		rec := b.do("GET", p, nil)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK {
@@ -97,16 +97,16 @@ func TestMemberGetsOnlyTheCalmLine(t *testing.T) {
 }
 
 var (
-	mapAppItem = regexp.MustCompile(`class="map-item map-item-app"`)
+	fitAppNode = regexp.MustCompile(`<(?:a|g) class="fn"[ >]`)
 	appsStat   = regexp.MustCompile(`<text class="donut-value"[^>]*>(\d+)</text>`)
 	appRowLink = regexp.MustCompile(`href="/installs/[0-9a-f]{32}/apps/[0-9a-f]{32}"><strong>`)
 )
 
 // Removed apps, and apps being removed, are gone from every customer view:
-// the workspace page's count and list, the apps list and the map all show
-// the same apps, and each app on the map reads Running, Setting up or
-// Needs your input, in words.
-func TestAppCountsMatchTheMap(t *testing.T) {
+// the workspace page's count and list, the apps list and How it fits
+// together all show the same apps, and each app in the picture reads
+// Running, Setting up or Needs your input, in words.
+func TestAppCountsMatchTheFitView(t *testing.T) {
 	_, b, _, id, _ := noIPWorkspace(t)
 	base := "/installs/" + id
 	page := b.do("GET", base, nil).Body.String()
@@ -114,19 +114,19 @@ func TestAppCountsMatchTheMap(t *testing.T) {
 	if m == nil {
 		t.Fatalf("the workspace page has no app count:\n%s", page)
 	}
-	mapBody := b.do("GET", base+"/map", nil).Body.String()
-	onMap := len(mapAppItem.FindAllString(mapBody, -1))
+	mapBody := b.do("GET", base+"/apps?view=fit", nil).Body.String()
+	onMap := len(fitAppNode.FindAllString(between(mapBody, `<svg class="fit"`, `</svg>`), -1))
 	listed := len(appRowLink.FindAllString(b.do("GET", base+"/apps", nil).Body.String(), -1))
 	if m[1] != "3" || onMap != 3 || listed != 3 {
-		t.Errorf("apps: counted %s, on the map %d, listed %d; want 3 each", m[1], onMap, listed)
+		t.Errorf("apps: counted %s, in the picture %d, listed %d; want 3 each", m[1], onMap, listed)
 	}
 	for _, want := range []string{"status · Running", "wiki · Setting up", "board · Setting up",
 		`<text class="map-state"`, ">Running</text>", ">Setting up</text>"} {
 		if !strings.Contains(mapBody, want) {
-			t.Errorf("the map lacks %q", want)
+			t.Errorf("the picture lacks %q", want)
 		}
 	}
-	if strings.Contains(mapBody, "Gateway · ") || strings.Contains(mapBody, ">online<") {
-		t.Error("the map shows a state for the gateway")
+	if strings.Contains(mapBody, "Gateway") || strings.Contains(mapBody, ">online<") {
+		t.Error("the picture shows the gateway")
 	}
 }

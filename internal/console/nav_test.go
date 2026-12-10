@@ -41,7 +41,7 @@ func hrefsIn(part string) []string {
 func TestStackPagesHaveNoTabs(t *testing.T) {
 	f := newAppTeam(t)
 	base := "/installs/" + f.adminIn
-	for _, p := range []string{base, base + "/apps", base + "/map", base + "/market", base + "/market/uptime-kuma",
+	for _, p := range []string{base, base + "/apps", base + "/apps?view=fit", base + "/market", base + "/market/uptime-kuma",
 		base + "/keys", base + "/scans", base + "/backups", base + "/calls", base + "/templates", base + "/apps/new?recipe=uptime-kuma",
 		base + "/edit"} {
 		rec := f.admin.do("GET", p, nil)
@@ -379,7 +379,7 @@ func TestCustomerPagesUseCustomerWords(t *testing.T) {
 	pages := []string{
 		"/workspaces", "/apps", "/connect", "/activity", "/builds", "/backups", "/credentials", "/account",
 		"/search?q=alpha", "/marketplace",
-		stack, stack + "/apps", app, app + "/domains", stack + "/map", stack + "/market", stack + "/keys",
+		stack, stack + "/apps", app, app + "/domains", stack + "/apps?view=fit", stack + "/market", stack + "/keys",
 		stack + "/calls", stack + "/scans", stack + "/backups", stack + "/apps/new?recipe=uptime-kuma",
 	}
 	for _, p := range pages {
