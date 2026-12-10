@@ -43,14 +43,17 @@ type donutSlice struct {
 
 // appHealth counts apps into the ring's parts, always in the same order,
 // as the customer sees them (shownState): running, setting up, and needing
-// their input. There is no failing part: a failure is ours to fix and
-// shows as setting up. Apps being removed or removed are left out.
+// their input, then stopped only when an app is: a member stopped it, so it
+// is neither a problem nor work in progress. There is no failing part: a
+// failure is ours to fix and shows as setting up. Apps being removed or
+// removed are left out.
 func appHealth(byState map[string]int) []donutSlice {
 	out := []donutSlice{
 		{Label: "Running", Class: "seg-run", Icon: "ok"},
 		{Label: "Setting up", Class: "seg-setup", Icon: "wait"},
 		{Label: "Needs your input", Class: "seg-input", Icon: "setup"},
 	}
+	stopped := donutSlice{Label: "Stopped", Class: "seg-off", Icon: "stopped"}
 	for state, n := range byState {
 		if appGone(state) {
 			continue
@@ -60,11 +63,24 @@ func appHealth(byState map[string]int) []donutSlice {
 			out[0].Count += n
 		case shownNeedsInput:
 			out[2].Count += n
+		case shownStopped:
+			stopped.Count += n
 		default:
 			out[1].Count += n
 		}
 	}
+	if stopped.Count > 0 {
+		out = append(out, stopped)
+	}
 	return out
+}
+
+// stoppedSlice is appHealth's Stopped part, with no apps when it has none.
+func stoppedSlice(segs []donutSlice) donutSlice {
+	if len(segs) > 3 {
+		return segs[3]
+	}
+	return donutSlice{Label: "Stopped", Class: "seg-off", Icon: "stopped"}
 }
 
 // barDay is one day of the build chart: how many builds passed and how

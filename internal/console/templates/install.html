@@ -25,7 +25,7 @@
           <span class="addr2 muted">{{.Address}}</span>
           {{with .Todo}}<span class="todo">{{.}}.</span>{{end}}
         </div></div></td>
-        <td><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span><span class="hint">{{.Line}}</span></td>
+        <td><span class="st st-{{stClass .State}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span><span class="hint">{{.Line}}</span></td>
         <td class="c-addr">{{if eq .State "running"}}{{if .Open}}<span class="mono addr">{{.Address}}</span>{{else}}<span class="muted addr">{{.Address}}</span>{{end}}{{else}}<span class="muted addr">{{.Address}}</span>{{end}}</td>
         <td>{{if eq .State "needs-input"}}{{if and .Href $.CanDeploy}}<a class="btn btn-sm btn-arrow" href="{{.Href}}#setup">Finish setup</a>{{end}}{{else if .Open}}<a class="lnk" href="{{.Open}}" rel="noreferrer" aria-label="Open {{.Name}}">Open</a>{{else if eq .State "setting-up"}}<span class="lnk" aria-disabled="true" title="Available when setup is done">Open<span class="sr-only"> {{.Name}}, available when setup is done</span></span>{{end}}</td>
       </tr>
@@ -91,7 +91,7 @@
     <div class="rh"><h2 id="h-health">App health</h2><a class="lnk" href="/installs/{{$.Install.ID}}/apps">All apps</a></div>
     <div data-live id="ws-health">
     {{if .AppsRead}}<div class="health">{{.Health}}{{if .AppTotal}}<ul class="sum" aria-label="Apps by state">
-      {{range .HealthRows}}<li><a href="{{.Href}}"><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span></span><span><b>{{.Count}}</b> {{.Word}}</span></a></li>
+      {{range .HealthRows}}<li><a href="{{.Href}}"><span class="st st-{{stClass .State}}"><span class="dot" aria-hidden="true"></span></span><span><b>{{.Count}}</b> {{.Word}}</span></a></li>
       {{end}}</ul>{{end}}</div>{{else}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>

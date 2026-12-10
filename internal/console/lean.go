@@ -22,12 +22,15 @@ import (
 //     went wrong that is ours to fix. Failures and their details go to
 //     the server log and to site admins, never to the customer.
 //   - needs-input: only they can go on, such as its first-run setup.
+//   - stopped: a member stopped it. They chose it, so it is neither a
+//     problem nor work in progress; Start brings it back.
 //
 // A removed app, which they removed, shows as removed.
 const (
 	shownRunning    = "running"
 	shownSettingUp  = "setting-up"
 	shownNeedsInput = "needs-input"
+	shownStopped    = "stopped"
 	shownRemoved    = "removed"
 )
 
@@ -42,6 +45,8 @@ func shownState(s string) string {
 		return shownRunning
 	case "needs-setup":
 		return shownNeedsInput
+	case "stopped":
+		return shownStopped
 	case "removed":
 		return shownRemoved
 	}
@@ -71,13 +76,15 @@ func shownApps(apps []gateway.App) []gateway.App {
 }
 
 // stateLabel is an app's state as the pages' labels show it: "Running",
-// "Setting up", "Needs your input" or "Removed".
+// "Setting up", "Needs your input", "Stopped" or "Removed".
 func stateLabel(state string) string {
 	switch shownState(state) {
 	case shownRunning:
 		return "Running"
 	case shownNeedsInput:
 		return "Needs your input"
+	case shownStopped:
+		return "Stopped"
 	case shownRemoved:
 		return "Removed"
 	case shownSettingUp:
@@ -96,6 +103,20 @@ func shownTone(state string) string {
 		return "warn"
 	}
 	return "neutral"
+}
+
+// stClass is the class of a shown state's dot (.st-<class>): run, input,
+// off (stopped or removed: the grey dot) or setup.
+func stClass(shown string) string {
+	switch shown {
+	case shownRunning:
+		return "run"
+	case shownNeedsInput:
+		return "input"
+	case shownStopped, shownRemoved:
+		return "off"
+	}
+	return "setup"
 }
 
 // requestLabel is an install request's state as a customer sees it: a

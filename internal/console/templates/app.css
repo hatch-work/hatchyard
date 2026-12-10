@@ -1197,6 +1197,8 @@ svg.map { display: block; max-width: 100%; height: auto; margin: 0 auto; font-fa
 .seg-run { --seg: var(--st-run); }
 .seg-setup { --seg: var(--st-setup); }
 .seg-input { --seg: var(--st-input); }
+/* Stopped: a member chose it, so the neutral grey of .st-off. */
+.seg-off { --seg: var(--muted-foreground); }
 .donut-bg { fill: none; stroke: var(--border); stroke-width: 14; }
 .chart-empty { color: var(--muted-foreground); margin: 0; padding: 1.5rem 0; }
 .donut-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; }
@@ -2279,6 +2281,7 @@ text.fit-ini { fill: var(--foreground); font-size: 11px; font-weight: 600; }
 .fd-run { fill: var(--st-run); }
 .fd-input { fill: var(--st-input); }
 .fd-setup { fill: var(--background); stroke: var(--st-setup); stroke-width: 1.5; }
+.fd-off { fill: var(--muted-foreground); opacity: 0.5; }
 svg.fit a.fn, svg.fit a.fn text { text-decoration: none; }
 svg.fit a.fn:hover .map-name, svg.fit a.fn:focus-visible .map-name { text-decoration: underline; text-underline-offset: 2px; }
 svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
@@ -2345,6 +2348,7 @@ svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px
 .tab .dot-running { background: var(--st-run); }
 .tab .dot-needs-input { background: var(--st-input); }
 .tab .dot-setting-up { border: 1.5px solid var(--st-setup); }
+.tab .dot-stopped { background: var(--muted-foreground); opacity: 0.5; }
 .sort { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; color: var(--muted-foreground); margin-bottom: 0.5rem; }
 .sort select { height: 2rem; border: 1px solid var(--input); border-radius: 7px; background: var(--background); color: var(--foreground); padding: 0 0.5rem; font-size: 0.8125rem; width: auto; }
 .apps .ww { font-size: 0.78rem; color: var(--muted-foreground); max-width: 15rem; }

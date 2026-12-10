@@ -121,6 +121,10 @@ func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
 			t.Todo += ": " + string(what)
 		}
 		t.Why = title + " asks for this on its own setup page. It stays private, with no address, until you do."
+	case shownStopped:
+		// A member stopped it: nothing reaches it until it is started.
+		t.Line = "Stopped by your team. Its data is kept."
+		t.Address = "None while it is stopped"
 	default:
 		t.Line = "Usually a few minutes. Nothing to do."
 		t.Address = "Address soon"
@@ -137,13 +141,15 @@ func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
 }
 
 // tileRank orders the states in Your apps: what waits on the customer
-// first, then what is on its way, then the rest.
+// first, then what is on its way, then what runs, then what is stopped.
 func tileRank(state string) int {
 	switch state {
 	case shownNeedsInput:
 		return 0
 	case shownSettingUp:
 		return 1
+	case shownStopped:
+		return 3
 	}
 	return 2
 }
@@ -334,7 +340,10 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		for _, h := range []struct {
 			state string
 			seg   donutSlice
-		}{{shownNeedsInput, segs[2]}, {shownSettingUp, segs[1]}, {shownRunning, segs[0]}} {
+		}{{shownNeedsInput, segs[2]}, {shownSettingUp, segs[1]}, {shownRunning, segs[0]}, {shownStopped, stoppedSlice(segs)}} {
+			if h.state == shownStopped && h.seg.Count == 0 {
+				continue
+			}
 			ws.HealthRows = append(ws.HealthRows, healthRow{State: h.state, Word: strings.ToLower(h.seg.Label), Count: h.seg.Count,
 				Href: base + "/apps?state=" + h.state})
 		}

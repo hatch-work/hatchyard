@@ -23,7 +23,7 @@ import (
 const appsQueryMax = 100
 
 // appsQuery is what the person asked the list for. State is "" (all),
-// "needs-input", "setting-up" or "running"; Sort is "input" (needs input
+// "needs-input", "setting-up", "running" or "stopped"; Sort is "input" (needs input
 // first, the default), "used" or "name".
 type appsQuery struct{ Q, State, Sort string }
 
@@ -33,7 +33,7 @@ type appsQuery struct{ Q, State, Sort string }
 func parseAppsQuery(v url.Values) appsQuery {
 	q := appsQuery{Sort: "input"}
 	switch s := v.Get("state"); s {
-	case shownNeedsInput, shownSettingUp, shownRunning:
+	case shownNeedsInput, shownSettingUp, shownRunning, shownStopped:
 		q.State = s
 	}
 	switch s := v.Get("sort"); s {
@@ -278,14 +278,18 @@ func (s *Server) appsListOf(in *Install, apps []gateway.App, q appsQuery, now ti
 	l := &appsList{Query: q, Total: len(rows), BuildsCode: buildsCode, Workspace: in.Name, Base: base, AddHref: "/installs/" + in.ID + "/market"}
 	// The tabs count what the search finds, whatever the state.
 	found := filterTiles(rows, appsQuery{Q: q.Q})
-	for _, t := range []struct{ state, word string }{{"", "All"}, {shownNeedsInput, "Needs your input"}, {shownSettingUp, "Setting up"}, {shownRunning, "Running"}} {
+	for _, t := range []struct{ state, word string }{{"", "All"}, {shownNeedsInput, "Needs your input"}, {shownSettingUp, "Setting up"}, {shownRunning, "Running"}, {shownStopped, "Stopped"}} {
 		n := len(filterTiles(found, appsQuery{State: t.state}))
+		if t.state == shownStopped && n == 0 && q.State != shownStopped {
+			// Stopped is a tab only while an app is stopped.
+			continue
+		}
 		tq := q
 		tq.State = t.state
 		l.Tabs = append(l.Tabs, stateTab{State: t.state, Word: t.word, Count: n, Href: tq.href(base), Current: q.State == t.state})
 	}
 	l.None = map[string]string{shownNeedsInput: "No apps need your input right now.", shownSettingUp: "No apps are setting up right now.",
-		shownRunning: "No apps are running right now."}[q.State]
+		shownRunning: "No apps are running right now.", shownStopped: "No apps are stopped right now."}[q.State]
 	cq := q
 	cq.Q = ""
 	l.Clear = cq.href(base)

@@ -30,7 +30,7 @@ without a script; console.js only submits the form for [data-autosubmit] fields.
       <span class="addr2 muted">{{.AddressHTML}}</span>
       {{if .Todo}}<span class="todo">{{.Todo}}. {{.Why}}</span>{{end}}
     </div></div></td>
-    <td><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{if ne .State "running"}}<span class="hint">{{.Line}}</span>{{end}}</td>
+    <td><span class="st st-{{stClass .State}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{if ne .State "running"}}<span class="hint">{{.Line}}</span>{{end}}</td>
     <td class="c-addr">{{if and (eq .State "running") .Open}}<span class="mono addr">{{.AddressHTML}}</span>{{else}}<span class="muted addr">{{.AddressHTML}}</span>{{end}}</td>
     <td class="ww c-ww">{{range .WorksWith}}<span>{{.}}</span>{{else}}<span class="muted">None</span>{{end}}</td>
     <td class="lu c-lu">{{.LastUsed}}</td>

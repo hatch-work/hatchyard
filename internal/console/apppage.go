@@ -537,8 +537,11 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 			v.Suggest = s.suggestOf(in, apps, a)
 		}
 	}
-	if t.State == shownSettingUp || t.State == shownNeedsInput {
+	switch t.State {
+	case shownSettingUp, shownNeedsInput:
 		v.ToolsWait = "MCP clients can call these once " + t.Name + " is running."
+	case shownStopped:
+		v.ToolsWait = "MCP clients can call these again once " + t.Name + " is started."
 	}
 	v.ToolsRead = toolsKnown
 	switch {

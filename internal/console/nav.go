@@ -333,7 +333,7 @@ func stylesheetURL() string {
 	return "/static/app.css"
 }
 
-var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "shownTone": shownTone, "templateLabel": templateLabel, "templateTone": templateTone, "requestLabel": requestLabel, "requestTone": requestTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
+var templateFuncs = template.FuncMap{"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "shownTone": shownTone, "stClass": stClass, "templateLabel": templateLabel, "templateTone": templateTone, "requestLabel": requestLabel, "requestTone": requestTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
 	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
 	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial, "sourceLabel": sourceLabel, "keysWord": keysWord,
 	"partCount": func(n int) string { return plainCount(n, "part", "parts") }}

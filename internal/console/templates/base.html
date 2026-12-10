@@ -186,7 +186,7 @@ the script again. */}}
     {{end}}{{end}}
 
 {{define "changes"}}{{if .}}<ol class="changes">
-  {{range .}}<li>{{template "avatar" .Member}}<div>{{if .AppHref}}<a href="{{.AppHref}}">{{.What}}</a>{{else}}<b>{{.What}}</b>{{end}}<small><time>{{.When}}</time>{{if .AppState}}<span class="st st-{{if eq .AppState "running"}}run{{else if eq .AppState "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.AppWord}}</span>{{end}}</small></div></li>
+  {{range .}}<li>{{template "avatar" .Member}}<div>{{if .AppHref}}<a href="{{.AppHref}}">{{.What}}</a>{{else}}<b>{{.What}}</b>{{end}}<small><time>{{.When}}</time>{{if .AppState}}<span class="st st-{{stClass .AppState}}"><span class="dot" aria-hidden="true"></span>{{.AppWord}}</span>{{end}}</small></div></li>
   {{end}}</ol>{{else}}<p class="calm">No changes yet. Adding, changing or removing an app is listed here.</p>{{end}}{{end}}
 
 {{/* avatar draws a person's avatar (avatar.go) as inline SVG: geometry in
@@ -234,6 +234,7 @@ its own head and has a freshness line (the app page), that line instead. */}}
 <symbol id="i-ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
 <symbol id="i-wait" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 <symbol id="i-setup" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
+<symbol id="i-stopped" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
 <symbol id="i-fail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
 <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4.2 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/></symbol>
 <symbol id="i-chevrons" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>

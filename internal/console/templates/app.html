@@ -22,7 +22,7 @@ a member types into are outside them. */}}
   <header class="aphead" data-live id="ap-head">
     <div class="name">{{if $v.Tile.Mark}}<img class="mk" src="{{$v.Tile.Mark}}" alt="" width="28" height="28">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<h1>{{.Name}}</h1></div>
     {{with $v.About}}<p class="about">{{.}}</p>{{end}}
-    <div class="stl"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else if eq $v.Tile.State "removed"}}off{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><span class="hint">{{$v.Tile.Line}}</span></div>
+    <div class="stl"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><span class="hint">{{$v.Tile.Line}}</span></div>
     {{if eq $v.Tile.State "needs-input"}}<div class="need"><b>{{$v.Tile.Todo}}.</b><p>{{$v.Tile.Why}}</p></div>{{end}}
     {{if $v.OpenURL}}<div class="go"><a class="btn btn-arrow" href="{{$v.OpenURL}}"{{if ne $v.OpenURL "#setup"}} rel="noreferrer"{{end}}>{{$v.OpenLabel}}</a></div>{{else if $v.OpenWait}}<div class="go"><span class="btn" aria-disabled="true" title="Available when setup is done">{{$v.OpenLabel}}<span class="sr-only">, available when setup is done</span></span></div>{{end}}
     {{with $v.LastBuild}}<p class="build"><span>Last build</span><span class="st st-{{if eq .Outcome "Passed"}}run{{else if eq .Outcome "Building now"}}setup{{else}}input{{end}}"><span class="dot" aria-hidden="true"></span>{{.Outcome}}</span>{{with .Commit}}<code>{{.}}</code>{{end}}<span>{{with .When}}{{.}} · {{end}}from {{.Repo}}</span><a class="lnk" href="{{.Href}}">See all builds</a></p>{{end}}
@@ -66,7 +66,7 @@ a member types into are outside them. */}}
     <header><h2 id="h-ww">Works with</h2><a class="lnk" href="{{$v.Base}}/apps?view=fit#fit">How it fits together</a></header>
     <div data-live id="ap-works">
     {{if $v.Works}}<ul class="list">
-      {{range $v.Works}}<li>{{if .Href}}<a class="node" href="{{.Href}}">{{else}}<span class="node">{{end}}<b>{{.Name}}</b><span class="st st-{{if eq .State "running"}}run{{else if eq .State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{if .Href}}</a>{{else}}</span>{{end}}<div class="tx">{{.Sentence}}<small>{{.Uses}}</small></div></li>
+      {{range $v.Works}}<li>{{if .Href}}<a class="node" href="{{.Href}}">{{else}}<span class="node">{{end}}<b>{{.Name}}</b><span class="st st-{{stClass .State}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{if .Href}}</a>{{else}}</span>{{end}}<div class="tx">{{.Sentence}}<small>{{.Uses}}</small></div></li>
       {{end}}</ul>{{else if $v.WorksRead}}<ul class="list"><li><div class="tx">{{.Name}} doesn't work with another app in {{$v.Workspace}} yet.{{with $v.Suggest}}<small>{{.Title}} works with it: add it from the marketplace and the link shows here.</small>{{end}}</div>{{with $v.Suggest}}<a class="btn btn-secondary btn-sm btn-arrow" href="{{.Href}}">Add {{.Title}}</a>{{end}}</li></ul>{{else}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>
@@ -178,7 +178,7 @@ a member types into are outside them. */}}
   </section>
   <section aria-labelledby="h-state">
     <div class="rh"><h2 id="h-state">State</h2></div>
-    <div data-live id="ap-state"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else if eq $v.Tile.State "removed"}}off{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
+    <div data-live id="ap-state"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
   </section>
   {{$tech := and $.Account $.Account.Admin .SizeNote}}{{if or $v.ShowSize $tech}}<section aria-labelledby="h-size">
     <div class="rh"><h2 id="h-size">Size</h2></div>

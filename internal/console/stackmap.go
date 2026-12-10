@@ -273,6 +273,8 @@ func appMapState(a mapAppIn) (string, string) {
 		return stateLabel("running"), "ok"
 	case shownNeedsInput:
 		return stateLabel("needs-setup"), "warn"
+	case shownStopped:
+		return stateLabel("stopped"), "neutral"
 	}
 	return stateLabel("installing"), "warn"
 }

@@ -702,7 +702,8 @@ func (n fitNode) WordX() int { return n.X + fitWordX }
 func (n fitNode) WordY() int { return n.Y + fitWordY }
 func (n fitNode) AddrY() int { return n.Y + fitAddrY }
 
-// Tone is the state dot's class: run, setup or input; "" for an entry.
+// Tone is the state dot's class: run, setup, input or off (stopped); ""
+// for an entry.
 func (n fitNode) Tone() string {
 	switch n.State {
 	case shownRunning:
@@ -711,6 +712,8 @@ func (n fitNode) Tone() string {
 		return "input"
 	case shownSettingUp:
 		return "setup"
+	case shownStopped:
+		return "off"
 	}
 	return ""
 }
