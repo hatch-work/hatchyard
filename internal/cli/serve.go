@@ -66,6 +66,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	problemAfter := fs.Duration("problem-after", 0, "how long a problem must last before the health check sends it to Sentry, such as 15m (or HATCHYARD_PROBLEM_AFTER; default 15m)")
 	maxApps := fs.Int("max-apps", 0, fmt.Sprintf("the most apps the workspace holds, a ceiling only against runaway installs (or HATCHYARD_MAX_APPS; default %d)", gateway.DefaultMaxApps))
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
+	visible := fs.Int("visible-days", 0, "days of audit log to show, at most the days kept (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
 	maxSize := fs.String("max-size", "", "the biggest size an app may be given: small, medium or large (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
@@ -105,6 +106,15 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *retain == 0 {
 		*retain = policy.Audit.RetainDays
 	}
+	if *visible == 0 {
+		// Not set in the policy either: every day kept is shown.
+		*visible = policy.Audit.VisibleDays
+	}
+	if *visible != 0 {
+		if err := config.ValidateVisibleDays(*visible, *retain); err != nil {
+			return fail(io, fmt.Errorf("--visible-days %v", err))
+		}
+	}
 	if *perMinute == 0 {
 		*perMinute = policy.Limits.CallsPerMinute
 	}
@@ -136,7 +146,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
 		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {

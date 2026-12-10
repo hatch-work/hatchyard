@@ -146,32 +146,99 @@ outcome after: a call that cannot be recorded is not made. A row holds:
 | `error` | why it failed, with tokens removed, at most 500 characters |
 | `trace_id` | matches the gateway's own log lines for the request |
 
-`hatchyard logs` shows them. Rows are kept 90 days, then deleted (checked every
-hour). Change that with `audit.retain_days` in `policy.yaml` or
-`hatchyard serve --retain-days`. On a server installed with `hatchyard up`,
-set it with `hatchyard up --retain-days 7` at install time, or later with
-`hatchyard upgrade --retain-days 7`: that saves it in `policy.yaml` and
-restarts the gateway, which then deletes the older rows. When the new number is
-lower, upgrade says so: "Tool call records older than 7 days will be deleted."
+`hatchyard logs` shows them. Two settings in `policy.yaml` decide how long:
 
-A console changes it remotely with a policy request in the install queue
-(operator key; the gateway client's `QueueRetainDays`, or `QueuePolicy` to
-change the biggest app size in the same request):
+- `audit.retain_days` (default 90) is how many days the gateway keeps rows in
+  its database. Each hour, the days that are wholly older than that are moved
+  to the call archive (below) and deleted from the database.
+- `audit.visible_days` (1 to `retain_days`; not set means the same as
+  `retain_days`) is how many of those days the gateway shows. Every read
+  through the gateway stops there: `GET /api/calls`, the activity API below
+  (the list, the numbers for a range, and the daily counts with `days`), and
+  `hatchyard logs` and `hatchyard status`. Asking for older rows gives none,
+  not an error. The older rows are still kept, up to `retain_days`.
+
+A hosted plan can use both, keeping 90 days on every server and showing the
+customer fewer. A server you run yourself shows everything it keeps unless you
+set `visible_days`.
+
+Set them with `hatchyard serve --retain-days` and `--visible-days`. On a server
+installed with `hatchyard up`, set them with `hatchyard up --retain-days 90
+--visible-days 7` at install time, or later with `hatchyard upgrade
+--retain-days 90 --visible-days 7`: that saves them in `policy.yaml` and
+restarts the gateway. `visible_days` can never be more than `retain_days`;
+when a change would make it so, upgrade refuses it and says which number to
+change (give both in the same command to lower both). When `retain_days` goes
+down, upgrade says so: "Tool call records older than 7 days will be moved to
+the call archive, as usage metadata only, and deleted from the database."
+
+A console changes them remotely with a policy request in the install queue
+(operator key; the gateway client's `QueueRetainDays`, `QueueVisibleDays`, or
+`QueuePolicySettings` for any of the settings at once):
 
 ```json
-{ "kind": "policy", "action": "set", "set": { "retain_days": "7" }, "requested_by": "console:billing" }
+{ "kind": "policy", "action": "set", "set": { "retain_days": "90", "visible_days": "7" }, "requested_by": "console:billing" }
 ```
 
-`retain_days` is text holding a whole number from 1 to 3650. The only other
-setting the request may hold is `max_size`, the biggest size an app may have
-(see [App sizes](install.md#app-sizes)); nothing else may be in it. The installer agent does what
-`hatchyard upgrade --retain-days` does, keeping the gateway's image: it saves
-the number in `policy.yaml` and restarts the gateway. The request stays
-`running` while the gateway restarts, and is `done` once it answers again,
-with a message such as "Tool call records are now kept 7 days; records older
-than 7 days will be deleted." When the number is already the one asked for,
-nothing restarts and the message is "Already 7 days; nothing changed." The
-activity API's `retain_days` shows the new number from then on.
+`retain_days` and `visible_days` are text holding a whole number from 1 to
+3650, and `visible_days` must not be more than the days kept once the request
+is done (the `retain_days` in the request, or the server's own). The only
+other setting the request may hold is `max_size`, the biggest size an app may
+have (see [App sizes](install.md#app-sizes)); nothing else may be in it. The
+installer agent does what `hatchyard upgrade` does with the same flags,
+keeping the gateway's image: it saves the numbers in `policy.yaml`, all
+together, and restarts the gateway. The request stays `running` while the
+gateway restarts, and is `done` once it answers again, with a message such as
+"Tool call records are now shown for 7 days; older ones are kept but not
+shown." When the numbers are already the ones asked for, nothing restarts and
+the message is "Already 7 days shown; nothing changed." `GET /api/install`
+says the numbers in effect, as `retain_days` and `visible_days` (next to
+`max_size`); the gateway client reads them with `Install`.
+
+### The call archive
+
+Rows older than `retain_days` are not simply deleted. Before the gateway
+deletes a day's rows, it writes what they say about usage to a compressed file,
+one per UTC day, so how the apps are used can be studied later:
+
+```
+/var/lib/hatchyard/archive/calls/2026/12/calls-2026-12-01.jsonl.gz
+```
+
+That folder is on the gateway's data volume (`hatchyard-data`, the same volume
+as its database). Each file is gzip-compressed JSON, one record per line:
+
+```json
+{"id":4711,"at":"2026-12-01T09:00:00Z","tool":"gitea.repo_get","bundle":"gitea","key_kind":"member","key_hash":"9f2c…","outcome":"error","status":"upstream_error","upstream_status":502,"duration_ms":40,"request_bytes":31,"response_bytes":120}
+```
+
+| Field | What it is |
+|---|---|
+| `id`, `at` | the record's id and time |
+| `tool`, `bundle` | the tool and its building block |
+| `key_kind` | the kind of key: `member`, `operator`, `observer`, `agent`, `tool`, `setup`, `none` (refused before it had a key) or `unknown` |
+| `key_hash` | HMAC-SHA256 of the key's name, with a secret derived from the gateway's master key: the same key gives the same hash on one server, and the name cannot be read back |
+| `outcome`, `status` | `ok`, `error`, `refused` or `running`, and the exact status word, such as `upstream_timeout` or `rate_limited` |
+| `upstream_status` | the HTTP status the tool's own API failed with, when it failed |
+| `duration_ms` | how long the tool took |
+| `request_bytes`, `response_bytes` | how big the arguments and the answer were (0 for calls recorded before they were counted) |
+
+Nothing else is kept: no arguments, no answers, no error text, no trace ids,
+no addresses and no key names. The daily counts are kept as before.
+
+A day is archived once it is wholly older than `retain_days`. Its file is
+written in full and synced before any row is deleted, so a gateway that stops
+part way loses nothing; the next run finishes the day, and a record already in
+the file is never written twice. The gateway never deletes the archive. When
+the folder holds more than 1 GiB, the operators' health problems
+(`GET /api/health/problems`) show an `archive_size` problem; copy the files you
+want to keep to other storage and delete them there, or give the volume more
+room. If a day cannot be archived (a full disk, say), its rows stay in the
+database and an `archive_failed` problem says why.
+
+The server's backups copy the gateway's database and master key, not the
+whole volume, so the archive is not in them; copy it yourself if you need it
+kept elsewhere.
 
 ### The activity API
 
@@ -203,7 +270,9 @@ and for each tool on each day (UTC). The range defaults to the last 7 days and
 covers at most 366. Each set of numbers has `calls`, `ok`, `errors`, `denied`,
 `running`, `error_rate` (errors over the calls that reached the tool) and
 `p50_ms` and `p95_ms` (the median and 95th percentile duration of those calls).
-`retain_days` says how far back rows go.
+`retain_days` says how far back the numbers can reach: the days the gateway
+shows (`audit.visible_days`, the same as `audit.retain_days` unless set lower).
+Rows older than that are left out, whatever `since` asks for.
 
 ```json
 { "install_id": "…", "since": "…", "until": "…", "retain_days": 90,
@@ -220,8 +289,9 @@ Two more parameters are for the numbers only:
 - `days`, 1 to 30, reads the last that many UTC days, today included, from
   the gateway's daily counts instead of the rows, and answers `"daily": true`.
   Each hour the gateway counts every finished day (15 minutes after it ends)
-  per key and tool, and keeps those counts 30 days, whatever `retain_days`
-  is; the rows themselves are kept as long as before. The daily counts have
+  per key and tool, and keeps those counts 30 days; the rows themselves are
+  kept as long as before. Days older than the days shown are left out, and
+  the day the limit falls in is counted from its rows after it. The daily counts have
   no durations, so `p50_ms` and `p95_ms` are 0. `days` cannot be combined
   with `since`, `until` or `result`.
 

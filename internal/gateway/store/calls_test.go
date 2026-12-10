@@ -18,7 +18,7 @@ func TestCallsKeepBundleUpstreamStatusAndTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateCall(id, model.StatusUpstreamError, "status 404", 31, 404); err != nil {
+	if err := s.UpdateCall(id, model.StatusUpstreamError, "status 404", 31, 404, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.InsertCall(model.Call{KeyName: "", Tool: "/mcp", Status: model.StatusUnauthenticated}); err != nil {

@@ -182,7 +182,7 @@ func TestPolicyRequestAcrossGatewayRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := "Tool call records are now kept 7 days; records older than 7 days will be deleted."
+	msg := "Tool call records are now kept 7 days; records older than 7 days will be moved to the call archive, as usage metadata only."
 	done, err := g2.ReportInstall(ctx, "ops", r.ID, InstallUpdate{State: "done", Message: msg})
 	if err != nil || done.State != "done" || done.Message != msg {
 		t.Fatalf("report after restart: %+v, %v", done, err)
@@ -224,7 +224,7 @@ func TestQueuePolicyRequestMaxSize(t *testing.T) {
 	rows := installRows(t, h)
 	found := false
 	for _, r := range rows {
-		found = found || strings.Contains(r.ArgsSummary, `"retain_days":"7","max_size":"medium"`)
+		found = found || strings.Contains(r.ArgsSummary, `"retain_days":"7","visible_days":"","max_size":"medium"`)
 	}
 	if !found {
 		t.Fatalf("audit rows %+v", rows)

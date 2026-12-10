@@ -325,4 +325,11 @@ CREATE TABLE call_days_done (
 -- stopped app; only a start through the API does.
 ALTER TABLE apps ADD COLUMN stopped_json TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- How big each tool call's arguments and answer were, in bytes, for the
+-- call archive (gateway/archive.go). 0 for rows from before, and for
+-- calls with no arguments or answer.
+ALTER TABLE calls ADD COLUMN request_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calls ADD COLUMN response_bytes INTEGER NOT NULL DEFAULT 0;
+`,
 }

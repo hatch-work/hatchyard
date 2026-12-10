@@ -552,9 +552,10 @@ the gateway client's `QueueMaxSize`, or `QueuePolicy` for both settings):
 { "kind": "policy", "action": "set", "set": { "max_size": "small" }, "requested_by": "console:billing" }
 ```
 
-`set` may hold `max_size` (small, medium or large), `retain_days`, or both,
+`set` may hold `max_size` (small, medium or large), `retain_days`,
+`visible_days` (see [Connect your AI](connect-your-ai.md)), or any of them,
 and nothing else. The gateway tells the console the current biggest size in
-`GET /api/install`, as `max_size`.
+`GET /api/install`, as `max_size`, next to `retain_days` and `visible_days`.
 
 For your own tracking, an operator key reads what one app is given and uses:
 
@@ -877,7 +878,13 @@ run the same command again. It will not make a second operator key.
 
 - `/etc/hatchyard/hatchyard.yaml`: what you installed (domain, tools, versions).
 - `/etc/hatchyard/policy.yaml`: the policy for scans (whether findings block or
-  warn), how long tool call records are kept, and the biggest app size.
+  warn), how long tool call records are kept and shown, and the biggest app
+  size.
+- The gateway's data volume (`hatchyard-data`, mounted at `/var/lib/hatchyard`
+  in the gateway): its database, and the call archive in `archive/calls`,
+  tool call records older than `audit.retain_days` as usage metadata only
+  (see [The call archive](connect-your-ai.md#the-call-archive)). Backups copy
+  the database, not the archive.
 - `/etc/hatchyard/operator.key`: your operator key. Root only.
 - The DNS token file, only with [wildcard certificates](#wildcard-certificates-dns-01):
   wherever you put it, such as `/etc/hatchyard/dns-token`. Root only.
@@ -914,7 +921,7 @@ under the same lock as your own hatchyard commands. Each request has a kind:
 | `recipe` | `add`, `upgrade`, `publish`, `remove` | deploys, upgrades, publishes or removes an app |
 | `template` | `add`, `remove` | prepares or removes a template install's namespace and parts |
 | `backup` | `now`, `restore` | backs up now, or puts a snapshot back |
-| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "7"}`, 1 to 3650), the biggest size an app may have (`set: {max_size: "small"}`), or both, as `hatchyard upgrade --retain-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md) |
+| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "90"}`, 1 to 3650) and shows (`visible_days`, 1 to the days kept), the biggest size an app may have (`set: {max_size: "small"}`), or any of them together, as `hatchyard upgrade --retain-days`, `--visible-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md) |
 
 To run a console yourself, see [The Hatchyard console](console.md).
 

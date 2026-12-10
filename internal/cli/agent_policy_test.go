@@ -56,7 +56,7 @@ func TestAgentPolicyLowersRetainDays(t *testing.T) {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
 	finals := h.q.finalUpdates()
-	want := "Tool call records are now kept 7 days; records older than 7 days will be deleted."
+	want := "Tool call records are now kept 7 days; records older than 7 days will be moved to the call archive, as usage metadata only."
 	if len(finals) != 1 || finals[0].id != "p1" || finals[0].State != "done" || finals[0].Message != want {
 		t.Fatalf("finals %+v", finals)
 	}
@@ -273,7 +273,7 @@ func TestAgentPolicySetsMaxSize(t *testing.T) {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
 	finals := h.q.finalUpdates()
-	want := "Tool call records are now kept 7 days; records older than 7 days will be deleted. Apps may now be up to size small; apps already bigger keep running at their size."
+	want := "Tool call records are now kept 7 days; records older than 7 days will be moved to the call archive, as usage metadata only. Apps may now be up to size small; apps already bigger keep running at their size."
 	if len(finals) != 1 || finals[0].State != "done" || finals[0].Message != want {
 		t.Fatalf("finals %+v", finals)
 	}

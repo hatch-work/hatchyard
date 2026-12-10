@@ -31,7 +31,8 @@ func runUpgrade(args []string, io IO) int {
 	rotate := fs.Bool("rotate", false, "issue the tool's tokens again and re-apply every installed tool that uses them")
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	listen := fs.String("listen", "", "IP mode only: local opens the ports on 127.0.0.1 only; public opens them on the server's IP address, without TLS")
-	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d; saved as audit.retain_days in policy.yaml. Lowering it deletes older records", config.MaxRetainDays))
+	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d; saved as audit.retain_days in policy.yaml. Older records are moved to the call archive, as usage metadata only", config.MaxRetainDays))
+	visible := fs.Int("visible-days", 0, "days of MCP tool call records the gateway shows, 1 to the days kept; saved as audit.visible_days in policy.yaml. Older records are kept but not shown")
 	maxSize := fs.String("max-size", "", "the biggest size an app may be given on this server: small, medium or large; saved as apps.max_size in policy.yaml. Apps already bigger keep running")
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
@@ -60,6 +61,22 @@ func runUpgrade(args []string, io IO) int {
 	} else {
 		*retain = 0
 	}
+	visibleSet := flagGiven(fs, "visible-days")
+	if visibleSet && len(pos) != 0 {
+		return fail2(io, "--visible-days is for the gateway: run hatchyard upgrade --visible-days <days> without a tool name")
+	}
+	if visibleSet {
+		if err := config.ValidateRetainDays(*visible); err != nil {
+			return fail2(io, "--visible-days "+err.Error())
+		}
+		if retainSet {
+			if err := config.ValidateVisibleDays(*visible, *retain); err != nil {
+				return fail2(io, "--visible-days "+err.Error())
+			}
+		}
+	} else {
+		*visible = 0
+	}
 	maxSizeSet := flagGiven(fs, "max-size")
 	if maxSizeSet && len(pos) != 0 {
 		return fail2(io, "--max-size is for the gateway: run hatchyard upgrade --max-size small|medium|large without a tool name")
@@ -76,7 +93,7 @@ func runUpgrade(args []string, io IO) int {
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, policyChange{RetainDays: *retain, MaxSize: *maxSize})
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize})
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -346,9 +363,9 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	if err != nil {
 		return fail2(io, err.Error())
 	}
-	// --retain-days and --max-size: the new policy, saved below once the
-	// lock is held. oldRetain is what the gateway keeps now.
-	oldRetain, oldMax := env.policy.Audit.RetainDays, env.policy.MaxSize()
+	// --retain-days, --visible-days and --max-size: the new policy, saved
+	// below once the lock is held. oldRetain is what the gateway keeps now.
+	oldRetain, oldVisible, oldMax := env.policy.Audit.RetainDays, env.policy.VisibleDays(), env.policy.MaxSize()
 	policy, newPolicy, err := gatewayPolicy(env, change)
 	if err != nil {
 		return fail(io, err)
@@ -403,8 +420,11 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		if retain := change.RetainDays; retain > 0 && retain != oldRetain {
 			log(fmt.Sprintf("Tool call records are kept %d days (audit.retain_days in %s).", retain, filepath.Join(env.dir, policyFile)))
 			if retain < oldRetain {
-				fmt.Fprintf(io.Stdout, "Tool call records older than %d days will be deleted.\n", retain)
+				fmt.Fprintf(io.Stdout, "Tool call records older than %d days will be moved to the call archive, as usage metadata only, and deleted from the database.\n", retain)
 			}
+		}
+		if days := change.VisibleDays; days > 0 && days != oldVisible {
+			log(fmt.Sprintf("Tool call records are shown for %d days (audit.visible_days in %s); older ones are kept but not shown.", days, filepath.Join(env.dir, policyFile)))
 		}
 		if size := change.MaxSize; size != "" && size != oldMax {
 			log(fmt.Sprintf("Apps may be up to size %s (apps.max_size in %s).", size, filepath.Join(env.dir, policyFile)))
@@ -504,8 +524,9 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 // policyChange is what a run changes in policy.yaml: audit.retain_days
 // when RetainDays is above 0, apps.max_size when MaxSize is set.
 type policyChange struct {
-	RetainDays int
-	MaxSize    string
+	RetainDays  int
+	VisibleDays int
+	MaxSize     string
 }
 
 // gatewayPolicy is the policy the gateway gets: policy.yaml as it is, or
@@ -522,21 +543,39 @@ func gatewayPolicy(env *installEnv, change policyChange) (policy []byte, changed
 	if err != nil {
 		return nil, false, fmt.Errorf("could not read %s. Run this as the user who ran hatchyard up (or with sudo).", path)
 	}
+	// Only the values that differ from the saved ones are written, all
+	// together, so retain_days and visible_days may go down (or up) in
+	// one change. A saved max_size of large and none at all mean the same.
+	var c config.PolicyChange
 	if change.RetainDays > 0 && change.RetainDays != env.policy.Audit.RetainDays {
-		if policy, err = config.WithRetainDays(policy, change.RetainDays); err != nil {
-			return nil, false, fmt.Errorf("%s Fix %s, then run again.", sentence(err), path)
-		}
-		changed = true
+		c.RetainDays = change.RetainDays
 	}
-	// A saved max_size of large and none at all mean the same; only a
-	// different one is written.
+	if change.VisibleDays > 0 && change.VisibleDays != env.policy.Audit.VisibleDays {
+		c.VisibleDays = change.VisibleDays
+	}
 	if change.MaxSize != "" && change.MaxSize != env.policy.MaxSize() {
-		if policy, err = config.WithMaxSize(policy, change.MaxSize); err != nil {
-			return nil, false, fmt.Errorf("%s Fix %s, then run again.", sentence(err), path)
-		}
-		changed = true
+		c.MaxSize = change.MaxSize
 	}
-	return policy, changed, nil
+	if c == (config.PolicyChange{}) {
+		return policy, false, nil
+	}
+	// Records cannot be shown longer than they are kept: say which
+	// setting to change, rather than that the file is wrong. visible_days
+	// not set at all follows retain_days.
+	retain, visible := env.policy.Audit.RetainDays, env.policy.Audit.VisibleDays
+	if c.RetainDays > 0 {
+		retain = c.RetainDays
+	}
+	if c.VisibleDays > 0 {
+		visible = c.VisibleDays
+	}
+	if visible > retain {
+		return nil, false, fmt.Errorf("Tool call records would be shown for %d days but kept only %d. Set the days shown (visible days) to %d or fewer in the same change, or keep more days. Nothing was changed.", visible, retain, retain)
+	}
+	if policy, err = config.WithChange(policy, c); err != nil {
+		return nil, false, fmt.Errorf("%s Fix %s, then run again.", sentence(err), path)
+	}
+	return policy, true, nil
 }
 
 // gatewayOpts is the gateway's settings from the saved install, with the

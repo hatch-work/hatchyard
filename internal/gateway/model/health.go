@@ -16,6 +16,12 @@ const (
 	// than 80% of its max_connections (it clears under 70%).
 	ProblemDataConnections = "data_connections"
 	ProblemBuildPlatform   = "build_platform"
+	// ProblemArchiveSize is the tool call archive (gateway/archive.go)
+	// holding more than 1 GiB; the gateway never deletes it.
+	ProblemArchiveSize = "archive_size"
+	// ProblemArchiveFailed is old tool call records that could not be
+	// written to the archive, so they stay in the database.
+	ProblemArchiveFailed = "archive_failed"
 )
 
 // Problem is one lasting problem the gateway found on its server, for the

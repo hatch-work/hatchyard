@@ -57,6 +57,10 @@ func (g *Gateway) CallStats(ctx context.Context, f CallFilter) (CallStats, error
 	if err != nil {
 		return CallStats{}, err
 	}
+	// The answer covers the range asked for; rows older than VisibleDays
+	// are left out of it.
+	asked := f.Since
+	g.limitVisible(&f)
 	a := newStatsAgg(f.GroupByKey, true)
 	err = g.store.EachCall(f, func(at time.Time, key, tool, bundle string, status Status, ms int64) {
 		a.addCall(at.UTC().Format(time.DateOnly), key, tool, bundle, status, ms)
@@ -65,7 +69,7 @@ func (g *Gateway) CallStats(ctx context.Context, f CallFilter) (CallStats, error
 		return CallStats{}, err
 	}
 	out := a.stats(kinds)
-	out.InstallID, out.Since, out.Until, out.RetainDays = g.installID, f.Since.UTC(), f.Until.UTC(), g.RetainDays()
+	out.InstallID, out.Since, out.Until, out.RetainDays = g.installID, asked.UTC(), f.Until.UTC(), g.VisibleDays()
 	return out, nil
 }
 
@@ -94,15 +98,25 @@ func (g *Gateway) dailyStats(ctx context.Context, f CallFilter) (CallStats, erro
 		return CallStats{}, err
 	}
 	a := newStatsAgg(f.GroupByKey, false)
+	// Nothing older than VisibleDays: a day that ended before it is left
+	// out, and the day it falls in is counted from the rows after it.
+	visible := g.visibleFrom()
 	var fromRollup []string
 	for d := first; !d.After(today); d = d.AddDate(0, 0, 1) {
 		day := d.Format(time.DateOnly)
-		if rolled[day] {
+		next := d.AddDate(0, 0, 1)
+		if !next.After(visible) {
+			continue
+		}
+		if rolled[day] && !d.Before(visible) {
 			fromRollup = append(fromRollup, day)
 			continue
 		}
 		raw := f
-		raw.Since, raw.Until, raw.Limit, raw.Before = d, d.AddDate(0, 0, 1), 0, ""
+		raw.Since, raw.Until, raw.Limit, raw.Before = d, next, 0, ""
+		if d.Before(visible) {
+			raw.Since = visible
+		}
 		if err := g.store.EachCall(raw, func(_ time.Time, key, tool, bundle string, status Status, ms int64) {
 			a.addCall(day, key, tool, bundle, status, ms)
 		}); err != nil {
@@ -113,7 +127,7 @@ func (g *Gateway) dailyStats(ctx context.Context, f CallFilter) (CallStats, erro
 		return CallStats{}, err
 	}
 	out := a.stats(kinds)
-	out.InstallID, out.Since, out.Until, out.RetainDays, out.Daily = g.installID, first, now, g.RetainDays(), true
+	out.InstallID, out.Since, out.Until, out.RetainDays, out.Daily = g.installID, first, now, g.VisibleDays(), true
 	return out, nil
 }
 

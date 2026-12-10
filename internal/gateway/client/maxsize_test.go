@@ -92,3 +92,40 @@ func TestClientAppResources(t *testing.T) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 }
+
+// QueueVisibleDays and QueuePolicySettings send only the settings given;
+// Install reads the days kept and shown.
+func TestClientQueueVisibleDays(t *testing.T) {
+	var got []gateway.InstallInput
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/api/install" {
+			fmt.Fprint(w, `{"id":"abc","max_size":"medium","retain_days":90,"visible_days":7}`)
+			return
+		}
+		var in gateway.InstallInput
+		if r.Method != "POST" || r.URL.Path != "/api/installs" || json.NewDecoder(r.Body).Decode(&in) != nil {
+			http.Error(w, `{"error":"wrong request"}`, http.StatusBadRequest)
+			return
+		}
+		got = append(got, in)
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(gateway.InstallRequest{ID: "r1", Kind: "policy", Set: in.Set})
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "op")
+	ctx := context.Background()
+	if _, err := c.QueueVisibleDays(ctx, 7, "console:billing"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.QueuePolicySettings(ctx, client.PolicySettings{RetainDays: 90, VisibleDays: 90, MaxSize: "large"}, "console:billing"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || len(got[0].Set) != 1 || got[0].Set[gateway.PolicyVisibleDays] != "7" ||
+		len(got[1].Set) != 3 || got[1].Set[gateway.PolicyRetainDays] != "90" || got[1].Set[gateway.PolicyVisibleDays] != "90" || got[1].Set[gateway.PolicyMaxSize] != "large" {
+		t.Fatalf("sent %+v", got)
+	}
+	info, err := c.Install(ctx)
+	if err != nil || info.ID != "abc" || info.RetainDays != 90 || info.VisibleDays != 7 || info.MaxSize != "medium" {
+		t.Fatalf("%+v, %v", info, err)
+	}
+}

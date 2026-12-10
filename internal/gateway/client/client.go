@@ -385,16 +385,58 @@ func (c *Client) QueueMaxSize(ctx context.Context, size, requestedBy string) (ga
 
 // QueuePolicy queues one {kind: policy} request for both settings: days
 // above 0 sets audit.retain_days, a size sets apps.max_size. At least one
-// must be given.
+// must be given. QueuePolicySettings also sets audit.visible_days.
 func (c *Client) QueuePolicy(ctx context.Context, days int, size, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueuePolicySettings(ctx, PolicySettings{RetainDays: days, MaxSize: size}, requestedBy)
+}
+
+// QueueVisibleDays queues a {kind: policy} request: the installer agent
+// sets audit.visible_days in the stack's policy.yaml to days, how many
+// days of tool call records the gateway shows (1 to the days it keeps),
+// and restarts the gateway with it. Older records are still kept, up to
+// audit.retain_days, but never shown. A second open policy request is
+// ErrConflict.
+func (c *Client) QueueVisibleDays(ctx context.Context, days int, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueuePolicySettings(ctx, PolicySettings{VisibleDays: days}, requestedBy)
+}
+
+// PolicySettings are the settings of one {kind: policy} request. A zero
+// field is left as it is.
+type PolicySettings struct {
+	// RetainDays sets audit.retain_days: how many days of tool call
+	// records the gateway keeps.
+	RetainDays int
+	// VisibleDays sets audit.visible_days: how many of them it shows. It
+	// must not be more than the days kept after the request.
+	VisibleDays int
+	// MaxSize sets apps.max_size: small, medium or large.
+	MaxSize string
+}
+
+// QueuePolicySettings queues one {kind: policy} request for any of the
+// settings, which the agent sets together, so a plan change can raise
+// retain_days and lower visible_days at once. At least one must be given.
+func (c *Client) QueuePolicySettings(ctx context.Context, p PolicySettings, requestedBy string) (gateway.InstallRequest, error) {
 	set := map[string]string{}
-	if days > 0 {
-		set[gateway.PolicyRetainDays] = strconv.Itoa(days)
+	if p.RetainDays > 0 {
+		set[gateway.PolicyRetainDays] = strconv.Itoa(p.RetainDays)
 	}
-	if size != "" {
-		set[gateway.PolicyMaxSize] = size
+	if p.VisibleDays > 0 {
+		set[gateway.PolicyVisibleDays] = strconv.Itoa(p.VisibleDays)
+	}
+	if p.MaxSize != "" {
+		set[gateway.PolicyMaxSize] = p.MaxSize
 	}
 	return c.QueueInstall(ctx, gateway.InstallInput{Kind: "policy", Action: gateway.PolicyAction, Set: set, RequestedBy: requestedBy})
+}
+
+// Install reads GET /api/install: the stack's id, the biggest app size,
+// and the days of tool call records kept and shown. A gateway from
+// before a field leaves it at its zero value; MaxSize reads it as large.
+func (c *Client) Install(ctx context.Context) (gateway.InstallInfo, error) {
+	var out gateway.InstallInfo
+	err := c.do(ctx, "GET", "/api/install", nil, &out)
+	return out, err
 }
 
 // MaxSize reads the biggest size an app may be given on the stack: small,

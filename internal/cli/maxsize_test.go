@@ -73,7 +73,7 @@ func TestUpgradeMaxSize(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
-	if !strings.Contains(out, "Apps already bigger than small keep running at their size") || strings.Contains(out, "will be deleted") {
+	if !strings.Contains(out, "Apps already bigger than small keep running at their size") || strings.Contains(out, "call archive") {
 		t.Fatalf("stdout %q", out)
 	}
 	saved, _ := os.ReadFile(filepath.Join(dir, "policy.yaml"))

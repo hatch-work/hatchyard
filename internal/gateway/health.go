@@ -359,7 +359,7 @@ func (g *Gateway) HealthTick(ctx context.Context) {
 	var found []finding
 	var unknown unknownSet
 	for _, detect := range []func(context.Context, time.Time, HealthCluster) ([]finding, unknownSet){
-		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems,
+		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems,
 	} {
 		f, u := detect(ctx, now, c)
 		found = append(found, f...)
@@ -406,6 +406,8 @@ var problemMessages = map[string]string{
 	model.ProblemDataNotReady:    "gateway: a shared database instance is not ready",
 	model.ProblemDataConnections: "gateway: a shared database instance is running out of connections",
 	model.ProblemBuildPlatform:   "gateway: a build failed for a reason of the platform",
+	model.ProblemArchiveSize:     "gateway: the tool call archive holds more than 1 GiB",
+	model.ProblemArchiveFailed:   "gateway: old tool call records could not be archived",
 }
 
 // Problems lists the open problems and those cleared in the last day.

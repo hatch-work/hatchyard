@@ -98,6 +98,11 @@ type Call struct {
 	UpstreamStatus int `json:"upstream_status,omitempty"`
 	// TraceID matches the gateway's log lines for the request.
 	TraceID string `json:"trace_id,omitempty"`
+	// RequestBytes and ResponseBytes are how big the call's arguments and
+	// the tool's answer were, in bytes; 0 when it had none, and for rows
+	// from before they were counted.
+	RequestBytes  int64 `json:"request_bytes,omitempty"`
+	ResponseBytes int64 `json:"response_bytes,omitempty"`
 	// InstallID is the stack the gateway serves. One gateway serves one
 	// stack, so all its rows have the same one; it is filled in when rows
 	// are read through the API, so a row can be understood on its own.

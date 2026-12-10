@@ -111,7 +111,14 @@ type Policy struct {
 		Notify  []string `yaml:"notify"`
 	} `yaml:"scans"`
 	Audit struct {
+		// RetainDays is how many days the gateway keeps tool call records
+		// in its database. Older ones are moved to the call archive (usage
+		// metadata only), never simply deleted.
 		RetainDays int `yaml:"retain_days"`
+		// VisibleDays is how many days of tool call records the gateway
+		// shows through its API, 1 to RetainDays. 0 (not set) means
+		// RetainDays.
+		VisibleDays int `yaml:"visible_days,omitempty"`
 	} `yaml:"audit"`
 	Apps struct {
 		// MaxSize is the biggest size an app may be given on this server:
@@ -226,6 +233,11 @@ func ParsePolicy(b []byte) (*Policy, error) {
 	if p.Audit.RetainDays < 1 {
 		return nil, fmt.Errorf("policy.yaml: audit.retain_days must be 1 or more (found %d)", p.Audit.RetainDays)
 	}
+	if p.Audit.VisibleDays != 0 {
+		if err := ValidateVisibleDays(p.Audit.VisibleDays, p.Audit.RetainDays); err != nil {
+			return nil, fmt.Errorf("policy.yaml: audit.visible_days %s", err.Error())
+		}
+	}
 	if p.Limits.CallsPerMinute < 1 {
 		return nil, fmt.Errorf("policy.yaml: limits.calls_per_minute must be 1 or more (found %d)", p.Limits.CallsPerMinute)
 	}
@@ -285,29 +297,103 @@ func ValidateRetainDays(days int) error {
 	return nil
 }
 
+// ValidateVisibleDays checks an audit.visible_days value (a
+// --visible-days flag) against the days records are kept.
+func ValidateVisibleDays(days, retainDays int) error {
+	if days < 1 || days > retainDays {
+		return fmt.Errorf("must be a whole number of days from 1 to %d (audit.retain_days: records cannot be shown longer than they are kept), such as 7 (found %d)", retainDays, days)
+	}
+	return nil
+}
+
+// VisibleDays is how many days of tool call records the gateway shows:
+// audit.visible_days, or audit.retain_days when it is not set.
+func (p *Policy) VisibleDays() int {
+	if p.Audit.VisibleDays > 0 {
+		return p.Audit.VisibleDays
+	}
+	return p.Audit.RetainDays
+}
+
+// PolicyChange is a change to policy.yaml's settings that hatchyard
+// upgrade and the console's policy requests may make. A zero field is
+// left as it is.
+type PolicyChange struct {
+	RetainDays  int
+	VisibleDays int
+	MaxSize     string
+}
+
+// WithChange returns the policy file b with every setting of c set,
+// everything else in the file, comments included, kept. The settings are
+// checked together, so a change that lowers retain_days and visible_days
+// at once is not refused half way. The result is checked as ParsePolicy
+// checks it, so a file that was not usable before is refused rather than
+// rewritten.
+func WithChange(b []byte, c PolicyChange) ([]byte, error) {
+	var sets []setting
+	if c.RetainDays != 0 {
+		if err := ValidateRetainDays(c.RetainDays); err != nil {
+			return nil, fmt.Errorf("audit.retain_days %s", err.Error())
+		}
+		sets = append(sets, setting{"audit", "retain_days", "!!int", fmt.Sprint(c.RetainDays)})
+	}
+	if c.VisibleDays != 0 {
+		if err := ValidateRetainDays(c.VisibleDays); err != nil {
+			return nil, fmt.Errorf("audit.visible_days %s", err.Error())
+		}
+		sets = append(sets, setting{"audit", "visible_days", "!!int", fmt.Sprint(c.VisibleDays)})
+	}
+	if c.MaxSize != "" {
+		if err := ValidateMaxSize(c.MaxSize); err != nil {
+			return nil, fmt.Errorf("apps.max_size %s", err.Error())
+		}
+		sets = append(sets, setting{"apps", "max_size", "!!str", c.MaxSize})
+	}
+	if len(sets) == 0 {
+		return nil, errors.New("no policy setting to change")
+	}
+	return withSettings(b, sets, func(p *Policy) bool {
+		return (c.RetainDays == 0 || p.Audit.RetainDays == c.RetainDays) &&
+			(c.VisibleDays == 0 || p.Audit.VisibleDays == c.VisibleDays) &&
+			(c.MaxSize == "" || p.Apps.MaxSize == c.MaxSize)
+	})
+}
+
 // WithRetainDays returns the policy file b with audit.retain_days set to
-// days. Everything else in the file, comments included, is kept. The
-// result is checked as ParsePolicy checks it, so a file that was not
-// usable before is refused rather than rewritten.
+// days, keeping the rest of the file as WithChange does.
 func WithRetainDays(b []byte, days int) ([]byte, error) {
 	if err := ValidateRetainDays(days); err != nil {
 		return nil, fmt.Errorf("audit.retain_days %s", err.Error())
 	}
-	return withSetting(b, "audit", "retain_days", "!!int", fmt.Sprint(days), func(p *Policy) bool { return p.Audit.RetainDays == days })
+	return WithChange(b, PolicyChange{RetainDays: days})
+}
+
+// WithVisibleDays returns the policy file b with audit.visible_days set
+// to days, keeping the rest of the file as WithChange does. days must not
+// be more than the file's audit.retain_days.
+func WithVisibleDays(b []byte, days int) ([]byte, error) {
+	if err := ValidateRetainDays(days); err != nil {
+		return nil, fmt.Errorf("audit.visible_days %s", err.Error())
+	}
+	return WithChange(b, PolicyChange{VisibleDays: days})
 }
 
 // WithMaxSize returns the policy file b with apps.max_size set to size,
-// keeping the rest of the file as WithRetainDays does.
+// keeping the rest of the file as WithChange does.
 func WithMaxSize(b []byte, size string) ([]byte, error) {
 	if err := ValidateMaxSize(size); err != nil {
 		return nil, fmt.Errorf("apps.max_size %s", err.Error())
 	}
-	return withSetting(b, "apps", "max_size", "!!str", size, func(p *Policy) bool { return p.Apps.MaxSize == size })
+	return WithChange(b, PolicyChange{MaxSize: size})
 }
 
-// withSetting returns the policy file b with section.key set to value (a
-// scalar of tag), everything else kept. ok checks the result holds it.
-func withSetting(b []byte, section, key, tag, value string, ok func(*Policy) bool) ([]byte, error) {
+// setting is one scalar of policy.yaml: section.key, a value of tag.
+type setting struct{ section, key, tag, value string }
+
+// withSettings returns the policy file b with every setting set,
+// everything else kept. ok checks the result holds them.
+func withSettings(b []byte, sets []setting, ok func(*Policy) bool) ([]byte, error) {
 	if _, err := ParsePolicy(b); err != nil {
 		return nil, err
 	}
@@ -322,15 +408,17 @@ func withSetting(b []byte, section, key, tag, value string, ok func(*Policy) boo
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("policy.yaml is not valid: it must be a mapping of settings")
 	}
-	m, err := mappingValue(doc.Content[0], section, yaml.MappingNode)
-	if err != nil {
-		return nil, err
+	for _, st := range sets {
+		m, err := mappingValue(doc.Content[0], st.section, yaml.MappingNode)
+		if err != nil {
+			return nil, err
+		}
+		n, err := mappingValue(m, st.key, yaml.ScalarNode)
+		if err != nil {
+			return nil, err
+		}
+		n.Tag, n.Value, n.Style = st.tag, st.value, 0
 	}
-	n, err := mappingValue(m, key, yaml.ScalarNode)
-	if err != nil {
-		return nil, err
-	}
-	n.Tag, n.Value, n.Style = tag, value, 0
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return nil, fmt.Errorf("could not encode the policy: %w", err)
@@ -340,7 +428,7 @@ func withSetting(b []byte, section, key, tag, value string, ok func(*Policy) boo
 		return nil, err
 	}
 	if !ok(p) {
-		return nil, fmt.Errorf("could not set %s.%s in the policy", section, key)
+		return nil, errors.New("could not set the new values in the policy")
 	}
 	return out, nil
 }

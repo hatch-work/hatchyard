@@ -33,17 +33,18 @@ func (s *Store) InsertCallID(c model.Call) (int64, error) {
 	if c.Bundle == "" {
 		c.Bundle = model.BundleOf(c.Tool)
 	}
-	res, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		at.UTC().Format(timeLayout), c.KeyName, c.Tool, c.ArgsSummary, string(c.Status), c.Error, c.DurationMS, c.Bundle, c.UpstreamStatus, c.TraceID)
+	res, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id, request_bytes, response_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		at.UTC().Format(timeLayout), c.KeyName, c.Tool, c.ArgsSummary, string(c.Status), c.Error, c.DurationMS, c.Bundle, c.UpstreamStatus, c.TraceID, c.RequestBytes, c.ResponseBytes)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-// UpdateCall fills in the outcome of a row written by InsertCallID.
-func (s *Store) UpdateCall(id int64, status model.Status, errText string, durationMS int64, upstreamStatus int) error {
-	_, err := s.db.Exec(`UPDATE calls SET status = ?, error = ?, duration_ms = ?, upstream_status = ? WHERE id = ?`, string(status), errText, durationMS, upstreamStatus, id)
+// UpdateCall fills in the outcome of a row written by InsertCallID:
+// responseBytes is how big the tool's answer was.
+func (s *Store) UpdateCall(id int64, status model.Status, errText string, durationMS int64, upstreamStatus int, responseBytes int64) error {
+	_, err := s.db.Exec(`UPDATE calls SET status = ?, error = ?, duration_ms = ?, upstream_status = ?, response_bytes = ? WHERE id = ?`, string(status), errText, durationMS, upstreamStatus, responseBytes, id)
 	return err
 }
 
@@ -131,7 +132,7 @@ func parseCursor(c string) (string, int64, error) {
 	return at, id, nil
 }
 
-const callColumns = `id, at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id`
+const callColumns = `id, at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id, request_bytes, response_bytes`
 
 // ListCalls returns audit rows matching the filter, newest first.
 func (s *Store) ListCalls(f model.CallFilter) ([]model.Call, error) {
@@ -178,7 +179,7 @@ func (s *Store) listCalls(f model.CallFilter) ([]model.Call, []string, error) {
 	for rows.Next() {
 		var c model.Call
 		var at, status string
-		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.ArgsSummary, &status, &c.Error, &c.DurationMS, &c.Bundle, &c.UpstreamStatus, &c.TraceID); err != nil {
+		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.ArgsSummary, &status, &c.Error, &c.DurationMS, &c.Bundle, &c.UpstreamStatus, &c.TraceID, &c.RequestBytes, &c.ResponseBytes); err != nil {
 			return nil, nil, err
 		}
 		c.At, _ = time.Parse(timeLayout, at)
@@ -219,6 +220,95 @@ func (s *Store) EachCall(f model.CallFilter, fn func(at time.Time, keyName, tool
 // DeleteCallsBefore prunes audit rows older than t and returns how many went.
 func (s *Store) DeleteCallsBefore(t time.Time) (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM calls WHERE at < ?`, t.UTC().Format(timeLayout))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// --- the call archive ---
+
+// ArchiveCall is what the call archive keeps of one audit row: its usage
+// metadata, never its arguments, error text or trace.
+type ArchiveCall struct {
+	ID             int64
+	At             time.Time
+	KeyName        string
+	Tool           string
+	Bundle         string
+	Status         model.Status
+	UpstreamStatus int
+	DurationMS     int64
+	RequestBytes   int64
+	ResponseBytes  int64
+}
+
+// CallDaysBefore lists the UTC days (2006-01-02), oldest first, that have
+// audit rows older than t.
+func (s *Store) CallDaysBefore(t time.Time) ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT substr(at, 1, 10) FROM calls WHERE at < ? ORDER BY 1`, t.UTC().Format(timeLayout))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// dayRange is the at range of one UTC day: from the bare day to the next.
+func dayRange(day string) (string, string, error) {
+	d, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return "", "", fmt.Errorf("a day must be written 2006-01-02, not %q", day)
+	}
+	return day, d.AddDate(0, 0, 1).Format(time.DateOnly), nil
+}
+
+// EachArchiveCall calls fn with every audit row of one UTC day
+// (2006-01-02), by id, and returns the highest id it read (0 for none).
+// An error from fn stops it.
+func (s *Store) EachArchiveCall(day string, fn func(ArchiveCall) error) (maxID int64, err error) {
+	from, to, err := dayRange(day)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := s.db.Query(`SELECT id, at, key_name, tool, bundle, status, upstream_status, duration_ms, request_bytes, response_bytes FROM calls WHERE at >= ? AND at < ? ORDER BY id`, from, to)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c ArchiveCall
+		var at, status string
+		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.Bundle, &status, &c.UpstreamStatus, &c.DurationMS, &c.RequestBytes, &c.ResponseBytes); err != nil {
+			return 0, err
+		}
+		c.At, _ = time.Parse(timeLayout, at)
+		c.Status = model.Status(status)
+		if err := fn(c); err != nil {
+			return 0, err
+		}
+		maxID = max(maxID, c.ID)
+	}
+	return maxID, rows.Err()
+}
+
+// DeleteArchivedCalls deletes the audit rows of one UTC day (2006-01-02)
+// with an id up to maxID, the rows EachArchiveCall read, and returns how
+// many went.
+func (s *Store) DeleteArchivedCalls(day string, maxID int64) (int64, error) {
+	from, to, err := dayRange(day)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.db.Exec(`DELETE FROM calls WHERE at >= ? AND at < ? AND id <= ?`, from, to, maxID)
 	if err != nil {
 		return 0, err
 	}

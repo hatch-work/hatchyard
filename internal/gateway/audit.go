@@ -174,15 +174,16 @@ func (g *Gateway) begin(ctx context.Context, c Call) (int64, error) {
 }
 
 // finish fills in a call's outcome. upstreamStatus is the HTTP status the
-// tool's API failed with, or 0.
-func (g *Gateway) finish(ctx context.Context, id int64, status Status, errText string, took time.Duration, upstreamStatus int) {
-	if err := g.store.UpdateCall(id, status, scrubError(errText), took.Milliseconds(), upstreamStatus); err != nil && g.opts.OnAuditError != nil {
+// tool's API failed with, or 0; responseBytes is how big the answer was.
+func (g *Gateway) finish(ctx context.Context, id int64, status Status, errText string, took time.Duration, upstreamStatus int, responseBytes int) {
+	if err := g.store.UpdateCall(id, status, scrubError(errText), took.Milliseconds(), upstreamStatus, int64(responseBytes)); err != nil && g.opts.OnAuditError != nil {
 		g.opts.OnAuditError(err)
 	}
 }
 
-// Calls reads the audit log, newest first.
+// Calls reads the audit log, newest first: no row older than VisibleDays.
 func (g *Gateway) Calls(ctx context.Context, f CallFilter) ([]Call, error) {
+	g.limitVisible(&f)
 	calls, err := g.store.ListCalls(f)
 	for i := range calls {
 		calls[i].InstallID = g.installID
@@ -211,6 +212,7 @@ func (g *Gateway) CallPage(ctx context.Context, f CallFilter) (CallPage, error) 
 	if _, err := g.scopeKeys(ctx, &f); err != nil {
 		return CallPage{}, err
 	}
+	g.limitVisible(&f)
 	calls, next, err := g.store.ListCallsPage(f)
 	if err != nil {
 		return CallPage{}, err
@@ -236,12 +238,39 @@ func (g *Gateway) RetainDays() int {
 	return DefaultRetainDays
 }
 
-// Prune deletes audit rows older than retainDays and returns how many went.
-// 0 means the gateway's own setting (RetainDays). It first rolls the
-// finished days up into the daily counts and drops counts older than
+// VisibleDays is how many days of audit log the gateway shows: every read
+// of call rows or daily counts through it stops there (audit.visible_days;
+// RetainDays when it is not set). Older rows are kept, up to RetainDays,
+// for the operator's own analysis, but never returned.
+func (g *Gateway) VisibleDays() int {
+	if v := g.opts.AuditVisibleDays; v > 0 && v <= g.RetainDays() {
+		return v
+	}
+	return g.RetainDays()
+}
+
+// visibleFrom is the oldest time a read may return a row of.
+func (g *Gateway) visibleFrom() time.Time {
+	return g.now().Add(-time.Duration(g.VisibleDays()) * 24 * time.Hour)
+}
+
+// limitVisible narrows f to rows no older than VisibleDays. A filter
+// asking only for older rows then matches none, without an error.
+func (g *Gateway) limitVisible(f *CallFilter) {
+	if from := g.visibleFrom(); f.Since.Before(from) {
+		f.Since = from
+	}
+}
+
+// Prune removes audit rows older than retainDays and returns how many
+// went. 0 means the gateway's own setting (RetainDays). It first rolls
+// the finished days up into the daily counts and drops counts older than
 // MaxCallDays (RollUpCalls); rows of a day not rolled up yet stay until
-// it is, so the daily counts never miss a call. How long the rows
-// themselves are kept does not change.
+// it is, so the daily counts never miss a call.
+//
+// With an ArchiveDir, rows are archived as usage metadata before they are
+// deleted (archive.go), a whole UTC day at a time once the day is wholly
+// older than retainDays; without one they are only deleted.
 func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 	if retainDays <= 0 {
 		retainDays = g.RetainDays()
@@ -252,7 +281,13 @@ func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 	if keepFrom.Before(cut) {
 		cut = keepFrom
 	}
-	n, err := g.store.DeleteCallsBefore(cut)
+	var n int64
+	var err error
+	if g.opts.ArchiveDir == "" {
+		n, err = g.store.DeleteCallsBefore(cut)
+	} else {
+		n, err = g.archiveBefore(ctx, utcDay(cut))
+	}
 	if rollErr != nil {
 		rollErr = fmt.Errorf("the daily call counts could not be updated: %w", rollErr)
 	}

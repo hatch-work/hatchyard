@@ -251,12 +251,20 @@ func TestCallDaysRollUpAndPrune(t *testing.T) {
 	if g.RetainDays() != 7 {
 		t.Fatalf("retain days %d", g.RetainDays())
 	}
+	// Reads stop at the days shown, here the 7 kept: the older days are
+	// in the roll-up but not shown.
+	if st, err := g.CallStats(ctx, CallFilter{Days: 30}); err != nil || st.Totals.Calls != 2 || st.RetainDays != 7 {
+		t.Fatalf("7 days shown: %+v, %v", st, err)
+	}
+	// With 30 days kept and shown, the roll-up answers for the days whose
+	// rows are gone.
+	g.opts.AuditRetainDays = 30
 
 	st, err := g.CallStats(ctx, CallFilter{Days: 30})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.Daily || !st.Since.Equal(time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)) || !st.Until.Equal(now) || st.RetainDays != 7 {
+	if !st.Daily || !st.Since.Equal(time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)) || !st.Until.Equal(now) || st.RetainDays != 30 {
 		t.Fatalf("daily %v, since %v, until %v, retain %d", st.Daily, st.Since, st.Until, st.RetainDays)
 	}
 	tot := st.Totals
@@ -320,10 +328,11 @@ func TestCallDaysRollUpAndPrune(t *testing.T) {
 // even past a short retention, so the daily counts never miss them.
 func TestCallDaysKeepRowsUntilRolledUp(t *testing.T) {
 	clock := &testClock{now: time.Date(2026, 12, 20, 0, 5, 0, 0, time.UTC)}
-	g := rollupGateway(t, 1, clock)
+	// Rows are kept 1 day; 30 days are shown, so the counts can be read.
+	g := rollupGateway(t, 30, clock)
 	ctx := context.Background()
 	g.Record(ctx, Call{At: time.Date(2026, 12, 19, 0, 1, 0, 0, time.UTC), KeyName: "claude", Tool: "fake.echo", Status: StatusOK})
-	if n, err := g.Prune(ctx, 0); err != nil || n != 0 {
+	if n, err := g.Prune(ctx, 1); err != nil || n != 0 {
 		t.Fatalf("pruned %d, %v, before the day was rolled up", n, err)
 	}
 	if rolled, _ := g.store.CallDaysRolled("2026-12-19"); rolled["2026-12-19"] {
@@ -334,7 +343,7 @@ func TestCallDaysKeepRowsUntilRolledUp(t *testing.T) {
 		t.Fatalf("from the rows: %d", st.Totals.Calls)
 	}
 	clock.add(15 * time.Minute)
-	if n, err := g.Prune(ctx, 0); err != nil || n != 1 {
+	if n, err := g.Prune(ctx, 1); err != nil || n != 1 {
 		t.Fatalf("pruned %d, %v, after the roll-up", n, err)
 	}
 	if st, _ := g.CallStats(ctx, CallFilter{Days: 2}); st.Totals.Calls != 1 || st.Days[0].Day != "2026-12-19" {

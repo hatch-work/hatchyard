@@ -3,8 +3,8 @@ package gateway
 // {kind: policy} requests in the install queue: a change to the stack's
 // policy.yaml, run by the installer agent on the box. The only settings a
 // request may change are audit.retain_days, how many days of tool call
-// records the gateway keeps, and apps.max_size, the biggest size an app
-// may be given. The console sends one when a team's plan changes. The
+// records the gateway keeps, audit.visible_days, how many of those days
+// it shows, and apps.max_size, the biggest size an app may be given. The console sends one when a team's plan changes. The
 // agent saves the new values in policy.yaml and re-applies the gateway,
 // which restarts with them; the gateway itself never writes the policy.
 
@@ -27,22 +27,28 @@ const (
 	// PolicyRetainDays is a set key of a policy request: the days of tool
 	// call records to keep, 1 to config.MaxRetainDays, in decimal.
 	PolicyRetainDays = "retain_days"
-	// PolicyMaxSize is the other set key of a policy request: the biggest
-	// size an app may be given, small, medium or large.
+	// PolicyVisibleDays is a set key of a policy request: the days of
+	// tool call records the gateway shows, 1 to the retained days, in
+	// decimal.
+	PolicyVisibleDays = "visible_days"
+	// PolicyMaxSize is a set key of a policy request: the biggest size an
+	// app may be given, small, medium or large.
 	PolicyMaxSize = "max_size"
 )
 
 // policyTakes is what a refusal says a policy request takes.
-const policyTakes = `a policy request takes retain_days, max_size or both in set, such as {"retain_days": "7"} or {"max_size": "small"}, and nothing else`
+const policyTakes = `a policy request takes retain_days, visible_days, max_size or any of them together in set, such as {"retain_days": "90", "visible_days": "7"} or {"max_size": "small"}, and nothing else`
 
 // retainDaysRe is a whole number with no sign, no leading zero and at most
 // four digits; the range is checked after.
 var retainDaysRe = regexp.MustCompile(`^[1-9][0-9]{0,3}$`)
 
 // checkPolicyRequest checks a {kind: policy} request: action set, and in
-// set retain_days (a whole number of days from 1 to 3650), max_size
-// (small, medium or large), or both. Nothing else may be in it.
-func checkPolicyRequest(in InstallInput) error {
+// set retain_days (a whole number of days from 1 to 3650), visible_days
+// (the same, and no more than the retained days in effect after the
+// request), max_size (small, medium or large), or any of them. Nothing
+// else may be in it.
+func (g *Gateway) checkPolicyRequest(in InstallInput) error {
 	if in.Action != PolicyAction {
 		return refuse(http.StatusBadRequest, "a policy request's action is set")
 	}
@@ -52,12 +58,20 @@ func checkPolicyRequest(in InstallInput) error {
 	if len(in.Set) == 0 {
 		return refuse(http.StatusBadRequest, "%s", policyTakes)
 	}
+	// The days in effect once the request is done: a key it does not set
+	// stays as it is, and visible_days not set at all follows retain_days.
+	retain, visible := g.RetainDays(), g.opts.AuditVisibleDays
 	for k, v := range in.Set {
 		switch k {
-		case PolicyRetainDays:
+		case PolicyRetainDays, PolicyVisibleDays:
 			n, err := strconv.Atoi(v)
 			if !retainDaysRe.MatchString(v) || err != nil || config.ValidateRetainDays(n) != nil {
-				return refuse(http.StatusBadRequest, "retain_days must be a whole number of days from 1 to %d, such as 7 or 90", config.MaxRetainDays)
+				return refuse(http.StatusBadRequest, "%s must be a whole number of days from 1 to %d, such as 7 or 90", k, config.MaxRetainDays)
+			}
+			if k == PolicyRetainDays {
+				retain = n
+			} else {
+				visible = n
 			}
 		case PolicyMaxSize:
 			if config.ValidateMaxSize(v) != nil {
@@ -66,6 +80,9 @@ func checkPolicyRequest(in InstallInput) error {
 		default:
 			return refuse(http.StatusBadRequest, "%s", policyTakes)
 		}
+	}
+	if visible > retain {
+		return refuse(http.StatusBadRequest, "visible_days (%d) must not be more than retain_days (%d): tool call records cannot be shown longer than they are kept. Set visible_days to %d or fewer in the same request", visible, retain, retain)
 	}
 	return nil
 }

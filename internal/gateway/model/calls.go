@@ -139,7 +139,9 @@ type KeyDayCounts struct {
 
 // CallStats sums up the audit log over [Since, Until) for a CallFilter
 // (its Limit and Before are ignored). Tools is sorted by tool, Days by day
-// then tool. RetainDays is how many days of rows the gateway keeps.
+// then tool. RetainDays is how many days back the gateway shows rows and
+// counts (audit.visible_days, which is audit.retain_days unless set
+// lower): nothing older is in the numbers, whatever Since asks for.
 //
 // Keys and KeyDays are set when the filter groups by key: Keys sorted by
 // key, KeyDays by day then key. Daily says the numbers come from the

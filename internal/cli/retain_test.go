@@ -64,7 +64,7 @@ func TestUpRetainDaysRefused(t *testing.T) {
 }
 
 // upgrade --retain-days rewrites policy.yaml (keeping the rest), gives the
-// gateway the new policy, and says plainly when records will be deleted.
+// gateway the new policy, and says plainly when records will be moved to the archive.
 func TestUpgradeRetainDaysLowered(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
@@ -77,7 +77,7 @@ func TestUpgradeRetainDaysLowered(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
-	if !strings.Contains(out, "Tool call records older than 7 days will be deleted.\n") {
+	if !strings.Contains(out, "Tool call records older than 7 days will be moved to the call archive, as usage metadata only, and deleted from the database.\n") {
 		t.Fatalf("stdout %q", out)
 	}
 	saved, err := os.ReadFile(filepath.Join(dir, "policy.yaml"))
@@ -101,14 +101,14 @@ func TestUpgradeRetainDaysRaisedOrSame(t *testing.T) {
 	dir := t.TempDir()
 	writeInstall(t, dir, nil)
 	code, out, errOut := run(t, "upgrade", "--retain-days", "90", "--gateway-image", "ghcr.io/hatch-work/hatchyard:v9.9.9", "--config-dir", dir)
-	if code != 0 || strings.Contains(out, "will be deleted") {
+	if code != 0 || strings.Contains(out, "call archive") {
 		t.Fatalf("same: exit %d stdout %q stderr %q", code, out, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "policy.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("the same value wrote the policy: %v", err)
 	}
 	code, out, errOut = run(t, "upgrade", "--retain-days", "365", "--gateway-image", "ghcr.io/hatch-work/hatchyard:v9.9.9", "--config-dir", dir)
-	if code != 0 || strings.Contains(out, "will be deleted") {
+	if code != 0 || strings.Contains(out, "call archive") {
 		t.Fatalf("raised: exit %d stdout %q stderr %q", code, out, errOut)
 	}
 	pol, err := config.LoadPolicy(filepath.Join(dir, "policy.yaml"))

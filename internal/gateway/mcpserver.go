@@ -270,7 +270,7 @@ func (g *Gateway) filterToolList(key Key) mcp.Middleware {
 			if method == "tools/call" {
 				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 					if _, found := g.Tool(params.Name); !found {
-						_ = g.Record(ctx, Call{KeyName: key.Name, Tool: params.Name, ArgsSummary: Summarize(params.Arguments), Status: StatusNotFound, Error: "no such tool"})
+						_ = g.Record(ctx, Call{KeyName: key.Name, Tool: params.Name, ArgsSummary: Summarize(params.Arguments), Status: StatusNotFound, Error: "no such tool", RequestBytes: int64(len(params.Arguments))})
 						return toolError(noGrant(key, params.Name)), nil
 					}
 				}
@@ -309,10 +309,10 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			if !found {
 				status = StatusNotFound
 			}
-			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: status, Error: noGrant(key, name)})
+			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: status, Error: noGrant(key, name), RequestBytes: int64(len(args))})
 			return toolError(noGrant(key, name)), nil
 		}
-		id, err := g.begin(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args)})
+		id, err := g.begin(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), RequestBytes: int64(len(args))})
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
@@ -322,11 +322,11 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			var ue *UpstreamError
 			switch {
 			case errors.Is(err, context.DeadlineExceeded):
-				g.finish(ctx, id, StatusUpstreamTimeout, "the tool did not answer in time", time.Since(start), 0)
+				g.finish(ctx, id, StatusUpstreamTimeout, "the tool did not answer in time", time.Since(start), 0, 0)
 				g.logToolFailure(ctx, slog.LevelError, name, key, "the tool did not answer in time", 0)
 				return toolError("the tool did not answer in time"), nil
 			case errors.As(err, &ue):
-				g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start), ue.Status)
+				g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start), ue.Status, len(ue.Body))
 				// A 4xx is the tool refusing this call (a name that
 				// does not exist, a bad argument): the caller's to fix,
 				// so a warning. Anything else is the tool failing.
@@ -337,12 +337,12 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 				g.logToolFailure(ctx, level, name, key, ue.Error(), ue.Status)
 				return toolError(scrubError(ue.Error())), nil
 			default:
-				g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start), 0)
+				g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start), 0, 0)
 				g.logToolFailure(ctx, slog.LevelError, name, key, err.Error(), 0)
 				return toolError(scrubError(err.Error())), nil
 			}
 		}
-		g.finish(ctx, id, StatusOK, "", time.Since(start), 0)
+		g.finish(ctx, id, StatusOK, "", time.Since(start), 0, len(out))
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil
 	}
 }

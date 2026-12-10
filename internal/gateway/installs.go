@@ -160,7 +160,7 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 	case "backup":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
 	case "policy":
-		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"max_size":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyMaxSize], r.State, extra)
+		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"visible_days":%q,"max_size":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyVisibleDays], r.Set[PolicyMaxSize], r.State, extra)
 	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
@@ -204,7 +204,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		in.Bundle = BackupBundle
 	}
 	if in.Kind == "policy" {
-		if err := checkPolicyRequest(in); err != nil {
+		if err := g.checkPolicyRequest(in); err != nil {
 			return InstallRequest{}, err
 		}
 		in.Bundle = PolicyBundle
@@ -484,7 +484,7 @@ func (g *Gateway) logInstallFailure(ctx context.Context, r InstallRequest) {
 	case "backup":
 		attrs = append(attrs, "item", r.Set["item"])
 	case "policy":
-		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays], "max_size", r.Set[PolicyMaxSize])
+		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays], "visible_days", r.Set[PolicyVisibleDays], "max_size", r.Set[PolicyMaxSize])
 	default:
 		attrs = append(attrs, "building_block", r.Bundle)
 	}
@@ -526,10 +526,21 @@ func writeQueueError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "the install queue could not be used right now")
 }
 
-func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
-	// max_size is the biggest size an app may be given here, for the
+// InstallInfo is GET /api/install: the stack's id and the policy
+// settings the console shows or works within.
+type InstallInfo struct {
+	ID string `json:"id"`
+	// MaxSize is the biggest size an app may be given here, for the
 	// console to offer no bigger one.
-	writeJSON(w, http.StatusOK, map[string]string{"id": g.installID, "max_size": g.MaxSize()})
+	MaxSize string `json:"max_size"`
+	// RetainDays is how many days of tool call records the gateway
+	// keeps; VisibleDays how many of them it shows.
+	RetainDays  int `json:"retain_days"`
+	VisibleDays int `json:"visible_days"`
+}
+
+func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays()})
 }
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {

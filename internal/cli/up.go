@@ -102,6 +102,7 @@ func runUp(args []string, io IO) int {
 	rotateAgent := fs.Bool("rotate-agent-key", false, "make a new key for the installer agent; the old one stops working")
 	allowUntestedOS := fs.Bool("allow-untested-os", false, "install on a system other than Ubuntu 22.04 or 24.04, which Hatchyard is not tested on")
 	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d (default %d); saved as audit.retain_days in policy.yaml", config.MaxRetainDays, gateway.DefaultRetainDays))
+	visible := fs.Int("visible-days", 0, "days of MCP tool call records the gateway shows, 1 to the days kept (default: all of them); saved as audit.visible_days in policy.yaml")
 	maxSize := fs.String("max-size", "", "the biggest size an app may be given on this server: small, medium or large (default large); saved as apps.max_size in policy.yaml")
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
@@ -195,6 +196,13 @@ func runUp(args []string, io IO) int {
 	if retainSet {
 		defaultPolicy.Audit.RetainDays = *retain
 	}
+	visibleSet := flagGiven(fs, "visible-days")
+	if visibleSet {
+		if err := config.ValidateVisibleDays(*visible, defaultPolicy.Audit.RetainDays); err != nil {
+			return fail2(io, "--visible-days "+err.Error())
+		}
+		defaultPolicy.Audit.VisibleDays = *visible
+	}
 	if maxSizeSet {
 		defaultPolicy.Apps.MaxSize = *maxSize
 	}
@@ -227,6 +235,9 @@ func runUp(args []string, io IO) int {
 		}
 		if maxSizeSet {
 			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To change the biggest size an app may have, run: hatchyard upgrade --max-size %s", *maxSize))
+		}
+		if visibleSet {
+			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To change how many days of tool call records are shown, run: hatchyard upgrade --visible-days %d", *visible))
 		}
 		if in.IPMode() {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)

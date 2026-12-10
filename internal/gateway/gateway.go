@@ -59,6 +59,17 @@ type Options struct {
 	// AuditRetainDays is how many days of audit log Prune keeps; 0 means
 	// DefaultRetainDays (90).
 	AuditRetainDays int
+	// AuditVisibleDays is how many days of audit log the API shows
+	// (audit.visible_days), 1 to the retained days; 0 means all of them.
+	AuditVisibleDays int
+	// ArchiveDir is where Prune writes the rows it removes, as usage
+	// metadata (archive.go): <data dir>/archive. Empty means rows older
+	// than the retained days are deleted without an archive (tests and
+	// development only; hatchyard serve always sets it).
+	ArchiveDir string
+	// ArchiveKey is the per-server secret the archive's key name hashes
+	// are made with (HMAC-SHA256). Required with ArchiveDir.
+	ArchiveKey []byte
 	// MaxSize is the biggest size an app may be given (apps.max_size in
 	// the policy): small, medium or large. Empty means large.
 	MaxSize string
@@ -129,6 +140,8 @@ type Gateway struct {
 	traffic trafficState
 	// What an app uses now (resources.go).
 	usage usageState
+	// The call archive (archive.go).
+	archive archiveState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -140,6 +153,18 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 		if err := config.ValidateMaxSize(opts.MaxSize); err != nil {
 			return nil, fmt.Errorf("the biggest app size %v", err)
 		}
+	}
+	if opts.AuditVisibleDays != 0 {
+		retain := opts.AuditRetainDays
+		if retain <= 0 {
+			retain = DefaultRetainDays
+		}
+		if err := config.ValidateVisibleDays(opts.AuditVisibleDays, retain); err != nil {
+			return nil, fmt.Errorf("the days of tool call records shown %v", err)
+		}
+	}
+	if opts.ArchiveDir != "" && len(opts.ArchiveKey) < 16 {
+		return nil, errors.New("the call archive needs its key (ArchiveKey, at least 16 bytes)")
 	}
 	if opts.IP != "" {
 		if opts.Domain != "" {
