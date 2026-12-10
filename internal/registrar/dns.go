@@ -135,9 +135,19 @@ func Point(ctx context.Context, z Zone, zone string, want []Record) error {
 				if err := del(old[i]); err != nil {
 					return err
 				}
-				if err := add(w); err != nil {
-					return err
+				if _, err := z.AddRecord(ctx, zone, w); err != nil {
+					// Put back what was just removed, so the host answers
+					// as before.
+					for _, h := range old[i] {
+						h.ID = 0
+						if r, aerr := z.AddRecord(ctx, zone, h); aerr == nil {
+							r.Host, r.Type, r.Answer = h.Host, h.Type, h.Answer
+							cur = append(cur, r)
+						}
+					}
+					return fmt.Errorf("add %s record %s on %s: %w; the records it replaced were put back where possible; %s", w.Type, w.Answer, fqdn(w.Host, zone), err, left(cur, w.Host, zone))
 				}
+				cur = append(cur, w)
 				continue
 			}
 			cur = append(cur, w)

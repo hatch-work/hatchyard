@@ -260,10 +260,10 @@ func TestPremiumRefusedUnlessAllowed(t *testing.T) {
 	if _, err = c.Register(bg, Registration{Domain: "rare.example", Years: 1, MaxCents: 30000, Contact: contact, AllowPremium: true}); err != nil {
 		t.Fatalf("allowed premium: %v", err)
 	}
-	if _, err = c.Renew(bg, Renewal{Domain: "rare.example", Years: 1, MaxCents: 30000}); CodeOf(err) != CodeUnavailable {
+	if _, err = c.Renew(bg, Renewal{Domain: "rare.example", Years: 1, MaxCents: 30000, Expires: fake.Expires("rare.example")}); CodeOf(err) != CodeUnavailable {
 		t.Fatalf("premium renew: %v", err)
 	}
-	if _, err = c.Renew(bg, Renewal{Domain: "rare.example", Years: 1, MaxCents: 30000, AllowPremium: true}); err != nil {
+	if _, err = c.Renew(bg, Renewal{Domain: "rare.example", Years: 1, MaxCents: 30000, AllowPremium: true, Expires: fake.Expires("rare.example")}); err != nil {
 		t.Fatalf("allowed premium renew: %v", err)
 	}
 }
@@ -273,7 +273,7 @@ func TestRenew(t *testing.T) {
 	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
 	exp := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	fake.AddDomain("example.com", exp)
-	d, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Key: "renew-9"})
+	d, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Key: "renew-9", Expires: exp})
 	if err != nil || d.Order == 0 || d.Expires.Year() != 2028 || d.Paid.Cents != 1250 {
 		t.Fatalf("renew = %+v %v", d, err)
 	}
@@ -315,7 +315,7 @@ func TestRenewPriceGuard(t *testing.T) {
 	exp := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	fake.AddDomain("example.com", exp)
 	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "14.99"})
-	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250})
+	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: exp})
 	if CodeOf(err) != CodePriceChanged {
 		t.Fatalf("err = %v (%s)", err, CodeOf(err))
 	}
@@ -329,13 +329,13 @@ func TestRenewPriceGuard(t *testing.T) {
 	}
 	// No renewal price at all.
 	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99"})
-	if _, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 99999}); CodeOf(err) != CodeUnavailable {
+	if _, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 99999, Expires: exp}); CodeOf(err) != CodeUnavailable {
 		t.Fatalf("no price: %v", err)
 	}
 	// The registrar itself refuses a stale price (rise between quote and call).
 	fake.SetPrice("example.com", registrartest.Price{Renewal: "12.50"})
 	fake.FailNext(":renew", 400, `{"message":"Purchase price does not match"}`)
-	if _, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250}); CodeOf(err) != CodePriceChanged {
+	if _, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: exp}); CodeOf(err) != CodePriceChanged {
 		t.Fatalf("stale price: %v", err)
 	}
 }

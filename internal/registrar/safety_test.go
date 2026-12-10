@@ -36,7 +36,7 @@ func TestRenewAnswerLostIsNotChargedTwice(t *testing.T) {
 	fake.AddDomain("example.com", exp)
 	// Name.com renews, then the answer never arrives.
 	fake.LoseAnswerNext(":renew")
-	d, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250})
+	d, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: exp})
 	if err != nil || d.Expires.Year() != 2028 || d.Order != 0 || d.Paid.Cents != 1250 {
 		t.Fatalf("renew = %+v %v", d, err)
 	}
@@ -59,8 +59,8 @@ func TestRenewFailedBeforeActingSaysSo(t *testing.T) {
 	exp := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	fake.AddDomain("example.com", exp)
 	fake.FailNext(":renew", 503, `{"message":"Service Unavailable"}`)
-	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250})
-	if err == nil || CodeOf(err) != "" || !strings.Contains(err.Error(), "not renewed") {
+	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: exp})
+	if err == nil || CodeOf(err) != "" || !strings.Contains(err.Error(), "outcome unknown: check the expiry before trying again") {
 		t.Fatalf("err = %v (%s)", err, CodeOf(err))
 	}
 	if n := fake.Count(":renew"); n != 1 {
@@ -97,8 +97,8 @@ func TestRenewOutcomeUnknownNamesTheSafeRetry(t *testing.T) {
 			_, _ = io.WriteString(w, `{"domainName":"example.com","expireDate":"2027-03-03T00:00:00Z"}`)
 		}
 	})
-	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250})
-	if err == nil || !strings.Contains(err.Error(), "Renewal.Expires") || !strings.Contains(err.Error(), "2027-03-03") {
+	_, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)})
+	if err == nil || !strings.Contains(err.Error(), "outcome unknown") || !strings.Contains(err.Error(), "2027-03-03") {
 		t.Fatalf("err = %v", err)
 	}
 	if renews != 1 {
@@ -122,11 +122,21 @@ func TestRegisterAlreadyOwnedAfterKeyExpiry(t *testing.T) {
 	if last := reqs[len(reqs)-1]; !last.Replayed {
 		t.Fatalf("not a replay: %+v", last)
 	}
-	// The same key for a different purchase: 409, which never passes.
+	// The same key for a different purchase (a changed price, say): 409,
+	// which never passes, but the name is ours, so no refund.
 	r2 := r
 	r2.Years, r2.MaxCents = 2, 2198
-	if _, err := c.Register(bg, r2); CodeOf(err) != CodeInvalid {
-		t.Fatalf("reused key: %v (%s)", err, CodeOf(err))
+	if d, err := c.Register(bg, r2); CodeOf(err) != CodeAlreadyOwned || d.Name != "example.com" {
+		t.Fatalf("reused key: %+v %v (%s)", d, err, CodeOf(err))
+	}
+	if reqs := fake.Requests(); reqs[len(reqs)-2].Status != 409 {
+		t.Fatalf("create = %+v", reqs[len(reqs)-2])
+	}
+	// A 409 for a name that is not ours stays a refusal.
+	fake.SetPrice("other.example", registrartest.Price{Purchase: "10.99"})
+	fake.FailNext("/core/v1/domains", 409, `{"message":"Conflict","details":"Idempotency key has been reused for a different request"}`)
+	if _, err := c.Register(bg, Registration{Domain: "other.example", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-8"}); CodeOf(err) != CodeInvalid {
+		t.Fatalf("409, not ours: %v (%s)", err, CodeOf(err))
 	}
 	// After Name.com forgets the key, the retry is "not available": the
 	// client sees the name is already Hatch's instead of letting a refund
@@ -143,6 +153,44 @@ func TestRegisterAlreadyOwnedAfterKeyExpiry(t *testing.T) {
 	}
 }
 
+func TestRegisterRetryWhoseQuoteFailsFindsTheName(t *testing.T) {
+	c, fake := newClient(t)
+	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99"})
+	r := Registration{Domain: "example.com", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-9"}
+	if _, err := c.Register(bg, r); err != nil {
+		t.Fatal(err)
+	}
+	// Once bought, the name has no purchase price: the retry's quote fails.
+	fake.SetPrice("example.com", registrartest.Price{Unavailable: true})
+	d, err := c.Register(bg, r)
+	if CodeOf(err) != CodeAlreadyOwned || d.Name != "example.com" {
+		t.Fatalf("retry = %+v %v (%s)", d, err, CodeOf(err))
+	}
+	if n := fake.Count("/core/v1/domains"); n != 4 { // quote, create, quote, get
+		t.Fatalf("requests = %d", n)
+	}
+	// Without a key, or for a name not ours, the refusal stands.
+	r.Key = ""
+	if _, err := c.Register(bg, r); CodeOf(err) != CodeNotFound {
+		t.Fatalf("no key: %v (%s)", err, CodeOf(err))
+	}
+	if _, err := c.Register(bg, Registration{Domain: "nobody.example", Years: 1, MaxCents: 1099, Contact: contact, Key: "order-10"}); CodeOf(err) != CodeNotFound {
+		t.Fatalf("not ours: %v (%s)", err, CodeOf(err))
+	}
+}
+
+func TestRenewNeedsTheOrderExpiry(t *testing.T) {
+	c, fake := newClient(t)
+	fake.SetPrice("example.com", registrartest.Price{Renewal: "12.50"})
+	fake.AddDomain("example.com", fakeExpiry)
+	if _, err := c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250}); CodeOf(err) != CodeInvalid || !strings.Contains(err.Error(), "Renewal.Expires") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(fake.Requests()); n != 0 {
+		t.Fatalf("%d requests were sent", n)
+	}
+}
+
 func TestOvercharged(t *testing.T) {
 	c, fake := newClient(t)
 	fake.SetPrice("example.com", registrartest.Price{Purchase: "10.99", Renewal: "12.50"})
@@ -151,7 +199,7 @@ func TestOvercharged(t *testing.T) {
 	if CodeOf(err) != CodeOvercharged || d.Name != "example.com" || d.Paid.Cents != 1249 {
 		t.Fatalf("register = %+v %v", d, err)
 	}
-	d, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250})
+	d, err = c.Renew(bg, Renewal{Domain: "example.com", Years: 1, MaxCents: 1250, Expires: fake.Expires("example.com")})
 	if CodeOf(err) != CodeOvercharged || d.Paid.Cents != 1400 || d.Order == 0 {
 		t.Fatalf("renew = %+v %v", d, err)
 	}
@@ -259,8 +307,15 @@ func TestValidDomain(t *testing.T) {
 			t.Errorf("%q accepted", d)
 		}
 	}
-	if d, err := domainName("Example.COM"); err != nil || d != "example.com" {
-		t.Errorf("domainName = %q %v", d, err)
+	for in, want := range map[string]string{"Example.COM": "example.com", "example.com.": "example.com", "a.example.": "a.example"} {
+		if d, err := domainName(in); err != nil || d != want {
+			t.Errorf("domainName(%q) = %q %v", in, d, err)
+		}
+	}
+	for _, in := range []string{"example.com..", ".", "..", "example."} {
+		if d, err := domainName(in); err == nil {
+			t.Errorf("domainName(%q) = %q", in, d)
+		}
 	}
 }
 
@@ -279,7 +334,7 @@ func TestEveryMethodChecksTheDomain(t *testing.T) {
 		_, calls["AddRecord"] = c.AddRecord(bg, bad, Record{Host: "www", Type: "CNAME", Answer: "app.example.net"})
 		calls["DeleteRecord"] = c.DeleteRecord(bg, bad, 5)
 		_, calls["Register"] = c.Register(bg, Registration{Domain: bad, Years: 1, MaxCents: 5000, Contact: contact})
-		_, calls["Renew"] = c.Renew(bg, Renewal{Domain: bad, Years: 1, MaxCents: 5000})
+		_, calls["Renew"] = c.Renew(bg, Renewal{Domain: bad, Years: 1, MaxCents: 5000, Expires: fakeExpiry})
 		_, calls["Check"] = c.Check(bg, []string{"example.com", bad})
 		calls["Point"] = Point(bg, c, bad, []Record{{Host: "www", Type: "CNAME", Answer: "app.example.net"}})
 		calls["PointAt"] = PointAt(bg, c, bad, "www", "app.example.net")
@@ -454,6 +509,19 @@ func TestPointErrorSaysWhatIsLeft(t *testing.T) {
 	}
 	if got := strings.Join(z.ops, "\n"); got != `delete A "" 192.0.2.10`+"\n"+`add ANAME "" app.example.net` {
 		t.Fatalf("ops = %v", z.ops)
+	}
+	// The fallback's own add fails too: the deleted record is put back.
+	z = &fakeZone{nextID: 100, recs: []Record{{ID: 1, Host: "", Type: "A", Answer: "192.0.2.10", TTL: 600}},
+		failAdd: []error{refuse(CodeInvalid, "conflicts with A"), errors.New("registrar down")}}
+	err = PointAt(bg, z, "example.com", "", "app.example.net")
+	if err == nil || !strings.Contains(err.Error(), "put back") || !strings.Contains(err.Error(), "example.com now has: A 192.0.2.10") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := strings.Join(z.ops, "\n"); got != `delete A "" 192.0.2.10`+"\n"+`add A "" 192.0.2.10` {
+		t.Fatalf("ops = %v", z.ops)
+	}
+	if len(z.recs) != 1 || z.recs[0].TTL != 600 || z.recs[0].ID == 1 {
+		t.Fatalf("recs = %+v", z.recs)
 	}
 	// A CNAME's add fails after the old record went: the error says the
 	// host is dark, so the caller can act.

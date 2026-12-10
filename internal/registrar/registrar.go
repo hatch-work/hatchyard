@@ -270,13 +270,13 @@ func refuse(kind, format string, a ...any) error {
 	return &Error{Message: fmt.Sprintf(format, a...), kind: kind}
 }
 
-// domainName lower-cases d and checks it is a registrable-looking name in
+// domainName lower-cases d, drops one final dot, and checks it is a registrable-looking name in
 // ASCII (punycode): 1 to 253 characters, at least two labels, each 1 to 63
 // letters, digits or hyphens, not starting or ending with a hyphen. Every
 // method taking a domain checks it first, so nothing like ":action", "/" or
 // ".." reaches a request path.
 func domainName(d string) (string, error) {
-	d = strings.ToLower(d)
+	d = strings.TrimSuffix(strings.ToLower(d), ".")
 	if !validDomain(d) {
 		return "", refuse(CodeInvalid, "%q is not a valid domain name: use letters, digits and hyphens like example.com, with other scripts in punycode (xn--)", d)
 	}
@@ -467,8 +467,8 @@ type Registration struct {
 	AllowPremium bool
 	// Key makes a repeat of the same purchase a replay at Name.com
 	// (X-Idempotency-Key, which Name.com remembers for about an hour): the
-	// console's order id. With a Key, a retry that finds the name taken
-	// checks whether it is already Hatch's (CodeAlreadyOwned).
+	// console's order id. With a Key, a purchase refused for any definitive
+	// reason checks whether the name is already Hatch's (CodeAlreadyOwned).
 	Key string
 }
 
@@ -478,11 +478,10 @@ type Renewal struct {
 	Years        int
 	MaxCents     int64 // ceiling for the whole renewal, as in Registration
 	AllowPremium bool
-	// Expires is the expiry date the renewal order was made against. Set
-	// it on every retry of the same order: Renew sends the renewal only
-	// while the domain still expires then, and counts the order done,
-	// without sending, once the date has moved on by Years. Zero: Renew
-	// reads the current date first, which is safe for a first attempt only.
+	// Expires is the expiry date the renewal order was made against
+	// (required; the console saves it with the order). Renew sends the
+	// renewal only while the domain still expires then, and counts the
+	// order done, without sending, once the date has moved on by Years.
 	Expires time.Time
 	// Key is the console's renewal order id, for its own records. It is
 	// not sent: Name.com's renew takes no X-Idempotency-Key (only domain
@@ -731,9 +730,9 @@ func overcharged(d Domain, max int64) error {
 // privacy is on and the registrar's own auto-renew is off (the console
 // renews, so the console charges). Nothing is sent when a check fails.
 //
-// Two outcomes return a Domain with an error: CodeAlreadyOwned (a retry with
-// r.Key found the name already in the account after Name.com forgot the
-// key) and CodeOvercharged (bought, but tax or a late change took the
+// Two outcomes return a Domain with an error: CodeAlreadyOwned (a purchase
+// with r.Key was refused, at the quote or by the registrar, and the name
+// is already in the account) and CodeOvercharged (bought, but tax or a late change took the
 // charge over r.MaxCents).
 func (c *Client) Register(ctx context.Context, r Registration) (Domain, error) {
 	name, err := domainName(r.Domain)
@@ -744,9 +743,21 @@ func (c *Client) Register(ctx context.Context, r Registration) (Domain, error) {
 	if err != nil {
 		return Domain{}, err
 	}
+	// owned: a keyed purchase that is refused, at the quote or at the
+	// registrar, may be a retry of one that in fact bought the name (and
+	// Name.com forgot the key after an hour). Look before the caller
+	// refunds.
+	owned := func(err error) (Domain, error) {
+		if r.Key != "" && CodeOf(err) != "" {
+			if d, gerr := c.Get(context.WithoutCancel(ctx), name); gerr == nil {
+				return d, refuse(CodeAlreadyOwned, "%s is already in Hatch's registrar account, most likely bought by an earlier attempt of this order; match it to the order instead of refunding", name)
+			}
+		}
+		return Domain{}, err
+	}
 	price, err := c.quote(ctx, name, r.Years, r.MaxCents, r.AllowPremium, false)
 	if err != nil {
-		return Domain{}, err
+		return owned(err)
 	}
 	nc := contact.nameCom()
 	in := map[string]any{
@@ -768,15 +779,7 @@ func (c *Client) Register(ctx context.Context, r Registration) (Domain, error) {
 		h.Set("X-Idempotency-Key", r.Key)
 	}
 	if err := c.callH(ctx, "create domain", http.MethodPost, "/core/v1/domains", nil, h, in, &out); err != nil {
-		// A retry after Name.com's idempotency memory ran out is answered
-		// "not available" (or a price mismatch) when the first attempt in
-		// fact bought the name. Look before the caller refunds.
-		if code := CodeOf(err); r.Key != "" && (code == CodeUnavailable || code == CodePriceChanged) {
-			if d, gerr := c.Get(context.WithoutCancel(ctx), name); gerr == nil {
-				return d, refuse(CodeAlreadyOwned, "%s is already in Hatch's registrar account, most likely bought by an earlier attempt of this order; match it to the order instead of refunding", name)
-			}
-		}
-		return Domain{}, err
+		return owned(err)
 	}
 	d := out.Domain.view(out.Order, out.TotalPaid)
 	return d, overcharged(d, r.MaxCents)
@@ -819,7 +822,7 @@ func renewState(base, now time.Time, years int) int {
 // premium names refused unless allowed). Nothing is sent when a check fails.
 //
 // Name.com's renew has no idempotency key, so Renew never sends it twice:
-// it reads the expiry date first (or takes r.Expires), and when the answer
+// it checks the expiry date against r.Expires first, and when the answer
 // is lost (timeout, dropped connection, 5xx) it reads the date again
 // instead of resending. A date moved on by r.Years means the renewal went
 // through, and the Domain is returned without an error.
@@ -831,24 +834,21 @@ func (c *Client) Renew(ctx context.Context, r Renewal) (Domain, error) {
 	if err := checkTerm(r.Years, r.MaxCents); err != nil {
 		return Domain{}, err
 	}
+	if r.Expires.IsZero() {
+		return Domain{}, refuse(CodeInvalid, "a renewal needs the expiry date its order was made against (Renewal.Expires), so a retry can never pay twice")
+	}
 	cur, err := c.Get(ctx, name)
 	if err != nil {
 		return Domain{}, err
 	}
-	base := cur.Expires
-	if !r.Expires.IsZero() {
-		switch renewState(r.Expires, cur.Expires, r.Years) {
-		case renewDone:
-			// An earlier attempt of this order went through.
-			return cur, nil
-		case renewOther:
-			return Domain{}, refuse(CodeInvalid, "%s now expires %s, not %s as the renewal order says; check the account before renewing",
-				name, cur.Expires.UTC().Format(time.DateOnly), r.Expires.UTC().Format(time.DateOnly))
-		}
-		base = r.Expires
-	}
-	if base.IsZero() {
-		return Domain{}, refuse(CodeInvalid, "the registrar did not say when %s expires, so a renewal could not be confirmed; not renewing", name)
+	base := r.Expires
+	switch renewState(base, cur.Expires, r.Years) {
+	case renewDone:
+		// An earlier attempt of this order went through.
+		return cur, nil
+	case renewOther:
+		return Domain{}, refuse(CodeInvalid, "%s now expires %s, not %s as the renewal order says; check the account before renewing",
+			name, cur.Expires.UTC().Format(time.DateOnly), base.UTC().Format(time.DateOnly))
 	}
 	price, err := c.quote(ctx, name, r.Years, r.MaxCents, r.AllowPremium, true)
 	if err != nil {
@@ -870,7 +870,7 @@ func (c *Client) Renew(ctx context.Context, r Renewal) (Domain, error) {
 		// The answer was lost; the renewal may still have gone through.
 		after, gerr := c.Get(context.WithoutCancel(ctx), name)
 		if gerr != nil {
-			return Domain{}, fmt.Errorf("registrar: renewing %s may have gone through (%w), and reading it back failed (%v); retry with Renewal.Expires set to %s so it is not paid twice",
+			return Domain{}, fmt.Errorf("registrar: renewing %s may have gone through (%w), and reading it back failed (%v); outcome unknown: check the expiry (it was %s) before trying again",
 				name, err, gerr, base.UTC().Format(time.RFC3339))
 		}
 		switch renewState(base, after.Expires, r.Years) {
@@ -878,7 +878,7 @@ func (c *Client) Renew(ctx context.Context, r Renewal) (Domain, error) {
 			after.Paid = price
 			return after, nil
 		case renewPending:
-			return Domain{}, fmt.Errorf("%w (%s still expires %s: not renewed; retry with Renewal.Expires set to that date)",
+			return Domain{}, fmt.Errorf("%w (%s still expires %s, but the registrar may yet act on it; outcome unknown: check the expiry before trying again)",
 				err, name, base.UTC().Format(time.RFC3339))
 		}
 		return Domain{}, refuse(CodeInvalid, "renewing %s failed (%v) and it now expires %s, not the %s expected; check the account before renewing",
