@@ -179,6 +179,10 @@ type Config struct {
 	// Entries replaces the shipped catalog entries, for tests. nil means
 	// the entries shipped in the binary.
 	Entries []catalog.Entry
+	// OIDCDevClients is HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS=1: sign-in
+	// clients registered with --dev (plain http to localhost) are accepted.
+	// Off by default; never on a console people use.
+	OIDCDevClients bool
 }
 
 // Server is the console's HTTP side.
@@ -334,6 +338,14 @@ type Server struct {
 	keysMu       sync.Mutex
 	keysState    string
 	discoveryDoc []byte
+
+	// The sign-in clients (oauth_clients.go). devClients accepts clients
+	// registered with --dev; clientFails counts wrong client secrets per
+	// client and address, for the lockout. onSecretCompare is called for
+	// each secret compare; only tests set it.
+	devClients      bool
+	clientFails     *rateLimit
+	onSecretCompare func()
 }
 
 // New checks the configuration and builds the server.
@@ -402,6 +414,9 @@ func New(cfg Config) (*Server, error) {
 		healthDeadline:  healthReportDeadline,
 		sweepDeadline:   healthSweepDeadline,
 		sentryIssuesURL: cfg.SentryIssuesURL,
+
+		devClients:  cfg.OIDCDevClients,
+		clientFails: newRateLimit(clientFailLimit, clientFailWindow),
 	}
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
@@ -489,6 +504,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if s.allowPrivateGateways {
 		s.log.WarnContext(context.Background(), "gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")
+	}
+	if s.devClients {
+		s.log.WarnContext(context.Background(), "dev sign-in clients are allowed (HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS=1). Never set this on a console people use.")
 	}
 	for _, page := range []string{"landing", "signin", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",

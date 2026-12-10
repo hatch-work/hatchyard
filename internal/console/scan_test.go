@@ -41,6 +41,9 @@ import (
 //   - the setup token and session ids again by hash: every 43-character
 //     token-shaped run in a body is hashed and compared with the stored
 //     hashes, so a token is caught even if no test ever posts it
+//   - sign-in client secrets the same way, by every secret_hash and
+//     old_secret_hash in oauth_clients: a secret is shown only by the
+//     command line, never in any response
 //   - invite tokens the same way: allowed in exactly one response, the one
 //     that made the invite
 //   - client keys from the fake gateway: allowed in exactly one response, the
@@ -283,6 +286,17 @@ func (sc *scanner) noteStore(s *Server) {
 			var h string
 			if rows.Scan(&h) == nil {
 				hashes = append(hashes, struct{ h, kind string }{h, "a registration token"})
+			}
+		}
+		rows.Close()
+	}
+	// Sign-in client secrets, current and old: shown only by the command
+	// line that made them, never in an HTTP response.
+	if rows, err := db.Query(`SELECT secret_hash FROM oauth_clients UNION SELECT old_secret_hash FROM oauth_clients WHERE old_secret_hash IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				hashes = append(hashes, struct{ h, kind string }{h, "a sign-in client secret"})
 			}
 		}
 		rows.Close()
@@ -548,6 +562,8 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sc.tokenHashes[hashToken(regTok)] = "a registration token"
 	sc.sessionIDs[sessionID] = true
 	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
+	clientSecret, _ := randomToken()
+	sc.tokenHashes[hashToken(clientSecret)] = "a sign-in client secret"
 	sc.inviteHash[hashToken(inviteTok)] = true
 	sc.inviteHash[hashToken(teamTok)] = true
 	sealed := []byte("sealed-bytes-for-the-scanner-self-test")
@@ -571,6 +587,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"client key again", "GET", "/installs/0123456789abcdef0123456789abcdef/keys", clientKey, 1},
 		{"registration token", "GET", "/servers/0123456789abcdef0123456789abcdef", "TOKEN='" + regTok + "'", 1},
 		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
+		{"client secret", "POST", "/api/oauth/token", `{"secret":"` + clientSecret + `"}`, 1},
 		{"private JWK", "GET", "/api/oauth/jwks", `{"keys":[{"kty":"EC","d": "` + strings.Repeat("A", 43) + `"}]}`, 1},
 		{"credential value", "GET", "/credentials", "<td>sk-ant-scanner-self-test</td>", 1},
 		{"credential last 4", "GET", "/credentials", "<td>ends in test</td>", 0},
@@ -601,7 +618,7 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		t.Errorf("headers: %d findings, want 1", got)
 	}
 	for _, p := range sc.problems {
-		for _, secret := range []string{sessionID, setupTok, inviteTok, gwKeyA, clientKey, regTok} {
+		for _, secret := range []string{sessionID, setupTok, inviteTok, gwKeyA, clientKey, regTok, clientSecret} {
 			if strings.Contains(p, secret) {
 				t.Fatal("a finding names the secret")
 			}

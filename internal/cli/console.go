@@ -74,6 +74,20 @@ func consoleAllowPrivateGateways() (bool, error) {
 	}
 }
 
+// consoleOIDCDevClients reads HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS: unset,
+// empty or 0 is off, 1 accepts dev sign-in clients, anything else is a
+// mistake.
+func consoleOIDCDevClients() (bool, error) {
+	switch v := os.Getenv("HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS"); v {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS must be 1 (accept dev sign-in clients) or 0 (got %q)", v)
+	}
+}
+
 // consoleProvision reads the ordering settings. With no
 // HATCHYARD_CONSOLE_DO_TOKEN_FILE, ordering is off (nil). The token is read
 // from the file and never printed.
@@ -155,15 +169,21 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
 	if len(args) > 0 && args[0] == "oidc" {
 		return runConsoleOIDC(ctx, args[1:], io)
 	}
+	if len(args) > 0 && args[0] == "client" {
+		return runConsoleClient(args[1:], io)
+	}
 	logger, shutdown := obs.Setup(obs.OptionsFromEnv("console", Version, io.Stderr))
 	defer shutdown()
 	fs := newFlagSet("console", io)
 	fs.Usage = func() {
 		fmt.Fprint(io.Stderr, `Usage: hatchyard console
        hatchyard console oidc rotate --now
+       hatchyard console client add|secret|disable|list ...
 
 Runs the hosted web console. "console oidc rotate --now" replaces the key the
 console signs app sign-ins with, at once (see "hatchyard console oidc").
+"console client" registers the apps that sign people in with Hatchyard, such
+as Hatch, and makes their secrets (see "hatchyard console client").
 The console is configured by environment variables:
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address (required)
   HATCHYARD_CONSOLE_LISTEN             address to listen on (default :8080; PORT wins)
@@ -190,6 +210,8 @@ The console is configured by environment variables:
   HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE  file holding a DigitalOcean token with domain:read, domain:create, domain:update and domain:delete
   HATCHYARD_ABUSE_EMAIL                optional: where abuse reports go; published at /.well-known/security.txt
                                        and named in the suspended-workspace banner
+  HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS   1 to accept sign-in clients added with --dev (plain http to localhost),
+                                       for a console on a developer's machine; never on a console people use
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID
@@ -227,6 +249,10 @@ The console is configured by environment variables:
 	if err != nil {
 		return fail(io, err)
 	}
+	devClients, err := consoleOIDCDevClients()
+	if err != nil {
+		return fail(io, err)
+	}
 	provision, err := consoleProvision()
 	if err != nil {
 		return fail(io, err)
@@ -261,6 +287,7 @@ The console is configured by environment variables:
 		Provision:            provision,
 		SentryIssuesURL:      issuesURL,
 		SentryDSN:            sentryDSN,
+		OIDCDevClients:       devClients,
 	})
 	if err != nil {
 		return fail(io, err)

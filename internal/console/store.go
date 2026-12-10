@@ -621,6 +621,18 @@ CREATE TABLE oauth_keys (kid TEXT PRIMARY KEY,
   public_jwk TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, activated_at TEXT, retired_at TEXT, unpublish_at TEXT);
 `,
+	`
+-- Apps that sign people in with Hatchyard (oauth_clients.go), added with
+-- "hatchyard console client add". Only the SHA-256 of a secret is kept; the
+-- old one keeps working until old_secret_until after a new one is made. URI
+-- lists are JSON arrays, matched byte for byte.
+CREATE TABLE oauth_clients (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, secret_hash TEXT NOT NULL,
+  old_secret_hash TEXT, old_secret_until TEXT,
+  redirect_uris TEXT NOT NULL, logout_uris TEXT NOT NULL DEFAULT '[]',
+  after_signup_uri TEXT NOT NULL DEFAULT '', dev INTEGER NOT NULL DEFAULT 0,
+  disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+`,
 }
 
 // OpenStore opens (creating if needed) the database at path and applies
