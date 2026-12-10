@@ -32,6 +32,17 @@ func (e *orderEnv) readyAcme() (acct int64, id string) {
 	return acct, id
 }
 
+// pinToFakeGateway points the install's connection at the fake gateway on
+// 127.0.0.1, keeping its name. Left on 203.0.113.7, a documentation address
+// nothing answers on, every workspace page waits out gatewayTimeout.
+func (e *orderEnv) pinToFakeGateway(installRow string) {
+	e.t.Helper()
+	port := e.gw.URL()[strings.LastIndex(e.gw.URL(), ":"):]
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ?, pin_ip = '127.0.0.1' WHERE id = ?`, "http://yard.acme.example.com"+port, installRow); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (b *browser) suspend(id, reason string) *http.Response {
 	return b.act("suspend", id, reason)
 }
@@ -239,6 +250,7 @@ func TestCustomerSeesSuspended(t *testing.T) {
 	e, _ := newNamedEnv(t)
 	acct, id := e.readyAcme()
 	o := e.order(acct, id)
+	e.pinToFakeGateway(o.InstallRow)
 	cust := e.browser("192.0.2.77")
 	cust.mustSignIn("ops@example.test", "a long test password")
 	page := "/installs/" + o.InstallRow

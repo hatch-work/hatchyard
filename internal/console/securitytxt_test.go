@@ -56,6 +56,7 @@ func TestSuspendedBannerNamesSupport(t *testing.T) {
 		e.srv.abuseEmail = tc.email
 		acct, id := e.readyAcme()
 		o := e.order(acct, id)
+		e.pinToFakeGateway(o.InstallRow)
 		e.adminBrowser().suspend(id, "why")
 		cust := e.browser("192.0.2.77")
 		cust.mustSignIn("ops@example.test", "a long test password")
