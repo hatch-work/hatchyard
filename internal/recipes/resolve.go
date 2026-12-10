@@ -41,7 +41,8 @@ type Inputs struct {
 	// Image is the image the engine built, for recipes with source.build.
 	Image string
 	// Prefixes overrides host prefixes by port name, for a second install
-	// of the same recipe on one domain.
+	// of the same recipe on one domain. The gateway picks them once, when
+	// it records the app (ChoosePrefixes), and keeps them on its record.
 	Prefixes map[string]string
 	// ExtraHosts are domains of the app's own (www.example.org), served by
 	// its first public port beside the names Hatchyard gives it. Each is
@@ -244,25 +245,12 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 	}
 
 	// Hosts.
-	hostPrefix := map[string]string{}
-	for _, h := range r.Hosts {
-		hostPrefix[h.Port] = h.Prefix
-	}
 	first := true
 	for _, p := range r.Run.Ports {
 		if !p.Public {
 			continue
 		}
-		prefix := in.Prefixes[p.Name]
-		if prefix == "" {
-			prefix = hostPrefix[p.Name]
-		}
-		if prefix == "" {
-			prefix = in.App
-			if !first {
-				prefix = in.App + "-" + p.Name
-			}
-		}
+		prefix := hostPrefix(r, in.App, in.Prefixes, p, first)
 		if !labelOK(prefix) {
 			return nil, fmt.Errorf("host prefix %q is not a DNS label", prefix)
 		}

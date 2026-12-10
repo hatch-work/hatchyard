@@ -14,18 +14,18 @@ import (
 // ErrAppTaken is a second app with the same name (or namespace).
 var ErrAppTaken = errors.New("an app with that name exists")
 
-const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template, upgrade_version, upgrade_revision, upgrade_sha256, wires_json, deps_json, sleep_override, last_request, asleep_json`
+const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template, upgrade_version, upgrade_revision, upgrade_sha256, wires_json, deps_json, sleep_override, last_request, asleep_json, prefixes_json`
 
 // scanApp reads one app row. The hash key is returned beside the app, never
 // inside it, so an App can be written to any answer without leaking it.
 func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	var a model.App
-	var cfg, hosts, extra, created, updated, hashKey, wires, deps, lastReq, asleep string
+	var cfg, hosts, extra, created, updated, hashKey, wires, deps, lastReq, asleep, prefixes string
 	var placed, kept int
 	var up model.AppRevision
 	if err := row.Scan(&a.ID, &a.Name, &a.Recipe, &a.RecipeVersion, &a.RecipeRevision, &a.RecipeSHA256, &a.Namespace, &a.Size,
 		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept, &extra, &a.Template,
-		&up.Version, &up.Revision, &up.SHA256, &wires, &deps, &a.SleepOverride, &lastReq, &asleep); err != nil {
+		&up.Version, &up.Revision, &up.SHA256, &wires, &deps, &a.SleepOverride, &lastReq, &asleep, &prefixes); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return a, "", ErrNotFound
 		}
@@ -45,6 +45,12 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	a.ExtraHosts = []string{}
 	if err := json.Unmarshal([]byte(extra), &a.ExtraHosts); err != nil {
 		return a, "", fmt.Errorf("app %s extra hosts: %w", a.ID, err)
+	}
+	if err := json.Unmarshal([]byte(prefixes), &a.Prefixes); err != nil {
+		return a, "", fmt.Errorf("app %s host prefixes: %w", a.ID, err)
+	}
+	if len(a.Prefixes) == 0 {
+		a.Prefixes = nil
 	}
 	if err := json.Unmarshal([]byte(wires), &a.Wires); err != nil {
 		return a, "", fmt.Errorf("app %s wires: %w", a.ID, err)
@@ -101,11 +107,16 @@ func (s *Store) InsertApp(a model.App, hashKey string) error {
 		deps = []model.AppDependency{}
 	}
 	dj, _ := json.Marshal(deps)
+	prefixes := a.Prefixes
+	if prefixes == nil {
+		prefixes = map[string]string{}
+	}
+	pj, _ := json.Marshal(prefixes)
 	up := upgradeOf(a)
-	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
 		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.Template,
-		up.Version, up.Revision, up.SHA256, string(wj), string(dj), a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep))
+		up.Version, up.Revision, up.SHA256, string(wj), string(dj), a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep), string(pj))
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: apps.") {
 		return ErrAppTaken
 	}

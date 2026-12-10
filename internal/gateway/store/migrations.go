@@ -289,4 +289,11 @@ ALTER TABLE apps ADD COLUMN asleep_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE install_requests ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE builds ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- The host prefixes chosen for an app's public ports when it was recorded
+-- (model.App.Prefixes), by port name, so a second app of the same recipe
+-- gets its own address and every app keeps its address. '{}' (every app
+-- recorded before) means the recipe's own prefixes, as before.
+ALTER TABLE apps ADD COLUMN prefixes_json TEXT NOT NULL DEFAULT '{}';
+`,
 }

@@ -24,6 +24,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
 )
@@ -119,6 +120,11 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	for _, a := range apps {
 		pin.Taken.Apps = append(pin.Taken.Apps, a.Name)
 		pin.Taken.Hosts = append(pin.Taken.Hosts, a.Hosts...)
+		pin.Taken.Hosts = append(pin.Taken.Hosts, a.ExtraHosts...)
+		// An app not deployed yet has no hosts now, but will have these.
+		if rec, ok := s.recipes[a.Recipe]; ok && a.Template == "" && pin.Domain != "" {
+			pin.Taken.Hosts = append(pin.Taken.Hosts, recipes.PlannedHosts(rec, a.Name, pin.Domain, a.Prefixes)...)
+		}
 	}
 	if ops, ok := s.templateOpsOf(in); ok && readTools {
 		pin.Taken.Repos, pin.Taken.ArgoApps = s.takenByTools(ctx, ops, bundles)

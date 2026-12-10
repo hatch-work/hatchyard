@@ -164,6 +164,8 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		// The health check reads app workloads, node conditions and the
 		// shared database instances.
 		g.SetHealthCluster(kube.Health{E: kx})
+		// A new app's address is none the cluster's Ingresses serve.
+		g.SetHostsInUse(kx.IngressHosts)
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube tools could not be registered: %v", err))
 		}

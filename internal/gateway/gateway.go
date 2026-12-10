@@ -96,6 +96,8 @@ type Gateway struct {
 	recipeFS fs.FS
 	recipes  map[string]*recipes.Recipe
 	appsMu   sync.Mutex // one app create at a time, for the cap
+	// hostsInUse reads the cluster's Ingress hosts (SetHostsInUse), or nil.
+	hostsInUse atomic.Pointer[hostLister]
 
 	// Private setup sessions for manual apps (setup.go).
 	setup setupState

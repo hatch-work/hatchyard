@@ -181,6 +181,8 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	for k, v := range in.Config {
 		cfg[k] = v
 	}
+	// Read before the lock: the cluster may be slow to answer.
+	ingress := g.ingressHosts(ctx)
 	g.appsMu.Lock()
 	defer g.appsMu.Unlock()
 	existing, err := g.store.ListApps()
@@ -204,12 +206,18 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 			return App{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
 		}
 	}
+	// The app's address: the recipe's when free, else one of its own, kept
+	// on the record so it never changes.
+	prefixes, err := g.choosePrefixes(r, in.Name, in.Prefixes, existing, ingress)
+	if err != nil {
+		return App{}, fmt.Errorf("the app's address could not be chosen: %w", err)
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
-		ExtraHosts: extra, Wires: wires, Dependencies: g.decideDependencies(r),
+		ExtraHosts: extra, Prefixes: prefixes, Wires: wires, Dependencies: g.decideDependencies(r),
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {

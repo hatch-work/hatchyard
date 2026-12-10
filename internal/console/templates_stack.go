@@ -205,7 +205,7 @@ func (s *Server) readStackOrders(r *http.Request, t *templates.Template, p *temp
 			}
 			settings[k] = v
 		}
-		o := appOrder{rec: rec, name: a.App, size: a.Size, cfg: cfg, settings: settings}
+		o := appOrder{rec: rec, name: a.App, size: a.Size, cfg: cfg, settings: settings, prefixes: a.Prefixes}
 		for _, w := range a.Wires {
 			// From names the giving component until stackCreate knows its
 			// app's id.

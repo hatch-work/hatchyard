@@ -181,6 +181,11 @@ type AppStep struct {
 	// Wires are the values the app takes from apps installed before it
 	// (the component's wire:); the form does not ask for them.
 	Wires []AppWire `json:",omitempty"`
+	// Prefixes are the host prefixes of the app's public ports, by port
+	// name: the recipe's when free, else free ones
+	// (recipes.ChoosePrefixes). The gateway takes them when it records the
+	// app and they are still free. Empty when the stack has no domain.
+	Prefixes map[string]string `json:",omitempty"`
 }
 
 // WiredNeed reports whether the app's need as is filled by its wires.

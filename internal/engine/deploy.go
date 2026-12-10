@@ -875,6 +875,9 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 		// Domains of the app's own: Resolve checks each against the stack's
 		// domain, and deploy checks them against every Ingress.
 		in.ExtraHosts = app.ExtraHosts
+		// The host prefixes the gateway chose when it recorded the app:
+		// its address, the same on every deploy. None means the recipe's.
+		in.Prefixes = app.Prefixes
 	}
 	res, err := recipes.Resolve(rec, in)
 	if err != nil {

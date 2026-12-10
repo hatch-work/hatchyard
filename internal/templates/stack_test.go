@@ -314,3 +314,56 @@ func TestRecipeBlocks(t *testing.T) {
 		t.Errorf("an app requiring umami needs %v", got)
 	}
 }
+
+// A stack whose app's default address is served already gets a free one
+// for that app, says so in plain words, and keeps the recipe's for the
+// others. Two apps of one recipe in the stack get two addresses.
+func TestAppStackPlanPicksAFreeAddress(t *testing.T) {
+	tp, vs := parse(t, stack)
+	if vs != nil {
+		t.Fatal(vs)
+	}
+	p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 20,
+		Taken: templates.Taken{Hosts: []string{"blog.example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := p.StackApps()
+	mail, blog := apps[0], apps[1]
+	if mail.Prefixes["http"] != "lists" {
+		t.Errorf("mail prefixes %v, want the recipe's lists", mail.Prefixes)
+	}
+	if blog.Prefixes["http"] != "acme-blog" {
+		t.Errorf("blog prefixes %v, want acme-blog: blog.example.com is taken", blog.Prefixes)
+	}
+	if !slices.ContainsFunc(p.Notes, func(n string) bool {
+		return strings.Contains(n, "blog.example.com is in use already, so acme-blog gets acme-blog.example.com")
+	}) {
+		t.Errorf("notes %v", p.Notes)
+	}
+
+	twice, vs := parse(t, `template: 1
+name: shop
+kind: app-stack
+title: Two sites
+summary: Analytics for two sites.
+components:
+  - name: shop
+    recipe: umami
+  - name: docs
+    recipe: umami
+ai:
+  tools: [apps]
+`)
+	if vs != nil {
+		t.Fatal(vs)
+	}
+	p, err = twice.Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), MaxApps: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps = p.StackApps()
+	if apps[0].Prefixes["http"] != "stats" || apps[1].Prefixes["http"] != "acme-docs" {
+		t.Errorf("prefixes %v and %v, want stats and acme-docs", apps[0].Prefixes, apps[1].Prefixes)
+	}
+}

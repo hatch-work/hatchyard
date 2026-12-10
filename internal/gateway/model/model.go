@@ -344,6 +344,12 @@ type App struct {
 	// beside the names Hatchyard gives it once the next deploy applies them.
 	// Hosts lists what is served now.
 	ExtraHosts []string `json:"extra_hosts"`
+	// Prefixes are the host prefixes the gateway chose for the app's public
+	// ports when it recorded it, by port name (recipes.ChoosePrefixes): the
+	// recipe's own when free, else one of the app's. They never change, so
+	// the app keeps its address through upgrades and new installs. Empty
+	// for an app recorded before they were kept: it has the recipe's.
+	Prefixes map[string]string `json:"prefixes,omitempty"`
 	// Outputs lists the names of the bootstrap outputs kept for the app
 	// (admin_username, api_token…), never their values.
 	Outputs []string `json:"outputs,omitempty"`
@@ -546,6 +552,10 @@ type AppInput struct {
 	CreatedBy string            `json:"created_by,omitempty"`
 	// ExtraHosts are domains of the app's own; see App.ExtraHosts.
 	ExtraHosts []string `json:"extra_hosts,omitempty"`
+	// Prefixes are the host prefixes asked for, by port name, such as the
+	// ones a template plan showed. They are a wish: the gateway takes one
+	// only when its host is free, and picks a free one otherwise.
+	Prefixes map[string]string `json:"prefixes,omitempty"`
 	// Wires are values the app takes from other apps on the stack; see
 	// App.Wires. Port is ignored: the gateway sets it.
 	Wires []AppWire `json:"wires,omitempty"`

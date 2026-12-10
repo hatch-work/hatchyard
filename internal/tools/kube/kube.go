@@ -451,6 +451,38 @@ func (e *Executor) IngressURLs(ctx context.Context, ns string) ([]string, error)
 	return urls, nil
 }
 
+// IngressHosts returns every host of every Ingress rule in the cluster,
+// wildcards included, sorted and once each: the hosts a new app's address
+// must not be (gateway.SetHostsInUse).
+func (e *Executor) IngressHosts(ctx context.Context) ([]string, error) {
+	data, err := e.do(ctx, "GET", "/apis/networking.k8s.io/v1/ingresses", "", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Spec struct {
+				Rules []struct {
+					Host string `json:"host"`
+				} `json:"rules"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("the cluster's answer was not understood")
+	}
+	hosts := []string{}
+	for _, it := range list.Items {
+		for _, r := range it.Spec.Rules {
+			if r.Host != "" && !slices.Contains(hosts, r.Host) {
+				hosts = append(hosts, r.Host)
+			}
+		}
+	}
+	sort.Strings(hosts)
+	return hosts, nil
+}
+
 func (e *Executor) podLogs(ctx context.Context, a args) (json.RawMessage, error) {
 	tail := a.Tail
 	if tail <= 0 {

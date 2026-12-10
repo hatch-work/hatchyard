@@ -981,7 +981,12 @@ func (s *Server) mapApp(r *http.Request, in *Install, a gateway.App) mapAppIn {
 	if known {
 		out.Public = len(rec.Hosts) > 0
 		for _, h := range rec.Hosts {
-			out.Prefixes = append(out.Prefixes, h.Prefix)
+			// The prefix the gateway chose for the app, when it kept one.
+			p := a.Prefixes[h.Port]
+			if p == "" {
+				p = h.Prefix
+			}
+			out.Prefixes = append(out.Prefixes, p)
 		}
 		for _, q := range rec.Requires {
 			out.Deps = append(out.Deps, mapDepIn{As: q.As, Title: s.recipeTitle(q.Recipe)})

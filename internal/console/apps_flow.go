@@ -350,6 +350,9 @@ type appOrder struct {
 	// before it (by id); the gateway checks them and opens them for the
 	// agent only.
 	wires []gateway.AppWire
+	// prefixes are the host prefixes a template plan showed for the app;
+	// the gateway takes them when they are still free.
+	prefixes map[string]string
 }
 
 // recorded is an app recordApp wrote: the stack's answer (its tokens
@@ -390,7 +393,7 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 		}
 	}
 	a, err := c.CreateApp(ctx, gateway.AppInput{Name: o.name, Recipe: o.rec.Name, Size: o.size, Config: o.cfg, CreatedBy: "console:" + normalizeEmail(st.account.Email),
-		ExtraHosts: extra, Wires: o.wires})
+		ExtraHosts: extra, Prefixes: o.prefixes, Wires: o.wires})
 	if err != nil {
 		status, msg := s.appGatewayProblem(r, in, err)
 		return recorded{}, status, msg + " Nothing was installed."

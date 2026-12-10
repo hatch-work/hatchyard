@@ -30,6 +30,9 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 	// so no app is installed before what it runs on is ready.
 	p.Steps = append(p.Steps, platformSteps(t.recipeBlocks(in.Catalog), in)...)
 	var apps []Step
+	// taken grows with each app's hosts, so two apps of one recipe in the
+	// stack get two addresses.
+	taken := slices.Clone(in.Taken.Hosts)
 	for _, c := range t.Components {
 		app := StackApp(in.Name, c.Name)
 		if len(app) > MaxAppName {
@@ -81,6 +84,24 @@ func (t *Template) planAppStack(in PlanInput) (*Plan, error) {
 			setup = "automatic"
 		}
 		a := &AppStep{Component: c.Name, App: app, Recipe: c.Recipe, Version: c.Version, Size: size, Config: cfg, Brings: brings(r, in.Catalog, 0), Setup: setup, Wires: wires}
+		if in.Domain != "" {
+			// The app's address: its recipe's, or one of its own when another
+			// app or tool serves that already.
+			if a.Prefixes, err = recipes.ChoosePrefixes(r, app, in.Domain, nil, taken); err != nil {
+				return nil, err
+			}
+			want := recipes.PlannedHosts(r, app, in.Domain, nil)
+			got := recipes.PlannedHosts(r, app, in.Domain, a.Prefixes)
+			for i := range got {
+				if got[i] != want[i] {
+					p.Notes = append(p.Notes, fmt.Sprintf("%s is in use already, so %s gets %s.", want[i], app, got[i]))
+				}
+			}
+			taken = append(taken, got...)
+			if len(a.Prefixes) == 0 {
+				a.Prefixes = nil
+			}
+		}
 		apps = append(apps, Step{Kind: StepApp, Title: appTitle(a, in.Catalog), App: a})
 	}
 	p.Steps = append(p.Steps, apps...)
