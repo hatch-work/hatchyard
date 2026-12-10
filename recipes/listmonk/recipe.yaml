@@ -1,7 +1,7 @@
 recipe: 1
 name: listmonk
 version: "6.2.0"
-revision: 4
+revision: 5
 title: listmonk
 summary: A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
 headline: Send newsletters to your own mailing list
@@ -29,7 +29,12 @@ run:
   # Upstream's own docker-compose.yml command: create the tables on the
   # first start (and the admin, from the settings below), apply upgrades,
   # then serve. --idempotent skips the install once the tables exist.
-  args: [sh, -c, "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && exec ./listmonk --config ''"]
+  # listmonk tries the database once and exits if it cannot connect, and
+  # it starts within milliseconds, before the network rules that let a
+  # new pod reach the database have caught up with it. So the install is
+  # tried again, every 3 seconds for up to 15 tries, instead of the
+  # container crashing and restarting until the network is ready.
+  args: [sh, -c, "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do ./listmonk --install --idempotent --yes --config '' && break; [ $i -lt 15 ] || exit 1; echo 'could not reach the database yet; trying again in 3s'; sleep 3; done && ./listmonk --upgrade --yes --config '' && exec ./listmonk --config ''"]
   env:
     LISTMONK_app__address: "0.0.0.0:9000"
     LISTMONK_db__ssl_mode: disable
@@ -39,6 +44,9 @@ run:
     LISTMONK_db__max_open: "5"
     LISTMONK_db__max_idle: "2"
     LISTMONK_db__max_lifetime: "300s"
+    # Give up on a connection attempt after 5s, so a try above fails fast
+    # rather than waiting minutes on a dropped connection.
+    LISTMONK_db__params: "connect_timeout=5"
     TZ: ${config.timezone}
 config:
   timezone:       { type: string, default: "Etc/UTC", pattern: "[A-Za-z0-9_+/-]{1,64}", describe: "Your time zone, such as Europe/Berlin." }
