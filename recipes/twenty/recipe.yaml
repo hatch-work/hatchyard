@@ -1,7 +1,7 @@
 recipe: 1
 name: twenty
 version: "2.67.0"
-revision: 2
+revision: 3
 title: Twenty
 summary: A customer relationship manager for contacts, companies and deals, with custom fields, views, tasks, notes and workflows, with its data in Postgres and its job queue in Valkey.
 headline: Keep track of customers, contacts and deals
@@ -35,6 +35,11 @@ run:
     STORAGE_TYPE: local
     TELEMETRY_ENABLED: "false"
     EMAIL_DRIVER: ${config.email_driver}
+    # A small pool (upstream: 10 a pool, idle ones kept 10 minutes; the
+    # server and the worker have two pools each): the database is usually
+    # one PostgreSQL shared by every app on the server.
+    PG_POOL_MAX_CONNECTIONS: "4"
+    PG_POOL_IDLE_TIMEOUT_MS: "30000"
 config:
   email_driver: { type: enum, values: [logger, smtp], default: logger, describe: "smtp sends email (invites, password resets) through the outgoing mail credential you bind; logger only writes them to the log." }
 secrets:

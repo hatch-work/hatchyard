@@ -10,7 +10,8 @@
 // Reaching the end of the room is what this phase is for, so it does not
 // fail the test. It fails only on a real error: an install request that
 // fails for another reason than room, an app that fails, or an app whose
-// container keeps crashing.
+// container keeps crashing until its time is up. An app that crashes a few
+// times and then runs within its time passes, with its restarts in a note.
 package livetest
 
 import (
@@ -98,6 +99,11 @@ type tmplFill struct {
 	Used      *tmplUsage    `json:"used,omitempty"`
 	UsedNote  string        `json:"used_note,omitempty"`
 
+	// SharedPG is the shared PostgreSQL's connection use at the stop
+	// (SharedPGNote says why it is missing).
+	SharedPG     *pgConns `json:"shared_postgres,omitempty"`
+	SharedPGNote string   `json:"shared_postgres_note,omitempty"`
+
 	// The fill apps' average, per app that runs.
 	AvgReqCPUm int64 `json:"avg_requested_cpu_m"`
 	AvgReqMemB int64 `json:"avg_requested_memory_bytes"`
@@ -114,10 +120,12 @@ type tmplFillApp struct {
 	State   string `json:"state"`
 	Up      bool   `json:"up"`
 	Seconds int    `json:"seconds"`
-	ReqCPUm int64  `json:"requested_cpu_m"`
-	ReqMemB int64  `json:"requested_memory_bytes"`
-	UseCPUm int64  `json:"used_cpu_m"`
-	UseMemB int64  `json:"used_memory_bytes"`
+	// Restarts counts its containers' restarts by the time it ran.
+	Restarts int   `json:"restarts,omitempty"`
+	ReqCPUm  int64 `json:"requested_cpu_m"`
+	ReqMemB  int64 `json:"requested_memory_bytes"`
+	UseCPUm  int64 `json:"used_cpu_m"`
+	UseMemB  int64 `json:"used_memory_bytes"`
 }
 
 // tmplUsage is what the node and the pods use, from metrics-server.
@@ -190,6 +198,9 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 		next++
 		a, stop := r.fillOne(fmt.Sprintf("fill-%02d-%s", i, recipe), recipe)
 		f.Apps = append(f.Apps, a)
+		if a.Up && a.Restarts > 0 {
+			f.Notes = append(f.Notes, fmt.Sprintf("%s crashed and restarted %d times before it ran (within its %s).", a.Name, a.Restarts, fillAppLimit))
+		}
 		if stop != nil {
 			f.Stop, f.StopWhy, f.RanOut, f.Scheduler = stop.kind, stop.why, stop.ranOut, stop.message
 			break
@@ -242,7 +253,9 @@ type fillStop struct {
 // fillOne orders one app the way the console's app page does (size small,
 // its values, its install request) and waits until it runs. It returns a
 // stop when the gateway refuses it for want of room, the node has no room
-// for it or it is not running in time, and fails the test on a real error.
+// for it or it is not running in time, and fails the test on a real error:
+// a failed request or app, or a container still crashing when its time is
+// up. Crashes before it runs are counted in its restarts.
 func (r *tmplRun) fillOne(name, recipe string) (tmplFillApp, *fillStop) {
 	t, ctx := r.t, r.ctx
 	t.Helper()
@@ -272,6 +285,7 @@ func (r *tmplRun) fillOne(name, recipe string) (tmplFillApp, *fillStop) {
 		fa.Seconds = int(time.Since(start).Round(time.Second) / time.Second)
 		return fa
 	}
+	lastCrash := "" // the last crash loop seen, if any
 	for {
 		sleep(ctx, 5*time.Second)
 		if ctx.Err() != nil {
@@ -299,16 +313,29 @@ func (r *tmplRun) fillOne(name, recipe string) (tmplFillApp, *fillStop) {
 		if a.State == "failed" {
 			t.Fatalf("The fill app %s failed, and not for room on the node: %s", name, redact(a.Message))
 		}
+		// A crash loop is not yet a failure: an app may crash a few times
+		// while what it needs comes up, and then run. The first time,
+		// show the shared PostgreSQL's connections, a likely cause.
 		if crash := r.crashing(a.Namespace); crash != "" {
-			t.Fatalf("The fill app %s keeps crashing: %s", name, crash)
+			if lastCrash == "" {
+				t.Logf("%s is crashing; waiting up to %s from its request for it to run: %s", name, fillAppLimit, crash)
+				r.logSharedPG(ctx, "while "+name+" crashes")
+			}
+			lastCrash = crash
 		}
 		if state == "done" && (a.State == "running" || a.State == "needs-setup") {
 			fa.Up = true
+			fa.Restarts = r.restarts(a.Namespace)
 			out := done()
 			r.ran(name, recipe+", to fill the server", start)
 			return out, nil
 		}
 		if time.Since(start) > fillAppLimit {
+			if lastCrash != "" {
+				// The failure report shows the shared PostgreSQL's
+				// connections again.
+				t.Fatalf("The fill app %s was not running %s after its request, and not for room on the node: its container kept crashing. Last seen: %s", name, fillAppLimit, lastCrash)
+			}
 			why := fmt.Sprintf("%s was not running %s after its request (it is %s: %s), though every pod found room.", name, fillAppLimit, a.State, redact(a.Message))
 			t.Log(why)
 			return done(), &fillStop{kind: stopSlow, why: why}
@@ -397,6 +424,24 @@ func (r *tmplRun) crashing(ns string) string {
 	return ""
 }
 
+// restarts counts the restarts of every container in the namespace.
+func (r *tmplRun) restarts(ns string) int {
+	if ns == "" {
+		return 0
+	}
+	pods, err := r.kube.CoreV1().Pods(ns).List(r.ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, p := range pods.Items {
+		for _, cs := range append(append([]corev1.ContainerStatus(nil), p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
+			n += int(cs.RestartCount)
+		}
+	}
+	return n
+}
+
 // waitAsleep waits until the gateway has put the app to sleep and its
 // pods are gone.
 func (r *tmplRun) waitAsleep(app gateway.App, label string) {
@@ -435,6 +480,11 @@ func (r *tmplRun) measureFill(f *tmplFill) {
 	t.Helper()
 	snap := r.snapshot("at the fill's stop")
 	f.Requested = &snap
+	if c, err := r.sharedPG(ctx, "at the fill's stop"); err != nil {
+		f.SharedPGNote = "Not read: " + err.Error() + "."
+	} else {
+		f.SharedPG = c
+	}
 
 	apps, err := r.gw.ListApps(ctx)
 	if err != nil {
@@ -685,6 +735,11 @@ func (f *tmplFill) text() string {
 	} else {
 		fmt.Fprintf(&b, "  used: %s\n", f.UsedNote)
 	}
+	if c := f.SharedPG; c != nil {
+		fmt.Fprintf(&b, "  shared PostgreSQL connections:\n%s", c.text())
+	} else if f.SharedPGNote != "" {
+		fmt.Fprintf(&b, "  shared PostgreSQL connections: %s\n", f.SharedPGNote)
+	}
 	if e := f.Estimate; e != nil {
 		fmt.Fprintf(&b, "  estimate on %s: %d apps, limited by %s (by CPU %d more, by memory %d more; assumes %s)\n", e.Server, e.Apps, e.Limit, e.FitByCPU, e.FitByMem, e.Assumption)
 	}
@@ -736,6 +791,11 @@ func (f *tmplFill) markdown() string {
 			fmt.Fprintf(&b, "| %s | %d | %s | %s |\n", x.Namespace, x.Pods, cores(x.CPUm), gib(x.MemB))
 		}
 		b.WriteString("\n</details>\n\n")
+	}
+	if c := f.SharedPG; c != nil {
+		b.WriteString(c.markdown())
+	} else if f.SharedPGNote != "" {
+		fmt.Fprintf(&b, "Shared PostgreSQL connections: %s\n\n", esc(f.SharedPGNote))
 	}
 	if e := f.Estimate; e != nil {
 		fmt.Fprintf(&b, "**Estimate for a %s server: %d apps**, limited by %s.\n\n", e.Server, e.Apps, e.Limit)

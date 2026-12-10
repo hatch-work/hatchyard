@@ -26,6 +26,8 @@ metadata:
 ---
 apiVersion: v1
 data:
+  DATABASE_POOL_MAX_OVERFLOW: "2"
+  DATABASE_POOL_SIZE: "3"
   DEFAULT_MODELS: gpt-4.1-mini
   ENABLE_INITIAL_ADMIN_SIGNUP: "true"
   ENABLE_OLLAMA_API: "false"
@@ -129,7 +131,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: 4077bd34245b587b86a0e3270805bd43ba392211ebb33b255fd6683ca4693dc1
+        hatchyard.dev/config-hash: 37c7c796f2e66c87ee6b3cdcff997a9af32df624b5bc61ee7923fc0262fbe675
       labels:
         app.kubernetes.io/instance: chat
         app.kubernetes.io/managed-by: hatchyard
@@ -141,6 +143,16 @@ spec:
       automountServiceAccountToken: false
       containers:
       - env:
+        - name: DATABASE_POOL_MAX_OVERFLOW
+          valueFrom:
+            configMapKeyRef:
+              key: DATABASE_POOL_MAX_OVERFLOW
+              name: chat-env
+        - name: DATABASE_POOL_SIZE
+          valueFrom:
+            configMapKeyRef:
+              key: DATABASE_POOL_SIZE
+              name: chat-env
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:

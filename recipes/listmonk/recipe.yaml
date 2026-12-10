@@ -1,7 +1,7 @@
 recipe: 1
 name: listmonk
 version: "6.2.0"
-revision: 2
+revision: 3
 title: listmonk
 summary: A newsletter and mailing list manager for large lists, with sign-up forms, templates, campaigns and open and click counts, with its data in Postgres.
 headline: Send newsletters to your own mailing list
@@ -33,8 +33,11 @@ run:
   env:
     LISTMONK_app__address: "0.0.0.0:9000"
     LISTMONK_db__ssl_mode: disable
-    LISTMONK_db__max_open: "25"
-    LISTMONK_db__max_idle: "25"
+    # A small pool: the database is usually one PostgreSQL shared by every
+    # app on the server, so an idle listmonk keeps 2 connections and a
+    # busy one opens at most 5.
+    LISTMONK_db__max_open: "5"
+    LISTMONK_db__max_idle: "2"
     LISTMONK_db__max_lifetime: "300s"
     TZ: ${config.timezone}
 config:

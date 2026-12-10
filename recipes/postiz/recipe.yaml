@@ -1,7 +1,7 @@
 recipe: 1
 name: postiz
 version: "2.26.2"
-revision: 4   # sleep: never, and temporal (which it requires) changed
+revision: 5
 title: Postiz
 summary: A social media scheduler with a shared calendar, post previews, comments, team review and AI help to write posts, with its data in Postgres, its queue in Valkey and its scheduled jobs in Temporal.
 headline: Plan and schedule your social media posts
@@ -115,7 +115,10 @@ requires:
     as: db
     version: ">=16 <18"
     size: inherit
-    env: { DATABASE_URL: "${dep.db.url}" }
+    # connection_limit: a small pool for each of its processes (Prisma's
+    # default grows with the server's CPUs): the database is usually one
+    # PostgreSQL shared by every app on the server.
+    env: { DATABASE_URL: "${dep.db.url}&connection_limit=5" }
   - recipe: valkey
     as: queue
     version: ">=8 <10"

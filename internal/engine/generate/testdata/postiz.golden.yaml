@@ -67,7 +67,7 @@ metadata:
   name: social
   namespace: social
 stringData:
-  DATABASE_URL: postgres://app:generated-password@social-d-db.social.svc:5432/app?sslmode=disable
+  DATABASE_URL: postgres://app:generated-password@social-d-db.social.svc:5432/app?sslmode=disable&connection_limit=5
   JWT_SECRET: generated-jwt_secret
   REDIS_URL: redis://:generated-password@social-d-queue.social.svc:6379
   secret.jwt_secret: generated-jwt_secret
@@ -156,7 +156,7 @@ spec:
   template:
     metadata:
       annotations:
-        hatchyard.dev/config-hash: bca160f58f77f0afc0861d2ccf0210035ac6dd1f9e6909c15c4defe77ddad216
+        hatchyard.dev/config-hash: 966ab72024f3e84e3550e0643c5a9440b55affa423cbe38a20546c8479b552ca
       labels:
         app.kubernetes.io/instance: social
         app.kubernetes.io/managed-by: hatchyard

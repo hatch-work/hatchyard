@@ -1,7 +1,7 @@
 recipe: 1
 name: ghost
 version: "6.81.2"
-revision: 1
+revision: 2
 title: Ghost
 summary: A publishing platform for a blog or newsletter, with members, email newsletters and paid subscriptions, and its data in MySQL.
 headline: Your own blog and newsletter, on your own address
@@ -24,6 +24,11 @@ run:
   env:
     url: ${app.url}
     database__client: mysql
+    # A small pool (upstream: 2 to 10 connections, kept open): the database
+    # is usually one MySQL shared by every app on the server, so an idle
+    # Ghost lets its connections go and a busy one opens at most 5.
+    database__pool__min: "0"
+    database__pool__max: "5"
     # An emailed code for staff signing in from a new device. It needs mail,
     # so it follows the setting below.
     security__staffDeviceVerification: ${config.device_verification}

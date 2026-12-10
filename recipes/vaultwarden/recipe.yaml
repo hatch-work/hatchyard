@@ -1,7 +1,7 @@
 recipe: 1
 name: vaultwarden
 version: "1.37.5"
-revision: 2
+revision: 3
 title: Vaultwarden
 summary: A light password manager that works with the common open-source password manager apps and browser extensions, with its data in Postgres.
 headline: Passwords your team keeps to itself
@@ -48,6 +48,10 @@ requires:
     version: ">=16 <18"
     size: inherit
     env:
+      # A small pool (upstream: 2 to 10 connections): the database is
+      # usually one PostgreSQL shared by every app on the server.
+      DATABASE_MIN_CONNS: "1"
+      DATABASE_MAX_CONNS: "5"
       DATABASE_URL: postgresql://${dep.db.user}:${dep.db.password}@${dep.db.host}:${dep.db.port}/${dep.db.database}
 sizes:
   small:  { cpu: 250m, memory: 256Mi, storage: 1Gi }

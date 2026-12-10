@@ -283,7 +283,7 @@ func TestLiveTemplates(t *testing.T) {
 		if len(installed) > 0 {
 			t.Fatalf("A fresh server must start with no building blocks, but the gateway lists %s.", strings.Join(installed, ", "))
 		}
-		tr = &tmplRun{t: t, ctx: ctx, gw: gw, kube: kube, dyn: dyn, caFile: caFile, rep: rep, recs: recs, requires: requires, start: time.Now()}
+		tr = &tmplRun{t: t, ctx: ctx, gw: gw, kube: kube, dyn: dyn, hk: hk, caFile: caFile, rep: rep, recs: recs, requires: requires, start: time.Now()}
 		// What a box does by itself that k3d does not: the node pulls
 		// from the registry once it is there, and ArgoCD trusts the
 		// test's CA for Gitea.
@@ -512,6 +512,7 @@ type tmplRun struct {
 	gw     *client.Client
 	kube   kubernetes.Interface
 	dyn    dynamic.Interface
+	hk     *cluster.Kube // runs commands in pods; nil where the test has none
 	caFile string
 	rep    *tmplReport
 
@@ -1529,6 +1530,9 @@ func tmplDiagnose(t *testing.T, l *live, kube kubernetes.Interface, r *tmplRun, 
 				t.Logf("request %s: %s %s %s%s: %s %s\n%s", q.ID, q.Kind, q.Action, q.Bundle, q.App, q.State, redact(q.Progress), indent(redact(lastLines(q.Message, 12))))
 			}
 		}
+		// Counts only. An app that gets no database connection
+		// crash-loops, and its log is not shown here (it may hold secrets).
+		r.logSharedPG(ctx, "at the failure")
 	}
 	pods, err := kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
 	if err == nil {
