@@ -367,10 +367,7 @@ func (s *Server) route(r *http.Request, body map[string]any, req *Request) (int,
 	case action == "getAuthCode" && r.Method == "GET":
 		return 200, jsonOf(map[string]string{"authCode": d.Auth})
 	case action == "setNameservers" && r.Method == "POST":
-		var ns []string
-		for _, v := range asSlice(body["nameservers"]) {
-			ns = append(ns, v)
-		}
+		ns := append([]string(nil), asSlice(body["nameservers"])...)
 		if len(ns) < 2 {
 			return 400, errBody("Bad Request", "at least two name servers")
 		}
