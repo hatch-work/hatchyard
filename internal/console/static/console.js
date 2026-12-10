@@ -13,6 +13,10 @@
 // page the box gets the cursor back, at the end of its text.
 // [data-copy] buttons put their value on the clipboard and say "Copied" for
 // 2 seconds; without a clipboard they select the text beside them instead.
+// [data-logs] is an app's log: new lines arrive from its live tail (an
+// EventSource) and are added at the bottom, built with textContent only.
+// Follow keeps the newest line in view; scrolling up turns it off. Pause
+// holds new lines and counts them. At most 2000 lines are kept.
 (function () {
   "use strict";
 
@@ -283,4 +287,209 @@
     }
   });
   ago();
+})();
+
+(function () {
+  "use strict";
+
+  var box = document.querySelector("[data-logs]");
+  var ctl = document.querySelector("[data-logctl]");
+  if (!box || !ctl || !window.EventSource) {
+    return;
+  }
+  var list = box.querySelector("ol");
+  var note = document.querySelector("[data-logs-note]");
+  var followB = ctl.querySelector("[data-follow]");
+  var pauseB = ctl.querySelector("[data-pause]");
+  var waitEl = ctl.querySelector("[data-waiting]");
+  var url = box.getAttribute("data-logs");
+  var q = (box.getAttribute("data-q") || "").toLowerCase();
+  var only = box.getAttribute("data-level") || "";
+  var MAX = 2000;
+  var follow = true;
+  var paused = false;
+  var held = [];
+  var es = null;
+  var retried = false;
+  var over = false; // the page is going away, or the gateway said no
+  var from = Date.now(); // new lines are those after this
+
+  function say(text) {
+    if (note) {
+      note.textContent = text;
+    }
+  }
+
+  function atBottom() {
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+  }
+
+  function toBottom() {
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setFollow(on) {
+    follow = on;
+    followB.setAttribute("aria-pressed", on ? "true" : "false");
+    if (on) {
+      toBottom();
+    }
+  }
+
+  function part(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) {
+      el.className = cls;
+    }
+    el.textContent = text;
+    return el;
+  }
+
+  function row(d) {
+    var li = document.createElement("li");
+    if (d.gap) {
+      li.className = "lg-gap";
+      li.textContent = d.time + " · The app restarted here, so some lines may be missing.";
+      return li;
+    }
+    if (d.level === "error" || d.level === "warn") {
+      li.className = "lv-" + d.level;
+    }
+    li.appendChild(part("time", "", String(d.time || "")));
+    li.appendChild(part("span", "lw", String(d.word || "")));
+    li.appendChild(part("span", "lt", String(d.text || "")));
+    if (d.restart) {
+      li.appendChild(part("span", "lr", "before restart"));
+    }
+    return li;
+  }
+
+  function add(items) {
+    if (!items.length) {
+      return;
+    }
+    var empty = box.querySelector(".lge");
+    if (empty) {
+      empty.remove();
+    }
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < items.length; i++) {
+      frag.appendChild(row(items[i]));
+    }
+    list.appendChild(frag);
+    while (list.childElementCount > MAX) {
+      list.firstElementChild.remove();
+    }
+    if (follow) {
+      toBottom();
+    }
+  }
+
+  function waiting() {
+    var n = held.length;
+    waitEl.textContent = n === 0 ? "" : n === 1 ? "1 new line waiting" : n + " new lines waiting";
+  }
+
+  function take(d) {
+    if (paused) {
+      held.push(d);
+      if (held.length > MAX) {
+        held.shift();
+      }
+      waiting();
+      return;
+    }
+    add([d]);
+  }
+
+  function close() {
+    if (es) {
+      es.close();
+      es = null;
+    }
+  }
+
+  function stopped() {
+    close();
+    if (over) {
+      return;
+    }
+    say("The live view stopped. Reload to start it again.");
+    if (!retried) {
+      // One more try after 10 s, never a storm of them.
+      retried = true;
+      var at = Date.now();
+      setTimeout(function () {
+        if (!over && !es) {
+          open(at);
+        }
+      }, 10000);
+    }
+  }
+
+  function open(since) {
+    var secs = Math.min(300, Math.max(1, Math.ceil((Date.now() - since) / 1000) + 1));
+    es = new EventSource(url + (url.indexOf("?") < 0 ? "?" : "&") + "since=" + secs + "s");
+    es.addEventListener("open", function () {
+      say("");
+    });
+    es.addEventListener("line", function (e) {
+      var d;
+      try {
+        d = JSON.parse(e.data);
+      } catch (x) {
+        return;
+      }
+      if (only && d.level !== only) {
+        return;
+      }
+      if (q && String(d.text || "").toLowerCase().indexOf(q) < 0) {
+        return;
+      }
+      take(d);
+    });
+    es.addEventListener("gap", function (e) {
+      try {
+        var d = JSON.parse(e.data);
+        take({ gap: true, time: String(d.time || "") });
+      } catch (x) {
+        // A gap the page cannot read is left out.
+      }
+    });
+    es.addEventListener("busy", function () {
+      over = true;
+      close();
+      say("Too many live views are open for this app. Close one and reload.");
+    });
+    es.addEventListener("end", stopped);
+    es.onerror = stopped;
+  }
+
+  followB.addEventListener("click", function () {
+    setFollow(!follow);
+  });
+  pauseB.addEventListener("click", function () {
+    paused = !paused;
+    pauseB.textContent = paused ? "Resume" : "Pause";
+    if (!paused) {
+      var lines = held;
+      held = [];
+      waiting();
+      add(lines);
+    }
+  });
+  box.addEventListener("scroll", function () {
+    var bottom = atBottom();
+    if (follow !== bottom) {
+      setFollow(bottom);
+    }
+  });
+  window.addEventListener("pagehide", function () {
+    over = true;
+    close();
+  });
+
+  ctl.hidden = false;
+  toBottom();
+  open(from);
 })();

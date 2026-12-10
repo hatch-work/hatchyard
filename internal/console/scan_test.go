@@ -148,6 +148,10 @@ func (t *teeWriter) WriteHeader(code int) {
 	t.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap lets http.ResponseController reach the writer below, so a
+// stream (the live log tail) is flushed through the scanner too.
+func (t *teeWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
 func (t *teeWriter) Write(p []byte) (int, error) {
 	if t.status == 0 {
 		t.status = http.StatusOK

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,9 +191,14 @@ const passiveHeader = "X-Hatchyard-Passive"
 
 // passive says the request is a GET that console.js made on its own. It
 // does not count as activity: it neither moves the session's idle timeout
-// nor notes the last workspace used.
+// nor notes the last workspace used. The live log tail (".../logs/stream")
+// is passive too: an EventSource cannot send the header, and a tab left
+// following a log is not a person at work.
 func passive(r *http.Request) bool {
-	return r.Method == http.MethodGet && r.Header.Get(passiveHeader) == "1"
+	if r.Method != http.MethodGet {
+		return false
+	}
+	return r.Header.Get(passiveHeader) == "1" || strings.HasSuffix(r.URL.Path, "/logs/stream")
 }
 
 // freshVersion answers a page's poll: {"v":"<hex>","at":<unix ms>}. When

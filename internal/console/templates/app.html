@@ -1,5 +1,5 @@
-{{/* The app page (v4, apppage.go): two columns from 1200px. Main: the head, Works with, MCP tools,
-Credentials, Remove. Rail: Address, State, Size, Backups, Facts, Changes. Sections are separated by rules
+{{/* The app page (v4, apppage.go): two columns from 1200px. Main: the head, Works with, Logs, Requests
+(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, State, Size, Backups, Facts, Changes. Sections are separated by rules
 and whitespace, not cards. The parts that change carry data-live regions the freshness poll swaps; forms
 a member types into are outside them. */}}
 {{define "content"}}{{$v := .AppV}}{{with .App}}{{if not (and $.Fresh $.Fresh.URL)}}<script src="{{script "console.js"}}" defer></script>
@@ -71,6 +71,32 @@ a member types into are outside them. */}}
     </div>
   </section>
 
+  {{with $v.Logs}}<section class="sec logs" id="logs" aria-labelledby="h-logs">
+    <header><h2 id="h-logs">Logs</h2><a class="lnk" href="{{.DownloadHref}}" download>Download</a><p>{{$.App.Name}}'s own output, newest at the bottom. Passwords and keys show as [hidden].</p></header>
+    <form class="lgbar" method="get" action="{{.Action}}#logs" role="search">
+      <label class="fsearch"><svg class="i" width="16" height="16" aria-hidden="true" focusable="false"><use href="#i-search"/></svg><span class="sr-only">Search logs</span><input type="search" name="q" value="{{.Q}}" maxlength="200" placeholder="Search logs" autocomplete="off" spellcheck="false"></label>
+      <input type="hidden" name="since" value="{{.Since}}">{{with .Level}}<input type="hidden" name="level" value="{{.}}">{{end}}{{with .Window}}<input type="hidden" name="window" value="{{.}}">{{end}}
+      <nav class="viewsw" aria-label="Range">{{range .Ranges}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
+      <span class="lgctl" data-logctl hidden><button type="button" class="btn btn-ghost btn-sm" data-follow aria-pressed="true">Follow</button><button type="button" class="btn btn-ghost btn-sm" data-pause>Pause</button><span class="lgwait" data-waiting aria-live="polite"></span></span>
+    </form>
+    {{if .Level}}<p class="lgchips"><span class="chip">Only errors <a href="{{.ClearHref}}">Clear</a></span></p>{{end}}
+    <div class="lgv" tabindex="0" aria-label="Log lines of {{$.App.Name}}" data-logs="{{.StreamURL}}"{{with .Q}} data-q="{{.}}"{{end}}{{with .Level}} data-level="{{.}}"{{end}}>
+      <ol class="lgl">{{range .Lines}}<li{{with .Class}} class="{{.}}"{{end}}><time datetime="{{.ISO}}">{{.Time}}</time><span class="lw">{{.Word}}</span><span class="lt">{{.Text}}</span>{{if .Restart}}<span class="lr">before restart</span>{{end}}</li>
+      {{end}}</ol>
+      {{if .Read}}{{with .Empty}}<p class="calm lge">{{.}}</p>{{end}}{{else if not .Skipped}}<p class="calm lge">Not known right now.</p>{{end}}
+    </div>
+    <p class="calm lgnote" data-logs-note aria-live="polite"></p>
+  </section>{{end}}
+
+  {{with $v.Requests}}<section class="sec reqs" id="requests" aria-labelledby="h-req">
+    <header><h2 id="h-req">Requests</h2><nav class="viewsw" aria-label="Requests over">{{range .Windows}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav></header>
+    <div data-live id="ap-req">{{if .Empty}}<p class="calm">{{.Empty}}</p>{{else if .Read}}<div class="charts two">
+      <div><h3>Requests per minute</h3><p class="figs">{{.RPMLine}}</p>{{.RPMChart}}</div>
+      <div><h3>Median response time</h3><p class="figs">{{.P50Line}}</p>{{.P50Chart}}</div>
+    </div>{{else}}<p class="calm">Not known right now.</p>{{end}}</div>
+    <div data-live id="ap-err">{{with .Errors}}<p class="errs">Error responses (5xx) · last hour: <b>{{.N}}</b>{{with .Href}} <a class="lnk" href="{{.}}">Show them in the logs</a>{{end}}</p>{{end}}</div>
+  </section>{{end}}
+
   <section class="sec" aria-labelledby="h-tools">
     <header><h2 id="h-tools">MCP tools</h2><p>Tools MCP clients can call in {{.Name}}, with their calls in the last 7 days.</p></header>
     <div data-live id="ap-tools">
@@ -80,7 +106,6 @@ a member types into are outside them. */}}
     {{if $v.ToolsWait}}<p class="calm">{{$v.ToolsWait}}</p>{{else if $v.Tools}}<div class="use">{{$v.ToolBars}}<p>{{$v.ToolsLine}}. <a class="lnk" href="{{$v.Base}}/calls">View all calls</a></p></div>{{else if $v.ToolsNone}}<p class="calm">{{$v.ToolsNone}}</p>{{else if not $v.ToolsRead}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>
-  {{/* Logs, Requests and Error responses (spec 4a) go here once the gateway offers them. */}}
 
   <section class="sec" aria-labelledby="h-creds">
     <header><h2 id="h-creds">Credentials</h2></header>

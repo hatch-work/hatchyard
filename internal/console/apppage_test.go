@@ -80,9 +80,9 @@ func TestAppPageV4(t *testing.T) {
 		"doesn't work with another app in", "MCP tools", "tool calls in the last 7 days",
 		"Address", "Copy", "Your own domain", "State", "Size", "Medium", "For a team of up to about 20",
 		"Backups", "Last backed up", "Back up now", "Restore", "All backups", "Facts", "Changes", "Remove", "refreshes every 5s")
-	assertOrder(t, body, "Works with", "MCP tools", "Remove")
+	assertOrder(t, body, "Works with", `id="h-logs"`, `id="h-req"`, "MCP tools", "Remove")
 	assertOrder(t, between(body, `class="rail"`, `</aside>`), "Address", "State", "Size", "Backups", "Facts", "Changes")
-	for _, gone := range []string{"Sign in to", "CPU", "memory", "Logs", "Requests per minute", "5xx", `http-equiv="refresh"`, "Recent requests", "style="} {
+	for _, gone := range []string{"Sign in to", "CPU", "memory", `http-equiv="refresh"`, "Recent requests", "style="} {
 		if strings.Contains(body, gone) {
 			t.Errorf("app page has %q", gone)
 		}

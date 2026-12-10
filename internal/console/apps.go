@@ -1074,7 +1074,31 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		}
 	})
 	wg.Go(func() { backups, errS = c.BackupStatus(ctx) })
+	// Logs and Requests (appmonitor.go): the log read only for members
+	// who may read logs, and never for the 5 second refresh, which does
+	// not swap the log list; the traffic of the window asked, and of the
+	// last hour for Error responses when that is another window.
+	mq := monitorQueryOf(r)
+	gone := appGone(a.State)
+	canLogs := s.canDeploy(r) && !gone
+	var (
+		logs             gateway.AppLogs
+		traffic, hour    gateway.AppTraffic
+		errL, errT, errH error
+	)
+	if canLogs && !passive(r) {
+		wg.Go(func() { logs, errL = c.AppLogs(ctx, a.ID, mq.logQuery()) })
+	}
+	if !gone {
+		wg.Go(func() { traffic, errT = c.AppTraffic(ctx, a.ID, mq.window()) })
+		if mq.window() != "1h" {
+			wg.Go(func() { hour, errH = c.AppTraffic(ctx, a.ID, "1h") })
+		}
+	}
 	wg.Wait()
+	if mq.window() == "1h" {
+		hour, errH = traffic, errT
+	}
 	if errA == nil {
 		for _, x := range apps {
 			if x.ID == a.ID {
@@ -1159,6 +1183,13 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		bst = &backups
 	}
 	p.AppV = s.appViewOf(r, in, a, listed, ar, bundle, toolCalls, errB == nil, bst)
+	if !gone && !appGone(a.State) {
+		base := "/installs/" + in.ID
+		if canLogs {
+			p.AppV.Logs = s.logsBoxOf(base, a, mq, logs, errL, passive(r))
+		}
+		p.AppV.Requests = s.requestsBoxOf(base, a, p.AppV.Tile, mq, traffic, errT, hour, errH, canLogs && p.AppV.Logs != nil)
+	}
 	s.render(w, status, "app", p)
 }
 

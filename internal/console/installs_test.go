@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -120,6 +121,28 @@ type fakeGateway struct {
 	logsStatus int
 	noLogs     bool
 	logQueries []string
+	// appLogs is GET /api/apps/{id}/logs by app id, and appLogQs the
+	// queries it was asked; appLogsStatus, when set, is the status it
+	// answers instead, and noAppLogs leaves out it and the stream, like a
+	// gateway older than them.
+	appLogs       map[string]gateway.AppLogs
+	appLogsStatus int
+	noAppLogs     bool
+	appLogQs      []url.Values
+	// streamEvents are the SSE events GET /api/apps/{id}/logs/stream
+	// sends, each a whole event; streamHold keeps it open
+	// after them until the request ends; streamStatus, when set, refuses
+	// it. streamEnded gets one value each time a stream's request ends.
+	streamEvents []string
+	streamHold   bool
+	streamStatus int
+	streamEnded  chan struct{}
+	// traffic is GET /api/apps/{id}/traffic by "<id> <window>";
+	// noTraffic leaves the route out, and trafficWindows are the windows
+	// asked.
+	traffic        map[string]gateway.AppTraffic
+	noTraffic      bool
+	trafficWindows []string
 }
 
 // fakeAdminPassword is the admin password the fake reveals.
@@ -462,6 +485,59 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("GET /api/apps/{id}/logs", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.noAppLogs {
+			http.NotFound(w, r)
+			return
+		}
+		g.appLogQs = append(g.appLogQs, r.URL.Query())
+		if g.appLogsStatus != 0 {
+			w.WriteHeader(g.appLogsStatus)
+			json.NewEncoder(w).Encode(map[string]string{"error": "the logs of 192.0.2.9 cannot be read"})
+			return
+		}
+		writeJSON(w, g.appLogs[r.PathValue("id")])
+	}))
+	mux.HandleFunc("GET /api/apps/{id}/logs/stream", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		old, status, events, hold, ended := g.noAppLogs, g.streamStatus, slices.Clone(g.streamEvents), g.streamHold, g.streamEnded
+		g.mu.Unlock()
+		if ended != nil {
+			defer func() { ended <- struct{}{} }()
+		}
+		if old {
+			http.NotFound(w, r)
+			return
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(map[string]string{"error": "This app already has 3 live logs open, which is its limit."})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		for _, ev := range events {
+			io.WriteString(w, ev)
+			rc.Flush()
+		}
+		if hold {
+			<-r.Context().Done()
+		}
+	}))
+	mux.HandleFunc("GET /api/apps/{id}/traffic", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.noTraffic {
+			http.NotFound(w, r)
+			return
+		}
+		win := r.URL.Query().Get("window")
+		g.trafficWindows = append(g.trafficWindows, win)
+		writeJSON(w, g.traffic[r.PathValue("id")+" "+win])
 	}))
 	mux.HandleFunc("DELETE /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

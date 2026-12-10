@@ -2455,6 +2455,48 @@ table.tools tr:has(td):hover { background: none; }
 .ap .who { display: inline-flex; align-items: center; gap: 0.4375rem; vertical-align: middle; }
 .ap .who .av { width: 20px; height: 20px; }
 .ap [data-copy][data-done] { color: var(--muted-foreground); }
+/* Logs (appmonitor.go): the app's own output in monospace, newest at the bottom, between two
+   hairlines. Error and warning lines carry an amber tint and their word: the colour never stands
+   alone. Follow and Pause show only with the script that makes them work. */
+.ap .lgbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 0.75rem; margin: 0 0 0.875rem; }
+.ap .lgbar .fsearch { margin: 0; }
+.ap .lgctl { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: auto; }
+.ap .lgctl[hidden] { display: none; }
+.ap .lgctl [aria-pressed="true"] { color: var(--foreground); background: var(--muted); }
+.ap .lgctl [aria-pressed="false"] { color: var(--muted-foreground); }
+.ap .lgwait { font-size: 0.78rem; color: var(--muted-foreground); margin-left: 0.375rem; font-variant-numeric: tabular-nums; }
+.ap .lgchips { margin: 0 0 0.75rem; }
+.ap .chip { display: inline-flex; align-items: center; gap: 0.5rem; height: 1.75rem; padding: 0 0.375rem 0 0.75rem; border: 1px solid var(--border); border-radius: 999px; font-size: 0.78rem; font-weight: 500; }
+.ap .chip a { color: var(--muted-foreground); padding: 0 0.375rem; border-radius: 999px; }
+.ap .chip a:hover { color: var(--foreground); }
+.ap .lgv { max-height: 26rem; overflow: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.6; }
+.ap .lgv:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.ap .lgl { list-style: none; margin: 0; padding: 0.375rem 0; }
+.ap .lgl li { display: grid; grid-template-columns: 6.75rem 4.5rem minmax(0, 1fr); gap: 0 0.75rem; padding: 0.0625rem 0.5rem; }
+.ap .lgl time, .ap .lgl .lw { color: var(--muted-foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ap .lgl .lt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ap .lgl .lr { grid-column: 3; font-family: var(--font-sans); font-size: 0.6875rem; color: var(--muted-foreground); }
+.ap .lgl li.lv-error, .ap .lgl li.lv-warn { background: var(--st-input-tint); box-shadow: inset 2px 0 0 var(--st-input); }
+.ap .lgl li.lv-error .lw, .ap .lgl li.lv-warn .lw { color: var(--st-input-ink); font-weight: 600; }
+.ap .lgl li.lg-gap { display: block; margin: 0.25rem 0; padding-top: 0.25rem; border-top: 1px dashed var(--border); font-family: var(--font-sans); color: var(--muted-foreground); }
+.ap .lge { padding: 0.75rem 0.5rem; }
+.ap .lgnote { margin-top: 0.625rem; }
+.ap .lgnote:empty { display: none; }
+/* Requests: two line charts side by side (one under the other in a narrow column), then the error
+   responses line. */
+.ap .reqs > header .viewsw { margin-left: auto; }
+.ap .reqs .charts { gap: 2rem; }
+.ap .reqs h3 { margin: 0; font-size: 0.8125rem; font-weight: 600; }
+.ap .reqs .figs { margin-bottom: 0.5rem; }
+.ap .errs { font-size: 0.84375rem; margin: 1.5rem 0 0; font-variant-numeric: tabular-nums; }
+.ap .errs b { font-weight: 600; }
+.ap .errs .lnk { margin-left: 0.5rem; }
+@container mainc (max-width: 640px) {
+  .ap .reqs .charts.two { grid-template-columns: minmax(0, 1fr); }
+  .ap .lgl li { grid-template-columns: auto minmax(0, 1fr); }
+  .ap .lgl .lt, .ap .lgl .lr { grid-column: 1 / -1; }
+  .ap .lgctl { margin-left: 0; }
+}
 @media (max-width: 760px) {
   .ap .name h1 { font-size: 2rem; }
   .ap .list > li { flex-wrap: wrap; }

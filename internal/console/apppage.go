@@ -1,10 +1,10 @@
 package console
 
 // The app page (v4): one app in two columns. The main column has the head
-// (name, what it is, its state and one button), Works with, MCP tools,
-// Credentials and Remove; the rail has Address, State, Size, Backups,
-// Facts and Changes. Logs, Requests and Error responses come later, once
-// the gateway offers them: their place is after MCP tools.
+// (name, what it is, its state and one button), Works with, Logs,
+// Requests (with Error responses), MCP tools, Credentials and Remove; the
+// rail has Address, State, Size, Backups, Facts and Changes. Logs and
+// Requests are in appmonitor.go.
 //
 // Everything here is drawn from the page's own reads: the app list (the
 // freshness version is worked out from it), the gateway's bundles and
@@ -88,6 +88,10 @@ type appView struct {
 	Facts  appFacts
 	// Changes are this app's Workspace changes, at most appChanges.
 	Changes []changeRow
+	// Logs and Requests (spec 4a, appmonitor.go); nil hides the section:
+	// a member who may not read logs, a removed app, an older gateway.
+	Logs     *logsBox
+	Requests *requestsBox
 	// Workspace is the workspace's name; Base its address.
 	Workspace, Base string
 }

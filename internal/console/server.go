@@ -206,6 +206,9 @@ type Server struct {
 	// freshMu guards the map.
 	freshMu sync.Mutex
 	fresh   map[string]*freshEntry
+	// logPing is how often the live log tail sends the browser a
+	// heartbeat (appLogPing; tests make it short).
+	logPing time.Duration
 	// usage caches each workspace's MCP tool calls per day for usageTTL
 	// (mcpcalls.go); usageMu guards the map.
 	usageMu sync.Mutex
@@ -348,6 +351,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the embedded recipes are broken: %w", err)
 	}
 	s := &Server{
+		logPing:    appLogPing,
 		recipes:    recs,
 		store:      cfg.Store,
 		sealer:     cfg.Sealer,

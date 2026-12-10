@@ -362,6 +362,88 @@ func drawCallsLine(u mcpUsage, w float64) template.HTML {
 	return execChart("calls-line", v)
 }
 
+// seriesPoint is one step of a traffic chart: its time ("15:04", UTC)
+// and value.
+type seriesPoint struct {
+	Label string
+	V     float64
+}
+
+// seriesSpec names a traffic chart: its axis title, its hidden table's
+// caption and value column, the start of its summary ("Requests per
+// minute over the last hour") and the unit after each value.
+type seriesSpec struct {
+	Axis, Caption, Col, Says, Unit string
+}
+
+type seriesRow struct{ Label, Value string }
+
+type seriesView struct {
+	W, Label, Caption, Col string
+	Axis                   yAxis
+	XLabels                []lineLabel
+	Hits                   []lineHit
+	Points, Area           string
+	// The peak's dot and number, and the newest point's dot (when it is
+	// not the peak).
+	PeakX, PeakY, AnnX, AnnY, AnnAnchor, Peak string
+	NowX, NowY                                string
+	Rows                                      []seriesRow
+}
+
+// drawSeries draws one measure of an app's traffic as a line on real axes,
+// w wide, like drawCallsLine: from 0 to a round top, about five times
+// named, the peak marked with its number, and a hidden table of the same
+// numbers. The caller draws a sentence instead when there is nothing.
+func drawSeries(spec seriesSpec, pts []seriesPoint, w float64) template.HTML {
+	n := len(pts)
+	if n == 0 {
+		return ""
+	}
+	most, peak := 0.0, 0
+	for i, p := range pts {
+		if p.V >= most {
+			most, peak = p.V, i
+		}
+	}
+	top, step := niceTop(int(math.Ceil(most)))
+	v := seriesView{W: num(w), Caption: spec.Caption, Col: spec.Col, Axis: axisOf(spec.Axis, w, top, step)}
+	dx := 0.0
+	if n > 1 {
+		dx = (w - lineX0 - lineRight) / float64(n-1)
+	}
+	px := func(i int) float64 { return lineX0 + float64(i)*dx }
+	py := func(f float64) float64 { return plotBase - (plotBase-plotTop)*f/float64(top) }
+	every := max(1, (n-1)/4)
+	for i := n - 1; i >= 0; i -= every {
+		v.XLabels = append([]lineLabel{{X: num(px(i)), Label: pts[i].Label}}, v.XLabels...)
+	}
+	hw := math.Max(dx, 4)
+	pl := make([]string, n)
+	for i, p := range pts {
+		pl[i] = num(px(i)) + "," + num(py(p.V))
+		v.Hits = append(v.Hits, lineHit{X: num(px(i) - hw/2), Width: num(hw), Title: p.Label + " UTC: " + rateWord(p.V) + spec.Unit})
+		v.Rows = append(v.Rows, seriesRow{Label: p.Label, Value: rateWord(p.V)})
+	}
+	v.Points = strings.Join(pl, " ")
+	v.Area = "M" + num(px(0)) + "," + num(plotBase) + " L" + strings.Join(pl, " L") + " L" + num(px(n-1)) + "," + num(plotBase) + " Z"
+	v.PeakX, v.PeakY, v.Peak = num(px(peak)), num(py(most)), rateWord(most)
+	v.AnnX, v.AnnY, v.AnnAnchor = v.PeakX, num(py(most)-8), "middle"
+	if py(most)-8 < plotTop-4 {
+		v.AnnY = num(py(most) + 4)
+		if peak == n-1 {
+			v.AnnX, v.AnnAnchor = num(px(peak)-7), "end"
+		} else {
+			v.AnnX, v.AnnAnchor = num(px(peak)+7), "start"
+		}
+	}
+	if peak != n-1 {
+		v.NowX, v.NowY = num(px(n-1)), num(py(pts[n-1].V))
+	}
+	v.Label = spec.Says + ": now " + rateWord(pts[n-1].V) + spec.Unit + ", peak " + rateWord(most) + spec.Unit + "."
+	return execChart("series-line", v)
+}
+
 func execChart(name string, v any) template.HTML {
 	var buf bytes.Buffer
 	if err := chartTmpl.ExecuteTemplate(&buf, name, v); err != nil {
@@ -407,4 +489,12 @@ var chartTmpl = template.Must(template.New("charts").Parse(`
 <g>{{range .Hits}}<rect class="chart-hit" x="{{.X}}" y="20" width="{{.Width}}" height="100"><title>{{.Title}}</title></rect>{{end}}</g>
 </svg>
 <table class="sr-only"><caption>MCP tool calls per day</caption><tr><th>Day</th><th>MCP tool calls</th></tr>{{range .Days}}<tr><td>{{.Label}}</td><td>{{.Calls}}</td></tr>{{end}}</table>{{end}}
+{{define "series-line"}}<svg class="chart series-line" viewBox="0 0 {{.W}} 145" width="{{.W}}" height="145" role="img" aria-label="{{.Label}}" focusable="false" xmlns="http://www.w3.org/2000/svg">
+{{template "y-axis" .Axis}}{{range .XLabels}}<text class="chart-tick chart-x" x="{{.X}}" y="138" text-anchor="middle">{{.Label}}</text>{{end}}
+<path class="chart-area" d="{{.Area}}"/>
+<polyline class="chart-line" points="{{.Points}}"/>
+<circle class="chart-pt" cx="{{.PeakX}}" cy="{{.PeakY}}" r="3"/><text class="chart-ann" x="{{.AnnX}}" y="{{.AnnY}}" text-anchor="{{.AnnAnchor}}">{{.Peak}}</text>{{if .NowX}}<circle class="chart-pt" cx="{{.NowX}}" cy="{{.NowY}}" r="3"/>{{end}}
+<g>{{range .Hits}}<rect class="chart-hit" x="{{.X}}" y="20" width="{{.Width}}" height="100"><title>{{.Title}}</title></rect>{{end}}</g>
+</svg>
+<table class="sr-only"><caption>{{.Caption}}</caption><tr><th>Time</th><th>{{.Col}}</th></tr>{{range .Rows}}<tr><td>{{.Label}}</td><td>{{.Value}}</td></tr>{{end}}</table>{{end}}
 `))
