@@ -22,9 +22,9 @@ a member types into are outside them. */}}
   <header class="aphead" data-live id="ap-head">
     <div class="name">{{if $v.Tile.Mark}}<img class="mk" src="{{$v.Tile.Mark}}" alt="" width="28" height="28">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<h1>{{.Name}}</h1></div>
     {{with $v.About}}<p class="about">{{.}}</p>{{end}}
-    <div class="stl"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><span class="hint">{{$v.Tile.Line}}</span></div>
+    <div class="stl"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else if eq $v.Tile.State "removed"}}off{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><span class="hint">{{$v.Tile.Line}}</span></div>
     {{if eq $v.Tile.State "needs-input"}}<div class="need"><b>{{$v.Tile.Todo}}.</b><p>{{$v.Tile.Why}}</p></div>{{end}}
-    <div class="go">{{if $v.OpenURL}}<a class="btn btn-arrow" href="{{$v.OpenURL}}"{{if ne $v.OpenURL "#setup"}} rel="noreferrer"{{end}}>{{$v.OpenLabel}}</a>{{else}}<span class="btn" aria-disabled="true" title="Available when setup is done">{{$v.OpenLabel}}<span class="sr-only">, available when setup is done</span></span>{{end}}</div>
+    {{if $v.OpenURL}}<div class="go"><a class="btn btn-arrow" href="{{$v.OpenURL}}"{{if ne $v.OpenURL "#setup"}} rel="noreferrer"{{end}}>{{$v.OpenLabel}}</a></div>{{else if $v.OpenWait}}<div class="go"><span class="btn" aria-disabled="true" title="Available when setup is done">{{$v.OpenLabel}}<span class="sr-only">, available when setup is done</span></span></div>{{end}}
     {{with $v.LastBuild}}<p class="build"><span>Last build</span><span class="st st-{{if eq .Outcome "Passed"}}run{{else if eq .Outcome "Building now"}}setup{{else}}input{{end}}"><span class="dot" aria-hidden="true"></span>{{.Outcome}}</span>{{with .Commit}}<code>{{.}}</code>{{end}}<span>{{with .When}}{{.}} · {{end}}from {{.Repo}}</span><a class="lnk" href="{{.Href}}">See all builds</a></p>{{end}}
     {{if .OpState}}<p class="hint">For site admins: the workspace says {{.OpState}}{{with .OpMessage}}: {{.}}{{end}}</p>{{end}}
     {{if .NotInCatalog}}<p class="callout">This app is no longer in the catalog. It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again.</p>{{end}}
@@ -34,7 +34,7 @@ a member types into are outside them. */}}
   </header>
 
   <div data-live id="ap-setup">{{if .NeedsSetup}}<section class="setup" id="setup" aria-label="Finish setup">
-    <p class="callout callout-warn"><strong>Private until its setup is done.</strong> {{.Message}}</p>
+    <p class="callout callout-warn"><strong>Private until its setup is done.</strong> It gets its address once you finish the step above.</p>
     {{if and $.CanDeploy .ManualSetup}}{{if .CanPublish}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/setup" target="_blank" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <p class="help">Opens {{.RecipeTitle}}'s own setup page privately for 30 minutes, in a new tab. Only you can open it. Create your admin there, then come back here and publish.</p>
@@ -153,7 +153,7 @@ a member types into are outside them. */}}
   </section>
   <section aria-labelledby="h-state">
     <div class="rh"><h2 id="h-state">State</h2></div>
-    <div data-live id="ap-state"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
+    <div data-live id="ap-state"><span class="st st-{{if eq $v.Tile.State "running"}}run{{else if eq $v.Tile.State "needs-input"}}input{{else if eq $v.Tile.State "removed"}}off{{else}}setup{{end}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p></div>
   </section>
   <section aria-labelledby="h-size">
     <div class="rh"><h2 id="h-size">Size</h2></div>
@@ -165,20 +165,20 @@ a member types into are outside them. */}}
     <div class="rh"><h2 id="h-bk">Backups</h2><a class="lnk" href="/installs/{{$.Install.ID}}/backups">All backups</a></div>
     <div data-live id="ap-bk">{{with $v.Backup}}<p class="bkl">{{.Last}}</p>
     <div class="nights" role="img" aria-label="The last 7 nights:{{range .Nights}} {{.Label}} {{if .Done}}backed up{{else}}none{{end}};{{end}}">{{range .Nights}}<span><i class="{{if .Done}}done{{else}}no{{end}}"></i>{{.Label}}</span>{{end}}</div>{{else}}<p class="calm">Not known right now.</p>{{end}}</div>
-    <div class="row-btns">{{if and $.CanDeploy $v.Backup}}<form method="post" action="/installs/{{$.Install.ID}}/backups/now">
+    <div class="row-btns">{{if and $.CanDeploy $v.Backup (ne $v.Tile.State "removed")}}<form method="post" action="/installs/{{$.Install.ID}}/backups/now">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="item" value="{{$v.Backup.Item}}">
       <button type="submit" class="btn btn-secondary btn-sm">Back up now</button>
-    </form>{{end}}<a class="btn btn-secondary btn-sm" href="/installs/{{$.Install.ID}}/backups">Restore</a></div>
+    </form>{{end}}{{if $.CanDeploy}}<a class="btn btn-secondary btn-sm" href="/installs/{{$.Install.ID}}/backups">Restore</a>{{end}}</div>
   </section>
   <section aria-labelledby="h-facts">
     <div class="rh"><h2 id="h-facts">Facts</h2></div>
-    {{with $v.Facts}}<dl class="ab">
-      <dt>Added by</dt><dd>{{if .ByName}}<span class="who">{{template "avatar" .By}}{{.ByName}}</span>{{else}}Not known{{end}}{{with .Added}} · {{.}}{{end}}</dd>
-      <dt>How</dt><dd>{{.How}}</dd>
-      <dt>Software</dt><dd>{{.Software}}</dd>
-      {{if .DocsURL}}<dt>Guide</dt><dd><a href="{{.DocsURL}}" rel="noreferrer">{{.DocsLabel}}</a></dd>{{end}}
-    {{end}}{{range .Deps}}<dt>Uses</dt><dd>{{.Title}}</dd>
+    {{$f := $v.Facts}}<dl class="ab">
+      <dt>Added by</dt><dd>{{if $f.ByName}}<span class="who">{{template "avatar" $f.By}}{{$f.ByName}}</span>{{else}}Not known{{end}}{{with $f.Added}} · {{.}}{{end}}</dd>
+      <dt>How</dt><dd>{{$f.How}}</dd>
+      <dt>Software</dt><dd>{{$f.Software}}</dd>
+      {{if $f.DocsURL}}<dt>Guide</dt><dd><a href="{{$f.DocsURL}}" rel="noreferrer">{{$f.DocsLabel}}</a></dd>{{end}}
+      {{range .Deps}}<dt>Uses</dt><dd>{{.Title}}</dd>
     {{end}}{{range .Settings}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
     {{end}}</dl>
     {{if and $.CanDeploy (not .NotInCatalog)}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="row-btns">

@@ -26,7 +26,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -1069,7 +1068,7 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		if !ok {
 			return
 		}
-		page, err := c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: s.now().Add(-appToolDays * 24 * time.Hour), Limit: 1000})
+		page, err := c.CallPage(ctx, gateway.CallFilter{Bundle: b.Name, Since: appToolsSince(s.now()), Limit: appToolLimit})
 		if errB = err; err == nil {
 			bundle, toolCalls = &b, page.Calls
 		}

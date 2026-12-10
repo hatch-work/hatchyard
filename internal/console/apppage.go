@@ -30,8 +30,19 @@ import (
 // appChanges is how many of the app's own changes Changes lists.
 const appChanges = 8
 
-// appToolDays is how many days MCP tools counts calls over.
-const appToolDays = 7
+// appToolDays is how many days MCP tools counts calls over, and
+// appToolLimit the most calls it reads: a full page says "1000+".
+const (
+	appToolDays  = 7
+	appToolLimit = 1000
+)
+
+// appToolsSince is where MCP tools' window starts: UTC midnight 6 days
+// before now, so the counts and the 7 day bars cover the same calls.
+func appToolsSince(now time.Time) time.Time {
+	now = now.UTC()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1-appToolDays)
+}
 
 // appView is the app page as a customer sees it.
 type appView struct {
@@ -40,8 +51,10 @@ type appView struct {
 	About string
 	// OpenURL and OpenLabel are the head's button: "Open <App>" to the
 	// app, or "Finish setup" to #setup. OpenURL is "" while it cannot be
-	// opened (shown unavailable).
+	// opened: no button, or a disabled one while it sets up (OpenWait).
 	OpenURL, OpenLabel string
+	// OpenWait shows Open disabled, while the app sets up.
+	OpenWait bool
 	// LastBuild is the newest build of the repository the app is built
 	// from, on a workspace that builds code; nil hides it.
 	LastBuild *buildLine
@@ -217,14 +230,14 @@ func toolBars(days []toolDay) template.HTML {
 func appToolsOf(v *appView, b gateway.Bundle, calls []gateway.Call, now time.Time) {
 	per := map[string]int{}
 	keys := map[string]bool{}
-	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1-appToolDays)
+	start := appToolsSince(now)
 	days := make([]toolDay, appToolDays)
 	for i := range days {
 		days[i].Label = start.AddDate(0, 0, i).Weekday().String()[:3]
 	}
 	total := 0
 	for _, c := range calls {
-		if !aiCall(c) || c.Bundle != b.Name || c.At.Before(now.Add(-appToolDays*24*time.Hour)) {
+		if !aiCall(c) || c.Bundle != b.Name || c.At.Before(start) {
 			continue
 		}
 		per[c.Tool]++
@@ -242,7 +255,11 @@ func appToolsOf(v *appView, b gateway.Bundle, calls []gateway.Call, now time.Tim
 		v.ToolsLine = "No tool calls in the last 7 days"
 		return
 	}
-	v.ToolsLine = plural(total, "tool call", "tool calls") + " in the last 7 days, from " + plural(len(keys), "API key", "API keys")
+	count := plural(total, "tool call", "tool calls")
+	if len(calls) >= appToolLimit {
+		count = strconv.Itoa(appToolLimit) + "+ tool calls"
+	}
+	v.ToolsLine = count + " in the last 7 days, from " + plural(len(keys), "API key", "API keys")
 }
 
 // backupBoxOf is Backups for app id from the workspace's backup status:
@@ -462,8 +479,17 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	switch t.State {
 	case shownNeedsInput:
 		v.OpenURL, v.OpenLabel = "#setup", "Finish setup"
+	case shownRemoved:
+		// Nothing to open and nothing on its way: the Remove section
+		// says what is kept.
+		v.Tile.Line, v.Tile.Address = "Install it again to bring it back.", "None while it is removed"
+		v.Address = v.Tile.Address
+	case shownSettingUp:
+		v.OpenLabel, v.OpenWait = "Open "+title, true
 	default:
-		v.OpenURL, v.OpenLabel = t.Open, "Open "+title
+		if t.Open != "" {
+			v.OpenURL, v.OpenLabel = t.Open, "Open "+title
+		}
 	}
 	if t.State == shownRunning && t.Open != "" && strings.Contains(t.Address, ".") && !strings.ContainsAny(t.Address, " ") {
 		v.Copy = t.Address
@@ -496,7 +522,7 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 			v.Suggest = s.suggestOf(in, apps, a)
 		}
 	}
-	if t.State != shownRunning {
+	if t.State == shownSettingUp || t.State == shownNeedsInput {
 		v.ToolsWait = "MCP clients can call these once " + t.Name + " is running."
 	}
 	v.ToolsRead = toolsKnown

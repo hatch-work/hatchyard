@@ -312,3 +312,91 @@ func TestAppToolBundle(t *testing.T) {
 		t.Error("the built-in apps bundle was taken for an app's tools")
 	}
 }
+
+// A removed app's page says it is removed, in a neutral tone: no Open,
+// no wait for MCP tools, no Back up now.
+func TestAppPageRemoved(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
+	path := "/installs/" + f.adminIn + "/apps/" + hex32("1")
+	if !strings.Contains(f.admin.do("GET", path, nil).Body.String(), "Back up now") {
+		t.Fatal("the running app has no Back up now")
+	}
+	f.g.changeApp(hex32("1"), func(a *gateway.App) { a.State, a.DataKept = "removed", true })
+	body := f.admin.do("GET", path, nil).Body.String()
+	head := between(body, `class="aphead`, `</header>`)
+	text := flat(visibleText(head))
+	if !strings.Contains(text, "Removed") || !strings.Contains(text, "Install it again to bring it back.") {
+		t.Errorf("the head: %s", text)
+	}
+	if strings.Contains(text, "Open Twenty") || strings.Contains(head, `aria-disabled`) || strings.Contains(head, "st-setup") || !strings.Contains(head, "st-off") {
+		t.Errorf("the head reads as setting up: %s", head)
+	}
+	if strings.Contains(body, "Usually a few minutes") || strings.Contains(body, "MCP clients can call these once") {
+		t.Error("a removed app's page says it is on its way")
+	}
+	if strings.Contains(between(body, `aria-labelledby="h-bk"`, `</section>`), "Back up now") {
+		t.Error("a removed app offers Back up now")
+	}
+	noHiddenWords(t, "the removed app's page", body)
+}
+
+// A running app with no address to open has no button in its head, not
+// a disabled one that says to wait for setup.
+func TestAppPageRunningWithoutOpen(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	f.g.changeApp(hex32("1"), func(a *gateway.App) { a.Hosts = nil })
+	head := between(f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("1"), nil).Body.String(), `class="aphead`, `</header>`)
+	if strings.Contains(head, "aria-disabled") || strings.Contains(head, "Open Twenty") || strings.Contains(head, "setup is done") {
+		t.Errorf("the head: %s", head)
+	}
+}
+
+// The setup section does not repeat the head's to-do, and Restore, like
+// Back up now, is for members who can deploy.
+func TestAppPageSetupAndRestore(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	body := f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("2"), nil).Body.String()
+	if setup := between(body, `id="setup"`, `</section>`); strings.Contains(setup, "Create the blog") {
+		t.Errorf("the setup section repeats the to-do: %s", setup)
+	}
+	path := "/installs/" + f.adminIn + "/apps/" + hex32("1")
+	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
+	if !strings.Contains(between(f.admin.do("GET", path, nil).Body.String(), `aria-labelledby="h-bk"`, `</section>`), "Restore") {
+		t.Error("an admin has no Restore")
+	}
+	if bk := between(f.con.do("GET", path, nil).Body.String(), `aria-labelledby="h-bk"`, `</section>`); bk == "" || strings.Contains(bk, "Restore") || strings.Contains(bk, "Back up now") {
+		t.Errorf("a contributor can restore: %s", bk)
+	}
+}
+
+// The counts and the bars use one window, from UTC midnight 6 days ago;
+// a full page of calls says 1000+.
+func TestAppToolsWindow(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	b := gateway.Bundle{Name: "x", Tools: []gateway.Tool{{Name: "x.a"}}}
+	calls := []gateway.Call{
+		{At: time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC), KeyName: "k1", Tool: "x.a", Bundle: "x", Status: gateway.StatusOK},
+		{At: time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC), KeyName: "k2", Tool: "x.a", Bundle: "x", Status: gateway.StatusOK},
+	}
+	if s := appToolsSince(now); !s.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("since %v", s)
+	}
+	v := &appView{}
+	appToolsOf(v, b, calls, now)
+	if v.ToolsLine != "1 tool call in the last 7 days, from 1 API key" || v.Tools[0].Calls != 1 {
+		t.Errorf("one window: %q %+v", v.ToolsLine, v.Tools)
+	}
+	many := make([]gateway.Call, appToolLimit)
+	for i := range many {
+		many[i] = calls[1]
+	}
+	v = &appView{}
+	appToolsOf(v, b, many, now)
+	if !strings.HasPrefix(v.ToolsLine, "1000+ tool calls") {
+		t.Errorf("a full page: %q", v.ToolsLine)
+	}
+}

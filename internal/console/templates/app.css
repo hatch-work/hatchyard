@@ -680,6 +680,7 @@ button:hover, .btn:hover { background: color-mix(in oklab, var(--primary) 90%, t
 .st-run .dot { background: var(--st-run); }
 .st-input .dot { background: var(--st-input); }
 .st-setup .dot { border: 1.5px solid var(--st-setup); }
+.st-off .dot { background: var(--muted-foreground); opacity: 0.5; }
 .st-setup .dot::after { content: ""; position: absolute; inset: -1.5px; border-radius: 50%; border: 1.5px solid var(--st-setup); animation: st-grow 1.8s ease-out infinite; }
 @keyframes st-grow { from { transform: scale(1); opacity: 0.7; } to { transform: scale(2.4); opacity: 0; } }
 
@@ -2384,7 +2385,8 @@ mark { background: color-mix(in oklab, var(--st-input) 30%, transparent); color:
 .ap .aphead .callout, .ap .aphead > .hint { margin: 1rem 0 0; max-width: 72ch; }
 .ap .setup { padding: 0 0 1.75rem; }
 .ap .setup .callout { margin: 0 0 1rem; max-width: 72ch; white-space: pre-line; }
-.ap .setup form { display: block; margin: 0 0 1.25rem; max-width: 72ch; }
+.ap .setup form, .ap .setup form.inline { display: block; margin: 0 0 1.5rem; max-width: 72ch; }
+.ap .setup form .btn { margin-top: 0.25rem; }
 .ap .setup .help, .ap .setup .hint { margin: 0 0 0.625rem; }
 .ap .sec { padding: 1.75rem 0; border-top: 1px solid var(--border); }
 .ap .sec > header { display: flex; align-items: baseline; gap: 0.875rem; flex-wrap: wrap; margin-bottom: 0.875rem; }
