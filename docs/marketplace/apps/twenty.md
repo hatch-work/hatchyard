@@ -29,7 +29,7 @@ Automatic: Hatchyard does the first-run setup.
 Asked at install:
 
 - **Name**: lower-case letters, digits and dashes, starting with a letter. It becomes part of the app's address.
-- **Size**: small (1 CPU, 2 GB memory, 5 GB disk); medium (2 CPU, 4 GB memory, 20 GB disk); large (4 CPU, 8 GB memory, 50 GB disk). Hard limits: it cannot use more than the size you pick.
+- **Size**: small (1 CPU, 3 GB memory, 5 GB disk); medium (2 CPU, 4 GB memory, 20 GB disk); large (4 CPU, 8 GB memory, 50 GB disk). Hard limits: it cannot use more than the size you pick.
 - **Email driver**: smtp sends email (invites, password resets) through the outgoing mail credential you bind; logger only writes them to the log. Default: `logger`.
 - **Outgoing mail (SMTP)** (`smtp`), optional: you pick which of your team's credentials it uses. It goes into the secret store, never into settings.
 
@@ -41,7 +41,7 @@ Worked out from the recipe, not taken from the publisher's word.
 - **Your credentials**: Outgoing mail (SMTP) `smtp` (optional). You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Internet-facing**: Twenty: yes, over HTTPS at `crm.<your domain>`; PostgreSQL: no, only reachable inside the workspace; Valkey: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
-- **Resources**: small: 1 CPU, 2 GB memory, 5 GB disk; medium: 2 CPU, 4 GB memory, 20 GB disk; large: 4 CPU, 8 GB memory, 50 GB disk. Hard limits: it cannot use more than the size you pick.
+- **Resources**: small: 1 CPU, 3 GB memory, 5 GB disk; medium: 2 CPU, 4 GB memory, 20 GB disk; large: 4 CPU, 8 GB memory, 50 GB disk. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: Twenty: `/app/packages/twenty-server/.local-storage`, 5 GB on small, 20 GB on medium, 50 GB on large (makes its own encryption key, app secret, kept in the secret store); PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store); Valkey: `/data`, 1 GB on small, 2 GB on medium, 5 GB on large (makes its own password, kept in the secret store).
 - **AI tools**: none. It offers your AI no tools.
 

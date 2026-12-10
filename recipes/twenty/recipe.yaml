@@ -1,7 +1,7 @@
 recipe: 1
 name: twenty
 version: "2.67.0"
-revision: 4
+revision: 5
 title: Twenty
 summary: A customer relationship manager for contacts, companies and deals, with custom fields, views, tasks, notes and workflows, with its data in Postgres and its job queue in Valkey.
 headline: Keep track of customers, contacts and deals
@@ -64,8 +64,9 @@ requires:
     size: inherit
     env: { REDIS_URL: "${dep.queue.url}" }
 sizes:
-  # Server and worker together; upstream asks at least 2 GB.
-  small:  { cpu: "1", memory: 2Gi, reserve: 2Gi, storage: 5Gi }
+  # Server and worker together; upstream asks at least 2 GB, and a copy
+  # idled near 1.9 GB in the fill runs, so small gets room above that.
+  small:  { cpu: "1", memory: 3Gi, reserve: 2656Mi, storage: 5Gi }
   medium: { cpu: "2", memory: 4Gi, storage: 20Gi }
   large:  { cpu: "4", memory: 8Gi, storage: 50Gi }
 health:
