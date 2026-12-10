@@ -366,7 +366,8 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The team's plan sets how long the new server keeps MCP tool call
-	// records. Only a new server: one already running keeps its own.
+	// records and the largest app size it allows. Only a new server: one
+	// already running keeps its own.
 	plan, err := s.store.TeamPlan(teamID)
 	if err != nil {
 		panic(err)
@@ -398,7 +399,7 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		if slug, err = checkSlug(slug); err != nil {
 			continue
 		}
-		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain, RetainDays: retainDaysFor(plan)})
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: pinnedVersion(s.provision.Version), SentryDSN: dsn, Domain: slug + "." + domain, RetainDays: retainDaysFor(plan), MaxSize: maxSizeFor(plan)})
 		if errors.Is(err, errUnsafeEmail) {
 			again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
 			return

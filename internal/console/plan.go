@@ -1,13 +1,14 @@
 package console
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 )
 
 // A team's plan (teams.plan). There is no page to change it: the owner sets
 // it in the database. It decides how long a new server keeps MCP tool call
-// records.
+// records, and whether the team sees app sizes.
 const (
 	planStandard   = "standard"
 	planEnterprise = "enterprise"
@@ -31,9 +32,45 @@ func planName(plan string) string {
 	return "Standard"
 }
 
+// sizesShown reports whether a plan's members see app sizes and their CPU,
+// memory and disk: only on Enterprise. Every other plan installs every app
+// small and never reads a size; the limits stay on the apps all the same.
+func sizesShown(plan string) bool {
+	return plan == planEnterprise
+}
+
+// maxSizeFor is the largest app size a new server for the plan allows
+// (hatchyard up --max-size): small, except on Enterprise, which is not
+// capped ("").
+func maxSizeFor(plan string) string {
+	if plan == planEnterprise {
+		return ""
+	}
+	return "small"
+}
+
+// standardSize is the size every install asks for on a plan that does not
+// show sizes.
+const standardSize = "small"
+
+// teamSeesSizes reports whether the signed-in member's team is on a plan
+// that shows app sizes. Signed out, in no team, or a plan that cannot be
+// read: no.
+func (s *Server) teamSeesSizes(r *http.Request) bool {
+	m := stateOf(r).member
+	if m == nil {
+		return false
+	}
+	plan, err := s.store.TeamPlan(m.TeamID)
+	return err == nil && sizesShown(plan)
+}
+
 // retainDaysSince is the first release whose hatchyard up takes
 // --retain-days.
 const retainDaysSince = "v0.3.8"
+
+// maxSizeSince is the first release whose hatchyard up takes --max-size.
+const maxSizeSince = "v0.3.9"
 
 // versionAtLeast reports whether release v (vX.Y.Z, or a pre-release such
 // as vX.Y.Z-rc.1) is min or later, comparing numbers, not text: v0.3.10 is

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 
 	"github.com/hatch-work/hatchyard/deploy"
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // orderStep is one step the first-boot script reports, and how the status
@@ -63,6 +65,10 @@ type userDataInput struct {
 	// (the team's plan, plan.go); 0 leaves hatchyard up's own default. It
 	// is passed only to a release that takes --retain-days.
 	RetainDays int
+	// MaxSize is the largest app size the server allows (the team's plan,
+	// plan.go); "" leaves it uncapped. It is passed only to a release that
+	// takes --max-size.
+	MaxSize string
 }
 
 var (
@@ -166,7 +172,7 @@ done
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
-{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}|| fail
+{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}|| fail
 rm -f /root/hatchyard-install.sh
 
 step starting_agent
@@ -209,6 +215,8 @@ func renderUserData(in userDataInput) (string, error) {
 		return "", errors.New("the workspace address cannot be written into the server setup")
 	case in.RetainDays != 0 && config.ValidateRetainDays(in.RetainDays) != nil:
 		return "", errors.New("the days to keep tool call records are out of range")
+	case in.MaxSize != "" && !slices.Contains(recipes.SizeNames, in.MaxSize):
+		return "", errors.New("the largest app size is not a size")
 	}
 	script := deploy.InstallScript
 	for _, line := range strings.Split(script, "\n") {
@@ -226,10 +234,15 @@ func renderUserData(in userDataInput) (string, error) {
 	// nothing, and the latest release may still be older, so it gets no
 	// flag: the server then keeps hatchyard up's default, 90 days.
 	retainFlag := in.RetainDays > 0 && versionAtLeast(in.Version, retainDaysSince)
+	// --max-size the same way: only a pinned release that takes it. With
+	// no flag the server allows every size, and the console still installs
+	// small for a team whose plan does not show sizes.
+	maxSizeFlag := in.MaxSize != "" && versionAtLeast(in.Version, maxSizeSince)
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
-		Script     string
-		RetainFlag bool
-	}{in, script, retainFlag})
+		Script      string
+		RetainFlag  bool
+		MaxSizeFlag bool
+	}{in, script, retainFlag, maxSizeFlag})
 	return b.String(), err
 }
