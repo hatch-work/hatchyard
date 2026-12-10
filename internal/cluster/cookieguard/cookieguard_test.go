@@ -106,6 +106,24 @@ func TestNoZonePassesThrough(t *testing.T) {
 	}
 }
 
+// New says on Traefik's log, once per process, that it built the filter:
+// Hatchyard waits for that line before it keeps the filter on.
+func TestNewAnnouncesOnce(t *testing.T) {
+	var buf strings.Builder
+	old := out
+	out = &buf
+	defer func() { out = old }()
+	for i := 0; i < 3; i++ {
+		if _, err := New(context.Background(), http.NotFoundHandler(), &Config{Zone: "announce.example.com", Domains: []string{"acme.announce.example.com"}}, "kube-system-cookieguard@kubernetescrd"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "cookieguard kube-system-cookieguard@kubernetescrd" + OnLine("announce.example.com") + " workspace domains acme.announce.example.com\n"
+	if buf.String() != want {
+		t.Fatalf("log = %q, want %q", buf.String(), want)
+	}
+}
+
 func serve(t *testing.T, h http.Handler, host string, hdr http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)

@@ -846,11 +846,16 @@ changes nothing.
 
 Hatchyard turns the filter on only once the gateway answers. It then checks
 that Traefik restarted, that the gateway still answers through it, and that
-Traefik's log shows no error about the plugin. If any check fails, it puts
-Traefik's previous settings back, removes the ConfigMap and Middleware, and
-says: "The cookie filter could not be turned on; Traefik is back as it was."
-Your sites keep working without the filter; fix the cause it names, then run
-`sudo hatchyard upgrade` again.
+the log of each new Traefik pod shows the plugin loaded and the filter built
+(the plugin writes `cookieguard ...: on for zone example.com` there), within
+two minutes, and that the gateway still answers after that. Errors in the log
+about the `cookieguard` middleware from before it was built are normal while
+Traefik starts. If any check fails, it reads what the new Traefik pods show
+(their settings, events and log), puts Traefik's previous settings back,
+removes the ConfigMap and Middleware, and says: "The cookie filter could not
+be turned on; Traefik is back as it was.", followed by the reason and what it
+read. Your sites keep working without the filter; fix the cause it names,
+then run `sudo hatchyard upgrade` again.
 
 Its limits:
 

@@ -75,6 +75,9 @@ type Kube struct {
 	// restartWait is how long new Traefik settings get to start a restart;
 	// rolloutWait is how long that restart gets to finish.
 	restartWait, rolloutWait time.Duration
+	// guardWait is how long a restarted Traefik gets to build the cookie
+	// filter (waitCookieGuardBuilt).
+	guardWait time.Duration
 	// podLog reads the last lines of a pod's log, of the previous container
 	// when opts.Previous is set. Nil means the cluster's API. Tests replace it,
 	// because the fake client does not tell which pod a log request is for.
@@ -94,7 +97,8 @@ func (k *Kube) Clientset() kubernetes.Interface { return k.typed }
 
 func newKube(typed kubernetes.Interface, dyn dynamic.Interface, mapper meta.RESTMapper) *Kube {
 	return &Kube{typed: typed, dyn: dyn, mapper: mapper, poll: 2 * time.Second,
-		kindWait: helmKindWait, restartWait: traefikRestartWait, rolloutWait: traefikRolloutWait}
+		kindWait: helmKindWait, restartWait: traefikRestartWait, rolloutWait: traefikRolloutWait,
+		guardWait: cookieGuardBuildWait}
 }
 
 // Connect finds a kubeconfig, checks that its cluster answers, and returns

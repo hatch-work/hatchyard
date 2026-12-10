@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -218,10 +217,13 @@ const errCookieGuardOff = "The cookie filter could not be turned on; Traefik is 
 //
 // A middleware that fails to load on an entry point breaks every route on
 // it, so turning the guard on is checked: Traefik must restart and settle,
-// routes (a request to the gateway through Traefik) must answer, and
-// Traefik's log must show no error about the plugin or its middleware. If
-// any of that fails, Traefik gets its previous settings back, the guard's
-// ConfigMap and Middleware are removed, and the error says so. When this
+// routes (a request to the gateway through Traefik) must answer, the log
+// of every new Traefik pod must show the plugin loaded and the filter
+// built (waitCookieGuardBuilt), and routes must still answer after that.
+// If any of that fails, what the new pods show is kept for the error
+// (cookieGuardEvidence), Traefik gets its previous settings back, the
+// guard's ConfigMap and Middleware are removed, and the error says so,
+// followed by that evidence. When this
 // version of the guard is already on, only the Middleware's settings are
 // applied (Traefik reads them without a restart), and nothing is checked.
 func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChallenge, guard *CookieGuard, routes func(context.Context) error, log func(string)) error {
@@ -272,17 +274,26 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		}
 	}
 	if err == nil {
-		err = k.cookieGuardLogErrors(ctx)
+		log("Waiting for Traefik to build the cookie filter…")
+		err = k.waitCookieGuardBuilt(ctx, guard.Zone)
+	}
+	if err == nil && routes != nil {
+		if rerr := routes(ctx); rerr != nil {
+			err = fmt.Errorf("Traefik stopped routing requests once it built the filter: %s", guardSentence(rerr))
+		}
 	}
 	if err == nil {
 		log("The cookie filter is on: Traefik drops cookies apps set for " + guard.Zone + ".")
 		return nil
 	}
+	// Read what the pods running the filter show before the rollback
+	// replaces them: it is the only record of why it failed.
+	evidence := k.cookieGuardEvidence(ctx)
 	log("The cookie filter did not work (" + guardSentence(err) + "); putting Traefik back as it was…")
 	if uerr := k.undoCookieGuard(ctx, u, live, email, dns); uerr != nil {
-		return fmt.Errorf("The cookie filter could not be turned on (%s), and putting Traefik back failed too: %s Check Traefik with: kubectl -n kube-system get pods, and its log with: kubectl -n kube-system logs deployment/traefik", guardSentence(err), guardSentence(uerr))
+		return fmt.Errorf("The cookie filter could not be turned on (%s), and putting Traefik back failed too: %s Check Traefik with: kubectl -n kube-system get pods, and its log with: kubectl -n kube-system logs deployment/traefik\n\n%s", guardSentence(err), guardSentence(uerr), evidence)
 	}
-	return fmt.Errorf("%s %s", errCookieGuardOff, guardSentence(err))
+	return fmt.Errorf("%s %s\n\n%s", errCookieGuardOff, guardSentence(err), evidence)
 }
 
 // undoCookieGuard gives Traefik back the settings live had (or, with none,
@@ -318,57 +329,6 @@ func (k *Kube) undoCookieGuard(ctx context.Context, applied, live *unstructured.
 		return err
 	}
 	return k.dropCookieGuard(ctx)
-}
-
-// traefikPodSelector picks the Traefik pods of k3s's chart.
-const traefikPodSelector = "app.kubernetes.io/name=traefik"
-
-// cookieGuardLogErrors reads the log of each running Traefik pod and
-// returns an error naming the first line that reports a problem with the
-// plugin or its middleware. A log it cannot read is an error too: the
-// filter stays on only when the log shows it loaded.
-func (k *Kube) cookieGuardLogErrors(ctx context.Context) error {
-	pods, err := k.typed.CoreV1().Pods(traefikNamespace).List(ctx, metav1.ListOptions{LabelSelector: traefikPodSelector})
-	if err != nil {
-		return fmt.Errorf("could not list Traefik's pods to read its log: %s", apiReason(err))
-	}
-	read := 0
-	for _, p := range pods.Items {
-		if p.DeletionTimestamp != nil {
-			continue
-		}
-		tail := int64(2000)
-		b, err := k.typed.CoreV1().Pods(traefikNamespace).GetLogs(p.Name, &corev1.PodLogOptions{TailLines: &tail}).DoRaw(ctx)
-		if err != nil {
-			return fmt.Errorf("could not read the log of Traefik's pod %s: %s", p.Name, apiReason(err))
-		}
-		read++
-		if line := cookieGuardLogError(string(b)); line != "" {
-			return fmt.Errorf("Traefik's log reports: %s", line)
-		}
-	}
-	if read == 0 {
-		return errors.New("no running Traefik pod was found to read its log")
-	}
-	return nil
-}
-
-// cookieGuardLogError is the first line of a Traefik log that reports a
-// plugin failure, or an error that names the cookie guard; "" for none.
-func cookieGuardLogError(log string) string {
-	for _, line := range strings.Split(log, "\n") {
-		l := strings.ToLower(line)
-		bad := strings.Contains(l, "plugins are disabled") ||
-			(strings.Contains(l, cookieGuardName) && (strings.Contains(line, " ERR ") || strings.Contains(l, "error")))
-		if bad {
-			line = strings.TrimSpace(line)
-			if len(line) > 300 {
-				line = line[:300] + "…"
-			}
-			return line
-		}
-	}
-	return ""
 }
 
 // guardSentence is err's message as a sentence ending in a full stop.

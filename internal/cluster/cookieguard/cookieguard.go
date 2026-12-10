@@ -34,10 +34,12 @@ package cookieguard
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 )
 
 // Config is the middleware's settings, from the Middleware object's
@@ -63,13 +65,37 @@ type Guard struct {
 	domains []string
 }
 
+// out is where New writes its notes: Traefik's log, which is the pod's
+// standard output. Tests replace it.
+var out io.Writer = os.Stdout
+
+// announced holds the notes New has written, so each is written once per
+// Traefik process although Traefik calls New for every router.
+var (
+	announceMu sync.Mutex
+	announced  = map[string]bool{}
+)
+
+// announce writes line to out the first time it is seen.
+func announce(line string) {
+	announceMu.Lock()
+	defer announceMu.Unlock()
+	if announced[line] {
+		return
+	}
+	announced[line] = true
+	fmt.Fprintln(out, line)
+}
+
 // New makes the middleware. Settings without a zone leave responses as
-// they are, and say so once on Traefik's log: failing here would take
-// down every route that uses the middleware.
+// they are, and say so on Traefik's log: failing here would take down
+// every route that uses the middleware. With a zone it writes
+// "cookieguard <name>: on for zone <zone>, ..." to the log once: Hatchyard
+// waits for that line to know Traefik built the filter.
 func New(ctx context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
 	zone := normalize(config.Zone)
 	if zone == "" || !strings.Contains(zone, ".") {
-		fmt.Fprintf(os.Stdout, "cookieguard %s: no zone of two labels or more is set, so Set-Cookie headers pass unchanged\n", name)
+		announce("cookieguard " + name + ": no zone of two labels or more is set, so Set-Cookie headers pass unchanged")
 		return next, nil
 	}
 	var domains []string
@@ -79,6 +105,7 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 			domains = append(domains, d)
 		}
 	}
+	announce("cookieguard " + name + ": on for zone " + zone + ", workspace domains " + strings.Join(domains, " "))
 	return &Guard{next: next, zone: zone, domains: domains}, nil
 }
 

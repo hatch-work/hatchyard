@@ -91,8 +91,15 @@ func TestLiveCookieGuard(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			if out, err := exec.Command("kubectl", "--kubeconfig", kubeconfig, "-n", "kube-system", "logs", "deployment/traefik", "--tail", "80").CombinedOutput(); err == nil {
-				t.Logf("Traefik's log:\n%s", out)
+			// The state at the end. When the filter was put back, the pod
+			// that ran it is gone: what it showed is in the error above.
+			for _, args := range [][]string{
+				{"-n", "kube-system", "get", "pods,deployments,middlewares,configmaps", "-o", "wide"},
+				{"-n", "kube-system", "get", "events", "--sort-by=.lastTimestamp"},
+				{"-n", "kube-system", "logs", "deployment/traefik", "--tail", "200"},
+			} {
+				out, _ := exec.Command("kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
+				t.Logf("kubectl %s, at the end of the test:\n%s", strings.Join(args, " "), out)
 			}
 		}
 	})

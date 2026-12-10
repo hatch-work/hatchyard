@@ -14,6 +14,14 @@ import (
 // files go to /plugins-local/src/<ModuleName>/ in the Traefik pod.
 const ModuleName = "github.com/hatch-work/cookieguard"
 
+// OnLine is the start of the line the plugin writes to Traefik's log once
+// Traefik has built it for zone, under any middleware name: the log line is
+// "cookieguard <name>: on for zone <zone>, ...". OnLine gives the part
+// after the name.
+func OnLine(zone string) string {
+	return ": on for zone " + zone + ","
+}
+
 //go:embed cookieguard.go .traefik.yml
 var source embed.FS
 
