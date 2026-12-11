@@ -21,3 +21,9 @@ func (c *Client) Problems(ctx context.Context) ([]gateway.Problem, error) {
 func (c *Client) ReportDataConnections(ctx context.Context, rep gateway.DataConnectionsReport) error {
 	return c.do(ctx, http.MethodPost, "/api/health/data-connections", rep, nil)
 }
+
+// ReportDataDisk sends the agent's look at the server's data disk, for the
+// health check (agent key).
+func (c *Client) ReportDataDisk(ctx context.Context, rep gateway.DataDiskReport) error {
+	return c.do(ctx, http.MethodPost, "/api/health/data-disk", rep, nil)
+}

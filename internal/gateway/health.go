@@ -107,6 +107,9 @@ type healthState struct {
 	// conns is the agent's last count of the shared instances'
 	// connections (health_conns.go), or nil.
 	conns *connsReport
+	// disk is the agent's last look at the data disk (health_disk.go),
+	// or nil.
+	disk *diskReport
 	// capture sends an alert; nil means obs.CaptureTags.
 	capture func(ctx context.Context, msg, key string, tags map[string]string)
 }
@@ -359,7 +362,7 @@ func (g *Gateway) HealthTick(ctx context.Context) {
 	var found []finding
 	var unknown unknownSet
 	for _, detect := range []func(context.Context, time.Time, HealthCluster) ([]finding, unknownSet){
-		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems,
+		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems, g.findDiskProblems,
 	} {
 		f, u := detect(ctx, now, c)
 		found = append(found, f...)
@@ -408,6 +411,8 @@ var problemMessages = map[string]string{
 	model.ProblemBuildPlatform:   "gateway: a build failed for a reason of the platform",
 	model.ProblemArchiveSize:     "gateway: the tool call archive holds more than 1 GiB",
 	model.ProblemArchiveFailed:   "gateway: old tool call records could not be archived",
+	model.ProblemDataDiskMissing: "gateway: the data disk is not mounted",
+	model.ProblemDataDiskFull:    "gateway: the data disk is over 85% full",
 }
 
 // Problems lists the open problems and those cleared in the last day.

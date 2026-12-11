@@ -761,6 +761,8 @@ problems that last on its server:
 | `node_not_ready` | A node is not Ready. | Nothing. |
 | `data_not_ready` | A shared database instance in `hatchyard-data` is not ready. | Nothing. |
 | `data_connections` | A shared PostgreSQL or MySQL uses more than 80% of its `max_connections`. It clears once under 70%. The agent counts the connections every minute (the gateway may only read the cluster) and sends counts and login names only; the detail names the busiest apps. If the agent's count is more than 5 minutes old, the problem neither starts nor clears. | Nothing. |
+| `data_disk_missing` | The server was set up with a data disk ([install.md](install.md#a-data-disk)), and the disk is not mounted, lost Hatchyard's marker, or no longer holds k3s's storage. The agent looks every minute; a look more than 5 minutes old neither starts nor clears it. | Nothing: k3s is held stopped rather than write to the root disk. |
+| `data_disk_full` | The data disk is over 85% full. It clears once under 80%. | Nothing. Grow the disk, then run `sudo hatchyard grow-data`. |
 | `build_platform` | A build failed for a reason of the platform: its Job could not be started, it ran too long, its pod was evicted, or the hand-over to ArgoCD gave up. It lasts until a build of the same repository works, or a day. | Nothing. |
 
 "Apply again" is an upgrade request to the revision the app runs, queued

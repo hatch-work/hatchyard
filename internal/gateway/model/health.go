@@ -22,6 +22,13 @@ const (
 	// ProblemArchiveFailed is old tool call records that could not be
 	// written to the archive, so they stay in the database.
 	ProblemArchiveFailed = "archive_failed"
+	// ProblemDataDiskMissing is a server set up with a data disk where the
+	// disk is not mounted, lacks Hatchyard's marker, or k3s's storage is
+	// not bound to it (docs/install.md, "A data disk").
+	ProblemDataDiskMissing = "data_disk_missing"
+	// ProblemDataDiskFull is the data disk over 85% full (it clears under
+	// 80%).
+	ProblemDataDiskFull = "data_disk_full"
 )
 
 // Problem is one lasting problem the gateway found on its server, for the

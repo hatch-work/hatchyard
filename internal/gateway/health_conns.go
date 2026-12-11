@@ -115,6 +115,7 @@ func (g *Gateway) apiReportDataConnections(w http.ResponseWriter, r *http.Reques
 
 func (g *Gateway) registerHealthAgentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/health/data-connections", g.authenticate(g.agentOnly(g.apiReportDataConnections)))
+	mux.Handle("POST /api/health/data-disk", g.authenticate(g.agentOnly(g.apiReportDataDisk)))
 }
 
 // findConnProblems raises data_connections from the agent's last count.
