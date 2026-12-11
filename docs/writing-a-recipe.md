@@ -168,6 +168,8 @@ requires:
 
 An app whose `version` range the shared instance does not meet gets an instance of its own too, and the console says why. The choice is made when the app is installed and kept: an app installed before shared databases keeps its own instance.
 
+A shared instance is made when the first app needs it. Once it holds no database at all and no app is recorded on it, it is retired a day later: its program and its volume go, and it is made again when an app needs it. A removed app's database is kept until its data is deleted (remove with purge), so an instance holding one is never retired.
+
 Every other requirement, and a dedicated one, is an instance of the app's own, in the app's namespace, installed as the app `<app>-d-<as>`. `as` may not be `preview`, `env`, `v`, `h` or `d`, which Hatchyard uses in the app's own object names (`<app>-preview`, `<app>-env`, `<app>-v-<volume>`, `<app>-h-<port>`). The dependency's recipe says what it offers:
 
 ```yaml

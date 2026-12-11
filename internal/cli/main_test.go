@@ -40,6 +40,9 @@ func TestMain(m *testing.M) {
 	newConnsEnv = func(string) (*connsEnv, error) {
 		return nil, errors.New("connection counts do not run in tests")
 	}
+	newRetireEnv = func(string, string, string) (*retireEnv, error) {
+		return nil, errors.New("shared databases are not retired in tests")
+	}
 	// Nor does hatchyard upgrade ask a real systemd about the agent.
 	agentRestartDeps.service = &fakeAgentService{}
 	// Nor are the tests' example.com addresses refused (realACMEEmailCheck).

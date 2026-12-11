@@ -224,6 +224,10 @@ type agent struct {
 	// conns how it counts them (agent_conns.go).
 	lastConns, connsWarned time.Time
 	conns                  *connsEnv
+	// lastRetire is when the agent last looked for unused shared
+	// databases to retire, and retire how it does (agent_retire.go).
+	lastRetire time.Time
+	retire     *retireEnv
 	// mu guards writing to out and errOut, and every capture.
 	mu     *sync.Mutex
 	out    io.Writer
@@ -375,6 +379,7 @@ func (a *agent) loop(ctx context.Context) {
 		obs.Safely(ctx, "the sweep of kept app data", func() { a.maybeSweep(ctx) })
 		obs.Safely(ctx, "the backup round", func() { a.maybeBackup(ctx) })
 		obs.Safely(ctx, "the count of database connections", func() { a.maybeCountConnections(ctx) })
+		obs.Safely(ctx, "the retiring of unused shared databases", func() { a.maybeRetireShared(ctx) })
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break
