@@ -36,6 +36,9 @@ const (
 	linePastDueMember = "Your team's last payment didn't go through. Ask a team admin to update the card in Billing."
 	lineUnpaidAdmin   = "Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again."
 	lineUnpaidMember  = "Your workspace is stopped because the plan is unpaid. Your data is kept. Ask a team admin to update the card in Billing."
+	// A canceled plan before its workspace is held: the apps still run.
+	lineCanceledAdmin  = "Your plan has ended. Choose a plan to keep your workspace running."
+	lineCanceledMember = "Your team's plan has ended. Ask a team admin to choose a plan in Billing."
 )
 
 // billingDate is how billing's pages and lines write a date: 12 Jan 2027.
@@ -75,8 +78,9 @@ type workspaceFacts struct {
 	// payment is being confirmed.
 	NoPlan, Pending bool
 	// PastDue: the plan's last payment did not go through (past_due, or
-	// unpaid before the workspace is held).
-	PastDue bool
+	// unpaid before the workspace is held). Ended: the plan is canceled
+	// and the workspace not yet held, so its apps still run.
+	PastDue, Ended bool
 	// Held is why billing stops the workspace: "", holdUnpaid or holdEnded.
 	// DataUntil is when an ended plan's data is deleted (deleteAt).
 	Held      string
@@ -98,6 +102,10 @@ func workspaceWords(f workspaceFacts, role Role) workspaceState {
 		return workspaceState{shownLabel(shownStopped), lineUnpaidAdmin, f.Servers}
 	case f.Held == holdUnpaid:
 		return workspaceState{shownLabel(shownStopped), lineUnpaidMember, f.Servers}
+	case f.Ended && admin:
+		return workspaceState{shownLabel(shownNeedsInput), lineCanceledAdmin, f.Servers}
+	case f.Ended:
+		return workspaceState{shownLabel(shownNeedsInput), lineCanceledMember, f.Servers}
 	case f.PastDue && admin:
 		return workspaceState{shownLabel(shownNeedsInput), linePastDueAdmin, f.Servers}
 	case f.PastDue:
@@ -168,6 +176,7 @@ func (s *Server) teamWorkspace(teamID int64, role Role) (workspaceState, error) 
 		if sub != nil {
 			f.Held = held
 			f.PastDue = held == "" && (sub.Status == subPastDue || sub.Status == subUnpaid)
+			f.Ended = held == "" && sub.Status == subCanceled
 			if held == holdEnded && sub.EndedAt != nil {
 				f.DataUntil = deleteAt(*sub)
 			}

@@ -431,10 +431,13 @@ func deleteAt(sub billingSub) time.Time {
 // teamBilling gives it, with deleteAt for an ended plan (spec §5.6).
 func billingLine(sub billingSub, held string, deleteAt time.Time) (status, line string) {
 	switch {
-	case held == holdEnded || sub.Status == subCanceled:
+	case held == holdEnded:
 		return shownLabel(shownStopped), lineEndedAdmin(deleteAt)
 	case held == holdUnpaid:
 		return shownLabel(shownStopped), lineUnpaidAdmin
+	case sub.Status == subCanceled:
+		// Not held yet, so the apps still run: never "Stopped" (ruling I1).
+		return shownLabel(shownNeedsInput), lineCanceledAdmin
 	case sub.Status == subPastDue || sub.Status == subUnpaid:
 		return shownLabel(shownNeedsInput), linePastDueAdmin
 	case sub.CancelAtPeriodEnd:
@@ -463,8 +466,8 @@ func (s *Server) liveSubscription(teamID int64) (sub *billingSub, enterprise boo
 
 // teamBilling is teamID's subscription, nil when it has none or is on
 // Enterprise (billing never holds Enterprise), and why billing holds its
-// workspace: the stored hold, and always holdEnded once the plan is
-// canceled, as the hold sweep makes it.
+// workspace: the stored hold only. Until a hold is stored the apps still
+// run, so a canceled plan alone is never shown as stopped.
 func (s *Server) teamBilling(teamID int64) (*billingSub, string, error) {
 	tier, err := s.store.TeamPlan(teamID)
 	if err != nil || tier == planEnterprise {
@@ -483,9 +486,6 @@ func (s *Server) teamBilling(teamID int64) (*billingSub, string, error) {
 	}
 	if err != nil {
 		return nil, "", err
-	}
-	if sub.Status == subCanceled {
-		held = holdEnded
 	}
 	return &sub, held, nil
 }
@@ -611,10 +611,6 @@ func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
 		s.renderPlans(w, r, http.StatusBadRequest, row, "", plansPickOne)
 		return
 	}
-	if plan.ID == row.Plan && interval == row.Interval {
-		s.renderPlans(w, r, http.StatusBadRequest, row, "", lineSamePlan)
-		return
-	}
 	price, ok := s.checkedPrice(ctx, plan, interval)
 	if !ok {
 		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
@@ -637,7 +633,16 @@ func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
 		return
 	}
-	idem := sub.ID + ":" + price.ID + ":" + strconv.FormatInt(row.StripeUpdated, 10)
+	// Same plan, and the key, by Stripe's word, not the stored copy (ruling
+	// I2): every applied or attempted change makes a new latest invoice, so
+	// A to B, back to A and to B again before a sync are three requests,
+	// while a double click reads the same subscription and is one.
+	current := sub.Items.Data[0].Price.ID
+	if current == price.ID {
+		s.renderPlans(w, r, http.StatusBadRequest, row, "", lineSamePlan)
+		return
+	}
+	idem := sub.ID + ":" + current + ":" + price.ID + ":" + string(sub.LatestInvoice)
 	if _, err := s.billing.Stripe.ChangeSubscriptionPrice(ctx, sub.ID, sub.Items.Data[0].ID, price.ID, idem); err != nil {
 		var se *stripe.Error
 		if errors.As(err, &se) && se.Type == "card_error" {

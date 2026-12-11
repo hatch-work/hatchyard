@@ -687,6 +687,10 @@ func (s *Server) updateSubscription(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such subscription item.")
 		return
 	}
+	if r.Form.Get("proration_behavior") == "always_invoice" {
+		// The change is invoiced at once: a new latest invoice.
+		sub["latest_invoice"] = s.newID("in")
+	}
 	writeJSON(w, sub)
 }
 

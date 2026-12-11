@@ -1,12 +1,14 @@
 package console
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/stripe"
 )
 
 // periodEnd is the period end every Billing page test puts on the
@@ -73,7 +75,10 @@ func TestBillingPageStates(t *testing.T) {
 			"Your last payment didn't go through. Update your card to keep your workspace running.", "Update card", true, false},
 		{"unpaid, held", func(s *billingSub) { s.Status = subUnpaid }, holdUnpaid, "Stopped",
 			"Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again.", "Update card", true, false},
-		{"canceled", func(s *billingSub) { s.Status = subCanceled }, "", "Stopped",
+		// Canceled but not held yet: the apps still run (ruling I1).
+		{"canceled, not held", func(s *billingSub) { s.Status = subCanceled }, "", "Needs your input",
+			"Your plan has ended. Choose a plan to keep your workspace running.", "Choose a plan", false, false},
+		{"canceled, held", func(s *billingSub) { s.Status = subCanceled }, holdEnded, "Stopped",
 			"Your plan has ended. Your data is kept until 11 Feb 2027. Choose a plan to start your workspace again.", "Choose a plan", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,6 +122,9 @@ func TestBillingPageStates(t *testing.T) {
 			if strings.Contains(raw, "<script") {
 				t.Error("the page loads a script")
 			}
+			if tc.held == "" && (strings.Contains(body, "Stopped") || strings.Contains(body, "start your workspace again")) {
+				t.Errorf("a workspace that is not held is shown as stopped: %s", body)
+			}
 		})
 	}
 }
@@ -149,6 +157,7 @@ func TestChangePlanSendsAlwaysInvoice(t *testing.T) {
 	team, subID := e.subscribed("standard", intervalMonth)
 	before := e.sub(team)
 	b := e.admin()
+	oldPrice, invoice := e.subPriceAndInvoice(subID)
 
 	rec := b.do("GET", "/billing/plans", nil)
 	raw := rec.Body.String()
@@ -192,7 +201,7 @@ func TestChangePlanSendsAlwaysInvoice(t *testing.T) {
 		f.Get("items[0][price]") != price || f.Get("items[0][id]") == "" {
 		t.Errorf("update form %v", f)
 	}
-	if want := subID + ":" + price + ":" + strconv.FormatInt(before.StripeUpdated, 10); calls[0].IdempotencyKey != want {
+	if want := subID + ":" + oldPrice + ":" + price + ":" + invoice; calls[0].IdempotencyKey != want {
 		t.Errorf("Idempotency-Key %q, want %q", calls[0].IdempotencyKey, want)
 	}
 	if len(e.stripeCalls("GET", "/v1/subscriptions/"+subID)) == 0 {
@@ -208,6 +217,54 @@ func TestChangePlanSendsAlwaysInvoice(t *testing.T) {
 	}
 	if body := plainText(b.do("GET", "/billing", nil).Body.String()); strings.Contains(body, lineChangePending) {
 		t.Error("the change notice shows without ?changed=1")
+	}
+}
+
+// subPriceAndInvoice are the fake subscription's current price and latest
+// invoice.
+func (e *billingEnv) subPriceAndInvoice(subID string) (price, invoice string) {
+	e.t.Helper()
+	var sub stripe.Subscription
+	if err := json.Unmarshal(e.stripe.SubscriptionJSON(subID), &sub); err != nil {
+		e.t.Fatal(err)
+	}
+	return sub.Items.Data[0].Price.ID, string(sub.LatestInvoice)
+}
+
+// A to B, back to A and to B again before any sync: every switch reaches
+// Stripe as its own request and is made (ruling I2).
+func TestChangePlanBackAndForthBeforeSync(t *testing.T) {
+	e := newBillingEnv(t)
+	team, subID := e.subscribed("standard", intervalMonth)
+	before := e.sub(team)
+	b := e.admin()
+	tok := b.csrf("/billing/plans")
+	keys := map[string]bool{}
+	for i, plan := range []string{"plus", "standard", "plus"} {
+		rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {plan}, "interval": {intervalMonth}})
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing?changed=1" {
+			t.Fatalf("switch %d to %s: %d %s", i, plan, rec.Code, rec.Body.String())
+		}
+		if got, _ := e.subPriceAndInvoice(subID); got != e.prices[lookupKey(plan, intervalMonth)] {
+			t.Fatalf("switch %d to %s: Stripe is on %s", i, plan, got)
+		}
+		calls := e.stripeCalls("POST", "/v1/subscriptions/"+subID)
+		if len(calls) != i+1 {
+			t.Fatalf("switch %d: %d updates", i, len(calls))
+		}
+		keys[calls[i].IdempotencyKey] = true
+	}
+	if len(keys) != 3 {
+		t.Errorf("idempotency keys reused: %v", keys)
+	}
+	// Stripe is on Plus now while the stored copy still says Standard:
+	// Plus is the same plan, Standard is a change.
+	if got := e.sub(team); got.Plan != before.Plan || got.StripeUpdated != before.StripeUpdated {
+		t.Fatalf("written locally: %+v", got)
+	}
+	if rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}}); rec.Code != http.StatusBadRequest ||
+		!strings.Contains(plainText(rec.Body.String()), lineSamePlan) {
+		t.Errorf("same as Stripe's plan: %d", rec.Code)
 	}
 }
 
@@ -306,6 +363,8 @@ func TestWorkspaceAPIPlanStatus(t *testing.T) {
 		status, line string
 	}{
 		{workspaceFacts{Servers: true, PastDue: true}, RoleAdmin, "Needs your input", linePastDueAdmin},
+		{workspaceFacts{Servers: true, Ended: true}, RoleAdmin, "Needs your input", lineCanceledAdmin},
+		{workspaceFacts{Servers: true, Ended: true}, RoleDeveloper, "Needs your input", lineCanceledMember},
 		{workspaceFacts{Servers: true, PastDue: true}, RoleDeveloper, "Needs your input", linePastDueMember},
 		{workspaceFacts{Servers: true, PastDue: true, Held: holdUnpaid}, RoleAdmin, "Stopped", lineUnpaidAdmin},
 		{workspaceFacts{Servers: true, Held: holdUnpaid}, RoleContributor, "Stopped", lineUnpaidMember},
@@ -366,7 +425,15 @@ func TestWorkspaceAPIPlanStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setSub(team, func(s *billingSub) { s.Status = subCanceled })
-	check("canceled", subCanceled, "Standard", lineEndedAdmin(until), lineEndedMember(until), "Stopped")
+	// Canceled, not held yet: the apps still run (ruling I1).
+	check("canceled, not held", subCanceled, "Standard", lineCanceledAdmin, lineCanceledMember, "Needs your input")
+	if err := e.store.PutHold(team, holdEnded, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	check("canceled, held", subCanceled, "Standard", lineEndedAdmin(until), lineEndedMember(until), "Stopped")
+	if err := e.store.DeleteHold(team); err != nil {
+		t.Fatal(err)
+	}
 	// Enterprise is active on Enterprise, and billing never holds it.
 	if _, err := e.store.db.Exec(`UPDATE teams SET plan = 'enterprise' WHERE id = ?`, team); err != nil {
 		t.Fatal(err)
