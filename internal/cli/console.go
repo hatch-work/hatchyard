@@ -11,12 +11,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/console"
 	"github.com/hatch-work/hatchyard/internal/mail"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/registrar"
 	"github.com/hatch-work/hatchyard/internal/stripe"
 )
 
@@ -140,8 +142,44 @@ func warnBilling(logger *slog.Logger, billing *console.BillingConfig, mailOn boo
 		logger.Warn("Stripe is in live mode: real cards are charged.")
 	}
 	if !mailOn {
-		logger.Warn("billing is on but SMTP is not set up (HATCHYARD_CONSOLE_SMTP_HOST): billing emails wait in the outbox until SMTP is set up")
+		logger.Warn("billing is on but mail is not set up (HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE): billing emails wait in the outbox until SMTP is set up")
 	}
+}
+
+// consoleDomains reads the domain buying settings. With neither
+// HATCHYARD_CONSOLE_REGISTRAR_USER nor
+// HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE, domain buying is off (nil); one
+// alone is an error. The registrar's sandbox is used unless
+// HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false. Domains are paid for through
+// Stripe, so billing must be on. The token is read from the file and never
+// printed.
+func consoleDomains(billing *console.BillingConfig) (*console.DomainsConfig, error) {
+	user := strings.TrimSpace(os.Getenv("HATCHYARD_CONSOLE_REGISTRAR_USER"))
+	tokenFile := os.Getenv("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE")
+	switch {
+	case user == "" && tokenFile == "":
+		return nil, nil
+	case user == "":
+		return nil, errors.New("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE is set but HATCHYARD_CONSOLE_REGISTRAR_USER is not. Set both to turn domain buying on, or neither.")
+	case tokenFile == "":
+		return nil, errors.New("HATCHYARD_CONSOLE_REGISTRAR_USER is set but HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE is not. Set both to turn domain buying on, or neither.")
+	}
+	sandbox := true
+	switch v := os.Getenv("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX"); v {
+	case "", "true":
+	case "false":
+		sandbox = false
+	default:
+		return nil, fmt.Errorf("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX must be true (the registrar's sandbox, no real money) or false (register real domains) (got %q)", v)
+	}
+	if billing == nil {
+		return nil, errors.New("domain buying needs billing, because customers pay for domains through Stripe: set HATCHYARD_CONSOLE_STRIPE_KEY_FILE and HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, or unset HATCHYARD_CONSOLE_REGISTRAR_USER and HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE")
+	}
+	client, err := registrar.New(registrar.Config{User: user, TokenFile: tokenFile, Production: !sandbox})
+	if err != nil {
+		return nil, err
+	}
+	return &console.DomainsConfig{Registrar: client}, nil
 }
 
 // consoleProvision reads the ordering settings. With no
@@ -302,6 +340,12 @@ The console is configured by environment variables:
                                        charges real cards
   HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
                                        a file holding the Stripe webhook signing secret (whsec_)
+  HATCHYARD_CONSOLE_REGISTRAR_USER     optional: the domain registrar's API username; with the next one, turns on
+                                       domain buying (team admins buy domains). Needs billing
+  HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE
+                                       a file holding the registrar's API token (not readable by every user)
+  HATCHYARD_CONSOLE_REGISTRAR_SANDBOX  true (the default) uses the registrar's sandbox, where nothing is really
+                                       registered; false registers real domains and needs a live Stripe key
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID
@@ -355,6 +399,10 @@ The console is configured by environment variables:
 	if err != nil {
 		return fail(io, err)
 	}
+	domains, err := consoleDomains(billing)
+	if err != nil {
+		return fail(io, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 		return fail(io, fmt.Errorf("the database folder could not be created: %v", err))
 	}
@@ -388,6 +436,7 @@ The console is configured by environment variables:
 		OIDCDevClients:       devClients,
 		Mail:                 mailer,
 		Billing:              billing,
+		Domains:              domains,
 	})
 	if err != nil {
 		return fail(io, err)

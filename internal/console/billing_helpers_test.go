@@ -40,8 +40,9 @@ type billingEnv struct {
 
 // newBillingEnv starts a fake Stripe that holds a price for each of the
 // catalogue's four lookup keys, at the catalogue's cents, and a console
-// whose Config.Billing talks to it.
-func newBillingEnv(t *testing.T) *billingEnv {
+// whose Config.Billing talks to it. tweaks change the Config after that,
+// before New.
+func newBillingEnv(t *testing.T, tweaks ...func(*Config)) *billingEnv {
 	t.Helper()
 	fake := stripetest.New(t, testStripeKey)
 	dir := t.TempDir()
@@ -74,6 +75,9 @@ func newBillingEnv(t *testing.T) *billingEnv {
 			Names: &WorkspaceNames{DNS: newRecordingDNS(), Domain: "example.com"}}
 		c.Billing = &BillingConfig{Stripe: client, Webhook: hook}
 		c.Mail = rec
+		for _, tw := range tweaks {
+			tw(c)
+		}
 	})
 	e.srv.allowLoopbackHTTP = true
 	fake.SetNow(e.clock.Now)

@@ -193,6 +193,11 @@ type Config struct {
 	// means billing is off and the console behaves as without it. It needs
 	// Provision with workspace names.
 	Billing *BillingConfig
+	// Domains turns on buying domains (domains_buy.go). nil means domain
+	// buying is off: no domain route and no Domains link. It needs Billing,
+	// in the same mode (Stripe test key with the registrar's sandbox, live
+	// key with the live registrar).
+	Domains *DomainsConfig
 }
 
 // Server is the console's HTTP side.
@@ -389,6 +394,9 @@ type Server struct {
 	afterOutboxRead func()
 	// billing is Config.Billing: nil while billing is off (billingOn).
 	billing *BillingConfig
+	// domains is Config.Domains: nil while domain buying is off
+	// (domainsOn).
+	domains *DomainsConfig
 }
 
 // New checks the configuration and builds the server.
@@ -511,6 +519,12 @@ func New(cfg Config) (*Server, error) {
 		}
 		s.billing = cfg.Billing
 	}
+	if cfg.Domains != nil {
+		if err := checkDomains(cfg.Domains, cfg.Billing); err != nil {
+			return nil, err
+		}
+		s.domains = cfg.Domains
+	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
 		return nil, err
 	}
@@ -561,6 +575,13 @@ func New(cfg Config) (*Server, error) {
 		s.log.InfoContext(context.Background(), fmt.Sprintf("ordering servers is on (%s in %s, at most %d servers and %d orders an hour); ordered servers install %s.",
 			s.provision.Size, s.provision.Region, s.provision.MaxServers, s.provision.MaxOrdersPerHour, release))
 		s.checkNames(context.Background())
+	}
+	if s.domains != nil {
+		mode := "live"
+		if s.domains.Registrar.Sandbox() {
+			mode = "sandbox"
+		}
+		s.log.InfoContext(context.Background(), "domain buying is on (registrar "+mode+")")
 	}
 	if s.allowPrivateGateways {
 		s.log.WarnContext(context.Background(), "gateways on private networks are allowed (HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS=1). Loopback, link-local and cloud metadata addresses are still refused.")

@@ -56,7 +56,8 @@ func consoleEnv(t *testing.T) string {
 	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
 		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS",
 		"HATCHYARD_WORKSPACE_DOMAIN", "HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE",
-		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE"} {
+		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE",
+		"HATCHYARD_CONSOLE_REGISTRAR_USER", "HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE", "HATCHYARD_CONSOLE_REGISTRAR_SANDBOX"} {
 		t.Setenv(k, "")
 	}
 	return dir
@@ -332,6 +333,91 @@ func TestConsoleBillingSettings(t *testing.T) {
 	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_DO_TOKEN_FILE") ||
 		strings.Contains(stderr.String(), testKey) || strings.Contains(stderr.String(), secret) {
 		t.Fatalf("billing without ordering: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestConsoleDomainsSettings(t *testing.T) {
+	dir := consoleEnv(t)
+	// Fake values in test shapes, never real ones.
+	const token, stripeKey, secret = "fake-registrar-token-cliexample", "sk_test_cliexample", "whsec_cliexample"
+	write := func(name, v string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	tokenFile := write("registrar.token", token)
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", write("key", stripeKey))
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", write("secret", secret))
+	billing, err := consoleBilling()
+	if err != nil || billing == nil {
+		t.Fatalf("billing: %v %v", billing, err)
+	}
+	noToken := func(what string, err error) {
+		t.Helper()
+		if err != nil && strings.Contains(err.Error(), token) {
+			t.Errorf("%s: the error shows the token: %v", what, err)
+		}
+	}
+
+	if d, err := consoleDomains(billing); d != nil || err != nil {
+		t.Fatalf("neither set: %v %v", d, err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_USER", "example")
+	_, err = consoleDomains(billing)
+	if err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE is not") {
+		t.Fatalf("only the user: %v", err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_USER", "")
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE", tokenFile)
+	_, err = consoleDomains(billing)
+	if err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_REGISTRAR_USER is not") {
+		t.Fatalf("only the token file: %v", err)
+	}
+	noToken("only the token file", err)
+
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_USER", "example")
+	for _, v := range []string{"", "true"} {
+		t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX", v)
+		d, err := consoleDomains(billing)
+		if err != nil || d == nil || d.Registrar == nil || !d.Registrar.Sandbox() {
+			t.Fatalf("SANDBOX=%q: %v %v, want the sandbox", v, d, err)
+		}
+	}
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX", "false")
+	if d, err := consoleDomains(billing); err != nil || d == nil || d.Registrar.Sandbox() {
+		t.Fatalf("SANDBOX=false: %v %v, want production", d, err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX", "yes")
+	_, err = consoleDomains(billing)
+	if err == nil || !strings.Contains(err.Error(), "true") || !strings.Contains(err.Error(), "false") {
+		t.Fatalf("SANDBOX=yes: %v, want an error saying true or false", err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX", "")
+
+	_, err = consoleDomains(nil)
+	if err == nil || !strings.Contains(err.Error(), "domain buying needs billing") {
+		t.Fatalf("no billing: %v", err)
+	}
+	noToken("no billing", err)
+
+	// A token file that is empty: the registrar's own error.
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE", write("empty.token", ""))
+	_, err = consoleDomains(billing)
+	if err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("empty token file: %v", err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE", tokenFile)
+
+	// Domains without billing stops the console before it serves.
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "")
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", "")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "domain buying needs billing") ||
+		strings.Contains(stderr.String(), token) {
+		t.Fatalf("domains without billing: exit=%d stderr=%q", code, stderr.String())
 	}
 }
 
