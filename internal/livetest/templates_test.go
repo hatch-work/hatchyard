@@ -305,8 +305,14 @@ func TestLiveTemplates(t *testing.T) {
 		tr.snapshot("after the Marketing kit")
 	})
 
+	var webAI *aiClient
+	var webPlan *templates.Plan
 	l.step("install the Web app template (web-app-postgres): its building blocks first, then its space and database, repository, first build and address", func() {
-		tr.installWebApp(tmpls["web-app-postgres"], webInstall)
+		webAI, webPlan = tr.installWebApp(tmpls["web-app-postgres"], webInstall)
+	})
+
+	l.step("release the Web app twice more, back to back: each new version takes traffic soon after its build, and the namespace quota refuses no pod", func() {
+		tr.releaseBackToBack(webAI, webPlan)
 	})
 
 	l.step("both templates: every app still runs, no pod waits for room on the node, and every install request ran once and finished the first time", func() {
@@ -821,7 +827,7 @@ func (r *tmplRun) installSingleApp(name, recipe string) gateway.App {
 // repository with the starter code (whose push starts the build), then the
 // wait for the first build to run. Last, the app must answer at its
 // address.
-func (r *tmplRun) installWebApp(tp *templates.Template, name string) {
+func (r *tmplRun) installWebApp(tp *templates.Template, name string) (*aiClient, *templates.Plan) {
 	t, ctx := r.t, r.ctx
 	t.Helper()
 	p := r.plan(tp, name)
@@ -886,6 +892,7 @@ func (r *tmplRun) installWebApp(tp *templates.Template, name string) {
 	}
 	r.ran(name, tp.Title+": first build, from the push to its answer", pushed)
 	r.ran(name+" (all of it)", tp.Title+": from its cluster part to its answer", start)
+	return ai, p
 }
 
 // installKey makes the install's own key, as the console's installKey

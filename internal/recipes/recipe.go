@@ -330,6 +330,15 @@ func (r *Recipe) Strategy() string {
 // a kind the cluster only knows once Argo Rollouts is installed.
 const RolloutsBlock = "rollouts"
 
+// ScaleDownDelaySeconds is how long every blue/green Rollout Hatchyard
+// writes keeps the previous version running after a switch: long enough
+// for requests still in flight to finish and for every node to route to
+// the new pods (Argo Rollouts' own default). Not longer: the quota leaves
+// room for two copies of an app, the live one and the next, so an old
+// version kept for minutes would leave no room for a second release in
+// that time, and the release would wait without a word.
+const ScaleDownDelaySeconds = 30
+
 // Blocks are the building blocks the cluster must have before r can be
 // installed: RolloutsBlock when r, or any recipe it requires (read from
 // all, at any depth), upgrades blue/green. None for an app whose whole

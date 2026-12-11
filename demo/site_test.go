@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // The demo site is what the acceptance demo pushes to Gitea. The Jenkins build
@@ -123,7 +125,8 @@ func TestRolloutRunsNonRoot(t *testing.T) {
 }
 
 // The app deploys blue/green: the Rollout names the live and preview services,
-// both exist, and the old version is kept for a switch back.
+// both exist, and the old version is kept only long enough for requests in
+// flight, so a second release soon after still fits a two-copy quota.
 func TestRolloutIsBlueGreen(t *testing.T) {
 	d := parse(t, "deploy/rollout.yaml")
 	bg := dig(d, "spec", "strategy", "blueGreen")
@@ -136,8 +139,11 @@ func TestRolloutIsBlueGreen(t *testing.T) {
 	if dig(bg, "autoPromotionEnabled") != true {
 		t.Error("autoPromotionEnabled must be true: the readiness probe is the check")
 	}
-	if dig(bg, "scaleDownDelaySeconds") != float64(600) {
-		t.Errorf("scaleDownDelaySeconds = %v, want 600", dig(bg, "scaleDownDelaySeconds"))
+	if dig(bg, "scaleDownDelaySeconds") != float64(recipes.ScaleDownDelaySeconds) {
+		t.Errorf("scaleDownDelaySeconds = %v, want %d", dig(bg, "scaleDownDelaySeconds"), recipes.ScaleDownDelaySeconds)
+	}
+	if dig(bg, "scaleDownDelayRevisionLimit") != float64(1) {
+		t.Errorf("scaleDownDelayRevisionLimit = %v, want 1: two old versions and a new one need three copies", dig(bg, "scaleDownDelayRevisionLimit"))
 	}
 	cs, _ := dig(d, "spec", "template", "spec", "containers").([]any)
 	if len(cs) != 1 || dig(cs[0], "readinessProbe", "httpGet") == nil {

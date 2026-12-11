@@ -42,22 +42,25 @@ the manifest to several; its controller's cluster-wide role comes from the Helm
 chart, as for ArgoCD itself). An application's `deploy/` folder uses a
 `Rollout` with `strategy.blueGreen` instead of a `Deployment`: `activeService`
 is the app's service, `previewService` is `<app>-preview`,
-`autoPromotionEnabled: true` and `scaleDownDelaySeconds: 600`. The new pods
-start beside the old ones, the pod's readiness probe is the health check,
-traffic switches when they are ready, and the old pods stay 10 minutes.
+`autoPromotionEnabled: true`, `scaleDownDelaySeconds: 30` and
+`scaleDownDelayRevisionLimit: 1`. The new pods start beside the old ones, the
+pod's readiness probe is the health check, traffic switches when they are
+ready, and the old pods stay 30 seconds for requests in flight. Not longer: an
+app's quota has room for two copies, the live one and the next, so old pods
+kept for minutes would hold up a second release until they go.
 `demo/site/deploy` is the pattern.
 
 - `deploy_and_wait` waits until ArgoCD reports the application Healthy, which
-  for a Rollout means promoted, and says "new version live; previous version
-  kept for 10 minutes for instant switch-back".
+  for a Rollout means promoted, and says how long the previous version is
+  kept, read from the Rollout's `scaleDownDelaySeconds`.
 - `app_promote` and `app_abort` run ArgoCD's built-in Rollout resource actions
   (`promote-full`, `abort`) through its API, so the gateway needs no cluster
   access; the `hatchyard` account is allowed exactly those two actions.
 - Switching back is `app_history` then `app_rollback` (one rollback tool, no
   second one): ArgoCD has no Rollout "undo" action, so the rollback redeploys
   the earlier history entry (its kustomize image override included) and the
-  Rollout reuses the old, still-running version. Within the 10 minutes it is
-  instant; after that it is a normal rollout of the old version. `app_rollback`
+  Rollout reuses the old version while it still runs (30 seconds); after that
+  it is a normal blue/green rollout of the old version. `app_rollback`
   turns automatic sync off and says so (`app_autosync` turns it back on).
 - Applications made by `app_create` ignore differences in
   `spec.selector` of every Service in the application (with

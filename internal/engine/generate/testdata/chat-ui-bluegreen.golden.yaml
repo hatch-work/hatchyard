@@ -128,7 +128,7 @@ spec:
       autoPromotionEnabled: true
       previewService: team-chat-preview
       scaleDownDelayRevisionLimit: 1
-      scaleDownDelaySeconds: 600
+      scaleDownDelaySeconds: 30
   template:
     metadata:
       annotations:

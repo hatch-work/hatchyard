@@ -42,5 +42,5 @@ read-only: `/var/lib/nginx/tmp`, `/var/log/nginx` and `/run`.
 
 `deploy/rollout.yaml` is an Argo Rollouts `Rollout` set to blue/green (install
 the `rollouts` bundle first): each new image starts beside the live one, goes
-live when its readiness probe passes, and the old one stays for 10 minutes for
-a quick switch back.
+live when its readiness probe passes, and the old one stays 30 seconds so
+requests in flight can finish.

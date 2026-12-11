@@ -1724,7 +1724,7 @@ Example call:
 
 #### `argocd.app_rollback`
 
-Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back; within 10 minutes of a switch the old version is still running and takes traffic again at once.
+Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back: the old version starts beside the live one and takes traffic once it is ready (within the Rollout's scale-down delay, 30 seconds for Hatchyard's own, it is still running and takes traffic at once).
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/ingress"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // DeployInput is what DeployFiles needs beyond the component.
@@ -195,7 +196,7 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 		obj["apiVersion"], obj["kind"] = "argoproj.io/v1alpha1", "Rollout"
 		spec["strategy"] = map[string]any{"blueGreen": map[string]any{
 			"activeService": app, "previewService": app + "-preview",
-			"autoPromotionEnabled": true, "scaleDownDelaySeconds": 600,
+			"autoPromotionEnabled": true, "scaleDownDelaySeconds": recipes.ScaleDownDelaySeconds,
 			"scaleDownDelayRevisionLimit": 1,
 		}}
 	default:

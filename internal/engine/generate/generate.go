@@ -487,7 +487,7 @@ func handler(h recipes.Health, app string) *corev1.ProbeHandler {
 
 // rollout is the Argo Rollout for blue/green: the new version starts behind
 // <app>-preview, is promoted to <app> once healthy, and the old one stays
-// ten minutes for a quick rollback.
+// recipes.ScaleDownDelaySeconds for requests in flight to finish.
 func rollout(r *recipes.Resolved, labels, selector map[string]string, tmpl corev1.PodTemplateSpec) (*Object, error) {
 	t, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&tmpl)
 	if err != nil {
@@ -516,9 +516,10 @@ func rollout(r *recipes.Resolved, labels, selector map[string]string, tmpl corev
 				"activeService":         r.App,
 				"previewService":        previewName(r.App),
 				"autoPromotionEnabled":  true,
-				"scaleDownDelaySeconds": int64(600),
-				// Keep at most one old version scaled up, so a second
-				// rollout within ten minutes still fits the quota.
+				"scaleDownDelaySeconds": int64(recipes.ScaleDownDelaySeconds),
+				// Keep at most one old version scaled up. The quota has
+				// room for two copies (footprint), so a release within the
+				// delay waits at most that long for the old one to go.
 				"scaleDownDelayRevisionLimit": int64(1),
 			}},
 		},
