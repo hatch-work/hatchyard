@@ -304,7 +304,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /marketplace/assets/templates/{template}/{file}": true,
 		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
 		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
-		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /abuse": true, "GET /install.sh": true,
+		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /abuse": true, "GET /install.sh": true, "GET /suggest": true, "POST /suggest": true,
 		"GET /.well-known/openid-configuration": true, "GET /api/oauth/jwks": true,
 		"GET /oauth/authorize": true, "GET /oauth/continue": true, "GET /oauth/logout": true, "POST /api/oauth/token": true, "POST /api/oauth/revoke": true,
 		"GET /api/oauth/userinfo": true, "GET /api/workspace": true,

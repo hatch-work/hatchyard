@@ -68,6 +68,7 @@
           {{end}}{{if .Nav.Domains}}<li><a href="/domains"{{if eq .Nav.Section "domains"}} aria-current="page"{{end}}>Domains</a></li>
           {{end}}{{if .Nav.Base}}<li><a href="{{.Nav.Base}}/edit">Workspace settings</a></li>
           {{end}}<li><a href="https://github.com/hatch-work/hatchyard/tree/main/docs" rel="noreferrer">Docs</a></li>
+          <li><a href="/suggest"{{if eq .Nav.Section "suggest"}} aria-current="page"{{end}}>Suggest a feature</a></li>
         </ul>
         {{/* Site admins only. Add new admin pages to this list. */}}{{if .Account.Admin}}<p class="menu-label">Admin</p>
         <ul class="menu-list">
@@ -160,7 +161,7 @@ marketplace pages. */}}
   <div class="site-wrap site-foot-row{{if .Public}} site-wrap-wide{{end}}">
     {{template "wordmark"}}
     <span>Open source</span>
-    <span class="site-foot-links"><a href="/marketplace">Marketplace</a><a href="https://github.com/hatch-work/hatchyard" rel="noreferrer">Source code</a><a href="/signin">Sign in</a><a href="/abuse">Abuse</a></span>
+    <span class="site-foot-links"><a href="/marketplace">Marketplace</a><a href="https://github.com/hatch-work/hatchyard" rel="noreferrer">Source code</a><a href="/signin">Sign in</a><a href="/abuse">Abuse</a><a href="/suggest">Suggest a feature</a>{{if .ContactEmail}}<span>Contact: <a href="mailto:{{.ContactEmail}}">{{.ContactEmail}}</a></span>{{end}}</span>
   </div>
 </footer>{{end}}
 

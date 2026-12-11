@@ -76,6 +76,7 @@ type switchLink struct {
 // pageSections maps each page to its sidebar item.
 var pageSections = map[string]string{
 	"home":              "overview",
+	"suggest":           "suggest",
 	"overview":          "overview",
 	"install":           "overview",
 	"install_new":       "",

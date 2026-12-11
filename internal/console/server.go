@@ -207,10 +207,13 @@ type Server struct {
 	publicURL  string
 	origin     string
 	adminEmail string
-	abuseEmail string
-	proxyHops  int
-	now        func() time.Time
-	log        *slog.Logger
+	// contactEmail is the public contact address: the contactEmail
+	// constant, which tests may change on their own console.
+	contactEmail string
+	abuseEmail   string
+	proxyHops    int
+	now          func() time.Time
+	log          *slog.Logger
 	// notice is where the setup token is printed, once: Config.Log.
 	notice  io.Writer
 	limits  *limits
@@ -440,21 +443,22 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the embedded recipes are broken: %w", err)
 	}
 	s := &Server{
-		logPing:    appLogPing,
-		recipes:    recs,
-		store:      cfg.Store,
-		sealer:     cfg.Sealer,
-		publicURL:  strings.TrimRight(u.String(), "/"),
-		origin:     u.Scheme + "://" + u.Host,
-		adminEmail: normalizeEmail(cfg.AdminEmail),
-		abuseEmail: cfg.AbuseEmail,
-		proxyHops:  cfg.ProxyHops,
-		now:        cfg.Now,
-		log:        consoleLogger(cfg),
-		notice:     cfg.Log,
-		limits:     newLimits(),
-		pages:      map[string]*template.Template{},
-		params:     passwordParams,
+		logPing:      appLogPing,
+		recipes:      recs,
+		store:        cfg.Store,
+		sealer:       cfg.Sealer,
+		publicURL:    strings.TrimRight(u.String(), "/"),
+		origin:       u.Scheme + "://" + u.Host,
+		adminEmail:   normalizeEmail(cfg.AdminEmail),
+		contactEmail: contactEmail,
+		abuseEmail:   cfg.AbuseEmail,
+		proxyHops:    cfg.ProxyHops,
+		now:          cfg.Now,
+		log:          consoleLogger(cfg),
+		notice:       cfg.Log,
+		limits:       newLimits(),
+		pages:        map[string]*template.Template{},
+		params:       passwordParams,
 
 		allowPrivateGateways: cfg.AllowPrivateGateways,
 		installAdds:          newInstallAddLimit(),
@@ -605,7 +609,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
-		"domains", "domains_buy", "domain"} {
+		"domains", "domains_buy", "domain", "suggest"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -863,6 +867,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /team/invites", s.requireRole(s.teamInvite, RoleAdmin))
 	handle("POST /team/invites/{id}/withdraw", s.requireRole(s.withdrawInvite, RoleAdmin))
 	handle("GET /search", s.requireSession(s.searchPage))
+	// Feature suggestions (suggest.go): any signed-in account.
+	handle("GET /suggest", s.requireSignedIn(s.suggestPage))
+	handle("POST /suggest", s.requireSignedIn(s.suggestSubmit))
 	handle("GET /credentials", s.requireSession(s.credentialsPage))
 	handle("GET /credentials/new", s.requireSession(s.credentialNewPage))
 	handle("POST /credentials", s.requireSession(s.credentialCreate))
@@ -1295,6 +1302,11 @@ type page struct {
 	Message string
 	Email   string
 	Notice  string
+	// ContactEmail is the public contact address (contactEmail); render
+	// sets it on every page.
+	ContactEmail string
+	// Suggest is the feature suggestion form (suggest.go).
+	Suggest *suggestForm
 	// Invite sign-up. The form posts back to the page's own address, so the
 	// invite token is never written into the page.
 	EmailLocked bool
@@ -1467,6 +1479,7 @@ type page struct {
 // 500 rather than half a page.
 func (s *Server) render(w http.ResponseWriter, status int, name string, p page) {
 	p.Nav = s.navFor(name, &p)
+	p.ContactEmail = s.contactEmail
 	if p.Install != nil {
 		if sus, err := s.store.InstallSuspended(p.Install.ID); err != nil {
 			s.log.ErrorContext(logCtx(w), "the workspace's suspension could not be read", "err", err)

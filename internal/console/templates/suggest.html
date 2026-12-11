@@ -1,0 +1,20 @@
+{{/* The feature suggestion page (/suggest, suggest.go): any signed-in
+account writes to the Hatchyard team. */}}
+{{define "content"}}{{with .Suggest}}<section class="card card-narrow">
+<p>Tell us what you would like Hatchyard to do. It goes to the people who build it, by email.</p>
+<form method="post" action="/suggest" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <div class="field">
+    <label for="suggest-text">What would you like Hatchyard to do?</label>
+    <textarea id="suggest-text" name="text" rows="8" required minlength="10" maxlength="{{.TextMax}}">{{.Text}}</textarea>
+    <p class="help">Between 10 and 4,000 characters.</p>
+  </div>
+  <div class="field">
+    <label for="suggest-about">Which app or page is this about? (optional)</label>
+    <input id="suggest-about" name="about" type="text" maxlength="{{.AboutMax}}" value="{{.About}}">
+  </div>
+  <div class="btn-row">
+    <button type="submit">Send suggestion</button>
+  </div>
+</form>
+</section>{{end}}{{end}}

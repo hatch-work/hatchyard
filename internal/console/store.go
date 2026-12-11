@@ -841,6 +841,16 @@ CREATE TABLE bought_domains (
   created_at TEXT NOT NULL);
 CREATE INDEX bought_domains_team ON bought_domains(team_id);
 `,
+	`
+-- Feature suggestions (suggest.go): what a signed-in account sent from
+-- /suggest. team_id is the sender's team when it had one. Each is also
+-- mailed to the site admins through mail_outbox; no page lists them.
+CREATE TABLE feature_suggestions (id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  text TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE INDEX feature_suggestions_account ON feature_suggestions(account_id, created_at);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

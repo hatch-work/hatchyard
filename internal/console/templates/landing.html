@@ -266,7 +266,7 @@
         <p class="site-price"><span class="site-price-n">Talk to us</span></p>
         <p class="site-price-alt">priced for your team</p>
         <ul class="site-plan-lines"><li>{{template "check"}}Your own server</li><li>{{template "check"}}Sizes, CPU and memory you choose</li><li>{{template "check"}}90 days of MCP tool call history</li></ul>
-        <a class="btn btn-secondary" href="#create-account">Talk to us</a>
+        <a class="btn btn-secondary" href="{{if .ContactEmail}}mailto:{{.ContactEmail}}?subject=Enterprise{{else}}/suggest{{end}}">Talk to us</a>
       </li>
     </ul>
     <p class="site-plans-note">Every plan has members and roles, an API key for each MCP client, the marketplace, and your domain with HTTPS. Self-hosting is free.</p>
