@@ -229,13 +229,14 @@ const MaxFindings = 200
 // InstallInput is what a caller asks the install queue for. The gateway only
 // stores it; the installer agent on the box runs it.
 type InstallInput struct {
-	// Kind is "bundle" (the default), "recipe", "template", "backup" or
-	// "policy". A recipe request names an app record by its id (App); the
-	// recipe, size and settings come from that record, never from the
-	// request. A policy request has action "set" and one set key,
-	// "retain_days" (1 to 3650, as text).
+	// Kind is "bundle" (the default), "recipe", "template", "backup",
+	// "policy" or "upgrade". A recipe request names an app record by its
+	// id (App); the recipe, size and settings come from that record, never
+	// from the request. A policy request has action "set" and one set key,
+	// "retain_days" (1 to 3650, as text). An upgrade request has action
+	// "run" and Version.
 	Kind        string            `json:"kind,omitempty"`
-	Action      string            `json:"action"` // add, upgrade or remove; now or restore (backup); set (policy)
+	Action      string            `json:"action"` // add, upgrade or remove; now or restore (backup); set (policy); run (upgrade)
 	Bundle      string            `json:"bundle,omitempty"`
 	App         string            `json:"app,omitempty"`
 	Set         map[string]string `json:"set,omitempty"`
@@ -245,6 +246,10 @@ type InstallInput struct {
 	// gateway and the agent both check it against the template built into
 	// the binary.
 	Template *TemplateWork `json:"template,omitempty"`
+	// Version is a {kind: upgrade} request's Hatchyard release, such as
+	// v0.3.12: the installer agent installs that release's hatchyard on
+	// the box and runs its hatchyard upgrade.
+	Version string `json:"version,omitempty"`
 }
 
 // InstallUpdate is what the agent reports on a request it holds.
@@ -259,7 +264,7 @@ type InstallRequest struct {
 	ID        string `json:"id"`
 	InstallID string `json:"install_id"`
 	Nonce     string `json:"nonce"`
-	Kind      string `json:"kind"` // bundle, recipe, template, backup or policy
+	Kind      string `json:"kind"` // bundle, recipe, template, backup, policy or upgrade
 	Action    string `json:"action"`
 	Bundle    string `json:"bundle"`
 	App       string `json:"app,omitempty"`    // a recipe request's app id
@@ -269,7 +274,10 @@ type InstallRequest struct {
 	// Empty on every other request, which deploys the recorded revision.
 	RecipeSHA256 string `json:"recipe_sha256,omitempty"`
 	// Template is a template add request's cluster work.
-	Template    *TemplateWork     `json:"template,omitempty"`
+	Template *TemplateWork `json:"template,omitempty"`
+	// Version is an upgrade request's Hatchyard release, such as v0.3.12.
+	// It is kept in Set under "version" and filled from there.
+	Version     string            `json:"version,omitempty"`
 	Set         map[string]string `json:"set"`
 	Purge       bool              `json:"purge"`
 	RequestedBy string            `json:"requested_by"`

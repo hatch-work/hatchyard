@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -150,7 +151,8 @@ func runAgent(args []string, io IO) int {
 	mu := new(sync.Mutex)
 	opts := obs.OptionsFromEnv("agent", Version, io.Stderr)
 	opts.Out = lockedWriter{mu: mu, w: io.Stderr}
-	logger, shutdown := obs.Setup(opts)
+	logger, shutdownObs := obs.Setup(opts)
+	shutdown := sync.OnceFunc(shutdownObs)
 	defer shutdown()
 	ctx, stop := agentDeps.signalContext()
 	defer stop()
@@ -162,7 +164,25 @@ func runAgent(args []string, io IO) int {
 		return 0
 	}
 	a.loop(ctx)
+	if a.restartInto != "" && ctx.Err() == nil {
+		return a.restart(io, args, stop, shutdown)
+	}
 	return 0
+}
+
+// restart replaces the agent with the new hatchyard an upgrade request
+// installed, run with the same arguments. When it cannot, the agent exits
+// with an error, and systemd (Restart=always) starts the new program.
+func (a *agent) restart(io IO, args []string, stop, shutdown func()) int {
+	a.logf(context.Background(), slog.LevelInfo, "restarting into the new hatchyard at %s", a.restartInto)
+	stop()
+	shutdown()
+	err := agentUpgradeDeps.reexec(a.restartInto, append([]string{a.restartInto, "agent"}, args...), os.Environ())
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintf(io.Stderr, "hatchyard agent: could not restart into the new hatchyard at %s (%v). Stopping, so the service starts it again; if the agent runs by hand, start it again with: hatchyard agent\n", a.restartInto, err)
+	return 1
 }
 
 // agent is one running installer agent.
@@ -191,6 +211,10 @@ type agent struct {
 	errOut io.Writer
 	// log writes the agent's own lines, through obs.
 	log *slog.Logger
+	// restartInto, set by an upgrade request that went well, is the new
+	// hatchyard program: once the request is reported, the agent stops
+	// taking requests and restarts into it.
+	restartInto string
 }
 
 // lockedWriter writes to w holding mu.
@@ -345,6 +369,11 @@ func (a *agent) loop(ctx context.Context) {
 				a.finish(rctx, req.ID, "failed", "The agent stopped this request unexpectedly; the agent's log on the box has the details. Queue it again.", true)
 			}
 		}
+		if a.restartInto != "" {
+			// An upgrade put a new hatchyard in place and is reported: the
+			// agent restarts into it before it takes anything else.
+			break
+		}
 	}
 	a.logf(ctx, slog.LevelInfo, "stopping")
 }
@@ -359,6 +388,8 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.logf(ctx, slog.LevelInfo, "request %s: %s template install %s", req.ID, req.Action, req.App)
 	case "backup":
 		a.logf(ctx, slog.LevelInfo, "request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
+	case "upgrade":
+		a.logf(ctx, slog.LevelInfo, "request %s: upgrade hatchyard to %q", req.ID, upgradeVersionOf(req))
 	case "policy":
 		a.logf(ctx, slog.LevelInfo, "request %s: policy retain_days %q, visible_days %q, max_size %q, cookie_zone %q", req.ID, req.Set[gateway.PolicyRetainDays], req.Set[gateway.PolicyVisibleDays], req.Set[gateway.PolicyMaxSize], req.Set[gateway.PolicyCookieZone])
 	default:
@@ -412,12 +443,14 @@ func (a *agent) check(req gateway.InstallRequest) string {
 		return a.checkBackup(req)
 	case "policy":
 		return a.checkPolicy(req)
+	case "upgrade":
+		return a.checkUpgrade(req)
 	case "", "bundle":
 		if req.Template != nil {
 			return "A building block request carries no template plan, so nothing was run."
 		}
 	default:
-		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template, backup or policy), so nothing was run.", req.Kind)
+		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template, backup, policy or upgrade), so nothing was run.", req.Kind)
 	}
 	switch req.Action {
 	case "add", "upgrade", "remove":
@@ -515,6 +548,10 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 		rctx, cancel := start()
 		summary, err = a.runPolicyRequest(rctx, runIO, req)
 		cancel()
+	case req.Kind == "upgrade":
+		rctx, cancel := start()
+		summary, err = a.runUpgradeRequest(rctx, runIO, req)
+		cancel()
 	case req.Kind == "recipe" || req.Kind == "template":
 		rctx, cancel := start()
 		err = a.runRecipe(rctx, runIO, req)
@@ -542,10 +579,17 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 			a.logf(ctx, slog.LevelWarn, "%s", sentence(err))
 			return "failed", agentBusyMessage + " The lock file is " + filepath.Join(a.dir, lockFile) + ". If nothing else is running on the box, delete that file and try again.", false
 		}
+		// The output so far, before the error is added to it: a failure
+		// that carries the tail has the error in its message already.
+		c.flush()
+		tail := c.tail()
 		fmt.Fprintln(runIO.Stderr, "hatchyard: "+err.Error())
 		c.flush()
 		var rf *requestFailure
 		if errors.As(err, &rf) {
+			if rf.tail {
+				return "failed", withOutputTail(rf.msg, tail), false
+			}
 			return "failed", rf.msg, false
 		}
 		return "failed", c.tail(), false
@@ -555,6 +599,17 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 		return "done", summary, false
 	}
 	return "done", c.tail(), false
+}
+
+// withOutputTail is msg followed by the end of the run's output, cut so
+// that the whole fits in a report with msg kept whole.
+func withOutputTail(msg, tail string) string {
+	const head = "\n\nThe end of the output:\n"
+	room := agentMaxMessage - len(msg) - len(head)
+	if tail == "" || room <= 0 {
+		return msg
+	}
+	return msg + head + capTail(tail, room)
 }
 
 // finish records a finished request (when record) and reports its final
@@ -930,6 +985,12 @@ func writeAgentEnv(path, dsn string) (bool, error) {
 // agentUnit is the systemd unit that runs the agent. Its Sentry address, if
 // any, comes from the env file, so the world-readable unit never holds it.
 func agentUnit(exe, dir string) string {
+	// The folder of the program is writable too: an upgrade request puts
+	// a new hatchyard there.
+	rw := systemdArg(dir)
+	if bin := path.Dir(filepath.ToSlash(exe)); bin != "." && bin != "/" && bin != filepath.ToSlash(dir) {
+		rw += " " + systemdArg(bin)
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Hatchyard installer agent (runs the installs queued in the console)
 Wants=network-online.target
@@ -950,7 +1011,7 @@ EnvironmentFile=-%s
 
 [Install]
 WantedBy=multi-user.target
-`, systemdArg(exe), systemdArg(dir), systemdArg(dir), systemdArg(filepath.Join(dir, agentEnvFile)))
+`, systemdArg(exe), systemdArg(dir), rw, systemdArg(filepath.Join(dir, agentEnvFile)))
 }
 
 // systemdArg writes s as one word of a systemd unit line: % and $ doubled

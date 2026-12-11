@@ -32,7 +32,7 @@ const agentRestartPatience = 5 * time.Minute
 
 // reportPatience is how long the final report of req is retried at least.
 func reportPatience(req gateway.InstallRequest) time.Duration {
-	if req.Kind == "policy" {
+	if req.Kind == "policy" || req.Kind == "upgrade" {
 		return agentRestartPatience
 	}
 	return 0

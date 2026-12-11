@@ -462,6 +462,22 @@ func (c *Client) QueueHold(ctx context.Context, reason, requestedBy string) (gat
 	})
 }
 
+// QueueUpgrade queues a {kind: upgrade} request: the installer agent
+// downloads the hatchyard release version (such as v0.3.12) from GitHub,
+// checks it against the release's SHA256SUMS and the version it prints,
+// puts it in place of the hatchyard on the box (keeping the old one as
+// hatchyard.before-<version>), runs its hatchyard upgrade and restarts
+// itself into it. When that upgrade fails, the old hatchyard is put back
+// and the request fails with the reason. The gateway refuses a version
+// lower than the one it runs (Install's Version), any version when it runs
+// a local build (dev), and a second open upgrade request (ErrConflict).
+func (c *Client) QueueUpgrade(ctx context.Context, version, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueueInstall(ctx, gateway.InstallInput{
+		Kind: "upgrade", Action: gateway.UpgradeAction, Version: version,
+		RequestedBy: requestedBy,
+	})
+}
+
 // Install reads GET /api/install: the stack's id, the biggest app size,
 // the days of tool call records kept and shown, the cookie zone in force
 // ("" when the cookie filter is off), the workspace hold ("" when none),

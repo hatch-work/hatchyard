@@ -56,6 +56,9 @@ var agentRestartDeps = struct {
 	now     func() time.Time
 	wait    time.Duration
 	poll    time.Duration
+	// ppid is this process's parent: the agent, when an upgrade request
+	// runs this upgrade.
+	ppid func() int
 }{
 	service: systemdAgent{},
 	tryLock: func(dir string) (func(), error) { return fileLock(dir)(bundles.InstallLock) },
@@ -63,6 +66,7 @@ var agentRestartDeps = struct {
 	now:     time.Now,
 	wait:    agentRestartWait,
 	poll:    agentRestartPoll,
+	ppid:    os.Getppid,
 }
 
 // restartAgentAfterUpgrade restarts the installer agent service when it
@@ -87,6 +91,12 @@ func restartAgentAfterUpgrade(io IO, dir string, log func(string)) {
 		return
 	case !st.Active || st.PID <= 0:
 		fmt.Fprintf(io.Stdout, "The installer agent service is not running; it runs %s when it next starts.\n", Version)
+		return
+	case d.ppid != nil && st.PID == d.ppid():
+		// An upgrade request: the agent waits for this run, reports it,
+		// then restarts itself. Restarting it from here would stop this
+		// run with it.
+		fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.\n", Version)
 		return
 	}
 	stale, err := d.service.Stale(st.PID)

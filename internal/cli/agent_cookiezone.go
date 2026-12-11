@@ -19,8 +19,13 @@ import (
 )
 
 // requestFailure is an error whose message is the whole report of a failed
-// request, sent as it is rather than as the tail of the run's output.
-type requestFailure struct{ msg string }
+// request, sent as it is rather than as the tail of the run's output. With
+// tail, the end of the run's output follows the message, cut so the
+// message itself always fits.
+type requestFailure struct {
+	msg  string
+	tail bool
+}
 
 func (e *requestFailure) Error() string { return e.msg }
 
