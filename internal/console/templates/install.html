@@ -1,9 +1,9 @@
-{{define "content"}}{{with .WS}}<div class="ws">
+{{define "content"}}{{with .WS}}<div class="ws" data-shape="{{if .Start}}start{{else}}apps{{end}}">
 <div class="hd">
   <div><h1>{{.Name}}</h1><p class="sub">Your workspace{{with .Domain}} · <b class="mono">{{.}}</b>{{end}}</p></div>
   {{template "fresh" .Fresh}}
 </div>
-<p class="lead">Add apps from the marketplace; each one runs in Hatch at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.</p>
+{{if .Start}}{{template "wsstart" .}}{{else}}<p class="lead">Add apps from the marketplace; each one runs in Hatch at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.</p>
 <div class="go">
   <a class="btn btn-arrow" href="{{.AddApps}}">Add apps<span class="sr-only">, adds to {{.Name}}</span></a>
   <a class="btn btn-secondary btn-arrow" href="{{.Connect}}">Connect your AI</a>
@@ -43,15 +43,15 @@
     <div class="charts{{if .BuildsCode}} two{{end}}">
       <div>
         <div class="sh"><h2 id="h-mcp">MCP tool calls · last {{.Span}} days</h2></div>
-        {{if .Chart}}{{with .Line}}<p class="figs">{{.}}</p>{{end}}{{.Chart}}{{else}}<p class="calm">Not known right now.</p>{{end}}
+        {{if .Quiet}}<p class="calm quiet">No requests yet. Calls show here as soon as an MCP client uses an API key.</p>{{else if .Chart}}{{with .Line}}<p class="figs">{{.}}</p>{{end}}{{.Chart}}{{else}}<p class="calm">Not known right now.</p>{{end}}
       </div>
       {{if .BuildsCode}}<div>
         <div class="sh"><h2 id="h-builds">Builds · last 14 days</h2></div>
-        {{with .BuildsLine}}<p class="figs">{{.}}</p>{{end}}{{.Builds}}
-        <ul class="chart-keys" aria-hidden="true"><li><span class="chart-key seg-pass"></span>Passed</li><li><span class="chart-key seg-stop"></span>Stopped by a check</li></ul>
+        {{if .NoBuilds}}<p class="calm quiet">No builds yet. Each build and deploy shows here.</p>{{else}}{{with .BuildsLine}}<p class="figs">{{.}}</p>{{end}}{{.Builds}}
+        <ul class="chart-keys" aria-hidden="true"><li><span class="chart-key seg-pass"></span>Passed</li><li><span class="chart-key seg-stop"></span>Stopped by a check</li></ul>{{end}}
       </div>{{end}}
     </div>
-    <h3 class="h3" id="h-calls">Recent tool calls</h3>
+    {{if and .Quiet (not .Recent)}}{{else}}<h3 class="h3" id="h-calls">Recent tool calls</h3>
     {{if .Recent}}<table class="calls" aria-labelledby="h-calls">
       <thead><tr><th scope="col">Time</th><th scope="col">Tool</th><th scope="col" class="c-app">App</th><th scope="col" class="c-key">API key</th><th scope="col" class="c-member">Member</th><th scope="col">Result</th><th scope="col" class="c-dur">Duration</th></tr></thead>
       <tbody>
@@ -65,7 +65,7 @@
         <td class="c-dur">{{.Duration}}</td>
       </tr>
       {{end}}</tbody>
-    </table>{{else if .CallsRead}}<p class="calm">No tool calls yet. Calls show here as soon as an MCP client uses an API key.</p>{{else}}<p class="calm">Not known right now.</p>{{end}}
+    </table>{{else if .CallsRead}}<p class="calm">No tool calls yet. Calls show here as soon as an MCP client uses an API key.</p>{{else}}<p class="calm">Not known right now.</p>{{end}}{{end}}
     <div class="callsfoot"><a class="lnk" href="{{.Calls}}">View all calls</a>{{with .Kept}}<span>{{.}}</span>{{end}}</div>
     </div>
   </section>{{end}}
@@ -111,4 +111,41 @@
   </section>
 </aside>
 </div>
+{{end}}
+</div>{{end}}{{end}}
+
+{{/* wsstart is the Overview of a workspace with no apps yet: Get started,
+each step with its link and whether it is done, and Your team beside it. */}}
+{{define "wsstart"}}{{with .Start}}<p class="lead">A few steps get {{$.Name}} going. Each one is ticked off here as soon as it is done.</p>
+<div class="v4cols">
+<div class="mainc">
+  <section class="blk" aria-labelledby="h-start">
+    <div class="sh"><h2 id="h-start">Get started</h2><span class="sh-note">{{.Done}} of {{len .Steps}} done</span></div>
+    <ol class="checklist" data-live id="ws-start">
+      {{range .Steps}}<li{{if .Done}} class="done"{{end}}>
+        <span class="ck" aria-hidden="true">{{if .Done}}{{template "check"}}{{end}}</span>
+        <div class="ck-text"><b>{{.Title}}</b><span class="sr-only">{{if .Done}} (done){{else}} (not done yet){{end}}</span><p>{{.Words}}</p></div>
+        {{if .Href}}<a class="btn btn-sm{{if .Done}} btn-ghost{{else if .Next}} btn-arrow{{else}} btn-secondary{{end}}" href="{{.Href}}">{{.Button}}</a>{{end}}
+      </li>
+      {{end}}</ol>
+  </section>
+</div>
+<aside class="rail" aria-label="Workspace status">
+  {{if $.Input}}<section id="input" aria-labelledby="h-input">
+    <div class="rh"><h2 id="h-input">Needs your input</h2></div>
+    <ul class="todo">
+      {{range $.Input}}<li><span class="dot" aria-hidden="true"></span><div><b>{{.Todo}}</b>{{with .Why}}<p>{{.}}</p>{{end}}</div>{{if .Href}}<a class="btn btn-sm btn-arrow" href="{{.Href}}">{{.Button}}</a>{{end}}</li>
+      {{end}}</ul>
+  </section>
+  {{end}}<section aria-labelledby="h-team">
+    <div class="rh"><h2 id="h-team">Your team</h2></div>
+    <dl class="teamfacts" data-live id="ws-team">
+      <div><dt>Plan</dt><dd>{{.Plan}}</dd></div>
+      <div><dt>Workspaces</dt><dd>{{.Workspaces}}</dd></div>
+      <div><dt>Apps</dt><dd>{{.Apps}}</dd></div>
+      <div><dt>Members</dt><dd>{{.Member}}</dd></div>
+      {{with .Calls}}<div><dt>Recent use</dt><dd>{{.}}</dd></div>{{end}}
+    </dl>
+  </section>
+</aside>
 </div>{{end}}{{end}}

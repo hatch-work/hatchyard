@@ -120,16 +120,13 @@ func TestWorkspaceOverview(t *testing.T) {
 	}
 }
 
-// One API key reads in the singular; a workspace with no apps and no keys
-// says so calmly and offers Add apps.
-func TestOverviewNoApps(t *testing.T) {
+// One API key reads in the singular. (A workspace with no apps is Get
+// started: workspace_start_test.go.)
+func TestOverviewOneKey(t *testing.T) {
 	f := newAppTeam(t)
+	f.g.apps = []gateway.App{{ID: hex32("1"), Name: "crm", Recipe: "twenty", State: "running"}}
 	body := f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
-	assertCustomerPage(t, "overview", body, "No apps in Boss box yet.", "No API keys yet", "Nothing needs your input", "No apps yet.", "Add apps")
-	yours := between(body, `id="h-yours"`, "</section>")
-	if !strings.Contains(yours, "Add apps") || strings.Contains(yours, "<table") || strings.Contains(yours, "See all") {
-		t.Errorf("the empty Your apps: %s", yours)
-	}
+	assertCustomerPage(t, "overview", body, "No API keys yet", "Nothing needs your input", "Add apps")
 	f.g.keys = []gateway.Key{{Name: "anas-laptop", Grants: []string{"apps:read"}}}
 	body = f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
 	assertCustomerPage(t, "overview", body, "1 API key active")

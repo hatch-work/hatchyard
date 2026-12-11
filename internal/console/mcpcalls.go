@@ -83,6 +83,10 @@ type mcpView struct {
 	Builds     template.HTML
 	BuildsLine string
 	BuildsCode bool
+	// Quiet is no MCP tool calls in the chart's days: the page says so in
+	// a line instead of drawing an empty chart. NoBuilds is the same for
+	// the builds chart.
+	Quiet, NoBuilds bool
 }
 
 // spanOf is how many days the chart covers for a plan keeping retain days.
@@ -443,6 +447,7 @@ func (s *Server) mcpSection(in *Install, calls []gateway.Call, errC error, apps 
 	v.BuildsCode = s.workspaceBuildsCode(in.TeamID, in)
 	if v.BuildsCode {
 		v.Builds, v.BuildsLine = s.buildsChart(in)
+		v.NoBuilds = v.BuildsLine == ""
 	}
 	if errU == nil {
 		v.Span = len(u.Days)
@@ -452,6 +457,7 @@ func (s *Server) mcpSection(in *Install, calls []gateway.Call, errC error, apps 
 			w = lineNarrow
 		}
 		v.Chart = drawCallsLine(u, w)
+		v.Quiet = u.Total == 0
 		if u.ShownDays > 0 {
 			v.Kept = "Shown for " + plural(u.ShownDays, "day", "days") + " on this plan."
 		}

@@ -54,6 +54,10 @@ type wsView struct {
 	MCP *mcpView
 	// Fit is the small How it fits together, when AppsRead.
 	Fit *fitView
+	// Start is Get started, which takes the place of Your apps, the
+	// charts and How it fits together while the workspace has no apps
+	// (workspaceEmpty).
+	Start *startView
 }
 
 // appTile is one app on the Overview, as a customer sees it.
@@ -353,6 +357,9 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		recent, errR = calls, errC
 	}
 	ws.MCP = s.mcpSection(in, recent, errR, apps, usage, errU)
+	if workspaceEmpty(ws) {
+		ws.Start = s.startOf(r, in, ws, usage, errU == nil)
+	}
 	if errA == nil {
 		ws.Fit = buildFit(s.fitInputOf(in, apps, fitReads{Tiles: tiles, BuildsCode: ws.MCP != nil && ws.MCP.BuildsCode,
 			Keys: ws.KeysActive, KeysKnown: ws.KeysRead, Small: true}))

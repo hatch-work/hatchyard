@@ -180,12 +180,19 @@ func TestOverviewMCPCallsLongRetention(t *testing.T) {
 	}
 }
 
-// No calls and no keys: the zero sentence, still from the plan's days.
+// No calls and no keys: a line instead of the chart, its title still from
+// the plan's days.
 func TestOverviewMCPCallsNone(t *testing.T) {
 	f := newAppTeam(t)
+	f.g.apps = []gateway.App{{ID: hex32("1"), Name: "crm", Recipe: "twenty", State: "running"}}
 	body := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
-	assertCustomerPage(t, "overview", body, "MCP tool calls · last 7 days", "No MCP tool calls in the last 7 days.",
-		"No tool calls yet. Calls show here as soon as an MCP client uses an API key.")
+	assertCustomerPage(t, "overview", body, "MCP tool calls · last 7 days",
+		"No requests yet. Calls show here as soon as an MCP client uses an API key.", "View all calls")
+	for _, bad := range []string{"calls-line", "Recent tool calls", "No tool calls yet"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the quiet overview has %q", bad)
+		}
+	}
 }
 
 // Numbers that cannot be read say so calmly; the table still draws.

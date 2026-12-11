@@ -481,6 +481,29 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
 .ws .more { margin-top: 0.75rem; }
 .ws .none { display: grid; gap: 0.875rem; justify-items: start; padding: 0.25rem 0 0; }
 .ws .none p { margin: 0; color: var(--muted-foreground); }
+/* Get started (a workspace with no apps): numbered steps, each with a
+   round mark, filled black with a tick once done, and its link. */
+.sh .sh-note { margin-left: auto; color: var(--muted-foreground); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.checklist { list-style: none; margin: 1rem 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.checklist li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 1rem; padding: 1.125rem 1.25rem; }
+.checklist li + li { border-top: 1px solid var(--border); }
+.checklist .ck { display: inline-grid; place-items: center; width: 1.375rem; height: 1.375rem; border-radius: 50%; border: 1.5px solid color-mix(in oklab, var(--foreground) 28%, var(--border)); color: var(--primary-foreground); }
+.checklist .ck svg { width: 0.875rem; height: 0.875rem; }
+.checklist .done .ck { background: var(--primary); border-color: var(--primary); }
+.checklist .ck-text b { display: block; font-size: 0.9375rem; font-weight: 600; letter-spacing: -0.01em; }
+.checklist .ck-text p { margin: 0.25rem 0 0; color: var(--muted-foreground); font-size: 0.84375rem; line-height: 1.5; max-width: 60ch; }
+.checklist .done .ck-text b { color: var(--muted-foreground); font-weight: 500; }
+.checklist .btn { white-space: nowrap; }
+@media (max-width: 640px) {
+  .checklist li { grid-template-columns: auto minmax(0, 1fr); align-items: start; padding: 1rem; }
+  .checklist .ck { margin-top: 1px; }
+  .checklist .btn { grid-column: 2; justify-self: start; margin-top: 0.625rem; }
+}
+.teamfacts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; border-top: 1px solid var(--border); }
+.teamfacts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding: 0.6875rem 0; border-bottom: 1px solid var(--border); font-size: 0.84375rem; }
+.teamfacts dt { color: var(--muted-foreground); }
+.teamfacts dd { margin: 0; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.ws .calm.quiet { padding: 0.5rem 0 0; }
 
 /* Your apps: hairlines, no card; a needs-input row has a light amber tint. */
 table.apps { width: 100%; border-collapse: collapse; border: 0; }
