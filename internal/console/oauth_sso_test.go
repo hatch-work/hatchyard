@@ -116,7 +116,7 @@ func TestSSOFindsTheSessionOnlyOnItsRoutes(t *testing.T) {
 
 	h := reportAccount(e.srv)
 	want := fmt.Sprintf("account %d", id)
-	for _, path := range []string{"/oauth/authorize", "/oauth/continue", "/oauth/logout", "/signup", "/billing/return", "/billing/plans"} {
+	for _, path := range []string{"/oauth/authorize", "/oauth/continue", "/oauth/logout", "/signup", "/billing/return", "/billing/plans", "/billing"} {
 		if rec := askWith(h, "GET", path+"?client_id=hatch", sso); rec.Body.String() != want {
 			t.Errorf("GET %s: %q, want %q", path, rec.Body.String(), want)
 		}
@@ -124,7 +124,7 @@ func TestSSOFindsTheSessionOnlyOnItsRoutes(t *testing.T) {
 			t.Errorf("HEAD %s: %d", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/account", "/", "/team", "/oauth/authorizex", "/signup/x", "/billing", "/billing/returns", "/billing/checkout"} {
+	for _, path := range []string{"/account", "/", "/team", "/oauth/authorizex", "/signup/x", "/billing/", "/billing/returns", "/billing/checkout", "/billing/portal"} {
 		if rec := askWith(h, "GET", path, sso); rec.Body.String() != "none" {
 			t.Errorf("GET %s found %q through the sso cookie", path, rec.Body.String())
 		}

@@ -87,6 +87,17 @@ const (
 	// payment is still being confirmed.
 	pendingTitle       = "Setting up"
 	linePaymentPending = "Your payment is being confirmed. We set up your workspace as soon as it goes through; you can leave this page."
+
+	// The Billing page and Change plan (spec §5.6).
+	billingTitle        = "Billing"
+	changeTitle         = "Change plan"
+	changeIntro         = "A change is charged straight away, for the rest of the current period. Your new plan starts once that payment goes through."
+	lineChangePending   = "Your new plan starts once the payment for it goes through."
+	lineSamePlan        = "Your team is already on this plan. Choose another plan, or another way to pay."
+	lineUpdateCardFirst = "Update your card first, then change the plan."
+	lineChangeOff       = "Your plan was not changed, and nothing was charged. Please try again later."
+	lineCardDeclined    = "Your card was declined, so your plan was not changed. Update your card in Manage payment and invoices, then try again."
+	linePortalOff       = "Payment settings can't be opened right now. Please try again later."
 )
 
 // checkoutExpiry is how long a Checkout Session stays open. Stripe refuses
@@ -94,26 +105,47 @@ const (
 // minute more keeps the request's travel time from taking it under.
 const checkoutExpiry = 31 * time.Minute
 
-// planCard is one plan on Choose a plan.
+// planCard is one plan on Choose a plan. Current is the interval the team
+// pays this plan by, "" for a plan it is not on.
 type planCard struct {
 	ID, Name    string
 	Month, Year string // "$19 a month", "$190 a year"
 	Lines       []string
+	Current     string
 }
 
-// planCards are the catalogue's plans as Choose a plan shows them.
-func planCards() []planCard {
+// planCards are the catalogue's plans as Choose a plan shows them, with
+// current's plan marked when the team has one.
+func planCards(current *billingSub) []planCard {
 	out := make([]planCard, 0, len(billingPlans))
 	for _, p := range billingPlans {
-		out = append(out, planCard{ID: p.ID, Name: p.Name, Month: dollars(p.MonthCents) + " a month",
-			Year: dollars(p.YearCents) + " a year", Lines: p.Lines})
+		c := planCard{ID: p.ID, Name: p.Name, Month: dollars(p.MonthCents) + " a month",
+			Year: dollars(p.YearCents) + " a year", Lines: p.Lines}
+		if current != nil && current.Plan == p.ID {
+			c.Current = current.Interval
+		}
+		out = append(out, c)
 	}
 	return out
 }
 
 // billingPlansPage is GET /billing/plans. Stripe's cancel address comes
-// back here with ?cancelled=1.
+// back here with ?cancelled=1. A team with a live plan changes it here
+// instead (POST /billing/plan); while its payment did not go through, or on
+// Enterprise, Billing says what to do.
 func (s *Server) billingPlansPage(w http.ResponseWriter, r *http.Request) {
+	sub, enterprise, err := s.liveSubscription(stateOf(r).member.TeamID)
+	if err != nil {
+		panic(err)
+	}
+	switch {
+	case enterprise || (sub != nil && sub.Status != subActive):
+		http.Redirect(w, r, "/billing", http.StatusSeeOther)
+		return
+	case sub != nil:
+		s.renderPlans(w, r, http.StatusOK, sub, "", "")
+		return
+	}
 	if s.paymentPending(w, r, http.StatusOK) {
 		return
 	}
@@ -121,14 +153,20 @@ func (s *Server) billingPlansPage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("cancelled") == "1" {
 		notice = plansCancelled
 	}
-	s.renderPlans(w, r, http.StatusOK, notice, "")
+	s.renderPlans(w, r, http.StatusOK, nil, notice, "")
 }
 
-func (s *Server) renderPlans(w http.ResponseWriter, r *http.Request, status int, notice, errMsg string) {
+// renderPlans draws Choose a plan, or Change plan when current is the
+// team's live subscription.
+func (s *Server) renderPlans(w http.ResponseWriter, r *http.Request, status int, current *billingSub, notice, errMsg string) {
 	st := stateOf(r)
 	w.Header().Set("Content-Security-Policy", billingCSP)
-	s.render(w, status, "billing_plans", page{Title: plansTitle, Account: st.account, CSRF: st.session.CSRF, TeamAdmin: true,
-		Notice: notice, Error: errMsg, Plans: planCards(), Message: plansIntro, PlanNote: plansStripeNote})
+	p := page{Title: plansTitle, Account: st.account, CSRF: st.session.CSRF, TeamAdmin: true,
+		Notice: notice, Error: errMsg, Plans: planCards(current), Message: plansIntro, PlanNote: plansStripeNote}
+	if current != nil {
+		p.Title, p.Message, p.ChangePlan = changeTitle, changeIntro, true
+	}
+	s.render(w, status, "billing_plans", p)
 }
 
 // billingCheckout is POST /billing/checkout: a new checkout row, the team's
@@ -141,7 +179,7 @@ func (s *Server) billingCheckout(w http.ResponseWriter, r *http.Request) {
 	plan, known := planByID(r.PostFormValue("plan"))
 	interval := r.PostFormValue("interval")
 	if !known || (interval != intervalMonth && interval != intervalYear) {
-		s.renderPlans(w, r, http.StatusBadRequest, "", plansPickOne)
+		s.renderPlans(w, r, http.StatusBadRequest, nil, "", plansPickOne)
 		return
 	}
 	tier, err := s.store.TeamPlan(teamID)
@@ -177,29 +215,11 @@ func (s *Server) billingCheckout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	key := lookupKey(plan.ID, interval)
-	price, err := s.billing.Stripe.PriceByLookupKey(ctx, key)
-	if err != nil {
-		s.log.ErrorContext(ctx, "billing: the price could not be read from Stripe", "lookup_key", key, "err", err)
+	price, ok := s.checkedPrice(ctx, plan, interval)
+	if !ok {
 		s.paymentsOff(w)
 		return
 	}
-	want := plan.MonthCents
-	if interval == intervalYear {
-		want = plan.YearCents
-	}
-	if price.UnitAmount == nil || *price.UnitAmount != want || price.Recurring == nil || price.Recurring.Interval != interval {
-		got := "no amount"
-		if price.UnitAmount != nil {
-			got = strconv.FormatInt(*price.UnitAmount, 10) + " cents"
-		}
-		s.raiseProblem(ctx, priceMismatchKey(key), problemPriceMismatch, 0,
-			fmt.Sprintf("The Stripe price %s (%s) does not match the plan's %d cents a %s, so checkouts for it are refused. Run hatchyard console billing-setup.",
-				key, got, want, interval))
-		s.paymentsOff(w)
-		return
-	}
-	s.clearProblem(ctx, priceMismatchKey(key))
 	rowID, err := newRowID()
 	if err != nil {
 		panic(err)
@@ -248,6 +268,35 @@ func (s *Server) billingCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(st.account.ID, "billing_checkout", "checkout "+rowID+" plan "+plan.ID+" "+interval)
 	seeOther(w, cs.URL)
+}
+
+// checkedPrice is the Stripe price of plan and interval, read by its
+// lookup key. ok is false, with the cause logged, when Stripe cannot be read
+// or the price differs from the catalogue; a difference also raises a
+// problem, so nobody pays an amount the console did not show.
+func (s *Server) checkedPrice(ctx context.Context, plan billingPlan, interval string) (price *stripe.Price, ok bool) {
+	key := lookupKey(plan.ID, interval)
+	price, err := s.billing.Stripe.PriceByLookupKey(ctx, key)
+	if err != nil {
+		s.log.ErrorContext(ctx, "billing: the price could not be read from Stripe", "lookup_key", key, "err", err)
+		return nil, false
+	}
+	want := plan.MonthCents
+	if interval == intervalYear {
+		want = plan.YearCents
+	}
+	if price.UnitAmount == nil || *price.UnitAmount != want || price.Recurring == nil || price.Recurring.Interval != interval {
+		got := "no amount"
+		if price.UnitAmount != nil {
+			got = strconv.FormatInt(*price.UnitAmount, 10) + " cents"
+		}
+		s.raiseProblem(ctx, priceMismatchKey(key), problemPriceMismatch, 0,
+			fmt.Sprintf("The Stripe price %s (%s) does not match the plan's %d cents a %s, so checkouts and plan changes for it are refused. Run hatchyard console billing-setup.",
+				key, got, want, interval))
+		return nil, false
+	}
+	s.clearProblem(ctx, priceMismatchKey(key))
+	return price, true
 }
 
 // paymentPending answers with Setting up, and reports true, when the
@@ -367,3 +416,269 @@ func (s *Server) teamUnplaced(teamID int64) (bool, error) {
 // afterPayment runs when a team that keeps its server pays (R8). It does
 // nothing until held workspaces exist (Task 9 releases the hold here).
 func (s *Server) afterPayment(ctx context.Context, teamID int64) {}
+
+// dataKept is how long a team's data is kept after its plan ended (R10).
+const dataKept = 30 * 24 * time.Hour
+
+// deleteAt is when an ended plan's data is deleted: the end (EndedAt) plus
+// dataKept (R10). Only a canceled subscription has an end, so call it only
+// for one.
+func deleteAt(sub billingSub) time.Time {
+	return sub.EndedAt.Add(dataKept)
+}
+
+// billingLine is the Billing page's status word and line for sub, held as
+// teamBilling gives it, with deleteAt for an ended plan (spec §5.6).
+func billingLine(sub billingSub, held string, deleteAt time.Time) (status, line string) {
+	switch {
+	case held == holdEnded || sub.Status == subCanceled:
+		return shownLabel(shownStopped), lineEndedAdmin(deleteAt)
+	case held == holdUnpaid:
+		return shownLabel(shownStopped), lineUnpaidAdmin
+	case sub.Status == subPastDue || sub.Status == subUnpaid:
+		return shownLabel(shownNeedsInput), linePastDueAdmin
+	case sub.CancelAtPeriodEnd:
+		return shownLabel(shownRunning), "Your plan ends on " + sub.PeriodEnd.Format(billingDate) +
+			". Your workspace stops then. Choose a plan to keep it."
+	}
+	return shownLabel(shownRunning), "Your plan renews on " + sub.PeriodEnd.Format(billingDate) + "."
+}
+
+// liveSubscription is teamID's subscription unless it is canceled, nil
+// otherwise, and whether the team is on Enterprise (then always nil).
+func (s *Server) liveSubscription(teamID int64) (sub *billingSub, enterprise bool, err error) {
+	tier, err := s.store.TeamPlan(teamID)
+	if err != nil || tier == planEnterprise {
+		return nil, tier == planEnterprise, err
+	}
+	row, err := s.store.Subscription(teamID)
+	if errors.Is(err, ErrNotFound) || (err == nil && row.Status == subCanceled) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &row, false, nil
+}
+
+// teamBilling is teamID's subscription, nil when it has none or is on
+// Enterprise (billing never holds Enterprise), and why billing holds its
+// workspace: the stored hold, and always holdEnded once the plan is
+// canceled, as the hold sweep makes it.
+func (s *Server) teamBilling(teamID int64) (*billingSub, string, error) {
+	tier, err := s.store.TeamPlan(teamID)
+	if err != nil || tier == planEnterprise {
+		return nil, "", err
+	}
+	sub, err := s.store.Subscription(teamID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	held, _, err := s.store.Hold(teamID)
+	if errors.Is(err, ErrNotFound) {
+		held, err = "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if sub.Status == subCanceled {
+		held = holdEnded
+	}
+	return &sub, held, nil
+}
+
+// billingView is the Billing page.
+type billingView struct {
+	// Enterprise teams see only enterpriseLine.
+	Enterprise bool
+	Plan       string
+	Price      string // "$19 a month"
+	Status     string // the status word
+	StClass    string // its dot (stClass)
+	Line       string
+	// NextPayment is the next payment's date, "" when none is due.
+	NextPayment string
+	// The first button: Action's words, posting to the portal when
+	// ActionPortal is set, else a link to ActionHref.
+	Action       string
+	ActionPortal bool
+	ActionHref   string
+}
+
+// billingViewOf is the Billing page of sub, held as teamBilling gives it.
+func billingViewOf(sub billingSub, held string) billingView {
+	var until time.Time
+	if sub.Status == subCanceled && sub.EndedAt != nil {
+		until = deleteAt(sub)
+	}
+	status, line := billingLine(sub, held, until)
+	v := billingView{Status: status, Line: line}
+	if p, ok := planByID(sub.Plan); ok {
+		v.Plan = p.Name
+		v.Price = dollars(p.MonthCents) + " a month"
+		if sub.Interval == intervalYear {
+			v.Price = dollars(p.YearCents) + " a year"
+		}
+	}
+	switch status {
+	case shownLabel(shownRunning):
+		v.StClass = stClass(shownRunning)
+	case shownLabel(shownNeedsInput):
+		v.StClass = stClass(shownNeedsInput)
+	default:
+		v.StClass = stClass(shownStopped)
+	}
+	switch {
+	case held == holdEnded || sub.Status == subCanceled:
+		v.Action, v.ActionHref = "Choose a plan", "/billing/plans"
+	case held == holdUnpaid || sub.Status == subPastDue || sub.Status == subUnpaid:
+		v.Action, v.ActionPortal = "Update card", true
+	case sub.CancelAtPeriodEnd:
+		// Stripe's portal renews a plan set to end (F12).
+		v.Action, v.ActionPortal = "Choose a plan", true
+	default:
+		v.Action, v.ActionHref = "Change plan", "/billing/plans"
+		v.NextPayment = sub.PeriodEnd.Format(billingDate)
+	}
+	return v
+}
+
+// billingPage is GET /billing: the team's plan, its status and line, and
+// the ways to change the plan and the card. A team with no plan is sent to
+// Choose a plan; one whose payment is being confirmed sees Setting up.
+func (s *Server) billingPage(w http.ResponseWriter, r *http.Request) {
+	st := stateOf(r)
+	team := st.member.TeamID
+	w.Header().Set("Content-Security-Policy", billingCSP)
+	p := page{Title: billingTitle, Account: st.account, CSRF: st.session.CSRF, TeamAdmin: true}
+	tier, err := s.store.TeamPlan(team)
+	if err != nil {
+		panic(err)
+	}
+	if tier == planEnterprise {
+		p.Billing = &billingView{Enterprise: true, Plan: planName(planEnterprise), Line: enterpriseLine}
+		s.render(w, http.StatusOK, "billing", p)
+		return
+	}
+	sub, held, err := s.teamBilling(team)
+	if err != nil {
+		panic(err)
+	}
+	if sub == nil || sub.Status == subCanceled {
+		if s.paymentPending(w, r, http.StatusOK) {
+			return
+		}
+	}
+	if sub == nil {
+		http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
+		return
+	}
+	v := billingViewOf(*sub, held)
+	p.Billing = &v
+	if r.URL.Query().Get("changed") == "1" && sub.Status == subActive {
+		p.Notice = lineChangePending
+	}
+	s.render(w, http.StatusOK, "billing", p)
+}
+
+// billingChangePlan is POST /billing/plan: the live subscription moves to
+// another plan or interval, charged at once. Nothing is written here: the
+// subscription's events bring the new plan once its payment goes through.
+func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	st := stateOf(r)
+	row, enterprise, err := s.liveSubscription(st.member.TeamID)
+	if err != nil {
+		panic(err)
+	}
+	switch {
+	case enterprise:
+		s.message(w, http.StatusConflict, "Billing is arranged directly", enterpriseLine)
+		return
+	case row == nil:
+		http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
+		return
+	case row.Status != subActive:
+		s.message(w, http.StatusConflict, "Update your card first", lineUpdateCardFirst)
+		return
+	}
+	plan, known := planByID(r.PostFormValue("plan"))
+	interval := r.PostFormValue("interval")
+	if !known || (interval != intervalMonth && interval != intervalYear) {
+		s.renderPlans(w, r, http.StatusBadRequest, row, "", plansPickOne)
+		return
+	}
+	if plan.ID == row.Plan && interval == row.Interval {
+		s.renderPlans(w, r, http.StatusBadRequest, row, "", lineSamePlan)
+		return
+	}
+	price, ok := s.checkedPrice(ctx, plan, interval)
+	if !ok {
+		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
+		return
+	}
+	// Read the subscription again: Stripe's word, not the stored copy,
+	// decides whether it can change and which item it changes.
+	sub, err := s.billing.Stripe.GetSubscription(ctx, row.SubscriptionID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "billing: the subscription could not be read for a plan change", "team_id", row.TeamID, "subscription", row.SubscriptionID, "err", err)
+		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
+		return
+	}
+	if stripeStatus(sub.Status) != subActive {
+		s.message(w, http.StatusConflict, "Update your card first", lineUpdateCardFirst)
+		return
+	}
+	if len(sub.Items.Data) == 0 {
+		s.log.ErrorContext(ctx, "billing: the subscription has no item to change", "team_id", row.TeamID, "subscription", sub.ID)
+		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
+		return
+	}
+	idem := sub.ID + ":" + price.ID + ":" + strconv.FormatInt(row.StripeUpdated, 10)
+	if _, err := s.billing.Stripe.ChangeSubscriptionPrice(ctx, sub.ID, sub.Items.Data[0].ID, price.ID, idem); err != nil {
+		var se *stripe.Error
+		if errors.As(err, &se) && se.Type == "card_error" {
+			s.log.InfoContext(ctx, "billing: a plan change was declined", "team_id", row.TeamID, "subscription", sub.ID, "err", err)
+			s.message(w, http.StatusPaymentRequired, "The plan was not changed", lineCardDeclined)
+			return
+		}
+		s.log.ErrorContext(ctx, "billing: the plan could not be changed", "team_id", row.TeamID, "subscription", sub.ID, "err", err)
+		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
+		return
+	}
+	s.audit(st.account.ID, "billing_plan_change", "subscription "+sub.ID+" to "+plan.ID+" "+interval)
+	seeOther(w, "/billing?changed=1")
+}
+
+// billingPortal is POST /billing/portal: a Stripe customer portal session
+// for the team's customer, where the card, the invoices and cancelling
+// are, then 303 to it. Stripe sends the browser back to Billing.
+func (s *Server) billingPortal(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	st := stateOf(r)
+	team := st.member.TeamID
+	customer, err := s.store.BillingCustomer(team)
+	if errors.Is(err, ErrNotFound) {
+		// Nobody in the team has paid yet: nothing to manage.
+		http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		panic(err)
+	}
+	key, err := newRowID()
+	if err != nil {
+		panic(err)
+	}
+	ps, err := s.billing.Stripe.CreatePortalSession(ctx, stripe.PortalSessionParams{Customer: customer,
+		ReturnURL: s.publicURL + "/billing"}, "portal:"+key)
+	if err != nil {
+		s.log.ErrorContext(ctx, "billing: the customer portal could not be opened", "team_id", team, "err", err)
+		s.message(w, http.StatusServiceUnavailable, "Payment settings are unavailable", linePortalOff)
+		return
+	}
+	seeOther(w, ps.URL)
+}

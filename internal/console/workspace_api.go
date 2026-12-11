@@ -31,7 +31,25 @@ const (
 	lineNoneMember   = "Your team has no workspace yet. Ask a team admin to add one."
 	lineNoPlanAdmin  = "Your team has no hosting plan yet. Choose one in Billing."
 	lineNoPlanMember = "Your team has no hosting plan yet. Ask a team admin to choose one in Billing."
+
+	linePastDueAdmin  = "Your last payment didn't go through. Update your card to keep your workspace running."
+	linePastDueMember = "Your team's last payment didn't go through. Ask a team admin to update the card in Billing."
+	lineUnpaidAdmin   = "Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again."
+	lineUnpaidMember  = "Your workspace is stopped because the plan is unpaid. Your data is kept. Ask a team admin to update the card in Billing."
 )
+
+// billingDate is how billing's pages and lines write a date: 12 Jan 2027.
+const billingDate = "2 Jan 2006"
+
+// lineEndedAdmin and lineEndedMember are the words of a team whose plan
+// has ended, its data kept until until.
+func lineEndedAdmin(until time.Time) string {
+	return "Your plan has ended. Your data is kept until " + until.Format(billingDate) + ". Choose a plan to start your workspace again."
+}
+
+func lineEndedMember(until time.Time) string {
+	return "Your team's plan has ended. Your data is kept until " + until.Format(billingDate) + ". Ask a team admin to choose a plan in Billing."
+}
 
 // workspaceState is a team's workspace as a customer sees it: one of the
 // four words, its line, and whether a server is there.
@@ -56,13 +74,34 @@ type workspaceFacts struct {
 	// NoPlan: billing is on and the team has no hosting plan. Pending: its
 	// payment is being confirmed.
 	NoPlan, Pending bool
+	// PastDue: the plan's last payment did not go through (past_due, or
+	// unpaid before the workspace is held).
+	PastDue bool
+	// Held is why billing stops the workspace: "", holdUnpaid or holdEnded.
+	// DataUntil is when an ended plan's data is deleted (deleteAt).
+	Held      string
+	DataUntil time.Time
 }
 
 // workspaceWords is the state for f, as a member with role reads it: a
+// workspace billing holds, then a payment that did not go through, then a
 // server means running (or stopped, when every app is), then an order on
-// its way, then nothing yet.
+// its way, then nothing yet. Only team admins can act on billing.
 func workspaceWords(f workspaceFacts, role Role) workspaceState {
+	admin := role == RoleAdmin
 	switch {
+	case f.Held == holdEnded && admin:
+		return workspaceState{shownLabel(shownStopped), lineEndedAdmin(f.DataUntil), f.Servers}
+	case f.Held == holdEnded:
+		return workspaceState{shownLabel(shownStopped), lineEndedMember(f.DataUntil), f.Servers}
+	case f.Held == holdUnpaid && admin:
+		return workspaceState{shownLabel(shownStopped), lineUnpaidAdmin, f.Servers}
+	case f.Held == holdUnpaid:
+		return workspaceState{shownLabel(shownStopped), lineUnpaidMember, f.Servers}
+	case f.PastDue && admin:
+		return workspaceState{shownLabel(shownNeedsInput), linePastDueAdmin, f.Servers}
+	case f.PastDue:
+		return workspaceState{shownLabel(shownNeedsInput), linePastDueMember, f.Servers}
 	case f.Servers && f.AllStopped && (role == RoleAdmin || role == RoleDeveloper):
 		return workspaceState{shownLabel(shownStopped), lineStopped, true}
 	case f.Servers && f.AllStopped:
@@ -119,6 +158,19 @@ func (s *Server) teamWorkspace(teamID int64, role Role) (workspaceState, error) 
 	if f.NoPlan {
 		if f.Pending, err = s.store.CheckoutPending(teamID); err != nil {
 			return workspaceState{}, err
+		}
+	}
+	if p != nil && p.Status != planNone {
+		sub, held, err := s.teamBilling(teamID)
+		if err != nil {
+			return workspaceState{}, err
+		}
+		if sub != nil {
+			f.Held = held
+			f.PastDue = held == "" && (sub.Status == subPastDue || sub.Status == subUnpaid)
+			if held == holdEnded && sub.EndedAt != nil {
+				f.DataUntil = deleteAt(*sub)
+			}
 		}
 	}
 	return workspaceWords(f, role), nil

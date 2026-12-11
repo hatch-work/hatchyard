@@ -21,8 +21,8 @@ const ssoCookie = "__Host-hy_sso"
 // session through the sign-in cookie. Each only finishes something this
 // browser started, except /oauth/logout, which may end the session (see
 // above). Add a path here, and nowhere else, when a route needs it.
-// Billing's two pages are where Stripe sends the browser back: after paying,
-// and after cancelling.
+// Billing's three pages are where Stripe sends the browser back: after
+// paying, after cancelling a payment, and from the customer portal.
 var ssoRoutes = map[string]bool{
 	"/oauth/authorize": true,
 	"/oauth/continue":  true,
@@ -30,6 +30,7 @@ var ssoRoutes = map[string]bool{
 	"/signup":          true,
 	"/billing/return":  true,
 	"/billing/plans":   true,
+	"/billing":         true,
 }
 
 // ssoAllowed reports whether r may be matched to a session by the sign-in

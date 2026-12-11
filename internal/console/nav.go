@@ -27,6 +27,9 @@ type navInfo struct {
 	// and developers).
 	Member  bool
 	TeamNav bool
+	// BillingNav adds Billing: team admins only, and only while billing
+	// is on.
+	BillingNav bool
 	// Role is the person's role in words, for the profile menu; Avatar is
 	// the one they chose.
 	Role   string
@@ -73,7 +76,8 @@ var pageSections = map[string]string{
 	"overview":          "overview",
 	"install":           "overview",
 	"install_new":       "",
-	"billing_plans":     "",
+	"billing":           "billing",
+	"billing_plans":     "billing",
 	"install_edit":      "",
 	"install_remove":    "",
 	"market":            "marketplace",
@@ -123,9 +127,11 @@ var sectionSubs = map[string]string{
 func (n navInfo) sectionRoot() crumb {
 	label := map[string]string{"apps": "Apps", "marketplace": "Add apps", "builds": "Code & builds",
 		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
-		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview"}[n.Section]
+		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview",
+		"billing": "Billing"}[n.Section]
 	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
-		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/workspaces"}[n.Section]
+		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/workspaces",
+		"billing": "/billing"}[n.Section]
 	if sub, ok := sectionSubs[n.Section]; ok {
 		if n.Base != "" {
 			href = n.Base + sub
@@ -148,6 +154,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	}
 	n.Member = p.Account.TeamRole != ""
 	n.TeamNav = p.Account.TeamRole == RoleAdmin || p.Account.TeamRole == RoleDeveloper
+	n.BillingNav = s.billingOn() && p.Account.TeamRole == RoleAdmin
 	n.Avatar = accountAvatar(p.Account)
 	n.Role = "No team access"
 	if n.Member {
@@ -253,6 +260,12 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 		return []crumb{root, here}
 	case "request":
 		return []crumb{root, here}
+	case "billing_plans":
+		// Change plan is below Billing; Choose a plan, for a team with
+		// no plan, is a page of its own.
+		if p.ChangePlan {
+			return []crumb{root, here}
+		}
 	case "install_edit", "install_remove":
 		if p.Install != nil {
 			return []crumb{{"All workspaces", "/workspaces"}, {p.Install.Name, "/installs/" + p.Install.ID}, here}

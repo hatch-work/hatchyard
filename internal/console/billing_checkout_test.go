@@ -177,7 +177,8 @@ func TestCheckoutRefusals(t *testing.T) {
 	b := e.admin()
 	post := func(plan, interval string) *httptest.ResponseRecorder {
 		t.Helper()
-		tok := b.csrf("/billing/plans")
+		// Not from /billing/plans: an Enterprise team is sent on to Billing.
+		tok := b.csrf("/account")
 		return b.do("POST", "/billing/checkout", url.Values{"csrf": {tok}, "plan": {plan}, "interval": {interval}})
 	}
 	for _, c := range [][2]string{{"gold", intervalMonth}, {"standard", "week"}, {"", ""}} {

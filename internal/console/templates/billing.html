@@ -1,0 +1,24 @@
+{{define "content"}}{{with .Billing}}{{if .Enterprise}}<section class="card card-narrow" aria-labelledby="h-plan">
+  <div class="card-head"><h2 id="h-plan">{{.Plan}}</h2></div>
+  <p>{{.Line}}</p>
+</section>{{else}}<section class="card card-narrow" aria-labelledby="h-plan">
+  <div class="card-head">
+    <div><h2 id="h-plan">{{.Plan}}</h2>{{if .Price}}<p class="card-sub">{{.Price}}</p>{{end}}</div>
+    <span class="st st-{{.StClass}}"><span class="dot" aria-hidden="true"></span>{{.Status}}</span>
+  </div>
+  <p>{{.Line}}</p>
+  <dl class="meta">
+    <dt>Plan</dt><dd>{{.Plan}}</dd>
+    {{if .Price}}<dt>Price</dt><dd>{{.Price}}</dd>{{end}}
+    <dt>Status</dt><dd>{{.Status}}</dd>
+    {{if .NextPayment}}<dt>Next payment</dt><dd>{{.NextPayment}}</dd>{{end}}
+  </dl>
+  <div class="form">
+  <div class="btn-row">
+    {{if .ActionPortal}}<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">{{.Action}}</button></form>
+    {{else}}<a class="btn" href="{{.ActionHref}}">{{.Action}}</a>
+    {{end}}<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Manage payment and invoices</button></form>
+  </div>
+  <p class="help">Payments are handled by Stripe. Receipts and invoices come from Stripe by email.</p>
+  </div>
+</section>{{end}}{{end}}{{end}}

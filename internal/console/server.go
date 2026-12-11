@@ -595,7 +595,7 @@ func New(cfg Config) (*Server, error) {
 		"ended", "oauth", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
-		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans"} {
+		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -890,11 +890,16 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /api/register/progress", s.apiProgress)
 	if s.billingOn() {
 		// Billing (billing.go): team admins only; everyone else gets the
-		// catch-all's 404. Stripe comes back to the two GET pages from
-		// another site, so they may find the session by the sign-in cookie
-		// (ssoRoutes). The webhook proves itself with Stripe's signature.
+		// catch-all's 404. Stripe sends the browser back to the three GET
+		// pages from another site (after paying, after cancelling, and from
+		// the customer portal), so they may find the session by the sign-in
+		// cookie (ssoRoutes). The webhook proves itself with Stripe's
+		// signature.
+		handle("GET /billing", s.withBrowserSession(s.requireBillingAdmin(s.billingPage)))
 		handle("GET /billing/plans", s.withBrowserSession(s.requireBillingAdmin(s.billingPlansPage)))
 		handle("POST /billing/checkout", s.requireBillingAdmin(s.billingCheckout))
+		handle("POST /billing/plan", s.requireBillingAdmin(s.billingChangePlan))
+		handle("POST /billing/portal", s.requireBillingAdmin(s.billingPortal))
 		handle("GET /billing/return", s.withBrowserSession(s.requireBillingAdmin(s.billingReturn)))
 		handle("POST "+StripeWebhookPath, s.stripeWebhook)
 	}
@@ -1422,9 +1427,12 @@ type page struct {
 	// OpenClients are the start page's links to the sign-in clients.
 	OpenClients []clientLink
 	// Plans are billing's Choose a plan cards; PlanNote is the line under
-	// each card's button.
-	Plans    []planCard
-	PlanNote string
+	// each card's button. ChangePlan draws them as Change plan, posting to
+	// /billing/plan. Billing is the Billing page.
+	Plans      []planCard
+	PlanNote   string
+	ChangePlan bool
+	Billing    *billingView
 }
 
 // render executes a page into a buffer first, so a template error is a clean

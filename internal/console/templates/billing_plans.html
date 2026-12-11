@@ -3,20 +3,20 @@
 </section>
 <div class="grid">{{range .Plans}}
 <section class="card" aria-labelledby="plan-{{.ID}}">
-  <h2 id="plan-{{.ID}}">{{.Name}}</h2>
+  <div class="card-head"><h2 id="plan-{{.ID}}">{{.Name}}</h2>{{if .Current}}<span class="pill pill-plain">Current plan</span>{{end}}</div>
   <p><strong>{{.Month}}</strong> <span class="muted">or {{.Year}}</span></p>
   <ul>{{range .Lines}}
     <li>{{.}}</li>{{end}}
   </ul>
-  <form method="post" action="/billing/checkout" class="form">
+  <form method="post" action="{{if $.ChangePlan}}/billing/plan{{else}}/billing/checkout{{end}}" class="form">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="plan" value="{{.ID}}">
     <fieldset>
       <legend>How often to pay</legend>
-      <label class="check"><input type="radio" name="interval" value="month" checked> Monthly <span class="muted">· {{.Month}}</span></label>
-      <label class="check"><input type="radio" name="interval" value="year"> Yearly <span class="muted">· {{.Year}}</span></label>
+      <label class="check"><input type="radio" name="interval" value="month"{{if ne .Current "year"}} checked{{end}}> Monthly <span class="muted">· {{.Month}}</span>{{if eq .Current "month"}} <span class="muted">· current</span>{{end}}</label>
+      <label class="check"><input type="radio" name="interval" value="year"{{if eq .Current "year"}} checked{{end}}> Yearly <span class="muted">· {{.Year}}</span>{{if eq .Current "year"}} <span class="muted">· current</span>{{end}}</label>
     </fieldset>
-    <div class="btn-row"><button type="submit">Continue to payment</button></div>
+    <div class="btn-row"><button type="submit">{{if $.ChangePlan}}Change to {{.Name}}{{else}}Continue to payment{{end}}</button></div>
     <p class="help">{{$.PlanNote}}</p>
   </form>
 </section>{{end}}

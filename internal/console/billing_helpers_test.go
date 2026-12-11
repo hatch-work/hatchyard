@@ -36,6 +36,8 @@ type billingEnv struct {
 
 	adminB  *browser
 	members int
+	// hatchSecret is Hatch's client secret once hatchTokens added it.
+	hatchSecret string
 }
 
 // newBillingEnv starts a fake Stripe that holds a price for each of the
