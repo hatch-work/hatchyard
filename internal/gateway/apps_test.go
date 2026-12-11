@@ -350,3 +350,28 @@ func TestAppsToolsFollowScopes(t *testing.T) {
 		noValue(t, "audit row", c.ArgsSummary+c.Error)
 	}
 }
+
+// apps.list leaves out an app removed with its data, and shows one whose
+// data is kept with the day it is deleted.
+func TestAppsListLeavesOutPurgedApps(t *testing.T) {
+	h := newAppsHarness(t)
+	kept := h.createApp(t, "kept", "uptime-kuma")
+	purged := h.createApp(t, "purged", "uptime-kuma")
+	for id, body := range map[string]map[string]any{
+		kept:   {"state": "removed", "data_kept": true, "message": "removed; the data is kept until 2026-12-18"},
+		purged: {"state": "removed", "purged": true, "message": "removed with its data"},
+	} {
+		if code, _, raw := h.do(t, h.agent, "POST", "/api/apps/"+id+"/status", body); code != http.StatusOK {
+			t.Fatalf("report: %d %s", code, raw)
+		}
+	}
+	read := appsSession(t, h, "apps:read")
+	text, isErr := callText(t, read, "apps.list", map[string]any{})
+	if isErr || strings.Contains(text, `"purged"`) || !strings.Contains(text, `"name":"kept"`) ||
+		!strings.Contains(text, `"data_kept":true,"data_kept_until":"2026-12-18"`) {
+		t.Fatalf("apps.list: %s", text)
+	}
+	if text, isErr := callText(t, read, "apps.get", map[string]any{"name": "purged"}); !isErr || !strings.Contains(text, "removed with its data") {
+		t.Fatalf("apps.get of a purged app: %s", text)
+	}
+}

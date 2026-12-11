@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -41,7 +42,7 @@ func AppsBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name: "apps",
 		Tools: []Tool{
-			{Name: "apps.list", Description: "List the apps on this stack: " + listWords + ".", InputSchema: json.RawMessage(`{"type":"object"}`),
+			{Name: "apps.list", Description: "List the apps on this stack: " + listWords + ". A removed app whose data is kept is listed with the day its data is deleted (data_kept_until); one removed with its data is not listed.", InputSchema: json.RawMessage(`{"type":"object"}`),
 				Handler: func(ctx HandlerContext, _ json.RawMessage) (json.RawMessage, error) {
 					apps, err := g.ListApps(context.Background())
 					if err != nil {
@@ -49,6 +50,9 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					out := make([]appView, 0, len(apps))
 					for _, a := range apps {
+						if gone(a) {
+							continue
+						}
 						out = append(out, g.viewOf(a))
 					}
 					return json.Marshal(map[string]any{"apps": out, "recipes": g.RecipeNames()})
@@ -64,6 +68,9 @@ func AppsBundle(g *Gateway) Bundle {
 					a, err := g.AppByName(context.Background(), in.Name)
 					if err != nil {
 						return nil, err
+					}
+					if gone(a) {
+						return nil, fmt.Errorf("there is no app %s: it was removed with its data", a.Name)
 					}
 					return json.Marshal(g.viewOf(a))
 				}},
@@ -194,7 +201,21 @@ type appView struct {
 	Message     string            `json:"message,omitempty"`
 	URLs        []string          `json:"urls"`
 	Credentials []string          `json:"credentials_bound"`
+	// DataKept says a removed app's data is kept; DataKeptUntil is the
+	// day after which it is deleted, when it has one (a database on the
+	// server's shared instance is kept until its data is deleted).
+	DataKept      bool   `json:"data_kept,omitempty"`
+	DataKeptUntil string `json:"data_kept_until,omitempty"`
 }
+
+// gone reports whether a is removed with nothing of it kept: removed with
+// its data, or with nothing on the server to keep. The AI's list leaves
+// it out; the record stays until the console forgets it.
+func gone(a App) bool { return a.State == "removed" && !a.DataKept }
+
+// keptUntilRe finds the day in the message the agent reports for a
+// removed app whose data is kept (engine.remove).
+var keptUntilRe = regexp.MustCompile(`kept until (\d{4}-\d{2}-\d{2})`)
 
 // sizesHidden says the server allows only the smallest size, as a hosted
 // standard plan does: there is no size to choose, so the MCP tools leave
@@ -218,8 +239,15 @@ func (g *Gateway) viewOf(a App) appView {
 	if g.sizesHidden() {
 		size = ""
 	}
-	return appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: size, Config: a.Config,
+	v := appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: size, Config: a.Config,
 		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs}
+	if a.State == "removed" && a.DataKept {
+		v.DataKept = true
+		if m := keptUntilRe.FindStringSubmatch(a.Message); m != nil {
+			v.DataKeptUntil = m[1]
+		}
+	}
+	return v
 }
 
 // sizeEnum is the sizes apps.install offers, as a JSON array: only those

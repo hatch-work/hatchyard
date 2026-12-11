@@ -65,7 +65,7 @@ Needs the right `apps:read`. 2 tools.
 
 #### `apps.list`
 
-List the apps on this stack: name, recipe, version, size, state and addresses.
+List the apps on this stack: name, recipe, version, size, state and addresses. A removed app whose data is kept is listed with the day its data is deleted (data\_kept\_until); one removed with its data is not listed.
 
 No inputs.
 
