@@ -49,7 +49,7 @@ func TestWorkspaceOverview(t *testing.T) {
 	body := rec.Body.String()
 	assertCustomerPage(t, "overview", body,
 		"Your workspace ·", "Add apps", "Connect your AI", "2 API keys active",
-		"Add apps from the marketplace; each one runs in Hatch at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.",
+		"Add apps from the marketplace; each one runs in this workspace at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.",
 		"Your apps", "Needs your input first, then setting up, then the most recently used.",
 		"See all 8 apps", "Needs your input", "Finish setup: Create the blog's owner account", "App health",
 		"1 needs your input", "1 setting up", "6 running", "Last used 3 minutes ago", "crm.example.com",
