@@ -1,0 +1,25 @@
+{{define "content"}}{{with .Bought}}<section class="card card-narrow" aria-labelledby="domain-h">
+  <h2 id="domain-h" class="sr-only">{{.Name}}</h2>
+  <p><span class="st st-{{.Class}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span></p>
+  {{with .Line}}<p class="hint">{{.}}</p>{{end}}
+  <dl class="meta">
+    <dt>Points at</dt><dd>{{if .App}}{{.App}}{{else}}No app{{end}}</dd>
+    <dt>Registered until</dt><dd>{{.Expires}}</dd>
+  </dl>
+</section>
+<section class="card card-narrow" aria-labelledby="point-h">
+  <h2 id="point-h">Point at an app</h2>
+  <form method="post" action="/domains/{{.Name}}/app" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="field">
+      <label for="domain-app">App</label>
+      <select id="domain-app" name="app">
+        <option value="">No app</option>
+        {{$cur := .Current}}{{range .Apps}}<option value="{{.Value}}"{{if eq .Value $cur}} selected{{end}}>{{.Label}}</option>
+        {{end}}</select>
+      <p class="help">The app answers at {{.Name}} once its certificate is issued, usually within a few minutes. With No app, {{.Name}} stays yours and answers nowhere.</p>
+    </div>
+    <div class="btn-row"><button type="submit">Save</button></div>
+  </form>
+</section>{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="/domains">Back to Domains</a></div>{{end}}

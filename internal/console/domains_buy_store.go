@@ -364,16 +364,26 @@ func (s *Store) DomainOrdersIn(state string, limit int) ([]domainOrder, error) {
 }
 
 // SetBoughtTarget points the team's bought domain at app appID of install
-// row stackID ("" and "" is no app) and marks it not pointed. ErrNotFound
-// for another team's name.
+// row stackID ("" and "" is no app) and marks it not pointed. ErrNotFound,
+// and nothing changes, for another team's name, for an install that is
+// not the team's, or for an install without an app (or an app without an
+// install): a domain never points at another team's app.
 func (s *Store) SetBoughtTarget(teamID int64, name, stackID, appID string) error {
+	if (stackID == "") != (appID == "") {
+		return ErrNotFound
+	}
 	return mustChange(s.db.Exec(`UPDATE bought_domains SET stack_id = NULLIF(?, ''), app_id = NULLIF(?, ''),
-		pointed_at = NULL, point_error = NULL WHERE name = ? AND team_id = ?`, stackID, appID, name, teamID))
+		pointed_at = NULL, point_error = NULL WHERE name = ? AND team_id = ?
+		AND (? = '' OR EXISTS (SELECT 1 FROM installs WHERE id = ? AND team_id = ?))`,
+		stackID, appID, name, teamID, stackID, stackID, teamID))
 }
 
-// MarkBoughtPointed records that name's records and app change are done.
-func (s *Store) MarkBoughtPointed(name string, at time.Time) error {
-	return mustChange(s.db.Exec(`UPDATE bought_domains SET pointed_at = ?, point_error = NULL WHERE name = ?`, ts(at), name))
+// MarkBoughtPointed records that name's records and app change are done
+// for app appID of install row stackID. ErrNotFound when the domain points
+// elsewhere by now.
+func (s *Store) MarkBoughtPointed(name, stackID, appID string, at time.Time) error {
+	return mustChange(s.db.Exec(`UPDATE bought_domains SET pointed_at = ?, point_error = NULL
+		WHERE name = ? AND stack_id = ? AND app_id = ?`, ts(at), name, stackID, appID))
 }
 
 // NoteBoughtPointError records why name could not be pointed yet.

@@ -83,6 +83,7 @@ var pageSections = map[string]string{
 	"billing_plans":     "billing",
 	"domains":           "domains",
 	"domains_buy":       "domains",
+	"domain":            "domains",
 	"install_edit":      "",
 	"install_remove":    "",
 	"market":            "marketplace",
@@ -231,7 +232,7 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 	root := n.sectionRoot()
 	here := crumb{Label: p.Title}
 	switch name {
-	case "app", "apps_cleanup", "templates", "key_created", "key_revoke", "domains_buy",
+	case "app", "apps_cleanup", "templates", "key_created", "key_revoke", "domains_buy", "domain",
 		"credential_new", "credential_edit", "credential_delete", "server", "server_new", "admin_servers":
 		return []crumb{root, here}
 	case "server_delete":

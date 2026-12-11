@@ -290,6 +290,7 @@ func (s *Server) recordBought(ctx context.Context, o domainOrder, d registrar.Do
 	case err == nil:
 		s.log.InfoContext(ctx, "domains: a domain was registered", "order_id", o.ID, "team_id", o.TeamID)
 		s.audit(o.AccountID, "domain_registered", "order "+o.ID+" domain "+o.Domain)
+		s.pointRegistered(ctx, o)
 	case errors.Is(err, ErrDomainBusy):
 		s.refundNotOurs(ctx, o, d)
 	default:
@@ -424,7 +425,8 @@ func (s *Server) domainChargeRefunded(ctx context.Context, ev *stripe.Event) err
 //   - c. orders registering for domainStuckRegistering are looked up at the
 //     registrar and recorded, tried again or refunded
 //   - d. refunds due a try are made
-//   - e. pointing (filled in with pointing at apps)
+//   - e. bought domains not pointed at their app yet are pointed
+//     (sweepPointDomains), raising problemDomainPointStuck after an hour
 //   - f. bought domains expiring within domainRenewalNotice raise
 //     problemDomainRenewalDue, until renewals are built
 //
@@ -458,6 +460,7 @@ func (s *Server) SweepDomains(ctx context.Context) {
 		{"paid orders", s.sweepPaidDomains},
 		{"orders being registered", s.sweepRegisteringDomains},
 		{"refunds", s.sweepDomainRefunds},
+		{"domains to point at apps", s.sweepPointDomains},
 		{"domains near their expiry", s.sweepDomainRenewals},
 	}
 	if !s.domainsOn() {

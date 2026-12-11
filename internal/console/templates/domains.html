@@ -1,4 +1,5 @@
-{{define "content"}}{{with .Shop}}<section class="card card-narrow">
+{{define "content"}}{{with .Shop}}{{range .Refunds}}<p class="callout" role="status">{{.}}</p>
+{{end}}<section class="card card-narrow">
   <p>{{$.Message}}</p>
   {{if .Unplaced}}<div class="btn-row"><a class="btn" href="/billing/plans">Choose a hosting plan</a></div>
   {{else}}<form method="get" action="/domains/search" class="form" role="search">
@@ -21,8 +22,9 @@
 <section class="card card-narrow" aria-labelledby="bought-h">
   <h2 id="bought-h">Your domains</h2>
   {{if .Bought}}<div class="table-wrap"><table>
-    <tr><th>Domain</th></tr>
-    {{range .Bought}}<tr><td>{{.}}</td></tr>
+    <tr><th>Domain</th><th>Status</th></tr>
+    {{range .Bought}}<tr><td>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
+      <td><span class="st st-{{.Class}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{with .Line}}<p class="hint">{{.}}</p>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">None yet.</p>{{end}}
 </section>{{end}}{{end}}

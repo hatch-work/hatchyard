@@ -292,7 +292,9 @@ type shopView struct {
 	Query    string
 	Searched bool
 	Offers   []offerRow
-	Bought   []string
+	Bought   []boughtRow
+	// Refunds are the notices of D14, one per refunded order.
+	Refunds  []string
 	Unplaced bool
 }
 
@@ -326,16 +328,12 @@ func (s *Server) domainsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderShop(w, r, http.StatusOK, &shopView{}, notice, "")
 }
 
-// renderShop draws /domains with the team's bought domains filled in.
+// renderShop draws /domains with the team's bought domains and open
+// orders filled in, each with its status (domainWords), and the notice of
+// each recent refund (D14).
 func (s *Server) renderShop(w http.ResponseWriter, r *http.Request, status int, v *shopView, notice, errMsg string) {
 	st := stateOf(r)
-	bought, err := s.store.TeamBoughtDomains(st.member.TeamID)
-	if err != nil {
-		panic(err)
-	}
-	for _, d := range bought {
-		v.Bought = append(v.Bought, d.Name)
-	}
+	v.Refunds = s.shopRows(r.Context(), st.member.TeamID, v)
 	s.render(w, status, "domains", page{Title: domainsTitle, Account: st.account, CSRF: st.session.CSRF, TeamAdmin: true,
 		Notice: notice, Error: errMsg, Message: domainsIntro, Shop: v})
 }

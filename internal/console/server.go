@@ -399,6 +399,9 @@ type Server struct {
 	domains *DomainsConfig
 	// domainSearches counts each team's domain searches (D15).
 	domainSearches *keyLimit
+	// pointMiss is when each unpointed bought domain first failed to
+	// point (domains_point.go).
+	pointMiss pointMisses
 }
 
 // New checks the configuration and builds the server.
@@ -599,7 +602,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
-		"domains", "domains_buy"} {
+		"domains", "domains_buy", "domain"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -916,6 +919,8 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		handle("GET /domains/buy", s.requireBillingAdmin(s.domainBuyPage))
 		handle("POST /domains/checkout", s.requireBillingAdmin(s.domainCheckout))
 		handle("GET /domains/return", s.withBrowserSession(s.requireBillingAdmin(s.domainReturn)))
+		handle("GET /domains/{name}", s.requireBillingAdmin(s.domainPage))
+		handle("POST /domains/{name}/app", s.requireBillingAdmin(s.domainSetApp))
 	}
 	handle("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
@@ -1451,6 +1456,8 @@ type page struct {
 	// before payment for one domain (domains_buy.go).
 	Shop *shopView
 	Buy  *buyView
+	// Bought is one bought domain's page (domains_point.go).
+	Bought *domainView
 }
 
 // render executes a page into a buffer first, so a template error is a clean

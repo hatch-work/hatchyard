@@ -30,6 +30,16 @@ func domainStoreEnv(t *testing.T) (e *testEnv, teamA, acctA, teamB, acctB int64)
 	return e, teamA, acctA, teamB, acctB
 }
 
+// rawInstall stores a bare install row id of team, enough for a domain's
+// target.
+func rawInstall(t *testing.T, st *Store, id string, acct, team int64, at time.Time) {
+	t.Helper()
+	if _, err := st.db.Exec(`INSERT INTO installs (id, account_id, name, url, install_id, sealed_key, created_at, team_id)
+		VALUES (?, ?, ?, 'https://yard.example.test', ?, x'00', ?, ?)`, id, acct, id, id, ts(at), team); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func testDomainOrder(id string, team, acct int64, domain string, at time.Time) domainOrder {
 	return domainOrder{ID: id, TeamID: team, AccountID: acct, Kind: domainKindBuy, Domain: domain, Years: 1,
 		CostCents: 1099, PriceCents: 1500, State: domainPendingPayment, StackID: "inst1", AppID: "web",
@@ -320,7 +330,7 @@ func TestContactSealedAndWiped(t *testing.T) {
 }
 
 func TestBoughtDomainOtherTeamNotFound(t *testing.T) {
-	e, teamA, acctA, teamB, _ := domainStoreEnv(t)
+	e, teamA, acctA, teamB, acctB := domainStoreEnv(t)
 	st, now := e.store, e.clock.Now()
 	o := registeringOrder(t, st, testDomainOrder("oa", teamA, acctA, "example.com", now), now)
 	if err := st.RecordBoughtDomain(o, now.AddDate(1, 0, 0), now); err != nil {
@@ -329,8 +339,19 @@ func TestBoughtDomainOtherTeamNotFound(t *testing.T) {
 	if _, err := st.BoughtDomain(teamB, "example.com"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other team: %v, want ErrNotFound", err)
 	}
+	rawInstall(t, st, "inst2", acctA, teamA, now)
+	rawInstall(t, st, "instB", acctB, teamB, now)
 	if err := st.SetBoughtTarget(teamB, "example.com", "inst2", "api"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other team's target: %v, want ErrNotFound", err)
+	}
+	// Never at another team's install, nor half a target.
+	for _, tgt := range [][2]string{{"instB", "api"}, {"nope", "api"}, {"inst2", ""}, {"", "api"}} {
+		if err := st.SetBoughtTarget(teamA, "example.com", tgt[0], tgt[1]); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("target %v: %v, want ErrNotFound", tgt, err)
+		}
+	}
+	if d, _ := st.BoughtDomain(teamA, "example.com"); d.StackID != "inst1" || d.AppID != "web" {
+		t.Fatalf("a refused target changed the domain: %+v", d)
 	}
 	if ds, err := st.TeamBoughtDomains(teamB); err != nil || len(ds) != 0 {
 		t.Fatalf("other team's list %+v %v", ds, err)
@@ -349,7 +370,10 @@ func TestBoughtDomainOtherTeamNotFound(t *testing.T) {
 	if d, _ := st.BoughtDomain(teamA, "example.com"); d.PointError != "records not saved" {
 		t.Fatalf("point error %q", d.PointError)
 	}
-	if err := st.MarkBoughtPointed("example.com", now); err != nil {
+	if err := st.MarkBoughtPointed("example.com", "inst2", "api", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("pointed at a target it does not have: %v", err)
+	}
+	if err := st.MarkBoughtPointed("example.com", "inst1", "web", now); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := st.BoughtDomain(teamA, "example.com"); d.PointedAt == nil || !d.PointedAt.Equal(now) || d.PointError != "" {
