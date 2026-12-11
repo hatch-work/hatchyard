@@ -101,9 +101,6 @@ type planCard struct {
 	Lines       []string
 }
 
-// dollars is cents in whole dollars, such as "$19".
-func dollars(cents int64) string { return "$" + strconv.FormatInt(cents/100, 10) }
-
 // planCards are the catalogue's plans as Choose a plan shows them.
 func planCards() []planCard {
 	out := make([]planCard, 0, len(billingPlans))
