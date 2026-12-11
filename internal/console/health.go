@@ -63,6 +63,10 @@ type healthReport struct {
 	// asked about their backups.
 	BackupsUnknown int
 	Errors         []obs.Record
+	// Console are the problems the console raised itself (problems.go),
+	// oldest first; ConsoleUnread is true when they could not be read.
+	Console       []consoleProblemRow
+	ConsoleUnread bool
 	// IssuesURL is HATCHYARD_SENTRY_ISSUES_URL: when set, each error links
 	// to the Sentry issues with its trace ID.
 	IssuesURL string
@@ -161,6 +165,18 @@ var problemLabels = map[string]string{
 	model.ProblemArchiveFailed:   "Old tool call records could not be archived and stay in the database",
 	problemCookieFilter:          "Cookie filter could not be turned on",
 	problemUpgrade:               "Hatchyard upgrade could not finish",
+	// Raised by the console itself (problems.go).
+	problemPaidOrderRetrying: "Paid server not created yet, retrying",
+	problemPaidOrderSlow:     "Paid server slow to set up",
+	problemPaidUnplaced:      "Payment with no server ordered",
+	problemStripeVersion:     "Stripe sends a different API version",
+	problemPlanUnknown:       "Subscription to a plan this console does not know",
+	problemPriceMismatch:     "Stripe price does not match the plan",
+	problemCheckoutMismatch:  "Payment does not match its checkout",
+	problemHoldIncomplete:    "Held workspace not fully stopped",
+	problemDeleteBlocked:     "Data deletion held back",
+	problemMailOff:           "Email waiting: mail is not set up",
+	problemMailStuck:         "Email keeps failing to send",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
@@ -313,6 +329,9 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	rep := healthReport{IssuesURL: s.sentryIssuesURL, NamesOff: s.namesOffText(), NamesDomain: s.workspaceDomain(), Warn: lq.warn}
+	var read bool
+	rep.Console, read = s.consoleProblemRows(now)
+	rep.ConsoleUnread = !read
 	// ordered are the console install ids of hosted workspaces: those
 	// with an order that is not deleted.
 	ordered := map[string]bool{}
@@ -596,6 +615,11 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	for _, id := range rep.backupsUnknown {
 		unknown["no-backups:"+id] = true
 	}
+	// Each open problem the console raised alerts at once. When they could
+	// not be read, they are left as they were.
+	for _, p := range rep.Console {
+		current[consoleProblemKey(p.key)] = consoleHealthProblem(p)
+	}
 	// Each open problem a gateway reports is alerted once, keyed by its id.
 	// A gateway whose list was not read leaves its problems as they were.
 	unknownServer := map[string]bool{}
@@ -650,6 +674,9 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 		}
 	}
 	for key := range s.health.since {
+		if rep.ConsoleUnread && strings.HasPrefix(key, consoleProblemKey("")) {
+			continue
+		}
 		if _, still := current[key]; !still && !unknown[key] && !unknownServer[problemServer(key)] {
 			delete(s.health.since, key)
 			delete(s.health.alerted, key)

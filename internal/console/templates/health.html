@@ -30,6 +30,16 @@
   {{end}}
 </section>
 <section class="card">
+  <div class="card-head"><div><h2>Problems the console found</h2><p class="card-sub">Problems the console raised itself, such as payments, holds and email. Each sends an alert when it opens, and leaves this list when it is fixed.</p></div>
+    {{if not .ConsoleUnread}}{{template "health-state" (healthStat (len .Console) "open")}}{{end}}</div>
+  {{if .ConsoleUnread}}<p class="hint">Could not read the console's own problems: see Recent errors below.</p>
+  {{else if .Console}}<div class="table-wrap"><table>
+    <tr><th>Problem</th><th>Team</th><th>Since</th><th>What the console says</th></tr>
+    {{range .Console}}<tr><td><strong>{{.Label}}</strong></td><td>{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when">since {{.Since}}</td><td>{{.Detail}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">The console has no open problems.</p>{{end}}
+</section>
+<section class="card">
   <div class="card-head"><div><h2>Servers stuck while being set up</h2><p class="card-sub">Ordered servers still being created, started or installed more than 30 minutes after the order.</p></div>
     {{template "health-state" (healthStat (len .StuckOrders) "stuck")}}</div>
   {{if .StuckOrders}}<div class="table-wrap"><table>
