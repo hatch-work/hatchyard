@@ -1,7 +1,7 @@
 recipe: 1
 name: open-webui
 version: "0.13.5"
-revision: 7
+revision: 8
 title: Open WebUI
 summary: A chat interface for AI models, with the history kept in Postgres.
 headline: Your own AI chat, with the history kept private
@@ -69,7 +69,7 @@ requires:
 sizes:
   # Its first start peaks above 1 GB (it was OOMKilled at a 1Gi limit in
   # the fill), so small starts at 2 GB.
-  small:  { cpu: 500m, memory: 2Gi, storage: 2Gi }
+  small:  { cpu: 500m, memory: 2Gi, reserve: 1344Mi, storage: 2Gi }
   medium: { cpu: "1",  memory: 4Gi, storage: 10Gi }
   large:  { cpu: "2",  memory: 8Gi, storage: 30Gi }
 health:
