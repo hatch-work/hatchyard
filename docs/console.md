@@ -54,7 +54,10 @@ To build the image yourself: `docker build -f deploy/console/Dockerfile .`
 
 ## Settings
 
-All settings are environment variables.
+These settings are environment variables. Billing, mail and
+[domain buying](#domain-buying) need none: each turns on when its files are
+in the `secrets` folder next to the database, and a variable only overrides
+its default file.
 
 | Variable | What it does |
 | --- | --- |
@@ -454,6 +457,100 @@ Only the console asks for the proof. The gateway checks every domain again
 another app has), and the engine refuses a name any other Ingress serves, but
 anyone holding the stack's operator key can set an app's domains without a
 TXT record. Keep operator keys to the stack's owners.
+
+## Domain buying
+
+Team admins can buy a domain from the console and point it at one of their
+apps. The console registers it with the registrar (Name.com), writes its DNS
+records and adds it to the app, so there are no records to create by hand.
+It is off until you set it up, and with it off every domain page answers
+"Page not found".
+
+**Turn it on.** Domain buying needs billing, because customers pay for
+domains through Stripe. It needs no variables: it turns on when both of these
+files are in the `secrets` folder next to the database (`/data/secrets` in the
+image), readable only by the console's user (`chmod 600`):
+
+| File | What it holds |
+| --- | --- |
+| `secrets/registrar-user` | The registrar's API username. |
+| `secrets/registrar-token` | The registrar's API token. It is read from the file and never printed. |
+
+With neither file, domain buying is off. With only one, the console does not
+start, and says which one is missing. The console also does not
+start if the files are there but billing is not (`secrets/stripe-key` and
+`secrets/stripe-webhook-secret`).
+
+Three variables override the defaults, and most consoles need none of them:
+
+| Variable | What it does |
+| --- | --- |
+| `HATCHYARD_CONSOLE_REGISTRAR_USER` | The registrar's API username, instead of `secrets/registrar-user`. |
+| `HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE` | A file holding the registrar's API token, instead of `secrets/registrar-token`. Never put the token itself in a variable. |
+| `HATCHYARD_CONSOLE_REGISTRAR_SANDBOX` | `true` (the default) uses the registrar's sandbox, where nothing is really registered and no real money moves. `false` registers real domains. |
+
+**Sandbox and live go together.** The registrar's mode must match Stripe's,
+or the console does not start and says why:
+
+| Stripe key | Registrar | |
+| --- | --- | --- |
+| test (`sk_test_`, `rk_test_`) | sandbox (the default) | Starts. Test cards, nothing registered. |
+| live (`sk_live_`, `rk_live_`) | live (`HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false`) | Starts. Real cards, real domains. |
+| live | sandbox | Refused: customers would pay for domains that are never registered. |
+| test | live | Refused: real domains would be registered without real payment. |
+
+At start the log says `domain buying is on (registrar sandbox)` or
+`domain buying is on (registrar live)`.
+
+Before you switch to the live registrar, buy one domain in Stripe test mode
+with the registrar sandbox, and get the owner's OK.
+
+**Stripe.** Domain purchases arrive on the same webhook as billing. The
+console also listens for `charge.refunded`. An endpoint made by
+`hatchyard console billing-setup` before domain buying existed does not send
+it: add `charge.refunded` to that endpoint in the Stripe dashboard.
+billing-setup lists any events an existing endpoint is missing.
+
+**What a team admin sees.** A **Domains** link appears for team admins only.
+Developers, contributors and other teams get "Page not found" on every
+domain page, and another team's domain or order is never shown.
+
+1. Search for a name, for example `example.com`. The console shows up to 10
+   names that can be bought, each with its price for one year. A team may
+   search 30 times in 10 minutes. Premium names, names under the workspace
+   domain and names the registrar does not sell are not offered.
+2. Choose a name, fill in the contact details the registrar needs, and
+   choose the app it should point at (or none for now). The price is what
+   the registrar charges plus 20% or $5, whichever is more, rounded up to
+   the next dollar less one cent: a name that costs $10.99 is sold for
+   $15.99. If the price changed since the search, the page shows the new one
+   and nothing is charged.
+3. Pay on Stripe's page. Back in the console the domain says **Setting up**
+   while it is registered and pointed at the app, which usually takes a few
+   minutes. It then says **Running**. A domain that points at no app says
+   **Needs your input** until an admin chooses one on its page.
+
+Only one team can buy a name at a time, and a team never receives a domain
+another team holds.
+
+**Refunds.** If the registrar refuses the name or keeps failing, the console
+refunds the payment in full, and the Domains page tells the admin: "We
+couldn't register example.com, so we refunded your payment in full." Refund
+tries repeat until Stripe takes them. A refund made by hand in the Stripe
+dashboard for a domain the console registered does not remove the domain: it
+is listed on the admin Health page, so you can decide what to do. The Health
+page also lists orders that need you, such as a registration that gave up, a
+refund Stripe keeps refusing, or a domain that could not be pointed for an
+hour.
+
+If you turn domain buying off while orders are open, nothing new can be
+bought, and the console still settles the open orders: a paid order is
+refunded in full, refunds already under way are tried again, and an order
+caught in the middle of registering is listed on the Health page for you to
+check.
+
+Not built yet: renewals (a domain due within 45 days is listed on the Health
+page), editing a domain's DNS records or name servers, and transfers.
 
 ## Finish setup
 

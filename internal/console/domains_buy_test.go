@@ -596,3 +596,192 @@ func TestDomainRoutesOnlyForTeamAdmins(t *testing.T) {
 		t.Errorf("the order changed: %+v, %v", got, err)
 	}
 }
+
+// domainPaths are the addresses domain buying serves, filled in with a
+// name and an order id. With domain buying off, every one is the
+// catch-all's 404.
+func domainPaths(name, order string) []struct{ method, path string } {
+	return []struct{ method, path string }{
+		{"GET", "/domains"}, {"GET", "/domains?cancelled=1"}, {"GET", "/domains/search?q=x"},
+		{"GET", "/domains/buy?name=" + name}, {"GET", "/domains/return?o=" + order}, {"GET", "/domains/" + name},
+		{"POST", "/domains/checkout"}, {"POST", "/domains/" + name + "/app"},
+	}
+}
+
+func TestDomainsOffEveryDomainPathIs404(t *testing.T) {
+	billingOn := newBillingEnv(t)
+	bothOff := newInstallEnv(t)
+	offAdmin, _ := bothOff.signedInBrowser("owner@example.test", "192.0.2.170")
+	for name, c := range map[string]struct {
+		e          *testEnv
+		b          *browser
+		workspaces int
+	}{
+		"billing on, domains off": {billingOn.testEnv, billingOn.admin(), http.StatusSeeOther},
+		"both off":                {bothOff, offAdmin, http.StatusOK},
+	} {
+		if c.e.srv.domainsOn() {
+			t.Fatalf("%s: domain buying is on", name)
+		}
+		for _, p := range domainPaths("example.com", "0123456789abcdef0123456789abcdef") {
+			var form url.Values
+			if p.method == "POST" {
+				form = buyForm(c.b.csrf("/account"), "example.com", 1599, "")
+			}
+			rec := c.b.do(p.method, p.path, form)
+			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Page not found") {
+				t.Errorf("%s: team admin %s %s: %d, want the 404 page", name, p.method, p.path, rec.Code)
+			}
+		}
+		// As before: with billing on, a team admin with no plan is sent to
+		// choose one; with billing off, the page renders.
+		rec := c.b.do("GET", "/workspaces", nil)
+		if rec.Code != c.workspaces || (rec.Code == http.StatusSeeOther && rec.Header().Get("Location") != "/billing/plans") {
+			t.Errorf("%s: /workspaces: %d %q, want %d", name, rec.Code, rec.Header().Get("Location"), c.workspaces)
+		}
+		if strings.Contains(rec.Body.String(), `href="/domains`) {
+			t.Errorf("%s: /workspaces links to domain buying", name)
+		}
+		var n int
+		if err := c.e.store.db.QueryRow(`SELECT count(*) FROM domain_orders`).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d domain orders, %v", name, n, err)
+		}
+	}
+	if n := len(billingOn.stripe.Requests()); n != 0 {
+		t.Errorf("%d calls to Stripe with domain buying off", n)
+	}
+}
+
+// The signed-out and cross-account route sweep, over a console with domain
+// buying on: no /domains route answers 200 signed out, and another team's
+// admin never reaches this team's domains, orders, Stripe or the registrar.
+func TestSweepEveryRouteWithDomainsOn(t *testing.T) {
+	e := newDomainsEnv(t)
+	install := e.place()
+	e.reg.SetPrice("example.org", registrartest.Price{Purchase: "10.99"})
+	_, team := e.adminTeam()
+	admin := e.admin()
+	const bought, pending = "example.net", "example.info"
+	e.bought(team, bought)
+	o := e.order(team, pending, domainPendingPayment)
+	app := install + "/" + shopSiteApp
+
+	// Each domain route's concrete path, with this team's name and order.
+	// ids marks the routes that carry one: another team gets 404 on them.
+	fill := map[string]string{
+		"GET /domains":             "/domains",
+		"GET /domains/search":      "/domains/search?q=example",
+		"GET /domains/buy":         "/domains/buy?name=example.org",
+		"POST /domains/checkout":   "/domains/checkout",
+		"GET /domains/return":      "/domains/return?o=" + o.ID,
+		"GET /domains/{name}":      "/domains/" + bought,
+		"POST /domains/{name}/app": "/domains/" + bought + "/app",
+	}
+	ids := map[string]bool{"GET /domains/return": true, "GET /domains/{name}": true, "POST /domains/{name}/app": true}
+	var routes []string
+	for _, p := range registeredRoutes(e.srv) {
+		if !domainRoute(p) {
+			continue
+		}
+		if _, ok := fill[p]; !ok {
+			t.Fatalf("domain route %s is not in the sweep: add it", p)
+		}
+		routes = append(routes, p)
+	}
+	if len(routes) != len(fill) {
+		t.Fatalf("the console registers %d domain routes, the sweep lists %d", len(routes), len(fill))
+	}
+
+	// The paths are real: this team's admin reaches every page.
+	for _, p := range routes {
+		if method, _, _ := strings.Cut(p, " "); method != "GET" || p == "GET /domains/return" {
+			continue // the return page sends the browser on
+		}
+		if rec := admin.do("GET", fill[p], nil); rec.Code != http.StatusOK {
+			t.Fatalf("the team admin gets %d on %s: %s", rec.Code, fill[p], plainText(rec.Body.String()))
+		}
+	}
+
+	stripeCalls, regCalls := len(e.stripe.Requests()), len(e.reg.Requests())
+	calls := func(who, p string) {
+		t.Helper()
+		if n := len(e.stripe.Requests()); n != stripeCalls {
+			t.Errorf("%s %s called Stripe", who, p)
+		}
+		if n := len(e.reg.Requests()); n != regCalls {
+			t.Errorf("%s %s called the registrar", who, p)
+		}
+	}
+
+	// Signed out.
+	anon := e.browser("192.0.2.190")
+	anonTok := anon.csrf("/signin")
+	for _, p := range routes {
+		method, _, _ := strings.Cut(p, " ")
+		var form url.Values
+		if method == "POST" {
+			form = buyForm(anonTok, "example.com", 1599, app)
+		}
+		before := dbSnapshot(t, e.store.db)
+		rec := anon.do(method, fill[p], form)
+		if rec.Code != http.StatusNotFound && (rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/signin")) {
+			t.Errorf("signed out %s: %d location %q, want a redirect to /signin or 404", p, rec.Code, rec.Header().Get("Location"))
+		}
+		if dbSnapshot(t, e.store.db) != before {
+			t.Errorf("signed out %s changed the database", p)
+		}
+		calls("signed out", p)
+	}
+
+	// Another team's admin, with this team's name, order and app.
+	other, _ := e.otherAdmin()
+	// teamRows is this team's orders and bought domains, every column.
+	teamRows := func() string {
+		snap := dbSnapshot(t, e.store.db)
+		var keep []string
+		in := false
+		for _, line := range strings.Split(snap, "\n") {
+			if strings.HasPrefix(line, "== ") {
+				in = line == "== domain_orders" || line == "== bought_domains"
+			}
+			if in && (strings.HasPrefix(line, "== ") || strings.Contains(line, "team_id="+strconv.FormatInt(team, 10)+" ")) {
+				keep = append(keep, line)
+			}
+		}
+		return strings.Join(keep, "\n")
+	}
+	if rows := teamRows(); !strings.Contains(rows, "name="+bought) || !strings.Contains(rows, "id="+o.ID) {
+		t.Fatalf("teamRows misses this team's domains: %s", rows)
+	}
+	for _, p := range routes {
+		method, _, _ := strings.Cut(p, " ")
+		var form url.Values
+		if method == "POST" {
+			form = buyForm(other.csrf("/account"), bought, 1599, app)
+		}
+		before, beforeTeam := dbSnapshot(t, e.store.db), teamRows()
+		rec := other.do(method, fill[p], form)
+		body := rec.Body.String()
+		if strings.Contains(body, bought) && p != "POST /domains/checkout" || strings.Contains(body, pending) || strings.Contains(body, o.ID) || strings.Contains(body, "Shop box") {
+			t.Errorf("another team's admin %s sees this team's domains: %s", p, plainText(body))
+		}
+		if teamRows() != beforeTeam {
+			t.Errorf("another team's admin %s changed this team's domains", p)
+		}
+		if ids[p] {
+			if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+				t.Errorf("another team's admin %s with this team's ids: %d, want 404 or 403", p, rec.Code)
+			}
+			if dbSnapshot(t, e.store.db) != before {
+				t.Errorf("another team's admin %s changed the database", p)
+			}
+		}
+		if p != "GET /domains/search" && p != "GET /domains/buy" {
+			calls("another team's admin", p)
+		}
+		stripeCalls, regCalls = len(e.stripe.Requests()), len(e.reg.Requests())
+	}
+	if n := e.count("domain_orders", "team_id != ?", team); n != 0 {
+		t.Errorf("another team has %d domain orders", n)
+	}
+}
