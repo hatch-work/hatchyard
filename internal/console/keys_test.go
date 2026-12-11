@@ -331,3 +331,42 @@ func TestKeyAppearsInExactlyOneResponse(t *testing.T) {
 		t.Error("the key is in the log")
 	}
 }
+
+func TestRevokeKeyRefusesPlatformKeys(t *testing.T) {
+	_, a, g, id := keysSetup(t)
+	g.keys = []gateway.Key{
+		{Name: "claude", Grants: []string{"gitea:read"}, CreatedAt: time.Now()},
+		{Name: "gitea-ci", Grants: []string{"scans:report"}, CreatedAt: time.Now()},
+		{Name: overviewKeyPrefix + "-abcd1234-x", Grants: []string{gateway.ObserverGrant}, CreatedAt: time.Now()},
+	}
+	body := a.do("GET", "/installs/"+id+"/keys", nil).Body.String()
+	if !strings.Contains(body, "/keys/claude/revoke") {
+		t.Error("no revoke form for a client key")
+	}
+	for _, n := range []string{"gitea-ci", overviewKeyPrefix + "-abcd1234-x"} {
+		if strings.Contains(body, "/keys/"+n+"/revoke") {
+			t.Errorf("revoke offered for %s", n)
+		}
+	}
+	for _, want := range []string{"Used by gitea. It is replaced when that building block is upgraded.", "Used by this console."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no note %q", want)
+		}
+	}
+	tok := a.csrf("/installs/" + id + "/keys")
+	for n, want := range map[string]string{"gitea-ci": "Used by gitea. It is replaced when that building block is upgraded.", overviewKeyPrefix + "-abcd1234-x": "Used by this console."} {
+		for _, f := range []url.Values{{"csrf": {tok}}, {"csrf": {tok}, "confirm": {"yes"}}} {
+			rec := a.do("POST", "/installs/"+id+"/keys/"+n+"/revoke", f)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s: %d", n, rec.Code)
+			}
+		}
+	}
+	if len(g.revoked) != 0 {
+		t.Fatalf("revoked %v", g.revoked)
+	}
+	rec := a.do("POST", "/installs/"+id+"/keys/claude/revoke", url.Values{"csrf": {tok}, "confirm": {"yes"}})
+	if rec.Code != http.StatusOK || len(g.revoked) != 1 || g.revoked[0] != "claude" {
+		t.Fatalf("normal key: %d %v", rec.Code, g.revoked)
+	}
+}

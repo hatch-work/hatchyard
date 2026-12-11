@@ -59,6 +59,9 @@ type keyRow struct {
 	Operator bool // never revoked from the console
 	// Overview is the console's own read-only key for the team overview.
 	Overview bool
+	// UsedBy is a plain note, shown in place of Revoke, for a key the
+	// platform itself depends on.
+	UsedBy string
 	// RevokeName is set only for a live key the console may revoke.
 	RevokeName string
 }
@@ -97,6 +100,22 @@ func grantChoices(bundles []gateway.Bundle) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// platformKeyNote says what a key the platform depends on is used by, or ""
+// for an ordinary client key. A building block's key is named
+// "<building block>-<secret>" (see the installer); the console's overview
+// keys carry overviewKeyPrefix and the observer grant.
+func platformKeyNote(k gateway.Key, bundles []gateway.Bundle) string {
+	if k.IsObserver() && strings.HasPrefix(k.Name, overviewKeyPrefix+"-") {
+		return "Used by this console."
+	}
+	for _, b := range bundles {
+		if b.Name != "" && strings.HasPrefix(k.Name, b.Name+"-") {
+			return "Used by " + b.Name + ". It is replaced when that building block is upgraded."
+		}
+	}
+	return ""
 }
 
 func mcpURL(gatewayURL string) string { return strings.TrimRight(gatewayURL, "/") + "/mcp" }
@@ -147,7 +166,10 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 			if !k.LastUsedAt.IsZero() {
 				kr.LastUsed = day(k.LastUsedAt)
 			}
-			if !k.Revoked && !k.IsOperator() && keyNamePattern.MatchString(k.Name) {
+			if !k.Revoked && !k.IsOperator() {
+				kr.UsedBy = platformKeyNote(k, bundles)
+			}
+			if !k.Revoked && !k.IsOperator() && kr.UsedBy == "" && keyNamePattern.MatchString(k.Name) {
 				kr.RevokeName = k.Name
 			}
 			p.Keys = append(p.Keys, kr)
@@ -268,6 +290,15 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	if target.IsOperator() {
 		again(http.StatusBadRequest, "The operator key is not revoked from the console, because the console uses it. Revoke it on the box if you mean to.")
+		return
+	}
+	bundles, err := c.ListBundles(ctx)
+	if err != nil {
+		again(http.StatusBadGateway, s.problemText(r, in, err))
+		return
+	}
+	if note := platformKeyNote(*target, bundles); note != "" {
+		again(http.StatusBadRequest, note)
 		return
 	}
 	row := rowOf(*in)
