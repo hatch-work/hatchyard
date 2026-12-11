@@ -3,6 +3,7 @@ package argocd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,11 @@ type historyArgo struct {
 	automated bool
 	calls     []string
 	rolledTo  int
+	// notes are the application's annotations; repoURL its source.
+	notes   map[string]any
+	repoURL string
+	// failNotes refuses a patch of the annotations.
+	failNotes bool
 }
 
 func (f *historyArgo) handler() http.Handler {
@@ -28,19 +34,40 @@ func (f *historyArgo) handler() http.Handler {
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+string(body))
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/v1/applications/site":
-			spec := map[string]any{"syncPolicy": map[string]any{}}
+			spec := map[string]any{"syncPolicy": map[string]any{}, "source": map[string]any{"repoURL": f.repoURL}}
 			if f.automated {
 				spec["syncPolicy"] = map[string]any{"automated": map[string]any{"selfHeal": true}}
 			}
-			json.NewEncoder(w).Encode(map[string]any{"spec": spec, "status": map[string]any{"history": []map[string]any{
+			json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"annotations": f.notes}, "spec": spec, "status": map[string]any{"history": []map[string]any{
 				{"id": 1, "revision": "aaa", "deployedAt": "2026-12-01T10:00:00Z"},
 				{"id": 2, "revision": "bbb", "deployedAt": "2026-12-02T10:00:00Z"},
 				{"id": 3, "revision": "ccc", "deployedAt": "2026-12-03T10:00:00Z"},
+				{"id": 4, "revision": strings.Repeat("4", 40), "deployedAt": "2026-12-04T10:00:00Z", "source": map[string]any{"repoURL": f.repoURL}},
 			}}})
 		case r.Method == "PATCH" && r.URL.Path == "/api/v1/applications/site":
 			var p struct{ Patch, PatchType string }
 			json.Unmarshal(body, &p)
-			f.automated = strings.Contains(p.Patch, `"selfHeal":true`)
+			var doc struct {
+				Metadata struct {
+					Annotations map[string]any `json:"annotations"`
+				} `json:"metadata"`
+			}
+			json.Unmarshal([]byte(p.Patch), &doc)
+			if doc.Metadata.Annotations != nil {
+				if f.failNotes {
+					w.WriteHeader(403)
+					return
+				}
+				for k, v := range doc.Metadata.Annotations {
+					if v == nil {
+						delete(f.notes, k)
+					} else {
+						f.notes[k] = v
+					}
+				}
+			} else {
+				f.automated = strings.Contains(p.Patch, `"selfHeal":true`)
+			}
 			w.Write([]byte(`{}`))
 		case r.Method == "POST" && r.URL.Path == "/api/v1/applications/site/rollback":
 			if f.automated {
@@ -79,7 +106,7 @@ func TestAppHistoryListsNewestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := m["history"].([]any)
-	if len(h) != 3 || h[0].(map[string]any)["id"] != float64(3) || h[2].(map[string]any)["revision"] != "aaa" || m["auto_sync"] != true {
+	if len(h) != 4 || h[0].(map[string]any)["id"] != float64(4) || h[3].(map[string]any)["revision"] != "aaa" || m["auto_sync"] != true {
 		t.Fatalf("history = %v", m)
 	}
 	if _, err := invoke(t, srv, "app_history", `{"name":"nope"}`); err == nil || !strings.Contains(err.Error(), "no application") {
@@ -183,5 +210,58 @@ func TestDeployAndWaitReportsURLsWhenKnown(t *testing.T) {
 	out, err = e.Invoke(context.Background(), up, "tok", json.RawMessage(deployJSON))
 	if err != nil || strings.Contains(string(out), "urls") {
 		t.Fatalf("out=%s err=%v", out, err)
+	}
+}
+
+// A build wrote the commit it deployed on the application; after a rollback
+// the annotation names the commit rolled back to when the application
+// deploys from the built repository, and is removed when the revision is
+// not that repository's commit. It is never left naming a commit that no
+// longer runs.
+func TestAppRollbackKeepsTheDeployedCommitTrue(t *testing.T) {
+	newest := strings.Repeat("9", 40)
+	for name, c := range map[string]struct {
+		repoURL string
+		id      int
+		want    any // the annotation after; nil = removed
+	}{
+		"own repository":       {"https://gitea.example.com/yard/site.git", 4, strings.Repeat("4", 40)},
+		"own repository, case": {"https://gitea.example.com/Yard/Site", 4, strings.Repeat("4", 40)},
+		"another repository":   {"https://gitea.example.com/yard/deploy-config.git", 4, nil},
+		"not a commit id":      {"https://gitea.example.com/yard/site.git", 2, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &historyArgo{repoURL: c.repoURL, notes: map[string]any{"hatchyard.dev/deployed-sha": newest, "hatchyard.dev/source-repo": "yard/site"}}
+			srv := httptest.NewServer(f.handler())
+			defer srv.Close()
+			m, err := invoke(t, srv, "app_rollback", fmt.Sprintf(`{"name":"site","id":%d}`, c.id))
+			if err != nil || f.rolledTo != c.id {
+				t.Fatalf("err=%v rolledTo=%d", err, f.rolledTo)
+			}
+			got, kept := f.notes["hatchyard.dev/deployed-sha"]
+			if c.want == nil && kept || c.want != nil && got != c.want {
+				t.Fatalf("annotation = %v (kept %v), want %v; result %v", got, kept, c.want, m)
+			}
+			if c.want != nil && m["deployed_sha"] != c.want {
+				t.Fatalf("result = %v", m)
+			}
+		})
+	}
+
+	// An application no build deployed gets no annotation.
+	f := &historyArgo{repoURL: "https://gitea.example.com/yard/site.git", notes: map[string]any{}}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	if _, err := invoke(t, srv, "app_rollback", `{"name":"site","id":4}`); err != nil || len(f.notes) != 0 {
+		t.Fatalf("err=%v notes=%v", err, f.notes)
+	}
+
+	// The rollback stands when the annotation cannot be changed; the result says so.
+	f = &historyArgo{failNotes: true, repoURL: "https://gitea.example.com/yard/site.git", notes: map[string]any{"hatchyard.dev/deployed-sha": newest, "hatchyard.dev/source-repo": "yard/site"}}
+	srv2 := httptest.NewServer(f.handler())
+	defer srv2.Close()
+	m, err := invoke(t, srv2, "app_rollback", `{"name":"site","id":4}`)
+	if err != nil || f.rolledTo != 4 || !strings.Contains(fmt.Sprint(m["warning"]), "no longer runs") {
+		t.Fatalf("err=%v result=%v", err, m)
 	}
 }

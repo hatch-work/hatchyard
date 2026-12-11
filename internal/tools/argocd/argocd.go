@@ -563,19 +563,57 @@ func orUnknown(s string) string {
 // appDoc is the part of an application the history, rollback and auto-sync
 // tools read.
 type appDoc struct {
+	Metadata struct {
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
 	Spec struct {
+		Source     appSource `json:"source"`
 		SyncPolicy struct {
 			Automated *json.RawMessage `json:"automated"`
 		} `json:"syncPolicy"`
 	} `json:"spec"`
 	Status struct {
 		History []struct {
-			ID              int    `json:"id"`
-			Revision        string `json:"revision"`
-			DeployedAt      string `json:"deployedAt"`
-			DeployStartedAt string `json:"deployStartedAt"`
+			ID              int       `json:"id"`
+			Revision        string    `json:"revision"`
+			DeployedAt      string    `json:"deployedAt"`
+			DeployStartedAt string    `json:"deployStartedAt"`
+			Source          appSource `json:"source"`
 		} `json:"history"`
 	} `json:"status"`
+}
+
+type appSource struct {
+	RepoURL string `json:"repoURL"`
+}
+
+// deployedSHA is the annotation a build sets to the commit an application
+// runs (the Jenkins build's deploy step and the gateway's build queue).
+const deployedSHA = "hatchyard.dev/deployed-sha"
+
+// sourceRepoNote names the Gitea repository an application deploys
+// (templates.SourceRepoAnnotation).
+const sourceRepoNote = "hatchyard.dev/source-repo"
+
+var shaPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// rolledBackSHA is what the deployed-sha annotation must say after a
+// rollback to revision: the revision itself when the application deploys
+// from its own repository (its git revision is then the commit that was
+// built), else nothing, so no tool names a commit that is not running.
+func rolledBackSHA(repoURL, sourceRepo, revision string) string {
+	if !shaPattern.MatchString(revision) || sourceRepo == "" {
+		return ""
+	}
+	u, err := url.Parse(repoURL)
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), ".git")
+	if !strings.HasSuffix(strings.ToLower(path), "/"+strings.ToLower(sourceRepo)) {
+		return ""
+	}
+	return revision
 }
 
 func (c *client) readApp(ctx context.Context, name string) (appDoc, error) {
@@ -644,11 +682,14 @@ func (c *client) rollback(ctx context.Context, name string, id int) (json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	revision, found := "", false
+	revision, repoURL, found := "", "", false
 	for _, h := range doc.Status.History {
 		if h.ID == id {
-			revision, found = h.Revision, true
+			revision, repoURL, found = h.Revision, h.Source.RepoURL, true
 		}
+	}
+	if repoURL == "" {
+		repoURL = doc.Spec.Source.RepoURL
 	}
 	if !found {
 		return nil, fmt.Errorf("application %s has no deployment with id %d; argocd.app_history lists the ids", name, id)
@@ -666,6 +707,24 @@ func (c *client) rollback(ctx context.Context, name string, id int) (json.RawMes
 		return nil, err
 	}
 	out := map[string]any{"name": name, "rolled_back_to": id, "revision": revision, "auto_sync": false}
+	// A build wrote the commit it deployed on the application; after a
+	// rollback that commit no longer runs. Say the one that does, or
+	// nothing when the revision is not the built repository's commit.
+	if was, ok := doc.Metadata.Annotations[deployedSHA]; ok {
+		now := rolledBackSHA(repoURL, doc.Metadata.Annotations[sourceRepoNote], revision)
+		if now != was {
+			var value any = now
+			if now == "" {
+				value = nil // a merge patch removes the annotation
+			}
+			patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{deployedSHA: value}}})
+			if _, _, err := c.do(ctx, "PATCH", "/api/v1/applications/"+url.PathEscape(name), map[string]any{"patch": string(patch), "patchType": "merge"}); err != nil {
+				out["warning"] = "Rolled back, but the application's " + deployedSHA + " annotation could not be updated and still names " + was + ", which no longer runs."
+			} else if now != "" {
+				out["deployed_sha"] = now
+			}
+		}
+	}
 	if disabled {
 		out["note"] = "Rolled back. Auto-sync is now OFF for " + name + ", because ArgoCD refuses a rollback while it is on and would otherwise undo it; turn it back on with argocd.app_autosync (enabled true) or push the fix and run argocd.app_sync."
 	} else {
