@@ -154,3 +154,65 @@ func TestAPISecretsAndCalls(t *testing.T) {
 		t.Fatalf("unknown route: %d", code)
 	}
 }
+
+// Key and secret changes each leave a call row naming the acting key and
+// what was changed, never a secret's value or a key's token.
+func TestAPIKeyAndSecretChangesAreAudited(t *testing.T) {
+	h := newAPIHarness(t)
+	_, m, _ := h.do(t, h.operator, "POST", "/api/keys", map[string]any{"name": "claude", "grants": []string{"fake:read"}})
+	token, _ := m["key"].(string)
+	if token == "" {
+		t.Fatalf("create key: %v", m)
+	}
+	h.do(t, h.operator, "POST", "/api/keys", map[string]any{"name": "bad", "grants": []string{"fake:fly"}})
+	h.do(t, h.operator, "DELETE", "/api/keys/claude", nil)
+	h.do(t, h.operator, "DELETE", "/api/keys/ghost", nil)
+	h.do(t, h.operator, "PUT", "/api/secrets/gitea/api-token", map[string]any{"value": "tok-123"})
+	h.do(t, h.operator, "DELETE", "/api/secrets/gitea/api-token", nil)
+
+	code, _, raw := h.do(t, h.operator, "GET", "/api/calls?client=ops&limit=50", nil)
+	if code != 200 {
+		t.Fatalf("calls: %d %s", code, raw)
+	}
+	if strings.Contains(raw, "tok-123") || strings.Contains(raw, token) {
+		t.Fatalf("a secret or a token reached the call record: %s", raw)
+	}
+	var calls []Call
+	if err := json.Unmarshal([]byte(raw), &calls); err != nil {
+		t.Fatalf("calls: %v %s", err, raw)
+	}
+	type row struct {
+		tool, args string
+		status     Status
+	}
+	got := map[row]bool{}
+	for _, c := range calls {
+		if c.KeyName != "ops" {
+			t.Errorf("row %+v: key %q, want ops", c, c.KeyName)
+		}
+		got[row{c.Tool, c.ArgsSummary, c.Status}] = true
+	}
+	for _, want := range []row{
+		{"keys.create", `{"name":"claude"}`, StatusOK},
+		{"keys.create", `{"name":"bad"}`, StatusHandlerError},
+		{"keys.revoke", `{"name":"claude"}`, StatusOK},
+		{"keys.revoke", `{"name":"ghost"}`, StatusHandlerError},
+		{"secrets.put", `{"bundle":"gitea","name":"api-token"}`, StatusOK},
+		{"secrets.delete", `{"bundle":"gitea","name":"api-token"}`, StatusOK},
+	} {
+		if !got[want] {
+			t.Errorf("no row %+v in %s", want, raw)
+		}
+	}
+}
+
+func TestNameSummaryEscapesAndCuts(t *testing.T) {
+	if got := nameSummary("name", `a"b`); got != `{"name":"a\"b"}` {
+		t.Errorf("got %s", got)
+	}
+	got := nameSummary("name", strings.Repeat("x", 500))
+	var m map[string]string
+	if err := json.Unmarshal([]byte(got), &m); err != nil || len(m["name"]) != maxAuditName {
+		t.Errorf("got %s (%v)", got, err)
+	}
+}

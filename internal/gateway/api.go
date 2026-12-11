@@ -116,6 +116,46 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 
 // --- keys ---
 
+// auditChange records an operator's change to a key or a secret as a call
+// row: the acting key, the tool (keys.create, keys.revoke, secrets.put,
+// secrets.delete) and a summary that holds names only, never a secret's
+// value or a key's token. A failed change is recorded too, without the
+// error's text, which may echo what was sent.
+func (g *Gateway) auditChange(r *http.Request, tool, summary string, err error) {
+	key, _ := keyFrom(r.Context())
+	status, errText := StatusOK, ""
+	if err != nil {
+		status, errText = StatusHandlerError, "the change was not made"
+	}
+	g.audit(r.Context(), key.Name, tool, summary, status, errText)
+}
+
+// maxAuditName caps each name kept in an audit summary.
+const maxAuditName = 200
+
+// nameSummary is a JSON object of the given name/value pairs, each value
+// cut to maxAuditName bytes. Only names may be passed: it is stored as is.
+func nameSummary(kv ...string) string {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i := 0; i+1 < len(kv); i += 2 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		v := kv[i+1]
+		if len(v) > maxAuditName {
+			v = strings.ToValidUTF8(v[:maxAuditName], "")
+		}
+		k, _ := json.Marshal(kv[i])
+		val, _ := json.Marshal(v)
+		b.Write(k)
+		b.WriteByte(':')
+		b.Write(val)
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
 type keyRequest struct {
 	Name   string   `json:"name"`
 	Grants []string `json:"grants"`
@@ -140,6 +180,7 @@ func (g *Gateway) apiCreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plain, key, err := g.CreateKeyExpiring(r.Context(), req.Name, req.Grants, time.Duration(req.ExpiresInSeconds)*time.Second)
+	g.auditChange(r, "keys.create", nameSummary("name", req.Name), err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -160,7 +201,9 @@ func (g *Gateway) apiListKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) apiRevokeKey(w http.ResponseWriter, r *http.Request) {
-	if err := g.RevokeKey(r.Context(), r.PathValue("name")); err != nil {
+	err := g.RevokeKey(r.Context(), r.PathValue("name"))
+	g.auditChange(r, "keys.revoke", nameSummary("name", r.PathValue("name")), err)
+	if err != nil {
 		var qe *queueError
 		if errors.As(err, &qe) {
 			writeQueueError(w, err)
@@ -228,7 +271,9 @@ func (g *Gateway) apiPutSecret(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if err := g.secrets.Put(r.Context(), r.PathValue("bundle"), r.PathValue("name"), []byte(body.Value)); err != nil {
+	err := g.secrets.Put(r.Context(), r.PathValue("bundle"), r.PathValue("name"), []byte(body.Value))
+	g.auditChange(r, "secrets.put", nameSummary("bundle", r.PathValue("bundle"), "name", r.PathValue("name")), err)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the secret could not be stored")
 		return
 	}
@@ -266,7 +311,9 @@ func (g *Gateway) apiDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "this gateway has no secret store")
 		return
 	}
-	if err := g.secrets.Delete(r.Context(), r.PathValue("bundle"), r.PathValue("name")); err != nil {
+	err := g.secrets.Delete(r.Context(), r.PathValue("bundle"), r.PathValue("name"))
+	g.auditChange(r, "secrets.delete", nameSummary("bundle", r.PathValue("bundle"), "name", r.PathValue("name")), err)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the secret could not be deleted")
 		return
 	}
