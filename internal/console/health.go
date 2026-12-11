@@ -172,6 +172,7 @@ var problemLabels = map[string]string{
 	problemPaidOrderSlow:     "Paid server slow to set up",
 	problemPaidUnplaced:      "Payment with no server ordered",
 	problemExtraServer:       "Second server for one order",
+	problemDiskLeft:          "Data disk of a removed server not deleted yet",
 	problemStripeVersion:     "Stripe sends a different API version",
 	problemPlanUnknown:       "Subscription to a plan this console does not know",
 	problemPriceMismatch:     "Stripe price does not match the plan",

@@ -19,8 +19,8 @@ import (
 //   - records droplets with an order tag but no live order (orphans), and
 //     deletes them once they have been orphans for the retention time
 //   - deletes the stored DNS records of orders that are deleted or gone
-//   - deletes the data disk of a server deleted on purpose (datadisk.go);
-//     a failed or orphaned server's disk is kept
+//   - deletes the data disk of a server deleted on purpose or of an order
+//     given up with no server left (datadisk.go)
 //
 // Every droplet delete goes by an order tag, and every DNS record delete by
 // a stored record id; a workspace's records go before its droplet. Errors
@@ -69,20 +69,23 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			}
 			s.releaseSlug(ctx, o.ID)
 			s.audit(o.AccountID, "order_auto_deleted", "order "+o.ID)
+			// The order is given up for good and its server is gone: its
+			// data disk goes too.
+			o.State = orderDeleted
+			s.giveUpVolume(ctx, &o)
 			did("deleted the droplet of order, failed since "+day(o.FailedAt), "order_id", o.ID)
 		case o.State == orderDeleting && now.Sub(o.UpdatedAt) > 2*doTimeout:
 			// The create call that was running is over by now.
 			if s.finishDeleting(ctx, &o) {
 				did("finished deleting order", "order_id", o.ID)
 			}
-		case o.State == orderDeleted && o.VolumeState == volumeDelete:
-			// A server deleted on purpose whose data disk is still there.
-			// Only these: a failed or orphaned server's disk is kept.
-			if err := s.dropVolume(ctx, &o); err != nil {
-				failed("order: DigitalOcean did not delete the server's data disk", "order_id", o.ID, "err", err)
-				continue
+		case o.VolumeState == volumeDelete && (o.State == orderDeleted || o.State == orderFailed):
+			// A server deleted on purpose, or an order given up, whose data
+			// disk is still there. A failed order's disk waits while a
+			// server for it exists.
+			if s.retryVolume(ctx, &o) {
+				did("deleted the data disk of order", "order_id", o.ID)
 			}
-			did("deleted the data disk of order", "order_id", o.ID)
 		}
 	}
 

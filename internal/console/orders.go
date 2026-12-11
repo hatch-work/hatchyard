@@ -516,6 +516,12 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 			return Order{}, err
 		}
 		s.audit(req.AccountID, "order_create_failed", "order "+id)
+		// A form order is never tried again: its data disk goes, unless a
+		// lost answer left a server for it.
+		failedOrder := s.orderNow(o)
+		if failedOrder.State == orderFailed {
+			s.giveUpVolume(context.WithoutCancel(ctx), &failedOrder)
+		}
 		return s.orderNow(o), nil
 	}
 	// The droplet id is recorded first, whatever happened to the order

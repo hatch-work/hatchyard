@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -12,10 +13,13 @@ import (
 // keeps every app's data on it. The volume is named after the order, so a
 // retry finds the one an earlier try made and never makes a second.
 //
-// The volume is deleted only when the server is deleted on purpose (a
-// delete from the server's page or All servers): the order's volume_state
-// becomes volumeDelete, and the delete, or else the sweep, removes it. A
-// failed try, the clean-up of a failed server and the orphan sweep keep it.
+// The volume is deleted when the server is deleted on purpose (a delete
+// from the server's page or All servers), and when the order is given up
+// for good with no server left: a form order whose create failed, or a
+// failed server the sweep removed after its retention time. The order's
+// volume_state becomes volumeDelete, and the delete, or else the sweep,
+// removes it. A paid order's failed try keeps it (the retry reuses it), and
+// so does a failed server until the sweep removes that server.
 // Servers made before data disks keep running as they are.
 
 // volumeName is the name of the order's data disk.
@@ -129,8 +133,51 @@ func (s *Server) markVolumeForDelete(o *Order) error {
 	return nil
 }
 
+// errServerExists is a disk kept because a droplet still carries its
+// order's tag.
+var errServerExists = errors.New("a server for the order still exists, so its data disk is kept")
+
+// problemDiskLeft is a data disk of a given-up order that could not be
+// deleted yet; the order sweep tries again.
+const problemDiskLeft = "data_disk_left"
+
+func diskLeftKey(orderID string) string { return "data-disk:" + orderID }
+
+// giveUpVolume deletes the data disk of order o, which is given up for good
+// (a form order whose create failed, or a failed server the sweep removed),
+// unless a server for it still exists. A disk that is already gone is
+// fine. A delete error opens problemDiskLeft and the order sweep tries
+// again; it never stops the caller.
+func (s *Server) giveUpVolume(ctx context.Context, o *Order) {
+	if err := s.markVolumeForDelete(o); err != nil {
+		s.log.ErrorContext(ctx, "order: its data disk could not be marked for deleting", "order_id", o.ID, "err", err)
+		s.raiseProblem(ctx, diskLeftKey(o.ID), problemDiskLeft, o.TeamID,
+			fmt.Sprintf("The data disk of a given-up server could not be marked for deleting (order %s). Delete volume %s at DigitalOcean if no server uses it.", o.ID, volumeName(o.ID)))
+		return
+	}
+	s.retryVolume(ctx, o)
+}
+
+// retryVolume runs dropVolume for o, whose disk is to be deleted, and keeps
+// problemDiskLeft in step: open while a delete fails, cleared once the disk
+// is gone. A disk kept because its server still exists is no problem.
+func (s *Server) retryVolume(ctx context.Context, o *Order) bool {
+	err := s.dropVolume(ctx, o)
+	switch {
+	case err == nil:
+		s.clearProblem(ctx, diskLeftKey(o.ID))
+		return true
+	case errors.Is(err, errServerExists):
+		return false
+	}
+	s.log.ErrorContext(ctx, "order: DigitalOcean did not delete the server's data disk; the sweep tries again", "order_id", o.ID, "err", err)
+	s.raiseProblem(ctx, diskLeftKey(o.ID), problemDiskLeft, o.TeamID,
+		fmt.Sprintf("The data disk of a removed server could not be deleted yet (order %s, volume %s): %v. The console tries again every 5 minutes.", o.ID, volumeName(o.ID), err))
+	return false
+}
+
 // dropVolume deletes the data disk of order o, whose server was deleted on
-// purpose: it detaches it from any droplet still holding it, deletes it and
+// purpose or given up: it detaches it from any droplet still holding it, deletes it and
 // marks it deleted. It returns an error when the disk is still there; the
 // sweep tries again. Only ever call it for an order whose volume_state is
 // volumeDelete.
@@ -140,6 +187,17 @@ func (s *Server) dropVolume(ctx context.Context, o *Order) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
+	// An order given up while it is not deleted (a failed form order) keeps
+	// its disk while any droplet carries its tag: that server may hold it.
+	if o.State != orderDeleted {
+		ds, err := s.provision.DO.DropletsByTag(ctx, orderTag(o.ID))
+		if err != nil {
+			return err
+		}
+		if len(ds) > 0 {
+			return errServerExists
+		}
+	}
 	vs, err := s.provision.DO.VolumesByName(ctx, volumeName(o.ID), o.Region)
 	if err != nil {
 		return err
