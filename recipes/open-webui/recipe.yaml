@@ -1,7 +1,7 @@
 recipe: 1
 name: open-webui
 version: "0.13.5"
-revision: 6
+revision: 7
 title: Open WebUI
 summary: A chat interface for AI models, with the history kept in Postgres.
 headline: Your own AI chat, with the history kept private
@@ -67,9 +67,11 @@ requires:
     size: inherit
     env: { DATABASE_URL: "${dep.db.url}" }
 sizes:
-  small:  { cpu: 500m, memory: 1Gi, storage: 2Gi }
-  medium: { cpu: "1",  memory: 2Gi, storage: 10Gi }
-  large:  { cpu: "2",  memory: 4Gi, storage: 30Gi }
+  # Its first start peaks above 1 GB (it was OOMKilled at a 1Gi limit in
+  # the fill), so small starts at 2 GB.
+  small:  { cpu: 500m, memory: 2Gi, storage: 2Gi }
+  medium: { cpu: "1",  memory: 4Gi, storage: 10Gi }
+  large:  { cpu: "2",  memory: 8Gi, storage: 30Gi }
 health:
   http: { port: http, path: /health }
   start: 300s        # the first start downloads embedding models

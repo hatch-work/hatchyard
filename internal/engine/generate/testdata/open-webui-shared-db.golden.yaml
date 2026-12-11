@@ -239,11 +239,11 @@ spec:
           limits:
             cpu: "1"
             ephemeral-storage: 2Gi
-            memory: 2Gi
+            memory: 4Gi
           requests:
             cpu: 100m
             ephemeral-storage: 2Gi
-            memory: 1Gi
+            memory: 2Gi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -413,12 +413,12 @@ spec:
   hard:
     limits.cpu: 1500m
     limits.ephemeral-storage: 2560Mi
-    limits.memory: 2304Mi
+    limits.memory: 4352Mi
     persistentvolumeclaims: "1"
     pods: "2"
     requests.cpu: 1050m
     requests.ephemeral-storage: 2112Mi
-    requests.memory: 2112Mi
+    requests.memory: 4160Mi
     requests.storage: 10Gi
 ---
 apiVersion: v1

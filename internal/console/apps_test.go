@@ -97,7 +97,7 @@ func TestInstallAppBindsPushesAndQueues(t *testing.T) {
 	if form.Code != http.StatusOK {
 		t.Fatalf("form: %d %s", form.Code, body)
 	}
-	for _, want := range []string{`name="name" value="open-webui"`, `value="small" checked`, "1 GB memory", `name="config.openai_base_url"`,
+	for _, want := range []string{`name="name" value="open-webui"`, `value="small" checked`, "2 GB memory", `name="config.openai_base_url"`,
 		`name="config.enable_signup" value="true"`, `name="cred.openai"`, `value="` + credID + `"`, "Team OpenAI (team)",
 		"Also installs PostgreSQL for this app", `/credentials/new?type=openai.api_key`} {
 		if !strings.Contains(body, want) {

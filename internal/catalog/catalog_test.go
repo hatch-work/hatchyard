@@ -147,7 +147,7 @@ func TestShippedEntries(t *testing.T) {
 			trust: catalog.TrustCommunity, title: "Open WebUI", category: "ai", headline: "Your own AI chat, with the history kept private", searchTerms: []string{"ChatGPT"},
 			components: []string{"open-webui:app", "postgres:database"}, images: []string{"ghcr.io/open-webui/open-webui:v0.13.5", pgImage},
 			creds:     []catalog.Credential{{Type: "openai.api_key", Required: true}},
-			resources: catalog.Resources{Size: "small", CPU: "750m", Memory: "1280Mi", Storage: "4Gi"},
+			resources: catalog.Resources{Size: "small", CPU: "750m", Memory: "2304Mi", Storage: "4Gi"},
 			facts:     catalog.Facts{KeepsData: true, PublicWeb: true}, groups: []string{},
 		},
 		"template/website": {

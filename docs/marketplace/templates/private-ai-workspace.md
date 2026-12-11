@@ -41,7 +41,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Your credentials**: OpenAI API key `openai.api_key`. You pick which of your team's credentials at install; it goes into the secret store, never into settings.
 - **Internet-facing**: Open WebUI: yes, over HTTPS at `<app name>.<your domain>`; AnythingLLM: yes, over HTTPS at `<app name>.<your domain>`.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
-- **Resources**: small: 0.5 CPU, 1 GB memory, 2 GB disk; medium: 1 CPU, 2 GB memory, 10 GB disk; large: 2 CPU, 4 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
+- **Resources**: small: 0.5 CPU, 2 GB memory, 2 GB disk; medium: 1 CPU, 4 GB memory, 10 GB disk; large: 2 CPU, 8 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: Open WebUI: `/app/backend/data`, 2 GB on small, 10 GB on medium, 30 GB on large (makes its own session key, kept in the secret store); AnythingLLM: `/app/server/storage`, 10 GB on small, 30 GB on medium, 100 GB on large (makes its own jwt secret, sig key, sig salt, kept in the secret store).
 - **AI tools**: 7 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
