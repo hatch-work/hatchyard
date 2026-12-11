@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -257,20 +258,23 @@ func TestAccessTokenChecks(t *testing.T) {
 	none := b64(map[string]any{"alg": "none", "typ": "at+jwt", "kid": "at-1"}) + "." + b64(good) + "."
 
 	bad := map[string]string{
-		"alg none":         none,
-		"HS256":            hs256,
-		"RS256":            rs256,
-		"typ JWT":          signES256(t, h.jwks.key("at-1"), "at-1", "JWT", good),
-		"no typ":           signES256(t, h.jwks.key("at-1"), "at-1", "", good),
-		"ID-token kid":     signES256(t, h.jwks.key("id-1"), "id-1", "at+jwt", good),
-		"another key":      signES256(t, other, "at-1", "at+jwt", good),
-		"wrong aud":        h.token(t, func(c map[string]any) { c["aud"] = "https://other.example.test" }),
-		"aud array":        h.token(t, func(c map[string]any) { c["aud"] = []string{testAudience} }),
-		"wrong install":    h.token(t, func(c map[string]any) { c["install_id"] = 43 }),
-		"install string":   h.token(t, func(c map[string]any) { c["install_id"] = "42" }),
-		"wrong iss":        h.token(t, func(c map[string]any) { c["iss"] = "https://evil.example.test" }),
-		"expired":          h.token(t, func(c map[string]any) { c["iat"], c["nbf"], c["exp"] = now-700, now-700, now-61 }),
-		"too long":         h.token(t, func(c map[string]any) { c["exp"] = now + 601 }),
+		"alg none":       none,
+		"HS256":          hs256,
+		"RS256":          rs256,
+		"typ JWT":        signES256(t, h.jwks.key("at-1"), "at-1", "JWT", good),
+		"no typ":         signES256(t, h.jwks.key("at-1"), "at-1", "", good),
+		"ID-token kid":   signES256(t, h.jwks.key("id-1"), "id-1", "at+jwt", good),
+		"another key":    signES256(t, other, "at-1", "at+jwt", good),
+		"wrong aud":      h.token(t, func(c map[string]any) { c["aud"] = "https://other.example.test" }),
+		"aud array":      h.token(t, func(c map[string]any) { c["aud"] = []string{testAudience} }),
+		"wrong install":  h.token(t, func(c map[string]any) { c["install_id"] = 43 }),
+		"install string": h.token(t, func(c map[string]any) { c["install_id"] = "42" }),
+		"wrong iss":      h.token(t, func(c map[string]any) { c["iss"] = "https://evil.example.test" }),
+		"expired":        h.token(t, func(c map[string]any) { c["iat"], c["nbf"], c["exp"] = now-700, now-700, now-61 }),
+		"too long":       h.token(t, func(c map[string]any) { c["exp"] = now + 601 }),
+		"ttl wraps": h.token(t, func(c map[string]any) {
+			c["iat"], c["nbf"], c["exp"] = int64(math.MinInt64)+5, now, now+10*365*86400
+		}),
 		"not yet":          h.token(t, func(c map[string]any) { c["nbf"] = now + 120 }),
 		"issued in future": h.token(t, func(c map[string]any) { c["iat"], c["nbf"], c["exp"] = now+120, now, now+300 }),
 		"no exp":           h.token(t, func(c map[string]any) { delete(c, "exp") }),
@@ -287,7 +291,7 @@ func TestAccessTokenChecks(t *testing.T) {
 		"alg none": "not an ES256 JWT", "HS256": "not an ES256 JWT", "RS256": "not an ES256 JWT", "two parts": "not an ES256 JWT",
 		"typ JWT": "typ", "no typ": "typ", "ID-token kid": "kid", "another key": "bad signature",
 		"wrong aud": "aud", "aud array": "aud", "wrong install": "install_id", "install string": "claims",
-		"wrong iss": "iss", "expired": "expired", "too long": "max_ttl", "not yet": "not valid yet",
+		"wrong iss": "iss", "expired": "expired", "too long": "max_ttl", "ttl wraps": "max_ttl", "not yet": "not valid yet",
 		"issued in future": "issued in the future", "no exp": "exp are required", "no nbf": "exp are required",
 		"no sub": "sub", "sub not decimal": "sub", "no client_id": "client_id", "no team_id": "team_id",
 		"wrong role": "role", "no jti": "jti",

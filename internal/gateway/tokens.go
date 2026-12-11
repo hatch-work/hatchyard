@@ -305,7 +305,7 @@ func checkAccessClaims(p *TrustedIssuer, c accessClaims, now time.Time) (Key, er
 		return Key{}, errToken("issued in the future")
 	case !exp.After(iat) || nbf.After(exp):
 		return Key{}, errToken("times out of order")
-	case *c.Exp-*c.Iat > p.MaxTTL:
+	case *c.Exp > *c.Iat+p.MaxTTL: // iat is bounded above by now, so this cannot wrap
 		return Key{}, errToken("lives longer than max_ttl")
 	}
 	var grants []string
