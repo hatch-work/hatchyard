@@ -22,6 +22,11 @@ import (
 	"github.com/hatch-work/hatchyard/internal/ports"
 )
 
+// acmeEmailCheck checks an email that up or move gives to Let's Encrypt.
+// Only the tests change it (TestMain), so that their me@example.com
+// addresses pass; there is no flag or setting for it.
+var acmeEmailCheck = config.ValidateACMEEmail
+
 func init() {
 	Register(Command{Name: "up", Summary: "Install the stack on this machine", Run: runUp})
 }
@@ -154,7 +159,13 @@ func runUp(args []string, io IO) int {
 		return fail2(io, "--domain: "+err.Error())
 	}
 	if *email != "" || !ipMode {
-		if err := config.ValidateEmail(*email); err != nil {
+		check := config.ValidateEmail
+		if !ipMode && *kubeconfig == "" {
+			// On k3s, up gives this address to Let's Encrypt (step 5):
+			// refuse one it refuses now, before anything is installed.
+			check = acmeEmailCheck
+		}
+		if err := check(*email); err != nil {
 			return fail2(io, "--email: "+err.Error())
 		}
 	}

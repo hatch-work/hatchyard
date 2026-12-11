@@ -770,3 +770,32 @@ func TestUpRefusalOnK3sChangesNothing(t *testing.T) {
 		t.Fatalf("the cluster was changed: %v", f.calls)
 	}
 }
+
+// up on k3s gives the email to Let's Encrypt, so one it refuses is
+// refused before anything is installed. On another cluster (--kubeconfig)
+// the email is only for scan alerts, and any valid address will do.
+func TestUpRefusesEmailLetsEncryptRefuses(t *testing.T) {
+	acmeEmailCheck = realACMEEmailCheck
+	t.Cleanup(func() { acmeEmailCheck = config.ValidateEmail })
+	for _, email := range []string{"ops@example.com", "ops@yard.test", "ops@localhost"} {
+		f := installFakeUp(t)
+		dir := t.TempDir()
+		code, _, errOut := run(t, "up", "--domain", "example.com", "--email", email,
+			"--gateway-image", "ghcr.io/hatch-work/hatchyard:v9.9.9", "--config-dir", dir)
+		if code != 2 || !strings.Contains(errOut, "--email: ") || !strings.Contains(errOut, "Let's Encrypt refuses") {
+			t.Fatalf("%s: exit %d stderr %q", email, code, errOut)
+		}
+		if len(f.calls) != 0 {
+			t.Fatalf("%s: up went on: %v", email, f.calls)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("%s: up wrote %v", email, entries)
+		}
+	}
+
+	installFakeUp(t)
+	code, _, errOut := run(t, upArgs(t.TempDir(), "--kubeconfig", "/home/me/.kube/config")...)
+	if strings.Contains(errOut, "Let's Encrypt refuses") {
+		t.Fatalf("--kubeconfig: exit %d stderr %q", code, errOut)
+	}
+}

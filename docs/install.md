@@ -172,6 +172,11 @@ When Hatchyard installs k3s, your email is used for Let's Encrypt certificates
 and for scan alerts. With `--kubeconfig` it only goes into the default policy's
 notify list.
 
+Use an address you receive mail at. Let's Encrypt refuses addresses at
+example.com, example.net and example.org, under the reserved names `.example`,
+`.test`, `.invalid`, `.localhost` and `.local`, and at `localhost`, so `up`
+refuses them too, before it installs anything.
+
 What happens:
 
 1. Hatchyard installs Kubernetes (k3s) if the box does not have it.

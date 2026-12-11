@@ -436,3 +436,38 @@ func TestHostConflicts(t *testing.T) {
 		t.Fatal("oldName")
 	}
 }
+
+// move on k3s gives the email to Let's Encrypt for the new domain: an
+// address it refuses, given or saved, stops the move before it changes
+// anything.
+func TestMoveRefusesEmailLetsEncryptRefuses(t *testing.T) {
+	acmeEmailCheck = realACMEEmailCheck
+	t.Cleanup(func() { acmeEmailCheck = config.ValidateEmail })
+	for name, args := range map[string][]string{
+		"given": {"--email", "ops@example.org"},
+		"saved": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, m := moveFakes(t)
+			dir := moveInstall(t, f, m)
+			in, err := config.LoadInstall(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Kubeconfig = cluster.K3sKubeconfig // its saved email is me@example.com
+			if err := config.SaveInstall(dir, in); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errOut := run(t, append([]string{"move", "--domain", moveTo, "--config-dir", dir}, args...)...)
+			if code == 0 || !strings.Contains(errOut, "Let's Encrypt refuses") {
+				t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+			}
+			if f.ensureCalls != 0 || len(f.ops.calls) != 0 || len(f.traefikMail) != 0 {
+				t.Fatalf("changed the cluster: %d %v %v", f.ensureCalls, f.ops.calls, f.traefikMail)
+			}
+			if in, _ := config.LoadInstall(dir); in.Domain != "example.com" || in.MovingFrom != "" {
+				t.Fatalf("saved %+v", in)
+			}
+		})
+	}
+}

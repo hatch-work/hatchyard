@@ -653,3 +653,47 @@ func ValidateEmail(s string) error {
 	}
 	return nil
 }
+
+// acmeForbiddenMailDomains are the domains Let's Encrypt refuses by name
+// in an account's contact address (Boulder's forbiddenMailDomains in
+// policy/pa.go: the RFC 2606 example domains, which people copy from
+// examples and which never receive mail).
+var acmeForbiddenMailDomains = map[string]bool{
+	"example.com": true,
+	"example.net": true,
+	"example.org": true,
+}
+
+// acmeReservedTLDs are the RFC 2606 and RFC 6761 reserved top-level names,
+// plus .local (RFC 6762). None is a public suffix, so Let's Encrypt's
+// domain check refuses an address under any of them.
+var acmeReservedTLDs = map[string]bool{
+	"example":   true,
+	"test":      true,
+	"invalid":   true,
+	"localhost": true,
+	"local":     true,
+}
+
+// ValidateACMEEmail accepts the addresses ValidateEmail accepts, except
+// those Let's Encrypt refuses as an account contact: an address at
+// example.com, example.net or example.org, under a reserved top-level name
+// (.example, .test, .invalid, .localhost, .local), at a name with no dot
+// such as localhost, or at an IP address. Checking it first means
+// hatchyard refuses before it changes anything, rather than certificates
+// failing after the install has started.
+func ValidateACMEEmail(s string) error {
+	if err := ValidateEmail(s); err != nil {
+		return err
+	}
+	domain := strings.ToLower(s[strings.LastIndex(s, "@")+1:])
+	refused := fmt.Errorf("%q is at %s, a domain Let's Encrypt refuses for contact addresses, so the certificates would fail. Use an address at a domain where you receive mail", s, domain)
+	if strings.HasPrefix(domain, "[") || IsIP(domain) || acmeForbiddenMailDomains[domain] {
+		return refused
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 || acmeReservedTLDs[labels[len(labels)-1]] {
+		return refused
+	}
+	return nil
+}

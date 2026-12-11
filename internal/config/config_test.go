@@ -348,3 +348,27 @@ func TestLoadInstallRefusesMixedModes(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateACMEEmail(t *testing.T) {
+	for _, s := range []string{"ops@yard.example.com", "me@mail.example.co.uk", "a.b+c@x-y.io"} {
+		if err := ValidateACMEEmail(s); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	// The domains Let's Encrypt refuses: its named list, the reserved
+	// top-level names, names with no dot, and IP addresses.
+	for _, s := range []string{
+		"ops@example.com", "ops@EXAMPLE.ORG", "ops@example.net",
+		"ops@yard.example", "ops@box.test", "ops@x.invalid", "ops@app.localhost",
+		"ops@printer.local", "ops@localhost", "ops@[192.0.2.1]",
+	} {
+		err := ValidateACMEEmail(s)
+		if err == nil || !strings.Contains(err.Error(), "Let's Encrypt refuses") {
+			t.Errorf("%q: got %v, want a Let's Encrypt refusal", s, err)
+		}
+	}
+	// A malformed address gets the ordinary message.
+	if err := ValidateACMEEmail("me@"); err == nil || strings.Contains(err.Error(), "Let's Encrypt") {
+		t.Errorf("me@: %v", err)
+	}
+}

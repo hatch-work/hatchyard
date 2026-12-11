@@ -7,11 +7,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/config"
 )
 
 // realSnapshotTool is the tool backup a purge or upgrade takes, kept for
 // the tests of it; every other test runs with none.
 var realSnapshotTool = snapshotTool
+
+// realACMEEmailCheck is the Let's Encrypt email check, kept for the tests
+// of it; every other test accepts any valid address, me@example.com too.
+var realACMEEmailCheck = acmeEmailCheck
 
 // TestMain keeps every test off a real cluster's backups and databases: the backup
 // environment is a stub that says backups cannot run, unless a test puts
@@ -36,6 +42,8 @@ func TestMain(m *testing.M) {
 	}
 	// Nor does hatchyard upgrade ask a real systemd about the agent.
 	agentRestartDeps.service = &fakeAgentService{}
+	// Nor are the tests' example.com addresses refused (realACMEEmailCheck).
+	acmeEmailCheck = config.ValidateEmail
 	os.Exit(m.Run())
 }
 

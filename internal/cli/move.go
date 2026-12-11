@@ -286,6 +286,17 @@ func moveServer(start ctxFunc, io IO, dir, to, email string, zoneF zoneFlag) err
 			return usageError("--email: " + err.Error())
 		}
 	}
+	if env.cfg.Kubeconfig == cluster.K3sKubeconfig {
+		// On k3s, move gives the email to Let's Encrypt for the new
+		// domain: refuse one it refuses now, before anything changes.
+		if email != "" {
+			if err := acmeEmailCheck(email); err != nil {
+				return usageError("--email: " + err.Error())
+			}
+		} else if err := acmeEmailCheck(env.cfg.Email); err != nil {
+			return usageError("the saved email: " + err.Error() + ". Give a new one with --email")
+		}
+	}
 	// The cookie zone must fit the new domain: the flag's, or the saved one.
 	zone, err := cookieZone(zoneF.value, zoneF.given, env.cfg.CookieZone, to)
 	if err != nil {
