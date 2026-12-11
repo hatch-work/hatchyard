@@ -69,6 +69,9 @@ type Server struct {
 	prices        map[string]map[string]any
 	priceOrder    []string
 	intents       map[string]map[string]any
+	products      map[string]map[string]any
+	webhooks      map[string]map[string]any
+	webhookOrder  []string
 }
 
 // New starts a fake that accepts key, and closes it when the test ends.
@@ -87,6 +90,8 @@ func New(t testing.TB, key string) *Server {
 		subscriptions: map[string]map[string]any{},
 		prices:        map[string]map[string]any{},
 		intents:       map[string]map[string]any{},
+		products:      map[string]map[string]any{},
+		webhooks:      map[string]map[string]any{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/customers", s.createCustomer)
@@ -99,6 +104,10 @@ func New(t testing.TB, key string) *Server {
 	mux.HandleFunc("GET /v1/prices", s.listPrices)
 	mux.HandleFunc("POST /v1/payment_intents", s.createIntent)
 	mux.HandleFunc("POST /v1/refunds", s.createRefund)
+	mux.HandleFunc("POST /v1/products", s.createProduct)
+	mux.HandleFunc("POST /v1/prices", s.createPrice)
+	mux.HandleFunc("GET /v1/webhook_endpoints", s.listWebhooks)
+	mux.HandleFunc("POST /v1/webhook_endpoints", s.createWebhook)
 	s.srv = httptest.NewUnstartedServer(s.wrap(mux))
 	s.srv.Listener.Close()
 	s.srv.Listener = ln
@@ -148,6 +157,15 @@ func (s *Server) AddPrice(lookupKey, currency string, unitAmount int64, interval
 	s.prices[id] = p
 	s.priceOrder = append(s.priceOrder, id)
 	return id
+}
+
+// AddWebhookEndpoint adds an enabled webhook endpoint for url, pinned to
+// apiVersion ("" means the account's default, sent as null), and returns
+// its id.
+func (s *Server) AddWebhookEndpoint(url, apiVersion string, events []string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addWebhook(url, apiVersion, events)
 }
 
 // CompleteCheckout marks a session paid and complete, as if the customer
@@ -671,4 +689,130 @@ func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
 		"currency": pi["currency"], "payment_intent": piID, "charge": pi["latest_charge"],
 		"metadata": nested(r.Form, "metadata"),
 	})
+}
+
+func (s *Server) createProduct(w http.ResponseWriter, r *http.Request) {
+	if !required(w, r.Form, "name") {
+		return
+	}
+	id := s.newID("prod")
+	p := map[string]any{
+		"id": id, "object": "product", "name": r.Form.Get("name"), "active": true,
+		"metadata": nested(r.Form, "metadata"), "livemode": false, "created": s.now().Unix(),
+	}
+	s.products[id] = p
+	writeJSON(w, p)
+}
+
+// knownProduct is a product made here, or one an AddPrice price names.
+func (s *Server) knownProduct(id string) bool {
+	if _, ok := s.products[id]; ok {
+		return true
+	}
+	for _, p := range s.prices {
+		if p["product"] == id {
+			return true
+		}
+	}
+	return false
+}
+
+// createPrice makes a price. As in Stripe, a lookup key another price has
+// is refused unless transfer_lookup_key=true, which moves it to this price
+// (the old price stays active, without a lookup key).
+func (s *Server) createPrice(w http.ResponseWriter, r *http.Request) {
+	f := r.Form
+	if !required(w, f, "product", "currency", "unit_amount") {
+		return
+	}
+	product := f.Get("product")
+	if !s.knownProduct(product) {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such product: '"+product+"'")
+		return
+	}
+	amount, err := strconv.ParseInt(f.Get("unit_amount"), 10, 64)
+	if err != nil || amount <= 0 {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid_integer", "Invalid unit_amount.")
+		return
+	}
+	var recurring any
+	switch iv := f.Get("recurring[interval]"); iv {
+	case "":
+	case "day", "week", "month", "year":
+		recurring = map[string]any{"interval": iv, "interval_count": 1}
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid recurring[interval].")
+		return
+	}
+	var lookup any
+	if k := f.Get("lookup_key"); k != "" {
+		lookup = k
+		var holder map[string]any
+		for _, id := range s.priceOrder {
+			if s.prices[id]["lookup_key"] == k {
+				holder = s.prices[id]
+			}
+		}
+		if holder != nil {
+			if f.Get("transfer_lookup_key") != "true" {
+				writeErr(w, http.StatusBadRequest, "invalid_request_error", "lookup_key_exists",
+					fmt.Sprintf("A price (`%s`) already uses that lookup key.", holder["id"]))
+				return
+			}
+			holder["lookup_key"] = nil
+		}
+	}
+	id := s.newID("price")
+	p := map[string]any{
+		"id": id, "object": "price", "active": true, "currency": f.Get("currency"),
+		"unit_amount": amount, "lookup_key": lookup, "product": product, "recurring": recurring,
+	}
+	s.prices[id] = p
+	s.priceOrder = append(s.priceOrder, id)
+	writeJSON(w, p)
+}
+
+func (s *Server) addWebhook(url, apiVersion string, events []string) string {
+	id := s.newID("we")
+	var version any
+	if apiVersion != "" {
+		version = apiVersion
+	}
+	s.webhooks[id] = map[string]any{
+		"id": id, "object": "webhook_endpoint", "url": url, "api_version": version,
+		"status": "enabled", "enabled_events": append([]string(nil), events...),
+		"livemode": false, "created": s.now().Unix(),
+	}
+	s.webhookOrder = append(s.webhookOrder, id)
+	return id
+}
+
+// listWebhooks lists endpoints, oldest first, without their secrets, as
+// Stripe never shows a secret after the endpoint is made.
+func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
+	data := []map[string]any{}
+	for _, id := range s.webhookOrder {
+		data = append(data, s.webhooks[id])
+	}
+	writeJSON(w, map[string]any{"object": "list", "url": "/v1/webhook_endpoints", "has_more": false, "data": data})
+}
+
+// createWebhook makes an endpoint and answers with its signing secret,
+// the only time the secret is shown.
+func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
+	if !required(w, r.Form, "url") {
+		return
+	}
+	events := r.Form["enabled_events[]"]
+	if len(events) == 0 {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: enabled_events.")
+		return
+	}
+	id := s.addWebhook(r.Form.Get("url"), r.Form.Get("api_version"), events)
+	out := map[string]any{}
+	for k, v := range s.webhooks[id] {
+		out[k] = v
+	}
+	out["secret"] = fmt.Sprintf("whsec_fake%d", s.seq)
+	writeJSON(w, out)
 }

@@ -230,6 +230,9 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
 	if len(args) > 0 && args[0] == "import" {
 		return runConsoleImport(ctx, args[1:], io)
 	}
+	if len(args) > 0 && args[0] == "billing-setup" {
+		return runConsoleBillingSetup(ctx, args[1:], io)
+	}
 	logger, shutdown := obs.Setup(obs.OptionsFromEnv("console", Version, io.Stderr))
 	defer shutdown()
 	fs := newFlagSet("console", io)
@@ -239,6 +242,7 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
        hatchyard console client add|secret|disable|enable|list ...
        hatchyard console stats
        hatchyard console import [--dry-run] [--no-mail] FILE.csv
+       hatchyard console billing-setup [--live]
 
 Runs the hosted web console. "console oidc rotate --now" replaces the key the
 console signs app sign-ins with, at once (see "hatchyard console oidc").
@@ -247,6 +251,8 @@ as Hatch, and makes their secrets (see "hatchyard console client").
 "console stats" prints counts about the console's database, with no names.
 "console import" moves companies and their people from another app, such as
 Hatch, into the console as teams and accounts (see "hatchyard console import").
+"console billing-setup" puts the plans and the webhook into Stripe before
+billing is turned on (see "hatchyard console billing-setup -h").
 The console is configured by environment variables:
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address (required)
   HATCHYARD_CONSOLE_LISTEN             address to listen on (default :8080; PORT wins)

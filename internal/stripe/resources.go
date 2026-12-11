@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -505,4 +506,181 @@ func setMetadata(params map[string]any, k string, m map[string]string) {
 	if len(m) > 0 {
 		params[k] = m
 	}
+}
+
+// Product holds the product fields billing-setup reads.
+type Product struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Active bool   `json:"active"`
+}
+
+// ProductParams creates a product.
+type ProductParams struct {
+	Name     string
+	Metadata map[string]string
+}
+
+// CreateProduct creates a product, such as a hosting plan.
+func (c *Client) CreateProduct(ctx context.Context, p ProductParams, idemKey string) (*Product, error) {
+	if p.Name == "" {
+		return nil, errors.New("stripe: a product needs a name")
+	}
+	if err := checkMetadata(p.Metadata); err != nil {
+		return nil, err
+	}
+	params := map[string]any{"name": p.Name}
+	setMetadata(params, "metadata", p.Metadata)
+	var out Product
+	if err := c.call(ctx, http.MethodPost, "/v1/products", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PriceParams creates a price. Interval "month" or "year" makes it
+// recurring; "" makes it one-off. TransferLookupKey moves LookupKey from the
+// price that has it now to this one, which is how a plan's amount changes:
+// prices cannot be edited, and checkout finds the price by its lookup key.
+type PriceParams struct {
+	Product           string
+	Currency          string
+	UnitAmount        int64 // in the smallest unit, e.g. cents
+	Interval          string
+	LookupKey         string
+	TransferLookupKey bool
+}
+
+// CreatePrice creates a price.
+func (c *Client) CreatePrice(ctx context.Context, p PriceParams, idemKey string) (*Price, error) {
+	if p.Product == "" || p.Currency == "" || p.UnitAmount <= 0 {
+		return nil, errors.New("stripe: a price needs a product, a currency and a positive amount")
+	}
+	if p.Interval != "" && p.Interval != "month" && p.Interval != "year" {
+		return nil, errors.New(`stripe: a price's interval must be "month", "year" or empty`)
+	}
+	if p.TransferLookupKey && p.LookupKey == "" {
+		return nil, errors.New("stripe: transferring a lookup key needs the lookup key")
+	}
+	params := map[string]any{"product": p.Product, "currency": p.Currency, "unit_amount": p.UnitAmount}
+	if p.Interval != "" {
+		params["recurring"] = map[string]any{"interval": p.Interval}
+	}
+	setString(params, "lookup_key", p.LookupKey)
+	if p.TransferLookupKey {
+		params["transfer_lookup_key"] = true
+	}
+	var out Price
+	if err := c.call(ctx, http.MethodPost, "/v1/prices", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// WebhookEndpoint is a webhook endpoint. Secret, the signing secret, is
+// only filled in by CreateWebhookEndpoint: Stripe shows it once, when the
+// endpoint is made. Printing or logging an endpoint never shows it; read it
+// with SigningSecret.
+type WebhookEndpoint struct {
+	ID            string
+	URL           string
+	APIVersion    string // "" when the endpoint uses the account's default version
+	Status        string // enabled or disabled
+	EnabledEvents []string
+	Secret        secret
+}
+
+// UnmarshalJSON reads Stripe's webhook_endpoint object.
+func (e *WebhookEndpoint) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		ID            string   `json:"id"`
+		URL           string   `json:"url"`
+		APIVersion    *string  `json:"api_version"`
+		Status        string   `json:"status"`
+		EnabledEvents []string `json:"enabled_events"`
+		Secret        string   `json:"secret"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*e = WebhookEndpoint{ID: raw.ID, URL: raw.URL, Status: raw.Status, EnabledEvents: raw.EnabledEvents}
+	if raw.APIVersion != nil {
+		e.APIVersion = *raw.APIVersion
+	}
+	if raw.Secret != "" {
+		e.Secret = newSecret(raw.Secret)
+	}
+	return nil
+}
+
+// SigningSecret is the endpoint's signing secret (whsec_), or "" when
+// Stripe did not send it (any read after the endpoint was made).
+func (e *WebhookEndpoint) SigningSecret() string {
+	if e == nil {
+		return ""
+	}
+	return e.Secret.reveal()
+}
+
+// String describes the endpoint without its secret.
+func (e WebhookEndpoint) String() string {
+	return fmt.Sprintf("stripe.WebhookEndpoint{id: %s, url: %s, api_version: %s, status: %s, events: %d, secret: [redacted]}",
+		e.ID, e.URL, e.APIVersion, e.Status, len(e.EnabledEvents))
+}
+
+// GoString is String, so %#v does not show the secret either.
+func (e WebhookEndpoint) GoString() string { return e.String() }
+
+// LogValue logs the endpoint without its secret.
+func (e WebhookEndpoint) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("id", e.ID), slog.String("url", e.URL),
+		slog.String("api_version", e.APIVersion), slog.String("status", e.Status),
+		slog.Int("events", len(e.EnabledEvents)), slog.String("secret", "[redacted]"))
+}
+
+// maxWebhookPages bounds ListWebhookEndpoints: Stripe allows 16 endpoints
+// per account, so one page of 100 is already plenty.
+const maxWebhookPages = 10
+
+// ListWebhookEndpoints lists the account's webhook endpoints, without their
+// secrets.
+func (c *Client) ListWebhookEndpoints(ctx context.Context) ([]WebhookEndpoint, error) {
+	var all []WebhookEndpoint
+	after := ""
+	for range maxWebhookPages {
+		params := map[string]any{"limit": 100}
+		setString(params, "starting_after", after)
+		var out struct {
+			Data    []WebhookEndpoint `json:"data"`
+			HasMore bool              `json:"has_more"`
+		}
+		if err := c.call(ctx, http.MethodGet, "/v1/webhook_endpoints", params, "", &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Data...)
+		if !out.HasMore || len(out.Data) == 0 {
+			return all, nil
+		}
+		after = out.Data[len(out.Data)-1].ID
+	}
+	return nil, fmt.Errorf("stripe: more than %d pages of webhook endpoints", maxWebhookPages)
+}
+
+// CreateWebhookEndpoint creates a webhook endpoint for events, pinned to
+// APIVersion so its events have the shapes this package reads. The answer
+// holds the signing secret (SigningSecret), which Stripe never shows again.
+func (c *Client) CreateWebhookEndpoint(ctx context.Context, endpointURL string, events []string, idemKey string) (*WebhookEndpoint, error) {
+	if endpointURL == "" || len(events) == 0 {
+		return nil, errors.New("stripe: a webhook endpoint needs a URL and at least one event")
+	}
+	params := map[string]any{
+		"url":            endpointURL,
+		"enabled_events": events,
+		"api_version":    APIVersion,
+	}
+	var out WebhookEndpoint
+	if err := c.call(ctx, http.MethodPost, "/v1/webhook_endpoints", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

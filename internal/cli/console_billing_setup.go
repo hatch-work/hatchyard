@@ -1,0 +1,244 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/hatch-work/hatchyard/internal/console"
+	"github.com/hatch-work/hatchyard/internal/stripe"
+)
+
+const consoleBillingSetupUsage = `Usage: hatchyard console billing-setup [--live]
+
+Puts the console's plans and its webhook into Stripe, so billing can run.
+Run it once before turning billing on, and again after a plan's price
+changes. Running it again creates nothing new.
+
+For each plan, monthly and yearly, it keeps the Stripe price that already
+has the plan's lookup key and the right amount. It creates the price when
+there is none, and when the amount changed it creates a new price and moves
+the lookup key to it. Customers already paying stay on their old price.
+
+It creates the webhook endpoint at <public URL>/api/stripe/webhook when
+there is none, and writes its signing secret to the webhook secret file.
+The secret is never printed.
+
+It runs in Stripe's test mode: a live key is refused unless --live is given.
+
+It reads:
+  HATCHYARD_CONSOLE_STRIPE_KEY_FILE    a file holding the Stripe secret key
+  HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address
+  HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
+                                       where the webhook signing secret is written, if that file
+                                       does not exist yet
+`
+
+// billingSetupStripeBase overrides Stripe's address. Tests point it at
+// stripetest; "" is Stripe itself.
+var billingSetupStripeBase = ""
+
+// runConsoleBillingSetup is `hatchyard console billing-setup`. It never
+// prints the Stripe key or the webhook signing secret.
+func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
+	fs := newFlagSet("console billing-setup", io)
+	fs.Usage = func() { fmt.Fprint(io.Stderr, consoleBillingSetupUsage) }
+	live := fs.Bool("live", false, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		return fail(io, errors.New("console billing-setup takes only --live (see hatchyard console billing-setup -h)"))
+	}
+	keyFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE")
+	if keyFile == "" {
+		return fail(io, errors.New("set HATCHYARD_CONSOLE_STRIPE_KEY_FILE to a file holding the Stripe secret key"))
+	}
+	publicURL := os.Getenv("HATCHYARD_CONSOLE_PUBLIC_URL")
+	if publicURL == "" {
+		return fail(io, errors.New("set HATCHYARD_CONSOLE_PUBLIC_URL to the console's https address, such as https://console.example.com; the webhook endpoint is made under it"))
+	}
+	if err := console.CheckPublicURL(publicURL); err != nil {
+		return fail(io, err)
+	}
+	secretFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE")
+	if secretFile == "" {
+		return fail(io, errors.New("set HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE to the file the console reads the webhook signing secret from; billing-setup writes it there"))
+	}
+	client, err := stripe.New(stripe.Config{KeyFile: keyFile, BaseURL: billingSetupStripeBase})
+	if err != nil {
+		return fail(io, err)
+	}
+	if client.Live() && !*live {
+		return fail(io, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE holds a live Stripe key, but billing-setup runs in test mode by default. Use a test key (sk_test_), or add --live to set up real payments. Nothing was changed in Stripe."))
+	}
+	mode := "test mode"
+	if client.Live() {
+		mode = "live mode"
+	}
+	fmt.Fprintf(io.Stdout, "Setting up billing in Stripe (%s).\n", mode)
+
+	// Read the webhook endpoint first, so a refusal changes nothing.
+	hookURL := strings.TrimRight(publicURL, "/") + console.StripeWebhookPath
+	endpoints, err := client.ListWebhookEndpoints(ctx)
+	if err != nil {
+		return fail(io, fmt.Errorf("the webhook endpoints could not be read from Stripe: %w", err))
+	}
+	var existing *stripe.WebhookEndpoint
+	for i := range endpoints {
+		if endpoints[i].URL == hookURL {
+			existing = &endpoints[i]
+			break
+		}
+	}
+	if existing != nil && existing.APIVersion != stripe.APIVersion {
+		version := existing.APIVersion
+		if version == "" {
+			version = "your account's default"
+		}
+		return fail(io, fmt.Errorf("The webhook endpoint uses API version %s; this console needs %s. Delete that endpoint in Stripe, then run billing-setup again.", version, stripe.APIVersion))
+	}
+
+	if err := setUpPrices(ctx, client, io); err != nil {
+		return fail(io, err)
+	}
+
+	events := console.StripeWebhookEvents()
+	if existing != nil {
+		fmt.Fprintf(io.Stdout, "Webhook endpoint %s: kept.\n", hookURL)
+		var absent []string
+		for _, e := range events {
+			if !slices.Contains(existing.EnabledEvents, e) && !slices.Contains(existing.EnabledEvents, "*") {
+				absent = append(absent, e)
+			}
+		}
+		if len(absent) > 0 {
+			fmt.Fprintf(io.Stdout, "It does not send %s. Add them to the endpoint in the Stripe dashboard.\n", strings.Join(absent, ", "))
+		}
+		if existing.Status != "" && existing.Status != "enabled" {
+			fmt.Fprintf(io.Stdout, "It is %s in Stripe. Turn it on in the Stripe dashboard, or Stripe sends the console nothing.\n", existing.Status)
+		}
+	} else {
+		ep, err := client.CreateWebhookEndpoint(ctx, hookURL, events, "webhook:"+hookURL)
+		if err != nil {
+			return fail(io, fmt.Errorf("the webhook endpoint could not be made in Stripe: %w", err))
+		}
+		fmt.Fprintf(io.Stdout, "Webhook endpoint %s: created.\n", hookURL)
+		switch err := writeNewSecretFile(secretFile, ep.SigningSecret()); {
+		case errors.Is(err, os.ErrExist):
+			fmt.Fprintln(io.Stdout, "The webhook secret file already exists; it was kept. Put the new endpoint's secret in it from the Stripe dashboard.")
+		case err != nil:
+			return fail(io, fmt.Errorf("the webhook signing secret could not be written to %s (%v). Copy the new endpoint's secret into that file from the Stripe dashboard.", secretFile, err))
+		default:
+			fmt.Fprintf(io.Stdout, "Its signing secret was written to %s.\n", secretFile)
+		}
+	}
+	fmt.Fprintln(io.Stdout, `One setting must be made by hand, as Stripe's API cannot set it: in the Stripe dashboard, under Billing, Revenue recovery, Retries, set what happens after all retries fail to "mark the subscription as unpaid".`)
+	return 0
+}
+
+// setUpPrices makes Stripe hold every price of the catalogue under its
+// lookup key, and prints what it did with each.
+func setUpPrices(ctx context.Context, c *stripe.Client, io IO) error {
+	prices := console.StripePrices()
+	found := make([]*stripe.Price, len(prices))
+	// The product of each plan: the one its prices already name, if any.
+	products := map[string]string{}
+	for i, p := range prices {
+		pr, err := c.PriceByLookupKey(ctx, p.LookupKey)
+		switch {
+		case errors.Is(err, stripe.ErrPriceNotFound):
+		case err != nil:
+			return fmt.Errorf("the price %s could not be read from Stripe: %w", p.LookupKey, err)
+		default:
+			found[i] = pr
+			if products[p.PlanID] == "" && pr.Product != "" {
+				products[p.PlanID] = string(pr.Product)
+			}
+		}
+	}
+	tw := tabwriter.NewWriter(io.Stdout, 0, 4, 2, ' ', 0)
+	defer tw.Flush()
+	for i, p := range prices {
+		pr := found[i]
+		if pr != nil && samePrice(pr, p) {
+			fmt.Fprintf(tw, "%s\t%s\t%s\tkept\n", p.LookupKey, p.PlanName, dollars(p.Cents, p.Interval))
+			continue
+		}
+		if products[p.PlanID] == "" {
+			prod, err := c.CreateProduct(ctx, stripe.ProductParams{Name: p.PlanName, Metadata: map[string]string{"hatchyard_plan": p.PlanID}}, "product:"+p.PlanID)
+			if err != nil {
+				return fmt.Errorf("the product for the %s plan could not be made in Stripe: %w", p.PlanName, err)
+			}
+			products[p.PlanID] = prod.ID
+		}
+		_, err := c.CreatePrice(ctx, stripe.PriceParams{
+			Product: products[p.PlanID], Currency: "usd", UnitAmount: p.Cents, Interval: p.Interval,
+			LookupKey: p.LookupKey, TransferLookupKey: pr != nil,
+		}, fmt.Sprintf("price:%s:%d", p.LookupKey, p.Cents))
+		if err != nil {
+			return fmt.Errorf("the price %s could not be made in Stripe: %w", p.LookupKey, err)
+		}
+		if pr == nil {
+			fmt.Fprintf(tw, "%s\t%s\t%s\tcreated\n", p.LookupKey, p.PlanName, dollars(p.Cents, p.Interval))
+		} else {
+			fmt.Fprintf(tw, "%s\t%s\t%s\tmoved from %s\n", p.LookupKey, p.PlanName, dollars(p.Cents, p.Interval), stripePriceWords(pr))
+		}
+	}
+	return nil
+}
+
+// samePrice reports whether Stripe's price is the catalogue's: the same
+// amount, in US dollars, billed every month or every year.
+func samePrice(pr *stripe.Price, p console.StripePrice) bool {
+	return pr.UnitAmount != nil && *pr.UnitAmount == p.Cents && pr.Currency == "usd" &&
+		pr.Recurring != nil && pr.Recurring.Interval == p.Interval && pr.Recurring.IntervalCount <= 1
+}
+
+// dollars is an amount in cents with its interval, such as "$19.00 a month".
+func dollars(cents int64, interval string) string {
+	return fmt.Sprintf("$%d.%02d a %s", cents/100, cents%100, interval)
+}
+
+// stripePriceWords describes a price billing-setup replaces.
+func stripePriceWords(pr *stripe.Price) string {
+	amount := "no amount"
+	if pr.UnitAmount != nil {
+		amount = fmt.Sprintf("%d.%02d %s", *pr.UnitAmount/100, *pr.UnitAmount%100, strings.ToUpper(pr.Currency))
+	}
+	interval := "one-off"
+	if pr.Recurring != nil {
+		interval = "a " + pr.Recurring.Interval
+		if pr.Recurring.IntervalCount > 1 {
+			interval = fmt.Sprintf("every %d %ss", pr.Recurring.IntervalCount, pr.Recurring.Interval)
+		}
+	}
+	return amount + " " + interval
+}
+
+// writeNewSecretFile writes secret to path, readable by its owner only. It
+// never replaces a file: when path exists it returns an error that is
+// os.ErrExist.
+func writeNewSecretFile(path, secret string) error {
+	if secret == "" {
+		return errors.New("Stripe sent no signing secret")
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(secret + "\n"); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
+}

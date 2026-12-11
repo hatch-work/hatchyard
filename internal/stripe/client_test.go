@@ -122,6 +122,18 @@ func posts(c *stripe.Client) map[string]func(ctx context.Context, key string) er
 			_, err := c.CreateRefund(ctx, stripe.RefundParams{PaymentIntent: "pi_test123", Full: true}, k)
 			return err
 		},
+		"CreateProduct": func(ctx context.Context, k string) error {
+			_, err := c.CreateProduct(ctx, stripe.ProductParams{Name: "Standard"}, k)
+			return err
+		},
+		"CreatePrice": func(ctx context.Context, k string) error {
+			_, err := c.CreatePrice(ctx, stripe.PriceParams{Product: "prod_test123", Currency: "usd", UnitAmount: 1900, Interval: "month"}, k)
+			return err
+		},
+		"CreateWebhookEndpoint": func(ctx context.Context, k string) error {
+			_, err := c.CreateWebhookEndpoint(ctx, "https://console.example.com/api/stripe/webhook", []string{"invoice.paid"}, k)
+			return err
+		},
 	}
 }
 
