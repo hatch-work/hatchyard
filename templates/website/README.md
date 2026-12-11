@@ -4,8 +4,9 @@ A one-page website that is yours to change, by hand or by asking your AI.
 
 What you get:
 
-- the code in your Gitea, repository `yard/site` (the starter: `index.html`
-  and a `Dockerfile` on a Chainguard nginx base that scans clean);
+- the code in your Gitea, repository `yard/site` (the starter: `index.html`,
+  its tab icon `favicon.svg`, and a `Dockerfile` on a Chainguard nginx base
+  that scans clean);
 - a build and scan in Jenkins for every change;
 - blue/green releases with ArgoCD and Argo Rollouts: the new version starts
   next to the old one and takes over only when it answers;

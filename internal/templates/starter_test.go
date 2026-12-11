@@ -1,6 +1,11 @@
 package templates_test
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -41,5 +46,47 @@ func TestStarterFiles(t *testing.T) {
 	big := fstest.MapFS{"site/starter/big.bin": {Data: make([]byte, templates.MaxStarterBytes+1)}}
 	if _, err := templates.StarterFiles(big, "site", &templates.RepoStep{Starter: "starter"}); err == nil {
 		t.Fatal("a starter over the cap was taken")
+	}
+}
+
+// remoteTag is a <script> or <link> tag whose src or href holds "://" or
+// starts with "//": what semgrep's html.security.audit.missing-integrity
+// reports when the tag has no integrity attribute. It reads the address
+// loosely, as the rule does, so a data: URI with an SVG namespace in it
+// counts too.
+var remoteTag = regexp.MustCompile(`(?is)<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["']?(?:[^"'>]*://|//)[^>]*>`)
+
+// Every build scans the code with semgrep; a starter that ships a finding
+// turns every new project's first commit into a warning. No shipped
+// starter page may load anything by a full address without integrity.
+func TestShippedStartersHaveNoMissingIntegrityFinding(t *testing.T) {
+	starters, err := filepath.Glob("../../templates/*/starter")
+	if err != nil || len(starters) == 0 {
+		t.Fatalf("no starters found: %v", err)
+	}
+	pages := 0
+	for _, dir := range starters {
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(p), ".html") {
+				return err
+			}
+			pages++
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, tag := range remoteTag.FindAllString(string(data), -1) {
+				if !strings.Contains(strings.ToLower(tag), "integrity=") {
+					t.Errorf("%s: %.80s... loads by a full address without integrity; semgrep reports it (ship the file in the starter and link it by a relative path)", p, tag)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pages == 0 {
+		t.Fatal("no starter page was checked")
 	}
 }
