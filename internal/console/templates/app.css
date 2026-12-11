@@ -1547,7 +1547,7 @@ div.stack-item { color: var(--foreground); }
    turns on a 7.5 s loop, 2.5 s each: each drops from the assistant into the gateway,
    runs out along one wire and comes back ok. */
 .site-ai { --site-ai-loop: 7.5s; grid-column: 1 / -1; justify-self: center; width: 100%; max-width: 56rem; margin: 1rem 0 0; padding: 1.5rem; }
-.site-ai-canvas { display: grid; grid-template-columns: 15rem 5rem minmax(0, 1fr); height: 22rem; }
+.site-ai-canvas { display: grid; grid-template-columns: 17.5rem 5rem minmax(0, 1fr); height: 22rem; }
 .site-ai-left { display: grid; grid-template-rows: 1fr auto 1fr; }
 .site-ai-top { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
 .site-ai-you {
