@@ -1,20 +1,22 @@
 package console
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 )
 
 // The public homepage's title and description, also its Open Graph ones.
 const (
-	landingTitle       = "Your whole stack, on a server you own"
-	landingDescription = "Hatchyard sets up a whole project on your own server: code, scanned builds, blue/green deploys, your domain and one door for your AI. Open source."
+	landingTitle       = "Your apps and sites, run by your AI"
+	landingDescription = "Hatchyard hosts apps, sites and building blocks on a shared server or your own. Your AI runs them through MCP tool calls, with Git builds, security scans and blue/green deploys. Open source."
 )
 
 // homeView is what the homepage draws from the product itself: the tool
-// names in the "One door for your AI" picture come from the bundle
+// names in the MCP gateway picture come from the bundle
 // manifests the console ships, so they are always tools the gateway offers.
 type homeView struct {
 	// AINodes are the platform tools wired to the gateway, in order. The
@@ -26,6 +28,39 @@ type homeView struct {
 	// Templates are the shipped stack templates, linked to their public
 	// marketplace pages, so the homepage names what really ships.
 	Templates []homeLink
+	// Plans are the hosting plans, read from the billing catalogue, so the
+	// prices on the homepage are the prices Checkout charges.
+	Plans []homePlan
+}
+
+// homePlan is one plan card on the homepage: its name, who it is for, its
+// prices as words ("$19") and the catalogue's lines. Never a size.
+type homePlan struct {
+	Name, For, Month, Year string
+	Lines                  []string
+}
+
+// planFor says, in one line, who each plan is for.
+var planFor = map[string]string{
+	"standard": "Apps from the marketplace, on a shared server.",
+	"plus":     "Your own code too: built, scanned and deployed.",
+}
+
+// homePlans lists the billing catalogue in its own order.
+func homePlans() []homePlan {
+	out := make([]homePlan, 0, len(billingPlans))
+	for _, p := range billingPlans {
+		out = append(out, homePlan{Name: p.Name, For: planFor[p.ID], Month: dollars(p.MonthCents), Year: dollars(p.YearCents), Lines: p.Lines})
+	}
+	return out
+}
+
+// dollars is a whole-dollar price such as "$19", or "$19.50" with cents.
+func dollars(cents int64) string {
+	if cents%100 == 0 {
+		return "$" + strconv.FormatInt(cents/100, 10)
+	}
+	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
 }
 
 // homeLink is a title linked to a page.
@@ -151,5 +186,5 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, http.StatusOK, "landing", page{Title: landingTitle, Landing: true, Description: landingDescription,
-		Home: &homeView{AINodes: s.homeAINodes(), Wave: heroWave, Templates: s.homeTemplates()}})
+		Home: &homeView{AINodes: s.homeAINodes(), Wave: heroWave, Templates: s.homeTemplates(), Plans: homePlans()}})
 }
