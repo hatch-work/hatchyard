@@ -54,6 +54,33 @@ sleep 0.5
 wait $srv
 grep -q '"state": *"warning"' "$tmp/status.json" || { echo "policy_test: state should be warning under policy none"; cat "$tmp/status.json"; exit 1; }
 
+# plan: a repository with one image posts no per-component status (the plan's
+# first field is empty), so nothing waits forever next to hatchyard/build;
+# a repository with components posts one pending status per component.
+plan_run() { # <pipeline.yaml text or -> <log.jsonl>
+  rm -rf "$tmp/plan" && mkdir -p "$tmp/plan/src/.hatchyard" && : > "$tmp/plan/src/Dockerfile"
+  mkdir -p "$tmp/plan/src/web" "$tmp/plan/src/api" && : > "$tmp/plan/src/web/Dockerfile" && : > "$tmp/plan/src/api/Dockerfile"
+  [ "$1" = - ] || printf '%s\n' "$1" > "$tmp/plan/src/.hatchyard/pipeline.yaml"
+  port=$(( 20000 + RANDOM % 20000 ))
+  python3 -I "$here/../build/testdata/fake_server.py" "$port" "$2" &
+  local fake=$!
+  sleep 0.5
+  ( cd "$tmp/plan" && env REPO_FULL_NAME=acme/site SHA="$sha" REF=refs/heads/main GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=tok \
+      AUDIT="$here" BUILD="$here/../build" PY=python3 bash "$here/audit.sh" plan > "$tmp/plan.log" 2>&1 ) || { echo "policy_test: plan failed"; cat "$tmp/plan.log"; kill $fake; exit 1; }
+  curl -fsS -o /dev/null -X POST "http://127.0.0.1:$port/__stop" 2>/dev/null || true
+  wait $fake 2>/dev/null
+  touch "$2"
+}
+plan_run - "$tmp/plan-single.jsonl"
+grep -q 'hatchyard/build' "$tmp/plan-single.jsonl" && { echo "policy_test: a single-image plan posted a build status"; cat "$tmp/plan-single.jsonl"; exit 1; }
+grep -q '1 build(s) follow' "$tmp/plan.log" || { echo "policy_test: single plan"; cat "$tmp/plan.log"; exit 1; }
+plan_run $'components:\n  - name: web\n    context: web\n    dockerfile: web/Dockerfile\n  - name: api\n    context: api\n    dockerfile: api/Dockerfile' "$tmp/plan-multi.jsonl"
+for ctx in hatchyard/build-web hatchyard/build-api; do
+  grep -q "\"context\": \"$ctx\"" "$tmp/plan-multi.jsonl" || { echo "policy_test: no pending $ctx"; cat "$tmp/plan-multi.jsonl"; exit 1; }
+done
+grep -q 'Building 2 components' "$tmp/plan-multi.jsonl" || { echo "policy_test: no component summary"; cat "$tmp/plan-multi.jsonl"; exit 1; }
+grep -q 'build-Dockerfile' "$tmp/plan-multi.jsonl" && { echo "policy_test: a Dockerfile was taken for a component"; exit 1; }
+
 # The scripts parse.
 for f in "$here"/*.sh; do bash -n "$f" || { echo "policy_test: $f does not parse"; exit 1; }; done
 rm -rf "$tmp"

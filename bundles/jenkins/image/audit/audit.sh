@@ -144,8 +144,12 @@ plan() {
   if [ -n "${GITEA_TOKEN:-}" ]; then
     # With components, each one's own status starts pending, so the summary
     # (hatchyard/build) cannot turn green before they have all built.
-    local multi=no
-    while IFS=$'\t' read -r comp _; do
+    # The component is everything before the first tab. Not "IFS=$'\t' read":
+    # tab is whitespace to read, so it would drop a single build's empty first
+    # field and take the Dockerfile for a component name.
+    local multi=no line
+    while IFS= read -r line; do
+      comp=${line%%$'\t'*}
       [ -n "$comp" ] || continue
       multi=yes
       STATUS_CONTEXT="hatchyard/build-$comp" status pending "Waiting to build $comp" > /dev/null || true
