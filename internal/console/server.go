@@ -382,6 +382,9 @@ type Server struct {
 	// password limits and background sends (reset.go).
 	mail   mail.Sender
 	resets *passwordResets
+	// afterOutboxRead, when set (tests only), runs in SweepMail between
+	// reading the due emails and claiming them.
+	afterOutboxRead func()
 }
 
 // New checks the configuration and builds the server.

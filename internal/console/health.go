@@ -176,7 +176,7 @@ var problemLabels = map[string]string{
 	problemHoldIncomplete:    "Held workspace not fully stopped",
 	problemDeleteBlocked:     "Data deletion held back",
 	problemMailOff:           "Email waiting: mail is not set up",
-	problemMailStuck:         "Email keeps failing to send",
+	problemMailStuck:         "Some emails could not be sent",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this

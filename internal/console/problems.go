@@ -62,6 +62,13 @@ WHERE console_problems.cleared_at IS NOT NULL`, key, kind, team, detail, ts(at))
 	return err
 }
 
+// SetProblemDetail changes the open problem key's detail; a cleared or
+// unknown key is left as it is.
+func (s *Store) SetProblemDetail(key, detail string) error {
+	_, err := s.db.Exec(`UPDATE console_problems SET detail = ? WHERE key = ? AND cleared_at IS NULL`, detail, key)
+	return err
+}
+
 // ClearProblem clears the problem key at at, if it is open.
 func (s *Store) ClearProblem(key string, at time.Time) error {
 	_, err := s.db.Exec(`UPDATE console_problems SET cleared_at = ? WHERE key = ? AND cleared_at IS NULL`, ts(at), key)

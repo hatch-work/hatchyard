@@ -4,16 +4,24 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/mail"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // The email outbox (mail_outbox). Console code queues an email under a key
 // with enqueueMail; SweepMail sends what is due and retries failures with
-// back-off. The unique key means the same email is queued, and sent, once,
-// however often it is asked for. Bodies, links and addresses are never
-// logged.
+// back-off. The unique key means the same email is queued once, however
+// often it is asked for, and a sweep claims a row before sending it, so two
+// sweeps never send it twice. Delivery is at least once: a crash, or a
+// database that refuses the "sent" mark, between the mail server taking the
+// email and the mark can send it again after the back-off. An email that
+// failed mailGiveUpAttempts times is given up (its attempts stay at that
+// count with sent_at NULL) and never tried again; problemMailStuck counts
+// those for 7 days. Bodies, links and addresses are never logged.
 
 const (
 	// mailSweepBatch is the most emails one sweep sends.
@@ -22,22 +30,28 @@ const (
 	// failure doubles it, up to mailRetryMost.
 	mailRetryFirst = 5 * time.Minute
 	mailRetryMost  = 6 * time.Hour
-	// mailStuckAttempts is how many failed sends of one email open
-	// problemMailStuck.
-	mailStuckAttempts = 8
-	// mailOffAfter is how long an email may wait while mail is not set up
-	// before problemMailOff opens.
-	mailOffAfter = time.Hour
+	// mailGiveUpAttempts is how many failed tries give an email up.
+	mailGiveUpAttempts = 12
+	// mailStuckFor is how long after the last give-up problemMailStuck
+	// stays open.
+	mailStuckFor = 7 * 24 * time.Hour
 )
 
-// The keys and words of the outbox's own console problems. The words name
-// no count: an open problem keeps the words it opened with.
+// markSentWaits are the pauses between tries of marking a sent email sent.
+var markSentWaits = []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second}
+
+// The keys and words of the outbox's own console problems.
 const (
-	mailOffKey      = "mail_off"
-	mailStuckKey    = "mail_stuck"
-	mailOffDetail   = "Emails have waited more than an hour because mail is not set up. Set the HATCHYARD_CONSOLE_SMTP_* settings and restart the console; the waiting emails are sent then."
-	mailStuckDetail = "An email has failed to send 8 times. Check the mail server and the HATCHYARD_CONSOLE_SMTP_* settings; the console keeps trying it every 6 hours."
+	mailOffKey    = "mail_off"
+	mailStuckKey  = "mail_stuck"
+	mailOffDetail = "Emails are waiting because mail is not set up. Set the HATCHYARD_CONSOLE_SMTP_* settings and restart the console; the waiting emails are sent then."
 )
+
+// mailStuckDetail is problemMailStuck's words for n emails given up.
+func mailStuckDetail(n int) string {
+	return fmt.Sprintf("%s in the last 7 days: the console tried each %d times and stopped. Check the mail server and the HATCHYARD_CONSOLE_SMTP_* settings.",
+		plural(n, "email was not sent", "emails were not sent"), mailGiveUpAttempts)
+}
 
 // mailRetryAfter is how long after its last try an email that failed
 // attempts times waits: 5 minutes × 2^(attempts−1), at most 6 hours.
@@ -63,7 +77,6 @@ type outboxMail struct {
 	Subject   string
 	Body      string
 	Attempts  int
-	LastTry   *time.Time
 	CreatedAt time.Time
 }
 
@@ -89,10 +102,23 @@ func (s *Store) MailSentAt(key string) (time.Time, bool, error) {
 	return parseTS(sent.String), true, nil
 }
 
-// UnsentMail lists the unsent emails, oldest first.
-func (s *Store) UnsentMail() ([]outboxMail, error) {
-	rows, err := s.db.Query(`SELECT id, key, to_addr, subject, body, attempts, last_try_at, created_at FROM mail_outbox
-WHERE sent_at IS NULL ORDER BY created_at, id`)
+// DueMail lists at most limit unsent emails due a try at now, oldest first:
+// never tried, or tried fewer than mailGiveUpAttempts times and past the
+// back-off of their last try.
+func (s *Store) DueMail(now time.Time, limit int) ([]outboxMail, error) {
+	// The back-off by attempts, as a CASE of cutoffs: stored times compare
+	// as text.
+	var when strings.Builder
+	args := []any{mailGiveUpAttempts}
+	for a := 1; a < mailGiveUpAttempts; a++ {
+		when.WriteString(" WHEN ? THEN ?")
+		args = append(args, a, ts(now.Add(-mailRetryAfter(a))))
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT id, key, to_addr, subject, body, attempts, created_at FROM mail_outbox
+WHERE sent_at IS NULL AND attempts < ?
+  AND (last_try_at IS NULL OR last_try_at <= CASE attempts`+when.String()+` END)
+ORDER BY created_at, id LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -100,16 +126,29 @@ WHERE sent_at IS NULL ORDER BY created_at, id`)
 	var out []outboxMail
 	for rows.Next() {
 		var m outboxMail
-		var last sql.NullString
 		var created string
-		if err := rows.Scan(&m.ID, &m.Key, &m.To, &m.Subject, &m.Body, &m.Attempts, &last, &created); err != nil {
+		if err := rows.Scan(&m.ID, &m.Key, &m.To, &m.Subject, &m.Body, &m.Attempts, &created); err != nil {
 			return nil, err
 		}
-		m.LastTry = timeOrNil(last)
 		m.CreatedAt = parseTS(created)
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// WaitingMail is how many unsent emails are still to be tried.
+func (s *Store) WaitingMail() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM mail_outbox WHERE sent_at IS NULL AND attempts < ?`, mailGiveUpAttempts).Scan(&n)
+	return n, err
+}
+
+// GivenUpMail is how many emails were given up after since.
+func (s *Store) GivenUpMail(since time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM mail_outbox WHERE sent_at IS NULL AND attempts >= ? AND last_try_at > ?`,
+		mailGiveUpAttempts, ts(since)).Scan(&n)
+	return n, err
 }
 
 // ClaimMailTry counts a try of the unsent email id at at, if it has still
@@ -138,85 +177,95 @@ func (s *Server) enqueueMail(key, to, subject, body string) error {
 
 // SweepMail sends the outbox's due emails, oldest first, at most
 // mailSweepBatch, and opens or clears the outbox's problems. Without mail
-// set up it sends nothing, and problemMailOff opens once an email has
-// waited mailOffAfter.
+// set up it sends nothing, and problemMailOff is open while any email waits.
 func (s *Server) SweepMail(ctx context.Context) {
 	now := s.now()
-	unsent, err := s.store.UnsentMail()
-	if err != nil {
-		s.log.ErrorContext(ctx, "mail: the outbox could not be read", "err", err)
-		return
-	}
 	if s.mail == nil {
-		s.noteMailOff(ctx, unsent, now)
+		n, err := s.store.WaitingMail()
+		if err != nil {
+			s.log.ErrorContext(ctx, "mail: the outbox could not be read", "err", err)
+			return
+		}
+		s.setProblem(ctx, mailOffKey, problemMailOff, n > 0, mailOffDetail, now)
 		return
 	}
 	s.setProblem(ctx, mailOffKey, problemMailOff, false, "", now)
 
-	stuck := 0
-	tries := 0
-	for _, m := range unsent {
+	due, err := s.store.DueMail(now, mailSweepBatch)
+	if err != nil {
+		s.log.ErrorContext(ctx, "mail: the outbox could not be read", "err", err)
+		return
+	}
+	if s.afterOutboxRead != nil {
+		s.afterOutboxRead()
+	}
+	for _, m := range due {
 		if ctx.Err() != nil {
 			return
 		}
-		due := m.LastTry == nil || !now.Before(m.LastTry.Add(mailRetryAfter(m.Attempts)))
-		if !due || tries >= mailSweepBatch {
-			if m.Attempts >= mailStuckAttempts {
-				stuck++
-			}
-			continue
-		}
-		tries++
 		won, err := s.store.ClaimMailTry(m.ID, m.Attempts, now)
 		if err != nil {
 			s.log.ErrorContext(ctx, "mail: an email's try could not be recorded, so it was not sent", "mail_key", m.Key, "err", err)
-			if m.Attempts >= mailStuckAttempts {
-				stuck++
-			}
 			continue
 		}
 		if !won {
-			continue
+			continue // another sweep took it
 		}
 		attempts := m.Attempts + 1
 		sctx, cancel := context.WithTimeout(ctx, mail.DefaultTimeout)
 		err = s.mail.Send(sctx, mail.Message{To: m.To, Subject: m.Subject, Text: m.Body})
 		cancel()
 		if err != nil {
-			// The mail package keeps bodies and passwords out of its errors.
-			s.log.WarnContext(ctx, "mail: an email could not be sent; it is tried again later",
-				"mail_key", m.Key, "attempts", attempts, "retry_in", mailRetryAfter(attempts).String(), "err", err)
-			if attempts >= mailStuckAttempts {
-				stuck++
+			// The mail package keeps bodies and passwords out of its errors,
+			// but a refusal can quote the recipient's address.
+			if attempts >= mailGiveUpAttempts {
+				s.log.WarnContext(ctx, "mail: an email could not be sent and is given up",
+					"mail_key", m.Key, "attempts", attempts, "err", obs.HidePII(err.Error()))
+			} else {
+				s.log.WarnContext(ctx, "mail: an email could not be sent; it is tried again later",
+					"mail_key", m.Key, "attempts", attempts, "retry_in", mailRetryAfter(attempts).String(), "err", obs.HidePII(err.Error()))
 			}
 			continue
 		}
-		if err := s.store.MarkMailSent(m.ID, now); err != nil {
-			// It may be sent again after the back-off: better twice than never.
-			s.log.ErrorContext(ctx, "mail: an email was sent but could not be marked sent", "mail_key", m.Key, "err", err)
-		}
+		s.markSent(ctx, m, now)
 	}
-	s.setProblem(ctx, mailStuckKey, problemMailStuck, stuck > 0, mailStuckDetail, now)
+	n, err := s.store.GivenUpMail(now.Add(-mailStuckFor))
+	if err != nil {
+		s.log.ErrorContext(ctx, "mail: the given-up emails could not be counted", "err", err)
+		return
+	}
+	s.setProblem(ctx, mailStuckKey, problemMailStuck, n > 0, mailStuckDetail(n), now)
 }
 
-// noteMailOff opens problemMailOff when an unsent email has waited
-// mailOffAfter with mail not set up, and clears it otherwise.
-func (s *Server) noteMailOff(ctx context.Context, unsent []outboxMail, now time.Time) {
-	waiting := 0
-	for _, m := range unsent {
-		if now.Sub(m.CreatedAt) >= mailOffAfter {
-			waiting++
+// markSent marks the sent email m sent, trying again after each of
+// markSentWaits. When every try fails the email is sent again after its
+// back-off: at least once.
+func (s *Server) markSent(ctx context.Context, m outboxMail, now time.Time) {
+	err := s.store.MarkMailSent(m.ID, now)
+retry:
+	for i := 0; err != nil && i < len(markSentWaits); i++ {
+		select {
+		case <-ctx.Done():
+			break retry
+		case <-time.After(markSentWaits[i]):
+			err = s.store.MarkMailSent(m.ID, now)
 		}
 	}
-	s.setProblem(ctx, mailOffKey, problemMailOff, waiting > 0, mailOffDetail, now)
+	if err != nil {
+		s.log.ErrorContext(ctx, "mail: an email was sent but could not be marked sent; it may be sent again", "mail_key", m.Key, "err", err)
+	}
 }
 
 // setProblem opens the console problem key (with kind and detail) when open
-// is true, and clears it otherwise.
+// is true, and clears it otherwise. An open problem's detail is brought up
+// to date.
 func (s *Server) setProblem(ctx context.Context, key, kind string, open bool, detail string, now time.Time) {
 	var err error
 	if open {
 		err = s.store.OpenProblem(key, kind, 0, detail, now)
+		if err == nil {
+			err = s.store.SetProblemDetail(key, detail)
+		}
 	} else {
 		err = s.store.ClearProblem(key, now)
 	}
