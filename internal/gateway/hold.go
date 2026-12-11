@@ -14,7 +14,8 @@ package gateway
 // While it is on, these are refused with 409 and reason workspace_held,
 // through the API and the MCP tools alike: starting, restarting and waking
 // an app; queueing an install, deploy, publish or upgrade of an app, a
-// template or a building block. Stopping, reading, logs, backups and
+// template or a building block, and an upgrade of Hatchyard itself (its
+// hatchyard upgrade can restart apps). Stopping, reading, logs, backups and
 // removing stay allowed. A visit to a sleeping or stopped app's address
 // starts nothing and reads the hold's sentence.
 
@@ -85,11 +86,14 @@ func (g *Gateway) refuseHeld() error {
 
 // holdBlocks reports whether a queue request starts or deploys something
 // a hold keeps off: any building block, app or template request but a
-// remove. Backups, restores and policy requests go on.
+// remove, and any upgrade of Hatchyard, whose hatchyard upgrade can
+// restart apps. Backups, restores and policy requests go on.
 func holdBlocks(in InstallInput) bool {
 	switch in.Kind {
 	case "", "bundle", "recipe", "template":
 		return in.Action != "remove"
+	case "upgrade":
+		return true
 	}
 	return false
 }

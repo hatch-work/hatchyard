@@ -54,6 +54,28 @@ func TestQueueUpgradeRequest(t *testing.T) {
 	}
 }
 
+// A held workspace is not upgraded: its hatchyard upgrade can restart
+// apps. The refusal is the hold's, and nothing is queued; once the hold is
+// cleared the upgrade may be sent.
+func TestQueueUpgradeRequestRefusedWhileHeld(t *testing.T) {
+	h := upgradeHarness(t, "v0.3.12")
+	setHold(t, h, "ended")
+	body := map[string]any{"kind": "upgrade", "action": "run", "version": "v0.3.13"}
+	code, m, raw := h.do(t, h.operator, "POST", "/api/installs", body)
+	held(t, "upgrade of Hatchyard", code, m, raw, endedText)
+	// The same release too: it runs hatchyard upgrade again.
+	body["version"] = "v0.3.12"
+	code, m, raw = h.do(t, h.operator, "POST", "/api/installs", body)
+	held(t, "upgrade of Hatchyard to the same release", code, m, raw, endedText)
+	if code, _, raw := h.do(t, h.operator, "GET", "/api/installs/next", nil); code != http.StatusNoContent {
+		t.Fatalf("next while held: %d %s", code, raw)
+	}
+	setHold(t, h, "")
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", body); code != http.StatusCreated {
+		t.Fatalf("after the hold: %d %s", code, raw)
+	}
+}
+
 // The version the gateway runs may be sent again, to run the upgrade
 // again.
 func TestQueueUpgradeRequestSameVersion(t *testing.T) {

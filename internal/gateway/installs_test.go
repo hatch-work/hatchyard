@@ -113,7 +113,7 @@ func TestQueueCreateUnknownBundle(t *testing.T) {
 		t.Fatalf("unknown bundle: %d %v", code, m)
 	}
 	code, m, _ = h.do(t, h.operator, "POST", "/api/installs", map[string]any{"action": "explode", "bundle": "gitea"})
-	if code != 400 || !strings.Contains(m["error"].(string), "add, upgrade or remove") {
+	if code != 400 || m["error"] != "action must be add, upgrade, remove or publish; now or restore for a backup; set for a policy request; run for an upgrade of Hatchyard" {
 		t.Fatalf("bad action: %d %v", code, m)
 	}
 	code, m, _ = h.do(t, h.operator, "POST", "/api/installs", map[string]any{"action": "add", "bundle": "gitea", "requested_by": strings.Repeat("a", 201)})

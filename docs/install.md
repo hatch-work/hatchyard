@@ -1098,7 +1098,8 @@ restart keeps it, applies it at once and answers with the request already
 `done`. `GET /api/install` reports it as `hold` (`""` when there is none).
 While it is on, starting, restarting or waking an app, and installing,
 deploying, publishing or upgrading an app, a template or a building block,
-are refused through the API and the AI tools alike, with 409, reason
+and upgrading Hatchyard itself (an `upgrade` request: its
+`hatchyard upgrade` can restart apps), are refused through the API and the AI tools alike, with 409, reason
 `workspace_held`, and one of these sentences:
 
 - unpaid: "This workspace is stopped because the plan is unpaid. A team admin can update the card in Billing."

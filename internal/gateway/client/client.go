@@ -451,7 +451,8 @@ func (c *Client) QueueCookieZone(ctx context.Context, zone, requestedBy string) 
 // hold alone: reason is gateway.HoldUnpaid or gateway.HoldEnded, or "" to
 // clear it. The gateway applies it at once and answers with the request
 // already done; the agent is never handed it. While it is on, a start,
-// restart, wake, install, deploy or upgrade is refused with 409 and
+// restart, wake, install, deploy or upgrade, Hatchyard's own included, is
+// refused with 409 and
 // reason workspace_held (gateway.ReasonWorkspaceHeld); stopping apps is
 // not, so the console stops them itself. Install reports the hold.
 func (c *Client) QueueHold(ctx context.Context, reason, requestedBy string) (gateway.InstallRequest, error) {

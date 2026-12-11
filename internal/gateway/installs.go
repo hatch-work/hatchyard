@@ -255,7 +255,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 			return InstallRequest{}, refuse(http.StatusBadRequest, "publish is only for apps")
 		}
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade or remove")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade, remove or publish; now or restore for a backup; set for a policy request; run for an upgrade of Hatchyard")
 	}
 	// One at a time with a stop (appctl.go): the app's state read by
 	// queueRecipe and the request stored below are one step.
