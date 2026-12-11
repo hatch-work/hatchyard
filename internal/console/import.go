@@ -38,8 +38,10 @@ import (
 // account as admin, and the account is its team's only member and admin,
 // with no open invites, and the team is no other company's, the company
 // takes over (adopts) that team instead of making one: the team is renamed
-// to the company's name, given the file's short name when it is free, and
-// recorded for the company like a made team. A re-run then finds it there.
+// to the company's name, given the file's short name when it is free and
+// the team's own was never issued to a sign-in client (shortNameIssued),
+// and recorded for the company like a made team. A re-run then finds it
+// there.
 //
 // New accounts get a password nobody knows (the hash of random bytes that
 // are thrown away) and, after the commit, a set-your-password email: a
@@ -101,12 +103,15 @@ type ImportAnswer struct {
 }
 
 // ImportTeam is a company's team. Adopted is set when this import took
-// over an existing team for the company instead of making one.
+// over an existing team for the company instead of making one; Planned,
+// only in a dry run, when it would (ShortName is then the one it would
+// have).
 type ImportTeam struct {
 	CompanyID string `json:"company_id"`
 	TeamID    string `json:"team_id"`
 	ShortName string `json:"short_name"`
 	Adopted   bool   `json:"adopted,omitempty"`
+	Planned   bool   `json:"planned,omitempty"`
 }
 
 // ImportAccount is a person's account: sub is the ID token's subject.
@@ -150,9 +155,11 @@ type importRow struct {
 	memberTeam   int64 // 0: in no team
 	memberRole   Role
 	// adoptBlock is why memberTeam cannot be taken over for a company
-	// ("" when it can), and memberShort is its short name; both are set
+	// ("" when it can), memberShort is its short name, and memberIssued
+	// says that short name was issued to a sign-in client; all are set
 	// only when the account is in a team.
 	adoptBlock, memberShort string
+	memberIssued            bool
 }
 
 func (r *importRow) ok() bool { return r.refused == "" && r.personRefused == "" }
@@ -173,9 +180,11 @@ type importCompany struct {
 	// is another team's.
 	shortKept string
 	// adopt is the row whose account's own team the company takes over,
-	// when it has no team yet; adopted is set once that is saved.
-	adopt   *importRow
-	adopted bool
+	// when it has no team yet, and adoptShort the short name the team
+	// would have; adopted is set once that is saved.
+	adopt      *importRow
+	adoptShort string
+	adopted    bool
 }
 
 func (c *importCompany) okRows() []*importRow {
@@ -455,6 +464,7 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow, now 
 		role     Role
 		block    string
 		short    string
+		issued   bool
 	}
 	seen := map[string]*person{}
 	for _, r := range rows {
@@ -484,12 +494,15 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow, now 
 					if err := s.db.QueryRow(`SELECT COALESCE(short_name, '') FROM teams WHERE id = ?`, p.team).Scan(&p.short); err != nil {
 						return err
 					}
+					if p.issued, err = shortNameIssued(s.db, p.team); err != nil {
+						return err
+					}
 				}
 			}
 			seen[r.email] = p
 		}
 		r.acctID, r.acctDisabled, r.memberTeam, r.memberRole = p.id, p.disabled, p.team, p.role
-		r.adoptBlock, r.memberShort = p.block, p.short
+		r.adoptBlock, r.memberShort, r.memberIssued = p.block, p.short, p.issued
 	}
 	return nil
 }
@@ -530,6 +543,20 @@ func adoptBlock(q rowQuerier, teamID int64, role Role, disabled bool, now time.T
 		return "that team has open invites", nil
 	}
 	return "", nil
+}
+
+// shortNameIssued reports whether team teamID's short name was issued to a
+// sign-in client: whether any member of the team has a grant (a sign-in at
+// a client, which carries team_short_name) or an access token. Codes and
+// refresh tokens belong to a grant, so the grant stands for them too.
+// Short names are permanent once issued (shortnames.go), so a taken-over
+// team keeps such a one.
+func shortNameIssued(q rowQuerier, teamID int64) (bool, error) {
+	var issued bool
+	err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM memberships m WHERE m.team_id = ? AND (
+		EXISTS (SELECT 1 FROM oauth_grants g WHERE g.account_id = m.account_id) OR
+		EXISTS (SELECT 1 FROM oauth_access_tokens t WHERE t.account_id = m.account_id)))`, teamID).Scan(&issued)
+	return issued, err
 }
 
 // keptShortName is the note for company c, whose team teamID keeps its
@@ -597,9 +624,15 @@ func settleImport(companies []*importCompany) {
 			if c.adopt != nil {
 				// The adopted team keeps its own short name when the
 				// file's is another team's.
-				c.shortKept = ""
-				if c.shortTakenBy != 0 && c.shortTakenBy != c.adopt.memberTeam {
+				c.shortKept, c.adoptShort = "", c.adopt.memberShort
+				switch {
+				case c.shortName == "" || c.shortName == c.adopt.memberShort:
+				case c.adopt.memberIssued:
+					c.shortKept = shortNameInUse(c.id, c.adopt.memberShort)
+				case c.shortTakenBy != 0:
 					c.shortKept = shortNameKept(c.id, c.shortName, c.adopt.memberShort)
+				default:
+					c.adoptShort = c.shortName
 				}
 				continue
 			}
@@ -632,10 +665,7 @@ func planImport(companies []*importCompany, rep *ImportReport) {
 		}
 		switch {
 		case c.adopt != nil:
-			short := c.adopt.memberShort
-			if c.shortName != "" && c.shortKept == "" {
-				short = c.shortName
-			}
+			short := c.adoptShort
 			rep.Planned = append(rep.Planned, fmt.Sprintf("line %d: would take over the team of %s for company %s, renamed %q, short name %s",
 				c.adopt.line, c.adopt.email, c.id, c.name, short))
 			rep.TeamsAdopted++
@@ -704,9 +734,16 @@ func shortNameKept(companyID, asked, kept string) string {
 	return fmt.Sprintf("company %s's team keeps short name %s: short name %s is already used by another team", companyID, kept, asked)
 }
 
+// shortNameInUse notes a taken-over team that keeps its short name, kept,
+// since apps already got it at sign-in.
+func shortNameInUse(companyID, kept string) string {
+	return fmt.Sprintf("company %s's team keeps short name %s: apps already use it", companyID, kept)
+}
+
 // importAnswer is the answer: the teams and accounts of the rows that are
 // matched, from the database ids read or made. A dry run gives only the
-// ones that already exist.
+// ones that already exist, and the teams it would take over, marked
+// planned.
 func importAnswer(companies []*importCompany) ImportAnswer {
 	ans := ImportAnswer{Teams: []ImportTeam{}, Accounts: []ImportAccount{}}
 	subs := map[string]string{}
@@ -715,8 +752,13 @@ func importAnswer(companies []*importCompany) ImportAnswer {
 		if len(ok) == 0 {
 			continue
 		}
-		if c.teamID != 0 {
+		switch {
+		case c.teamID != 0:
 			ans.Teams = append(ans.Teams, ImportTeam{CompanyID: c.id, TeamID: strconv.FormatInt(c.teamID, 10), ShortName: c.teamShort, Adopted: c.adopted})
+		case c.adopt != nil:
+			// A dry run: the team exists, and would be taken over.
+			ans.Teams = append(ans.Teams, ImportTeam{CompanyID: c.id, TeamID: strconv.FormatInt(c.adopt.memberTeam, 10), ShortName: c.adoptShort,
+				Adopted: true, Planned: true})
 		}
 		for _, r := range ok {
 			if r.acctID != 0 {
@@ -993,7 +1035,8 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 // adoptTeam takes over, inside tx, the own team of company c's adopt row's
 // account for c: it checks again that the team can be taken over, renames
 // it to the company's name, gives it the file's short name when that is
-// free (otherwise c.shortKept says it keeps its own), and records it as
+// free and its own was never issued to a sign-in client (otherwise
+// c.shortKept says it keeps its own), and records it as
 // the company's team. It returns the team's id, name and short name.
 func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, string, error) {
 	r := c.adopt
@@ -1028,8 +1071,14 @@ func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, stri
 	if _, err := tx.Exec(`UPDATE teams SET name = ? WHERE id = ?`, c.name, teamID); err != nil {
 		return 0, "", "", err
 	}
+	issued, err := shortNameIssued(tx, teamID)
+	if err != nil {
+		return 0, "", "", err
+	}
 	c.shortKept = ""
 	switch {
+	case c.shortName != "" && c.shortName != short && short != "" && issued:
+		c.shortKept = shortNameInUse(c.id, short)
 	case c.shortName != "" && c.shortName != short:
 		kept, err := keptShortName(tx, c, teamID, short)
 		if err != nil {

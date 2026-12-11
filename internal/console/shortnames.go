@@ -22,7 +22,11 @@ import (
 // (rederiveEmailShortNames), run once before the first app was registered
 // (2026-12-10), and the import's take-over of an account's own team for a
 // company (adoptTeam in import.go), which sets the company's short name on
-// a team its owner made alone. Never add another.
+// that team only when its short name was never issued to a sign-in client:
+// no member of the team has a row in oauth_grants or oauth_access_tokens
+// (oauth_codes and oauth_refresh_tokens hang off a grant), checked by
+// shortNameIssued. Otherwise the team keeps its short name. Never add
+// another.
 
 const (
 	// shortNameBase is the longest a short name made from a team's name is,

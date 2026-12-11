@@ -889,6 +889,84 @@ func TestImportAdoptDryRun(t *testing.T) {
 	if err != nil || tm.Name != "owner@example.com" || tm.ShortName != "owner" {
 		t.Fatalf("team %+v %v", tm, err)
 	}
+	// The answer lists the team it would take over, marked planned, with
+	// the short name it would have.
+	want := ImportTeam{CompanyID: "c-1", TeamID: strconv.FormatInt(team, 10), ShortName: "acme", Adopted: true, Planned: true}
+	if len(rep.Answer.Teams) != 1 || rep.Answer.Teams[0] != want {
+		t.Fatalf("answer %+v", rep.Answer.Teams)
+	}
+	if !strings.Contains(answerJSON(t, rep), `"planned": true`) {
+		t.Fatalf("answer %s", answerJSON(t, rep))
+	}
+	// The real run then does what the dry run said.
+	applied := e.run(importFile(
+		"c-1,Acme Bakery,acme,owner@example.com,,,,admin",
+		"c-1,Acme Bakery,acme,dev@example.com,,,,developer",
+	))
+	if got := applied.Answer.Teams; len(got) != 1 || got[0].TeamID != want.TeamID || got[0].ShortName != want.ShortName || !got[0].Adopted || got[0].Planned {
+		t.Fatalf("real answer %+v", got)
+	}
+}
+
+// A short name already issued to a sign-in client stays: apps use it. The
+// team is still renamed and recorded for the company, in a dry run and a
+// real run alike.
+func TestImportAdoptKeepsIssuedShortName(t *testing.T) {
+	for name, tc := range map[string]func(e *importEnv, id int64){
+		"grant": func(e *importEnv, id int64) {
+			e.addClient(oidcHatch)
+			now := ts(e.clock.Now())
+			if _, err := e.store.db.Exec(`INSERT INTO oauth_grants (id, client_id, account_id, scope, auth_time, created_at, last_used_at)
+				VALUES ('g-1', 'hatch', ?, 'openid', ?, ?, ?)`, id, now, now, now); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"access token": func(e *importEnv, id int64) {
+			e.addClient(oidcHatch)
+			now := ts(e.clock.Now())
+			if _, err := e.store.db.Exec(`INSERT INTO oauth_grants (id, client_id, account_id, scope, auth_time, created_at, last_used_at)
+				VALUES ('g-1', 'hatch', ?, 'openid', ?, ?, ?)`, id, now, now, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.store.db.Exec(`INSERT INTO oauth_access_tokens (token_hash, grant_id, account_id, scope, expires_at)
+				VALUES ('t-1', 'g-1', ?, 'openid', ?)`, id, now); err != nil {
+				t.Fatal(err)
+			}
+			// The grant alone would do; take it away to test the token.
+			if _, err := e.store.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.store.db.Exec(`DELETE FROM oauth_grants`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.store.db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newImportEnv(t)
+			id, team := e.soloAccount("owner@example.com")
+			tc(e, id)
+			file := importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin")
+			note := "company c-1's team keeps short name owner: apps already use it"
+			dry := e.runWith(file, e.options(true, nil))
+			if len(dry.Refused) != 0 || strings.Join(dry.Warnings, "\n") != note ||
+				len(dry.Answer.Teams) != 1 || dry.Answer.Teams[0].ShortName != "owner" || !dry.Answer.Teams[0].Planned {
+				t.Fatalf("dry run %+v", dry)
+			}
+			rep := e.run(file)
+			if len(rep.Refused) != 0 || rep.TeamsAdopted != 1 || strings.Join(rep.Warnings, "\n") != note {
+				t.Fatalf("report %+v", rep)
+			}
+			if tm := e.mustTeamOf("c-1"); tm.ID != team || tm.Name != "Acme Bakery" || tm.ShortName != "owner" {
+				t.Fatalf("team %+v", tm)
+			}
+			if rep.Answer.Teams[0].ShortName != "owner" {
+				t.Fatalf("answer %+v", rep.Answer)
+			}
+		})
+	}
 }
 
 // A team that cannot be taken over is refused as before, with why.
