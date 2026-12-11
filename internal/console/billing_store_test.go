@@ -47,9 +47,11 @@ func TestBillingMigrationIsLast(t *testing.T) {
 			t.Errorf("column %s.%s: %d (%v)", col.tbl, col.name, n, err)
 		}
 	}
-	var idx int
-	if err := e.store.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'orders_paid_ref'`).Scan(&idx); err != nil || idx != 1 {
-		t.Errorf("index orders_paid_ref: %d (%v)", idx, err)
+	for _, name := range []string{"orders_paid_ref", "billing_checkouts_team", "billing_checkouts_paid", "billing_held_apps_team", "mail_outbox_unsent"} {
+		var idx int
+		if err := e.store.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name).Scan(&idx); err != nil || idx != 1 {
+			t.Errorf("index %s: %d (%v)", name, idx, err)
+		}
 	}
 }
 
@@ -478,5 +480,185 @@ func TestHoldsAndHeldApps(t *testing.T) {
 	}
 	if _, _, err := st.Hold(team); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("after delete: %v", err)
+	}
+	// Held apps go with their install (F13).
+	if _, err := st.db.Exec(`DELETE FROM installs WHERE id = 'row1'`); err != nil {
+		t.Fatal(err)
+	}
+	if apps, err := st.HeldApps(team); err != nil || len(apps) != 0 {
+		t.Fatalf("after the install is deleted: %v %v", apps, err)
+	}
+}
+
+func TestCanceledIsFinal(t *testing.T) {
+	e, acct, team := billingStoreEnv(t)
+	st := e.store
+	now := e.clock.Now()
+	c := testCheckout(team, acct, "chk1", "cs_1", now)
+	if err := st.CreateCheckout(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyPaidCheckout(c, "cus_1", testSub(team, "sub_1", "active", now, 1), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	if written, err := st.UpdateSubscription(testSub(team, "sub_1", "canceled", now, 5), "standard", now); err != nil || !written {
+		t.Fatalf("cancel: %v %v", written, err)
+	}
+	before := dbSnapshot(t, st.db)
+	for _, stamp := range []int64{5, 6} {
+		for _, status := range []string{"active", "past_due", "unpaid"} {
+			if written, err := st.UpdateSubscription(testSub(team, "sub_1", status, now, stamp), "standard", now.Add(time.Hour)); err != nil || written {
+				t.Fatalf("%s at %d over canceled: %v %v", status, stamp, written, err)
+			}
+		}
+	}
+	if after := dbSnapshot(t, st.db); after != before {
+		t.Fatalf("a write out of canceled changed the database:\n%s\n---\n%s", before, after)
+	}
+	if got, _ := st.Subscription(team); got.Status != "canceled" || got.EndedAt == nil || !got.EndedAt.Equal(now) {
+		t.Fatalf("subscription %+v", got)
+	}
+	// A later canceled write is still taken, and keeps ended_at.
+	if written, err := st.UpdateSubscription(testSub(team, "sub_1", "canceled", now, 7), "standard", now.Add(time.Hour)); err != nil || !written {
+		t.Fatalf("canceled again: %v %v", written, err)
+	}
+	if got, _ := st.Subscription(team); got.StripeUpdated != 7 || !got.EndedAt.Equal(now) {
+		t.Fatalf("after canceled again %+v", got)
+	}
+}
+
+func TestApplyPaidCheckoutSecondLiveSubscription(t *testing.T) {
+	e, acct, team := billingStoreEnv(t)
+	st := e.store
+	now := e.clock.Now()
+	first := testCheckout(team, acct, "chk1", "cs_1", now)
+	if err := st.CreateCheckout(first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyPaidCheckout(first, "cus_1", testSub(team, "sub_1", "active", now, 1), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"active", "past_due", "unpaid"} {
+		if status != "active" {
+			if _, err := st.UpdateSubscription(testSub(team, "sub_1", status, now, 2), "standard", now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, _ := st.Subscription(team)
+		c := testCheckout(team, acct, "chk-"+status, "cs-"+status, now)
+		if err := st.CreateCheckout(c); err != nil {
+			t.Fatal(err)
+		}
+		applied, err := st.ApplyPaidCheckout(c, "cus_other", testSub(team, "sub-"+status, "active", now, 9), "standard", now)
+		if !applied || !errors.Is(err, errLiveSubscription) {
+			t.Fatalf("over %s: %v %v", status, applied, err)
+		}
+		if got, _ := st.Subscription(team); got.SubscriptionID != before.SubscriptionID || got.Status != before.Status || got.StripeUpdated != before.StripeUpdated {
+			t.Fatalf("over %s the subscription changed: %+v", status, got)
+		}
+		if cus, _ := st.BillingCustomer(team); cus != "cus_1" {
+			t.Fatalf("over %s the customer changed: %s", status, cus)
+		}
+		if ck, _ := st.Checkout(team, c.ID); ck.State != checkoutPaid {
+			t.Fatalf("over %s the checkout is %s, want paid", status, ck.State)
+		}
+		// The second call finds the checkout claimed: nothing at all.
+		if applied, err := st.ApplyPaidCheckout(c, "cus_other", testSub(team, "sub-"+status, "active", now, 9), "standard", now); applied || err != nil {
+			t.Fatalf("over %s, again: %v %v", status, applied, err)
+		}
+	}
+}
+
+func TestApplyPaidCheckoutFreshRowStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status       string
+		periodEnd    time.Duration // from at
+		wantPastDue  bool
+		wantEndedOff *time.Duration
+	}{
+		{"active", 30 * 24 * time.Hour, false, nil},
+		{"past_due", 30 * 24 * time.Hour, true, nil},
+		{"unpaid", 30 * 24 * time.Hour, true, nil},
+		{"canceled", 5 * 24 * time.Hour, false, ptrDur(5 * 24 * time.Hour)},
+		{"canceled", -5 * 24 * time.Hour, false, ptrDur(0)},
+	} {
+		e, acct, team := billingStoreEnv(t)
+		at := e.clock.Now()
+		c := testCheckout(team, acct, "chk1", "cs_1", at)
+		if err := e.store.CreateCheckout(c); err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := e.store.ApplyPaidCheckout(c, "cus_1", testSub(team, "sub_1", tc.status, at.Add(tc.periodEnd), 1), "standard", at); err != nil || !applied {
+			t.Fatalf("%s: %v %v", tc.status, applied, err)
+		}
+		got, err := e.store.Subscription(team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.PastDueSince != nil) != tc.wantPastDue || (tc.wantPastDue && !got.PastDueSince.Equal(at)) {
+			t.Errorf("%s: past_due_since %v", tc.status, got.PastDueSince)
+		}
+		switch {
+		case tc.wantEndedOff == nil && got.EndedAt != nil:
+			t.Errorf("%s: ended_at %v, want none", tc.status, got.EndedAt)
+		case tc.wantEndedOff != nil && (got.EndedAt == nil || !got.EndedAt.Equal(at.Add(*tc.wantEndedOff))):
+			t.Errorf("%s (period end %v): ended_at %v, want %v", tc.status, tc.periodEnd, got.EndedAt, at.Add(*tc.wantEndedOff))
+		}
+	}
+}
+
+func ptrDur(d time.Duration) *time.Duration { return &d }
+
+func TestPaidCheckoutsWithoutOrderNewestOnly(t *testing.T) {
+	e, acct, team := billingStoreEnv(t)
+	st := e.store
+	now := e.clock.Now()
+	older := testCheckout(team, acct, "chk-a", "cs_a", now)
+	newer := testCheckout(team, acct, "chk-b", "cs_b", now.Add(time.Minute))
+	for _, c := range []billingCheckout{older, newer} {
+		if err := st.CreateCheckout(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.ApplyPaidCheckout(older, "cus_1", testSub(team, "sub_1", "active", now, 1), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateSubscription(testSub(team, "sub_1", "canceled", now, 2), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyPaidCheckout(newer, "cus_1", testSub(team, "sub_2", "active", now, 3), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := st.PaidCheckoutsWithoutOrder()
+	if err != nil || len(cs) != 1 || cs[0].ID != "chk-b" {
+		t.Fatalf("listed %+v %v, want only chk-b", cs, err)
+	}
+}
+
+func TestSetCheckoutSessionNeverSwaps(t *testing.T) {
+	e, acct, team := billingStoreEnv(t)
+	st := e.store
+	now := e.clock.Now()
+	if err := st.CreateCheckout(testCheckout(team, acct, "chk1", "", now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCheckoutSession("chk1", "cs_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCheckoutSession("chk1", "cs_1"); err != nil {
+		t.Fatalf("the same session again: %v", err)
+	}
+	if err := st.SetCheckoutSession("chk1", "cs_2"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another session: %v", err)
+	}
+	c, _ := st.Checkout(team, "chk1")
+	if _, err := st.ApplyPaidCheckout(c, "cus_1", testSub(team, "sub_1", "active", now, 1), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCheckoutSession("chk1", "cs_1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a paid checkout: %v", err)
+	}
+	if got, _ := st.Checkout(team, "chk1"); got.SessionID != "cs_1" {
+		t.Fatalf("session %q", got.SessionID)
 	}
 }

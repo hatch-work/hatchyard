@@ -123,9 +123,12 @@ func (s *Store) CreateCheckout(c billingCheckout) error {
 	return err
 }
 
-// SetCheckoutSession records the Checkout Session Stripe made for checkout id.
+// SetCheckoutSession records the Checkout Session Stripe made for the open
+// checkout id. A checkout's session is never swapped: ErrNotFound when the
+// checkout is not open or already has another session.
 func (s *Store) SetCheckoutSession(id, sessionID string) error {
-	res, err := s.db.Exec(`UPDATE billing_checkouts SET stripe_session_id = ? WHERE id = ?`, sessionID, id)
+	res, err := s.db.Exec(`UPDATE billing_checkouts SET stripe_session_id = ?
+		WHERE id = ? AND state = ? AND (stripe_session_id IS NULL OR stripe_session_id = ?)`, sessionID, id, checkoutOpen, sessionID)
 	if err != nil {
 		return err
 	}
@@ -155,11 +158,19 @@ func (s *Store) ExpireCheckout(sessionID string) error {
 	return err
 }
 
+// errLiveSubscription is ApplyPaidCheckout's answer when the team already
+// has a different subscription that is not canceled: the customer paid
+// twice (two tabs, or Back). The checkout is claimed as paid and nothing
+// else is written; the caller raises a problem so the owner refunds by hand.
+var errLiveSubscription = errors.New("the team already has a live subscription")
+
 // ApplyPaidCheckout records a paid checkout once: it claims the open
-// checkout, then writes the customer, the team's subscription (replacing an
-// earlier one, which is how a canceled team subscribes again) and the
-// team's plan tier (never lowering Enterprise), all in one transaction.
-// applied is false, and nothing changes, when the checkout was not open.
+// checkout, then writes the customer, the team's subscription and the
+// team's plan tier (never lowering Enterprise), all in one transaction. An
+// earlier subscription is replaced only when it is canceled, which is how a
+// canceled team subscribes again; a different live one gives applied ==
+// true with errLiveSubscription. applied is false, and nothing changes,
+// when the checkout was not open.
 func (s *Store) ApplyPaidCheckout(c billingCheckout, customerID string, sub billingSub, tier string, at time.Time) (applied bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -173,6 +184,18 @@ func (s *Store) ApplyPaidCheckout(c billingCheckout, customerID string, sub bill
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
+	}
+	var storedID, storedStatus string
+	err = tx.QueryRow(`SELECT stripe_subscription_id, status FROM billing_subscriptions WHERE team_id = ?`, c.TeamID).Scan(&storedID, &storedStatus)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return false, err
+	case storedID != sub.SubscriptionID && storedStatus != "canceled":
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, errLiveSubscription
 	}
 	if _, err := tx.Exec(`INSERT INTO billing_customers (team_id, stripe_customer_id, created_at) VALUES (?, ?, ?)
 		ON CONFLICT(team_id) DO UPDATE SET stripe_customer_id = excluded.stripe_customer_id, created_at = excluded.created_at
@@ -191,8 +214,10 @@ func (s *Store) ApplyPaidCheckout(c billingCheckout, customerID string, sub bill
 		}
 		ended = &e
 	}
-	// The same subscription already stored with a newer stamp is kept.
-	if _, err := tx.Exec(`INSERT INTO billing_subscriptions (team_id, stripe_subscription_id, plan, interval, status,
+	// A canceled row is replaced by a new subscription. The same
+	// subscription is written under UpdateSubscription's rules: not over a
+	// newer stamp, and never out of canceled.
+	res, err = tx.Exec(`INSERT INTO billing_subscriptions (team_id, stripe_subscription_id, plan, interval, status,
 			current_period_end, cancel_at_period_end, past_due_since, stripe_updated, updated_at, ended_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(team_id) DO UPDATE SET stripe_subscription_id = excluded.stripe_subscription_id,
@@ -201,13 +226,19 @@ func (s *Store) ApplyPaidCheckout(c billingCheckout, customerID string, sub bill
 			past_due_since = excluded.past_due_since, stripe_updated = excluded.stripe_updated,
 			updated_at = excluded.updated_at, ended_at = excluded.ended_at
 		WHERE billing_subscriptions.stripe_subscription_id != excluded.stripe_subscription_id
-			OR billing_subscriptions.stripe_updated <= excluded.stripe_updated`,
+			OR (billing_subscriptions.stripe_updated <= excluded.stripe_updated
+				AND NOT (billing_subscriptions.status = 'canceled' AND excluded.status != 'canceled'))`,
 		c.TeamID, sub.SubscriptionID, sub.Plan, sub.Interval, sub.Status,
-		ts(sub.PeriodEnd), boolInt(sub.CancelAtPeriodEnd), tsOrNil(pastDue), sub.StripeUpdated, ts(at), tsOrNil(ended)); err != nil {
+		ts(sub.PeriodEnd), boolInt(sub.CancelAtPeriodEnd), tsOrNil(pastDue), sub.StripeUpdated, ts(at), tsOrNil(ended))
+	if err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(`UPDATE teams SET plan = ? WHERE id = ? AND plan != 'enterprise'`, tier, c.TeamID); err != nil {
+	if n, err := res.RowsAffected(); err != nil {
 		return false, err
+	} else if n > 0 {
+		if _, err := tx.Exec(`UPDATE teams SET plan = ? WHERE id = ? AND plan != 'enterprise'`, tier, c.TeamID); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -216,7 +247,9 @@ func (s *Store) ApplyPaidCheckout(c billingCheckout, customerID string, sub bill
 }
 
 // UpdateSubscription writes sub over the team's stored subscription when it
-// names the same Stripe subscription and its stamp is not older. In the
+// names the same Stripe subscription and its stamp is not older. Canceled
+// is final in Stripe (paying again makes a new subscription), so a stored
+// canceled subscription only takes further canceled writes. In the
 // same statement, past_due_since keeps the first time the status left
 // active (cleared when active again), and ended_at becomes the later of
 // the period end and at the first time the status is canceled. The team's
@@ -234,12 +267,13 @@ func (s *Store) UpdateSubscription(sub billingSub, tier string, at time.Time) (w
 			past_due_since = CASE WHEN ? IN ('past_due', 'unpaid') THEN COALESCE(past_due_since, ?) ELSE NULL END,
 			ended_at = CASE WHEN ? = 'canceled' THEN COALESCE(ended_at, MAX(?, ?)) ELSE NULL END,
 			stripe_updated = ?, updated_at = ?
-		WHERE team_id = ? AND stripe_subscription_id = ? AND stripe_updated <= ?`,
+		WHERE team_id = ? AND stripe_subscription_id = ? AND stripe_updated <= ?
+			AND NOT (status = 'canceled' AND ? != 'canceled')`,
 		sub.Plan, sub.Interval, sub.Status, end, boolInt(sub.CancelAtPeriodEnd),
 		sub.Status, now,
 		sub.Status, end, now,
 		sub.StripeUpdated, now,
-		sub.TeamID, sub.SubscriptionID, sub.StripeUpdated)
+		sub.TeamID, sub.SubscriptionID, sub.StripeUpdated, sub.Status)
 	if err != nil {
 		return false, err
 	}

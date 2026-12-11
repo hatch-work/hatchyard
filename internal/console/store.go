@@ -746,7 +746,7 @@ CREATE TABLE billing_subscriptions (
   team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
   stripe_subscription_id TEXT NOT NULL UNIQUE,
   plan TEXT NOT NULL, interval TEXT NOT NULL CHECK (interval IN ('month','year')),
-  status TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active','past_due','unpaid','canceled')),
   current_period_end TEXT NOT NULL, cancel_at_period_end INTEGER NOT NULL,
   past_due_since TEXT, stripe_updated INTEGER NOT NULL, updated_at TEXT NOT NULL,
   ended_at TEXT);
@@ -755,8 +755,10 @@ CREATE TABLE billing_checkouts (
   team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   account_id INTEGER NOT NULL REFERENCES accounts(id),
   plan TEXT NOT NULL, interval TEXT NOT NULL,
-  stripe_session_id TEXT UNIQUE, state TEXT NOT NULL,
+  stripe_session_id TEXT UNIQUE, state TEXT NOT NULL CHECK (state IN ('open','paid','expired')),
   created_at TEXT NOT NULL);
+CREATE INDEX billing_checkouts_team ON billing_checkouts(team_id, state, created_at);
+CREATE INDEX billing_checkouts_paid ON billing_checkouts(created_at) WHERE state = 'paid';
 CREATE TABLE stripe_events (id TEXT PRIMARY KEY, type TEXT NOT NULL,
   received_at TEXT NOT NULL);
 ALTER TABLE orders ADD COLUMN paid_ref TEXT;
@@ -765,11 +767,14 @@ CREATE UNIQUE INDEX orders_paid_ref ON orders(paid_ref) WHERE paid_ref IS NOT NU
 CREATE TABLE billing_holds (team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
   reason TEXT NOT NULL CHECK (reason IN ('unpaid','ended')), held_at TEXT NOT NULL);
 CREATE TABLE billing_held_apps (team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-  install_row TEXT NOT NULL, app_id TEXT NOT NULL, stopped_at TEXT NOT NULL,
+  install_row TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL, stopped_at TEXT NOT NULL,
   PRIMARY KEY (install_row, app_id));
+CREATE INDEX billing_held_apps_team ON billing_held_apps(team_id);
 CREATE TABLE mail_outbox (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
   to_addr TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0, last_try_at TEXT, sent_at TEXT, created_at TEXT NOT NULL);
+CREATE INDEX mail_outbox_unsent ON mail_outbox(created_at) WHERE sent_at IS NULL;
 CREATE TABLE console_problems (key TEXT PRIMARY KEY, kind TEXT NOT NULL,
   team_id INTEGER, detail TEXT NOT NULL, opened_at TEXT NOT NULL, cleared_at TEXT);
 `,
