@@ -37,7 +37,7 @@ func checkDomains(d *DomainsConfig, b *BillingConfig) error {
 	case live && d.Registrar.Sandbox():
 		return errors.New("billing takes real payments (a live Stripe key) but the registrar is its sandbox, so paid domains would never be registered: set HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false, or use a Stripe test key")
 	case !live && !d.Registrar.Sandbox():
-		return errors.New("the registrar is live (HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false) but billing uses a Stripe test key, so real domains would be registered without real payment: use a live Stripe key with HATCHYARD_CONSOLE_STRIPE_LIVE=1, or set HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=true")
+		return errors.New("the registrar is live (HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false) but billing uses a Stripe test key, so real domains would be registered without real payment: use a live Stripe key (sk_live_ or rk_live_), or set HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=true")
 	}
 	return nil
 }
