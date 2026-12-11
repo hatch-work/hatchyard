@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -121,16 +122,19 @@ type appRow struct {
 	// URLs are the app's addresses on real domain names. Open is the
 	// console's own link to it when it has a public address but none of
 	// them is a real domain name: that address holds the server's IP.
-	URLs      []string
-	Open      string
-	Size      string
-	SizeNote  string
-	Created   string
-	Updated   string
-	Settings  []settingRow
-	Creds     []appCredRow
-	DataKept  bool
-	CanForget bool
+	URLs     []string
+	Open     string
+	Size     string
+	SizeNote string
+	Created  string
+	Updated  string
+	Settings []settingRow
+	Creds    []appCredRow
+	DataKept bool
+	// DataKeptUntil is the day a removed app's kept data is deleted, in
+	// words ("18 Dec 2026"); empty when the gateway gives no day.
+	DataKeptUntil string
+	CanForget     bool
 	// Ours is true when the signed-in member's team installed the app.
 	Ours bool
 	// OtherConnection is true when the team installed it through another
@@ -382,6 +386,9 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 		row.NotInCatalog = true
 	}
 	row.Deps, row.KeepsData = s.appDepRowsOf(a), dataKeptOnRemove(a)
+	if a.State == "removed" && a.DataKept {
+		row.DataKeptUntil = dataKeptUntil(a.Message)
+	}
 	// The gateway's own state and message are for site admins and the
 	// server log: a customer sees only the state as shownState puts it,
 	// and a message only when it tells them what to do (its setup).
@@ -1248,4 +1255,22 @@ func sentence(s string) string {
 		s += "."
 	}
 	return s
+}
+
+// keptUntilRe finds the day in the message the gateway keeps for a removed
+// app whose data is kept ("removed; the data is kept until 2026-12-18"),
+// the day the gateway's apps.list gives as data_kept_until.
+var keptUntilRe = regexp.MustCompile(`kept until (\d{4}-\d{2}-\d{2})`)
+
+// dataKeptUntil is that day in words, or "" when msg has none.
+func dataKeptUntil(msg string) string {
+	m := keptUntilRe.FindStringSubmatch(msg)
+	if m == nil {
+		return ""
+	}
+	d, err := time.Parse(time.DateOnly, m[1])
+	if err != nil {
+		return ""
+	}
+	return d.Format(billingDate)
 }

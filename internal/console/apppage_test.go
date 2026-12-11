@@ -506,3 +506,26 @@ func TestWaitsForRoom(t *testing.T) {
 		t.Error("a live new version has a New version line")
 	}
 }
+
+// A removed app whose data is kept says, in plain words, until when.
+func TestAppPageDataKeptUntil(t *testing.T) {
+	f := newAppTeam(t)
+	appPageApps(f)
+	ownApp(t, f, f.g.URL(), hex32("1"), "crm", "twenty")
+	path := "/installs/" + f.adminIn + "/apps/" + hex32("1")
+	f.g.changeApp(hex32("1"), func(a *gateway.App) {
+		a.State, a.DataKept, a.Message = "removed", true, "removed; the data is kept until 2026-12-18"
+	})
+	body := f.admin.do("GET", path, nil).Body.String()
+	rm := flat(visibleText(between(body, `aria-labelledby="h-rm"`, `</section>`)))
+	if !strings.Contains(rm, "Data kept until 18 Dec 2026.") || strings.Contains(rm, "2026-12-18") {
+		t.Errorf("the Remove section: %s", rm)
+	}
+	// With no day from the gateway, it says what it did before.
+	f.g.changeApp(hex32("1"), func(a *gateway.App) { a.Message = "removed; its database is kept until you delete its data" })
+	body = f.admin.do("GET", path, nil).Body.String()
+	if rm := flat(visibleText(between(body, `aria-labelledby="h-rm"`, `</section>`))); strings.Contains(rm, "Data kept until") || !strings.Contains(rm, "The app is removed") {
+		t.Errorf("with no day: %s", rm)
+	}
+	noHiddenWords(t, "the kept app's page", body)
+}

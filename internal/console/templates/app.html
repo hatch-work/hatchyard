@@ -149,7 +149,7 @@ a member types into are outside them. */}}
         <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
       </div>
       <button type="submit" name="action" value="remove" class="btn-danger">Remove {{.Name}}</button>
-    </form>{{end}}{{else if .DataKept}}<p class="calm">{{if .KeepsData}}The app is removed. Its data is kept until you delete it.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
+    </form>{{end}}{{else if .DataKept}}<p class="calm">{{if .DataKeptUntil}}The app is removed. Data kept until {{.DataKeptUntil}}.{{else if .KeepsData}}The app is removed. Its data is kept until you delete it.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
     {{if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="purge" value="1">
