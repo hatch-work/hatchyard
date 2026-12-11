@@ -346,7 +346,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			return
 		}
 		g.queued = append(g.queued, in)
-		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Kind: in.Kind, Action: in.Action, Bundle: in.Bundle, App: in.App, Set: in.Set, RequestedBy: in.RequestedBy, State: "pending"}
+		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Kind: in.Kind, Action: in.Action, Bundle: in.Bundle, App: in.App, Version: in.Version, Set: in.Set, RequestedBy: in.RequestedBy, State: "pending"}
 		if in.Kind == "recipe" {
 			for _, a := range g.apps {
 				if a.ID == in.App {

@@ -160,6 +160,7 @@ var problemLabels = map[string]string{
 	model.ProblemArchiveSize:     "Tool call record archive is over 1 GiB",
 	model.ProblemArchiveFailed:   "Old tool call records could not be archived and stay in the database",
 	problemCookieFilter:          "Cookie filter could not be turned on",
+	problemUpgrade:               "Hatchyard upgrade could not finish",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
@@ -388,6 +389,9 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 		if row, ok := s.cookieProblemRow(ai.ID, now); ok {
 			sp.Open = append(sp.Open, row)
 		}
+		if row, ok := s.upgradeProblemRow(ai.ID, now); ok {
+			sp.Open = append(sp.Open, row)
+		}
 		rep.Servers = append(rep.Servers, sp)
 		switch {
 		case a.noBackups:
@@ -533,6 +537,7 @@ func (s *Server) SweepHealth(ctx context.Context) {
 		s.countInstallsOnce(s.now())
 		s.syncCallDaysOnce(ctx)
 		s.syncCookieZoneOnce(ctx)
+		s.syncUpgradesOnce(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -605,6 +610,16 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 				// one Sentry issue for it (the attempts log at Warn).
 				current[serverProblemKey(sp.id, p.id)] = healthProblem{
 					"health: the console could not turn on a server's cookie filter",
+					sp.installID + ":" + p.id,
+					[]slog.Attr{slog.String("install_id", sp.installID), slog.String("kind", p.kind), slog.String("message", p.Detail)},
+					true,
+				}
+				continue
+			}
+			if p.kind == problemUpgrade {
+				// Raised by the console too: the attempts log at Warn.
+				current[serverProblemKey(sp.id, p.id)] = healthProblem{
+					"health: the console could not upgrade a server's Hatchyard",
 					sp.installID + ":" + p.id,
 					[]slog.Attr{slog.String("install_id", sp.installID), slog.String("kind", p.kind), slog.String("message", p.Detail)},
 					true,

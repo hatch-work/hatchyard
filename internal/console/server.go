@@ -328,6 +328,7 @@ type Server struct {
 	health          *healthState
 	callDays        callDaysState
 	cookieZone      cookieZoneState
+	upgrades        upgradeState
 	capture         func(ctx context.Context, msg, key string, attrs ...slog.Attr)
 	healthTimeout   time.Duration
 	healthDeadline  time.Duration
