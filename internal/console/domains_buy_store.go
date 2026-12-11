@@ -227,6 +227,22 @@ func (s *Store) StartDomainRefund(id, reason string, at time.Time) error {
 		domainRefunding, reason, ts(at), id, domainPaid, domainRegistering))
 }
 
+// RefundPayment moves an order whose payment must not lead to a
+// registration to refunding, due now, with the PaymentIntent that paid, its
+// paid time and reason as its last error, and wipes its contact. It takes
+// an order still waiting for payment (a wrong amount, or domain buying
+// off), or one closed before the payment came (expired, or its delayed
+// payment failed): a payment is never dropped, and a late one is refunded
+// rather than registered, because the name may be someone else's by now.
+// In one statement, so no sweep can claim the order for registration in
+// between. false when the order was in none of these states.
+func (s *Store) RefundPayment(id, paymentIntent, reason string, at time.Time) (bool, error) {
+	return changed(s.db.Exec(`UPDATE domain_orders SET state = ?, payment_intent_id = COALESCE(payment_intent_id, NULLIF(?, '')),
+		paid_at = COALESCE(paid_at, ?), sealed_contact = NULL, last_error = NULLIF(?, ''), next_try_at = NULL, updated_at = ?
+		WHERE id = ? AND state IN (?, ?, ?)`,
+		domainRefunding, paymentIntent, ts(at), reason, ts(at), id, domainPendingPayment, domainExpired, domainPaymentFailed))
+}
+
 // NoteRefundTry counts a failed refund try of a refunding order, to be
 // tried again at next. ErrNotFound when the order is not refunding.
 func (s *Store) NoteRefundTry(id string, next time.Time, lastErr string, at time.Time) error {
@@ -370,6 +386,13 @@ func (s *Store) NoteBoughtPointError(name, msg string) error {
 func (s *Store) UnpointedBought(limit int) ([]boughtDomain, error) {
 	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains
 		WHERE app_id IS NOT NULL AND pointed_at IS NULL ORDER BY created_at, name LIMIT ?`, limit)
+}
+
+// BoughtExpiringBefore is up to limit bought domains that expire before t,
+// soonest first.
+func (s *Store) BoughtExpiringBefore(t time.Time, limit int) ([]boughtDomain, error) {
+	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE expires_at < ? ORDER BY expires_at, name LIMIT ?`,
+		ts(t), limit)
 }
 
 // domainContactAAD binds a sealed contact to its order, so a contact copied

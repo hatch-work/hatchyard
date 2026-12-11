@@ -38,5 +38,6 @@ func StripeWebhookEvents() []string {
 		"customer.subscription.deleted",
 		"invoice.paid",
 		"invoice.payment_failed",
+		"charge.refunded",
 	}
 }

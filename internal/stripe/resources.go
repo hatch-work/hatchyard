@@ -136,6 +136,16 @@ type Refund struct {
 	Charge        ID     `json:"charge"`
 }
 
+// Charge holds the charge fields domain buying reads from charge.refunded:
+// which payment intent it paid, and how much of it is refunded.
+type Charge struct {
+	ID             string `json:"id"`
+	PaymentIntent  ID     `json:"payment_intent"`
+	Amount         int64  `json:"amount"`
+	AmountRefunded int64  `json:"amount_refunded"`
+	Refunded       bool   `json:"refunded"`
+}
+
 // Invoice holds the invoice fields billing reads from invoice.paid and
 // invoice.payment_failed. Under the basil API version the subscription is at
 // parent.subscription_details.subscription; use SubscriptionID.

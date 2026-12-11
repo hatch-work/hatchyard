@@ -113,11 +113,6 @@ func domainPriceMoved(name string, cents int64) string {
 // one-year price, or not a name the registrar takes.
 var errNotSold = errors.New("domain not sold")
 
-// errDomainApplyPending: applying a domain payment comes with the
-// registration step. Until then the webhook answers 500, so Stripe sends
-// the event again, and nothing is lost.
-var errDomainApplyPending = errors.New("domain payments are not applied by this console version yet; Stripe sends the event again")
-
 // domainOffer is a name the console sells, with what the registrar charges
 // (CostCents) and what the team pays (PriceCents), both for one year.
 type domainOffer struct {
@@ -591,14 +586,6 @@ func (s *Server) domainReturn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seeOther(w, next)
-}
-
-// applyDomainCheckout records a paid payment-mode Checkout Session for its
-// domain order, for the webhook and /domains/return. An error means "try
-// again later". The registration step fills it in; until then it applies
-// nothing and asks to be tried again.
-func (s *Server) applyDomainCheckout(ctx context.Context, cs *stripe.CheckoutSession) error {
-	return errDomainApplyPending
 }
 
 // expireDomainCheckout closes the domain order of a Checkout Session that

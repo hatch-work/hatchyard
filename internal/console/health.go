@@ -190,6 +190,8 @@ var problemLabels = map[string]string{
 	problemDomainOvercharged:    "Registrar charged more than the customer paid",
 	problemDomainPointStuck:     "Bought domain not pointed at its app yet",
 	problemDomainRenewalDue:     "Bought domain expires soon and renewals are not built yet",
+	problemDomainPaidWhileOff:   "Domain paid for while domain buying is off, refunded",
+	problemDomainSweep:          "Domain sweep could not finish",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this

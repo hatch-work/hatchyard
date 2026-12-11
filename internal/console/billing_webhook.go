@@ -29,6 +29,7 @@ const (
 	evSubDeleted         = "customer.subscription.deleted"
 	evInvoicePaid        = "invoice.paid"
 	evInvoiceFailed      = "invoice.payment_failed"
+	evChargeRefunded     = "charge.refunded"
 	stripeVersionProblem = "stripe-version"
 )
 
@@ -43,6 +44,7 @@ var handledEvents = map[string]bool{
 	evSubDeleted:        true,
 	evInvoicePaid:       true,
 	evInvoiceFailed:     true,
+	evChargeRefunded:    true,
 }
 
 // stripeWebhook is POST /api/stripe/webhook, in §5.4's order: the
@@ -121,8 +123,10 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 			return nil
 		case cs.Mode == "subscription":
 			return s.applyCheckout(ctx, cs, ev.Created)
-		case cs.Mode == "payment" && s.domainsOn():
-			// Payment mode is domain buying's (domains_buy.go).
+		case cs.Mode == "payment":
+			// Payment mode is domain buying's (domains_register.go). It
+			// is applied with domain buying off too: a paid domain is
+			// registered or refunded, never dropped.
 			return s.applyDomainCheckout(ctx, cs)
 		}
 		return nil
@@ -133,7 +137,7 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 		switch {
 		case !ok:
 			return nil
-		case cs.Mode == "payment" && s.domainsOn():
+		case cs.Mode == "payment":
 			return s.expireDomainCheckout(ctx, cs)
 		}
 		return s.store.ExpireCheckout(cs.ID)
@@ -162,6 +166,8 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 		if ev.Type == evInvoiceFailed {
 			return s.mailPlanDeclined(ctx, ev.ID, subID)
 		}
+	case evChargeRefunded:
+		return s.domainChargeRefunded(ctx, ev)
 	}
 	return nil
 }

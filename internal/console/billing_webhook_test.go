@@ -131,7 +131,7 @@ func TestWebhookUnknownTypeIgnored(t *testing.T) {
 	e := newBillingEnv(t)
 	e.admin()
 	before := dbSnapshot(t, e.store.db)
-	if rec := e.post(stripetest.Event{ID: "evt_other", Type: "charge.refunded", Object: json.RawMessage(`{"id":"ch_1"}`)}); rec.Code != http.StatusOK {
+	if rec := e.post(stripetest.Event{ID: "evt_other", Type: "charge.succeeded", Object: json.RawMessage(`{"id":"ch_1"}`)}); rec.Code != http.StatusOK {
 		t.Fatalf("%d, want 200", rec.Code)
 	}
 	if dbSnapshot(t, e.store.db) != before {

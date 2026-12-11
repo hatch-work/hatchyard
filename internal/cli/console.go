@@ -531,6 +531,9 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The email outbox is swept whatever else is set up: every email the
 	// console sends goes through it.
 	go sweepMail(ctx, srv)
+	if domains != nil {
+		go sweepDomains(ctx, srv)
+	}
 	// The Health sweep runs every console.HealthEvery; its alerts go to
 	// Sentry only when HATCHYARD_SENTRY_DSN is set.
 	go srv.SweepHealth(ctx)
@@ -606,6 +609,22 @@ func sweepMail(ctx context.Context, srv *console.Server) {
 	defer t.Stop()
 	for {
 		srv.SweepMail(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// sweepDomains runs the domain buying sweep (lost payments, registrations
+// to try again, refunds) at start and every console.SweepEvery. Everything
+// it needs is in the database, so a restart loses nothing.
+func sweepDomains(ctx context.Context, srv *console.Server) {
+	t := time.NewTicker(console.SweepEvery)
+	defer t.Stop()
+	for {
+		srv.SweepDomains(ctx)
 		select {
 		case <-ctx.Done():
 			return
