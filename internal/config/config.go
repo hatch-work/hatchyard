@@ -52,6 +52,20 @@ type Install struct {
 	// as example.com for acme.example.com, set with --cookie-zone. Traefik
 	// then drops cookies apps set for it. Empty (the default) means off.
 	CookieZone string `yaml:"cookieZone,omitempty"`
+	// DataDisk is the attached disk that holds every app's data, set by
+	// up --data-disk or move-data. Nil (the default) keeps the data on
+	// the root disk.
+	DataDisk *DataDisk `yaml:"dataDisk,omitempty"`
+}
+
+// DataDisk is the disk that holds the apps' data (docs/install.md, "A
+// data disk").
+type DataDisk struct {
+	// Device is the disk as Hatchyard found it: its /dev/disk/by-id path
+	// when it has one.
+	Device string `yaml:"device"`
+	// UUID is its file system's UUID, which fstab mounts it by.
+	UUID string `yaml:"uuid"`
 }
 
 // CookieZoneOff is the --cookie-zone value that turns the cookie filter off.

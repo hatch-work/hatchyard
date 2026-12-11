@@ -54,6 +54,10 @@ func runStatus(args []string, io IO) int {
 	}
 	ok := true
 	unreachable := false // a tool or the gateway does not answer
+	if line, well := dataDiskLine(env.cfg); line != "" {
+		fmt.Fprintln(io.Stdout, line+"\n")
+		ok = ok && well
+	}
 
 	// The tools, checked side by side.
 	names := env.installed()

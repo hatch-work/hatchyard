@@ -225,6 +225,9 @@ export HATCHYARD_GATEWAY=https://yard.example.com
 If you run `up` again after it worked, it says Hatchyard is already installed
 and changes nothing.
 
+To keep every app's data on a separate, attached disk, add `--data-disk auto`:
+see [A data disk](#a-data-disk).
+
 ### Use a cluster you already have
 
 If you already run Kubernetes, point Hatchyard at it. It will not install k3s:
@@ -638,6 +641,178 @@ name; it is not for the gateway. ArgoCD's tokens cannot be replaced this way:
 its setup signs in with the first admin password, which is deleted once ArgoCD
 is installed, so `hatchyard upgrade argocd --rotate` says so and changes
 nothing.
+
+## A data disk
+
+Every app's data on a server (the databases, Gitea's repositories, uploads,
+the registry's images, the gateway's own database) is a folder under k3s's
+storage, `/var/lib/rancher/k3s/storage`. By default that is on the server's
+root disk. You can keep it on a separate, attached block disk instead (a
+cloud provider's volume, or a second disk in your own machine). Then:
+
+- The data outlives the server: if the server is lost or replaced, the disk
+  and everything on it stay (see [When the server is replaced](#when-the-server-is-replaced)).
+- The disk can grow while the apps run.
+- A full data disk does not fill the root disk, and the other way round.
+
+A server without a data disk works exactly as before. Nothing here needs
+anything outside the server: it is plain Linux block storage, ext4 and
+`/etc/fstab`.
+
+### Set up a new server with a data disk
+
+Attach an empty disk to the server, then pass `--data-disk` to `up`:
+
+```sh
+sudo hatchyard up --domain example.com --email you@example.com --data-disk auto
+```
+
+`auto` takes the one extra disk that is empty: no partitions, nothing on it,
+not mounted, and named under `/dev/disk/by-id`. You can name the disk
+instead, by its stable name or its device:
+
+```sh
+sudo hatchyard up --domain example.com --email you@example.com \
+  --data-disk /dev/disk/by-id/scsi-0Example_Volume_data-1
+```
+
+Before it installs k3s, `up`:
+
+1. formats the disk as ext4 with the label `hatchyard-data`;
+2. mounts it at `/var/lib/hatchyard/data`, and adds it to `/etc/fstab` by its
+   file system's UUID, with `nofail` (a copy of the fstab from before is kept
+   as `/etc/fstab.before-hatchyard`);
+3. writes a marker file, `/var/lib/hatchyard/data/.hatchyard-data`;
+4. binds the disk's folder `/var/lib/hatchyard/data/storage` onto k3s's
+   storage folder, `/var/lib/rancher/k3s/storage` (also in `/etc/fstab`);
+5. makes k3s wait for the disk: a systemd drop-in,
+   `/etc/systemd/system/k3s.service.d/hatchyard-data.conf`, makes k3s need
+   both mounts and check, before it starts, that the disk is mounted and
+   carries the marker.
+
+The disk is saved in `/etc/hatchyard/hatchyard.yaml` (`dataDisk`), so later
+upgrades know it.
+
+Hatchyard never formats a disk that holds anything. It refuses, and says
+why, when:
+
+- the disk has partitions, a partition table, or a file system that is not
+  Hatchyard's own (a disk labelled `hatchyard-data` is mounted as it is, never
+  formatted again);
+- the disk holds the root file system, or is a partition of the root disk;
+- the disk is mounted somewhere else, or is read-only;
+- with `auto`, there is more than one empty disk: it names them, and you pick
+  one with `--data-disk /dev/disk/by-id/<name>`;
+- something in `/etc/fstab` already mounts something at
+  `/var/lib/hatchyard/data` or `/var/lib/rancher/k3s/storage`.
+
+To use a disk that holds something you do not need, erase it yourself first
+(`wipefs -a /dev/sdb`, with the right device), then run `up` again.
+
+### When the disk is missing
+
+`nofail` lets the server boot without the disk, so you can still log in. k3s
+then does not start: the drop-in holds it until the disk is mounted with its
+marker and the storage folder is bound to it. The empty folders under the
+mounts are also made read-only (`chattr +i`), so nothing writes app data to
+the root disk by mistake. `hatchyard status` says what is wrong, in its first
+line. Attach the disk, then:
+
+```sh
+sudo mount /var/lib/hatchyard/data && sudo mount /var/lib/rancher/k3s/storage
+sudo systemctl restart k3s
+```
+
+While the gateway runs, the installer agent checks the disk every minute.
+The operators' health list (`GET /api/health/problems`, and the console's
+server health page) shows `data_disk_missing` when the disk is not mounted,
+lost its marker, or no longer holds k3s's storage, and `data_disk_full` when
+it is over 85% full (it clears under 80%). Customers never see either.
+
+### Move an existing server's data to a disk
+
+A server set up without a data disk moves its data with `move-data`. The
+apps stop while their data is copied, so do it at a quiet time:
+
+```sh
+sudo hatchyard move-data --data-disk auto
+```
+
+It goes step by step, and says what it does:
+
+1. Checks first, before it changes anything: the disk must be bigger than the
+   data plus 20%; `rsync` must be installed; backups must be set up (see
+   below); the cluster must be one machine.
+2. Formats the disk (when it is empty) and mounts it.
+3. Takes a backup of everything (`hatchyard backup now`). Without backups set
+   up it stops here unless you add `--skip-backup`; the data from before the
+   move stays on the root disk either way.
+4. Stops every app gently (`kubectl drain`, each app gets its usual time to
+   shut down), then k3s and its containers.
+5. Copies the storage folder to the disk with `rsync -aHAX --numeric-ids`
+   (owners, permissions, hard links, ACLs and extended attributes kept).
+6. Checks the copy: the same number of files, folders and links, and the same
+   bytes, on both disks. A copy that does not match stops the move, and the
+   data stays where it was.
+7. Switches: writes `/etc/fstab` and the k3s drop-in, renames the old folder
+   to `/var/lib/rancher/k3s/storage.before-data-disk` (kept as it is, not
+   touched), and binds the disk's folder in its place. The path every volume
+   uses does not change, so no app's settings change.
+8. Starts k3s, lets the apps run again, and waits until every one runs.
+
+At the end it prints the command that undoes the move. If it is cut off (a
+lost connection, a reboot), run the same command again: it looks at what is
+done and picks up from there. A second run after it finished says there is
+nothing to move.
+
+How long the apps stop: about two minutes to stop and start them, plus the
+copy. A cloud block disk copies roughly 100 MiB a second, so about 10 seconds
+for each GiB of data; many small files (Git repositories) go slower. `move-data`
+says its estimate before it starts, and how fast the copy went at the end.
+
+Once you are sure you will not undo the move, free the root disk:
+
+```sh
+sudo rm -rf /var/lib/rancher/k3s/storage.before-data-disk
+```
+
+### Undo a move
+
+```sh
+sudo hatchyard move-data --undo
+```
+
+This stops the apps, puts `/var/lib/rancher/k3s/storage.before-data-disk`
+back in its place, takes the disk out of `/etc/fstab` and removes the k3s
+drop-in, unmounts the disk (its contents are left as they are), and starts
+the apps again. Anything the apps wrote after the move is only on the disk.
+It works as long as the old folder is still there.
+
+### Grow the disk
+
+Make the disk bigger at your provider (most resize a volume while it is
+attached), then:
+
+```sh
+sudo hatchyard grow-data
+```
+
+It grows the file system to fill the disk with `resize2fs`, while the apps
+run. `hatchyard upgrade` does the same each time it runs, and also checks
+that the disk is still set up as it should be (the mount, `/etc/fstab`, the
+drop-in), and puts back what drifted. A server with a data disk can also take
+`hatchyard upgrade --data-disk <path>` to name the disk by another of its
+names; a server without one is pointed at `move-data`.
+
+### When the server is replaced
+
+The disk keeps every volume's folder (named `pvc-<id>_<namespace>_<name>`
+under `storage`), so the data is not lost with the server. A replacement
+server set up with `--data-disk auto` on the same disk mounts it without
+formatting it (it carries the `hatchyard-data` label). Its new k3s makes new
+volumes, though: putting the old folders back into them is not automatic
+yet. Restore the apps from backups (`hatchyard backup restore`), or copy a
+volume's folder into its new one by hand with the app stopped.
 
 ## App sizes
 
@@ -1095,6 +1270,9 @@ run the same command again. It will not make a second operator key.
   (see [The call archive](connect-your-ai.md#the-call-archive)). Backups copy
   the database, not the archive.
 - `/etc/hatchyard/operator.key`: your operator key. Root only.
+- Every app's data: k3s's storage, `/var/lib/rancher/k3s/storage`; with a
+  [data disk](#a-data-disk), that folder is bound to
+  `/var/lib/hatchyard/data/storage` on the disk.
 - The DNS token file, only with [wildcard certificates](#wildcard-certificates-dns-01):
   wherever you put it, such as `/etc/hatchyard/dns-token`. Root only.
 - The gateway runs in the Kubernetes namespace `hatchyard`.

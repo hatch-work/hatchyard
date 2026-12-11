@@ -112,6 +112,7 @@ func runUp(args []string, io IO) int {
 	retain := fs.Int("retain-days", 0, fmt.Sprintf("days of MCP tool call records to keep, 1 to %d (default %d); saved as audit.retain_days in policy.yaml", config.MaxRetainDays, gateway.DefaultRetainDays))
 	visible := fs.Int("visible-days", 0, "days of MCP tool call records the gateway shows, 1 to the days kept (default: all of them); saved as audit.visible_days in policy.yaml")
 	maxSize := fs.String("max-size", "", "the biggest size an app may be given on this server: small, medium or large (default large); saved as apps.max_size in policy.yaml")
+	dataDisk := fs.String("data-disk", "", dataDiskUsage)
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
@@ -269,6 +270,9 @@ func runUp(args []string, io IO) int {
 		if zoneSet {
 			return fail2(io, fmt.Sprintf("Hatchyard is already installed here, so up changes nothing. To set the cookie zone, run: hatchyard upgrade --cookie-zone %s", *cookieZoneF))
 		}
+		if *dataDisk != "" && in.DataDisk == nil {
+			return fail2(io, "Hatchyard is already installed here, so up changes nothing. To move the apps' data to the data disk, run: "+moveDataCommand(cfgDir, *dataDisk))
+		}
 		if in.IPMode() {
 			fmt.Fprintf(io.Stdout, "Hatchyard is already installed on %s (IP mode). To bring in a newer version's settings, run: hatchyard upgrade\n", in.IP)
 			return 0
@@ -285,6 +289,9 @@ func runUp(args []string, io IO) int {
 	onK3s := *kubeconfig == ""
 	if onK3s && upDeps.goos() != "linux" {
 		return fail2(io, "Installing Kubernetes needs Linux. On this machine, pass --kubeconfig for an existing cluster.")
+	}
+	if err := checkDataDiskFlag(*dataDisk, onK3s); err != nil {
+		return fail2(io, err.Error())
 	}
 	// Before k3s goes on: is this machine big enough, and are its web
 	// ports free? With --kubeconfig the cluster is someone else's to size.
@@ -309,6 +316,15 @@ func runUp(args []string, io IO) int {
 	defer stop()
 	log := stepLogger(io.Stderr)
 	rerun := rerunCommand(fs)
+
+	// 3a. The data disk, before k3s, so the first volume is made on it.
+	var disk *config.DataDisk
+	if *dataDisk != "" {
+		log("Setting up the data disk; every app's data will live on it…")
+		if disk, err = diskDeps.ensure(ctx, *dataDisk, "", log); err != nil {
+			return fail(io, fmt.Errorf("%s Nothing else was installed; run again: %s", sentence(err), rerun))
+		}
+	}
 
 	// 3. The cluster: the one named by --kubeconfig, or k3s on this machine.
 	path := *kubeconfig
@@ -425,6 +441,7 @@ func runUp(args []string, io IO) int {
 		Bundles:      map[string]config.Installed{},
 		Certificates: certs,
 		CookieZone:   zone,
+		DataDisk:     disk,
 	}
 	if ipMode {
 		saved.Mode, saved.IP, saved.Listen = mode, *ipFlag, *listen

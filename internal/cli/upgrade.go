@@ -40,6 +40,7 @@ func runUpgrade(args []string, io IO) int {
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
 	cookieZoneF := fs.String("cookie-zone", "", cookieZoneUsage)
+	dataDisk := fs.String("data-disk", "", "the server's data disk, checked and grown to fill the disk (auto or its path). A server without one moves its data with: sudo hatchyard move-data --data-disk auto")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -53,6 +54,9 @@ func runUpgrade(args []string, io IO) int {
 	}
 	if *listen != "" && len(pos) != 0 {
 		return fail2(io, "--listen is for the gateway: run hatchyard upgrade --listen local|public without a tool name")
+	}
+	if *dataDisk != "" && len(pos) != 0 {
+		return fail2(io, "--data-disk is for the server: run hatchyard upgrade --data-disk auto without a tool name")
 	}
 	if *rotateAgent && len(pos) != 0 {
 		return fail2(io, "--rotate-agent-key is for the gateway: run hatchyard upgrade --rotate-agent-key without a tool name")
@@ -100,7 +104,7 @@ func runUpgrade(args []string, io IO) int {
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, zoneF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize})
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, zoneF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize}, *dataDisk)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -323,13 +327,23 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, zoneF zoneFlag, change policyChange) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, zoneF zoneFlag, change policyChange, dataDisk string) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
 	}
 	ipMode := env.cfg.IPMode()
 	onK3s := env.cfg.Kubeconfig == cluster.K3sKubeconfig
+	if dataDisk != "" {
+		// Checked before anything changes; the disk itself is looked at
+		// once the lock is held.
+		if err := checkDataDiskFlag(dataDisk, onK3s); err != nil {
+			return fail2(io, err.Error())
+		}
+		if env.cfg.DataDisk == nil {
+			return fail2(io, "This server's apps keep their data on the root disk, so upgrade changes nothing for --data-disk. Moving the data to the disk stops every app for a few minutes; do it with: "+moveDataCommand(env.dir, dataDisk))
+		}
+	}
 	// Wildcard certificates: the flags change the saved settings; without
 	// them the saved ones stay. The token file is read (and checked) on
 	// every upgrade, before anything changes.
@@ -429,6 +443,20 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
 		if err := installDeps.checkLoopback(ctx); err != nil {
 			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+	}
+	// The data disk: checked, set up again where something drifted, and
+	// grown to fill a disk made bigger, before the gateway changes.
+	if env.cfg.DataDisk != nil {
+		d, err := upgradeDataDisk(ctx, env.cfg, env.dir, dataDisk, log)
+		if err != nil {
+			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+		if d != nil && *d != *env.cfg.DataDisk {
+			env.cfg.DataDisk = d
+			if err := config.SaveInstall(env.dir, env.cfg); err != nil {
+				return fail(io, err)
+			}
 		}
 	}
 	if newPolicy {
