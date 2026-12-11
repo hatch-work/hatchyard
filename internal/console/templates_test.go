@@ -133,7 +133,8 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 		if args["project"] != "app-guests" || args["source_repo"] != "yard/guests" || args["name"] != "yard-guests" {
 			return nil, errors.New("wrong application")
 		}
-		f.apps[args["name"].(string)] = map[string]any{"metadata": map[string]any{"name": args["name"], "annotations": map[string]any{"hatchyard.dev/source-repo": args["source_repo"]}}}
+		f.apps[args["name"].(string)] = map[string]any{"metadata": map[string]any{"name": args["name"], "annotations": map[string]any{"hatchyard.dev/source-repo": args["source_repo"]}},
+			"spec": map[string]any{"project": args["project"], "destination": map[string]any{"namespace": args["namespace"]}, "source": map[string]any{"repoURL": args["repo_url"]}}}
 		return map[string]any{"created": true}, nil
 	case "argocd.app_list":
 		var items []any
@@ -144,13 +145,13 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 	case "argocd.app_get":
 		a, ok := f.apps[args["name"].(string)]
 		if !ok {
-			return nil, errors.New("not found")
+			return nil, errors.New(`the tool answered with status 404: {"error":"application not found"}`)
 		}
 		if f.buildRes == "SUCCESS" {
 			// The pipeline deployed main's head.
 			a["metadata"].(map[string]any)["annotations"].(map[string]any)["hatchyard.dev/deployed-sha"] = f.head
 		}
-		return map[string]any{"metadata": a["metadata"], "status": map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}}, nil
+		return map[string]any{"metadata": a["metadata"], "spec": a["spec"], "status": map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}}, nil
 	case "argocd.app_delete":
 		if args["cascade"] != true {
 			return nil, errors.New("not with cascade")

@@ -399,7 +399,7 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 	case runBuild:
 		return s.stepBuild(ctx, ops, key, p, steps, sp)
 	case runUndeploy:
-		return s.stepUndeploy(ctx, ops, key, p, sp)
+		return s.stepUndeploy(ctx, ti, ops, key, p, sp)
 	}
 	return stepResult{state: "failed", detail: "The step " + sp.Kind + " is not one this console knows; update the console."}
 }
@@ -463,39 +463,105 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 // application itself goes), then waits until none is left: only then may
 // the server take the namespace's limits and network rules away. The ref
 // is "deleting" once the deletes were asked.
-func (s *Server) stepUndeploy(ctx context.Context, ops templateOps, key string, p *templates.Plan, sp templateStep) stepResult {
-	var ours []string
+//
+// An application is the install's only when the plan names it and ArgoCD's
+// record of it is what the plan's deploy step made (argoAppIs). One that
+// only shares a planned name belongs to something else, another install
+// that planned the same name: its cascade delete would take down what it
+// runs, so it is left alone, a console problem is raised, and the remove
+// goes on without it.
+func (s *Server) stepUndeploy(ctx context.Context, ti *templateInstall, ops templateOps, key string, p *templates.Plan, sp templateStep) stepResult {
+	planned := map[string]*templates.DeployStep{}
 	for _, st := range p.Steps {
-		if st.Kind == templates.StepDeploy {
-			ours = append(ours, st.Deploy.App)
+		if st.Kind == templates.StepDeploy && st.Deploy != nil {
+			planned[st.Deploy.App] = st.Deploy
 		}
 	}
 	out, err := ops.CallTool(ctx, key, "argocd.app_list", map[string]any{})
 	if err != nil {
 		return stepResult{state: "running", ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
 	}
-	present := map[string]bool{}
+	var ours, foreign []string
 	items, _ := out["items"].([]any)
 	for _, it := range items {
 		meta, _ := it.(map[string]any)["metadata"].(map[string]any)
-		if n, _ := meta["name"].(string); slices.Contains(ours, n) {
-			present[n] = true
+		name, _ := meta["name"].(string)
+		d, ok := planned[name]
+		if !ok || slices.Contains(ours, name) || slices.Contains(foreign, name) {
+			continue
+		}
+		// The list may leave out the project and the annotations: the
+		// application itself is read to tell whose it is.
+		cur, err := ops.CallTool(ctx, key, "argocd.app_get", map[string]any{"name": name})
+		if toolNotFound(err) {
+			continue // gone since the list
+		}
+		if err != nil {
+			return stepResult{state: "running", ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
+		}
+		if argoAppIs(cur, d) {
+			ours = append(ours, name)
+		} else {
+			foreign = append(foreign, name)
 		}
 	}
-	if len(present) == 0 {
-		return stepResult{state: "done", ref: sp.Ref, detail: "ArgoCD no longer deploys the install, and what it ran has stopped."}
+	sort.Strings(foreign)
+	for _, n := range foreign {
+		s.log.ErrorContext(ctx, "a template remove left an ArgoCD application in place: it is not the install's",
+			"template_install", ti.ID, "install_id", ti.InstallRow, "argocd_app", n)
+		s.raiseProblem(ctx, "template-app-not-ours:"+ti.ID+":"+n, problemTemplateAppNotOurs, ti.TeamID,
+			"Removing the install "+ti.Name+" left the ArgoCD application "+n+" in place: its project, destination, repository or source repository is not what the install made, so it belongs to something else. Check whose it is by hand.")
+	}
+	if len(ours) == 0 {
+		detail := "ArgoCD no longer deploys the install, and what it ran has stopped."
+		if len(foreign) > 0 {
+			detail += " " + foreignAppLeft
+		}
+		return stepResult{state: "done", ref: sp.Ref, detail: detail}
 	}
 	if sp.Ref != "deleting" {
 		for _, n := range ours {
-			if !present[n] {
-				continue
-			}
-			if _, err := ops.CallTool(ctx, key, "argocd.app_delete", map[string]any{"name": n, "cascade": true}); err != nil {
+			if _, err := ops.CallTool(ctx, key, "argocd.app_delete", map[string]any{"name": n, "cascade": true}); err != nil && !toolNotFound(err) {
 				return toolProblem("ArgoCD did not remove the application "+n, err)
 			}
 		}
 	}
 	return stepResult{state: "running", ref: "deleting", detail: "ArgoCD is stopping what the install runs; waiting until it is gone."}
+}
+
+// foreignAppLeft is what the person reads when a remove left an ArgoCD
+// application in place because it is not the install's.
+const foreignAppLeft = "One part of this app was left in place because it doesn't belong to it; the Hatchyard team has been told."
+
+// toolNotFound reports whether a workspace tool answered 404 (the gateway
+// passes an upstream refusal on as "the tool answered with status 404").
+func toolNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "answered with status 404")
+}
+
+// argoSourceRepoAnnotation marks an ArgoCD application as a Gitea
+// repository's (argocd.AnnotationSourceRepo).
+const argoSourceRepoAnnotation = "hatchyard.dev/source-repo"
+
+// argoAppIs reports whether app, as argocd.app_get answers it, is the one
+// the deploy step d makes: the same project, destination namespace,
+// repository and source repository. It mirrors the gateway's own check,
+// argoAppIs in internal/gateway/templates_run.go (unexported there); keep
+// the two the same.
+func argoAppIs(app map[string]any, d *templates.DeployStep) bool {
+	if d == nil || d.Project == "" || d.Namespace == "" {
+		return false
+	}
+	meta, _ := app["metadata"].(map[string]any)
+	notes, _ := meta["annotations"].(map[string]any)
+	spec, _ := app["spec"].(map[string]any)
+	dest, _ := spec["destination"].(map[string]any)
+	src, _ := spec["source"].(map[string]any)
+	project, _ := spec["project"].(string)
+	ns, _ := dest["namespace"].(string)
+	repoURL, _ := src["repoURL"].(string)
+	sourceRepo, _ := notes[argoSourceRepoAnnotation].(string)
+	return project == d.Project && ns == d.Namespace && repoURL == d.RepoURL && sourceRepo == d.SourceRepo
 }
 
 func (s *Server) stepUncluster(ctx context.Context, ti *templateInstall, ops templateOps, sp templateStep) stepResult {

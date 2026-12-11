@@ -17,6 +17,14 @@ import (
 // host never reads.
 const gatewayNoRoom = "This server doesn't have room for promo (it needs about 0.2 CPU and 1.2 GB of memory; 300 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
 
+// The gateway's words for no room since it names reserved room
+// (gateway/room.go), and the calm sentence it answers on a server whose
+// sizes are hidden: both carry the reason no_room.
+const (
+	gatewayNoRoomReserved = "This server doesn't have room for promo: it needs about 1.3 GB of memory reserved, and 306 MB is still unreserved on this server. Apps keep their reserved room even while they use less of it. Remove an app you no longer use, or move to a bigger server."
+	gatewayNoRoomHidden   = "There isn't room for promo on this workspace yet. The people who run it have been told and are making room; try again a little later."
+)
+
 const gatewayLimit = "This workspace has reached its limit of 200 apps, which guards against runaway installs. " + gateway.AppLimitRaise
 
 var errorLine = regexp.MustCompile(`<p class="error" role="alert"[^>]*>([^<]*)</p>`)
@@ -95,7 +103,7 @@ func TestHostedStackNoRoomIsCalm(t *testing.T) {
 // The single-app path: on a workspace we host, no room and the app limit
 // both read that we are making room, and are logged at Error by kind.
 func TestHostedAppNoRoomIsCalm(t *testing.T) {
-	for _, c := range []struct{ reason, text string }{{gateway.ReasonNoRoom, gatewayNoRoom}, {gateway.ReasonAppLimit, gatewayLimit}} {
+	for _, c := range []struct{ reason, text string }{{gateway.ReasonNoRoom, gatewayNoRoom}, {gateway.ReasonNoRoom, gatewayNoRoomReserved}, {gateway.ReasonNoRoom, gatewayNoRoomHidden}, {gateway.ReasonAppLimit, gatewayLimit}} {
 		f := newAppTeam(t)
 		markHosted(t, f.e, f.adminID, f.adminIn)
 		errs := logErrors(t, f.e)

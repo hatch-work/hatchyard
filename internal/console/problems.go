@@ -43,6 +43,10 @@ const (
 	problemDomainPaidWhileOff   = "domain_paid_while_off"
 	problemDomainSweep          = "domain_sweep_failed"
 	problemDomainOffRegistering = "domain_registering_while_off"
+
+	// A template remove found an ArgoCD application with a planned name that
+	// is not the install's (templates_run.go).
+	problemTemplateAppNotOurs = "template_app_not_ours"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when

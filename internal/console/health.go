@@ -193,6 +193,8 @@ var problemLabels = map[string]string{
 	problemDomainPaidWhileOff:   "Domain paid for while domain buying is off, refunded",
 	problemDomainSweep:          "Domain sweep could not finish",
 	problemDomainOffRegistering: "Domain order needs a check by hand: domain buying was turned off mid-registration",
+	// Template removes (templates_run.go).
+	problemTemplateAppNotOurs: "Template remove left an ArgoCD application in place: it is not the install's",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
