@@ -62,7 +62,7 @@ One binary, several verbs. Plain words in every message; the person running it m
 | `hatchyard up --domain yard.example.com --email me@example.com [--kubeconfig path]` | Installs k3s if no kubeconfig is given and none is found; installs Traefik with ACME; installs the gateway; writes `/etc/hatchyard/hatchyard.yaml` (install config) and `policy.yaml`. Prints the gateway URL and the first operator key once. |
 | `hatchyard add gitea [--set key=value]` | Installs a bundle: namespace, chart or manifests, generated secrets, the setup job, the health check; registers its tools with the gateway. |
 | `hatchyard remove gitea [--purge]` | Uninstalls a bundle. Data volumes are kept unless `--purge`. |
-| `hatchyard upgrade [bundle]` | Upgrades the gateway, or one bundle, to the version the marketplace lists. |
+| `hatchyard upgrade [bundle]` | Upgrades the gateway and then each installed bundle with a newer version, or one bundle, to the version the marketplace lists. |
 | `hatchyard keys create --name claude --grant gitea:read,write --grant argocd:deploy` | Creates a client key, prints it once. |
 | `hatchyard keys list / revoke <name>` | As named. |
 | `hatchyard status` | Each bundle's health, version and host; gateway health; last 5 calls. |

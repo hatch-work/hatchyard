@@ -478,8 +478,19 @@ hatchyard upgrade
 
 With no name, this updates the gateway. On a machine where `hatchyard up`
 installed Kubernetes (k3s), it refreshes the HTTPS settings in Traefik, so a
-newer version can bring in setting changes. It also tells you which tools have a
-newer version.
+newer version can bring in setting changes. Once the gateway answers, it then
+upgrades each installed building block (tool) whose version in this
+hatchyard is newer than the one it runs: one at a time, a block after the
+blocks it needs, each with the same steps as `hatchyard upgrade <name>`
+(a snapshot first, then the new version with its saved settings). This is
+how a fix that lives in a building block (a new Jenkins image, new Gitea
+token scopes) reaches a server. A block that fails keeps its old version
+and is named with the reason; it does not undo the upgrade of Hatchyard
+itself or stop the other blocks, and the command still succeeds. Run
+`hatchyard upgrade <name>` for it once the cause is fixed. Running
+`hatchyard upgrade` again upgrades only what is still behind. What the last
+run did to each block is kept in `upgrade-blocks.json` in the config folder.
+A block on a withdrawn version with nothing newer is warned about.
 
 To move to a new Hatchyard version, put the new `hatchyard` program in place of
 the old one (`/usr/local/lib/hatchyard/hatchyard`; running `install.sh` again
@@ -522,10 +533,28 @@ The installer agent then does what you would do by hand:
    place in one step. It only does this in a folder that root owns and no one
    else may change.
 4. Runs the new program's `hatchyard upgrade`, with no settings flags: the
-   saved settings (cookie zone, policy, certificates) carry over.
+   saved settings (cookie zone, policy, certificates) carry over. That
+   upgrade also upgrades each building block that this release ships newer
+   (see above); a block that fails does not fail the request.
 5. Reports the request done, then starts the new program. As a service it
    stops, and systemd starts it again; run by hand, it replaces itself with
    the new program.
+
+The finished request carries what happened to each building block that had
+a newer version, in `blocks` (`GET /api/installs`), and its message names
+the blocks upgraded and the ones that were not:
+
+```json
+"blocks": [
+  { "bundle": "gitea", "from": "1.22.6 revision 5", "to": "1.22.6 revision 6", "state": "upgraded" },
+  { "bundle": "jenkins", "from": "2.580.3 revision 5", "to": "2.580.3 revision 6", "state": "failed",
+    "message": "... It keeps running 2.580.3 revision 5. Fix the cause, then run: hatchyard upgrade jenkins" }
+]
+```
+
+`blocks` is left out when no block was newer. An agent from before this
+release that runs the upgrade reports only the message; the blocks are
+still upgraded.
 
 A request for the release the server already runs downloads and replaces
 nothing: it only runs `hatchyard upgrade` again, and `hatchyard-previous` stays

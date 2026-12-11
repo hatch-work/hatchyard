@@ -181,3 +181,51 @@ func TestCompareReleaseVersions(t *testing.T) {
 		}
 	}
 }
+
+// A finished upgrade request keeps what the upgrade did to each building
+// block, and the install list shows it; another request's blocks are not
+// kept.
+func TestUpgradeRequestKeepsBuildingBlocks(t *testing.T) {
+	h := upgradeHarness(t, "v0.3.12")
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "upgrade", "action": "run", "version": "v0.3.13"}); code != http.StatusCreated {
+		t.Fatalf("queue: %d %s", code, raw)
+	}
+	_, _, raw := h.do(t, h.operator, "GET", "/api/installs/next", nil)
+	var got InstallRequest
+	json.Unmarshal([]byte(raw), &got)
+	blocks := []map[string]any{
+		{"bundle": "gitea", "from": "1.22.6 revision 5", "to": "1.22.6 revision 6", "state": "upgraded"},
+		{"bundle": "jenkins", "from": "2.580.3 revision 5", "to": "2.580.3 revision 6", "state": "failed", "message": "The chart did not install."},
+	}
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/installs/"+got.ID, map[string]any{"state": "done", "message": "Hatchyard on this server is now v0.3.13.", "blocks": blocks}); code != 200 {
+		t.Fatalf("finish: %d %s", code, raw)
+	}
+	list, err := h.g.ListInstalls(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var up *InstallRequest
+	for i := range list {
+		if list[i].ID == got.ID {
+			up = &list[i]
+		}
+	}
+	if up == nil || len(up.Blocks) != 2 || up.Blocks[0] != (BlockUpgrade{Bundle: "gitea", From: "1.22.6 revision 5", To: "1.22.6 revision 6", State: "upgraded"}) ||
+		up.Blocks[1].State != "failed" || up.Blocks[1].Message != "The chart did not install." || up.State != "done" {
+		t.Fatalf("listed %+v", up)
+	}
+	_, _, raw = h.do(t, h.operator, "GET", "/api/installs", nil)
+	if !strings.Contains(raw, `"blocks":[{"bundle":"gitea"`) {
+		t.Fatalf("api list: %s", raw)
+	}
+
+	// A building block request does not keep blocks.
+	queue(t, h, "add", "gitea")
+	_, _, raw = h.do(t, h.operator, "GET", "/api/installs/next", nil)
+	var other InstallRequest
+	json.Unmarshal([]byte(raw), &other)
+	_, m, _ := h.do(t, h.operator, "PATCH", "/api/installs/"+other.ID, map[string]any{"state": "done", "blocks": blocks})
+	if _, ok := m["blocks"]; ok {
+		t.Fatalf("a bundle request kept blocks: %v", m)
+	}
+}

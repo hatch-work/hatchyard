@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 func TestUpgradeNoop(t *testing.T) {
@@ -78,11 +80,86 @@ func TestUpgradeGateway(t *testing.T) {
 	if f.waitedFor != "https://yard.example.com" {
 		t.Fatalf("waited for %q", f.waitedFor)
 	}
-	if !strings.Contains(out, "run: hatchyard upgrade gitea") || strings.Contains(out, "upgrade argocd") {
+	// The platform upgrade then upgrades the building block with a newer
+	// version, and leaves the current one alone.
+	if !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 6)") || strings.Contains(out, "argocd upgraded") {
 		t.Fatalf("stdout %q", out)
 	}
-	if len(f.ops.calls) != 0 {
-		t.Fatalf("upgrade without a name changed bundles: %v", f.ops.calls)
+	if strings.Join(f.ops.calls, ",") != "add gitea" {
+		t.Fatalf("building block upgrades: %v", f.ops.calls)
+	}
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 6 {
+		t.Fatalf("record %+v", got)
+	}
+}
+
+// readBlockReport reads what the last platform upgrade did to the
+// building blocks.
+func readBlockReport(t *testing.T, dir string) []gateway.BlockUpgrade {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, blockUpgradeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []gateway.BlockUpgrade
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	return list
+}
+
+// The platform upgrade upgrades each building block with a newer version,
+// one at a time, a block after the ones it requires. A block that fails
+// is reported and keeps its version; the others go on and the upgrade
+// still succeeds. Run again, it upgrades only what is still behind.
+func TestUpgradeGatewayUpgradesBuildingBlocks(t *testing.T) {
+	f := installFakes(t)
+	dir := t.TempDir()
+	writeInstall(t, dir, map[string]config.Installed{
+		"jenkins": {Version: "0.0.1", Revision: 1},
+		"gitea":   {Version: "1.21.0", Revision: 1},
+		"argocd":  {Version: "3.1.0", Revision: 6},
+	})
+	f.ops.addErrs = map[string]error{"gitea": errors.New("the chart did not install")}
+	code, out, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("a failed building block failed the platform upgrade: exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if got := strings.Join(f.ops.calls, ","); got != "add gitea,add jenkins" {
+		t.Fatalf("order: %s", got)
+	}
+	if !strings.Contains(out, "but these building blocks were not: gitea") || !strings.Contains(errOut, "Building block gitea was not upgraded: the chart did not install.") {
+		t.Fatalf("stdout %q stderr %q", out, errOut)
+	}
+	rep := readBlockReport(t, dir)
+	if len(rep) != 2 || rep[0].Bundle != "gitea" || rep[0].State != "failed" || rep[0].From != "1.21.0 revision 1" || rep[0].To != "1.22.6 revision 6" ||
+		!strings.Contains(rep[0].Message, "hatchyard upgrade gitea") || rep[1].Bundle != "jenkins" || rep[1].State != "upgraded" || rep[1].Message != "" {
+		t.Fatalf("report %+v", rep)
+	}
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.21.0" {
+		t.Fatalf("the failed block's record changed: %+v", got)
+	}
+
+	// Again, with the cause fixed: only gitea is still behind.
+	f.ops.addErrs, f.ops.calls = nil, nil
+	if code, out, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir); code != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if got := strings.Join(f.ops.calls, ","); got != "add gitea" {
+		t.Fatalf("second run: %s", got)
+	}
+	if rep := readBlockReport(t, dir); len(rep) != 1 || rep[0].Bundle != "gitea" || rep[0].State != "upgraded" {
+		t.Fatalf("second report %+v", rep)
+	}
+
+	// And once more: nothing is behind, nothing changes.
+	f.ops.calls = nil
+	code, out, _ = run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)
+	if code != 0 || len(f.ops.calls) != 0 || !strings.Contains(out, "All installed building blocks are up to date.") {
+		t.Fatalf("third run: exit %d calls %v stdout %q", code, f.ops.calls, out)
+	}
+	if rep := readBlockReport(t, dir); len(rep) != 0 {
+		t.Fatalf("third report %+v", rep)
 	}
 }
 

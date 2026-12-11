@@ -62,6 +62,7 @@ type (
 	InstallInput      = model.InstallInput
 	InstallUpdate     = model.InstallUpdate
 	InstallRequest    = model.InstallRequest
+	BlockUpgrade      = model.BlockUpgrade
 	App               = model.App
 	AppInput          = model.AppInput
 	AppWire           = model.AppWire

@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -150,10 +151,11 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 		// The release that runs: nothing to download or replace, and the
 		// program kept from before stays as it is. Its upgrade runs again.
 		fmt.Fprintf(io.Stdout, "This server already runs hatchyard %s; running its hatchyard upgrade again…\n", v)
+		a.forgetBlockUpgrades(io)
 		if err := agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(false), io.Stdout, io.Stderr); err != nil {
 			return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v). The program was not changed. Fix the cause shown below, then send the upgrade again.", v, err)}
 		}
-		msg := fmt.Sprintf("Hatchyard on this server runs %s; its hatchyard upgrade ran again.", v)
+		msg := fmt.Sprintf("Hatchyard on this server runs %s; its hatchyard upgrade ran again.", v) + a.readBlockUpgrades()
 		fmt.Fprintln(io.Stdout, msg)
 		return msg, nil
 	}
@@ -248,6 +250,7 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 	unlock()
 	locked = false
 	fmt.Fprintf(io.Stdout, "Running hatchyard upgrade with %s…\n", v)
+	a.forgetBlockUpgrades(io)
 	err = agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(true), io.Stdout, io.Stderr)
 	if err != nil {
 		if rerr := os.Rename(backup, exe); rerr != nil {
@@ -257,9 +260,56 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 	}
 	a.restartInto = exe
 	a.upgradedTo, a.upgradeBackup = v, backup
-	msg := fmt.Sprintf("Hatchyard on this server is now %s. The one before (%s) is kept as %s. The installer agent restarts into %s now.", v, Version, backup, v)
+	msg := fmt.Sprintf("Hatchyard on this server is now %s. The one before (%s) is kept as %s. The installer agent restarts into %s now.", v, Version, backup, v) + a.readBlockUpgrades()
 	fmt.Fprintln(io.Stdout, msg)
 	return msg, nil
+}
+
+// forgetBlockUpgrades removes what an earlier upgrade did to the building
+// blocks (blockUpgradeFile), before the next one runs.
+func (a *agent) forgetBlockUpgrades(io IO) {
+	a.blocks = nil
+	if err := os.Remove(filepath.Join(a.dir, blockUpgradeFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(io.Stderr, "Could not remove %s: %v\n", filepath.Join(a.dir, blockUpgradeFile), err)
+	}
+}
+
+// readBlockUpgrades reads what the upgrade that just ran did to the
+// building blocks, keeps it to report with the request, and returns it as
+// a sentence or two for the request's message ("" when no block had a
+// newer version, or the upgrade wrote nothing).
+func (a *agent) readBlockUpgrades() string {
+	b, err := os.ReadFile(filepath.Join(a.dir, blockUpgradeFile))
+	if err != nil {
+		return ""
+	}
+	var list []gateway.BlockUpgrade
+	if err := json.Unmarshal(b, &list); err != nil {
+		return ""
+	}
+	a.blocks = list
+	return blockUpgradesText(list)
+}
+
+// blockUpgradesText is what an upgrade did to the building blocks, in
+// plain words, starting with a space.
+func blockUpgradesText(list []gateway.BlockUpgrade) string {
+	var up, failed []string
+	for _, b := range list {
+		if b.State == "upgraded" {
+			up = append(up, b.Bundle+" to "+b.To)
+		} else {
+			failed = append(failed, b.Bundle)
+		}
+	}
+	out := ""
+	if len(up) > 0 {
+		out += " Building blocks upgraded: " + strings.Join(up, ", ") + "."
+	}
+	if len(failed) > 0 {
+		out += " Building blocks NOT upgraded, still on their old version: " + strings.Join(failed, ", ") + "; the request's blocks say why, and hatchyard upgrade <name> on the server tries again."
+	}
+	return out
 }
 
 // childUpgradeEnv is the agent's environment for the new hatchyard's

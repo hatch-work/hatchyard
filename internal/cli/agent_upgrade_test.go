@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,9 @@ type upgradeHarness struct {
 	served map[string]string
 	// upgradeErr is what the new hatchyard's upgrade returns.
 	upgradeErr error
+	// blockReport, when set, is what the new hatchyard's upgrade writes
+	// in blockUpgradeFile, as a platform upgrade does.
+	blockReport []gateway.BlockUpgrade
 	// sigErr is what the signature check returns.
 	sigErr error
 	mu     sync.Mutex
@@ -127,6 +131,12 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 			h.upgradeEnv = env
 			h.mu.Unlock()
 			fmt.Fprintln(stdout, "Updating the Hatchyard gateway…")
+			if h.blockReport != nil {
+				b, _ := json.Marshal(h.blockReport)
+				if err := os.WriteFile(filepath.Join(args[len(args)-1], blockUpgradeFile), b, 0o600); err != nil {
+					return err
+				}
+			}
 			if h.upgradeErr != nil {
 				fmt.Fprintln(stderr, "hatchyard: the gateway does not answer at https://yard.example.com")
 			}
@@ -689,5 +699,33 @@ func TestAgentRestartLeftToTheAgentThatAskedForTheUpgrade(t *testing.T) {
 	agentRestartDeps.ppid = func() int { return 1 }
 	if upgradeStartedByAgent() {
 		t.Fatal("an upgrade run by hand was seen as started by the agent")
+	}
+}
+
+// The upgrade request reports what the platform upgrade did to each
+// building block with a newer version, in its blocks and in its message.
+// What an earlier upgrade left in the file is never reported again.
+func TestAgentUpgradeReportsBuildingBlocks(t *testing.T) {
+	h := newUpgradeHarness(t)
+	Version = testUpgradeTo
+	if err := os.WriteFile(h.exe, []byte(testNewProgram), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.blockReport = []gateway.BlockUpgrade{
+		{Bundle: "gitea", From: "1.22.6 revision 5", To: "1.22.6 revision 6", State: "upgraded"},
+		{Bundle: "jenkins", From: "2.580.3 revision 5", To: "2.580.3 revision 6", State: "failed", Message: "The chart did not install. It keeps running 2.580.3 revision 5. Fix the cause, then run: hatchyard upgrade jenkins"},
+	}
+	got := h.runOne(t, upgradeRequest("u1", testUpgradeTo))
+	if got.State != "done" || len(got.Blocks) != 2 || got.Blocks[1].State != "failed" || got.Blocks[1].Bundle != "jenkins" ||
+		!strings.Contains(got.Message, "Building blocks upgraded: gitea to 1.22.6 revision 6.") ||
+		!strings.Contains(got.Message, "Building blocks NOT upgraded, still on their old version: jenkins;") {
+		t.Fatalf("final %+v", got)
+	}
+
+	// The next upgrade writes nothing: the old file is not reported.
+	h.blockReport = nil
+	got = h.runOne(t, upgradeRequest("u2", testUpgradeTo))
+	if got.State != "done" || len(got.Blocks) != 0 || got.Message != "Hatchyard on this server runs v0.3.12; its hatchyard upgrade ran again." {
+		t.Fatalf("final %+v", got)
 	}
 }

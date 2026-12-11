@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -541,30 +543,12 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		return fail(io, err)
 	}
 
-	newer := 0
-	for _, n := range env.installed() {
-		m, _, err := env.catalog.Get(n)
-		if err != nil {
-			continue
-		}
-		rec := env.cfg.Bundles[n]
-		if w := recipes.FindWithdrawal(m.Withdrawn, rec.Version, rec.Revision); w != nil {
-			newer++
-			fmt.Fprintln(io.Stdout, bundleWithdrawnWarning(n, w, m))
-			continue
-		}
-		if !bundleNewer(m, rec) {
-			continue
-		}
-		newer++
-		fmt.Fprintf(io.Stdout, "%s has a newer version (%s, revision %d); run: hatchyard upgrade %s\n", n, m.Version, m.Revision, n)
-	}
-	if newer == 0 {
-		fmt.Fprintln(io.Stdout, "All installed tools are up to date.")
-	}
 	// The agent takes the installer lock for each install, so let it go:
 	// the restart takes it again, waiting for an install the agent started.
 	unlock()
+	// Then the building blocks, now that the platform runs: each one with
+	// a newer version, one at a time, as hatchyard upgrade <block> does.
+	upgradeBlocksAfterPlatform(io, env.dir)
 	// Run by hand, the upgrade also brings an older server's program
 	// layout and agent unit up to date. Run by the agent, it cannot: the
 	// agent's service may not write /etc or /usr/local/bin.
@@ -575,6 +559,117 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	}
 	restartAgentAfterUpgrade(io, env.dir, log, unitChanged)
 	return 0
+}
+
+// blockUpgradeFile, in the config folder, is what the last platform
+// upgrade did to each building block with a newer version
+// ([]gateway.BlockUpgrade as JSON). The installer agent removes it before
+// it runs an upgrade request's hatchyard upgrade and reads it after, to
+// report each block's outcome with the request.
+const blockUpgradeFile = "upgrade-blocks.json"
+
+// upgradeBlocksAfterPlatform upgrades, after the platform itself was
+// upgraded and answers, each installed building block whose shipped
+// version is newer than the one it runs: one at a time, those it requires
+// first, each with the same steps as hatchyard upgrade <block> (a
+// snapshot, then the new version with its saved settings). A block that
+// fails is reported, here and in blockUpgradeFile, and keeps its old
+// version; it does not undo the platform upgrade or stop the others. A
+// block already on its shipped version is left alone, so running the
+// upgrade again changes nothing more. A block on a withdrawn version with
+// nothing newer is warned about.
+func upgradeBlocksAfterPlatform(io IO, dir string) {
+	results := []gateway.BlockUpgrade{}
+	defer func() {
+		b, _ := json.Marshal(results)
+		if err := writeFile0600(filepath.Join(dir, blockUpgradeFile), append(b, '\n')); err != nil {
+			fmt.Fprintf(io.Stderr, "Could not save what the upgrade did to the building blocks in %s: %s\n", filepath.Join(dir, blockUpgradeFile), sentence(err))
+		}
+	}()
+	env, err := openInstall(dir)
+	if err != nil {
+		fmt.Fprintf(io.Stdout, "The building blocks were not checked for newer versions: %s Upgrade each one with: hatchyard upgrade <name>\n", sentence(err))
+		return
+	}
+	type due struct {
+		name     string
+		from, to string
+	}
+	var todo []due
+	for _, n := range blockOrder(env) {
+		m, _, err := env.catalog.Get(n)
+		if err != nil {
+			continue
+		}
+		rec := env.cfg.Bundles[n]
+		if !bundleNewer(m, rec) {
+			if w := recipes.FindWithdrawal(m.Withdrawn, rec.Version, rec.Revision); w != nil {
+				fmt.Fprintln(io.Stdout, bundleWithdrawnWarning(n, w, m))
+			}
+			continue
+		}
+		todo = append(todo, due{n, versionText(rec.Version, rec.Revision), versionText(m.Version, m.Revision)})
+	}
+	if len(todo) == 0 {
+		fmt.Fprintln(io.Stdout, "All installed building blocks are up to date.")
+		return
+	}
+	var failed []string
+	for i, d := range todo {
+		fmt.Fprintf(io.Stdout, "Upgrading building block %s from %s to %s (%d of %d)…\n", d.name, d.from, d.to, i+1, len(todo))
+		r := gateway.BlockUpgrade{Bundle: d.name, From: d.from, To: d.to, State: "upgraded"}
+		if err := upgradeOne(installContext, io, dir, d.name); err != nil {
+			r.State = "failed"
+			r.Message = fmt.Sprintf("%s It keeps running %s. Fix the cause, then run: hatchyard upgrade %s", sentence(err), d.from, d.name)
+			failed = append(failed, d.name)
+			fmt.Fprintf(io.Stderr, "Building block %s was not upgraded: %s\n", d.name, r.Message)
+		}
+		results = append(results, r)
+	}
+	if len(failed) > 0 {
+		fmt.Fprintf(io.Stdout, "Hatchyard itself was upgraded, but these building blocks were not: %s. Each keeps its old version; see above why, then run hatchyard upgrade <name> for each.\n", strings.Join(failed, ", "))
+	} else {
+		fmt.Fprintf(io.Stdout, "Upgraded %d building block(s).\n", len(todo))
+	}
+}
+
+// blockOrder is the installed building blocks, each after the installed
+// ones it requires, otherwise by name.
+func blockOrder(env *installEnv) []string {
+	names := env.installed()
+	var out []string
+	placed := map[string]bool{}
+	visiting := map[string]bool{}
+	var visit func(n string)
+	visit = func(n string) {
+		if placed[n] || visiting[n] {
+			return
+		}
+		visiting[n] = true
+		if m, _, err := env.catalog.Get(n); err == nil {
+			reqs := append([]string(nil), m.Requires...)
+			sort.Strings(reqs)
+			for _, r := range reqs {
+				if _, ok := env.cfg.Bundles[r]; ok {
+					visit(r)
+				}
+			}
+		}
+		placed[n] = true
+		out = append(out, n)
+	}
+	for _, n := range names {
+		visit(n)
+	}
+	return out
+}
+
+// versionText is a version and revision as people read them.
+func versionText(version string, revision int) string {
+	if version == "" {
+		return fmt.Sprintf("revision %d", revision)
+	}
+	return fmt.Sprintf("%s revision %d", version, revision)
 }
 
 // policyChange is what a run changes in policy.yaml: audit.retain_days

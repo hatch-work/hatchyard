@@ -359,4 +359,10 @@ CREATE TABLE template_runs (
   updated_at TEXT NOT NULL
 );
 `,
+	`
+-- What a Hatchyard upgrade request did to each installed building block
+-- with a newer version (model.BlockUpgrade), as a JSON list; '' for none
+-- and on every other request.
+ALTER TABLE install_requests ADD COLUMN blocks_json TEXT NOT NULL DEFAULT '';
+`,
 }

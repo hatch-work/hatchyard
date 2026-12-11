@@ -241,6 +241,9 @@ type agent struct {
 	// upgradedTo and upgradeBackup are the release that request put in
 	// place and where the program before it is kept.
 	upgradedTo, upgradeBackup string
+	// blocks is what the upgrade request being run did to the building
+	// blocks, reported with it (agent_upgrade.go readBlockUpgrades).
+	blocks []gateway.BlockUpgrade
 	// reached is set once the agent has reached the gateway: an upgrade
 	// that started it is then confirmed.
 	reached bool
@@ -465,6 +468,7 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.finish(ctx, req.ID, "failed", reason, true)
 		return
 	}
+	a.blocks = nil
 	state, msg, stopped := a.execute(ctx, req)
 	if stopped {
 		a.logf(ctx, slog.LevelInfo, "stopping: request %s is left running; the gateway hands it out again when its lease ends", req.ID)
@@ -677,7 +681,8 @@ func (a *agent) finishWithin(ctx context.Context, id, state, msg string, record 
 			a.logf(ctx, slog.LevelError, "%s", sentence(err))
 		}
 	}
-	u := gateway.InstallUpdate{State: state, Message: capTail(msg, agentMaxMessage)}
+	u := gateway.InstallUpdate{State: state, Message: capTail(msg, agentMaxMessage), Blocks: a.blocks}
+	a.blocks = nil
 	b := backoff{}
 	var waited time.Duration
 	for try := 1; ; try++ {

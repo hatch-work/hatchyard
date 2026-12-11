@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
@@ -402,6 +403,22 @@ func capText(s string, max int) string {
 	return s[:cut]
 }
 
+// capBlocks is an upgrade's building block outcomes as a request keeps
+// them: at most MaxBlockUpgrades, each text cut short and scrubbed of
+// anything that looks like a token.
+func capBlocks(in []BlockUpgrade) []BlockUpgrade {
+	out := make([]BlockUpgrade, 0, min(len(in), model.MaxBlockUpgrades))
+	for _, b := range in[:min(len(in), model.MaxBlockUpgrades)] {
+		state := b.State
+		if state != "upgraded" {
+			state = "failed"
+		}
+		out = append(out, BlockUpgrade{Bundle: capText(b.Bundle, 64), From: capText(b.From, 64), To: capText(b.To, 64),
+			State: state, Message: capText(b.Message, 1000)})
+	}
+	return out
+}
+
 // ReportInstall records the agent's word on a request it holds: running is a
 // heartbeat that extends the lease; done and failed are final.
 func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u InstallUpdate) (InstallRequest, error) {
@@ -424,6 +441,9 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 		}
 		if u.Message != "" {
 			r.Message = capText(u.Message, maxMessage)
+		}
+		if u.State != "running" && r.Kind == "upgrade" && len(u.Blocks) > 0 {
+			r.Blocks = capBlocks(u.Blocks)
 		}
 		if u.State == "running" {
 			r.Heartbeats++

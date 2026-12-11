@@ -279,7 +279,27 @@ type InstallUpdate struct {
 	State    string `json:"state"` // running (a heartbeat), done or failed
 	Progress string `json:"progress,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// Blocks, on a finished upgrade request, is what the upgrade did to
+	// each installed building block that had a newer version.
+	Blocks []BlockUpgrade `json:"blocks,omitempty"`
 }
+
+// BlockUpgrade is what a Hatchyard upgrade did to one installed building
+// block whose shipped version was newer than the one it ran. A block that
+// failed keeps running its old version; the platform upgrade stands.
+type BlockUpgrade struct {
+	Bundle string `json:"bundle"`
+	// From and To are the version and revision before and after, such as
+	// "1.22.6 revision 5".
+	From  string `json:"from"`
+	To    string `json:"to"`
+	State string `json:"state"` // upgraded or failed
+	// Message says why it failed and what to do; empty when upgraded.
+	Message string `json:"message,omitempty"`
+}
+
+// MaxBlockUpgrades is how many BlockUpgrade entries a request keeps.
+const MaxBlockUpgrades = 50
 
 // InstallRequest is one queued request and where it stands.
 type InstallRequest struct {
@@ -307,13 +327,17 @@ type InstallRequest struct {
 	State       string            `json:"state"` // pending, running, done or failed
 	Progress    string            `json:"progress,omitempty"`
 	Message     string            `json:"message,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
-	StartedAt   time.Time         `json:"started_at,omitzero"`   // when an agent was handed the request
-	HeartbeatAt time.Time         `json:"heartbeat_at,omitzero"` // the agent's last report
-	LeaseUntil  time.Time         `json:"lease_until,omitzero"`
-	FinishedAt  time.Time         `json:"finished_at,omitzero"`
-	Heartbeats  int               `json:"-"`
+	// Blocks, on an upgrade request the agent finished, is what the
+	// upgrade did to each building block with a newer version: upgraded or
+	// failed. Empty when none was newer, and on other requests.
+	Blocks      []BlockUpgrade `json:"blocks,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+	StartedAt   time.Time      `json:"started_at,omitzero"`   // when an agent was handed the request
+	HeartbeatAt time.Time      `json:"heartbeat_at,omitzero"` // the agent's last report
+	LeaseUntil  time.Time      `json:"lease_until,omitzero"`
+	FinishedAt  time.Time      `json:"finished_at,omitzero"`
+	Heartbeats  int            `json:"-"`
 	// TraceID is the trace of the request that queued this one, so a
 	// failure on the box can be followed back to the click. Empty for
 	// requests queued before it was kept.

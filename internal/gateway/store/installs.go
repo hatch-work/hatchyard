@@ -25,17 +25,17 @@ func (s *Store) InstallID(newID string) (string, error) {
 	return id, err
 }
 
-const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json, trace_id, recipe_sha256, request_id`
+const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json, trace_id, recipe_sha256, request_id, blocks_json`
 
 func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, error) {
 	var r model.InstallRequest
-	var set, created, updated, payload string
+	var set, created, updated, payload, blocks string
 	var purge int
 	var lease sql.NullInt64
 	var finished, started, beat sql.NullString
 	if err := row.Scan(&r.ID, &r.Nonce, &r.Action, &r.Bundle, &set, &purge, &r.RequestedBy, &r.KeyName, &r.State,
 		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished, &started, &beat,
-		&r.Kind, &r.App, &r.Recipe, &payload, &r.TraceID, &r.RecipeSHA256, &r.RequestID); err != nil {
+		&r.Kind, &r.App, &r.Recipe, &payload, &r.TraceID, &r.RecipeSHA256, &r.RequestID, &blocks); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r, ErrNotFound
 		}
@@ -49,6 +49,11 @@ func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, err
 		r.Template = &model.TemplateWork{}
 		if err := json.Unmarshal([]byte(payload), r.Template); err != nil {
 			return r, fmt.Errorf("request %s template work: %w", r.ID, err)
+		}
+	}
+	if blocks != "" {
+		if err := json.Unmarshal([]byte(blocks), &r.Blocks); err != nil {
+			return r, fmt.Errorf("request %s building blocks: %w", r.ID, err)
 		}
 	}
 	r.Purge = purge == 1
@@ -173,8 +178,16 @@ func (s *Store) UpdateInstallRequest(id string, change func(*model.InstallReques
 	if err := change(&r); err != nil {
 		return r, err
 	}
-	if _, err := tx.Exec(`UPDATE install_requests SET state = ?, progress = ?, message = ?, heartbeats = ?, updated_at = ?, lease_until_ns = ?, finished_at = ?, heartbeat_at = ? WHERE id = ?`,
-		r.State, r.Progress, r.Message, r.Heartbeats, fmtTime(r.UpdatedAt), leaseValue(r.LeaseUntil), finishedValue(r.FinishedAt), finishedValue(r.HeartbeatAt), r.ID); err != nil {
+	blocks := ""
+	if len(r.Blocks) > 0 {
+		b, err := json.Marshal(r.Blocks)
+		if err != nil {
+			return r, err
+		}
+		blocks = string(b)
+	}
+	if _, err := tx.Exec(`UPDATE install_requests SET state = ?, progress = ?, message = ?, heartbeats = ?, updated_at = ?, lease_until_ns = ?, finished_at = ?, heartbeat_at = ?, blocks_json = ? WHERE id = ?`,
+		r.State, r.Progress, r.Message, r.Heartbeats, fmtTime(r.UpdatedAt), leaseValue(r.LeaseUntil), finishedValue(r.FinishedAt), finishedValue(r.HeartbeatAt), blocks, r.ID); err != nil {
 		return r, err
 	}
 	return r, tx.Commit()
