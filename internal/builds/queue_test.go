@@ -446,3 +446,74 @@ func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
 func completeCond() batchv1.JobCondition {
 	return batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
 }
+
+// A repository listed empty whose first push lands before its webhook is
+// made still gets its first build: the keeper looks at it again once the
+// webhook is there.
+func TestHookKeeperBuildsAPushMadeBeforeItsWebhook(t *testing.T) {
+	h := newHarness(t)
+	h.svc.hooked = map[string]time.Time{}
+	h.api.listEmpty = true // the list was read before the push
+	if err := h.svc.syncHooks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.api.hooks) != 1 {
+		t.Fatalf("hooks %v", h.api.hooks)
+	}
+	list, _ := h.st.ListBuilds("yard/site", 10)
+	if len(list) != 1 || list[0].Commit != testCommit {
+		t.Fatalf("first build %+v", list)
+	}
+}
+
+// A repository made through gitea.create_org_repo gets its webhook at
+// once, not at the keeper's next round (an hour here). Other tools do not
+// wake the keeper.
+func TestCreateOrgRepoGivesTheWebhookAtOnce(t *testing.T) {
+	h := newHarness(t)
+	h.svc.hookMu.Lock()
+	h.svc.hooked = map[string]time.Time{}
+	h.svc.hookMu.Unlock()
+	h.api.mu.Lock()
+	h.api.listEmpty = true
+	h.api.mu.Unlock()
+	hooks := func() int {
+		h.api.mu.Lock()
+		defer h.api.mu.Unlock()
+		return len(h.api.hooks)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.svc.keepHooks(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !ok() {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	// The keeper's first round, when it starts.
+	waitFor("the keeper's first round made no webhook", func() bool { return hooks() == 1 })
+
+	// The repository is made again, with no webhook: as if new.
+	forget := func() {
+		h.api.mu.Lock()
+		h.api.hooks = nil
+		h.api.mu.Unlock()
+		h.svc.hookMu.Lock()
+		h.svc.hooked = map[string]time.Time{}
+		h.svc.hookMu.Unlock()
+	}
+	forget()
+	h.svc.ToolDone("gitea.repo_get")
+	time.Sleep(100 * time.Millisecond)
+	if hooks() != 0 {
+		t.Fatal("a tool that makes no repository woke the keeper")
+	}
+	h.svc.ToolDone("gitea.create_org_repo")
+	waitFor("gitea.create_org_repo did not give the repository its webhook at once", func() bool { return hooks() == 1 })
+}

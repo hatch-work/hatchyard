@@ -102,8 +102,11 @@ type fakeAPIs struct {
 	patchTries int
 	syncs      int
 	hooks      []map[string]any
-	ahead      map[string]int
-	auth       []string
+	// listEmpty makes the organisation's list call yard/site empty, as
+	// Gitea lists a repository made a moment before its first push.
+	listEmpty bool
+	ahead     map[string]int
+	auth      []string
 	// requestIDs are the X-Request-ID headers the requests came with.
 	requestIDs []string
 }
@@ -135,7 +138,7 @@ func (f *fakeAPIs) handler(t *testing.T) http.Handler {
 		case p == "/api/v1/repos/yard/site/branches/main":
 			reply(map[string]any{"commit": map[string]string{"id": testCommit}})
 		case p == "/api/v1/orgs/yard/repos":
-			reply([]map[string]any{{"full_name": "yard/site", "default_branch": "main"}})
+			reply([]map[string]any{{"full_name": "yard/site", "default_branch": "main", "empty": f.listEmpty}})
 		case p == "/api/v1/repos/yard/site/hooks" && r.Method == "GET":
 			reply(f.hooks)
 		case p == "/api/v1/repos/yard/site/hooks" && r.Method == "POST":

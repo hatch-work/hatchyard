@@ -343,6 +343,9 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			}
 		}
 		g.finish(ctx, id, StatusOK, "", time.Since(start), 0, len(out))
+		if g.toolDone != nil {
+			g.toolDone(name)
+		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil
 	}
 }

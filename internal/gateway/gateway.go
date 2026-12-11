@@ -141,6 +141,9 @@ type Gateway struct {
 	templates map[string]*templates.Template
 	// buildHook is the build queue's webhook handler (builds.go), or nil.
 	buildHook http.Handler
+	// toolDone is told the name of every tool call that succeeded
+	// (builds.go), or nil.
+	toolDone func(tool string)
 	// Sleeping apps and their waker (sleep.go, waker.go).
 	sleep sleepState
 	// The health check's problems (health.go).

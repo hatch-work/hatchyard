@@ -73,3 +73,9 @@ const BuildHookPattern = "POST /hooks/builds/{org}/{repo}"
 // SetBuildHook mounts the build queue's webhook handler at
 // BuildHookPattern. Call it before Handler.
 func (g *Gateway) SetBuildHook(h http.Handler) { g.buildHook = h }
+
+// SetToolDone has f told the name of every tool call that succeeds, after
+// its outcome is recorded, so the build queue can give a repository made
+// through gitea.create_org_repo its push webhook at once. f must return
+// quickly: the caller waits for it. Call it before Handler.
+func (g *Gateway) SetToolDone(f func(tool string)) { g.toolDone = f }

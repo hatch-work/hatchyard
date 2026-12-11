@@ -238,6 +238,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 				return fail(io, fmt.Errorf("the built-in builds tools could not be registered: %v", err))
 			}
 			g.SetBuildHook(q.Handler())
+			g.SetToolDone(q.ToolDone)
 			go obs.KeepRunning(ctx, "the build queue", q.Run)
 		}
 		// Sleeping apps: only where Traefik's request counts can be read

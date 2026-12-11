@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -207,4 +208,41 @@ func readAll(resp *http.Response) (string, error) {
 // isStatus reports whether the SDK surfaced the given HTTP status text.
 func isStatus(err error, text string) bool {
 	return err != nil && strings.Contains(err.Error(), text)
+}
+
+// SetToolDone is told each tool call that succeeded, and no other.
+func TestToolDoneHearsSucceededCallsOnly(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	if err := g.RegisterBundle(ctx, fakeBundle()); err != nil {
+		t.Fatal(err)
+	}
+	reader, _, err := g.CreateKey(ctx, "reader", []string{"fake:read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var done []string
+	g.SetToolDone(func(tool string) {
+		mu.Lock()
+		defer mu.Unlock()
+		done = append(done, tool)
+	})
+	srv := httptest.NewServer(g.Handler())
+	t.Cleanup(srv.Close)
+	cs, err := mcpSession(t, srv.URL, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	for _, name := range []string{"fake.echo", "fake.upper", "nope.tool"} {
+		if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{"a": 1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(done, ",") != "fake.echo" {
+		t.Fatalf("told %v, want only fake.echo", done)
+	}
 }

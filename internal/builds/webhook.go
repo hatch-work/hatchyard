@@ -189,6 +189,20 @@ func (s *Service) KickHooks() {
 	}
 }
 
+// repoCreatingTools are the gateway tools that make a repository in an
+// organisation the queue may watch.
+var repoCreatingTools = map[string]bool{"gitea.create_org_repo": true}
+
+// ToolDone is told each tool call that succeeded (gateway.SetToolDone).
+// After one that made a repository, the hook keeper looks at once, so the
+// new repository has its webhook before its first push, rather than up to
+// HookEvery later. It does not wait for the hook keeper.
+func (s *Service) ToolDone(tool string) {
+	if repoCreatingTools[tool] {
+		s.KickHooks()
+	}
+}
+
 // syncHooks makes the missing webhooks. A repository whose webhook is new
 // and that has never built gets a build of its default branch's head, so a
 // first push made before the webhook existed (a template's starter) still
@@ -228,6 +242,14 @@ func (s *Service) syncHooks(ctx context.Context) error {
 			s.hookMu.Lock()
 			s.hooked[rp.FullName] = time.Now()
 			s.hookMu.Unlock()
+			if created && rp.Empty {
+				// Listed empty, but a first push may have landed before
+				// the webhook existed (a repository made a moment ago,
+				// its starter pushed at once): look again.
+				if now, err := s.gitea.repo(ctx, tok, rp.FullName); err == nil {
+					rp = now
+				}
+			}
 			if created && !rp.Empty {
 				s.firstBuild(ctx, tok, rp)
 			}
