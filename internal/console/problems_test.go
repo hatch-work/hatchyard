@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"net/http"
 	"strings"
 	"testing"
@@ -134,5 +135,16 @@ func TestConsoleProblemsUnreadable(t *testing.T) {
 	e.srv.sweepHealthOnce(ctx, e.clock.Now().Add(10*time.Minute))
 	if c.n() != 1 {
 		t.Fatalf("an unreadable sweep restarted the episode: %d alerts, want 1", c.n())
+	}
+}
+
+func TestDataDiskProblemLabels(t *testing.T) {
+	for kind, want := range map[string]string{
+		model.ProblemDataDiskMissing: "Data disk missing",
+		model.ProblemDataDiskFull:    "Data disk nearly full",
+	} {
+		if got := problemLabel(kind); got != want {
+			t.Errorf("label of %s = %q, want %q", kind, got, want)
+		}
 	}
 }

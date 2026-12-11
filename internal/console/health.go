@@ -157,6 +157,8 @@ var problemLabels = map[string]string{
 	model.ProblemBackupFailed:    "Backup failing",
 	model.ProblemNodeMemory:      "Server memory low",
 	model.ProblemNodeDisk:        "Server disk low",
+	model.ProblemDataDiskMissing: "Data disk missing",
+	model.ProblemDataDiskFull:    "Data disk nearly full",
 	model.ProblemNodeNotReady:    "Part of the server not ready",
 	model.ProblemDataNotReady:    "Database server not ready",
 	model.ProblemDataConnections: "Database connections running out",
