@@ -482,6 +482,11 @@ type AppAsleep struct {
 	// asked for that change. Once the app runs the gateway queues its
 	// deploy under that key.
 	DeployAfter string `json:"deploy_after,omitempty"`
+	// Resume, with ResumeMessage, is the state a person's start brings
+	// the app back to once it is ready, when that is not running: an app
+	// stopped while it waited for its setup goes back to needs-setup.
+	Resume        string `json:"resume,omitempty"`
+	ResumeMessage string `json:"resume_message,omitempty"`
 }
 
 // AppStopped is the gateway's record of an app a person stopped
@@ -498,6 +503,11 @@ type AppStopped struct {
 	// or a deploy refused, while it was stopped. It is the key that asked;
 	// the start carries it to AppAsleep.DeployAfter.
 	DeployBy string `json:"deploy_by,omitempty"`
+	// Resume, with ResumeMessage, is the state it was stopped in when that
+	// was not running (needs-setup): a start brings it back to it, with
+	// the message it had then.
+	Resume        string `json:"resume,omitempty"`
+	ResumeMessage string `json:"resume_message,omitempty"`
 }
 
 // AppDependency is one recipe the app requires, and how it is met: a

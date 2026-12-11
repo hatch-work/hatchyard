@@ -39,7 +39,9 @@ package gateway
 // refused (workspace_held); a stop is not.
 //
 // A sleeping app may be stopped (it becomes stopped) but not restarted:
-// it starts fresh on its next visit anyway. Stopping an app other running
+// it starts fresh on its next visit anyway. An app that waits for its
+// setup (needs-setup) may be stopped too: its start brings it back to
+// needs-setup, with the message it had, once its workloads are ready. Stopping an app other running
 // apps take values from (wires) is refused with the names of those apps.
 
 import (
@@ -236,7 +238,7 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 	switch {
 	case a.State == "stopped":
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is already stopped.", a.Name)
-	case a.State != "running" && a.State != "sleeping" && a.State != "starting":
+	case a.State != "running" && a.State != "needs-setup" && a.State != "sleeping" && a.State != "starting":
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is %s, not running, so there is nothing to stop.", a.Name, a.State)
 	case a.Template != "":
 		return refuseFor(ReasonCannotStop, http.StatusConflict, "%s is built from source, and such apps are kept running by their deploy tool, so it cannot be stopped. Remove it if you no longer need it.", a.Name)
@@ -262,8 +264,17 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 	}
 	now := g.now().UTC()
 	a, err = g.store.UpdateApp(a.ID, func(x *App) error {
-		if x.Stopped != nil || (x.State != "running" && !withSleepRecord(x.State)) {
+		if x.Stopped != nil || (x.State != "running" && x.State != "needs-setup" && !withSleepRecord(x.State)) {
 			return errSleepSkip
+		}
+		resume, resumeMsg := "", ""
+		switch {
+		case x.State == "needs-setup":
+			resume, resumeMsg = x.State, x.Message
+		case x.Asleep != nil:
+			// Stopped again while it was starting: it still goes back
+			// to the state it was first stopped in.
+			resume, resumeMsg = x.Asleep.Resume, x.Asleep.ResumeMessage
 		}
 		replicas := map[string]int32{}
 		for _, w := range ws {
@@ -278,7 +289,7 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 			replicas[w.Key()] = n
 		}
 		x.State, x.Message = "stopped", stoppedMessage
-		x.Stopped = &AppStopped{Since: now, By: keyName, Replicas: replicas}
+		x.Stopped = &AppStopped{Since: now, By: keyName, Replicas: replicas, Resume: resume, ResumeMessage: resumeMsg}
 		if x.Asleep != nil {
 			// Stopped again while it was starting: the change it was to
 			// deploy still waits.
@@ -295,6 +306,8 @@ func (g *Gateway) stopApp(ctx context.Context, keyName string, a App) error {
 		return err
 	}
 	g.forgetWake(a.ID)
+	// A setup page open on it would only show an error now.
+	g.EndSetupSessions(ctx, a.ID, "the app is stopped")
 	if err := g.applyWaker(ctx); err != nil {
 		// Its addresses answer nothing until the next reconcile puts them
 		// on the waker; it is stopped all the same.
@@ -379,7 +392,7 @@ func (g *Gateway) startApp(ctx context.Context, a App) (bool, error) {
 		// Started the way a visit wakes a sleeping app: the wake watch
 		// takes it to running once every workload is ready.
 		x.Asleep = &AppAsleep{Phase: phaseWaking, Since: now, WakeStarted: now, Replicas: maps.Clone(x.Stopped.Replicas),
-			DeployAfter: x.Stopped.DeployBy}
+			DeployAfter: x.Stopped.DeployBy, Resume: x.Stopped.Resume, ResumeMessage: x.Stopped.ResumeMessage}
 		if x.Asleep.Replicas == nil {
 			x.Asleep.Replicas = map[string]int32{}
 		}

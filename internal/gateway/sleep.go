@@ -765,7 +765,13 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) (over bool) {
 				return errSleepSkip
 			}
 			deployBy = x.Asleep.DeployAfter
-			x.State, x.Message, x.Asleep, x.UpdatedAt = "running", "", nil, now
+			state, msg := "running", ""
+			if x.Asleep.Resume != "" {
+				// Started after a stop while it waited for its setup:
+				// it waits for it again.
+				state, msg = x.Asleep.Resume, x.Asleep.ResumeMessage
+			}
+			x.State, x.Message, x.Asleep, x.UpdatedAt = state, msg, nil, now
 			return nil
 		}); err != nil {
 			if !errors.Is(err, errSleepSkip) {

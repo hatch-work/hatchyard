@@ -147,6 +147,35 @@ func TestStopASleepingApp(t *testing.T) {
 	}
 }
 
+// An app that waits for its setup may be stopped, and its start brings it
+// back to needs-setup with the message it had, not to running.
+func TestStopAndStartAppWaitingForSetup(t *testing.T) {
+	h := newSleepHarness(t)
+	body := map[string]any{"state": "needs-setup", "placed": true, "message": "Open its setup page to make the admin."}
+	if code, _, raw := h.do(t, h.agent, "POST", "/api/apps/"+h.id+"/status", body); code != http.StatusOK {
+		t.Fatalf("report: %d %s", code, raw)
+	}
+	if code, _, raw := h.control(t, h.operator, h.id, "stop"); code != http.StatusNoContent {
+		t.Fatalf("stop of an app waiting for its setup: %d %s", code, raw)
+	}
+	a := h.app(t)
+	if a.State != "stopped" || a.Stopped == nil || a.Stopped.Resume != "needs-setup" {
+		t.Fatalf("after stop: %s %+v", a.State, a.Stopped)
+	}
+	if got := h.cluster.replicas("app-chat"); !slices.Equal(got, []int32{0, 0}) {
+		t.Fatalf("workloads after stop: %v", got)
+	}
+	h.cluster.autoReady = true
+	if code, _, raw := h.control(t, h.operator, h.id, "start"); code != http.StatusNoContent {
+		t.Fatalf("start: %d %s", code, raw)
+	}
+	a = h.waitState(t, "needs-setup")
+	if a.Message != "Open its setup page to make the admin." || a.Stopped != nil || a.Asleep != nil ||
+		!slices.Equal(h.cluster.replicas("app-chat"), []int32{1, 1}) {
+		t.Fatalf("after start: %q %+v %+v %v", a.Message, a.Stopped, a.Asleep, h.cluster.replicas("app-chat"))
+	}
+}
+
 // A restart replaces the pods of each Deployment and Rollout that runs;
 // the app stays running.
 func TestRestartApp(t *testing.T) {
