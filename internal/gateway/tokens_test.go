@@ -468,7 +468,9 @@ func TestAccessTokenOverMCP(t *testing.T) {
 		}
 	}
 	// Members' activity numbers count token calls.
-	stats, err := h.g.CallStats(ctx, CallFilter{ExcludeInternal: true, GroupByKey: true})
+	// The test clock is frozen while calls are stamped as they happen, so ask
+	// up to a real time just ahead of both.
+	stats, err := h.g.CallStats(ctx, CallFilter{ExcludeInternal: true, GroupByKey: true, Until: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
