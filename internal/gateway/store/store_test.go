@@ -35,8 +35,8 @@ func TestOpenCreatesSchemaAndIsIdempotent(t *testing.T) {
 	}
 	defer s2.Close()
 	v, err := s2.SchemaVersion()
-	if err != nil || v != len(migrations) || v != 25 {
-		t.Fatalf("schema version = %d, %v; want 25", v, err)
+	if err != nil || v != len(migrations) || v != 26 {
+		t.Fatalf("schema version = %d, %v; want 26", v, err)
 	}
 }
 

@@ -113,10 +113,22 @@ to see the building blocks on this gateway and the tools its own key can call.
   console.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools.
-- **Templates, read** (`templates:read`): `templates.find` helps the AI pick a stack
-  template: describe the project ("plain portfolio site") and it returns the
-  templates that fit, best first, with when to use each and which of their
-  platform tools are installed. It never installs anything.
+- **Templates** (`templates:read`, `templates:deploy`): `templates.find` helps the
+  AI pick a stack template: describe the project ("plain portfolio site") and it
+  returns the templates that fit, best first, with when to use each and which of
+  their platform tools are installed. With `templates:deploy` the AI may also
+  `templates.install` one (`{"template": "website", "name": "acme", "inputs": {}}`),
+  with the same steps the console runs: the install's own space on the server,
+  its ArgoCD applications, and its Git repository with the starter code, whose
+  push builds, scans and releases it. The gateway runs those steps itself, as
+  the AI's key, so the key needs no Gitea or ArgoCD grants for them; `apps.get`
+  shows how far it got. Inputs are write-only. A template that needs a
+  credential from the team's vault, or a building block that is not installed,
+  is refused with what a person must do first; an app stack is installed app by
+  app with `apps.install`. Calling `templates.install` again for an install that
+  stopped on a failed step tries again from that step. `apps.remove`
+  (`apps:admin`) removes an install: ArgoCD's applications go first, then its
+  space (its data is kept 7 days unless `purge` is true); its repository stays.
 
 After `hatchyard upgrade` of a building block, its new tools appear without a new key.
 The cluster tools for URLs need the gateway's cluster role to be re-applied (run

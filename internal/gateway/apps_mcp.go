@@ -116,7 +116,7 @@ func AppsBundle(g *Gateway) Bundle {
 				Handler: g.mcpAppControl("stop", g.StopApp, "The app is stopped. Start it with apps.start.")},
 			{Name: "apps.start", Description: "Start an app that was stopped. Nothing happens for an app that runs.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("start", g.StartApp, "The app is starting; check on it with apps.get.")},
-			{Name: "apps.remove", Description: "Remove an app. Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
+			{Name: "apps.remove", Description: "Remove an app, or a template install (its ArgoCD applications go first; its Git repository stays). Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name  string `json:"name"`
@@ -129,6 +129,9 @@ func AppsBundle(g *Gateway) Bundle {
 					a, err := g.AppByName(c, in.Name)
 					if err != nil {
 						return nil, err
+					}
+					if a.Template != "" {
+						return g.removeTemplateApp(c, mcpKeyName(c), a, in.Purge)
 					}
 					req, err := g.QueueInstall(c, mcpKeyName(c), InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: in.Purge, RequestedBy: "mcp:" + mcpKeyName(c)})
 					if err != nil {
@@ -216,7 +219,8 @@ func strictJSON(args json.RawMessage, v any) error {
 // values.
 type appView struct {
 	Name        string            `json:"name"`
-	Recipe      string            `json:"recipe"`
+	Recipe      string            `json:"recipe,omitempty"`
+	Template    string            `json:"template,omitempty"`
 	Version     string            `json:"version"`
 	Size        string            `json:"size,omitempty"`
 	Config      map[string]string `json:"config"`
@@ -229,6 +233,9 @@ type appView struct {
 	// server's shared instance is kept until its data is deleted).
 	DataKept      bool   `json:"data_kept,omitempty"`
 	DataKeptUntil string `json:"data_kept_until,omitempty"`
+	// Progress is a template install's run that an AI started
+	// (templates.install, apps.remove): its steps and how far it got.
+	Progress *templateProgress `json:"progress,omitempty"`
 }
 
 // gone reports whether a is removed with nothing of it kept: removed with
@@ -264,6 +271,9 @@ func (g *Gateway) viewOf(a App) appView {
 	}
 	v := appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: size, Config: a.Config,
 		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs}
+	if a.Template != "" {
+		v.Template, v.Progress = a.Template, g.progressOf(a.ID)
+	}
 	if a.State == "removed" && a.DataKept {
 		v.DataKept = true
 		if m := keptUntilRe.FindStringSubmatch(a.Message); m != nil {

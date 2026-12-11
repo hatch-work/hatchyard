@@ -167,6 +167,8 @@ type Gateway struct {
 	usage usageState
 	// The call archive (archive.go).
 	archive archiveState
+	// Template installs and removes an AI asked for (templates_run.go).
+	tmplRuns templateRunState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

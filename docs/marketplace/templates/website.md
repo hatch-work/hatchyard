@@ -2123,7 +2123,7 @@ Needs the right `apps:admin`. 1 tool. The template's own key does not hold this 
 
 #### `apps.remove`
 
-Remove an app. Its data is kept 7 days unless purge is true.
+Remove an app, or a template install (its ArgoCD applications go first; its Git repository stays). Its data is kept 7 days unless purge is true.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

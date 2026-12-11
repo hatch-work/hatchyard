@@ -9,7 +9,9 @@ package gateway
 // the cluster is a {kind: template} request: for add it carries the plan's
 // cluster work, which is checked here against the template (and again on
 // the box) so a request can name an install, its repository and its hosts,
-// and nothing else. Only operator keys queue requests.
+// and nothing else. Requests come through the API with an operator key
+// (the console's runner), or from the gateway's own runner for an install
+// an AI asked for with templates.install (templates_run.go).
 
 import (
 	"context"

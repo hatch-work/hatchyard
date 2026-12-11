@@ -1,0 +1,381 @@
+package gateway
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeForge is Gitea and ArgoCD as the template runner sees them, through
+// tools with in-process handlers.
+type fakeForge struct {
+	mu      sync.Mutex
+	repos   map[string]string            // "org/name" -> description
+	files   map[string]map[string][]byte // "org/name" -> path -> content
+	head    map[string][2]string         // "org/name" -> sha, message
+	argo    map[string]map[string]any    // name -> app
+	deleted []string
+	built   bool
+}
+
+func newFakeForge() *fakeForge {
+	return &fakeForge{repos: map[string]string{}, files: map[string]map[string][]byte{}, head: map[string][2]string{}, argo: map[string]map[string]any{}, built: true}
+}
+
+func (f *fakeForge) tool(name string, do func(args map[string]any) (any, error)) Tool {
+	return Tool{Name: name, Description: name, InputSchema: json.RawMessage(`{"type":"object"}`),
+		Handler: func(_ HandlerContext, raw json.RawMessage) (json.RawMessage, error) {
+			var args map[string]any
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return nil, err
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			out, err := do(args)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(out)
+		}}
+}
+
+func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
+
+func (f *fakeForge) bundles() []Bundle {
+	gitea := []Tool{
+		f.tool("gitea.org_list_repos", func(a map[string]any) (any, error) {
+			out := []any{}
+			for full := range f.repos {
+				org, name, _ := strings.Cut(full, "/")
+				if org == str(a, "org") {
+					out = append(out, map[string]any{"name": name})
+				}
+			}
+			return out, nil
+		}),
+		f.tool("gitea.create_org_repo", func(a map[string]any) (any, error) {
+			body, _ := a["body"].(map[string]any)
+			full := str(a, "org") + "/" + str(body, "name")
+			if _, ok := f.repos[full]; ok {
+				return nil, &UpstreamError{Status: 409, Body: "exists"}
+			}
+			f.repos[full] = str(body, "description")
+			f.files[full] = map[string][]byte{"README.md": []byte("# made by gitea")}
+			f.head[full] = [2]string{strings.Repeat("1", 40), "Initial commit"}
+			return map[string]any{"name": str(body, "name")}, nil
+		}),
+		f.tool("gitea.repo_get", func(a map[string]any) (any, error) {
+			d, ok := f.repos[str(a, "owner")+"/"+str(a, "repo")]
+			if !ok {
+				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			return map[string]any{"description": d}, nil
+		}),
+		f.tool("gitea.repo_get_branch", func(a map[string]any) (any, error) {
+			h, ok := f.head[str(a, "owner")+"/"+str(a, "repo")]
+			if !ok {
+				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			return map[string]any{"commit": map[string]any{"id": h[0], "message": h[1]}}, nil
+		}),
+		f.tool("gitea.repo_get_contents", func(a map[string]any) (any, error) {
+			return map[string]any{"sha": strings.Repeat("c", 40)}, nil
+		}),
+		f.tool("gitea.repo_change_files", func(a map[string]any) (any, error) {
+			full := str(a, "owner") + "/" + str(a, "repo")
+			body, _ := a["body"].(map[string]any)
+			files, _ := body["files"].([]any)
+			for _, x := range files {
+				op, _ := x.(map[string]any)
+				data, err := base64.StdEncoding.DecodeString(str(op, "content"))
+				if err != nil {
+					return nil, err
+				}
+				f.files[full][str(op, "path")] = data
+			}
+			sha := strings.Repeat("2", 40)
+			f.head[full] = [2]string{sha, str(body, "message")}
+			return map[string]any{"commit": map[string]any{"sha": sha}}, nil
+		}),
+		f.tool("gitea.repo_get_combined_status_by_ref", func(a map[string]any) (any, error) {
+			if !f.built {
+				return map[string]any{"statuses": []any{}}, nil
+			}
+			return map[string]any{"statuses": []any{map[string]any{"context": "hatchyard/build", "status": "success"}}}, nil
+		}),
+	}
+	argo := []Tool{
+		f.tool("argocd.app_create", func(a map[string]any) (any, error) {
+			f.argo[str(a, "name")] = map[string]any{
+				"metadata": map[string]any{"name": str(a, "name"), "annotations": map[string]any{}},
+				"spec":     map[string]any{"project": str(a, "project"), "destination": map[string]any{"namespace": str(a, "namespace")}},
+				"status":   map[string]any{"health": map[string]any{"status": "Missing"}, "sync": map[string]any{"status": "OutOfSync"}},
+			}
+			return f.argo[str(a, "name")], nil
+		}),
+		f.tool("argocd.app_get", func(a map[string]any) (any, error) {
+			app, ok := f.argo[str(a, "name")]
+			if !ok {
+				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			if f.built {
+				// The pipeline deployed the build.
+				app["metadata"].(map[string]any)["annotations"] = map[string]any{"hatchyard.dev/deployed-sha": strings.Repeat("2", 40)}
+				app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
+			}
+			return app, nil
+		}),
+		f.tool("argocd.app_list", func(a map[string]any) (any, error) {
+			out := []any{}
+			for _, app := range f.argo {
+				out = append(out, app)
+			}
+			return map[string]any{"items": out}, nil
+		}),
+		f.tool("argocd.app_delete", func(a map[string]any) (any, error) {
+			if a["cascade"] != true {
+				return nil, fmt.Errorf("not a cascade delete")
+			}
+			delete(f.argo, str(a, "name"))
+			f.deleted = append(f.deleted, str(a, "name"))
+			return map[string]any{}, nil
+		}),
+	}
+	noop := func(name string) Tool {
+		return f.tool(name, func(map[string]any) (any, error) { return map[string]any{}, nil })
+	}
+	names := func(ts []Tool) []string {
+		var out []string
+		for _, t := range ts {
+			out = append(out, t.Name)
+		}
+		return out
+	}
+	return []Bundle{
+		{Name: "gitea", Tools: gitea, Scopes: map[string][]string{"read": names(gitea)}},
+		{Name: "argocd", Tools: argo, Scopes: map[string][]string{"read": names(argo)}},
+		{Name: "registry", Tools: []Tool{noop("registry.list")}, Scopes: map[string][]string{"read": {"registry.list"}}},
+		{Name: "rollouts", Tools: []Tool{noop("rollouts.list")}, Scopes: map[string][]string{"read": {"rollouts.list"}}},
+	}
+}
+
+// templateHarness is an apps harness with the templates tools, a domain,
+// and Gitea and ArgoCD as fakes.
+func templateHarness(t *testing.T) (appsHarness, *fakeForge) {
+	t.Helper()
+	h := newAppsHarness(t)
+	h.g.opts.Domain = "d.example"
+	ctx := context.Background()
+	if err := h.g.RegisterBundle(ctx, TemplatesBundle(h.g)); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeForge()
+	for _, b := range f.bundles() {
+		if err := h.g.RegisterBundle(ctx, b); err != nil {
+			t.Fatalf("register %s: %v", b.Name, err)
+		}
+	}
+	return h, f
+}
+
+// agentRuns plays the agent for the next request: it must be of kind
+// template with action, it is reported done, and the app gets state.
+func (h appsHarness) agentRuns(t *testing.T, action, state string, status map[string]any) {
+	t.Helper()
+	req, ok, err := h.g.NextInstall(context.Background(), "agent", time.Second)
+	if err != nil || !ok {
+		t.Fatalf("next: %v %v", ok, err)
+	}
+	if req.Kind != "template" || req.Action != action {
+		t.Fatalf("handed out %s %s", req.Kind, req.Action)
+	}
+	if action == "add" && req.Template == nil {
+		t.Fatal("an add without its work")
+	}
+	status["state"] = state
+	if code, _, raw := h.do(t, h.agent, "POST", "/api/apps/"+req.App+"/status", status); code != http.StatusOK {
+		t.Fatalf("report: %d %s", code, raw)
+	}
+	if _, err := h.g.ReportInstall(context.Background(), "agent", req.ID, InstallUpdate{State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ticksUntil runs the template runner until the run of app is in state.
+func (h appsHarness) ticksUntil(t *testing.T, id, state string) *templateRun {
+	t.Helper()
+	for range 20 {
+		h.g.TemplateTick(context.Background())
+		run, err := h.g.loadRun(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run == nil || run.State == state {
+			return run
+		}
+	}
+	run, _ := h.g.loadRun(id)
+	t.Fatalf("the run did not reach %s: %+v", state, run)
+	return nil
+}
+
+// An AI with templates:deploy installs the website template end to end,
+// and with apps:admin removes it again, with the console's steps.
+func TestTemplatesInstallOverMCP(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+
+	read := appsSession(t, h, "templates:read", "apps:deploy")
+	if text, isErr := callText(t, read, "templates.install", map[string]any{"template": "website", "name": "acme"}); !isErr || !strings.Contains(text, "no grant") {
+		t.Fatalf("installed without templates:deploy: %s", text)
+	}
+	if text, _ := callText(t, read, "templates.find", map[string]any{}); strings.Contains(text, "the usual way") {
+		t.Fatalf("templates.find: %s", text)
+	}
+	ai := appsSession(t, h, "templates:deploy", "apps:admin")
+	// Wrong inputs and app stacks are refused before anything is recorded.
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme", "inputs": map[string]any{"nope": "x"}}); !isErr || !strings.Contains(text, "takes no inputs") {
+		t.Fatalf("unknown input: %s", text)
+	}
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "marketing-kit", "name": "kit"}); !isErr || !strings.Contains(text, "apps.install") {
+		t.Fatalf("app stack: %s", text)
+	}
+	text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"})
+	if isErr || !strings.Contains(text, "has started") || !strings.Contains(text, `"template":"website"`) {
+		t.Fatalf("install: %s", text)
+	}
+	a, err := h.g.AppByName(ctx, "acme")
+	if err != nil || a.Template != "website" {
+		t.Fatalf("record: %+v %v", a, err)
+	}
+	// The cluster work goes to the agent first.
+	h.g.TemplateTick(ctx)
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true, "hosts": []string{"www.d.example"}})
+	run := h.ticksUntil(t, a.ID, runDone)
+	if run.State != runDone || !strings.Contains(run.Detail, "https://") && run.Detail == "" {
+		t.Fatalf("run: %+v", run)
+	}
+	f.mu.Lock()
+	desc, made := f.repos["yard/site"]
+	files := f.files["yard/site"]
+	app := f.argo["yard-site"]
+	f.mu.Unlock()
+	if !made || !strings.Contains(desc, repoMarker(a.ID)) {
+		t.Fatalf("repository: %v %q", made, desc)
+	}
+	if files["index.html"] == nil || files[".hatchyard/pipeline.yaml"] == nil || files["Dockerfile"] == nil {
+		var names []string
+		for n := range files {
+			names = append(names, n)
+		}
+		t.Fatalf("starter files: %v", names)
+	}
+	if app == nil || argoProject(app) != "app-acme" {
+		t.Fatalf("ArgoCD application: %v", app)
+	}
+	text, _ = callText(t, ai, "apps.get", map[string]any{"name": "acme"})
+	if !strings.Contains(text, `"progress":{"action":"install","state":"done"`) {
+		t.Fatalf("apps.get: %s", text)
+	}
+	// Every tool call of the run is the asking key's, in the audit log.
+	calls, _ := h.g.Calls(ctx, CallFilter{Tool: "gitea.repo_change_files", Limit: 10})
+	if len(calls) != 1 || calls[0].KeyName != "ai-templates-deploy-apps-admin" || calls[0].Status != StatusOK {
+		t.Fatalf("audit of the push: %+v", calls)
+	}
+
+	// A second install of the same name is refused.
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); !isErr || !strings.Contains(text, "already exists") {
+		t.Fatalf("second install: %s", text)
+	}
+
+	// Remove with purge: ArgoCD's application first, then the space, then
+	// the record.
+	text, isErr = callText(t, ai, "apps.remove", map[string]any{"name": "acme", "purge": true})
+	if isErr || !strings.Contains(text, "remove has started") {
+		t.Fatalf("remove: %s", text)
+	}
+	for range 3 {
+		h.g.TemplateTick(ctx)
+	}
+	f.mu.Lock()
+	deleted := strings.Join(f.deleted, ",")
+	f.mu.Unlock()
+	if deleted != "yard-site" {
+		t.Fatalf("ArgoCD deletes: %q", deleted)
+	}
+	h.agentRuns(t, "remove", "removed", map[string]any{"purged": true})
+	h.ticksUntil(t, a.ID, runDone)
+	if _, err := h.g.AppByName(ctx, "acme"); err == nil {
+		t.Fatal("the purged install's record is still there")
+	}
+	if run, _ := h.g.loadRun(a.ID); run != nil {
+		t.Fatalf("the purged install's run is still there: %+v", run)
+	}
+	if text, _ := callText(t, ai, "apps.list", map[string]any{}); strings.Contains(text, "acme") {
+		t.Fatalf("apps.list: %s", text)
+	}
+}
+
+// A run that stops on a failed step says why, and templates.install again
+// tries again from that step.
+func TestTemplatesInstallRetriesAFailedStep(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	h.g.TemplateTick(ctx)
+	// The build never reports: past the step's deadline the run stops.
+	f.mu.Lock()
+	f.built = false
+	f.mu.Unlock()
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
+	for range 5 {
+		h.g.TemplateTick(ctx)
+	}
+	clock := time.Now().Add(31 * time.Minute)
+	h.g.opts.Now = func() time.Time { return clock }
+	run := h.ticksUntil(t, a.ID, runFailed)
+	if !strings.Contains(run.Detail, "did not finish within 30 minutes") {
+		t.Fatalf("stopped: %+v", run)
+	}
+	text, _ := callText(t, ai, "apps.get", map[string]any{"name": "acme"})
+	if !strings.Contains(text, `"state":"failed"`) {
+		t.Fatalf("apps.get: %s", text)
+	}
+	f.mu.Lock()
+	f.built = true
+	f.mu.Unlock()
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr || !strings.Contains(text, "starts again") {
+		t.Fatalf("again: %s", text)
+	}
+	if run := h.ticksUntil(t, a.ID, runDone); run.State != runDone {
+		t.Fatalf("after the retry: %+v", run)
+	}
+}
+
+// A template whose building blocks are not installed is refused, naming
+// them, and nothing is recorded.
+func TestTemplatesInstallNeedsItsBuildingBlocks(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.opts.Domain = "d.example"
+	if err := h.g.RegisterBundle(context.Background(), TemplatesBundle(h.g)); err != nil {
+		t.Fatal(err)
+	}
+	ai := appsSession(t, h, "templates:deploy")
+	text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"})
+	if !isErr || !strings.Contains(text, "building blocks that are not installed yet") || !strings.Contains(text, "gitea") {
+		t.Fatalf("install: %s", text)
+	}
+	if _, err := h.g.AppByName(context.Background(), "acme"); err == nil {
+		t.Fatal("a refused install was recorded")
+	}
+}

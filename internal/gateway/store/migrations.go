@@ -348,4 +348,15 @@ ALTER TABLE install ADD COLUMN trusted_issuer TEXT NOT NULL DEFAULT '';
 ALTER TABLE calls ADD COLUMN member TEXT NOT NULL DEFAULT '';
 ALTER TABLE calls ADD COLUMN client_id TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Template installs and removes an AI asked for (gateway/templates_run.go):
+-- per template install, the gateway's run of its steps, as JSON (the
+-- plan, each step's state and what it started). A run is kept after it
+-- ends, so the AI reads how it went; it goes with its app's record.
+CREATE TABLE template_runs (
+  app_id     TEXT PRIMARY KEY,
+  run_json   TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`,
 }

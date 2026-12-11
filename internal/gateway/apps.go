@@ -789,7 +789,7 @@ func (g *Gateway) queueRecipe(keyName string, in InstallInput, to *AppRevision, 
 		return err
 	}
 	if a.Template != "" {
-		return refuse(http.StatusBadRequest, "%s is a template install, which is run with kind template from the console", a.Name)
+		return refuse(http.StatusBadRequest, "%s is a template install, which is run with kind template (templates.install installs one, apps.remove removes it)", a.Name)
 	}
 	if in.Action == "publish" {
 		r, err := g.appRecipe(a)

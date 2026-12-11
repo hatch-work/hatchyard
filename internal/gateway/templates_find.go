@@ -17,12 +17,17 @@ import (
 )
 
 // TemplatesFindTool is the built-in that helps an AI pick a stack template.
-// It only reads: installing stays on the console's install path.
+// It only reads; templates.install (templates_mcp.go) installs one.
 const TemplatesFindTool = "templates.find"
 
-// TemplatesBundle is the built-in bundle with templates.find. Only a key
-// granted templates:read may call it; there is no exception for it in
-// allowed().
+// TemplatesBundle is the built-in bundle with templates.find (read) and
+// templates.install (deploy: read, plus installing). Only a key granted
+// templates:read or templates:deploy may call them; there is no exception
+// for them in allowed(). A key with templates:deploy installs a template
+// whose steps create a Gitea repository and ArgoCD applications, so it
+// may do that without gitea or argocd grants of its own: only the
+// template's own steps, never anything else. Removing an install is
+// apps.remove (apps:admin).
 func TemplatesBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name: "templates",
@@ -33,7 +38,7 @@ func TemplatesBundle(g *Gateway) Bundle {
 				"Returns every template that matches, best first: its name, title, summary, use_when (when to pick it), tags, " +
 				"the platform tools it needs and which of those are already installed on this stack. " +
 				"With no query and no tags it lists every template. This tool never installs anything; " +
-				"tell the person which template fits and why, and install it the usual way.",
+				"tell the person which template fits and why, then install it with templates.install (it needs the grant templates:deploy).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"query":{"type":"string","description":"The project in plain words, such as 'plain portfolio site'."},` +
 				`"tags":{"type":"array","items":{"type":"string"},"description":"Tags every result must have, such as database or static."}},` +
@@ -59,8 +64,8 @@ func TemplatesBundle(g *Gateway) Bundle {
 				found := findTemplates(g.templates, g.platformInstalled, in.Query, in.Tags)
 				return json.Marshal(map[string]any{"templates": found})
 			},
-		}},
-		Scopes: map[string][]string{"read": {TemplatesFindTool}},
+		}, templateInstallTool(g)},
+		Scopes: map[string][]string{"read": {TemplatesFindTool}, "deploy": {TemplatesFindTool, TemplatesInstallTool}},
 	}
 }
 

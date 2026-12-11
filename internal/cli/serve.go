@@ -291,6 +291,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	go obs.KeepRunning(ctx, "the audit log pruner", func(ctx context.Context) { prune(ctx, g, *retain) })
 	go obs.KeepRunning(ctx, "the sleeper", g.RunSleeper)
 	go obs.KeepRunning(ctx, "the health check", g.RunHealth)
+	go obs.KeepRunning(ctx, "the template runner", g.RunTemplates)
 	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
