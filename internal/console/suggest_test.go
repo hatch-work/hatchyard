@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -269,10 +270,10 @@ func TestFooterContactLine(t *testing.T) {
 func TestSignedInMenuLinksSuggest(t *testing.T) {
 	e := newEnv(t, "")
 	b, _ := e.signedInBrowser("ada@example.com", "192.0.2.208")
-	if body := b.do("GET", "/account", nil).Body.String(); !strings.Contains(body, `<a href="/suggest">Suggest a feature</a>`) {
+	if body := b.do("GET", "/account", nil).Body.String(); !regexp.MustCompile(`<a href="/suggest"><svg[^>]*><use href="#i-flag"/></svg>Suggest a feature</a>`).MatchString(body) {
 		t.Error("the account menu lacks Suggest a feature")
 	}
-	if body := b.do("GET", "/suggest", nil).Body.String(); !strings.Contains(body, `<a href="/suggest" aria-current="page">Suggest a feature</a>`) {
+	if body := b.do("GET", "/suggest", nil).Body.String(); !regexp.MustCompile(`<a href="/suggest" aria-current="page"><svg[^>]*><use href="#i-flag"/></svg>Suggest a feature</a>`).MatchString(body) {
 		t.Error("the menu does not mark the suggestion page current")
 	}
 }

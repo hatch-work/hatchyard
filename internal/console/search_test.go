@@ -211,7 +211,7 @@ func TestSearchQueryHintLimitAndEscaping(t *testing.T) {
 			t.Errorf("%q: status %d", q, code)
 			continue
 		}
-		low := strings.ToLower(body)
+		low := strings.ToLower(withoutConsoleJS(body))
 		if strings.Contains(low, "<script") || strings.Contains(low, "<img") || strings.Contains(low, " style=") {
 			t.Errorf("%q is not escaped", q)
 		}

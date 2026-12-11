@@ -119,7 +119,7 @@ func TestBillingPageStates(t *testing.T) {
 					t.Errorf("the page shows %q", bad)
 				}
 			}
-			if strings.Contains(raw, "<script") {
+			if strings.Contains(withoutConsoleJS(raw), "<script") {
 				t.Error("the page loads a script")
 			}
 			if tc.held == "" && (strings.Contains(body, "Stopped") || strings.Contains(body, "start your workspace again")) {

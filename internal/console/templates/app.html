@@ -2,8 +2,7 @@
 (appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, State, Size (Enterprise teams only; site admins also see its Technical details), Backups, Facts, Changes. Sections are separated by rules
 and whitespace, not cards. The parts that change carry data-live regions the freshness poll swaps; forms
 a member types into are outside them. */}}
-{{define "content"}}{{$v := .AppV}}{{with .App}}{{if not (and $.Fresh $.Fresh.URL)}}<script src="{{script "console.js"}}" defer></script>
-{{end}}<div class="ap">
+{{define "content"}}{{$v := .AppV}}{{with .App}}<div class="ap">
 {{with $.Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
 <section class="sec login" aria-labelledby="h-login1">
   <header><h2 id="h-login1">Admin login</h2></header>

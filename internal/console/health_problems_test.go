@@ -111,7 +111,7 @@ func TestHealthProblemsEmpty(t *testing.T) {
 	if strings.Contains(body, "Cleared in the last day") {
 		t.Error("an empty server shows a cleared list")
 	}
-	if strings.Contains(body, "style=") || strings.Contains(body, "<script") {
+	if strings.Contains(body, "style=") || strings.Contains(withoutConsoleJS(body), "<script") {
 		t.Error("the Health page has inline style or script")
 	}
 }

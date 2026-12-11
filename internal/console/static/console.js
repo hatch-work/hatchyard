@@ -17,6 +17,49 @@
 // EventSource) and are added at the bottom, built with textContent only.
 // Follow keeps the newest line in view; scrolling up turns it off. Pause
 // holds new lines and counts them. At most 2000 lines are kept.
+// The topbar's menus (<details class="profile">, <details class="switcher">)
+// close on a click outside them and on Escape, which gives the focus back
+// to the button that opened them. Opening one closes the other. Without
+// this script they still open and close as <details>.
+(function () {
+  "use strict";
+
+  var MENUS = "header details.profile, header details.switcher";
+
+  function closeAll(except) {
+    var open = document.querySelectorAll(MENUS);
+    for (var i = 0; i < open.length; i++) {
+      if (open[i] !== except && open[i].open) {
+        open[i].open = false;
+      }
+    }
+  }
+
+  document.addEventListener("click", function (e) {
+    var t = e.target && e.target.closest ? e.target.closest(MENUS) : null;
+    closeAll(t);
+  });
+  document.addEventListener("focusin", function (e) {
+    var t = e.target && e.target.closest ? e.target.closest(MENUS) : null;
+    closeAll(t);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape" && e.key !== "Esc") {
+      return;
+    }
+    var open = document.querySelectorAll(MENUS);
+    for (var i = 0; i < open.length; i++) {
+      if (open[i].open) {
+        open[i].open = false;
+        var s = open[i].querySelector("summary");
+        if (s && open[i].contains(document.activeElement)) {
+          s.focus();
+        }
+      }
+    }
+  });
+})();
+
 (function () {
   "use strict";
 
@@ -223,6 +266,14 @@
       })
       .then(function (html) {
         var doc = new DOMParser().parseFromString(html, "text/html");
+        // A workspace that got its first app (or lost its last) is laid
+        // out differently: load the whole page rather than swap regions.
+        var was = document.querySelector("[data-shape]");
+        var now = doc.querySelector("[data-shape]");
+        if (was && now && was.getAttribute("data-shape") !== now.getAttribute("data-shape")) {
+          window.location.reload();
+          return;
+        }
         var rows = swap(doc);
         if (rows === null) {
           throw new Error("no live regions");

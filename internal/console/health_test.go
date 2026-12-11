@@ -97,7 +97,7 @@ func TestHealthPageEmpty(t *testing.T) {
 			t.Errorf("the empty Health page lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "style=") || strings.Contains(body, "<script") {
+	if strings.Contains(body, "style=") || strings.Contains(withoutConsoleJS(body), "<script") {
 		t.Error("the Health page has inline style or script")
 	}
 }

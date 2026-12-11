@@ -39,7 +39,7 @@ func TestChoosePlanPage(t *testing.T) {
 			t.Errorf("Choose a plan shows %q", bad)
 		}
 	}
-	if strings.Contains(rec.Body.String(), "<script") {
+	if strings.Contains(withoutConsoleJS(rec.Body.String()), "<script") {
 		t.Error("Choose a plan loads a script")
 	}
 	if body := plainText(e.admin().do("GET", "/billing/plans?cancelled=1", nil).Body.String()); !strings.Contains(body, plansCancelled) {

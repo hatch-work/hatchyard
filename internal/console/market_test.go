@@ -127,7 +127,7 @@ func TestRequestPageRefreshesUntilFinal(t *testing.T) {
 		if got := strings.Contains(rec.Body.String(), meta); got != wantRefresh {
 			t.Errorf("%s: refresh %v, want %v", rid, got, wantRefresh)
 		}
-		if strings.Contains(rec.Body.String(), "<script") {
+		if strings.Contains(withoutConsoleJS(rec.Body.String()), "<script") {
 			t.Errorf("%s: script on the page", rid)
 		}
 	}

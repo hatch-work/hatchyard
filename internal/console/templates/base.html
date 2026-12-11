@@ -14,7 +14,8 @@
 <meta property="og:url" content="{{.Canonical}}">
 {{end}}<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{{cssURL}}">
-</head>
+{{if .Account}}<script src="{{script "console.js"}}" defer></script>
+{{end}}</head>
 {{if .Account}}<body>
 <a class="skip" href="#main">Skip to content</a>
 {{template "icons"}}
@@ -63,20 +64,22 @@
       <div class="menu">
         <div class="menu-who">{{template "avatar" .Nav.Avatar}}<div class="menu-who-text"><span class="menu-email">{{.Account.Email}}</span><span class="menu-role">{{.Nav.Role}}{{if .Nav.Team}} · {{.Nav.Team}}{{end}}</span></div></div>
         <ul class="menu-list">
-          <li><a href="/account"{{if eq .Nav.Section "account"}} aria-current="page"{{end}}>Profile</a></li>
-          {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}>Team &amp; invites</a></li>
-          {{end}}{{if .Nav.Domains}}<li><a href="/domains"{{if eq .Nav.Section "domains"}} aria-current="page"{{end}}>Domains</a></li>
-          {{end}}{{if .Nav.Base}}<li><a href="{{.Nav.Base}}/edit">Workspace settings</a></li>
-          {{end}}<li><a href="https://github.com/hatch-work/hatchyard/tree/main/docs" rel="noreferrer">Docs</a></li>
-          <li><a href="/suggest"{{if eq .Nav.Section "suggest"}} aria-current="page"{{end}}>Suggest a feature</a></li>
+          <li><a href="/account"{{if eq .Nav.Section "account"}} aria-current="page"{{end}}>{{template "icon" "user"}}Profile</a></li>
+          {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}>{{template "icon" "users"}}Team &amp; invites</a></li>
+          {{end}}{{if .Nav.Domains}}<li><a href="/domains"{{if eq .Nav.Section "domains"}} aria-current="page"{{end}}>{{template "icon" "globe"}}Domains</a></li>
+          {{end}}{{if .Nav.Base}}<li><a href="{{.Nav.Base}}/edit">{{template "icon" "setup"}}Workspace settings</a></li>
+          {{end}}</ul>
+        <ul class="menu-list menu-sub">
+          <li><a href="https://github.com/hatch-work/hatchyard/tree/main/docs" rel="noreferrer">{{template "icon" "book"}}Docs</a></li>
+          <li><a href="/suggest"{{if eq .Nav.Section "suggest"}} aria-current="page"{{end}}>{{template "icon" "flag"}}Suggest a feature</a></li>
         </ul>
         {{/* Site admins only. Add new admin pages to this list. */}}{{if .Account.Admin}}<p class="menu-label">Admin</p>
         <ul class="menu-list">
-          <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}>People &amp; invites</a></li>
-          <li><a href="/servers"{{if eq .Nav.Section "hosting"}} aria-current="page"{{end}}>Hosting</a></li>
-          <li><a href="/admin/health"{{if eq .Nav.Section "admin-health"}} aria-current="page"{{end}}>Health</a></li>
+          <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}>{{template "icon" "users"}}People &amp; invites</a></li>
+          <li><a href="/servers"{{if eq .Nav.Section "hosting"}} aria-current="page"{{end}}>{{template "icon" "hosting"}}Hosting</a></li>
+          <li><a href="/admin/health"{{if eq .Nav.Section "admin-health"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Health</a></li>
         </ul>
-        {{end}}<form method="post" action="/signout" class="menu-foot"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="menu-button">Sign out</button></form>
+        {{end}}<form method="post" action="/signout" class="menu-foot"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="menu-button">{{template "icon" "logout"}}Sign out</button></form>
       </div>
     </details>
   </div>
@@ -165,13 +168,12 @@ marketplace pages. */}}
   </div>
 </footer>{{end}}
 
-{{/* fresh is "Updated <n>s ago · refreshes every 5s", with the script that
-runs it: console.js polls URL every 5 seconds, ticks the count and swaps the
-page's [data-live] regions when the version changes. Only pages with the
-line load a script. A nil or zero line draws nothing. It must stay outside
-every [data-live] region: a swap would otherwise replace the line and load
-the script again. */}}
-{{define "fresh"}}{{with .}}{{if .URL}}<p class="fresh" data-fresh="{{.URL}}" data-v="{{.V}}" data-at="{{.AtMS}}">Updated <b data-ago>0s</b> ago · refreshes every 5s</p><script src="{{script "console.js"}}" defer></script>{{end}}{{end}}{{end}}
+{{/* fresh is "Updated <n>s ago · refreshes every 5s": console.js (loaded
+in the head of every signed-in page) polls URL every 5 seconds, ticks the
+count and swaps the page's [data-live] regions when the version changes. A
+nil or zero line draws nothing. It must stay outside every [data-live]
+region: a swap would otherwise replace the line. */}}
+{{define "fresh"}}{{with .}}{{if .URL}}<p class="fresh" data-fresh="{{.URL}}" data-v="{{.V}}" data-at="{{.AtMS}}">Updated <b data-ago>0s</b> ago · refreshes every 5s</p>{{end}}{{end}}{{end}}
 {{define "wordmark"}}<a class="wordmark" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.75C8.4 2.75 5.25 8.1 5.25 13.1C5.25 17.6 8.3 21.25 12 21.25C15.7 21.25 18.75 17.6 18.75 13.1C18.75 8.1 15.6 2.75 12 2.75Z"/><path d="M5.6 12.4L8.3 14.3L10.5 11.6L13 14.1L15.4 11.6L18.4 13.7"/></svg>Hatchyard</a>{{end}}
 
 {{define "appicon"}}{{if .Icon}}<img class="app-icon" src="{{.Icon}}" alt="" width="40" height="40" loading="lazy">{{else}}<span class="app-icon app-icon-letter" aria-hidden="true">{{initial (or .Title .Name)}}</span>{{end}}{{end}}
@@ -247,6 +249,13 @@ its own head and has a freshness line (the app page), that line instead. */}}
 <symbol id="i-stopped" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
 <symbol id="i-fail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
 <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4.2 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18.5 14.2A6.5 6.5 0 0 1 21.5 20"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18Z"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6a2 2 0 0 0-2 2Z"/><path d="M4 19.5A2 2 0 0 0 6 21.5h14"/></symbol>
+<symbol id="i-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></symbol>
+<symbol id="i-hosting" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+<symbol id="i-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/></symbol>
 <symbol id="i-chevrons" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
 </svg>{{end}}
 
