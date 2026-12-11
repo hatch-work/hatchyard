@@ -33,7 +33,7 @@ func TestAddRecordsRevision(t *testing.T) {
 		t.Fatalf("installer not fully wired: %+v", in)
 	}
 	got := loadBundles(t, dir)["argocd"]
-	if got.Version != "3.1.0" || got.Revision != 6 {
+	if got.Version != "3.1.0" || got.Revision != 7 {
 		t.Fatalf("recorded %+v", got)
 	}
 	for _, want := range []string{

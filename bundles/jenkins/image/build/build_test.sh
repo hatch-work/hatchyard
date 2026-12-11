@@ -242,6 +242,7 @@ imgs = patch["spec"]["source"]["kustomize"]["images"]
 assert "old=gitea.example/acme/site:old" in imgs, ("other overrides must stay", imgs)
 assert any(i.startswith("gitea.example/acme/site=gitea.example/acme/site@sha256:") for i in imgs), imgs
 assert patch["metadata"]["annotations"]["hatchyard.dev/deployed-sha"] == "a" * 40, patch
+assert "hatchyard.dev/rolled-back-from" in patch["metadata"]["annotations"] and patch["metadata"]["annotations"]["hatchyard.dev/rolled-back-from"] is None, patch
 print("build_test: deploy patch keeps other overrides and records the commit")
 PYEOF
 # A platform application, an unmarked one, another repository's: all refused, nothing patched.

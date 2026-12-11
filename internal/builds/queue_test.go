@@ -76,7 +76,7 @@ func TestWebhookToDeploy(t *testing.T) {
 		t.Fatalf("patches %v syncs %d", h.api.patches, h.api.syncs)
 	}
 	p, _ := json.Marshal(h.api.patches[0])
-	for _, s := range []string{`"hatchyard.dev/deployed-sha":"` + testCommit, `"other=other@sha256:1"`,
+	for _, s := range []string{`"hatchyard.dev/deployed-sha":"` + testCommit, `"hatchyard.dev/rolled-back-from":null`, `"other=other@sha256:1"`,
 		`"registry.registry.svc.cluster.local:5000/yard/site=registry.registry.svc.cluster.local:5000/yard/site@` + testDigest} {
 		if !strings.Contains(string(p), s) {
 			t.Fatalf("patch %s lacks %s", p, s)

@@ -651,8 +651,11 @@ func (r *runner) deployPhase(ctx context.Context) error {
 		}
 	}
 	images = append(images, image+"="+ref)
+	// The commit deployed; a rollback's note of the commit to restore goes
+	// (the argocd tools' hatchyard.dev/rolled-back-from), as this one is now
+	// what the spec deploys.
 	patch := map[string]any{
-		"metadata": map[string]any{"annotations": map[string]string{"hatchyard.dev/deployed-sha": r.b.Commit}},
+		"metadata": map[string]any{"annotations": map[string]any{"hatchyard.dev/deployed-sha": r.b.Commit, "hatchyard.dev/rolled-back-from": nil}},
 		"spec":     map[string]any{"source": map[string]any{"kustomize": map[string]any{"images": images}}},
 	}
 	if err := r.handOver(ctx, argoTok, name, patch); err != nil {

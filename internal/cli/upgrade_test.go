@@ -59,7 +59,7 @@ func TestUpgradeGateway(t *testing.T) {
 	dir := t.TempDir()
 	writeInstallClass(t, dir, "nginx", map[string]config.Installed{
 		"gitea":  {Version: "1.21.0", Revision: 0},
-		"argocd": {Version: "3.1.0", Revision: 6},
+		"argocd": {Version: "3.1.0", Revision: 7},
 	})
 	policy := []byte("scans:\n  block_on: high\n")
 	if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), policy, 0o600); err != nil {
@@ -118,7 +118,7 @@ func TestUpgradeGatewayUpgradesBuildingBlocks(t *testing.T) {
 	writeInstall(t, dir, map[string]config.Installed{
 		"jenkins": {Version: "0.0.1", Revision: 1},
 		"gitea":   {Version: "1.21.0", Revision: 1},
-		"argocd":  {Version: "3.1.0", Revision: 6},
+		"argocd":  {Version: "3.1.0", Revision: 7},
 	})
 	f.ops.addErrs = map[string]error{"gitea": errors.New("the chart did not install")}
 	code, out, errOut := run(t, "upgrade", "--gateway-image", "img:1", "--config-dir", dir)

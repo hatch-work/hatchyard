@@ -52,12 +52,14 @@
     properties:
       name: { type: string, description: "The application name" }
     required: [name]
+  # A Go op, not a fixed http request: a sync undoes a rollback, so the
+  # hatchyard.dev/deployed-sha annotation a rollback changed is set back to
+  # the commit the spec deploys.
   upstream:
-    kind: http
-    method: POST
-    url: "https://{{ .Host }}/api/v1/applications/{name}/sync"
-    body: '{"prune":false}'
-    auth: { header: Authorization, prefix: "Bearer ", secret: api-token }
+    kind: argocd
+    op: app_sync
+    url: "https://{{ .Host }}"
+    auth: { secret: api-token }
 
 - name: app_delete
   description: Remove an application from ArgoCD. What it deployed stays in the cluster unless cascade is asked for; with cascade, the application is gone only once what it ran has stopped.

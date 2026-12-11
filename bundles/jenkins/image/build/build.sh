@@ -224,7 +224,9 @@ if src.get("helm") or src.get("chart"):
     raise SystemExit("a Helm source takes no kustomize image")
 images = [i for i in (src.get("kustomize") or {}).get("images", []) if i.split("=", 1)[0] != name]
 images.append(f"{name}={ref}")
-patch = {"metadata": {"annotations": {"hatchyard.dev/deployed-sha": sha}}, "spec": {"source": {"kustomize": {"images": images}}}}
+# The commit deployed; a rollback's note of the commit to restore goes
+# (hatchyard.dev/rolled-back-from), as this one is now what the spec deploys.
+patch = {"metadata": {"annotations": {"hatchyard.dev/deployed-sha": sha, "hatchyard.dev/rolled-back-from": None}}, "spec": {"source": {"kustomize": {"images": images}}}}
 print(json.dumps({"patch": json.dumps(patch), "patchType": "merge"}))
 PYEOF
   curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \

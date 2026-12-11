@@ -37,7 +37,7 @@ func TestArgocdFenceFailureIsRetried(t *testing.T) {
 	if code == 0 || !strings.Contains(errOut, "left open") || !strings.Contains(errOut, "hatchyard upgrade argocd") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	if got := loadBundles(t, dir)["argocd"]; got.Revision != 6 || got.Rendered != "" {
+	if got := loadBundles(t, dir)["argocd"]; got.Revision != 7 || got.Rendered != "" {
 		t.Fatalf("recorded %+v", got)
 	}
 	f.fenceErr = nil

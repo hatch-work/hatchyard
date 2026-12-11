@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -165,7 +166,7 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 			return nil, err
 		}
 		return c.create(ctx, a)
-	case "app_history", "app_rollback", "app_autosync":
+	case "app_history", "app_rollback", "app_autosync", "app_sync":
 		var a appArgs
 		if err := decodeArgs(raw, &a); err != nil {
 			return nil, err
@@ -176,6 +177,8 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 		switch up.Op {
 		case "app_history":
 			return c.history(ctx, a.Name)
+		case "app_sync":
+			return c.syncApp(ctx, a.Name)
 		case "app_rollback":
 			// ArgoCD numbers deployments from 0: the first one is id 0.
 			if a.ID == nil || *a.ID < 0 {
@@ -482,6 +485,7 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 	var cur appStatus
 	json.Unmarshal(existing, &cur)
 	syncing := cur.Status.OperationState.Phase == "Running"
+	restored := map[string]any{} // what restoreDeployed says, for the answer
 	if a.Namespace == "" {
 		var dst struct {
 			Spec struct {
@@ -499,8 +503,16 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 		// "another operation is already in progress". That sync applies the
 		// same repository, so it is waited for, not reported as a failure
 		// (the nightly live test of 2026-12-08).
-		if _, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false}); err != nil && !operationRunning(err) {
+		_, _, err := c.do(ctx, "POST", path+"/sync", map[string]any{"prune": false})
+		if err != nil && !operationRunning(err) {
 			return nil, err
+		}
+		if err == nil {
+			// This sync applies the spec, undoing a rollback. (A running
+			// operation may be the rollback itself: then nothing changes.)
+			var doc appDoc
+			json.Unmarshal(existing, &doc)
+			c.restoreDeployed(ctx, a.Name, doc.Metadata.Annotations, restored)
 		}
 	}
 	poll := c.exec.Poll
@@ -528,17 +540,20 @@ func (c *client) deployAndWait(ctx context.Context, a deployArgs) (json.RawMessa
 					out["urls"] = urls
 				}
 			}
+			maps.Copy(out, restored)
 			return json.Marshal(out)
 		}
 		if last.Status.Health.Status == "Degraded" {
 			return nil, fmt.Errorf("application %s is Degraded after the sync; read argocd.app_get for the resources that failed", a.Name)
 		}
 		if time.Now().After(deadline) {
-			return json.Marshal(map[string]any{
+			out := map[string]any{
 				"state": "in progress", "name": a.Name, "created": created, "namespace": a.Namespace,
 				"health": orUnknown(last.Status.Health.Status), "sync": orUnknown(last.Status.Sync.Status),
 				"hint": "call deploy_and_wait again with the same arguments to keep waiting; it will not create or sync twice",
-			})
+			}
+			maps.Copy(out, restored)
+			return json.Marshal(out)
 		}
 		select {
 		case <-ctx.Done():
@@ -597,6 +612,14 @@ const deployedSHA = "hatchyard.dev/deployed-sha"
 // sourceRepoNote names the Gitea repository an application deploys
 // (templates.SourceRepoAnnotation).
 const sourceRepoNote = "hatchyard.dev/source-repo"
+
+// rolledBackFrom keeps, while a rollback runs an earlier deployment, the
+// commit the application's spec deploys: the deployed-sha the first
+// rollback since the last build replaced. Syncing the spec again (app_sync,
+// deploy_and_wait, or auto-sync turned on) runs that commit once more, so
+// deployed-sha is set back to it and this annotation removed
+// (restoreDeployed). A build removes it too, as it names its own commit.
+const rolledBackFrom = "hatchyard.dev/rolled-back-from"
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -665,7 +688,8 @@ func (c *client) setAutoSync(ctx context.Context, name string, on bool) error {
 }
 
 func (c *client) autosync(ctx context.Context, name string, on bool) (json.RawMessage, error) {
-	if _, err := c.readApp(ctx, name); err != nil {
+	doc, err := c.readApp(ctx, name)
+	if err != nil {
 		return nil, err
 	}
 	if err := c.setAutoSync(ctx, name, on); err != nil {
@@ -675,7 +699,69 @@ func (c *client) autosync(ctx context.Context, name string, on bool) (json.RawMe
 	if on {
 		note = "Auto-sync is now on (self-heal on, pruning off): ArgoCD applies new commits to the cluster by itself."
 	}
-	return json.Marshal(map[string]any{"name": name, "auto_sync": on, "note": note})
+	out := map[string]any{"name": name, "auto_sync": on, "note": note}
+	if on {
+		// Auto-sync applies the spec, undoing a rollback.
+		c.restoreDeployed(ctx, name, doc.Metadata.Annotations, out)
+	}
+	return json.Marshal(out)
+}
+
+// syncApp tells ArgoCD to apply the application's spec now (pruning off).
+// That undoes a rollback, so the deployed-sha a rollback changed is set
+// back to the commit the spec deploys.
+func (c *client) syncApp(ctx context.Context, name string) (json.RawMessage, error) {
+	doc, err := c.readApp(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	status, data, err := c.do(ctx, "POST", "/api/v1/applications/"+url.PathEscape(name)+"/sync", map[string]any{"prune": false})
+	if err != nil {
+		return nil, err
+	}
+	if status == 404 {
+		return nil, fmt.Errorf("there is no application %q; argocd.app_list shows the ones that exist", name)
+	}
+	var started appStatus
+	json.Unmarshal(data, &started)
+	out := map[string]any{"name": name, "sync": "started", "note": "ArgoCD is applying the repository's current state; argocd.app_get or argocd.deploy_and_wait shows when it is done."}
+	if p := started.Status.OperationState.Phase; p != "" {
+		out["phase"] = p
+	}
+	c.restoreDeployed(ctx, name, doc.Metadata.Annotations, out)
+	return json.Marshal(out)
+}
+
+// restoreDeployed undoes what a rollback did to the deployed-sha
+// annotation, once the spec is applied again: it names the commit the spec
+// deploys (rolledBackFrom) and the rollback's note goes. notes are the
+// application's annotations as read before; out is the tool's answer.
+func (c *client) restoreDeployed(ctx context.Context, name string, notes map[string]string, out map[string]any) {
+	spec, ok := notes[rolledBackFrom]
+	if !ok {
+		return
+	}
+	if err := c.annotate(ctx, name, spec, ""); err != nil {
+		out["warning"] = "The application's " + deployedSHA + " annotation could not be set back to " + spec + ", the commit its spec deploys, and may name a commit that no longer runs."
+		return
+	}
+	if spec != "" {
+		out["deployed_sha"] = spec
+	}
+}
+
+// annotate sets the deployed-sha and rolled-back-from annotations; an empty
+// value removes one (a merge patch removes a key set to null).
+func (c *client) annotate(ctx context.Context, name, deployed, from string) error {
+	value := func(s string) any {
+		if s == "" {
+			return nil
+		}
+		return s
+	}
+	patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{deployedSHA: value(deployed), rolledBackFrom: value(from)}}})
+	_, _, err := c.do(ctx, "PATCH", "/api/v1/applications/"+url.PathEscape(name), map[string]any{"patch": string(patch), "patchType": "merge"})
+	return err
 }
 
 // rollback redeploys a deployment from the history. ArgoCD refuses a rollback
@@ -712,16 +798,22 @@ func (c *client) rollback(ctx context.Context, name string, id int) (json.RawMes
 	out := map[string]any{"name": name, "rolled_back_to": id, "revision": revision, "auto_sync": false}
 	// A build wrote the commit it deployed on the application; after a
 	// rollback that commit no longer runs. Say the one that does, or
-	// nothing when the revision is not the built repository's commit.
-	if was, ok := doc.Metadata.Annotations[deployedSHA]; ok {
-		now := rolledBackSHA(repoURL, doc.Metadata.Annotations[sourceRepoNote], revision)
-		if now != was {
-			var value any = now
-			if now == "" {
-				value = nil // a merge patch removes the annotation
-			}
-			patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{deployedSHA: value}}})
-			if _, _, err := c.do(ctx, "PATCH", "/api/v1/applications/"+url.PathEscape(name), map[string]any{"patch": string(patch), "patchType": "merge"}); err != nil {
+	// nothing when the revision is not the built repository's commit, and
+	// keep the commit the spec deploys so a later sync can say it again.
+	notes := doc.Metadata.Annotations
+	was := notes[deployedSHA]
+	spec, earlier := notes[rolledBackFrom]
+	if !earlier {
+		spec = was // the first rollback since the last build
+	}
+	if was != "" || spec != "" {
+		now := rolledBackSHA(repoURL, notes[sourceRepoNote], revision)
+		keep := spec
+		if keep == now {
+			keep = "" // it runs what the spec deploys: nothing to restore later
+		}
+		if now != was || keep != notes[rolledBackFrom] {
+			if err := c.annotate(ctx, name, now, keep); err != nil {
 				out["warning"] = "Rolled back, but the application's " + deployedSHA + " annotation could not be updated and still names " + was + ", which no longer runs."
 			} else if now != "" {
 				out["deployed_sha"] = now

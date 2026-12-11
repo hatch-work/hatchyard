@@ -24,6 +24,10 @@ type historyArgo struct {
 	repoURL string
 	// failNotes refuses a patch of the annotations.
 	failNotes bool
+	// syncs counts the syncs ArgoCD started; busy refuses them as ArgoCD
+	// does while another operation runs.
+	syncs int
+	busy  bool
 }
 
 func (f *historyArgo) handler() http.Handler {
@@ -38,13 +42,14 @@ func (f *historyArgo) handler() http.Handler {
 			if f.automated {
 				spec["syncPolicy"] = map[string]any{"automated": map[string]any{"selfHeal": true}}
 			}
-			json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"annotations": f.notes}, "spec": spec, "status": map[string]any{"history": []map[string]any{
-				{"id": 0, "revision": "000", "deployedAt": "2026-11-30T10:00:00Z"},
-				{"id": 1, "revision": "aaa", "deployedAt": "2026-12-01T10:00:00Z"},
-				{"id": 2, "revision": "bbb", "deployedAt": "2026-12-02T10:00:00Z"},
-				{"id": 3, "revision": "ccc", "deployedAt": "2026-12-03T10:00:00Z"},
-				{"id": 4, "revision": strings.Repeat("4", 40), "deployedAt": "2026-12-04T10:00:00Z", "source": map[string]any{"repoURL": f.repoURL}},
-			}}})
+			json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"annotations": f.notes}, "spec": spec, "status": map[string]any{
+				"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}, "history": []map[string]any{
+					{"id": 0, "revision": "000", "deployedAt": "2026-11-30T10:00:00Z"},
+					{"id": 1, "revision": "aaa", "deployedAt": "2026-12-01T10:00:00Z"},
+					{"id": 2, "revision": "bbb", "deployedAt": "2026-12-02T10:00:00Z"},
+					{"id": 3, "revision": "ccc", "deployedAt": "2026-12-03T10:00:00Z"},
+					{"id": 4, "revision": strings.Repeat("4", 40), "deployedAt": "2026-12-04T10:00:00Z", "source": map[string]any{"repoURL": f.repoURL}},
+				}}})
 		case r.Method == "PATCH" && r.URL.Path == "/api/v1/applications/site":
 			var p struct{ Patch, PatchType string }
 			json.Unmarshal(body, &p)
@@ -70,6 +75,14 @@ func (f *historyArgo) handler() http.Handler {
 				f.automated = strings.Contains(p.Patch, `"selfHeal":true`)
 			}
 			w.Write([]byte(`{}`))
+		case r.Method == "POST" && r.URL.Path == "/api/v1/applications/site/sync":
+			if f.busy {
+				w.WriteHeader(400)
+				w.Write([]byte(`{"error":"another operation is already in progress"}`))
+				return
+			}
+			f.syncs++
+			w.Write([]byte(`{"status":{"operationState":{"phase":"Running"}}}`))
 		case r.Method == "POST" && r.URL.Path == "/api/v1/applications/site/rollback":
 			if f.automated {
 				w.WriteHeader(400)
@@ -288,5 +301,90 @@ func TestAppRollbackToTheFirstDeployment(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.rolledTo != 0 || !strings.Contains(strings.Join(f.calls, "\n"), `/rollback {"id":0`) {
 		t.Fatalf("calls: %v", f.calls)
+	}
+}
+
+// After a rollback, anything that applies the spec again (app_sync,
+// deploy_and_wait, auto-sync turned on) runs the commit the last build
+// deployed, so deployed-sha names it again and the rollback's note goes.
+// Two rollbacks in a row still restore the build's commit, not the first
+// rollback's.
+func TestApplyingTheSpecAfterARollbackRestoresTheDeployedCommit(t *testing.T) {
+	built := strings.Repeat("9", 40)
+	for _, c := range []struct {
+		name, repoURL string
+		rollbacks     []int
+		op, args      string
+	}{
+		{"autosync on", "https://gitea.example.com/yard/site.git", []int{4}, "app_autosync", `{"name":"site","enabled":true}`},
+		{"app_sync", "https://gitea.example.com/yard/site.git", []int{4}, "app_sync", `{"name":"site"}`},
+		{"deploy_and_wait", "https://gitea.example.com/yard/site.git", []int{4}, "deploy_and_wait", `{"name":"site"}`},
+		{"annotation removed by the rollback", "https://gitea.example.com/yard/deploy-config.git", []int{4}, "app_sync", `{"name":"site"}`},
+		{"two rollbacks", "https://gitea.example.com/yard/site.git", []int{4, 2}, "app_sync", `{"name":"site"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &historyArgo{automated: true, repoURL: c.repoURL, notes: map[string]any{"hatchyard.dev/deployed-sha": built, "hatchyard.dev/source-repo": "yard/site"}}
+			srv := httptest.NewServer(f.handler())
+			defer srv.Close()
+			for _, id := range c.rollbacks {
+				if _, err := invoke(t, srv, "app_rollback", fmt.Sprintf(`{"name":"site","id":%d}`, id)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if f.notes["hatchyard.dev/deployed-sha"] == built || f.notes["hatchyard.dev/rolled-back-from"] != built {
+				t.Fatalf("after the rollback: %v", f.notes)
+			}
+			m, err := invoke(t, srv, c.op, c.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.notes["hatchyard.dev/deployed-sha"] != built || m["deployed_sha"] != built {
+				t.Fatalf("notes %v, result %v", f.notes, m)
+			}
+			if _, kept := f.notes["hatchyard.dev/rolled-back-from"]; kept {
+				t.Fatalf("the rollback's note stayed: %v", f.notes)
+			}
+			if c.op == "app_sync" && f.syncs != 1 {
+				t.Fatalf("syncs = %d", f.syncs)
+			}
+		})
+	}
+}
+
+// What does not apply the spec leaves the rollback's annotations alone: a
+// sync ArgoCD refused (another operation, perhaps the rollback, still
+// runs) and auto-sync turned off. Without a rollback nothing is patched.
+func TestOnlyApplyingTheSpecRestoresTheDeployedCommit(t *testing.T) {
+	built, old := strings.Repeat("9", 40), strings.Repeat("4", 40)
+	f := &historyArgo{busy: true, repoURL: "https://gitea.example.com/yard/site.git", notes: map[string]any{"hatchyard.dev/deployed-sha": old, "hatchyard.dev/rolled-back-from": built}}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	if _, err := invoke(t, srv, "app_sync", `{"name":"site"}`); err == nil {
+		t.Fatal("a refused sync was not reported")
+	}
+	if _, err := invoke(t, srv, "app_autosync", `{"name":"site","enabled":false}`); err != nil {
+		t.Fatal(err)
+	}
+	if f.notes["hatchyard.dev/deployed-sha"] != old || f.notes["hatchyard.dev/rolled-back-from"] != built {
+		t.Fatalf("notes %v", f.notes)
+	}
+
+	f = &historyArgo{notes: map[string]any{"hatchyard.dev/deployed-sha": built}}
+	srv2 := httptest.NewServer(f.handler())
+	defer srv2.Close()
+	m, err := invoke(t, srv2, "app_sync", `{"name":"site"}`)
+	if err != nil || f.syncs != 1 || m["sync"] != "started" {
+		t.Fatalf("err=%v syncs=%d result=%v", err, f.syncs, m)
+	}
+	if _, err := invoke(t, srv2, "app_autosync", `{"name":"site","enabled":true}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range f.calls {
+		if strings.Contains(call, "annotations") {
+			t.Fatalf("patched the annotations without a rollback: %v", f.calls)
+		}
+	}
+	if _, err := invoke(t, srv2, "app_sync", `{"name":"nope"}`); err == nil || !strings.Contains(err.Error(), "no application") {
+		t.Fatalf("unknown app = %v", err)
 	}
 }
