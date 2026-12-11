@@ -47,7 +47,7 @@ func TestOpenProblemOnceAndReopen(t *testing.T) {
 func TestEveryProblemKindHasALabel(t *testing.T) {
 	for _, k := range []string{problemPaidOrderRetrying, problemPaidOrderSlow, problemPaidUnplaced, problemStripeVersion,
 		problemPlanUnknown, problemPriceMismatch, problemCheckoutMismatch, problemHoldIncomplete, problemDeleteBlocked,
-		problemMailOff, problemMailStuck} {
+		problemMailOff, problemMailStuck, problemExtraServer} {
 		if _, ok := problemLabels[k]; !ok {
 			t.Errorf("problem kind %q has no label", k)
 		}

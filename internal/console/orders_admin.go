@@ -86,6 +86,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		return
 	}
 	keep := map[int64]bool{}
+	extra := map[string]bool{}
 	for _, d := range droplets {
 		tag, _ := d.orderTag()
 		o, err := s.store.AnyOrder(strings.TrimPrefix(tag, orderTagPrefix))
@@ -107,7 +108,17 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			continue
 		}
 		if err == nil && o.State != orderDeleted {
-			continue // a live order's droplet
+			// A live order's droplet. A second one with the same tag (a
+			// create whose answer was lost, then a retry) is reported,
+			// never deleted: a delete by tag would take the real one too.
+			if o.DropletID != 0 && d.ID != o.DropletID {
+				key := extraServerKey(o.ID)
+				extra[key] = true
+				failed(fmt.Sprintf("droplet %d carries the tag of an order whose server is droplet %d", d.ID, o.DropletID), "order_id", o.ID)
+				s.raiseProblem(ctx, key, problemExtraServer, o.TeamID,
+					fmt.Sprintf("A second server was made for one order; check it and delete the extra one. Order %s, extra server %d at DigitalOcean.", o.ID, d.ID))
+			}
+			continue
 		}
 		now := s.now()
 		rec, err := s.store.NoteOrphan(d.ID, tag, now)
@@ -147,6 +158,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	if err := s.store.ForgetOrphans(keep); err != nil {
 		failed("the orphan list could not be updated", "err", err)
 	}
+	s.clearProblemsExcept(ctx, problemExtraServer, extra)
 }
 
 // --- the admin page ---

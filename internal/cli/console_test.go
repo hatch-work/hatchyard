@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,7 +56,7 @@ func consoleEnv(t *testing.T) string {
 	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
 		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS",
 		"HATCHYARD_WORKSPACE_DOMAIN", "HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE",
-		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", "HATCHYARD_CONSOLE_STRIPE_LIVE"} {
+		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE"} {
 		t.Setenv(k, "")
 	}
 	return dir
@@ -293,22 +294,22 @@ func TestConsoleBillingSettings(t *testing.T) {
 	}
 
 	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", liveFile)
-	_, err = consoleBilling()
-	if err == nil || !strings.Contains(err.Error(), "test mode by default") || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_LIVE=1") {
-		t.Fatalf("live key without the switch: %v", err)
+	// A live key is live mode: no other setting. Start-up warns once.
+	live, err := consoleBilling()
+	if err != nil || live == nil || !live.Stripe.Live() {
+		t.Fatalf("live key: %v %v", live, err)
 	}
-	if strings.Contains(err.Error(), liveKey) {
-		t.Fatal("the error shows the key")
+	warned := func(cfg *console.BillingConfig) string {
+		var buf bytes.Buffer
+		warnBilling(slog.New(slog.NewTextHandler(&buf, nil)), cfg, true)
+		return buf.String()
 	}
-	t.Setenv("HATCHYARD_CONSOLE_STRIPE_LIVE", "1")
-	if b, err := consoleBilling(); err != nil || b == nil || !b.Stripe.Live() {
-		t.Fatalf("live key with the switch: %v %v", b, err)
+	if out := warned(live); strings.Count(out, "Stripe is in live mode: real cards are charged.") != 1 || strings.Contains(out, liveKey) {
+		t.Fatalf("live start-up log: %q", out)
 	}
-	t.Setenv("HATCHYARD_CONSOLE_STRIPE_LIVE", "yes")
-	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_LIVE") {
-		t.Fatalf("a bad switch: %v", err)
+	if out := warned(b); out != "" {
+		t.Fatalf("test-mode start-up log: %q", out)
 	}
-	t.Setenv("HATCHYARD_CONSOLE_STRIPE_LIVE", "")
 
 	// A file that does not hold a key: stripe.New's own error, without the
 	// file's contents.

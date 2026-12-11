@@ -57,6 +57,10 @@ func paidSlowKey(orderID string) string         { return "paid-order-slow:" + or
 func paidUnplacedKey(checkoutID string) string  { return "paid-checkout:" + checkoutID }
 func paidRetryingMailKey(orderID string) string { return "paid-order-retrying:" + orderID }
 
+// extraServerKey is the console problem key of a second droplet that
+// carries the order's tag (SweepOrders).
+func extraServerKey(orderID string) string { return "extra-server:" + orderID }
+
 // paidRetryingSubject is the admin email's subject when a paid order's
 // server could not be created after paidAlertAttempts tries.
 const paidRetryingSubject = "A paid workspace could not be set up yet"

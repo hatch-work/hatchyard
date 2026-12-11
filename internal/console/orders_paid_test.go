@@ -504,3 +504,41 @@ func TestSweepBillingTeamWithServerGetsNoSecond(t *testing.T) {
 		t.Fatal("a team with a server got a second one")
 	}
 }
+
+// A second droplet with a live order's tag is reported on Health, never
+// deleted, and the problem clears once it is gone.
+func TestSweepOrdersReportsSecondServerForOneOrder(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_extra"))
+	ctx := context.Background()
+	e.srv.SweepOrders(ctx)
+	if e.problemOpen(extraServerKey(o.ID)) {
+		t.Fatal("a problem with one droplet")
+	}
+	extra := e.do.addDroplet(orderTag(o.ID))
+	e.srv.SweepOrders(ctx)
+	if !e.problemOpen(extraServerKey(o.ID)) {
+		t.Fatal("the second server was not reported")
+	}
+	var detail string
+	if err := e.store.db.QueryRow(`SELECT detail FROM console_problems WHERE key = ?`, extraServerKey(o.ID)).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "A second server was made for one order; check it and delete the extra one.") || !strings.Contains(detail, o.ID) {
+		t.Fatalf("detail: %q", detail)
+	}
+	if e.do.dropletCount() != 2 || len(e.do.deletedTags) != 0 {
+		t.Fatal("the sweep deleted a droplet")
+	}
+	if got := e.anyOrder(o.ID); got.State != orderBooting {
+		t.Fatalf("order: %+v", got)
+	}
+	e.do.mu.Lock()
+	delete(e.do.droplets, extra)
+	e.do.mu.Unlock()
+	e.srv.SweepOrders(ctx)
+	if e.problemOpen(extraServerKey(o.ID)) {
+		t.Fatal("the problem did not clear once the extra server was gone")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -104,9 +105,9 @@ func consoleMail() (mail.Sender, error) {
 // consoleBilling reads the billing settings. With neither
 // HATCHYARD_CONSOLE_STRIPE_KEY_FILE nor
 // HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, billing is off (nil); one
-// alone is an error. A live key also needs HATCHYARD_CONSOLE_STRIPE_LIVE=1,
-// so test mode stays the default. The key and the secret are read from
-// their files and never printed.
+// alone is an error. The key decides the mode: sk_live_ and rk_live_ keys
+// are live (real cards are charged), test keys are test mode. The key and
+// the secret are read from their files and never printed.
 func consoleBilling() (*console.BillingConfig, error) {
 	keyFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE")
 	secretFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE")
@@ -118,26 +119,29 @@ func consoleBilling() (*console.BillingConfig, error) {
 	case secretFile == "":
 		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE is set but HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is not. Set both to turn billing on, or neither.")
 	}
-	live := false
-	switch v := os.Getenv("HATCHYARD_CONSOLE_STRIPE_LIVE"); v {
-	case "", "0":
-	case "1":
-		live = true
-	default:
-		return nil, fmt.Errorf("HATCHYARD_CONSOLE_STRIPE_LIVE must be 1 (take real payments) or 0 (got %q)", v)
-	}
 	client, err := stripe.New(stripe.Config{KeyFile: keyFile})
 	if err != nil {
 		return nil, err
-	}
-	if client.Live() && !live {
-		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE holds a live Stripe key, but billing runs in test mode by default. Use a test key (sk_test_), or set HATCHYARD_CONSOLE_STRIPE_LIVE=1 to take real payments.")
 	}
 	hook, err := stripe.NewWebhook(secretFile)
 	if err != nil {
 		return nil, err
 	}
 	return &console.BillingConfig{Stripe: client, Webhook: hook}, nil
+}
+
+// warnBilling logs, at start-up, a Warn line when billing charges real
+// cards and one when billing is on without mail.
+func warnBilling(logger *slog.Logger, billing *console.BillingConfig, mailOn bool) {
+	if billing == nil {
+		return
+	}
+	if billing.Stripe.Live() {
+		logger.Warn("Stripe is in live mode: real cards are charged.")
+	}
+	if !mailOn {
+		logger.Warn("billing is on but SMTP is not set up (HATCHYARD_CONSOLE_SMTP_HOST): billing emails wait in the outbox until SMTP is set up")
+	}
 }
 
 // consoleProvision reads the ordering settings. With no
@@ -293,11 +297,11 @@ The console is configured by environment variables:
   HATCHYARD_CONSOLE_SMTP_FROM          optional: the sender address (default noreply@ plus the host of the
                                        console's public address); required if there is no public address
   HATCHYARD_CONSOLE_STRIPE_KEY_FILE    optional: a file holding a Stripe secret key; with the next one, turns on
-                                       billing (team admins pay for hosting). Needs ordering servers and workspace names
+                                       billing (team admins pay for hosting). Needs ordering servers and workspace names.
+                                       A test key (sk_test_, rk_test_) is test mode; a live key (sk_live_, rk_live_)
+                                       charges real cards
   HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
                                        a file holding the Stripe webhook signing secret (whsec_)
-  HATCHYARD_CONSOLE_STRIPE_LIVE        1 to accept a live Stripe key and take real payments; without it only
-                                       test keys (sk_test_, rk_test_) are accepted
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID
@@ -388,9 +392,7 @@ The console is configured by environment variables:
 	if err != nil {
 		return fail(io, err)
 	}
-	if billing != nil && mailer == nil {
-		logger.Warn("billing is on but SMTP is not set up (HATCHYARD_CONSOLE_SMTP_HOST): billing emails wait in the outbox until SMTP is set up")
-	}
+	warnBilling(logger, billing, mailer != nil)
 	if err := srv.PrepareSetup(); err != nil {
 		return fail(io, fmt.Errorf("first-admin setup could not be prepared: %v", err))
 	}
