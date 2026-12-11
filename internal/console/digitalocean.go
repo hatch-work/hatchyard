@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,28 @@ type DropletRequest struct {
 	Image    string
 	UserData string
 	Tags     []string
+	// Volumes are the ids of block storage volumes to attach at create:
+	// the server's data disk (datadisk.go), or none.
+	Volumes []string
+}
+
+// VolumeRequest is a block storage volume the console asks DigitalOcean to
+// create: blank, with no filesystem, so hatchyard up --data-disk auto takes
+// it.
+type VolumeRequest struct {
+	Name   string
+	Region string
+	SizeGB int
+	Tags   []string
+}
+
+// Volume is what the console reads back about a block storage volume.
+type Volume struct {
+	ID         string
+	Name       string
+	Region     string
+	SizeGB     int
+	DropletIDs []int64
 }
 
 // Droplet is what the console reads back about a droplet.
@@ -59,6 +82,17 @@ type DOClient interface {
 	// DropletsByTag lists the droplets carrying tag, an order's own tag, in
 	// one request with no paging (an order has one droplet, or very few).
 	DropletsByTag(ctx context.Context, tag string) ([]Droplet, error)
+	// VolumesByName lists the block storage volumes named name in region.
+	// The console only looks up its own data disks' names.
+	VolumesByName(ctx context.Context, name, region string) ([]Volume, error)
+	// CreateVolume creates one blank block storage volume.
+	CreateVolume(ctx context.Context, req VolumeRequest) (Volume, error)
+	// DetachVolume detaches the volume v from the droplet dropletID. One
+	// already detached, or gone, is no error.
+	DetachVolume(ctx context.Context, v Volume, dropletID int64) error
+	// DeleteVolume deletes the volume v, which must be detached. One
+	// already gone is no error.
+	DeleteVolume(ctx context.Context, v Volume) error
 }
 
 // orderTag returns the droplet's order tag, if it has one.
@@ -258,6 +292,9 @@ func (c *doAPI) CreateDroplet(ctx context.Context, r DropletRequest) (int64, err
 		"ipv6":       false,
 		"monitoring": true,
 	}
+	if len(r.Volumes) > 0 {
+		body["volumes"] = r.Volumes
+	}
 	var out struct {
 		Droplet doDroplet `json:"droplet"`
 	}
@@ -348,6 +385,112 @@ func (c *doAPI) DeleteDropletsByTag(ctx context.Context, tag string) error {
 	err := c.do(ctx, "delete droplets", http.MethodDelete, "/v2/droplets?tag_name="+url.QueryEscape(tag), nil, nil, http.StatusNoContent, http.StatusAccepted)
 	if errors.Is(err, errDropletGone) {
 		return nil // nothing carries the tag: already gone
+	}
+	return err
+}
+
+// volumeNamePrefix starts every data disk's name (datadisk.go). The client
+// only looks up, creates, detaches and deletes volumes whose name starts
+// with it.
+const volumeNamePrefix = "hatchyard-data-"
+
+// safeVolumeID is a DigitalOcean volume id (a UUID), the only kind the
+// console puts in a request path.
+var safeVolumeID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+type doVolume struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	SizeGB     int     `json:"size_gigabytes"`
+	DropletIDs []int64 `json:"droplet_ids"`
+	Region     struct {
+		Slug string `json:"slug"`
+	} `json:"region"`
+}
+
+func toVolume(v doVolume) Volume {
+	return Volume{ID: v.ID, Name: v.Name, Region: v.Region.Slug, SizeGB: v.SizeGB, DropletIDs: v.DropletIDs}
+}
+
+// ownVolume says why the console will not touch the volume v: it is not one
+// of its data disks, or its id cannot go in a path. "" means it may.
+func ownVolume(v Volume) string {
+	if !strings.HasPrefix(v.Name, volumeNamePrefix) {
+		return "the console only changes its own data disks"
+	}
+	if !safeVolumeID.MatchString(v.ID) {
+		return "the volume id is not one DigitalOcean gives"
+	}
+	return ""
+}
+
+func (c *doAPI) VolumesByName(ctx context.Context, name, region string) ([]Volume, error) {
+	if !strings.HasPrefix(name, volumeNamePrefix) {
+		return nil, errors.New("the console only looks up its own data disks")
+	}
+	var resp struct {
+		Volumes []doVolume `json:"volumes"`
+	}
+	q := url.Values{"name": {name}, "per_page": {strconv.Itoa(doPageSize)}}
+	if region != "" {
+		q.Set("region", region)
+	}
+	if err := c.do(ctx, "list volumes", http.MethodGet, "/v2/volumes?"+q.Encode(), nil, &resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	var out []Volume
+	for _, v := range resp.Volumes {
+		if v.Name == name {
+			out = append(out, toVolume(v))
+		}
+	}
+	return out, nil
+}
+
+func (c *doAPI) CreateVolume(ctx context.Context, r VolumeRequest) (Volume, error) {
+	if !strings.HasPrefix(r.Name, volumeNamePrefix) {
+		return Volume{}, fmt.Errorf("%w: the console only creates its own data disks", errNotSent)
+	}
+	// No filesystem_type: the disk stays blank, which is what
+	// hatchyard up --data-disk auto looks for.
+	body := map[string]any{
+		"name":           r.Name,
+		"region":         r.Region,
+		"size_gigabytes": r.SizeGB,
+		"description":    "Hatchyard data disk",
+		"tags":           r.Tags,
+	}
+	var out struct {
+		Volume doVolume `json:"volume"`
+	}
+	if err := c.do(ctx, "create volume", http.MethodPost, "/v2/volumes", body, &out, http.StatusCreated, http.StatusAccepted); err != nil {
+		return Volume{}, err
+	}
+	if out.Volume.ID == "" {
+		return Volume{}, errors.New("DigitalOcean create volume: the answer had no volume id")
+	}
+	return toVolume(out.Volume), nil
+}
+
+func (c *doAPI) DetachVolume(ctx context.Context, v Volume, dropletID int64) error {
+	if why := ownVolume(v); why != "" {
+		return errors.New(why)
+	}
+	body := map[string]any{"type": "detach", "droplet_id": dropletID, "region": v.Region}
+	err := c.do(ctx, "detach volume", http.MethodPost, "/v2/volumes/"+v.ID+"/actions", body, nil, http.StatusAccepted, http.StatusOK, http.StatusCreated)
+	if errors.Is(err, errDropletGone) {
+		return nil // the volume or the droplet is gone: nothing is attached
+	}
+	return err
+}
+
+func (c *doAPI) DeleteVolume(ctx context.Context, v Volume) error {
+	if why := ownVolume(v); why != "" {
+		return errors.New(why)
+	}
+	err := c.do(ctx, "delete volume", http.MethodDelete, "/v2/volumes/"+v.ID, nil, nil, http.StatusNoContent, http.StatusAccepted)
+	if errors.Is(err, errDropletGone) {
+		return nil // already gone
 	}
 	return err
 }

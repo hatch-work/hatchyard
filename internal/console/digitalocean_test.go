@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -243,5 +244,68 @@ func TestDOClientListsDropletsByTagInOneRequest(t *testing.T) {
 	_, c3 := newDOServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
 	if _, err := c3.CreateDroplet(context.Background(), DropletRequest{Name: "x"}); err == nil || createRefused(err) {
 		t.Fatalf("a 502 create: %v", err)
+	}
+}
+
+// The real client never asks for a filesystem: the disk stays blank.
+func TestDOClientCreatesABlankVolume(t *testing.T) {
+	d, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v2/volumes":
+			w.Write([]byte(`{"volumes":[{"id":"6e1b2c3d-0000-4000-8000-000000000001","name":"hatchyard-data-ab","size_gigabytes":20,
+				"droplet_ids":[42],"region":{"slug":"nyc3"}},{"id":"6e1b2c3d-0000-4000-8000-000000000002","name":"hatchyard-data-abc","region":{"slug":"nyc3"}}]}`))
+		case r.Method == "POST" && r.URL.Path == "/v2/volumes":
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"volume":{"id":"6e1b2c3d-0000-4000-8000-000000000003","name":"hatchyard-data-ab","size_gigabytes":50,"region":{"slug":"nyc3"}}}`))
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/actions"):
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == "DELETE":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	ctx := context.Background()
+	vs, err := c.VolumesByName(ctx, "hatchyard-data-ab", "nyc3")
+	if err != nil || len(vs) != 1 || vs[0].SizeGB != 20 || vs[0].Region != "nyc3" || !slices.Equal(vs[0].DropletIDs, []int64{42}) {
+		t.Fatalf("lookup: %+v %v", vs, err)
+	}
+	if q := d.reqs[0].URL.Query(); q.Get("name") != "hatchyard-data-ab" || q.Get("region") != "nyc3" {
+		t.Fatalf("lookup query: %v", q)
+	}
+	v, err := c.CreateVolume(ctx, VolumeRequest{Name: "hatchyard-data-ab", Region: "nyc3", SizeGB: 50, Tags: []string{"hatchyard-order-ab"}})
+	if err != nil || v.ID != "6e1b2c3d-0000-4000-8000-000000000003" {
+		t.Fatalf("create: %+v %v", v, err)
+	}
+	b := d.body[1]
+	if _, ok := b["filesystem_type"]; ok {
+		t.Fatal("the volume asks for a filesystem")
+	}
+	if b["name"] != "hatchyard-data-ab" || b["region"] != "nyc3" || b["size_gigabytes"] != float64(50) {
+		t.Fatalf("create body: %v", b)
+	}
+	if err := c.DetachVolume(ctx, vs[0], 42); err != nil {
+		t.Fatal(err)
+	}
+	if b := d.body[2]; b["type"] != "detach" || b["droplet_id"] != float64(42) || b["region"] != "nyc3" {
+		t.Fatalf("detach body: %v", b)
+	}
+	if err := c.DeleteVolume(ctx, vs[0]); err != nil || d.reqs[3].URL.Path != "/v2/volumes/6e1b2c3d-0000-4000-8000-000000000001" {
+		t.Fatalf("delete: %v", err)
+	}
+	// Nothing reaches DigitalOcean for a volume that is not a data disk.
+	n := len(d.reqs)
+	other := Volume{ID: "6e1b2c3d-0000-4000-8000-000000000009", Name: "production-db"}
+	if c.DeleteVolume(ctx, other) == nil || c.DetachVolume(ctx, other, 1) == nil {
+		t.Error("the client changed a volume that is not a data disk")
+	}
+	if _, err := c.VolumesByName(ctx, "production-db", ""); err == nil {
+		t.Error("the client looked up a volume that is not a data disk")
+	}
+	if _, err := c.CreateVolume(ctx, VolumeRequest{Name: "production-db"}); err == nil {
+		t.Error("the client created a volume that is not a data disk")
+	}
+	if len(d.reqs) != n {
+		t.Fatal("a request for another volume reached DigitalOcean")
 	}
 }

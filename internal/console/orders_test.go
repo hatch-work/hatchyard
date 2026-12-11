@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,10 +41,20 @@ type fakeDO struct {
 	// it creates anything, like a slow DigitalOcean.
 	started chan struct{}
 	release chan struct{}
+	// volumes are the block storage volumes by id; createdVolumes every
+	// CreateVolume request and deletedVolumes every deleted id.
+	// createVolumeErr fails CreateVolume; lostVolumeAnswer makes it create
+	// the volume, then return this error.
+	volumes          map[string]*Volume
+	createdVolumes   []VolumeRequest
+	deletedVolumes   []string
+	createVolumeErr  error
+	lostVolumeAnswer error
+	nextVolume       int
 }
 
 func newFakeDO() *fakeDO {
-	return &fakeDO{next: 1000, ip: "203.0.113.10", droplets: map[int64]*Droplet{}}
+	return &fakeDO{next: 1000, ip: "203.0.113.10", droplets: map[int64]*Droplet{}, volumes: map[string]*Volume{}}
 }
 
 func (f *fakeDO) CreateDroplet(_ context.Context, r DropletRequest) (int64, error) {
@@ -55,9 +67,21 @@ func (f *fakeDO) CreateDroplet(_ context.Context, r DropletRequest) (int64, erro
 	if f.createErr != nil {
 		return 0, f.createErr
 	}
+	for _, v := range r.Volumes {
+		vol, ok := f.volumes[v]
+		if !ok {
+			return 0, &doError{op: "create droplet", status: 422, msg: "no such volume"}
+		}
+		if len(vol.DropletIDs) > 0 {
+			return 0, &doError{op: "create droplet", status: 422, msg: "the volume is attached elsewhere"}
+		}
+	}
 	f.next++
 	f.created = append(f.created, r)
 	f.droplets[f.next] = &Droplet{ID: f.next, Status: "new", PublicIPv4: f.ip, Tags: append([]string(nil), r.Tags...)}
+	for _, v := range r.Volumes {
+		f.volumes[v].DropletIDs = []int64{f.next}
+	}
 	if f.lostAnswer != nil {
 		return 0, f.lostAnswer
 	}
@@ -87,9 +111,89 @@ func (f *fakeDO) DeleteDropletsByTag(_ context.Context, tag string) error {
 	for id, d := range f.droplets {
 		if d.HasTag(tag) {
 			delete(f.droplets, id)
+			// DigitalOcean detaches a deleted droplet's volumes.
+			for _, v := range f.volumes {
+				v.DropletIDs = slices.DeleteFunc(v.DropletIDs, func(x int64) bool { return x == id })
+			}
 		}
 	}
 	return nil
+}
+
+func (f *fakeDO) VolumesByName(_ context.Context, name, region string) ([]Volume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []Volume
+	for _, v := range f.volumes {
+		if v.Name == name && (region == "" || v.Region == region) {
+			c := *v
+			c.DropletIDs = slices.Clone(v.DropletIDs)
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDO) CreateVolume(_ context.Context, r VolumeRequest) (Volume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createVolumeErr != nil {
+		return Volume{}, f.createVolumeErr
+	}
+	for _, v := range f.volumes {
+		if v.Name == r.Name && v.Region == r.Region {
+			return Volume{}, &doError{op: "create volume", status: 409, msg: "a volume with that name already exists"}
+		}
+	}
+	f.nextVolume++
+	f.createdVolumes = append(f.createdVolumes, r)
+	v := &Volume{ID: fmt.Sprintf("0000000%d-0000-4000-8000-000000000000", f.nextVolume), Name: r.Name, Region: r.Region, SizeGB: r.SizeGB}
+	f.volumes[v.ID] = v
+	if f.lostVolumeAnswer != nil {
+		return Volume{}, f.lostVolumeAnswer
+	}
+	return *v, nil
+}
+
+func (f *fakeDO) DetachVolume(_ context.Context, v Volume, dropletID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if vol, ok := f.volumes[v.ID]; ok {
+		vol.DropletIDs = slices.DeleteFunc(vol.DropletIDs, func(x int64) bool { return x == dropletID })
+	}
+	return nil
+}
+
+func (f *fakeDO) DeleteVolume(_ context.Context, v Volume) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	vol, ok := f.volumes[v.ID]
+	if !ok {
+		return nil
+	}
+	if len(vol.DropletIDs) > 0 {
+		return &doError{op: "delete volume", status: 409, msg: "the volume is attached"}
+	}
+	delete(f.volumes, v.ID)
+	f.deletedVolumes = append(f.deletedVolumes, v.ID)
+	return nil
+}
+
+// volumeList is every volume the fake holds.
+func (f *fakeDO) volumeList() []Volume {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Volume
+	for _, v := range f.volumes {
+		out = append(out, *v)
+	}
+	return out
 }
 
 func (f *fakeDO) OrderDroplets(context.Context) ([]Droplet, error) {
