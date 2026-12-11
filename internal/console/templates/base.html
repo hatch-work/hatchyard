@@ -145,10 +145,9 @@ marketplace pages. */}}
   <div class="site-wrap site-head-row{{if .Public}} site-wrap-wide{{end}}">
     {{template "wordmark"}}
     <nav class="site-nav" aria-label="Main">
-      <a class="site-nav-link" href="/#templates">Templates</a>
       <a class="site-nav-link" href="/marketplace"{{if .Market}} aria-current="page"{{else if .Item}} aria-current="page"{{end}}>Marketplace</a>
-      <a class="site-nav-link" href="/#safety">Safety</a>
-      <a class="site-nav-link" href="/#teams">Teams</a>
+      <a class="site-nav-link" href="/#ai">MCP gateway</a>
+      <a class="site-nav-link" href="/#pricing">Pricing</a>
       <a class="btn btn-ghost site-head-btn" href="{{if .Next}}/signin?next={{.Next}}{{else}}/signin{{end}}">Sign in</a>
       <a class="btn site-head-btn site-head-cta" href="/#create-account">Create account</a>
     </nav>
