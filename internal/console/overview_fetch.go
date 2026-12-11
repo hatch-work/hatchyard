@@ -217,6 +217,8 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	if err != nil {
 		return nil, err
 	}
+	// The template rows follow what the gateway has, from this same read.
+	s.syncTemplateRows(ctx, in, apps)
 	calls, err := rc.Calls(ctx, gateway.CallFilter{Limit: 4 * overviewCalls})
 	if err != nil {
 		return nil, err

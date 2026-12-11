@@ -851,6 +851,13 @@ CREATE TABLE feature_suggestions (id INTEGER PRIMARY KEY,
   text TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 CREATE INDEX feature_suggestions_account ON feature_suggestions(account_id, created_at);
 `,
+	`
+-- Template installs an AI made over MCP (templates.install): the gateway
+-- runs them, and the console only shows them, from the apps the overview
+-- reads (templates_sync.go). made_by is '' for the console's own, 'ai' for
+-- these; the runner never moves an 'ai' row.
+ALTER TABLE template_installs ADD COLUMN made_by TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

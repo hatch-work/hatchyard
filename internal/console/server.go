@@ -408,6 +408,9 @@ type Server struct {
 	// appGoneMiss is when each pointed bought domain's app was first
 	// missing from its workspace's apps list (sweepGoneApps).
 	appGoneMiss pointMisses
+	// tmplGoneMiss is when each template install's app was first missing
+	// from its workspace's apps (syncTemplateRows).
+	tmplGoneMiss pointMisses
 }
 
 // New checks the configuration and builds the server.

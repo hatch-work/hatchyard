@@ -5,7 +5,7 @@
   {{if .TmplRows}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>Template</th><th>State</th></tr>
     {{range .TmplRows}}<tr>
-      <td><a href="/installs/{{$.Install.ID}}/templates/{{.ID}}"><strong>{{.Name}}</strong></a></td>
+      <td><a href="/installs/{{$.Install.ID}}/templates/{{.ID}}"><strong>{{.Name}}</strong></a>{{if .AI}}<span class="sub">Made by your AI</span>{{end}}</td>
       <td>{{.Template}}</td>
       <td><span class="pill pill-{{templateTone .State}}">{{templateLabel .State}}</span></td>
     </tr>

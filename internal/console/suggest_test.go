@@ -278,13 +278,13 @@ func TestSignedInMenuLinksSuggest(t *testing.T) {
 	}
 }
 
-func TestSuggestMigrationIsTheLast(t *testing.T) {
+func TestSuggestMigrationIs41(t *testing.T) {
 	e := newEnv(t, "")
 	var version int
 	if err := e.store.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != len(migrations) {
 		t.Fatalf("version %d (%v), want %d", version, err, len(migrations))
 	}
-	if len(migrations) != 41 || !strings.Contains(migrations[40], "CREATE TABLE feature_suggestions") {
+	if len(migrations) < 41 || !strings.Contains(migrations[40], "CREATE TABLE feature_suggestions") {
 		t.Errorf("feature_suggestions is not migration 41 of %d", len(migrations))
 	}
 }

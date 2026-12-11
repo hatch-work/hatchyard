@@ -28,7 +28,13 @@ type templateInstall struct {
 	StartedAt  time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	// MadeBy is "" for an install the console runs, madeByAI for one an
+	// AI made over MCP, which the gateway runs and the console only shows.
+	MadeBy string
 }
+
+// madeByAI marks a template install an AI made over MCP.
+const madeByAI = "ai"
 
 // templateStep is one row of template_steps.
 type templateStep struct {
@@ -48,13 +54,13 @@ var errTemplateTaken = errors.New("a template install of that name exists in the
 // no longer the one the caller read.
 var errTemplateMoved = errors.New("the install changed in the meantime")
 
-const templateColumns = `id, team_id, stack_id, stack_url, stack_pin, install_row, account_id, template, name, app_id, plan_json, state, reason, key_name, key_sealed, key_at, started_at, created_at, updated_at`
+const templateColumns = `id, team_id, stack_id, stack_url, stack_pin, install_row, account_id, template, name, app_id, plan_json, state, reason, key_name, key_sealed, key_at, started_at, created_at, updated_at, made_by`
 
 func scanTemplateInstall(row interface{ Scan(...any) error }) (templateInstall, error) {
 	var t templateInstall
 	var keyAt, started, created, updated string
 	err := row.Scan(&t.ID, &t.TeamID, &t.StackID, &t.StackURL, &t.StackPin, &t.InstallRow, &t.AccountID, &t.Template, &t.Name, &t.AppID, &t.PlanJSON, &t.State,
-		&t.Reason, &t.KeyName, &t.KeySealed, &keyAt, &started, &created, &updated)
+		&t.Reason, &t.KeyName, &t.KeySealed, &keyAt, &started, &created, &updated, &t.MadeBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -75,9 +81,9 @@ func (s *Store) InsertTemplateInstall(t templateInstall, steps []templateStep) e
 	if t.StartedAt.IsZero() {
 		t.StartedAt = t.CreatedAt
 	}
-	_, err = tx.Exec(`INSERT INTO template_installs (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(`INSERT INTO template_installs (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.TeamID, t.StackID, t.StackURL, t.StackPin, t.InstallRow, t.AccountID, t.Template, t.Name, t.AppID, t.PlanJSON, t.State, t.Reason, t.KeyName, t.KeySealed,
-		keyTS(t.KeyName, t.KeyAt), ts(t.StartedAt), ts(t.CreatedAt), ts(t.UpdatedAt))
+		keyTS(t.KeyName, t.KeyAt), ts(t.StartedAt), ts(t.CreatedAt), ts(t.UpdatedAt), t.MadeBy)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return errTemplateTaken
@@ -166,9 +172,10 @@ func (s *Store) TemplateInstalls(teamID int64, stackID string) ([]templateInstal
 }
 
 // ActiveTemplateInstalls are the installs the runner moves on, and every
-// other install that still holds a key to revoke.
+// other install that still holds a key to revoke. An AI's installs are the
+// gateway's to run.
 func (s *Store) ActiveTemplateInstalls() ([]templateInstall, error) {
-	return s.queryTemplates(`SELECT ` + templateColumns + ` FROM template_installs WHERE state IN ('running', 'removing') OR key_name <> '' ORDER BY created_at`)
+	return s.queryTemplates(`SELECT ` + templateColumns + ` FROM template_installs WHERE made_by = '' AND (state IN ('running', 'removing') OR key_name <> '') ORDER BY created_at`)
 }
 
 func (s *Store) queryTemplates(q string, args ...any) ([]templateInstall, error) {
@@ -257,4 +264,25 @@ func keyTS(name string, at time.Time) string {
 func (s *Store) DeleteTemplateInstall(id string) error {
 	_, err := s.db.Exec(`DELETE FROM template_installs WHERE id = ?`, id)
 	return err
+}
+
+// SetAITemplateState records the state the gateway reports for an AI's
+// install; it never touches an install the console runs.
+func (s *Store) SetAITemplateState(id, state string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE template_installs SET state = ?, updated_at = ? WHERE id = ? AND made_by = ? AND state <> ?`, state, ts(at), id, madeByAI, state)
+	return err
+}
+
+// ClearTemplateInstall forgets an install the gateway no longer has, only
+// while it is still in state (errTemplateMoved otherwise): a remove or
+// retry started meanwhile wins.
+func (s *Store) ClearTemplateInstall(id, state string) error {
+	res, err := s.db.Exec(`DELETE FROM template_installs WHERE id = ? AND state = ?`, id, state)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errTemplateMoved
+	}
+	return nil
 }

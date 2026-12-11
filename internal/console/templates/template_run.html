@@ -5,10 +5,12 @@
   {{if .Tmpl.Done}}<p class="callout">{{.Tmpl.Done}}</p>{{end}}
   {{if .Tmpl.Reason}}<p class="callout callout-warn">{{.Tmpl.Reason}}</p>{{end}}
   {{if .Tmpl.OpReason}}<p class="hint">For site admins: {{.Tmpl.OpReason}}</p>{{end}}
+  {{if .Tmpl.AI}}<p>Your AI installed this over MCP. Ask your AI to see its progress, try it again or remove it.</p>
+  {{with .Tmpl.AppHref}}<div class="btn-row"><a class="btn btn-secondary" href="{{.}}">Open the app's page</a></div>{{end}}{{end}}
   <ol class="steps">{{range .Tmpl.Steps}}<li><span class="pill pill-{{.Tone}}">{{.Label}}</span> <strong>{{.Title}}</strong>{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}{{if .OpDetail}}<span class="sub">For site admins: {{.OpDetail}}</span>{{end}}{{if .Href}}<span class="sub"><a href="{{.Href}}">Open the app's page</a></span>{{end}}</li>
   {{end}}</ol>
   {{if .Tmpl.Running}}<p class="hint">This page refreshes every 5 seconds. You can leave it: the steps go on without it.</p>{{end}}
-  {{if .CanDeploy}}{{if .Tmpl.Failed}}<form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/retry" class="btn-row">
+  {{if and .CanDeploy (not .Tmpl.AI)}}{{if .Tmpl.Failed}}<form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/retry" class="btn-row">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <button type="submit">Try again from the failed step</button>
   </form>{{end}}

@@ -62,6 +62,10 @@ type templateView struct {
 	AppStack bool
 	// Parts are an app stack's component names, in install order.
 	Parts []string
+	// AI: an AI made the install over MCP; the gateway runs it, and the
+	// page only shows its state. AppHref is its app's page.
+	AI      bool
+	AppHref string
 }
 
 type templateInput struct {
@@ -82,6 +86,8 @@ type templateStepRow struct {
 // templateRow is one install in the stack's list.
 type templateRow struct {
 	ID, Name, Template, State string
+	// AI: an AI made the install over MCP.
+	AI bool
 }
 
 func (s *Server) shippedTemplate(name string) (*templates.Template, bool) {
@@ -584,6 +590,9 @@ func removeSteps(purge bool) []templateStep {
 
 // --- pages ---
 
+// aiInstallWords is why the console does not change an install an AI made.
+const aiInstallWords = "Your AI made this install, so your AI changes it: ask it to try again or to remove it."
+
 // loadTemplateInstall loads the team's install named by {tinst} on in.
 func (s *Server) loadTemplateInstall(w http.ResponseWriter, r *http.Request, in *Install) (templateInstall, bool) {
 	ti, err := s.store.TemplateInstall(member(r).TeamID, in.InstallID, r.PathValue("tinst"))
@@ -606,7 +615,7 @@ func (s *Server) templatesPage(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	var rows []templateRow
 	for _, ti := range list {
-		rows = append(rows, templateRow{ID: ti.ID, Name: ti.Name, Template: ti.Template, State: ti.State})
+		rows = append(rows, templateRow{ID: ti.ID, Name: ti.Name, Template: ti.Template, State: ti.State, AI: ti.MadeBy == madeByAI})
 	}
 	s.render(w, http.StatusOK, "templates", page{Title: "Template installs", Account: st.account, CSRF: st.session.CSRF, Install: &row,
 		TmplRows: rows, CanDeploy: s.canDeploy(r)})
@@ -631,6 +640,20 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 		Running: ti.State == "running" || ti.State == "removing", Failed: ti.State == "failed", Removed: ti.State == "removed"}
 	if t, ok := s.shippedTemplate(ti.Template); ok {
 		v.Title = templateItem{t: t}.Title()
+	}
+	if ti.MadeBy == madeByAI {
+		// The gateway runs it: the page shows its state as the last read
+		// of the workspace saw it, and the AI that made it goes on.
+		v.AI = true
+		if isInstallID(ti.AppID) && ti.State != "removed" {
+			v.AppHref = "/installs/" + in.ID + "/apps/" + ti.AppID
+		}
+		if ti.State == "failed" {
+			v.Reason = "A step stopped. Ask your AI to install it again: it carries on from the step that stopped."
+		}
+		s.render(w, status, "template_run", page{Title: ti.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
+			Tmpl: &v, CanDeploy: s.canDeploy(r)})
+		return
 	}
 	var p templates.Plan
 	planOK := json.Unmarshal([]byte(ti.PlanJSON), &p) == nil
@@ -678,6 +701,10 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	ti, ok := s.loadTemplateInstall(w, r, in)
 	if !ok {
+		return
+	}
+	if ti.MadeBy == madeByAI {
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, aiInstallWords)
 		return
 	}
 	if ti.State != "failed" {
@@ -734,6 +761,10 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	ti, ok := s.loadTemplateInstall(w, r, in)
 	if !ok {
+		return
+	}
+	if ti.MadeBy == madeByAI {
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, aiInstallWords)
 		return
 	}
 	if !slices.Contains([]string{"done", "failed"}, ti.State) {

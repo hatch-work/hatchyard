@@ -1036,8 +1036,10 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	if a.Template != "" {
-		// A template install has its own page: its steps, retry and remove.
-		if ti, err := s.store.TemplateInstallByApp(member(r).TeamID, in.InstallID, a.ID); err == nil {
+		// A template install the console made has its own page: its steps,
+		// retry and remove. One an AI made has only its state there, so
+		// its app page stays.
+		if ti, err := s.store.TemplateInstallByApp(member(r).TeamID, in.InstallID, a.ID); err == nil && ti.MadeBy != madeByAI {
 			http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
 			return
 		}
