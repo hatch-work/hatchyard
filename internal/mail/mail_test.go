@@ -226,7 +226,7 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	get := func(env map[string]string) func(string) string { return func(k string) string { return env[k] } }
 
-	cfg, on, err := mail.ConfigFromEnv(get(full))
+	cfg, on, err := mail.ConfigFromEnv(get(full), "")
 	if err != nil || !on || cfg.Password.Reveal() != "s3cret-value" || !cfg.ImplicitTLS || cfg.Host != "smtp.example.com" {
 		t.Fatalf("full: %+v %v %v", cfg, on, err)
 	}
@@ -238,11 +238,11 @@ func TestConfigFromEnv(t *testing.T) {
 		full587[k] = v
 	}
 	full587[mail.EnvPort] = "587"
-	if cfg, _, _ := mail.ConfigFromEnv(get(full587)); cfg.ImplicitTLS {
+	if cfg, _, _ := mail.ConfigFromEnv(get(full587), ""); cfg.ImplicitTLS {
 		t.Error("587 should use STARTTLS")
 	}
 
-	if _, on, err := mail.ConfigFromEnv(get(map[string]string{})); on || err != nil {
+	if _, on, err := mail.ConfigFromEnv(get(map[string]string{}), ""); on || err != nil {
 		t.Errorf("unset: %v %v", on, err)
 	}
 	for _, missing := range []string{mail.EnvUser, mail.EnvPasswordFile} {
@@ -252,7 +252,7 @@ func TestConfigFromEnv(t *testing.T) {
 				env[k] = v
 			}
 		}
-		_, on, err := mail.ConfigFromEnv(get(env))
+		_, on, err := mail.ConfigFromEnv(get(env), "")
 		if on || err == nil || !strings.Contains(err.Error(), missing) {
 			t.Errorf("missing %s: on=%v err=%v", missing, on, err)
 		}
@@ -264,7 +264,7 @@ func TestConfigFromEnv(t *testing.T) {
 			env[kk] = vv
 		}
 		env[k] = v
-		if _, _, err := mail.ConfigFromEnv(get(env)); err == nil {
+		if _, _, err := mail.ConfigFromEnv(get(env), ""); err == nil {
 			t.Errorf("bad %s accepted", k)
 		}
 	}
@@ -280,7 +280,7 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 		for k, v := range extra {
 			env[k] = v
 		}
-		return mail.ConfigFromEnv(func(k string) string { return env[k] })
+		return mail.ConfigFromEnv(func(k string) string { return env[k] }, "")
 	}
 	cfg, on, err := load(nil)
 	if err != nil || !on || cfg.Host != "email-smtp.us-east-2.amazonaws.com" || cfg.Port != "587" || cfg.ImplicitTLS || cfg.From != "noreply@console.example.test" {
@@ -365,7 +365,7 @@ func TestPasswordFileModeAndPort(t *testing.T) {
 			if err := os.Chmod(pwFile, mode); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err := mail.ConfigFromEnv(get)
+			_, _, err := mail.ConfigFromEnv(get, "")
 			if refused && (err == nil || !strings.Contains(err.Error(), "chmod 600") || !strings.Contains(err.Error(), "defaultMode: 0400")) {
 				t.Fatalf("mode %o: want advice, got %v", mode, err)
 			}
@@ -377,7 +377,7 @@ func TestPasswordFileModeAndPort(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg, on, err := mail.ConfigFromEnv(get)
+	cfg, on, err := mail.ConfigFromEnv(get, "")
 	if err != nil || !on || cfg.Port != "465" || !cfg.ImplicitTLS {
 		t.Fatalf("%+v %v %v", cfg, on, err)
 	}

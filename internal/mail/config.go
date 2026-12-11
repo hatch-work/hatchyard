@@ -11,11 +11,14 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/secretfile"
 )
 
 // Environment settings read by ConfigFromEnv.
@@ -88,25 +91,47 @@ const (
 
 var regionRE = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-// ConfigFromEnv reads the SMTP settings. Mail is on when both
-// HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE are
-// set, and off (false, no error) when neither is. With only one of the two,
-// the error names the missing one. Everything else has a default: the host
-// is email-smtp.<region>.amazonaws.com (region default us-east-2) unless
-// HATCHYARD_CONSOLE_SMTP_HOST overrides it, the port is 587, and the sender
-// is noreply@ plus the host of HATCHYARD_CONSOLE_PUBLIC_URL. The password is
-// read from a file, never from the environment.
-func ConfigFromEnv(getenv func(string) string) (Config, bool, error) {
-	user := strings.TrimSpace(getenv(EnvUser))
-	path := strings.TrimSpace(getenv(EnvPasswordFile))
-	switch {
-	case user == "" && path == "":
-		return Config{}, false, nil
-	case user == "":
-		return Config{}, false, fmt.Errorf("mail is half set up: %s is set but %s is not; set it, or unset %s to turn mail off", EnvPasswordFile, EnvUser, EnvPasswordFile)
-	case path == "":
-		return Config{}, false, fmt.Errorf("mail is half set up: %s is set but %s is not; set it, or unset %s to turn mail off", EnvUser, EnvPasswordFile, EnvUser)
+// Default file names in the console's secrets folder, used by
+// ConfigFromEnv when the variables are unset.
+const (
+	DefaultUserFile     = "smtp-user"
+	DefaultPasswordFile = "smtp-password"
+)
+
+// ConfigFromEnv reads the SMTP settings. Mail is on when both the user and
+// the password file are present, and off (false, no error) when neither is.
+// The user comes from HATCHYARD_CONSOLE_SMTP_USER or, when that is unset,
+// from the file smtp-user in secretsDir; the password file is
+// HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE or, when unset, smtp-password in
+// secretsDir if it exists. An empty secretsDir means no default files. With
+// only one of the two, the error says where the other goes. Everything else
+// has a default: the host is email-smtp.<region>.amazonaws.com (region
+// default us-east-2) unless HATCHYARD_CONSOLE_SMTP_HOST overrides it, the
+// port is 587, and the sender is noreply@ plus the host of
+// HATCHYARD_CONSOLE_PUBLIC_URL. The password is read from a file, never from
+// the environment.
+func ConfigFromEnv(getenv func(string) string, secretsDir string) (Config, bool, error) {
+	var userDef, pwDef string
+	if secretsDir != "" {
+		userDef = filepath.Join(secretsDir, DefaultUserFile)
+		pwDef = filepath.Join(secretsDir, DefaultPasswordFile)
 	}
+	userSet, err := secretfile.Value(EnvUser, getenv(EnvUser), userDef)
+	if err != nil {
+		return Config{}, false, err
+	}
+	pwSet, err := secretfile.Path(EnvPasswordFile, getenv(EnvPasswordFile), pwDef)
+	if err != nil {
+		return Config{}, false, err
+	}
+	on, err := secretfile.Pair("mail", pwSet, userSet)
+	if err != nil {
+		return Config{}, false, fmt.Errorf("mail is half set up: %w", err)
+	}
+	if !on {
+		return Config{}, false, nil
+	}
+	user, path := userSet.Value, pwSet.Value
 	cfg := Config{User: user, Port: DefaultPort}
 
 	cfg.Host = strings.TrimSpace(getenv(EnvHost))

@@ -19,6 +19,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/mail"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/registrar"
+	"github.com/hatch-work/hatchyard/internal/secretfile"
 	"github.com/hatch-work/hatchyard/internal/stripe"
 )
 
@@ -93,39 +94,69 @@ func consoleOIDCDevClients() (bool, error) {
 	}
 }
 
-// consoleMail reads the SMTP settings (mail.ConfigFromEnv). With neither
-// HATCHYARD_CONSOLE_SMTP_USER nor ..._PASSWORD_FILE the console sends no email (nil); a half-set
-// configuration is an error, so it never starts without mail by mistake.
+// consoleDefaultDB is the console database when HATCHYARD_CONSOLE_DB is
+// unset.
+const consoleDefaultDB = "/var/lib/hatchyard/console.db"
+
+// consoleDBPath is the console database file.
+func consoleDBPath() string { return envOr("HATCHYARD_CONSOLE_DB", consoleDefaultDB) }
+
+// consoleSecretsDir is the folder of the console's secret files: secrets
+// next to the database. A feature turns on when its files are there, so a
+// production console needs no variables for billing, mail or domains.
+func consoleSecretsDir() string { return filepath.Join(filepath.Dir(consoleDBPath()), "secrets") }
+
+// The default secret files, in consoleSecretsDir.
+const (
+	stripeKeyName        = "stripe-key"
+	stripeWebhookName    = "stripe-webhook-secret"
+	registrarUserName    = "registrar-user"
+	registrarTokenName   = "registrar-token"
+	envStripeKeyFile     = "HATCHYARD_CONSOLE_STRIPE_KEY_FILE"
+	envStripeWebhookFile = "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE"
+	envRegistrarUser     = "HATCHYARD_CONSOLE_REGISTRAR_USER"
+	envRegistrarToken    = "HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE"
+)
+
+// consoleMail reads the SMTP settings (mail.ConfigFromEnv): the user and the
+// password file from their variables or from smtp-user and smtp-password in
+// the secrets folder. With neither the console sends no email (nil); a
+// half-set configuration is an error, so it never starts without mail by
+// mistake.
 func consoleMail() (mail.Sender, error) {
-	cfg, on, err := mail.ConfigFromEnv(os.Getenv)
+	cfg, on, err := mail.ConfigFromEnv(os.Getenv, consoleSecretsDir())
 	if err != nil || !on {
 		return nil, err
 	}
 	return mail.New(cfg), nil
 }
 
-// consoleBilling reads the billing settings. With neither
-// HATCHYARD_CONSOLE_STRIPE_KEY_FILE nor
-// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, billing is off (nil); one
-// alone is an error. The key decides the mode: sk_live_ and rk_live_ keys
-// are live (real cards are charged), test keys are test mode. The key and
-// the secret are read from their files and never printed.
+// consoleBilling reads the billing settings: the Stripe key file and the
+// webhook secret file, from HATCHYARD_CONSOLE_STRIPE_KEY_FILE and
+// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE or, when those are unset,
+// stripe-key and stripe-webhook-secret in the secrets folder. With neither,
+// billing is off (nil); one alone is an error. The key decides the mode:
+// sk_live_ and rk_live_ keys are live (real cards are charged), test keys
+// are test mode. The key and the secret are read from their files and never
+// printed.
 func consoleBilling() (*console.BillingConfig, error) {
-	keyFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE")
-	secretFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE")
-	switch {
-	case keyFile == "" && secretFile == "":
-		return nil, nil
-	case keyFile == "":
-		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is set but HATCHYARD_CONSOLE_STRIPE_KEY_FILE is not. Set both to turn billing on, or neither.")
-	case secretFile == "":
-		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE is set but HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is not. Set both to turn billing on, or neither.")
-	}
-	client, err := stripe.New(stripe.Config{KeyFile: keyFile})
+	dir := consoleSecretsDir()
+	key, err := secretfile.Path(envStripeKeyFile, os.Getenv(envStripeKeyFile), filepath.Join(dir, stripeKeyName))
 	if err != nil {
 		return nil, err
 	}
-	hook, err := stripe.NewWebhook(secretFile)
+	secret, err := secretfile.Path(envStripeWebhookFile, os.Getenv(envStripeWebhookFile), filepath.Join(dir, stripeWebhookName))
+	if err != nil {
+		return nil, err
+	}
+	if on, err := secretfile.Pair("billing", key, secret); !on {
+		return nil, err
+	}
+	client, err := stripe.New(stripe.Config{KeyFile: key.Value})
+	if err != nil {
+		return nil, err
+	}
+	hook, err := stripe.NewWebhook(secret.Value)
 	if err != nil {
 		return nil, err
 	}
@@ -142,27 +173,49 @@ func warnBilling(logger *slog.Logger, billing *console.BillingConfig, mailOn boo
 		logger.Warn("Stripe is in live mode: real cards are charged.")
 	}
 	if !mailOn {
-		logger.Warn("billing is on but mail is not set up (HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE): billing emails wait in the outbox until SMTP is set up")
+		logger.Warn("billing is on but mail is not set up (HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE, or smtp-user and smtp-password in " + consoleSecretsDir() + "): billing emails wait in the outbox until SMTP is set up")
 	}
 }
 
-// consoleDomains reads the domain buying settings. With neither
-// HATCHYARD_CONSOLE_REGISTRAR_USER nor
-// HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE, domain buying is off (nil); one
-// alone is an error. The registrar's sandbox is used unless
-// HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false. Domains are paid for through
-// Stripe, so billing must be on. The token is read from the file and never
-// printed.
+// consoleFeatures is the start-up line naming the features that are on. It
+// holds no secrets.
+func consoleFeatures(billing, mail, domains bool) string {
+	var on []string
+	if billing {
+		on = append(on, "billing")
+	}
+	if mail {
+		on = append(on, "mail")
+	}
+	if domains {
+		on = append(on, "domain buying")
+	}
+	if len(on) == 0 {
+		return "features on: none (no secret files in " + consoleSecretsDir() + ")"
+	}
+	return "features on: " + strings.Join(on, ", ")
+}
+
+// consoleDomains reads the domain buying settings: the registrar user and
+// token file, from HATCHYARD_CONSOLE_REGISTRAR_USER and
+// HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE or, when those are unset,
+// registrar-user and registrar-token in the secrets folder. With neither,
+// domain buying is off (nil); one alone is an error. The registrar's sandbox
+// is used unless HATCHYARD_CONSOLE_REGISTRAR_SANDBOX=false. Domains are paid
+// for through Stripe, so billing must be on. The token is read from the file
+// and never printed.
 func consoleDomains(billing *console.BillingConfig) (*console.DomainsConfig, error) {
-	user := strings.TrimSpace(os.Getenv("HATCHYARD_CONSOLE_REGISTRAR_USER"))
-	tokenFile := os.Getenv("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE")
-	switch {
-	case user == "" && tokenFile == "":
-		return nil, nil
-	case user == "":
-		return nil, errors.New("HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE is set but HATCHYARD_CONSOLE_REGISTRAR_USER is not. Set both to turn domain buying on, or neither.")
-	case tokenFile == "":
-		return nil, errors.New("HATCHYARD_CONSOLE_REGISTRAR_USER is set but HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE is not. Set both to turn domain buying on, or neither.")
+	dir := consoleSecretsDir()
+	user, err := secretfile.Value(envRegistrarUser, os.Getenv(envRegistrarUser), filepath.Join(dir, registrarUserName))
+	if err != nil {
+		return nil, err
+	}
+	token, err := secretfile.Path(envRegistrarToken, os.Getenv(envRegistrarToken), filepath.Join(dir, registrarTokenName))
+	if err != nil {
+		return nil, err
+	}
+	if on, err := secretfile.Pair("domain buying", token, user); !on {
+		return nil, err
 	}
 	sandbox := true
 	switch v := os.Getenv("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX"); v {
@@ -173,9 +226,10 @@ func consoleDomains(billing *console.BillingConfig) (*console.DomainsConfig, err
 		return nil, fmt.Errorf("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX must be true (the registrar's sandbox, no real money) or false (register real domains) (got %q)", v)
 	}
 	if billing == nil {
-		return nil, errors.New("domain buying needs billing, because customers pay for domains through Stripe: set HATCHYARD_CONSOLE_STRIPE_KEY_FILE and HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, or unset HATCHYARD_CONSOLE_REGISTRAR_USER and HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE")
+		return nil, fmt.Errorf("domain buying needs billing, because customers pay for domains through Stripe: put the Stripe key and webhook secret in %s and %s (or set %s and %s), or remove the registrar settings",
+			filepath.Join(dir, stripeKeyName), filepath.Join(dir, stripeWebhookName), envStripeKeyFile, envStripeWebhookFile)
 	}
-	client, err := registrar.New(registrar.Config{User: user, TokenFile: tokenFile, Production: !sandbox})
+	client, err := registrar.New(registrar.Config{User: user.Value, TokenFile: token.Value, Production: !sandbox})
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +349,10 @@ as Hatch, and makes their secrets (see "hatchyard console client").
 Hatch, into the console as teams and accounts (see "hatchyard console import").
 "console billing-setup" puts the plans and the webhook into Stripe before
 billing is turned on (see "hatchyard console billing-setup -h").
-The console is configured by environment variables:
+The console is configured by environment variables. Billing, mail and domain
+buying need none: each turns on when its files are in <data>/secrets, where
+<data> is the folder of the database. Secret files must be readable only by
+their owner (chmod 600); a variable below overrides its default file.
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address (required)
   HATCHYARD_CONSOLE_LISTEN             address to listen on (default :8080; PORT wins)
   HATCHYARD_CONSOLE_DB                 SQLite file (default /var/lib/hatchyard/console.db)
@@ -323,27 +380,30 @@ The console is configured by environment variables:
                                        and named in the suspended-workspace banner
   HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS   1 to accept sign-in clients added with --dev (plain http to localhost),
                                        for a console on a developer's machine; never on a console people use
-  HATCHYARD_CONSOLE_SMTP_USER          optional: the login for the mail server that sends password reset links. Mail is on
-                                       when this and the password file are both set (one alone stops the console);
+  HATCHYARD_CONSOLE_SMTP_USER          optional: the login for the mail server that sends password reset links
+                                       (default: the content of <data>/secrets/smtp-user). Mail is on when the
+                                       user and the password file are both present (one alone stops the console);
                                        with neither, the forgotten-password page tells people to ask an admin. The
                                        connection is always encrypted (port 465: TLS from the start; any other
                                        port: STARTTLS)
-  HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE a file holding the mail server's password (not readable by every user)
+  HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE a file holding the mail server's password (default <data>/secrets/smtp-password)
   HATCHYARD_CONSOLE_SMTP_REGION        the Amazon SES region (default us-east-2); the mail server is email-smtp.<region>.amazonaws.com
   HATCHYARD_CONSOLE_SMTP_HOST          optional: a different mail server, instead of the one from the region
   HATCHYARD_CONSOLE_SMTP_PORT          optional: the mail server's port (default 587; 465 for TLS from the start)
   HATCHYARD_CONSOLE_SMTP_FROM          optional: the sender address (default noreply@ plus the host of the
                                        console's public address); required if there is no public address
-  HATCHYARD_CONSOLE_STRIPE_KEY_FILE    optional: a file holding a Stripe secret key; with the next one, turns on
-                                       billing (team admins pay for hosting). Needs ordering servers and workspace names.
-                                       A test key (sk_test_, rk_test_) is test mode; a live key (sk_live_, rk_live_)
-                                       charges real cards
+  HATCHYARD_CONSOLE_STRIPE_KEY_FILE    a file holding a Stripe secret key (default <data>/secrets/stripe-key); with
+                                       the next one, turns on billing (team admins pay for hosting). Needs ordering
+                                       servers and workspace names. A test key (sk_test_, rk_test_) is test mode; a
+                                       live key (sk_live_, rk_live_) charges real cards
   HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
                                        a file holding the Stripe webhook signing secret (whsec_)
-  HATCHYARD_CONSOLE_REGISTRAR_USER     optional: the domain registrar's API username; with the next one, turns on
-                                       domain buying (team admins buy domains). Needs billing
+                                       (default <data>/secrets/stripe-webhook-secret; billing-setup writes it)
+  HATCHYARD_CONSOLE_REGISTRAR_USER     the domain registrar's API username (default: the content of
+                                       <data>/secrets/registrar-user); with the next one, turns on domain buying
+                                       (team admins buy domains). Needs billing
   HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE
-                                       a file holding the registrar's API token (not readable by every user)
+                                       a file holding the registrar's API token (default <data>/secrets/registrar-token)
   HATCHYARD_CONSOLE_REGISTRAR_SANDBOX  true (the default) uses the registrar's sandbox, where nothing is really
                                        registered; false registers real domains and needs a live Stripe key
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
@@ -361,7 +421,7 @@ The console is configured by environment variables:
 	if publicURL == "" {
 		return fail(io, errors.New("set HATCHYARD_CONSOLE_PUBLIC_URL to the console's https address, such as https://console.example.com"))
 	}
-	dbPath := envOr("HATCHYARD_CONSOLE_DB", "/var/lib/hatchyard/console.db")
+	dbPath := consoleDBPath()
 	keyFile := envOr("HATCHYARD_CONSOLE_MASTER_KEY_FILE", filepath.Join(filepath.Dir(dbPath), "console-master.key"))
 	// Check the configuration before touching the volume.
 	if err := console.CheckPublicURL(publicURL); err != nil {
@@ -442,6 +502,7 @@ The console is configured by environment variables:
 		return fail(io, err)
 	}
 	warnBilling(logger, billing, mailer != nil)
+	logger.Info(consoleFeatures(billing != nil, mailer != nil, domains != nil))
 	if err := srv.PrepareSetup(); err != nil {
 		return fail(io, fmt.Errorf("first-admin setup could not be prepared: %v", err))
 	}

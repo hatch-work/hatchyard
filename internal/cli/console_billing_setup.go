@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/hatch-work/hatchyard/internal/console"
+	"github.com/hatch-work/hatchyard/internal/secretfile"
 	"github.com/hatch-work/hatchyard/internal/stripe"
 )
 
@@ -34,10 +36,17 @@ It runs in Stripe's test mode: a live key is refused unless --live is given.
 
 It reads:
   HATCHYARD_CONSOLE_STRIPE_KEY_FILE    a file holding the Stripe secret key
+                                       (default <data>/secrets/stripe-key)
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address
   HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
                                        where the webhook signing secret is written, if that file
-                                       does not exist yet
+                                       does not exist yet (default <data>/secrets/stripe-webhook-secret;
+                                       the secrets folder is made, mode 0700, when missing)
+  HATCHYARD_CONSOLE_DB                 the console database; <data> is its folder
+                                       (default /var/lib/hatchyard)
+
+Run as root, it gives the folder and the file it makes to the owner of the
+console database, so the console can read them.
 `
 
 // billingSetupStripeBase overrides Stripe's address. Tests point it at
@@ -56,10 +65,16 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 	if fs.NArg() > 0 {
 		return fail(io, errors.New("console billing-setup takes only --live (see hatchyard console billing-setup -h)"))
 	}
-	keyFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE")
-	if keyFile == "" {
-		return fail(io, errors.New("set HATCHYARD_CONSOLE_STRIPE_KEY_FILE to a file holding the Stripe secret key"))
+	dir := consoleSecretsDir()
+	keyDefault := filepath.Join(dir, stripeKeyName)
+	key, err := secretfile.Path(envStripeKeyFile, os.Getenv(envStripeKeyFile), keyDefault)
+	if err != nil {
+		return fail(io, err)
 	}
+	if !key.Set() {
+		return fail(io, fmt.Errorf("put the Stripe secret key in %s (readable only by its owner: chmod 600), or set %s to a file holding it", keyDefault, envStripeKeyFile))
+	}
+	keyFile := key.Value
 	publicURL := os.Getenv("HATCHYARD_CONSOLE_PUBLIC_URL")
 	if publicURL == "" {
 		return fail(io, errors.New("set HATCHYARD_CONSOLE_PUBLIC_URL to the console's https address, such as https://console.example.com; the webhook endpoint is made under it"))
@@ -67,9 +82,12 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 	if err := console.CheckPublicURL(publicURL); err != nil {
 		return fail(io, err)
 	}
-	secretFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE")
-	if secretFile == "" {
-		return fail(io, errors.New("set HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE to the file the console reads the webhook signing secret from; billing-setup writes it there"))
+	// The secret goes to the file the console reads: the variable's, or the
+	// default in the secrets folder, which is made when it is missing.
+	secretFile := strings.TrimSpace(os.Getenv(envStripeWebhookFile))
+	inSecretsDir := secretFile == ""
+	if inSecretsDir {
+		secretFile = filepath.Join(dir, stripeWebhookName)
 	}
 	client, err := stripe.New(stripe.Config{KeyFile: keyFile, BaseURL: billingSetupStripeBase})
 	if err != nil {
@@ -147,13 +165,20 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 			return fail(io, fmt.Errorf("Stripe answered that the webhook endpoint %s was made, but it is not in the account. Nothing was written to the webhook secret file. Run billing-setup again.", hookURL))
 		}
 		fmt.Fprintf(io.Stdout, "Webhook endpoint %s: created.\n", hookURL)
-		switch err := writeNewSecretFile(secretFile, ep.SigningSecret()); {
+		var writeErr error
+		if inSecretsDir {
+			writeErr = makeSecretsDir(dir, consoleDBPath())
+		}
+		if writeErr == nil {
+			writeErr = writeNewSecretFile(secretFile, ep.SigningSecret(), consoleDBPath())
+		}
+		switch err := writeErr; {
 		case errors.Is(err, os.ErrExist):
 			fmt.Fprintln(io.Stdout, "The webhook secret file already exists; it was kept. Put the new endpoint's secret in it from the Stripe dashboard.")
 		case err != nil:
 			return fail(io, fmt.Errorf("the webhook signing secret could not be written to %s (%v). Copy the new endpoint's secret into that file from the Stripe dashboard.", secretFile, err))
 		default:
-			fmt.Fprintf(io.Stdout, "Its signing secret was written to %s.\n", secretFile)
+			fmt.Fprintf(io.Stdout, "Saved the webhook signing secret to %s.\n", secretFile)
 		}
 	}
 	fmt.Fprintln(io.Stdout, `One setting must be made by hand, as Stripe's API cannot set it: in the Stripe dashboard, under Billing, Revenue recovery, Retries, set what happens after all retries fail to "mark the subscription as unpaid".`)
@@ -257,10 +282,34 @@ func stripePriceWords(pr *stripe.Price) string {
 	return amount + " " + interval
 }
 
+// makeSecretsDir makes the secrets folder, readable by its owner only, when
+// it is missing. Its parent, the database folder, must exist. Run as root,
+// the folder is given to the owner of the database (chownLikeDB), so the
+// console can read it.
+func makeSecretsDir(dir, dbPath string) error {
+	if fi, err := os.Stat(dir); err == nil {
+		if !fi.IsDir() {
+			return fmt.Errorf("%s is not a folder", dir)
+		}
+		return nil
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the console's data folder %s does not exist; start the console once, or set HATCHYARD_CONSOLE_DB", filepath.Dir(dir))
+		}
+		return err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	return chownLikeDB(dir, dbPath)
+}
+
 // writeNewSecretFile writes secret to path, readable by its owner only. It
 // never replaces a file: when path exists it returns an error that is
-// os.ErrExist.
-func writeNewSecretFile(path, secret string) error {
+// os.ErrExist. Run as root, the file is given to the owner of the database
+// (chownLikeDB), so the console can read it.
+func writeNewSecretFile(path, secret, dbPath string) error {
 	if secret == "" {
 		return errors.New("Stripe sent no signing secret")
 	}
@@ -274,6 +323,10 @@ func writeNewSecretFile(path, secret string) error {
 		return err
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	if err := chownLikeDB(path, dbPath); err != nil {
 		os.Remove(path)
 		return err
 	}
