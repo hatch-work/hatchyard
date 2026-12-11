@@ -671,7 +671,15 @@ func (g *Gateway) watchWakeLocked(id string) {
 	s.watching[id] = true
 	ctx, poll := s.ctx, s.opts.WakePoll
 	go func() {
+		// released reports that advanceWake already let go of the watch,
+		// under the same lock as its last look. Letting go later, after
+		// that lock is released, would leave a gap in which a new wake of
+		// the app finds it still watched and starts no watch of its own.
+		released := false
 		defer func() {
+			if released {
+				return
+			}
 			s.mu.Lock()
 			delete(s.watching, id)
 			s.mu.Unlock()
@@ -682,7 +690,10 @@ func (g *Gateway) watchWakeLocked(id string) {
 			over := true
 			// A panic ends the watch, logged with its stack; the health
 			// check follows a wake that does not end.
-			obs.Safely(ctx, "the wake watch of an app", func() { over = g.advanceWake(ctx, id) })
+			obs.Safely(ctx, "the wake watch of an app", func() {
+				over = g.advanceWake(ctx, id)
+				released = over
+			})
 			if over {
 				return
 			}
@@ -697,11 +708,17 @@ func (g *Gateway) watchWakeLocked(id string) {
 
 // advanceWake looks once at a waking app: once every workload is ready
 // it runs again and the waker lets go of its addresses; past the wake
-// timeout it has failed. It reports whether the wake is over.
-func (g *Gateway) advanceWake(ctx context.Context, id string) bool {
+// timeout it has failed. It reports whether the wake is over; when it
+// is, the app is no longer marked watched, in the same hold of the lock.
+func (g *Gateway) advanceWake(ctx context.Context, id string) (over bool) {
 	s := &g.sleep
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		if over {
+			delete(s.watching, id)
+		}
+		s.mu.Unlock()
+	}()
 	a, _, err := g.store.GetApp(id)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		g.sleepLog().ErrorContext(ctx, "wake: could not read a waking app; its watch ends and the health check follows it", "kind", "wake", "app", id, "install", g.installID, "err", err.Error())

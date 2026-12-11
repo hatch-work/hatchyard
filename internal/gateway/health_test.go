@@ -461,3 +461,23 @@ func TestProblemsRouteIsForOperatorsOnly(t *testing.T) {
 		t.Fatalf("empty list %v", ps)
 	}
 }
+
+// A wake watch that ends lets go of the app in the same hold of the lock
+// as its last look, so a new wake right after it starts a watch of its
+// own instead of finding the app still watched.
+func TestWakeWatchLetsGoWithItsLastLook(t *testing.T) {
+	h := newHealthHarness(t)
+	s := &h.g.sleep
+	s.mu.Lock()
+	s.watching["gone"] = true
+	s.mu.Unlock()
+	if !h.g.advanceWake(context.Background(), "gone") {
+		t.Fatal("the watch of an app that is gone did not end")
+	}
+	s.mu.Lock()
+	still := s.watching["gone"]
+	s.mu.Unlock()
+	if still {
+		t.Fatal("an ended watch still marks the app watched")
+	}
+}
