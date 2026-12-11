@@ -24,4 +24,8 @@ func TestParseDatabases(t *testing.T) {
 			t.Errorf("%s: %s", in.Name, c)
 		}
 	}
+	// The postgres database counts when it holds tables of its own.
+	if c := strings.Join(Postgres.DatabasesCommand(), " "); !strings.Contains(c, pgOwnTablesSQL) {
+		t.Errorf("postgres: %s", c)
+	}
 }
