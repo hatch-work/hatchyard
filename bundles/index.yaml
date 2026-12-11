@@ -9,7 +9,7 @@ bundles:
     summary: Git hosting with pull requests, issues and a package registry.
   - name: jenkins
     version: 2.580.3
-    revision: 5
+    revision: 6
     summary: 'Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to ArgoCD when the policy allows.'
   - name: registry
     version: 3.1.3
