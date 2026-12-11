@@ -227,4 +227,22 @@ func TestGiteaMigrateOnlyFromPublicHTTPS(t *testing.T) {
 	if text, isErr := migrate(map[string]any{"clone_addr": "https://git.example.test/team/site.git", "lfs_endpoint": "https://10.0.0.5/lfs"}); !isErr || !strings.Contains(text, "lfs_endpoint must be a public address") {
 		t.Fatalf("private lfs_endpoint: %v %q", isErr, text)
 	}
+	// The refused row with credentials in clone_addr keeps neither the
+	// user name nor the password.
+	calls, err := h.g.Calls(context.Background(), CallFilter{KeyName: "writer", Tool: "gitea.repo_migrate"})
+	if err != nil || len(calls) == 0 {
+		t.Fatalf("calls = %+v, %v", calls, err)
+	}
+	found := false
+	for _, c := range calls {
+		if strings.Contains(c.ArgsSummary+c.Error, "ana") || strings.Contains(c.ArgsSummary+c.Error, "secret") {
+			t.Fatalf("a migrate row keeps the credentials: %+v", c)
+		}
+		if strings.Contains(c.ArgsSummary, "https://[redacted]@git.example.test/team/site.git") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no row shows the redacted clone_addr: %+v", calls)
+	}
 }

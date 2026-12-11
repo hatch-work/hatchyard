@@ -140,7 +140,7 @@ func (g *Gateway) RecordScan(ctx context.Context, sc Scan) (Scan, error) {
 
 // scrubText removes secret-looking tokens and cuts the text to max runes.
 func scrubText(s string, max int) string {
-	s = tokenWord.ReplaceAllString(s, "[redacted]")
+	s = redactUserinfo(tokenWord.ReplaceAllString(s, "[redacted]"))
 	if r := []rune(s); len(r) > max {
 		return string(r[:max]) + "…"
 	}

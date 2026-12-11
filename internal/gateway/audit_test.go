@@ -83,3 +83,43 @@ func TestRecordCallsAndPrune(t *testing.T) {
 		t.Fatalf("after prune = %d rows", len(all))
 	}
 }
+
+// A URL's user name and password never reach the audit log: not in an
+// argument (wherever it sits in the string), not in a summary built by
+// hand, not in error text.
+func TestSummarizeRedactsURLUserinfo(t *testing.T) {
+	out := Summarize(json.RawMessage(`{"body":{"clone_addr":"https://ana:s3cr3t@git.example.test/team/site.git","note":"from git+ssh://bob:hunter2@git.example.test/x and https://only-a-user@git.example.test/y","mirror":"https://u:p@ss@git.example.test/z","plain":"https://git.example.test/team/site.git?a=b@c","mail":"ana@example.test"}}`))
+	for _, leak := range []string{"ana:", "s3cr3t", "bob", "hunter2", "only-a-user", "p@ss", "u:p"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("summary keeps %q: %s", leak, out)
+		}
+	}
+	for _, keep := range []string{
+		"https://[redacted]@git.example.test/team/site.git",
+		"git+ssh://[redacted]@git.example.test/x",
+		"https://[redacted]@git.example.test/y",
+		"https://[redacted]@git.example.test/z",
+		"https://git.example.test/team/site.git?a=b@c",
+		"ana@example.test",
+	} {
+		if !strings.Contains(out, keep) {
+			t.Fatalf("summary lacks %q: %s", keep, out)
+		}
+	}
+	if got := scrubError(`clone https://ana:s3cr3t@git.example.test/x failed`); strings.Contains(got, "s3cr3t") || !strings.Contains(got, "https://[redacted]@git.example.test/x") {
+		t.Fatalf("scrubError = %q", got)
+	}
+
+	g := newTestGateway(t)
+	ctx := context.Background()
+	if err := g.Record(ctx, Call{KeyName: "k", Tool: "x.y", ArgsSummary: `{"addr":"https://ana:s3cr3t@git.example.test/"}`, Status: StatusRefused, Error: "https://ana:s3cr3t@git.example.test/ refused"}); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := g.Calls(ctx, CallFilter{KeyName: "k"})
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("calls = %+v, %v", calls, err)
+	}
+	if strings.Contains(calls[0].ArgsSummary+calls[0].Error, "s3cr3t") {
+		t.Fatalf("the row keeps the password: %+v", calls[0])
+	}
+}

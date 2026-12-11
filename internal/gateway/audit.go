@@ -24,13 +24,18 @@ var (
 	// secretKeyWords are the words in a key name that mark its value secret.
 	secretKeyWords     = map[string]bool{"token": true, "secret": true, "password": true, "passwd": true, "authorization": true, "cookie": true, "key": true, "apikey": true, "auth": true, "credential": true, "credentials": true}
 	secretValuePattern = regexp.MustCompile(`^(hy_|ghp_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|xox[abps]-|eyJ[A-Za-z0-9_-]{10,}\.)`)
+	// urlUserinfo is the user name and password a URL may carry, as in
+	// https://ana:secret@git.example.com/: everything from the scheme's
+	// :// to the last @ before the host ends.
+	urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/?#"]+@`)
 	// ErrAuditUnavailable is the gateway refusing a call because its audit log
 	// cannot be written: a call that cannot be logged is not made.
 	ErrAuditUnavailable = errors.New("the gateway cannot write its audit log right now, so the call was not made; the operator needs to look at the gateway's storage")
 )
 
 // Summarize turns call arguments into what the audit log may keep: valid JSON
-// with long strings cut to 200 characters, anything that looks like a secret
+// with long strings cut to 200 characters, the user name and password of
+// any URL removed, anything that looks like a secret
 // (by key name or by value shape) replaced with "[redacted]", and the whole
 // thing capped at 4 KiB. Nil gives "".
 func Summarize(args json.RawMessage) string {
@@ -110,6 +115,7 @@ func redact(v any, key string) any {
 		if secretKey(key) || secretValuePattern.MatchString(x) {
 			return "[redacted]"
 		}
+		x = redactUserinfo(x)
 		if r := []rune(x); len(r) > maxSummaryString {
 			return string(r[:maxSummaryString]) + "…"
 		}
@@ -122,8 +128,19 @@ func redact(v any, key string) any {
 	}
 }
 
+// redactUserinfo replaces the user name and password of every URL in s
+// with [redacted], so https://ana:secret@host/ is kept as
+// https://[redacted]@host/.
+func redactUserinfo(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	return urlUserinfo.ReplaceAllString(s, "${1}[redacted]@")
+}
+
 // scrubError makes error text safe for the audit log and the client: tokens
-// are redacted and the text is cut to 500 characters.
+// and the passwords in URLs are redacted and the text is cut to 500
+// characters.
 func scrubError(s string) string {
 	return scrubText(s, 500)
 }
@@ -139,6 +156,8 @@ func (g *Gateway) Record(ctx context.Context, c Call) error {
 		c.TraceID = obs.TraceID(ctx)
 	}
 	c.Error = scrubError(c.Error)
+	// Summaries built by hand, not by Summarize, too.
+	c.ArgsSummary = redactUserinfo(c.ArgsSummary)
 	if g.auditBroken.Load() {
 		return ErrAuditUnavailable
 	}
@@ -161,6 +180,7 @@ func (g *Gateway) begin(ctx context.Context, c Call) (int64, error) {
 		c.TraceID = obs.TraceID(ctx)
 	}
 	withMember(ctx, &c)
+	c.ArgsSummary = redactUserinfo(c.ArgsSummary)
 	c.Status = StatusStarted
 	if g.auditBroken.Load() {
 		return 0, ErrAuditUnavailable
