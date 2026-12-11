@@ -179,6 +179,15 @@ var problemLabels = map[string]string{
 	problemDeleteBlocked:     "Data deletion held back",
 	problemMailOff:           "Email waiting: mail is not set up",
 	problemMailStuck:         "Some emails could not be sent",
+	// Domain buying (domains_buy_store.go).
+	problemDomainAmount:         "Domain payment had the wrong amount, refunded",
+	problemDomainNotOurs:        "Domain was already registered, refunded",
+	problemDomainGaveUp:         "Domain could not be registered after retries, refunded",
+	problemDomainRefundStuck:    "Domain refund not made yet, retrying",
+	problemDomainRefundedByHand: "A registered domain's payment was refunded in Stripe",
+	problemDomainOvercharged:    "Registrar charged more than the customer paid",
+	problemDomainPointStuck:     "Bought domain not pointed at its app yet",
+	problemDomainRenewalDue:     "Bought domain expires soon and renewals are not built yet",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this

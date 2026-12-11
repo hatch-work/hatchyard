@@ -805,6 +805,42 @@ CREATE INDEX order_tokens_order ON order_tokens(order_id);
 -- Setting up and is offered no new checkout.
 ALTER TABLE billing_checkouts ADD COLUMN pending_since TEXT;
 `,
+	`
+-- Domain buying (domains_buy_store.go). One open order per name at a time
+-- (domain_orders_open); a name in bought_domains is never ordered again.
+-- stack_id is the console's install row id, read back through the team's
+-- installs, so it has no foreign key. sealed_contact is the WHOIS contact
+-- sealed with the order id as additional data, wiped once the order ends.
+-- pointed_at is null while the domain's records and app are not all done.
+-- mail_identity is room for a later mail identity per domain ('' is none).
+CREATE TABLE domain_orders (
+  id TEXT PRIMARY KEY,
+  team_id INTEGER NOT NULL REFERENCES teams(id),
+  account_id INTEGER REFERENCES accounts(id),
+  kind TEXT NOT NULL CHECK (kind IN ('buy','renew')),
+  domain TEXT NOT NULL, years INTEGER NOT NULL,
+  cost_cents INTEGER NOT NULL, price_cents INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('noticed','pending_payment','paid','registering','registered',
+    'refunding','refunded','payment_failed','expired','price_changed')),
+  stack_id TEXT, app_id TEXT,
+  stripe_session_id TEXT UNIQUE, payment_intent_id TEXT UNIQUE, paid_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0, refund_attempts INTEGER NOT NULL DEFAULT 0, next_try_at TEXT,
+  sealed_contact BLOB, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX domain_orders_open ON domain_orders(domain)
+  WHERE state IN ('pending_payment','paid','registering','noticed');
+CREATE INDEX domain_orders_state ON domain_orders(state, next_try_at);
+CREATE INDEX domain_orders_team ON domain_orders(team_id, updated_at);
+CREATE TABLE bought_domains (
+  name TEXT PRIMARY KEY,
+  team_id INTEGER NOT NULL REFERENCES teams(id),
+  order_id TEXT NOT NULL UNIQUE REFERENCES domain_orders(id),
+  stack_id TEXT, app_id TEXT, pointed_at TEXT, point_error TEXT,
+  expires_at TEXT NOT NULL, auto_renew INTEGER NOT NULL DEFAULT 1,
+  own_nameservers INTEGER NOT NULL DEFAULT 0, locked_until TEXT,
+  mail_identity TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL);
+CREATE INDEX bought_domains_team ON bought_domains(team_id);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

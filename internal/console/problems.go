@@ -29,6 +29,15 @@ const (
 	problemMailStuck         = "mail_stuck"
 	problemExtraServer       = "extra_server"
 	problemPaidTwice         = "paid_twice"
+
+	problemDomainAmount         = "domain_amount_mismatch"
+	problemDomainNotOurs        = "domain_already_owned"
+	problemDomainGaveUp         = "domain_register_gave_up"
+	problemDomainRefundStuck    = "domain_refund_stuck"
+	problemDomainRefundedByHand = "domain_refunded_by_hand"
+	problemDomainOvercharged    = "domain_overcharged"
+	problemDomainPointStuck     = "domain_point_stuck"
+	problemDomainRenewalDue     = "domain_renewal_due"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when
