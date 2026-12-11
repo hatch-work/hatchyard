@@ -28,7 +28,10 @@ jobs:
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./...
+        # internal/console has over 1,100 tests and none is slow, but under the
+        # race detector on a CI runner the package alone nears 10 minutes,
+        # go test's default limit.
+        run: go test -race -timeout 25m ./...
       - name: Check for known vulnerabilities
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
