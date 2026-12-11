@@ -233,7 +233,7 @@ func TestTemplateBuildFailedInJenkins(t *testing.T) {
 		e.srv.AdvanceTemplates(ctx)
 	}
 	page := a.do("GET", loc, nil).Body.String()
-	if !strings.Contains(page, "did not pass") || !strings.Contains(page, "jenkins.builds_list") || !strings.Contains(page, "jenkins.build_log") || strings.Contains(page, "builds.log") {
+	if !strings.Contains(page, "did not pass") || !strings.Contains(page, "builds.list") || !strings.Contains(page, "builds.log") || strings.Contains(page, "jenkins.build_log") {
 		t.Fatalf("failed page: %s", page)
 	}
 }

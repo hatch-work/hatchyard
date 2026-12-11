@@ -751,11 +751,9 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The security check of the code did not pass (" + shorten(strings.TrimSuffix(auditWhy, ".")) +
 				"). Ask your AI to read it with scans.latest and fix it, push the fix, then try again."}
 		case build == "failure" || build == "error":
-			// Only Jenkins sets hatchyard/audit: its build log is in Jenkins.
+			// builds.list and builds.log cover both the build queue's builds
+			// and Jenkins push builds (negative ids).
 			tools := "find the build with builds.list and read its log with builds.log"
-			if audit != "" {
-				tools = "read the build log with jenkins.builds_list and jenkins.build_log"
-			}
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + shorten(strings.TrimSuffix(buildWhy, ".")) +
 				"). Ask your AI to " + tools + ", fix it and push, then try again."}
 		case build == "success":
