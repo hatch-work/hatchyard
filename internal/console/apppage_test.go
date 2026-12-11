@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -442,5 +443,66 @@ func TestAppPageNoFreshAfterPost(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "data-fresh=") {
 		t.Error("the page drawn after a POST polls for freshness")
+	}
+}
+
+// A blue/green release whose new version waits for room in the app's limit
+// shows Setting up and why, in plain words; a normal switch shows Setting
+// up alone, and a finished one nothing. No Kubernetes text reaches the page.
+func TestAppPageReleaseWaitingForRoom(t *testing.T) {
+	f := newAppTeam(t)
+	now := f.e.clock.Now()
+	f.e.srv.recipes["site"] = &recipes.Recipe{Name: "site", Category: "website", Source: recipes.Source{Build: &recipes.Build{Git: "https://git.example.com/acme/site"}}}
+	f.g.mu.Lock()
+	f.g.apps = []gateway.App{{ID: hex32("5"), Name: "site", Recipe: "site", State: "running", Hosts: []string{"site.example.com"}}}
+	f.g.mu.Unlock()
+	page := func(deploy string) string {
+		t.Helper()
+		snap := `{"bundles":["gitea"],"builds":[{"repo":"acme/site","state":"passed","at":"` + now.Add(-5*time.Minute).UTC().Format(time.RFC3339) + `"}],"deploys":[` + deploy + `]}`
+		if err := f.e.srv.store.PutOverviewRead(f.devIn, snap, now); err != nil {
+			t.Fatal(err)
+		}
+		return f.dev.do("GET", "/installs/"+f.devIn+"/apps/"+hex32("5"), nil).Body.String()
+	}
+
+	body := page(`{"name":"acme-site","health":"Progressing","blue_green":"switching","waits_for_room":true}`)
+	assertCustomerPage(t, "held release", body, "New version", "Setting up", lineWaitsForRoom)
+	text := visibleText(body)
+	for _, bad := range []string{"quota", "pods", "switching", "ReplicaSet", "Progressing"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("held release page shows %q", bad)
+		}
+	}
+
+	body = page(`{"name":"acme-site","health":"Progressing","blue_green":"switching"}`)
+	assertCustomerPage(t, "normal switch", body, "New version", "Setting up")
+	if strings.Contains(visibleText(body), lineWaitsForRoom) {
+		t.Error("a normal switch says it waits for room")
+	}
+
+	body = page(`{"name":"acme-site","health":"Healthy","blue_green":"new version live"}`)
+	if strings.Contains(visibleText(body), "New version") {
+		t.Error("a finished release still shows New version")
+	}
+}
+
+// The overview read keeps only whether a Rollout's health message says the
+// new version was refused for room, never the message; blueGreen keeps its
+// words for site admins.
+func TestWaitsForRoom(t *testing.T) {
+	held := `ReplicaSet "site-5d8f" create Pod "site-5d8f-x" failed: pods "site-5d8f-x" is forbidden: exceeded quota: hatchyard, requested: pods=1, used: pods=2, limited: pods=2`
+	if !waitsForRoom(held) {
+		t.Error("a quota refusal does not read as waiting for room")
+	}
+	for _, m := range []string{"", "updated replicas are still becoming available", "Rollout is paused"} {
+		if waitsForRoom(m) {
+			t.Errorf("waitsForRoom(%q) = true", m)
+		}
+	}
+	if got := blueGreen("Progressing"); got != "switching" {
+		t.Errorf("blueGreen(Progressing) = %q, want switching", got)
+	}
+	if releaseOf(snapDeploy{BlueGreen: "new version live"}) != nil {
+		t.Error("a live new version has a New version line")
 	}
 }

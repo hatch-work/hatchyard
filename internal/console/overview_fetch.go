@@ -119,7 +119,11 @@ type snapDeploy struct {
 	Health    string `json:"health,omitempty"`
 	Sync      string `json:"sync,omitempty"`
 	BlueGreen string `json:"blue_green,omitempty"`
-	URL       string `json:"url,omitempty"`
+	// WaitsForRoom: the new version of a blue/green release is held
+	// because the app's limit has no room for it until the previous
+	// version stops. Only this flag is kept, never the message itself.
+	WaitsForRoom bool   `json:"waits_for_room,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 type snapApp struct {
@@ -718,7 +722,8 @@ func readDeploys(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) 
 		Resources []struct {
 			Kind   string `json:"kind"`
 			Health *struct {
-				Status string `json:"status"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
 			} `json:"health"`
 		} `json:"resources"`
 	}
@@ -752,6 +757,7 @@ func readDeploys(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) 
 				for _, r := range st.Resources {
 					if r.Kind == "Rollout" && r.Health != nil {
 						d.BlueGreen = blueGreen(r.Health.Status)
+						d.WaitsForRoom = d.BlueGreen != "new version live" && waitsForRoom(r.Health.Message)
 					}
 				}
 			}
@@ -774,4 +780,10 @@ func blueGreen(health string) string {
 		return "switch failed"
 	}
 	return "unknown"
+}
+
+// waitsForRoom says a Rollout's health message tells of a new version
+// refused for want of room in the app's limit ("exceeded quota").
+func waitsForRoom(message string) bool {
+	return strings.Contains(strings.ToLower(message), "exceeded quota")
 }

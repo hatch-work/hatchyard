@@ -34,6 +34,7 @@ a member types into are outside them. */}}
       {{if $v.CanStop}}<a class="btn btn-danger-ghost btn-sm" href="{{$ap}}?confirm=stop">Stop {{.Name}}</a>{{end}}
     </div>{{end}}{{end}}
     {{with $v.LastBuild}}<p class="build"><span>Last build</span><span class="st st-{{if eq .Outcome "Passed"}}run{{else if eq .Outcome "Building now"}}setup{{else}}input{{end}}"><span class="dot" aria-hidden="true"></span>{{.Outcome}}</span>{{with .Commit}}<code>{{.}}</code>{{end}}<span>{{with .When}}{{.}} · {{end}}from {{.Repo}}</span><a class="lnk" href="{{.Href}}">See all builds</a></p>{{end}}
+    {{with $v.Release}}<p class="build"><span>New version</span><span class="st st-setup"><span class="dot" aria-hidden="true"></span>{{.Word}}</span>{{with .Line}}<span>{{.}}</span>{{end}}</p>{{end}}
     {{if .OpState}}<p class="hint">For site admins: the workspace says {{.OpState}}{{with .OpMessage}}: {{.}}{{end}}</p>{{end}}
     {{if .NotInCatalog}}<p class="callout">This app is no longer in the catalog. It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again.</p>{{end}}
     {{if .NeedsCred}}<p class="callout callout-warn">This app needs a credential for {{range $i, $n := .NeedsCred}}{{if $i}}, {{end}}{{$n}}{{end}}: its owner took it back or it was deleted. It keeps the old value only until it restarts. Pick another under Update credentials.</p>{{end}}

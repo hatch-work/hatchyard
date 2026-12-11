@@ -69,6 +69,9 @@ type appView struct {
 	// LastBuild is the newest build of the repository the app is built
 	// from, on a workspace that builds code; nil hides it.
 	LastBuild *buildLine
+	// Release is a new version on its way for an app built from code,
+	// from the cached overview read; nil hides it.
+	Release *releaseLine
 	// Works is each linked app, from recorded wires with words only.
 	// Suggest is one partner app to add when there are none.
 	Works     []worksRow
@@ -128,6 +131,28 @@ type appToolRow struct {
 // buildLine is the head's Last build: Outcome is "Passed", "Stopped by a
 // check" or "Building now".
 type buildLine struct{ Outcome, Commit, When, Repo, Href string }
+
+// releaseLine is the head's New version while a blue/green release is on
+// its way: Word is always a customer state ("Setting up"), Line says why
+// it waits when we know, in plain words.
+type releaseLine struct{ Word, Line string }
+
+// lineWaitsForRoom is the New version line while the new version waits
+// for the previous one to stop.
+const lineWaitsForRoom = "The new version is waiting for room in this app's limit; it starts when the previous version stops."
+
+// releaseOf is the New version line for deploy d: Setting up while its
+// blue/green switch is on its way or held for room, with the reason when
+// it is held; nil otherwise. It never carries Kubernetes words or counts.
+func releaseOf(d snapDeploy) *releaseLine {
+	switch {
+	case d.WaitsForRoom:
+		return &releaseLine{Word: shownLabel(shownSettingUp), Line: lineWaitsForRoom}
+	case d.BlueGreen == "switching":
+		return &releaseLine{Word: shownLabel(shownSettingUp)}
+	}
+	return nil
+}
 
 // backupBox is Backups: "Last backed up <ago>" or "Not backed up yet",
 // and the last 7 nights.
@@ -431,6 +456,31 @@ func (s *Server) lastBuildLine(in *Install, a gateway.App, now time.Time) *build
 	return l
 }
 
+// releaseLineOf is the head's New version for app a, from the cached
+// overview read's deploy of the repository a is built from; nil when a is
+// not built from Git or no new version is on its way.
+func (s *Server) releaseLineOf(in *Install, a gateway.App) *releaseLine {
+	rec, ok := s.recipes[a.Recipe]
+	if !ok || rec.Source.Build == nil {
+		return nil
+	}
+	repo := repoOf(rec.Source.Build.Git)
+	c, err := s.store.OverviewCache(in.ID)
+	if err != nil || repo == "" {
+		return nil
+	}
+	sn := decodeSnap(c.Body)
+	if sn == nil {
+		return nil
+	}
+	for _, d := range sn.Deploys {
+		if d.Name == argoName(repo) {
+			return releaseOf(d)
+		}
+	}
+	return nil
+}
+
 // appFactsOf is Facts for app a: who added it (the console's record),
 // how, the software and its docs.
 func (s *Server) appFactsOf(r *http.Request, in *Install, a gateway.App, rec *recipes.Recipe, title string) appFacts {
@@ -543,6 +593,7 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	}
 	if s.workspaceBuildsCode(in.TeamID, in) {
 		v.LastBuild = s.lastBuildLine(in, a, now)
+		v.Release = s.releaseLineOf(in, a)
 	}
 	if apps != nil {
 		v.WorksRead = true
