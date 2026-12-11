@@ -734,58 +734,139 @@ func (s *Server) appDomains(w http.ResponseWriter, r *http.Request, in *Install)
 // change (for the limits, and a removal's state), and when the app is on
 // the server, deploys it again so its Ingresses follow.
 func (s *Server) setDomains(ctx context.Context, w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, hosts []string, host, change, done string) {
-	st := stateOf(r)
-	updated, err := c.SetAppExtraHosts(ctx, a.ID, hosts)
-	if err != nil {
-		status, msg, ok := appStoppedProblem(err, a.Name)
-		if !ok {
-			status, msg = s.appGatewayProblem(r, in, err)
-		}
-		s.renderDomains(w, r, in, c, a, status, msg+" Nothing was changed.", "", nil, "")
-		return
-	}
-	if updated.ID == a.ID {
-		a = updated
-	} else {
-		a.ExtraHosts = hosts
-	}
-	if err := s.store.RecordDomainChange(in.InstallID, host, change, s.now()); err != nil {
-		panic(err)
-	}
-	if change == "remove" {
-		// Adding it back means proving it again.
-		if err := s.store.ForgetDomainVerified(st.member.TeamID, host); err != nil {
-			panic(err)
-		}
-	}
-	s.audit(st.account.ID, "domain_"+change, "stack "+in.InstallID+" app "+a.ID+" host "+host)
-	if installAction(a) == "add" {
+	ch := s.domainChangeOf(r, in, c, a)
+	ch.Hosts, ch.Host, ch.Change = hosts, host, change
+	a, queued, err := s.applyDomainChange(ctx, ch)
+	if err == nil && installAction(a) == "add" {
 		s.renderDomains(w, r, in, c, a, http.StatusOK, "", done+" It is used when the app is installed.", nil, "")
 		return
 	}
-	s.redeploy(ctx, w, r, in, c, a, done)
+	s.renderDomainDeploy(w, r, in, c, a, queued, err, done)
 }
 
 // redeploy sends the app's values and queues an upgrade, so its Ingresses
 // follow its domains.
 func (s *Server) redeploy(ctx context.Context, w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, done string) {
+	queued, err := s.redeployFor(ctx, s.domainChangeOf(r, in, c, a), a)
+	s.renderDomainDeploy(w, r, in, c, a, queued, err, done)
+}
+
+// domainChangeOf is a change to app a by the person of the request; the
+// caller fills in the hosts.
+func (s *Server) domainChangeOf(r *http.Request, in *Install, c *client.Client, a gateway.App) domainChange {
 	st := stateOf(r)
-	if status, msg := s.pushCurrent(ctx, r, in, c, a); status != 0 {
-		s.renderDomains(w, r, in, c, a, status, "The domains are saved, but the app was not deployed again: "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
-		return
-	}
-	if _, err := c.QueueInstall(ctx, appInput("upgrade", a.ID, false, st.account.Email)); err != nil {
-		if appStoppedSaved(err) {
-			// Stopped: the gateway keeps the deploy for when it starts.
-			s.renderDomains(w, r, in, c, a, http.StatusOK, "", appStoppedSavedText(a.Name), nil, "")
-			return
+	return domainChange{TeamID: st.member.TeamID, AccountID: st.account.ID, Email: st.account.Email, In: in, C: c, App: a}
+}
+
+// renderDomainDeploy draws the domains page after applyDomainChange or
+// redeployFor.
+func (s *Server) renderDomainDeploy(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, queued bool, err error, done string) {
+	var step *domainStepError
+	switch {
+	case errors.As(err, &step) && step.Step == "save":
+		status, msg, ok := appStoppedProblem(step.Err, a.Name)
+		if !ok {
+			status, msg = s.appGatewayProblem(r, in, step.Err)
 		}
-		_, msg := s.appGatewayProblem(r, in, err)
+		s.renderDomains(w, r, in, c, a, status, msg+" Nothing was changed.", "", nil, "")
+	case errors.As(err, &step) && step.Step == "push":
+		status, msg := s.pushCurrentProblem(r, in, a, step.Done, step.Missing, step.Err)
+		s.renderDomains(w, r, in, c, a, status, "The domains are saved, but the app was not deployed again: "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
+	case errors.As(err, &step):
+		_, msg := s.appGatewayProblem(r, in, step.Err)
 		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, "The domains are saved, but the deploy was not queued. "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
-		return
+	case err != nil:
+		panic(err)
+	case !queued:
+		// Stopped: the gateway keeps the deploy for when it starts.
+		s.renderDomains(w, r, in, c, a, http.StatusOK, "", appStoppedSavedText(a.Name), nil, "")
+	default:
+		s.renderDomains(w, r, in, c, a, http.StatusOK, "", done+" The app is deployed again to follow; a new name's certificate follows within a few minutes.", nil, "")
 	}
-	s.audit(st.account.ID, "app_request_queued", "stack "+in.InstallID+" app "+a.ID+" upgrade")
-	s.renderDomains(w, r, in, c, a, http.StatusOK, "", done+" The app is deployed again to follow; a new name's certificate follows within a few minutes.", nil, "")
+}
+
+// domainChange is a change to an app's domains of its own, by a person
+// of a team, with or without a page request.
+type domainChange struct {
+	TeamID, AccountID int64
+	Email             string
+	In                *Install
+	C                 *client.Client
+	App               gateway.App
+	// Hosts is the app's new list; Host the one added or removed, and
+	// Change "add" or "remove".
+	Hosts        []string
+	Host, Change string
+}
+
+// domainStepError is a domain change that stopped at a step: "save"
+// (nothing changed), "push" or "queue" (the hosts are saved, the app was
+// not deployed again). Missing and Done are the push's, as pushCurrentFor
+// returns them.
+type domainStepError struct {
+	Step          string
+	Err           error
+	Missing, Done []string
+}
+
+func (e *domainStepError) Error() string {
+	if e.Err == nil {
+		return "domain change " + e.Step + ": nothing usable for " + strings.Join(e.Missing, ", ")
+	}
+	return "domain change " + e.Step + ": " + e.Err.Error()
+}
+
+func (e *domainStepError) Unwrap() error { return e.Err }
+
+// applyDomainChange stores the app's domains of its own on the stack,
+// notes the change (for the limits, and a removal's state), and when the
+// app is on the server, deploys it again so its Ingresses follow. It
+// returns the app as the stack now has it, and whether a deploy was
+// queued: a stopped app's deploy is kept by the gateway for when it
+// starts, and an app not yet installed takes its hosts when it is.
+func (s *Server) applyDomainChange(ctx context.Context, ch domainChange) (gateway.App, bool, error) {
+	a := ch.App
+	updated, err := ch.C.SetAppExtraHosts(ctx, a.ID, ch.Hosts)
+	if err != nil {
+		return a, false, &domainStepError{Step: "save", Err: err}
+	}
+	if updated.ID == a.ID {
+		a = updated
+	} else {
+		a.ExtraHosts = ch.Hosts
+	}
+	if err := s.store.RecordDomainChange(ch.In.InstallID, ch.Host, ch.Change, s.now()); err != nil {
+		panic(err)
+	}
+	if ch.Change == "remove" {
+		// Adding it back means proving it again.
+		if err := s.store.ForgetDomainVerified(ch.TeamID, ch.Host); err != nil {
+			panic(err)
+		}
+	}
+	s.audit(ch.AccountID, "domain_"+ch.Change, "stack "+ch.In.InstallID+" app "+a.ID+" host "+ch.Host)
+	if installAction(a) == "add" {
+		return a, false, nil
+	}
+	queued, err := s.redeployFor(ctx, ch, a)
+	return a, queued, err
+}
+
+// redeployFor sends app a's values and queues an upgrade, so its
+// Ingresses follow its domains. A stopped app is not queued (false) and
+// not an error: the gateway keeps the deploy for when it starts.
+func (s *Server) redeployFor(ctx context.Context, ch domainChange, a gateway.App) (bool, error) {
+	if done, missing, err := s.pushCurrentFor(ctx, ch.TeamID, ch.In, ch.C, a); err != nil || len(missing) > 0 {
+		return false, &domainStepError{Step: "push", Err: err, Missing: missing, Done: done}
+	}
+	if _, err := ch.C.QueueInstall(ctx, appInput("upgrade", a.ID, false, ch.Email)); err != nil {
+		if appStoppedSaved(err) {
+			return false, nil
+		}
+		return false, &domainStepError{Step: "queue", Err: err}
+	}
+	s.audit(ch.AccountID, "app_request_queued", "stack "+ch.In.InstallID+" app "+a.ID+" upgrade")
+	return true, nil
 }
 
 // --- the stack's base domain ---

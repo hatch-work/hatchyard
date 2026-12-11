@@ -581,12 +581,30 @@ func (s *Server) appRequest(w http.ResponseWriter, r *http.Request, in *Install)
 // uses, before a deploy. On failure it returns a status and a sentence
 // that says what the stack already took; nothing was queued.
 func (s *Server) pushCurrent(ctx context.Context, r *http.Request, in *Install, c *client.Client, a gateway.App) (int, string) {
-	st := stateOf(r)
+	done, missing, err := s.pushCurrentFor(ctx, stateOf(r).member.TeamID, in, c, a)
+	return s.pushCurrentProblem(r, in, a, done, missing, err)
+}
+
+// errRecipeGone is pushCurrentFor's answer for an app whose recipe is no
+// longer in the catalog.
+var errRecipeGone = errors.New("the app's recipe is not in the catalog")
+
+// errPlan is a plan that could not be made: nothing was sent.
+type errPlan struct{ err error }
+
+func (e errPlan) Error() string { return e.err.Error() }
+func (e errPlan) Unwrap() error { return e.err }
+
+// pushCurrentFor is pushCurrent without the request. It returns the names
+// the stack took before an error, and the required needs that have
+// nothing (then nothing was sent). It fails when err is set or missing is
+// not empty.
+func (s *Server) pushCurrentFor(ctx context.Context, teamID int64, in *Install, c *client.Client, a gateway.App) (done, missing []string, err error) {
 	rec, ok := s.recipes[a.Recipe]
 	if !ok {
-		return http.StatusConflict, shorten(a.Name) + " is no longer in the catalog (recipe " + shorten(a.Recipe) + "). It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again. Nothing was queued."
+		return nil, nil, errRecipeGone
 	}
-	rows, err := s.store.AppCreds(st.member.TeamID, in.InstallID, a.ID)
+	rows, err := s.store.AppCreds(teamID, in.InstallID, a.ID)
 	if err != nil {
 		panic(err)
 	}
@@ -594,13 +612,32 @@ func (s *Server) pushCurrent(ctx context.Context, r *http.Request, in *Install, 
 	for _, cr := range rows {
 		chosen[cr.Need] = cr.CredentialID
 	}
-	plan, missing, err := s.planPush(ctx, st.member.TeamID, appRef(in.InstallID, a.ID), rec, a, chosen, nil)
+	plan, missing, err := s.planPush(ctx, teamID, appRef(in.InstallID, a.ID), rec, a, chosen, nil)
 	if err != nil || len(missing) > 0 {
 		plan.wipe()
-		status, msg := s.pushProblem(r, in, err, missing)
-		return status, msg + " Nothing was sent or queued."
+		if err != nil {
+			err = errPlan{err}
+		}
+		return nil, missing, err
 	}
-	if done, err := execPush(ctx, c, a.ID, &plan); err != nil {
+	done, err = execPush(ctx, c, a.ID, &plan)
+	if err != nil {
+		return done, nil, err
+	}
+	return nil, nil, nil
+}
+
+// pushCurrentProblem is pushCurrent's status and sentence for what
+// pushCurrentFor returned: 0 and "" when it went through.
+func (s *Server) pushCurrentProblem(r *http.Request, in *Install, a gateway.App, done, missing []string, err error) (int, string) {
+	var plan errPlan
+	switch {
+	case errors.Is(err, errRecipeGone):
+		return http.StatusConflict, shorten(a.Name) + " is no longer in the catalog (recipe " + shorten(a.Recipe) + "). It keeps running; you can remove it or keep it, but it cannot be upgraded or installed again. Nothing was queued."
+	case errors.As(err, &plan) || len(missing) > 0:
+		status, msg := s.pushProblem(r, in, plan.err, missing)
+		return status, msg + " Nothing was sent or queued."
+	case err != nil:
 		status, msg := s.appGatewayProblem(r, in, err)
 		return status, msg + " " + pushedSoFar(done) + "Nothing was queued."
 	}
