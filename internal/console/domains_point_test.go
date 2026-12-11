@@ -669,3 +669,58 @@ func TestMoveShowsNoRegistrarWords(t *testing.T) {
 		t.Error("the registrar's words were not logged")
 	}
 }
+
+// appLists counts the apps lists the fake gateway answered or refused.
+func (p *pointEnv) appLists() int {
+	p.gw.mu.Lock()
+	defer p.gw.mu.Unlock()
+	n := 0
+	for _, path := range p.gw.paths {
+		if path == "/api/apps" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSweepClearsDomainOfAppRemovedElsewhere(t *testing.T) {
+	p := newPointEnv(t)
+	p.payFor(p.appValue(shopSiteApp))
+	// A second pointed domain on the same workspace, at blog.
+	_, team := p.adminTeam()
+	p.bought(team, "acme.net")
+	if err := p.store.SetBoughtTarget(team, "acme.net", p.installID, blogApp); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.MarkBoughtPointed("acme.net", p.installID, blogApp, p.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// site is removed through MCP or the command line: the console is
+	// not told.
+	p.gw.mu.Lock()
+	p.gw.apps = slices.DeleteFunc(p.gw.apps, func(a gateway.App) bool { return a.ID == shopSiteApp })
+	p.gw.mu.Unlock()
+
+	// The workspace not answering clears nothing.
+	p.gw.mu.Lock()
+	p.gw.down = http.StatusServiceUnavailable
+	p.gw.mu.Unlock()
+	p.sweep()
+	if d := p.boughtNow(); d.AppID != shopSiteApp || d.PointedAt == nil {
+		t.Fatalf("cleared on a failed apps list: %+v", d)
+	}
+
+	p.gw.mu.Lock()
+	p.gw.down = 0
+	p.gw.mu.Unlock()
+	before := p.appLists()
+	p.sweep()
+	if n := p.appLists() - before; n != 1 {
+		t.Errorf("%d apps lists for one workspace in one sweep, want 1", n)
+	}
+	p.wantNeedsInput()
+	// blog is still there: its domain keeps pointing at it.
+	if d, err := p.store.BoughtDomain(team, "acme.net"); err != nil || d.AppID != blogApp || d.PointedAt == nil {
+		t.Fatalf("acme.net %+v, %v", d, err)
+	}
+}

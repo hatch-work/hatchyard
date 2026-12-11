@@ -231,6 +231,63 @@ func (s *Server) sweepGoneTargets(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// domainRecheckBatch is the most pointed domains one sweep re-checks.
+const domainRecheckBatch = 500
+
+// sweepGoneApps is part of SweepDomains' step e: a
+// pointed domain whose app is no longer on its workspace (removed through
+// MCP, the command line or a template, which the console does not see)
+// points at no app. Each workspace is asked for its apps once a sweep, and
+// only an answer that lacks the app clears it; a workspace that does not
+// answer changes nothing until the next sweep.
+func (s *Server) sweepGoneApps(ctx context.Context, now time.Time) error {
+	ds, err := s.store.PointedBought(domainRecheckBatch)
+	if err != nil {
+		return err
+	}
+	type stack struct {
+		team int64
+		id   string
+	}
+	byStack := map[stack][]boughtDomain{}
+	var order []stack
+	for _, d := range ds {
+		k := stack{d.TeamID, d.StackID}
+		if _, ok := byStack[k]; !ok {
+			order = append(order, k)
+		}
+		byStack[k] = append(byStack[k], d)
+	}
+	for _, k := range order {
+		if ctx.Err() != nil {
+			return nil
+		}
+		in, err := s.store.Install(k.team, k.id)
+		if err != nil {
+			// A gone workspace is sweepGoneTargets' to clear.
+			continue
+		}
+		c, ok := s.installClient(&in)
+		if !ok {
+			continue
+		}
+		lctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+		apps, err := c.ListApps(lctx)
+		cancel()
+		if err != nil {
+			s.log.WarnContext(ctx, "domains: a workspace did not list its apps; its bought domains are checked again next sweep", "install_id", in.ID, "err", errText(err))
+			continue
+		}
+		for _, d := range byStack[k] {
+			if slices.ContainsFunc(apps, func(a gateway.App) bool { return a.ID == d.AppID && !appGone(a.State) }) {
+				continue
+			}
+			s.releaseBoughtTargets(ctx, d.TeamID, d.StackID, d.AppID)
+		}
+	}
+	return nil
+}
+
 // pointAtNoApp makes the bought domain d point at no app, because why.
 func (s *Server) pointAtNoApp(ctx context.Context, d boughtDomain, why string) error {
 	if err := s.store.SetBoughtTarget(d.TeamID, d.Name, "", ""); err != nil && !errors.Is(err, ErrNotFound) {

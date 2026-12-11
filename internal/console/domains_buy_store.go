@@ -420,6 +420,13 @@ func (s *Store) BoughtWithGoneInstall(limit int) ([]boughtDomain, error) {
 		ORDER BY name LIMIT ?`, limit)
 }
 
+// PointedBought is up to limit bought domains pointed at an app, by team,
+// install row and name.
+func (s *Store) PointedBought(limit int) ([]boughtDomain, error) {
+	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE app_id IS NOT NULL AND pointed_at IS NOT NULL
+		ORDER BY team_id, stack_id, name LIMIT ?`, limit)
+}
+
 // MarkBoughtPointed records that name's records and app change are done
 // for app appID of install row stackID. ErrNotFound when the domain points
 // elsewhere by now.
