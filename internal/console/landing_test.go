@@ -360,3 +360,39 @@ func TestHomepageListsTheShippedTemplates(t *testing.T) {
 		t.Error("the website template is not linked by its title")
 	}
 }
+
+// The redesign's words: pricing comes from the billing catalogue, and the
+// page uses the customer words only.
+func TestHomepagePricingAndWords(t *testing.T) {
+	e := newEnv(t, "admin@example.test")
+	body := e.browser("192.0.2.78").do("GET", "/", nil).Body.String()
+	pricing := sectionOf(t, body, "pricing")
+	for _, want := range []string{"Standard", "$19", "$190", "Plus", "$49", "$490", "Enterprise", "Talk to us", "Paid up front"} {
+		if !strings.Contains(pricing, want) {
+			t.Errorf("the pricing section lacks %q", want)
+		}
+	}
+	for _, p := range billingPlans {
+		for _, line := range p.Lines {
+			if !strings.Contains(pricing, line) {
+				t.Errorf("the pricing section lacks %s's line %q", p.Name, line)
+			}
+		}
+	}
+	// Sizes, CPU and memory are only ever named for Enterprise, never as numbers.
+	if regexp.MustCompile(`(?i)\d+\s*(gb|mb|vcpu)\b`).MatchString(body) {
+		t.Error("the homepage shows a size")
+	}
+	lower := strings.ToLower(body)
+	for _, bad := range []string{"droplet", "bundle", "sleeping", "digitalocean"} {
+		if strings.Contains(lower, bad) {
+			t.Errorf("the homepage says %q", bad)
+		}
+	}
+	if regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`).MatchString(body) {
+		t.Error("the homepage shows an IP address")
+	}
+	if !strings.Contains(body, `href="#pricing"`) && !strings.Contains(body, `href="/#pricing"`) {
+		t.Error("the navigation does not link to pricing")
+	}
+}
