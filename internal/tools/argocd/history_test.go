@@ -39,6 +39,7 @@ func (f *historyArgo) handler() http.Handler {
 				spec["syncPolicy"] = map[string]any{"automated": map[string]any{"selfHeal": true}}
 			}
 			json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"annotations": f.notes}, "spec": spec, "status": map[string]any{"history": []map[string]any{
+				{"id": 0, "revision": "000", "deployedAt": "2026-11-30T10:00:00Z"},
 				{"id": 1, "revision": "aaa", "deployedAt": "2026-12-01T10:00:00Z"},
 				{"id": 2, "revision": "bbb", "deployedAt": "2026-12-02T10:00:00Z"},
 				{"id": 3, "revision": "ccc", "deployedAt": "2026-12-03T10:00:00Z"},
@@ -106,7 +107,7 @@ func TestAppHistoryListsNewestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := m["history"].([]any)
-	if len(h) != 4 || h[0].(map[string]any)["id"] != float64(4) || h[3].(map[string]any)["revision"] != "aaa" || m["auto_sync"] != true {
+	if len(h) != 5 || h[0].(map[string]any)["id"] != float64(4) || h[4].(map[string]any)["id"] != float64(0) || m["auto_sync"] != true {
 		t.Fatalf("history = %v", m)
 	}
 	if _, err := invoke(t, srv, "app_history", `{"name":"nope"}`); err == nil || !strings.Contains(err.Error(), "no application") {
@@ -162,9 +163,14 @@ func TestAppRollbackRefusesAnUnknownIDBeforeChangingAnything(t *testing.T) {
 	f := &historyArgo{automated: true}
 	srv := httptest.NewServer(f.handler())
 	defer srv.Close()
-	for _, args := range []string{`{"name":"site","id":9}`, `{"name":"site"}`, `{"name":"Bad Name","id":1}`} {
+	for _, args := range []string{`{"name":"site","id":9}`, `{"name":"site"}`, `{"name":"site","id":-1}`, `{"name":"Bad Name","id":1}`} {
 		if _, err := invoke(t, srv, "app_rollback", args); err == nil {
 			t.Fatalf("accepted %s", args)
+		}
+	}
+	for _, args := range []string{`{"name":"site"}`, `{"name":"site","id":-1}`} {
+		if _, err := invoke(t, srv, "app_rollback", args); err == nil || !strings.Contains(err.Error(), "id must be a deployment id from argocd.app_history") {
+			t.Fatalf("%s: %v", args, err)
 		}
 	}
 	if !f.automated {
@@ -263,5 +269,24 @@ func TestAppRollbackKeepsTheDeployedCommitTrue(t *testing.T) {
 	m, err := invoke(t, srv2, "app_rollback", `{"name":"site","id":4}`)
 	if err != nil || f.rolledTo != 4 || !strings.Contains(fmt.Sprint(m["warning"]), "no longer runs") {
 		t.Fatalf("err=%v result=%v", err, m)
+	}
+}
+
+// ArgoCD's first deployment has id 0, and a rollback to it is allowed.
+func TestAppRollbackToTheFirstDeployment(t *testing.T) {
+	f := &historyArgo{}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	m, err := invoke(t, srv, "app_rollback", `{"name":"site","id":0}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["rolled_back_to"] != float64(0) || m["revision"] != "000" {
+		t.Fatalf("answer: %v", m)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rolledTo != 0 || !strings.Contains(strings.Join(f.calls, "\n"), `/rollback {"id":0`) {
+		t.Fatalf("calls: %v", f.calls)
 	}
 }

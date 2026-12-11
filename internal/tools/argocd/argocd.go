@@ -177,10 +177,11 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret 
 		case "app_history":
 			return c.history(ctx, a.Name)
 		case "app_rollback":
-			if a.ID <= 0 {
+			// ArgoCD numbers deployments from 0: the first one is id 0.
+			if a.ID == nil || *a.ID < 0 {
 				return nil, fmt.Errorf("id must be a deployment id from argocd.app_history")
 			}
-			return c.rollback(ctx, a.Name, a.ID)
+			return c.rollback(ctx, a.Name, *a.ID)
 		default:
 			if a.Enabled == nil {
 				return nil, fmt.Errorf("enabled must be true or false")
@@ -225,9 +226,11 @@ func decodeArgs(raw json.RawMessage, into any) error {
 }
 
 type appArgs struct {
-	Name    string `json:"name"`
-	ID      int    `json:"id"`
-	Enabled *bool  `json:"enabled"`
+	Name string `json:"name"`
+	// ID is a pointer so a missing id is told apart from id 0, ArgoCD's
+	// first deployment.
+	ID      *int  `json:"id"`
+	Enabled *bool `json:"enabled"`
 }
 
 type deleteArgs struct {
