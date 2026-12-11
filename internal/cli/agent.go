@@ -170,10 +170,20 @@ func runAgent(args []string, io IO) int {
 	return 0
 }
 
-// restart replaces the agent with the new hatchyard an upgrade request
-// installed, run with the same arguments. When it cannot, the agent exits
-// with an error, and systemd (Restart=always) starts the new program.
+// restart starts the new hatchyard an upgrade request installed. Under
+// systemd the agent exits with an error and systemd (Restart=always)
+// starts the new program fresh, under the unit the upgrade may have
+// rewritten: a process that replaces itself would keep the old unit's
+// sandbox. An agent run by hand replaces itself with the new program, run
+// with the same arguments; when it cannot, it exits with an error.
 func (a *agent) restart(io IO, args []string, stop, shutdown func()) int {
+	if agentUpgradeDeps.underSystemd() {
+		a.logf(context.Background(), slog.LevelInfo, "stopping, so systemd starts the new hatchyard at %s", a.restartInto)
+		stop()
+		shutdown()
+		fmt.Fprintf(io.Stderr, "hatchyard agent: stopping, so systemd starts the new hatchyard at %s.\n", a.restartInto)
+		return 1
+	}
 	a.logf(context.Background(), slog.LevelInfo, "restarting into the new hatchyard at %s", a.restartInto)
 	stop()
 	shutdown()

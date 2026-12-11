@@ -70,12 +70,13 @@ var agentRestartDeps = struct {
 }
 
 // restartAgentAfterUpgrade restarts the installer agent service when it
-// runs and its program file was replaced since it started. The agent takes
-// the installer lock for every install it runs, so the restart waits until
-// the lock is free (up to agentRestartWait) and happens while holding it:
-// an install is never cut in half. Nothing here fails the upgrade; when the
-// agent cannot be restarted, it says what to run instead.
-func restartAgentAfterUpgrade(io IO, dir string, log func(string)) {
+// runs and its program file was replaced since it started, or its unit was
+// rewritten (unitChanged: refreshAgentUnit). The agent takes the installer
+// lock for every install it runs, so the restart waits until the lock is
+// free (up to agentRestartWait) and happens while holding it: an install is
+// never cut in half. Nothing here fails the upgrade; when the agent cannot
+// be restarted, it says what to run instead.
+func restartAgentAfterUpgrade(io IO, dir string, log func(string), unitChanged bool) {
 	d := agentRestartDeps
 	later := "sudo systemctl restart " + agentUnitName
 	st, err := d.service.Status()
@@ -96,7 +97,13 @@ func restartAgentAfterUpgrade(io IO, dir string, log func(string)) {
 		// An upgrade request: the agent waits for this run, reports it,
 		// then restarts itself. Restarting it from here would stop this
 		// run with it.
-		fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.\n", Version)
+		// When its unit was rewritten, the agent exits instead (under
+		// systemd it always does), so systemd starts it with the new unit.
+		settings := ""
+		if unitChanged {
+			settings = " The new service settings take effect at that restart."
+		}
+		fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.%s\n", Version, settings)
 		return
 	}
 	stale, err := d.service.Stale(st.PID)
@@ -104,7 +111,7 @@ func restartAgentAfterUpgrade(io IO, dir string, log func(string)) {
 		fmt.Fprintf(io.Stdout, "Could not check which program the installer agent runs: %s To be sure it runs %s, run: %s\n", sentence(err), Version, later)
 		return
 	}
-	if !stale {
+	if !stale && !unitChanged {
 		fmt.Fprintln(io.Stdout, "The installer agent already runs this program; it was not restarted.")
 		return
 	}
@@ -134,6 +141,10 @@ func restartAgentAfterUpgrade(io IO, dir string, log func(string)) {
 	defer unlock()
 	if err := d.service.Restart(); err != nil {
 		fmt.Fprintf(io.Stdout, "Could not restart the installer agent: %s It still runs the old program; run: %s\n", sentence(err), later)
+		return
+	}
+	if !stale {
+		fmt.Fprintln(io.Stdout, "Restarted the installer agent so it runs with its new service settings.")
 		return
 	}
 	fmt.Fprintf(io.Stdout, "Restarted the installer agent so it runs %s.\n", Version)

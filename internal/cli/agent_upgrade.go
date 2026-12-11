@@ -68,6 +68,9 @@ var agentUpgradeDeps = struct {
 	// with args (args[0] is the program's name). It returns only when it
 	// could not.
 	reexec func(path string, args, env []string) error
+	// underSystemd says the agent runs as a systemd service: systemd sets
+	// INVOCATION_ID for each run of a unit.
+	underSystemd func() bool
 }{
 	baseURL: releaseDownloadBase,
 	client:  &http.Client{Timeout: releaseDownloadTimeout},
@@ -79,7 +82,8 @@ var agentUpgradeDeps = struct {
 		cmd.WaitDelay = 10 * time.Second
 		return cmd.Run()
 	},
-	reexec: reexecProgram,
+	reexec:       reexecProgram,
+	underSystemd: func() bool { return os.Getenv("INVOCATION_ID") != "" },
 }
 
 // upgradeVersionOf is the version an upgrade request asks for.

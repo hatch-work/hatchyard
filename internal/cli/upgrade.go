@@ -565,7 +565,8 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	// The agent takes the installer lock for each install, so let it go:
 	// the restart takes it again, waiting for an install the agent started.
 	unlock()
-	restartAgentAfterUpgrade(io, env.dir, log)
+	unitChanged := refreshAgentUnit(io)
+	restartAgentAfterUpgrade(io, env.dir, log, unitChanged)
 	return 0
 }
 

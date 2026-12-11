@@ -58,7 +58,7 @@ func agentRestartCase(t *testing.T, svc *fakeAgentService, busyTries int) (out, 
 		return func() { held = false }, nil
 	}
 	var stdout, stderr bytes.Buffer
-	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stderr}, t.TempDir(), func(s string) { logs += s + "\n" })
+	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stderr}, t.TempDir(), func(s string) { logs += s + "\n" }, false)
 	if held {
 		t.Fatal("the installer lock was left held")
 	}
@@ -159,7 +159,7 @@ func TestAgentRestartLockError(t *testing.T) {
 	agentRestartDeps.service = svc
 	agentRestartDeps.tryLock = func(string) (func(), error) { return nil, errors.New("could not open hatchyard.lock") }
 	var stdout bytes.Buffer
-	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stdout}, t.TempDir(), func(string) {})
+	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stdout}, t.TempDir(), func(string) {}, false)
 	if svc.restarts != 0 || !strings.Contains(stdout.String(), "was not restarted: could not open hatchyard.lock.") {
 		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
 	}
@@ -197,4 +197,19 @@ func TestUpgradeGatewayRestartsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
+}
+
+// A rewritten unit restarts an agent that already runs this program, so
+// it runs under the new unit.
+func TestAgentRestartWhenOnlyTheUnitChanged(t *testing.T) {
+	svc := &fakeAgentService{state: runningAgent(), stale: false}
+	saved := agentRestartDeps
+	t.Cleanup(func() { agentRestartDeps = saved })
+	agentRestartDeps.service = svc
+	agentRestartDeps.tryLock = func(string) (func(), error) { return func() {}, nil }
+	var stdout bytes.Buffer
+	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stdout}, t.TempDir(), func(string) {}, true)
+	if svc.restarts != 1 || stdout.String() != "Restarted the installer agent so it runs with its new service settings.\n" {
+		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
+	}
 }

@@ -504,7 +504,10 @@ The installer agent then does what you would do by hand:
    its place in one step.
 4. Runs the new program's `hatchyard upgrade`, with no settings flags: the
    saved settings (cookie zone, policy, certificates) carry over.
-5. Reports the request done, then restarts itself into the new program.
+5. Reports the request done, then starts the new program: as a service it
+   stops, and systemd starts it again with the service settings the upgrade
+   may have brought up to date; run by hand, it replaces itself with the new
+   program.
 
 When the download does not match its checksum or prints another version,
 nothing is replaced. When `hatchyard upgrade` fails, the old program is put
@@ -513,9 +516,16 @@ gateway may have been partly upgraded, so run `sudo hatchyard upgrade` on the
 server once the cause is fixed.
 
 The agent service needs to write the folder its program is in. A service set
-up by an older hatchyard can only read it, and the request fails saying so:
-run `sudo hatchyard agent install` once on the server, then send the upgrade
-again.
+up by an older hatchyard can only read it, so the request fails and says so.
+`sudo hatchyard upgrade` run by hand with this version or a later one brings
+the service settings up to date: when the agent's unit
+(`/etc/systemd/system/hatchyard-agent.service`) differs from what this
+hatchyard writes for the same program and config folder, it rewrites it,
+reloads systemd and restarts the agent, and prints
+`Updated the installer agent's service settings in ...`. A unit that was
+edited by hand is left alone, with the command to run instead
+(`sudo hatchyard agent install`). Servers upgraded with this version need no
+extra step.
 
 To upgrade a tool:
 

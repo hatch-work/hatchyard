@@ -126,6 +126,8 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 		h.finalsAtExec = h.q.finalUpdates()
 		return nil
 	}
+	// An agent run by hand, unless a test says otherwise.
+	agentUpgradeDeps.underSystemd = func() bool { return false }
 	return h
 }
 
@@ -472,8 +474,49 @@ func TestAgentRestartLeftToTheAgentThatAskedForTheUpgrade(t *testing.T) {
 		return nil, nil
 	}
 	var stdout bytes.Buffer
-	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {})
+	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {}, false)
 	if svc.restarts != 0 || stdout.String() != "The installer agent started this upgrade; it restarts itself into v0.3.12 once it has reported it.\n" {
+		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
+	}
+}
+
+// Under systemd the agent does not replace itself, which would keep the
+// old unit's sandbox: once the request is reported done, it exits with an
+// error so systemd starts the new program under the unit as it is now.
+func TestAgentUpgradeUnderSystemdExitsForAFreshStart(t *testing.T) {
+	h := newUpgradeHarness(t)
+	agentUpgradeDeps.underSystemd = func() bool { return true }
+	h.q.pending = []gateway.InstallRequest{upgradeRequest("u1", testUpgradeTo)}
+	h.q.wantFinals = 2
+	code, _, errOut := h.run(t)
+	if code != 1 || !strings.Contains(errOut, "hatchyard agent: stopping, so systemd starts the new hatchyard at "+h.exe+".") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if len(h.reexecs) != 0 {
+		t.Fatalf("replaced itself under systemd: %v", h.reexecs)
+	}
+	if finals := h.q.finalUpdates(); len(finals) != 1 || finals[0].State != "done" || h.q.nextCalls != 1 {
+		t.Fatalf("finals %+v, next calls %d", finals, h.q.nextCalls)
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.dir, agentDoneFile)); !strings.Contains(string(b), `"state": "done"`) {
+		t.Fatalf("agent-done.json %s", b)
+	}
+}
+
+// When the agent started the upgrade and its unit was rewritten, the
+// upgrade says the new settings take effect at the agent's own restart.
+func TestAgentRestartLeftToTheAgentWithNewUnit(t *testing.T) {
+	svc := &fakeAgentService{state: runningAgent(), stale: true}
+	saved := agentRestartDeps
+	t.Cleanup(func() { agentRestartDeps = saved })
+	savedVersion := Version
+	Version = "v0.3.12"
+	t.Cleanup(func() { Version = savedVersion })
+	agentRestartDeps.service = svc
+	agentRestartDeps.ppid = func() int { return 4242 }
+	var stdout bytes.Buffer
+	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {}, true)
+	if svc.restarts != 0 || stdout.String() != "The installer agent started this upgrade; it restarts itself into v0.3.12 once it has reported it. The new service settings take effect at that restart.\n" {
 		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
 	}
 }
