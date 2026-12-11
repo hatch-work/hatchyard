@@ -151,11 +151,30 @@ func (s *Store) CheckoutBySession(sessionID string) (billingCheckout, error) {
 	return scanCheckout(s.db.QueryRow(`SELECT `+checkoutCols+` FROM billing_checkouts WHERE stripe_session_id = ?`, sessionID))
 }
 
-// ExpireCheckout marks the session's checkout expired, if it is still open.
+// ExpireCheckout marks the session's checkout expired, if it is still open:
+// the session expired, or its delayed payment failed.
 func (s *Store) ExpireCheckout(sessionID string) error {
 	_, err := s.db.Exec(`UPDATE billing_checkouts SET state = ? WHERE stripe_session_id = ? AND state = ?`,
 		checkoutExpired, sessionID, checkoutOpen)
 	return err
+}
+
+// MarkCheckoutPending records that Stripe completed the open checkout id
+// but its payment is still being confirmed. A second mark keeps the first
+// time; a checkout that is no longer open is left as it is.
+func (s *Store) MarkCheckoutPending(id string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE billing_checkouts SET pending_since = ? WHERE id = ? AND state = ? AND pending_since IS NULL`,
+		ts(at), id, checkoutOpen)
+	return err
+}
+
+// CheckoutPending reports whether the team has an open checkout whose
+// payment is being confirmed (MarkCheckoutPending).
+func (s *Store) CheckoutPending(teamID int64) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM billing_checkouts WHERE team_id = ? AND state = ? AND pending_since IS NOT NULL`,
+		teamID, checkoutOpen).Scan(&n)
+	return n > 0, err
 }
 
 // errLiveSubscription is ApplyPaidCheckout's answer when the team already
@@ -350,6 +369,13 @@ func (s *Store) NoteStripeEvent(id, typ string, at time.Time) (fresh bool, err e
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// StripeEventSeen reports whether the webhook event id was handled before.
+func (s *Store) StripeEventSeen(id string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM stripe_events WHERE id = ?`, id).Scan(&n)
+	return n > 0, err
 }
 
 // ForgetStripeEvent removes an event id, so Stripe's retry is handled again

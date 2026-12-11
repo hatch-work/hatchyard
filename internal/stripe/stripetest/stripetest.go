@@ -238,6 +238,19 @@ func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
 	return json.Marshal(public(cs))
 }
 
+// SetPaymentStatus sets a session's payment_status, such as "unpaid" for a
+// completed session whose delayed payment is still on its way.
+func (s *Server) SetPaymentStatus(sessionID, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cs, ok := s.sessions[sessionID]
+	if !ok {
+		return fmt.Errorf("stripetest: no session %s", sessionID)
+	}
+	cs["payment_status"] = status
+	return nil
+}
+
 // Event describes a webhook event for SignedEvent.
 type Event struct {
 	ID                 string

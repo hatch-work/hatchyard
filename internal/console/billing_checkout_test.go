@@ -63,7 +63,7 @@ func TestCheckoutParams(t *testing.T) {
 	f := calls[0].Form
 	want := map[string]string{
 		"mode":                                 "subscription",
-		"expires_at":                           strconv.FormatInt(e.clock.Now().Add(30*time.Minute).Unix(), 10),
+		"expires_at":                           strconv.FormatInt(e.clock.Now().Add(31*time.Minute).Unix(), 10), // Stripe refuses under 30 minutes
 		"success_url":                          testPublicURL + "/billing/return?c=" + row,
 		"cancel_url":                           testPublicURL + "/billing/plans?cancelled=1",
 		"client_reference_id":                  row,
@@ -508,5 +508,70 @@ func TestWorkspacesSendsUnplacedAdminToPlans(t *testing.T) {
 	}
 	if body := plainText(e.admin().do("GET", "/", nil).Body.String()); !strings.Contains(body, lineNoPlanAdmin) {
 		t.Errorf("the admin's start page lacks the no-plan line: %s", body)
+	}
+}
+
+// I3: a completed checkout whose payment is still being confirmed shows
+// Setting up, and offers no new checkout until the payment is decided.
+func TestPaymentBeingConfirmed(t *testing.T) {
+	e := newBillingEnv(t)
+	_, team := e.adminTeam()
+	b := e.admin()
+	row, sess := e.checkout(b, "standard", intervalMonth)
+	obj := e.completed(sess)
+	if err := e.stripe.SetPaymentStatus(sess, "unpaid"); err != nil {
+		t.Fatal(err)
+	}
+	rec := b.do("GET", "/billing/return?c="+row, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(plainText(rec.Body.String()), linePaymentPending) {
+		t.Fatalf("return: %d %q %s", rec.Code, rec.Header().Get("Location"), plainText(rec.Body.String()))
+	}
+	if e.do.createdCount() != 0 {
+		t.Fatal("a server was made before the payment went through")
+	}
+	if rec := b.do("GET", "/billing/plans", nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "Continue to payment") ||
+		!strings.Contains(plainText(rec.Body.String()), linePaymentPending) {
+		t.Errorf("Choose a plan while confirming: %d", rec.Code)
+	}
+	tok := b.csrf("/account")
+	if rec := b.do("POST", "/billing/checkout", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}}); rec.Code != http.StatusConflict {
+		t.Errorf("a second checkout while confirming: %d", rec.Code)
+	}
+	if n := len(e.stripeCalls("POST", "/v1/checkout/sessions")); n != 1 {
+		t.Errorf("%d sessions made", n)
+	}
+	if rec := b.do("GET", "/workspaces", nil); rec.Code != http.StatusOK || !strings.Contains(plainText(rec.Body.String()), linePaymentPending) {
+		t.Errorf("/workspaces while confirming: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if ws, err := e.srv.teamWorkspace(team, RoleDeveloper); err != nil || ws.Status != shownLabel(shownSettingUp) || ws.Line != linePaymentPending {
+		t.Errorf("workspace %+v, %v", ws, err)
+	}
+	// The payment goes through: applied, and the server is made.
+	if rec := e.post(stripetest.Event{ID: "evt_async_ok", Type: evCheckoutAsyncPaid, Object: obj}); rec.Code != http.StatusOK {
+		t.Fatalf("async succeeded: %d", rec.Code)
+	}
+	if c, _ := e.store.Checkout(team, row); c.State != checkoutPaid || e.do.createdCount() != 1 {
+		t.Errorf("after the payment went through: %+v, %d servers", c, e.do.createdCount())
+	}
+
+	// A delayed payment that fails ends the checkout: Choose a plan again.
+	e2 := newBillingEnv(t)
+	b2 := e2.admin()
+	row2, sess2 := e2.checkout(b2, "standard", intervalMonth)
+	obj2 := e2.completed(sess2)
+	unpaid := editObject(t, obj2, func(m map[string]any) { m["payment_status"] = "unpaid" })
+	e2.post(completedEvent("evt_pending", unpaid))
+	if rec := b2.do("GET", "/billing/plans", nil); strings.Contains(rec.Body.String(), "Continue to payment") {
+		t.Error("the webhook's unpaid completion did not hold new checkouts")
+	}
+	if rec := e2.post(stripetest.Event{ID: "evt_async_fail", Type: evCheckoutAsyncFail, Object: unpaid}); rec.Code != http.StatusOK {
+		t.Fatalf("async failed: %d", rec.Code)
+	}
+	_, team2 := e2.adminTeam()
+	if c, _ := e2.store.Checkout(team2, row2); c.State != checkoutExpired {
+		t.Errorf("after a failed payment: %+v", c)
+	}
+	if rec := b2.do("GET", "/billing/plans", nil); !strings.Contains(rec.Body.String(), "Continue to payment") {
+		t.Error("Choose a plan does not come back after a failed payment")
 	}
 }

@@ -798,6 +798,13 @@ CREATE TABLE order_tokens (token_hash TEXT PRIMARY KEY,
   order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, expires_at TEXT NOT NULL);
 CREATE INDEX order_tokens_order ON order_tokens(order_id);
 `,
+	`
+-- A checkout Stripe completed whose payment is still being confirmed (a
+-- bank payment, or a return whose apply failed): pending_since is when the
+-- console first saw it. While such a checkout is open, the team is shown
+-- Setting up and is offered no new checkout.
+ALTER TABLE billing_checkouts ADD COLUMN pending_since TEXT;
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

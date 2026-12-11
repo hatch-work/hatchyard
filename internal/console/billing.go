@@ -83,10 +83,16 @@ const (
 	enterpriseLine  = "Your team is on Enterprise. Billing is arranged with us directly."
 	noRoomLine      = "We can't take new workspaces right now, so nothing was charged. Please try again later."
 	paymentsOffLine = "Payments can't be taken right now. Please try again later."
+	// pendingTitle and linePaymentPending: Stripe completed a checkout whose
+	// payment is still being confirmed.
+	pendingTitle       = "Setting up"
+	linePaymentPending = "Your payment is being confirmed. We set up your workspace as soon as it goes through; you can leave this page."
 )
 
-// checkoutExpiry is how long a Checkout Session stays open.
-const checkoutExpiry = 30 * time.Minute
+// checkoutExpiry is how long a Checkout Session stays open. Stripe refuses
+// less than 30 minutes, counted from when it receives the request, so a
+// minute more keeps the request's travel time from taking it under.
+const checkoutExpiry = 31 * time.Minute
 
 // planCard is one plan on Choose a plan.
 type planCard struct {
@@ -111,6 +117,9 @@ func planCards() []planCard {
 // billingPlansPage is GET /billing/plans. Stripe's cancel address comes
 // back here with ?cancelled=1.
 func (s *Server) billingPlansPage(w http.ResponseWriter, r *http.Request) {
+	if s.paymentPending(w, r, http.StatusOK) {
+		return
+	}
 	notice := ""
 	if r.URL.Query().Get("cancelled") == "1" {
 		notice = plansCancelled
@@ -152,6 +161,9 @@ func (s *Server) billingCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil && !errors.Is(err, ErrNotFound):
 		panic(err)
+	}
+	if s.paymentPending(w, r, http.StatusConflict) {
+		return
 	}
 	needs, err := s.teamNeedsServer(teamID)
 	if err != nil {
@@ -241,6 +253,22 @@ func (s *Server) billingCheckout(w http.ResponseWriter, r *http.Request) {
 	seeOther(w, cs.URL)
 }
 
+// paymentPending answers with Setting up, and reports true, when the
+// requester's team has a checkout whose payment is being confirmed: no new
+// checkout is offered meanwhile, so nobody pays twice.
+func (s *Server) paymentPending(w http.ResponseWriter, r *http.Request, status int) bool {
+	st := stateOf(r)
+	pending, err := s.store.CheckoutPending(st.member.TeamID)
+	if err != nil {
+		panic(err)
+	}
+	if pending {
+		s.render(w, status, "message", page{Title: pendingTitle, Message: linePaymentPending, Account: st.account,
+			CSRF: st.session.CSRF, ToWorkspaces: true})
+	}
+	return pending
+}
+
 // paymentsOff answers a checkout that cannot go to Stripe.
 func (s *Server) paymentsOff(w http.ResponseWriter) {
 	s.message(w, http.StatusServiceUnavailable, "Payments are unavailable", paymentsOffLine)
@@ -294,22 +322,36 @@ func (s *Server) billingReturn(w http.ResponseWriter, r *http.Request) {
 	if c.State == checkoutOpen && c.SessionID != "" {
 		cs, err := s.billing.Stripe.GetCheckoutSession(ctx, c.SessionID)
 		if err == nil {
+			if cs.Status == "complete" {
+				// Paid or being confirmed: until the payment is applied,
+				// the team is shown Setting up, never Choose a plan.
+				if err := s.store.MarkCheckoutPending(c.ID, s.now()); err != nil {
+					s.log.ErrorContext(ctx, "billing: a completed checkout could not be marked as being confirmed", "checkout_id", c.ID, "err", err)
+				}
+			}
 			// R7: the session's own time, never the console's clock.
 			err = s.applyCheckout(ctx, cs, cs.Created)
 		}
 		if err != nil {
 			s.log.ErrorContext(ctx, "billing: the payment could not be applied on return; the webhook applies it", "checkout_id", c.ID, "err", err)
 		}
+		if s.paymentPending(w, r, http.StatusOK) {
+			return
+		}
 	}
 	seeOther(w, s.clientReturnURL(ctx, st.session, "/workspaces"))
 }
 
 // teamUnplaced reports whether teamID has nothing to run on and nothing on
-// its way (R4): no subscription row, no install, no live order, and not
-// Enterprise. Only such a team is sent to Choose a plan.
+// its way (R4): no subscription row, no install, no live order, no payment
+// being confirmed, and not Enterprise. Only such a team is sent to Choose a
+// plan.
 func (s *Server) teamUnplaced(teamID int64) (bool, error) {
 	tier, err := s.store.TeamPlan(teamID)
 	if err != nil || tier == planEnterprise {
+		return false, err
+	}
+	if pending, err := s.store.CheckoutPending(teamID); err != nil || pending {
 		return false, err
 	}
 	switch _, err := s.store.Subscription(teamID); {

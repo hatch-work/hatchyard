@@ -23,6 +23,7 @@ const (
 	evCheckoutCompleted  = "checkout.session.completed"
 	evCheckoutAsyncPaid  = "checkout.session.async_payment_succeeded"
 	evCheckoutExpired    = "checkout.session.expired"
+	evCheckoutAsyncFail  = "checkout.session.async_payment_failed"
 	stripeVersionProblem = "stripe-version"
 )
 
@@ -31,16 +32,17 @@ var handledEvents = map[string]bool{
 	evCheckoutCompleted: true,
 	evCheckoutAsyncPaid: true,
 	evCheckoutExpired:   true,
+	evCheckoutAsyncFail: true,
 }
 
 // stripeWebhook is POST /api/stripe/webhook, in §5.4's order: the
 // signature on the raw body first (a bad one is 400 and changes nothing); an
 // event for another API version is still handled, with a problem on Health
 // (a 400 would make Stripe retry and in time turn the endpoint off); an
-// event of the other mode, or of a type not handled, is 200 and dropped; the
-// event id is recorded, so a repeat is 200 and does nothing; then it is
-// handled. A handling error forgets the id and answers 500, so Stripe tries
-// again.
+// event of the other mode, or of a type not handled, is 200 and dropped; an
+// event id handled before is 200 and does nothing; otherwise it is handled,
+// and its id recorded only after that succeeds. A handling error answers
+// 500, so Stripe tries again.
 func (s *Server) stripeWebhook(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	body, err := io.ReadAll(r.Body) // capped at stripe.MaxWebhookBody by sessionAndCSRF
@@ -71,29 +73,33 @@ func (s *Server) stripeWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	fresh, err := s.store.NoteStripeEvent(ev.ID, ev.Type, s.now())
+	seen, err := s.store.StripeEventSeen(ev.ID)
 	if err != nil {
-		s.log.ErrorContext(ctx, "billing: a webhook event could not be recorded; Stripe sends it again", "event_id", ev.ID, "err", err)
+		s.log.ErrorContext(ctx, "billing: the webhook's handled events could not be read; Stripe sends this one again", "event_id", ev.ID, "err", err)
 		http.Error(w, "try again", http.StatusInternalServerError)
 		return
 	}
-	if !fresh {
+	if seen {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	if err := s.handleEvent(ctx, ev); err != nil {
 		s.log.ErrorContext(ctx, "billing: a webhook event could not be handled; Stripe sends it again", "event_id", ev.ID, "type", ev.Type, "err", err)
-		if err := s.store.ForgetStripeEvent(ev.ID); err != nil {
-			s.log.ErrorContext(ctx, "billing: a failed webhook event could not be forgotten, so its retry is dropped", "event_id", ev.ID, "err", err)
-		}
 		http.Error(w, "try again", http.StatusInternalServerError)
 		return
+	}
+	// Recorded only once handled: a restart in between leaves the event
+	// unrecorded, so Stripe's retry handles it again (handling is
+	// idempotent). A record that fails costs only a repeat.
+	if _, err := s.store.NoteStripeEvent(ev.ID, ev.Type, s.now()); err != nil {
+		s.log.ErrorContext(ctx, "billing: a handled webhook event could not be recorded; a repeat of it is handled again, harmlessly", "event_id", ev.ID, "err", err)
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
 // handleEvent acts on one verified, first-seen event. An error means "try
-// again later": the webhook forgets the event so Stripe's retry is handled.
+// again later": the webhook leaves the event unrecorded so Stripe's retry is
+// handled.
 // What can never succeed (an object that does not decode) is logged and
 // counts as handled.
 func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
@@ -104,7 +110,9 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 			return nil // payment mode is domain buying's, later
 		}
 		return s.applyCheckout(ctx, cs, ev.Created)
-	case evCheckoutExpired:
+	case evCheckoutExpired, evCheckoutAsyncFail:
+		// A delayed payment that failed ends the checkout like an expiry:
+		// the admin may choose a plan again.
 		cs, ok := s.eventSession(ctx, ev)
 		if !ok {
 			return nil
@@ -153,7 +161,15 @@ func (s *Server) applyCheckout(ctx context.Context, cs *stripe.CheckoutSession, 
 			fmt.Sprintf("A payment's Checkout Session %s does not match the console's checkout %s (its reference or metadata differ), so nothing was applied. Check it in the Stripe dashboard.", cs.ID, row.ID))
 		return nil
 	}
-	if cs.Mode != "subscription" || cs.PaymentStatus != "paid" || row.State != checkoutOpen {
+	if cs.Mode != "subscription" || row.State != checkoutOpen {
+		return nil
+	}
+	if cs.PaymentStatus != "paid" {
+		if cs.Status == "complete" {
+			// A delayed payment method: the admin is shown Setting up
+			// until async_payment_succeeded (or _failed) comes.
+			return s.store.MarkCheckoutPending(row.ID, s.now())
+		}
 		return nil
 	}
 	sub, err := s.billing.Stripe.GetSubscription(ctx, string(cs.Subscription))

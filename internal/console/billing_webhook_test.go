@@ -2,6 +2,7 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -184,11 +185,59 @@ func TestWebhookProcessingErrorIs500AndRetryable(t *testing.T) {
 	if c, _ := e.store.Checkout(team, row); c.State != checkoutOpen || e.do.createdCount() != 0 {
 		t.Errorf("a failed event changed things: %+v", c)
 	}
-	if rec := e.post(completedEvent("evt_retry", obj)); rec.Code != http.StatusOK {
-		t.Fatalf("retry: %d", rec.Code)
+	// The retry is applied, and the event is recorded only after: a
+	// restart while it is being applied (here, while the server is being
+	// asked for) leaves it unrecorded, so Stripe's next retry applies it.
+	e.do.started = make(chan struct{})
+	e.do.release = make(chan struct{})
+	done := make(chan int)
+	go func() { done <- e.post(completedEvent("evt_retry", obj)).Code }()
+	<-e.do.started
+	if n := e.count("stripe_events", "id = 'evt_retry'"); n != 0 {
+		t.Error("the event is recorded before it is applied: a restart now would lose the payment")
+	}
+	close(e.do.release)
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("retry: %d", code)
 	}
 	if c, _ := e.store.Checkout(team, row); c.State != checkoutPaid || e.do.createdCount() != 1 {
 		t.Errorf("the retry was not applied: %+v, %d servers", c, e.do.createdCount())
+	}
+	if n := e.count("stripe_events", "id = 'evt_retry'"); n != 1 {
+		t.Errorf("%d records of the handled event", n)
+	}
+	// Exactly once: a further delivery does nothing.
+	calls := len(e.stripe.Requests())
+	if rec := e.post(completedEvent("evt_retry", obj)); rec.Code != http.StatusOK || len(e.stripe.Requests()) != calls ||
+		e.do.createdCount() != 1 || e.count("billing_subscriptions", "1") != 1 {
+		t.Errorf("a third delivery: %d, %d servers", rec.Code, e.do.createdCount())
+	}
+}
+
+// A payment applied whose server was never ordered (a restart between the
+// two) is caught by the sweep, which orders it, or reports it after 15
+// minutes (problemPaidUnplaced).
+func TestPaidCheckoutWithoutOrderIsCaught(t *testing.T) {
+	e := newBillingEnv(t)
+	_, team := e.adminTeam()
+	row, sess, obj := e.paidSession()
+	names := e.srv.names.Load()
+	e.namesDown() // placeOrder fails, as if the console stopped before it
+	if rec := e.post(completedEvent("evt_no_order", obj)); rec.Code != http.StatusOK {
+		t.Fatalf("%d", rec.Code)
+	}
+	if c, _ := e.store.Checkout(team, row); c.State != checkoutPaid || e.count("orders", "1") != 0 {
+		t.Fatalf("setup: %+v", c)
+	}
+	e.clock.Advance(paidUnplacedAfter)
+	e.srv.SweepBilling(context.Background())
+	if !e.problemOpen(paidUnplacedKey(row)) {
+		t.Error("problemPaidUnplaced is not open")
+	}
+	e.srv.names.Store(names)
+	e.srv.SweepBilling(context.Background())
+	if _, err := e.store.OrderByPaidRef(sess); err != nil || e.do.createdCount() != 1 {
+		t.Errorf("the sweep did not order the server: %v", err)
 	}
 }
 
@@ -230,6 +279,9 @@ func TestWebhookAppliesOnlyPaid(t *testing.T) {
 	}
 	if c, _ := e.store.Checkout(team, row); c.State != checkoutOpen || e.do.createdCount() != 0 {
 		t.Fatalf("an unpaid session was applied: %+v", c)
+	}
+	if pending, err := e.store.CheckoutPending(team); err != nil || !pending {
+		t.Errorf("an unpaid completion is not marked as being confirmed: %v %v", pending, err)
 	}
 	if rec := e.post(stripetest.Event{ID: "evt_async", Type: evCheckoutAsyncPaid, Object: obj}); rec.Code != http.StatusOK {
 		t.Fatalf("%d", rec.Code)

@@ -130,11 +130,17 @@ func (s *Server) renderTeamOverview(w http.ResponseWriter, r *http.Request, ins 
 			if err != nil {
 				panic(err)
 			}
-			if unplaced {
+			pending, err := s.store.CheckoutPending(st.member.TeamID)
+			if err != nil {
+				panic(err)
+			}
+			switch {
+			case pending:
+				p.Notice = pendingTitle + ": " + linePaymentPending
+			case unplaced && st.member.Role == RoleAdmin:
+				p.Notice = lineNoPlanAdmin
+			case unplaced:
 				p.Notice = lineNoPlanMember
-				if st.member.Role == RoleAdmin {
-					p.Notice = lineNoPlanAdmin
-				}
 			}
 		}
 		s.render(w, http.StatusOK, "home", p)
