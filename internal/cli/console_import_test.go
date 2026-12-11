@@ -245,7 +245,8 @@ func TestConsoleImportDryRun(t *testing.T) {
 // fallback.
 func TestConsoleImportHelp(t *testing.T) {
 	_, _, stderr := runCLI("console", "import")
-	if !strings.Contains(stderr, "hatchyard console import [--dry-run] [--no-mail] FILE.csv") || !strings.Contains(stderr, `"Forgot your password?"`) {
+	if !strings.Contains(stderr, "hatchyard console import [--dry-run] [--no-mail] [--rename-issued] FILE.csv") || !strings.Contains(stderr, `"Forgot your password?"`) ||
+		!strings.Contains(stderr, "  --rename-issued  ") {
 		t.Fatalf("help %q", stderr)
 	}
 	_, _, stderr = runCLI("console", "--help")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1021,5 +1022,178 @@ func TestImportAdoptRefusals(t *testing.T) {
 				t.Fatalf("team renamed: %+v", tm)
 			}
 		})
+	}
+}
+
+// signedInToApp gives account id an app sign-in: a grant with an access
+// token, a refresh token and an unused code, so its team's short name
+// counts as issued.
+func (e *importEnv) signedInToApp(id int64) {
+	e.t.Helper()
+	e.addClient(oidcHatch)
+	now := e.clock.Now()
+	later := ts(now.Add(time.Hour))
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO oauth_grants (id, client_id, account_id, scope, auth_time, created_at, last_used_at) VALUES ('g-1', 'hatch', ?, 'openid', ?, ?, ?)`,
+			[]any{id, ts(now), ts(now), ts(now)}},
+		{`INSERT INTO oauth_access_tokens (token_hash, grant_id, account_id, scope, expires_at) VALUES ('t-1', 'g-1', ?, 'openid', ?)`, []any{id, later}},
+		{`INSERT INTO oauth_refresh_tokens (token_hash, grant_id, created_at) VALUES ('r-1', 'g-1', ?)`, []any{ts(now)}},
+		{`INSERT INTO oauth_codes (code_hash, grant_id, redirect_uri, code_challenge, expires_at) VALUES ('c-1', 'g-1', 'https://app.example.com/cb', 'x', ?)`,
+			[]any{later}},
+	} {
+		if _, err := e.store.db.Exec(q.sql, q.args...); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// oauthCounts are the rows of the sign-in tables, and how many grants are
+// revoked.
+func (e *importEnv) oauthCounts() map[string]int {
+	e.t.Helper()
+	out := map[string]int{}
+	for _, tb := range []string{"oauth_grants", "oauth_access_tokens", "oauth_refresh_tokens", "oauth_codes"} {
+		out[tb] = rowCount(e.t, e.testEnv, tb)
+	}
+	var n int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM oauth_grants WHERE revoked_at IS NOT NULL`).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	out["revoked"] = n
+	return out
+}
+
+func (e *importEnv) renameOptions(dry bool) ImportOptions {
+	opt := e.options(dry, nil)
+	opt.RenameIssued = true
+	return opt
+}
+
+// With RenameIssued, a team taken over in this run swaps an issued short
+// name for the file's, and its members' app sign-ins end: their tokens go,
+// their grants are revoked, so an unused code is refused. A dry run says
+// so and changes nothing; a re-run changes nothing.
+func TestImportRenameIssuedShortName(t *testing.T) {
+	e := newImportEnv(t)
+	id, team := e.soloAccount("owner@example.com")
+	e.signedInToApp(id)
+	file := importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin")
+
+	// Without the option the issued name is kept.
+	plain := e.runWith(file, e.options(true, nil))
+	if strings.Join(plain.Warnings, "\n") != "company c-1's team keeps short name owner: apps already use it" ||
+		plain.Answer.Teams[0].ShortName != "owner" {
+		t.Fatalf("without the option %+v", plain)
+	}
+
+	before, beforeAuth := e.counts(), e.oauthCounts()
+	dry := e.runWith(file, e.renameOptions(true))
+	if after, afterAuth := e.counts(), e.oauthCounts(); !mapsEqual(before, after) || !mapsEqual(beforeAuth, afterAuth) {
+		t.Fatalf("dry run changed: %v %v -> %v %v", before, beforeAuth, after, afterAuth)
+	}
+	wantPlan := "company c-1's team would replace short name owner with acme; sign-ins to apps would be ended so they pick up the new name"
+	if len(dry.Refused)+len(dry.Warnings) != 0 || !slices.Contains(dry.Planned, wantPlan) ||
+		len(dry.Answer.Teams) != 1 || dry.Answer.Teams[0].ShortName != "acme" || !dry.Answer.Teams[0].Planned {
+		t.Fatalf("dry run %+v", dry)
+	}
+	if tm, err := e.store.Team(team); err != nil || tm.ShortName != "owner" {
+		t.Fatalf("team after dry run %+v %v", tm, err)
+	}
+
+	rep := e.runWith(file, e.renameOptions(false))
+	note := "company c-1's team: replaced short name owner with acme; sign-ins to apps were ended so they pick up the new name"
+	if len(rep.Refused) != 0 || rep.TeamsAdopted != 1 || strings.Join(rep.Warnings, "\n") != note {
+		t.Fatalf("report %+v", rep)
+	}
+	if tm := e.mustTeamOf("c-1"); tm.ID != team || tm.Name != "Acme Bakery" || tm.ShortName != "acme" {
+		t.Fatalf("team %+v", tm)
+	}
+	if want := (ImportTeam{CompanyID: "c-1", TeamID: strconv.FormatInt(team, 10), ShortName: "acme", Adopted: true}); rep.Answer.Teams[0] != want {
+		t.Fatalf("answer %+v", rep.Answer.Teams)
+	}
+	if !strings.Contains(answerJSON(t, rep), `"short_name": "acme"`) {
+		t.Fatalf("answer %s", answerJSON(t, rep))
+	}
+	auth := e.oauthCounts()
+	if auth["oauth_access_tokens"] != 0 || auth["oauth_refresh_tokens"] != 0 || auth["oauth_grants"] != 1 || auth["revoked"] != 1 {
+		t.Fatalf("sign-ins %v", auth)
+	}
+	_, err := e.store.ExchangeCode("c-1", "hatch", "https://app.example.com/cb", func(string) bool { return true },
+		issued{AccessHash: "t-2", RefreshHash: "r-2"}, nil, e.clock.Now())
+	var d grantDenied
+	if !errors.As(err, &d) || d.Reason != "revoked" {
+		t.Fatalf("unused code: %v", err)
+	}
+
+	// A re-run, with or without the option, changes nothing.
+	for _, opt := range []ImportOptions{e.renameOptions(false), e.options(false, nil)} {
+		before, beforeAuth := e.counts(), e.oauthCounts()
+		again := e.runWith(file, opt)
+		if len(again.Refused)+len(again.Warnings) != 0 || again.TeamsAdopted+again.TeamsMade+again.AccountsMade+again.MembersAdded != 0 {
+			t.Fatalf("re-run %+v", again)
+		}
+		if after, afterAuth := e.counts(), e.oauthCounts(); !mapsEqual(before, after) || !mapsEqual(beforeAuth, afterAuth) {
+			t.Fatalf("re-run changed: %v %v -> %v %v", before, beforeAuth, after, afterAuth)
+		}
+		if again.Answer.Teams[0].ShortName != "acme" {
+			t.Fatalf("re-run answer %+v", again.Answer)
+		}
+	}
+}
+
+// Without the option a real run keeps the issued name and the sign-ins;
+// the team is then the company's, so a later run with the option leaves
+// it alone too.
+func TestImportRenameIssuedSkipsMappedTeam(t *testing.T) {
+	e := newImportEnv(t)
+	id, team := e.soloAccount("owner@example.com")
+	e.signedInToApp(id)
+	file := importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin")
+	beforeAuth := e.oauthCounts()
+	if rep := e.runWith(file, e.options(false, nil)); rep.TeamsAdopted != 1 || rep.Answer.Teams[0].ShortName != "owner" {
+		t.Fatalf("report %+v", rep)
+	}
+	// The file's short name no longer matches the mapped team's, so the
+	// run refuses it as it would without the option; nothing is renamed.
+	rep := e.runWith(file, e.renameOptions(false))
+	if rep.TeamsAdopted != 0 || slices.ContainsFunc(rep.Warnings, func(w string) bool { return strings.Contains(w, "replaced") }) {
+		t.Fatalf("with the option %+v", rep)
+	}
+	if tm := e.mustTeamOf("c-1"); tm.ID != team || tm.ShortName != "owner" {
+		t.Fatalf("team %+v", tm)
+	}
+	if afterAuth := e.oauthCounts(); !mapsEqual(beforeAuth, afterAuth) {
+		t.Fatalf("sign-ins changed: %v -> %v", beforeAuth, afterAuth)
+	}
+}
+
+// A short name another team holds is never taken, even with the option:
+// the team keeps its issued one, and the sign-ins stay.
+func TestImportRenameIssuedKeepsTakenName(t *testing.T) {
+	e := newImportEnv(t)
+	if _, other := e.soloAccount("acme@example.com"); other == 0 {
+		t.Fatal("no other team")
+	}
+	id, team := e.soloAccount("owner@example.com")
+	e.signedInToApp(id)
+	file := importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin")
+	note := "company c-1's team keeps short name owner: short name acme is already used by another team"
+	beforeAuth := e.oauthCounts()
+	dry := e.runWith(file, e.renameOptions(true))
+	if strings.Join(dry.Warnings, "\n") != note || dry.Answer.Teams[0].ShortName != "owner" || len(dry.Planned) != 1 {
+		t.Fatalf("dry run %+v", dry)
+	}
+	rep := e.runWith(file, e.renameOptions(false))
+	if len(rep.Refused) != 0 || rep.TeamsAdopted != 1 || strings.Join(rep.Warnings, "\n") != note || rep.Answer.Teams[0].ShortName != "owner" {
+		t.Fatalf("report %+v", rep)
+	}
+	if tm := e.mustTeamOf("c-1"); tm.ID != team || tm.ShortName != "owner" {
+		t.Fatalf("team %+v", tm)
+	}
+	if afterAuth := e.oauthCounts(); !mapsEqual(beforeAuth, afterAuth) {
+		t.Fatalf("sign-ins changed: %v -> %v", beforeAuth, afterAuth)
 	}
 }

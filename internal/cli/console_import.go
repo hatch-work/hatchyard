@@ -11,7 +11,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/console"
 )
 
-const consoleImportUsage = `Usage: hatchyard console import [--dry-run] [--no-mail] FILE.csv
+const consoleImportUsage = `Usage: hatchyard console import [--dry-run] [--no-mail] [--rename-issued] FILE.csv
 
 Moves companies and their people from another app, such as Hatch, into
 this console. Run it on the console's host.
@@ -40,6 +40,7 @@ later import; the summary counts the failures.
   --no-mail   sends no set-your-password emails. Without it, the console's
               mail must be set up, even for --dry-run; to preview a file
               before mail is ready, give both
+  --rename-issued  gives a taken-over team the file's short name even if apps have its old one; apps sign in again
 
 The answer, as JSON, goes to standard output: each company's team id and
 short name, and each person's sub, the id apps see when they sign in.
@@ -65,6 +66,7 @@ func runConsoleImport(ctx context.Context, args []string, io IO) int {
 	fs.Usage = func() { fmt.Fprint(io.Stderr, consoleImportUsage) }
 	dryRun := fs.Bool("dry-run", false, "")
 	noMail := fs.Bool("no-mail", false, "")
+	renameIssued := fs.Bool("rename-issued", false, "")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -78,7 +80,7 @@ func runConsoleImport(ctx context.Context, args []string, io IO) int {
 	}
 	path := fs.Arg(0)
 
-	opt := console.ImportOptions{DryRun: *dryRun}
+	opt := console.ImportOptions{DryRun: *dryRun, RenameIssued: *renameIssued}
 	if !*noMail {
 		mailer, err := importMailer()
 		if err != nil {

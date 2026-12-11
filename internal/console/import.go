@@ -41,7 +41,11 @@ import (
 // to the company's name, given the file's short name when it is free and
 // the team's own was never issued to a sign-in client (shortNameIssued),
 // and recorded for the company like a made team. A re-run then finds it
-// there.
+// there. With RenameIssued, a team taken over in this run gets the file's
+// short name even when its own was issued, as long as no other team holds
+// the file's; its members' app sign-ins are then ended (their grants
+// revoked, with every token and code), so apps get the new name at the
+// next sign-in.
 //
 // New accounts get a password nobody knows (the hash of random bytes that
 // are thrown away) and, after the commit, a set-your-password email: a
@@ -84,6 +88,11 @@ func fileErr(format string, a ...any) error { return &ImportFileError{msg: fmt.S
 type ImportOptions struct {
 	// DryRun checks everything and changes nothing.
 	DryRun bool
+	// RenameIssued lets a team taken over in this run swap a short name
+	// that was issued to a sign-in client for the file's, when no other
+	// team holds the file's, ending its members' app sign-ins
+	// (shortnames.go names this exception).
+	RenameIssued bool
 	// Mail sends the set-your-password emails; nil sends none.
 	Mail mail.Sender
 	// PublicURL is the console's address, for the link. Needed with Mail.
@@ -185,6 +194,9 @@ type importCompany struct {
 	adopt      *importRow
 	adoptShort string
 	adopted    bool
+	// replacedShort is the issued short name a taken-over team gives up
+	// for the file's (RenameIssued), or "" when it keeps or never had one.
+	replacedShort string
 }
 
 func (c *importCompany) okRows() []*importRow {
@@ -255,7 +267,7 @@ func Import(ctx context.Context, st *Store, f *ImportFile, opt ImportOptions) (*
 	if err := st.lookupImport(companies, rows, opt.Now()); err != nil {
 		return nil, err
 	}
-	settleImport(companies)
+	settleImport(companies, opt.RenameIssued)
 	rep := &ImportReport{Rows: len(rows)}
 	if opt.DryRun {
 		planImport(companies, rep)
@@ -577,8 +589,10 @@ func keptShortName(q rowQuerier, c *importCompany, teamID int64, short string) (
 // settleImport refuses the people who would be in two teams, and the new
 // teams that would have no admin or a taken short name, until nothing
 // changes. A company with no team takes over the team of the first of its
-// admins whose own team can be taken over (adoptBlock).
-func settleImport(companies []*importCompany) {
+// admins whose own team can be taken over (adoptBlock). With
+// renameIssued, a taken-over team may give up an issued short name for the
+// file's when no other team holds it.
+func settleImport(companies []*importCompany, renameIssued bool) {
 	for {
 		claimed := map[string]*importRow{} // email -> the row that takes it
 		for _, c := range companies {
@@ -624,15 +638,18 @@ func settleImport(companies []*importCompany) {
 			if c.adopt != nil {
 				// The adopted team keeps its own short name when the
 				// file's is another team's.
-				c.shortKept, c.adoptShort = "", c.adopt.memberShort
+				c.shortKept, c.adoptShort, c.replacedShort = "", c.adopt.memberShort, ""
 				switch {
 				case c.shortName == "" || c.shortName == c.adopt.memberShort:
-				case c.adopt.memberIssued:
+				case c.adopt.memberIssued && !renameIssued:
 					c.shortKept = shortNameInUse(c.id, c.adopt.memberShort)
 				case c.shortTakenBy != 0:
 					c.shortKept = shortNameKept(c.id, c.shortName, c.adopt.memberShort)
 				default:
 					c.adoptShort = c.shortName
+					if c.adopt.memberIssued && c.adopt.memberShort != "" {
+						c.replacedShort = c.adopt.memberShort
+					}
 				}
 				continue
 			}
@@ -679,6 +696,10 @@ func planImport(companies []*importCompany, rep *ImportReport) {
 		}
 		if c.shortKept != "" {
 			rep.Warnings = append(rep.Warnings, c.shortKept)
+		}
+		if c.adopt != nil && c.replacedShort != "" {
+			rep.Planned = append(rep.Planned, fmt.Sprintf("company %s's team would replace short name %s with %s; sign-ins to apps would be ended so they pick up the new name",
+				c.id, c.replacedShort, c.adoptShort))
 		}
 		for _, r := range ok {
 			switch {
@@ -732,6 +753,12 @@ func alsoListed(email string, first *importRow) string {
 // file's, asked, is another team's.
 func shortNameKept(companyID, asked, kept string) string {
 	return fmt.Sprintf("company %s's team keeps short name %s: short name %s is already used by another team", companyID, kept, asked)
+}
+
+// shortNameReplaced notes a taken-over team whose issued short name, old,
+// was replaced with the file's, short (RenameIssued).
+func shortNameReplaced(companyID, old, short string) string {
+	return fmt.Sprintf("company %s's team: replaced short name %s with %s; sign-ins to apps were ended so they pick up the new name", companyID, old, short)
 }
 
 // shortNameInUse notes a taken-over team that keeps its short name, kept,
@@ -844,6 +871,9 @@ func (s *Store) applyImport(ctx context.Context, companies []*importCompany, opt
 		if c.shortKept != "" {
 			rep.Warnings = append(rep.Warnings, c.shortKept)
 		}
+		if res.teamAdopted && c.replacedShort != "" {
+			rep.Warnings = append(rep.Warnings, shortNameReplaced(c.id, c.replacedShort, c.teamShort))
+		}
 		rep.Warnings = append(rep.Warnings, res.warnings...)
 		created = append(created, res.created...)
 		if res.teamMade {
@@ -903,7 +933,7 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 			c.shortKept = kept
 		}
 	case errors.Is(err, sql.ErrNoRows) && c.adopt != nil:
-		if teamID, teamName, short, err = adoptTeam(tx, c, now); err != nil {
+		if teamID, teamName, short, err = adoptTeam(tx, c, opt.RenameIssued, now); err != nil {
 			return res, err
 		}
 		res.teamAdopted = true
@@ -1037,8 +1067,11 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 // it to the company's name, gives it the file's short name when that is
 // free and its own was never issued to a sign-in client (otherwise
 // c.shortKept says it keeps its own), and records it as
-// the company's team. It returns the team's id, name and short name.
-func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, string, error) {
+// the company's team. With renameIssued, an issued short name is replaced
+// too when the file's is free: every member's app grants are then revoked
+// with their tokens and codes (revokeAccountGrants), and c.replacedShort
+// is the name given up. It returns the team's id, name and short name.
+func adoptTeam(tx *sql.Tx, c *importCompany, renameIssued bool, now time.Time) (int64, string, string, error) {
 	r := c.adopt
 	changed := &companyRefusal{fmt.Sprintf("the team of %s, which company %s was to take over, changed during the import; run the import again", r.email, c.id)}
 	a, err := scanAccount(tx.QueryRow(`SELECT `+accountColumns+` FROM accounts WHERE email = ?`, r.email))
@@ -1075,9 +1108,9 @@ func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, stri
 	if err != nil {
 		return 0, "", "", err
 	}
-	c.shortKept = ""
+	c.shortKept, c.replacedShort = "", ""
 	switch {
-	case c.shortName != "" && c.shortName != short && short != "" && issued:
+	case c.shortName != "" && c.shortName != short && short != "" && issued && !renameIssued:
 		c.shortKept = shortNameInUse(c.id, short)
 	case c.shortName != "" && c.shortName != short:
 		kept, err := keptShortName(tx, c, teamID, short)
@@ -1089,6 +1122,12 @@ func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, stri
 		} else {
 			if _, err := tx.Exec(`UPDATE teams SET short_name = ? WHERE id = ?`, c.shortName, teamID); err != nil {
 				return 0, "", "", err
+			}
+			if issued && short != "" {
+				if err := endTeamSignIns(tx, teamID, "short name "+short+" replaced with "+c.shortName+" by the import", now); err != nil {
+					return 0, "", "", err
+				}
+				c.replacedShort = short
 			}
 			short = c.shortName
 		}
@@ -1107,6 +1146,39 @@ func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, stri
 		return 0, "", "", err
 	}
 	return teamID, c.name, short, nil
+}
+
+// endTeamSignIns revokes, inside tx, the app grants of every member of
+// team teamID with their tokens, the way any change that ends an account's
+// access does (revokeAccountGrants), and audits why. A revoked grant's
+// unused codes are refused too (ExchangeCode).
+func endTeamSignIns(tx *sql.Tx, teamID int64, why string, now time.Time) error {
+	rows, err := tx.Query(`SELECT account_id FROM memberships WHERE team_id = ? ORDER BY account_id`, teamID)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := revokeAccountGrants(tx, id, now); err != nil {
+			return err
+		}
+		if err := auditTo(tx, id, "oauth_grants_revoked", why, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // mailImported sends each account the import made a set-your-password

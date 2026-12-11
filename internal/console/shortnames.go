@@ -25,8 +25,14 @@ import (
 // that team only when its short name was never issued to a sign-in client:
 // no member of the team has a row in oauth_grants or oauth_access_tokens
 // (oauth_codes and oauth_refresh_tokens hang off a grant), checked by
-// shortNameIssued. Otherwise the team keeps its short name. Never add
-// another.
+// shortNameIssued. Otherwise the team keeps its short name, with one
+// opt-in exception: `hatchyard console import --rename-issued`
+// (ImportOptions.RenameIssued) lets a team taken over in that same run
+// replace an issued short name with the file's, only when no other team
+// holds the file's, never for a team already mapped to a company or made
+// by the import, and only together with revoking every member's app grants
+// with their tokens and codes (endTeamSignIns), so the next sign-in carries
+// the new name. Never add another.
 
 const (
 	// shortNameBase is the longest a short name made from a team's name is,
