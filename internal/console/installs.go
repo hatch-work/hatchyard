@@ -621,6 +621,7 @@ func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Insta
 	} else if err != nil {
 		panic(err)
 	}
+	s.releaseBoughtTargets(r.Context(), st.member.TeamID, in.ID, "")
 	s.freshDrop(in.ID)
 	s.usageDrop(in.ID)
 	s.readsDrop(in.ID)

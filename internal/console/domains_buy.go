@@ -241,9 +241,31 @@ func (s *Server) quoteDomain(ctx context.Context, name string) (domainOffer, err
 }
 
 // appChoice is an app a bought domain may point at. StackID is the
-// console's install row id (D4); Value is "<StackID>/<AppID>".
+// console's install row id (D4); Value is "<StackID>/<AppID>". App is the
+// app's name as the Apps page shows it, Workspace its workspace's, Href
+// the app's page, and Label both together for a sentence.
 type appChoice struct {
 	Value, Label, StackID, AppID string
+	App, Workspace, Href         string
+}
+
+// appGroup is a workspace's apps, for a picker's option group.
+type appGroup struct {
+	Workspace string
+	Apps      []appChoice
+}
+
+// groupApps groups apps by workspace, in order.
+func groupApps(apps []appChoice) []appGroup {
+	var out []appGroup
+	for _, a := range apps {
+		if n := len(out); n > 0 && out[n-1].Workspace == a.Workspace && out[n-1].Apps[0].StackID == a.StackID {
+			out[n-1].Apps = append(out[n-1].Apps, a)
+			continue
+		}
+		out = append(out, appGroup{Workspace: a.Workspace, Apps: []appChoice{a}})
+	}
+	return out
 }
 
 // teamAppChoices are the apps on the team's installs that have a name of
@@ -275,7 +297,12 @@ func (s *Server) teamAppChoices(ctx context.Context, teamID int64) []appChoice {
 				return
 			}
 			for _, a := range apps {
-				per[i] = append(per[i], appChoice{Value: in.ID + "/" + a.ID, Label: a.Name + " in " + in.Name, StackID: in.ID, AppID: a.ID})
+				if appGone(a.State) {
+					continue
+				}
+				name, ws := shorten(a.Name), shorten(in.Name)
+				per[i] = append(per[i], appChoice{Value: in.ID + "/" + a.ID, Label: name + " (" + ws + ")", StackID: in.ID, AppID: a.ID,
+					App: name, Workspace: ws, Href: "/installs/" + in.ID + "/apps/" + a.ID})
 			}
 		})
 	}
@@ -309,6 +336,7 @@ type buyView struct {
 	Price      string
 	ShownCents int64
 	Apps       []appChoice
+	Groups     []appGroup
 	App        string
 	Contact    registrar.Contact
 	RegNote    string
@@ -415,7 +443,7 @@ func (s *Server) renderBuy(w http.ResponseWriter, r *http.Request, status int, o
 	w.Header().Set("Content-Security-Policy", domainsCSP)
 	s.render(w, status, "domains_buy", page{Title: domainBuyTitlePrefix + offer.Name, Account: st.account, CSRF: st.session.CSRF,
 		TeamAdmin: true, Notice: notice, Error: errMsg,
-		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Apps: apps, App: app,
+		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Apps: apps, Groups: groupApps(apps), App: app,
 			Contact: c, RegNote: domainRegistryNote, StripeNote: domainStripeNote}})
 }
 

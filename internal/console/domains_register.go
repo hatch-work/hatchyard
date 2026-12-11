@@ -425,8 +425,10 @@ func (s *Server) domainChargeRefunded(ctx context.Context, ev *stripe.Event) err
 //   - c. orders registering for domainStuckRegistering are looked up at the
 //     registrar and recorded, tried again or refunded
 //   - d. refunds due a try are made
-//   - e. bought domains not pointed at their app yet are pointed
-//     (sweepPointDomains), raising problemDomainPointStuck after an hour
+//   - e. bought domains whose workspace is gone point at no app
+//     (sweepGoneTargets); bought domains not pointed at their app yet are
+//     pointed (sweepPointDomains), raising problemDomainPointStuck after an
+//     hour
 //   - f. bought domains expiring within domainRenewalNotice raise
 //     problemDomainRenewalDue, until renewals are built
 //
@@ -460,6 +462,7 @@ func (s *Server) SweepDomains(ctx context.Context) {
 		{"paid orders", s.sweepPaidDomains},
 		{"orders being registered", s.sweepRegisteringDomains},
 		{"refunds", s.sweepDomainRefunds},
+		{"domains whose workspace is gone", s.sweepGoneTargets},
 		{"domains to point at apps", s.sweepPointDomains},
 		{"domains near their expiry", s.sweepDomainRenewals},
 	}

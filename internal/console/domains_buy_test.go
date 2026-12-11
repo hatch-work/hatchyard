@@ -321,8 +321,8 @@ func TestDomainCheckoutParams(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(text, "You're buying example.org for 1 year for $15.99. It renews every year on your card. It will point at") {
 		t.Fatalf("buy page: %d %s", page.Code, text)
 	}
-	for _, want := range []string{"No app", "site in Shop box", domainRegistryNote, "Continue to payment"} {
-		if !strings.Contains(text, want) {
+	for _, want := range []string{"No app", `<optgroup label="Shop box">`, `>site</option>`, domainRegistryNote, "Continue to payment"} {
+		if !strings.Contains(page.Body.String(), want) {
 			t.Errorf("the buy page lacks %q", want)
 		}
 	}

@@ -3,7 +3,8 @@
   <p><span class="st st-{{.Class}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span></p>
   {{with .Line}}<p class="hint">{{.}}</p>{{end}}
   <dl class="meta">
-    <dt>Points at</dt><dd>{{if .App}}{{.App}}{{else}}No app{{end}}</dd>
+    <dt>Points at</dt><dd>{{if .App}}{{if .AppHref}}<a href="{{.AppHref}}">{{.App}}</a>{{else}}{{.App}}{{end}}{{else}}No app{{end}}</dd>
+    {{with .Workspace}}<dt>Workspace</dt><dd>{{.}}</dd>{{end}}
     <dt>Registered until</dt><dd>{{.Expires}}</dd>
   </dl>
 </section>
@@ -15,11 +16,10 @@
       <label for="domain-app">App</label>
       <select id="domain-app" name="app">
         <option value="">No app</option>
-        {{$cur := .Current}}{{range .Apps}}<option value="{{.Value}}"{{if eq .Value $cur}} selected{{end}}>{{.Label}}</option>
+        {{$cur := .Current}}{{range .Groups}}<optgroup label="{{.Workspace}}">{{range .Apps}}<option value="{{.Value}}"{{if eq .Value $cur}} selected{{end}}>{{.App}}</option>{{end}}</optgroup>
         {{end}}</select>
-      <p class="help">The app answers at {{.Name}} once its certificate is issued, usually within a few minutes. With No app, {{.Name}} stays yours and answers nowhere.</p>
+      <p class="help">The app answers at {{.Name}} once its certificate is issued, usually within a few minutes. With no app, {{.Name}} stays yours and answers nowhere.</p>
     </div>
     <div class="btn-row"><button type="submit">Save</button></div>
   </form>
-</section>{{end}}
-<div class="btn-row"><a class="btn btn-secondary" href="/domains">Back to Domains</a></div>{{end}}
+</section>{{end}}{{end}}

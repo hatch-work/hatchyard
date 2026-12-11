@@ -5,7 +5,7 @@
     <input type="hidden" name="shown_cents" value="{{.ShownCents}}">
     <p>You're buying {{.Name}} for 1 year for {{.Price}}. It renews every year on your card. It will point at <label class="sr-only" for="buy-app">App</label><select id="buy-app" name="app">
       <option value="">No app</option>
-      {{$app := .App}}{{range .Apps}}<option value="{{.Value}}"{{if eq .Value $app}} selected{{end}}>{{.Label}}</option>
+      {{$app := .App}}{{range .Groups}}<optgroup label="{{.Workspace}}">{{range .Apps}}<option value="{{.Value}}"{{if eq .Value $app}} selected{{end}}>{{.App}}</option>{{end}}</optgroup>
       {{end}}</select>.</p>
     <fieldset>
       <legend>Registrant</legend>
@@ -25,5 +25,4 @@
     <div class="btn-row"><button type="submit">Continue to payment</button></div>
     <p class="help">{{.StripeNote}}</p>
   </form>
-</section>{{end}}
-<div class="btn-row"><a class="btn btn-secondary" href="/domains">Back to Domains</a></div>{{end}}
+</section>{{end}}{{end}}

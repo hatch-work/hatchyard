@@ -669,6 +669,9 @@ func (s *Server) queueApp(w http.ResponseWriter, r *http.Request, in *Install, c
 		detail += " purge"
 	}
 	s.audit(st.account.ID, "app_request_queued", detail)
+	if action == "remove" {
+		s.releaseBoughtTargets(r.Context(), st.member.TeamID, in.ID, a.ID)
+	}
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
 }
 

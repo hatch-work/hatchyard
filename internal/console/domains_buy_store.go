@@ -378,6 +378,48 @@ func (s *Store) SetBoughtTarget(teamID int64, name, stackID, appID string) error
 		stackID, appID, name, teamID, stackID, stackID, teamID))
 }
 
+// ClearBoughtTargets makes the team's bought domains that point at app
+// appID of install row stackID (every app of it when appID is "") point at
+// no app, because the app or its workspace is gone. It returns their names.
+func (s *Store) ClearBoughtTargets(teamID int64, stackID, appID string) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	where := `team_id = ? AND stack_id = ? AND (? = '' OR app_id = ?)`
+	rows, err := tx.Query(`SELECT name FROM bought_domains WHERE `+where+` ORDER BY name`, teamID, stackID, appID, appID)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE bought_domains SET stack_id = NULL, app_id = NULL, pointed_at = NULL, point_error = NULL
+		WHERE `+where, teamID, stackID, appID, appID); err != nil {
+		return nil, err
+	}
+	return names, tx.Commit()
+}
+
+// BoughtWithGoneInstall is up to limit bought domains that point at an
+// install row their team no longer has.
+func (s *Store) BoughtWithGoneInstall(limit int) ([]boughtDomain, error) {
+	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains b WHERE stack_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM installs i WHERE i.id = b.stack_id AND i.team_id = b.team_id)
+		ORDER BY name LIMIT ?`, limit)
+}
+
 // MarkBoughtPointed records that name's records and app change are done
 // for app appID of install row stackID. ErrNotFound when the domain points
 // elsewhere by now.

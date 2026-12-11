@@ -198,7 +198,7 @@ func TestBoughtDomainPointedAtApp(t *testing.T) {
 	}
 	page := p.admin().do("GET", "/domains/"+pointName, nil)
 	pb := plainText(page.Body.String())
-	if page.Code != http.StatusOK || !strings.Contains(pb, "Running") || !strings.Contains(pb, "site in Shop box") ||
+	if page.Code != http.StatusOK || !strings.Contains(pb, "Running") || !strings.Contains(pb, "Points atsite") || !strings.Contains(pb, "WorkspaceShop box") ||
 		!strings.Contains(pb, d.ExpiresAt.Format("2 Jan 2006")) {
 		t.Errorf("domain page: %d %s", page.Code, pb)
 	}
@@ -389,7 +389,7 @@ func TestMoveDomainToAnotherApp(t *testing.T) {
 	removes := func() int { return p.count("domain_changes", "action = 'remove' AND host = ?", pointName) }
 
 	code, body := move(p.appValue(blogApp))
-	if code != http.StatusOK || !strings.Contains(body, pointName+" points at blog in Shop box") {
+	if code != http.StatusOK || !strings.Contains(body, pointName+" points at blog (Shop box)") {
 		t.Fatalf("move: %d %s", code, body)
 	}
 	if removes() != 1 || slices.Contains(p.app(shopSiteApp).ExtraHosts, pointName) {
@@ -560,5 +560,112 @@ func TestDomainPageOtherTeam404(t *testing.T) {
 	}
 	if slices.Contains(p.app(blogApp).ExtraHosts, pointName) {
 		t.Error("another team moved the domain")
+	}
+}
+
+// ownApp records app as the team's own, made through the placed
+// workspace's connection, so the console lets the team remove it.
+func (p *pointEnv) ownApp(app string) {
+	p.t.Helper()
+	acct, team := p.adminTeam()
+	in, err := p.store.Install(team, p.installID)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	fp, ok := p.srv.keyFingerprint(&in)
+	if !ok {
+		p.t.Fatal("the install's key does not open")
+	}
+	if err := p.store.InsertStackApp(stackApp{TeamID: team, StackID: in.InstallID, AppID: app, URL: in.URL, KeySHA256: fp,
+		AppName: app, Recipe: "uptime-kuma", CreatedBy: acct, CreatedAt: p.clock.Now()}); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// wantNeedsInput fails unless the bought domain points at no app and both
+// pages ask the team to choose one.
+func (p *pointEnv) wantNeedsInput() {
+	p.t.Helper()
+	if d := p.boughtNow(); d.StackID != "" || d.AppID != "" || d.PointedAt != nil {
+		p.t.Fatalf("bought %+v, want no app", d)
+	}
+	body := plainText(p.admin().do("GET", "/domains", nil).Body.String())
+	if !strings.Contains(body, "Needs your input") || !strings.Contains(body, pointName+" isn't pointing at an app. Choose one.") {
+		p.t.Errorf("/domains: %s", body)
+	}
+	page := plainText(p.admin().do("GET", "/domains/"+pointName, nil).Body.String())
+	if !strings.Contains(page, "Needs your input") || !strings.Contains(page, "Points atNo app") {
+		p.t.Errorf("domain page: %s", page)
+	}
+}
+
+func TestRemovingPointedAppNeedsInput(t *testing.T) {
+	p := newPointEnv(t)
+	// An app the console made, with an app id as the gateway gives one.
+	const shop = "0123456789abcdef0123456789abcdef"
+	p.gw.mu.Lock()
+	p.gw.apps = append(p.gw.apps, gateway.App{ID: shop, Name: "shop", Recipe: "uptime-kuma", State: "running", Placed: true,
+		Hosts: []string{"shop." + wsDomain}})
+	p.gw.mu.Unlock()
+	p.ownApp(shop)
+	p.payFor(p.appValue(shop))
+	p.issue(pointName)
+	if d := p.boughtNow(); d.PointedAt == nil {
+		t.Fatalf("not pointed: %+v", d)
+	}
+	b := p.admin()
+	base := "/installs/" + p.installID + "/apps/" + shop
+	rec := b.do("POST", base+"/requests", url.Values{"csrf": {b.csrf(base)}, "action": {"remove"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove: %d %s", rec.Code, plainText(rec.Body.String()))
+	}
+	p.wantNeedsInput()
+}
+
+func TestRemovingWorkspaceNeedsInput(t *testing.T) {
+	p := newPointEnv(t)
+	p.payFor(p.appValue(shopSiteApp))
+	b := p.admin()
+	rec := b.do("POST", "/installs/"+p.installID+"/remove", url.Values{"csrf": {b.csrf("/installs/" + p.installID + "/remove")}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove workspace: %d %s", rec.Code, plainText(rec.Body.String()))
+	}
+	p.wantNeedsInput()
+}
+
+func TestSweepClearsPointedDomainOfGoneWorkspace(t *testing.T) {
+	p := newPointEnv(t)
+	p.payFor(p.appValue(shopSiteApp))
+	_, team := p.adminTeam()
+	// The workspace goes some other way than its remove page.
+	if err := p.store.DeleteInstall(team, p.installID); err != nil {
+		t.Fatal(err)
+	}
+	if d := p.boughtNow(); d.PointedAt == nil || d.AppID == "" {
+		t.Fatalf("cleared before the sweep: %+v", d)
+	}
+	p.sweep()
+	p.wantNeedsInput()
+}
+
+func TestMoveShowsNoRegistrarWords(t *testing.T) {
+	p := newPointEnv(t)
+	p.payFor(p.appValue(shopSiteApp))
+	// The registrar refuses the records with its own words.
+	p.reg.FailAlways("/records", http.StatusBadRequest, `{"message":"Bad Request","details":"zone xyzzy rejected"}`)
+	b := p.admin()
+	path := "/domains/" + pointName
+	rec := b.do("POST", path+"/app", url.Values{"csrf": {b.csrf(path)}, "app": {p.appValue(blogApp)}})
+	body := plainText(rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Your choice is saved, but "+pointName+" can't point at blog (Shop box) yet. We try again every few minutes.") {
+		t.Fatalf("move: %d %s", rec.Code, body)
+	}
+	for _, bad := range []string{"xyzzy", "Bad Request", "400", "registrar"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page shows %q", bad)
+		}
+	}
+	if !strings.Contains(p.log.String(), "xyzzy") {
+		t.Error("the registrar's words were not logged")
 	}
 }

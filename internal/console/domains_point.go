@@ -154,7 +154,7 @@ func (s *Server) pointBought(ctx context.Context, d boughtDomain) (err error) {
 			return s.notePointError(d, fmt.Errorf("%w: the app %s already has as many domains of its own as it may have", errPointLater, a.Name))
 		}
 		if bad := s.checkDomain(d.Name, &in, apps); bad != "" {
-			return s.notePointError(d, errors.New(bad))
+			return s.notePointError(d, pointRefusal(bad))
 		}
 	}
 	if err := s.writeBoughtRecords(ctx, d.Name, appTarget(a, domain)); err != nil {
@@ -190,6 +190,44 @@ func (s *Server) pointBought(ctx context.Context, d boughtDomain) (err error) {
 	}
 	s.pointDone(ctx, d.Name)
 	s.log.InfoContext(ctx, "domains: a bought domain points at its app", "team_id", d.TeamID, "install_id", in.ID, "app_id", a.ID)
+	return nil
+}
+
+// pointRefusal is checkDomain's refusal of a bought domain: a plain
+// sentence the domain page may show.
+type pointRefusal string
+
+func (e pointRefusal) Error() string { return string(e) }
+
+// releaseBoughtTargets makes the team's bought domains that point at app
+// appID of install row stackID (any app of it for "") point at no app,
+// because the app is being removed or the workspace was. They show Needs
+// your input. A store error is logged; the sweep clears a gone
+// workspace's domains again.
+func (s *Server) releaseBoughtTargets(ctx context.Context, teamID int64, stackID, appID string) {
+	names, err := s.store.ClearBoughtTargets(teamID, stackID, appID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "domains: bought domains of a removed app could not be cleared", "team_id", teamID, "install_id", stackID, "err", err)
+		return
+	}
+	for _, n := range names {
+		s.pointDone(ctx, n)
+		s.log.InfoContext(ctx, "domains: a bought domain points at no app now: its app or workspace was removed", "team_id", teamID)
+	}
+}
+
+// sweepGoneTargets is the first half of SweepDomains' step e: a bought
+// domain whose workspace the team no longer has points at no app.
+func (s *Server) sweepGoneTargets(ctx context.Context, now time.Time) error {
+	ds, err := s.store.BoughtWithGoneInstall(domainSweepBatch)
+	if err != nil {
+		return err
+	}
+	for _, d := range ds {
+		if err := s.pointAtNoApp(ctx, d, "its workspace is gone"); err != nil {
+			s.log.ErrorContext(ctx, "domains: a bought domain of a gone workspace could not be cleared", "team_id", d.TeamID, "err", err)
+		}
+	}
 	return nil
 }
 
@@ -401,11 +439,12 @@ func (s *Server) shopRows(ctx context.Context, teamID int64, v *shopView) []stri
 // domainView is GET /domains/{name}.
 type domainView struct {
 	Name, Word, Class, Line string
-	// App is the app it points at, "" for none.
-	App     string
-	Expires string
-	Apps    []appChoice
-	Current string
+	// App is the app it points at, "" for none, AppHref its page and
+	// Workspace its workspace.
+	App, AppHref, Workspace string
+	Expires                 string
+	Groups                  []appGroup
+	Current                 string
 }
 
 // teamBought is the request's team's bought domain named in the path, or
@@ -441,13 +480,13 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 	}
 	word, line := domainWords(nil, &d, s.boughtIssued(r.Context(), []boughtDomain{d})[0])
 	v := &domainView{Name: d.Name, Word: word, Class: stClass(shownOfLabel(word)), Line: line,
-		Expires: d.ExpiresAt.Format("2 Jan 2006"), Apps: apps}
+		Expires: d.ExpiresAt.Format("2 Jan 2006"), Groups: groupApps(apps)}
 	if d.StackID != "" && d.AppID != "" {
 		v.Current = d.StackID + "/" + d.AppID
-		v.App = "your app"
+		v.App = "Your app"
 		for _, a := range apps {
 			if a.Value == v.Current {
-				v.App = a.Label
+				v.App, v.AppHref, v.Workspace = a.App, a.Href, a.Workspace
 			}
 		}
 	}
@@ -518,10 +557,16 @@ func (s *Server) domainSetApp(w http.ResponseWriter, r *http.Request) {
 		s.pointMiss.note(d.Name, stack+"/"+appID, s.now())
 		s.renderDomain(w, r, http.StatusOK, d, apps, strings.TrimSpace(d.Name+" is saved and will point at "+choice.Label+" within a few minutes. "+note), "")
 	default:
+		// Only checkDomain's own sentence is shown; anything else (a
+		// registrar's or the store's words) is logged, never drawn.
 		s.pointMiss.note(d.Name, stack+"/"+appID, s.now())
 		s.log.WarnContext(ctx, "domains: a bought domain could not be pointed at the app chosen", "team_id", d.TeamID, "err", errText(err))
-		s.renderDomain(w, r, http.StatusOK, d, apps, "", "Your choice is saved, but "+d.Name+" can't point at "+choice.Label+" yet: "+
-			sentence(strings.TrimPrefix(d.PointError, errPointLater.Error()+": "))+" We try again every few minutes.")
+		why := ""
+		var refusal pointRefusal
+		if errors.As(err, &refusal) {
+			why = " " + sentence(string(refusal))
+		}
+		s.renderDomain(w, r, http.StatusOK, d, apps, "", "Your choice is saved, but "+d.Name+" can't point at "+choice.Label+" yet."+why+" We try again every few minutes.")
 	}
 }
 
