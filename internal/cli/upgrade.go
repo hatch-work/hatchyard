@@ -565,7 +565,14 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	// The agent takes the installer lock for each install, so let it go:
 	// the restart takes it again, waiting for an install the agent started.
 	unlock()
-	unitChanged := refreshAgentUnit(io)
+	// Run by hand, the upgrade also brings an older server's program
+	// layout and agent unit up to date. Run by the agent, it cannot: the
+	// agent's service may not write /etc or /usr/local/bin.
+	unitChanged := false
+	if !upgradeStartedByAgent() {
+		migrateProgramLayout(io)
+		unitChanged = refreshAgentUnit(io)
+	}
 	restartAgentAfterUpgrade(io, env.dir, log, unitChanged)
 	return 0
 }

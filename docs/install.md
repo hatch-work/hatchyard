@@ -101,7 +101,14 @@ next. Settings, as environment variables:
 |---|---|
 | `HATCHYARD_VERSION` | Install this release (for example `v0.1.0`) instead of the latest. |
 | `HATCHYARD_DOWNLOAD_URL` | Take the files from this address instead of GitHub: a mirror, or a box with no internet. It must be https. |
-| `HATCHYARD_BIN_DIR` | Install here instead of `/usr/local/bin`. |
+| `HATCHYARD_BIN_DIR` | Put the `hatchyard` command here instead of `/usr/local/bin`. |
+| `HATCHYARD_LIB_DIR` | Keep the program here instead of `/usr/local/lib/hatchyard` (by default `lib/hatchyard` next to the bin folder). |
+
+The program goes in its own folder, `/usr/local/lib/hatchyard/hatchyard`,
+which only root may change, and `/usr/local/bin/hatchyard` is a link to it.
+The installer agent may replace the program in that folder when the console
+upgrades the server ([Upgrade from the console](#upgrade-from-the-console)),
+and may write no other program folder.
 
 If the download says there is no release yet, build from source (below).
 
@@ -470,8 +477,8 @@ newer version can bring in setting changes. It also tells you which tools have a
 newer version.
 
 To move to a new Hatchyard version, put the new `hatchyard` program in place of
-the old one (for example `/usr/local/bin/hatchyard`), then run
-`sudo hatchyard upgrade`. When the installer agent runs as a service
+the old one (`/usr/local/lib/hatchyard/hatchyard`; running `install.sh` again
+does that), then run `sudo hatchyard upgrade`. When the installer agent runs as a service
 (`hatchyard agent install`) and still runs the old program, the upgrade
 restarts it, so it runs the new one, and says so. If the agent is in the middle
 of an install, the upgrade waits up to 10 minutes for it to finish; if it is
@@ -496,36 +503,57 @@ build (`dev`) takes none, and only one upgrade request may be open at a time.
 
 The installer agent then does what you would do by hand:
 
-1. Downloads `hatchyard_<version>_linux_<arch>` and `SHA256SUMS` from the
-   release on GitHub, and checks the download against the line for that file.
-2. Runs the download's `version`, which must print `hatchyard <version>`.
-3. Keeps the program it runs as `hatchyard.before-<version>` next to it (for
-   example `/usr/local/bin/hatchyard.before-v0.3.13`), and puts the new one in
-   its place in one step.
+1. Downloads `SHA256SUMS` and its signature, `SHA256SUMS.sigstore.json`, from
+   the release on GitHub, and checks the signature without going online: it
+   must be a Sigstore signature from this repository's release workflow for
+   that tag (`.github/workflows/release.yml@refs/tags/<version>`, issuer
+   `https://token.actions.githubusercontent.com`), checked against Sigstore's
+   trusted root built into hatchyard. A missing or wrong signature stops here.
+2. Downloads `hatchyard_<version>_linux_<arch>` and checks it against its line
+   in `SHA256SUMS`, then runs its `version`, which must print
+   `hatchyard <version>`.
+3. Keeps the program it runs as `hatchyard-previous` next to it
+   (`/usr/local/lib/hatchyard/hatchyard-previous`), and puts the new one in its
+   place in one step. It only does this in a folder that root owns and no one
+   else may change.
 4. Runs the new program's `hatchyard upgrade`, with no settings flags: the
    saved settings (cookie zone, policy, certificates) carry over.
-5. Reports the request done, then starts the new program: as a service it
-   stops, and systemd starts it again with the service settings the upgrade
-   may have brought up to date; run by hand, it replaces itself with the new
-   program.
+5. Reports the request done, then starts the new program. As a service it
+   stops, and systemd starts it again; run by hand, it replaces itself with
+   the new program.
 
-When the download does not match its checksum or prints another version,
+A request for the release the server already runs downloads and replaces
+nothing: it only runs `hatchyard upgrade` again, and `hatchyard-previous` stays
+as it was.
+
+When the signature, the checksum or the printed version does not match,
 nothing is replaced. When `hatchyard upgrade` fails, the old program is put
 back and the request fails with the reason and the end of the output; the
-gateway may have been partly upgraded, so run `sudo hatchyard upgrade` on the
-server once the cause is fixed.
+gateway may have been partly upgraded. Fix the cause, then send the upgrade
+again.
 
-The agent service needs to write the folder its program is in. A service set
-up by an older hatchyard can only read it, so the request fails and says so.
-`sudo hatchyard upgrade` run by hand with this version or a later one brings
-the service settings up to date: when the agent's unit
-(`/etc/systemd/system/hatchyard-agent.service`) differs from what this
-hatchyard writes for the same program and config folder, it rewrites it,
-reloads systemd and restarts the agent, and prints
-`Updated the installer agent's service settings in ...`. A unit that was
-edited by hand is left alone, with the command to run instead
-(`sudo hatchyard agent install`). Servers upgraded with this version need no
-extra step.
+If the new program does not start, the old one comes back on its own. Before
+it stops, the agent writes `upgrade-check.json` in its config folder. Before
+each start, the service runs `hatchyard-previous agent check-upgrade`, which
+counts the starts in that file. The new agent removes the file once it has
+reached the gateway. If it has not by the third start, the check puts
+`hatchyard-previous` back in place of the program, and the agent starts with
+the release that worked; `journalctl -u hatchyard-agent` says so and why.
+This protects upgrades from this release on: an older `hatchyard-previous`
+does not have the check, and the start goes on without it.
+
+A server set up by an older hatchyard keeps the program in `/usr/local/bin`,
+which the agent's service may not write, so an upgrade request fails and
+says so. Run `sudo hatchyard upgrade` by hand once, with this release or a
+later one: it moves the program to `/usr/local/lib/hatchyard/hatchyard`,
+links `/usr/local/bin/hatchyard` to it, and rewrites the agent's unit
+(`/etc/systemd/system/hatchyard-agent.service`) to what this hatchyard writes
+for the real program, then reloads systemd, restarts the agent and prints
+`Updated the installer agent's service settings in ...`. Only a hand-run
+`sudo hatchyard upgrade` or `sudo hatchyard agent install` changes the unit:
+an upgrade from the console cannot, because the agent's service may not
+write `/etc`. A unit that was edited by hand is left alone, with the command
+to run instead (`sudo hatchyard agent install`).
 
 To upgrade a tool:
 
@@ -1055,7 +1083,7 @@ under the same lock as your own hatchyard commands. Each request has a kind:
 | `template` | `add`, `remove` | prepares or removes a template install's namespace and parts |
 | `backup` | `now`, `restore` | backs up now, or puts a snapshot back |
 | `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "90"}`, 1 to 3650) and shows (`visible_days`, 1 to the days kept), the biggest size an app may have (`set: {max_size: "small"}`), or any of them together, as `hatchyard upgrade --retain-days`, `--visible-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md). Or, alone in its request, the cookie filter (`set: {cookie_zone: "example.com"}`, a parent of the server's domain, or `none` to turn it off), as `hatchyard upgrade --cookie-zone` does: on failure Traefik is put back and the request fails with "The cookie filter could not be turned on; Traefik is back as it was." and the reason; see [Cookies for the parent domain](#cookies-for-the-parent-domain). Or, alone in its request, the workspace hold (`set: {hold: "unpaid"}`, `"ended"`, or `""` to clear it), which the gateway applies itself: the agent never gets it; see below |
-| `upgrade` | `run` | moves the server to another Hatchyard release (`version: "v0.3.13"`, not older than the gateway's): downloads it, checks it against the release's `SHA256SUMS` and the version it prints, keeps the old program as `hatchyard.before-<version>`, runs the new `hatchyard upgrade`, then restarts into it; when that upgrade fails, the old program is put back; see [Upgrade from the console](#upgrade-from-the-console) |
+| `upgrade` | `run` | moves the server to another Hatchyard release (`version: "v0.3.13"`, not older than the gateway's): downloads it, checks it against the release's `SHA256SUMS` and the version it prints, checks the release's Sigstore signature on `SHA256SUMS` offline, keeps the old program as `hatchyard-previous`, runs the new `hatchyard upgrade`, then restarts into it; when that upgrade fails, or the new agent does not start, the old program is put back; see [Upgrade from the console](#upgrade-from-the-console) |
 
 The workspace hold is how a hosted console holds a workspace whose plan is
 unpaid or has ended (the gateway client's `QueueHold`):

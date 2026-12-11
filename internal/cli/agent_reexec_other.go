@@ -8,3 +8,8 @@ import "errors"
 func reexecProgram(path string, args, env []string) error {
 	return errors.New("restarting in place needs Linux")
 }
+
+// rootOnlyFolder cannot tell who owns a folder here.
+func rootOnlyFolder(dir string) error {
+	return errors.New("who owns a folder can only be checked on Linux")
+}

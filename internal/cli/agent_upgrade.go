@@ -3,13 +3,16 @@ package cli
 // The agent's side of {kind: upgrade} requests: the hosted console moves a
 // server it ordered to another Hatchyard release without SSH. The agent
 // does what a person does on the server: it downloads the release's
-// hatchyard for this machine from GitHub, checks it against the release's
-// SHA256SUMS and the version it prints, keeps the hatchyard it runs as
-// hatchyard.before-<version> and puts the new one in its place, then runs
-// the new hatchyard's upgrade (no settings flags: the saved config carries
-// the cookie zone, the policy and the rest). When that upgrade fails, the
-// old hatchyard is put back. When it works, the request is reported done
-// first and the agent then restarts into the new hatchyard.
+// hatchyard for this machine from GitHub, checks the release's signed
+// SHA256SUMS (Sigstore, offline: internal/release), the download against
+// it and the version it prints, keeps the hatchyard it runs as
+// hatchyard-previous next to it and puts the new one in its place, then
+// runs the new hatchyard's upgrade (no settings flags: the saved config
+// carries the cookie zone, the policy and the rest). When that upgrade
+// fails, the old hatchyard is put back. When it works, the request is
+// reported done first and the agent then restarts into the new hatchyard
+// (agent_rollback.go puts the old one back if the new one does not start).
+// A request for the release that runs only runs its upgrade again.
 //
 // The version is checked (v and three whole numbers) before it is put in
 // an address or a file name, and every program is run with a fixed
@@ -33,6 +36,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/release"
 )
 
 const (
@@ -40,7 +44,7 @@ const (
 	// <base>/<version>/<file>.
 	releaseDownloadBase = "https://github.com/hatch-work/hatchyard/releases/download"
 	// releaseSumsFile is the checksum list of a release.
-	releaseSumsFile = "SHA256SUMS"
+	releaseSumsFile = release.SumsFile
 	// maxReleaseSums is the most of SHA256SUMS that is read.
 	maxReleaseSums = 64 << 10
 	// maxReleaseBinary is the biggest hatchyard binary that is downloaded.
@@ -51,6 +55,8 @@ const (
 	releaseVersionTimeout = 30 * time.Second
 	// maxVersionOutput is the most of <new hatchyard> version's output kept.
 	maxVersionOutput = 4 << 10
+	// maxReleaseBundle is the most of SHA256SUMS.sigstore.json that is read.
+	maxReleaseBundle = 256 << 10
 )
 
 // agentUpgradeDeps is what an upgrade request does to the outside world.
@@ -68,9 +74,14 @@ var agentUpgradeDeps = struct {
 	// with args (args[0] is the program's name). It returns only when it
 	// could not.
 	reexec func(path string, args, env []string) error
-	// underSystemd says the agent runs as a systemd service: systemd sets
-	// INVOCATION_ID for each run of a unit.
+	// underSystemd says the agent runs as a systemd service: its parent is
+	// PID 1 and systemd set INVOCATION_ID for this run of a unit.
 	underSystemd func() bool
+	// verifySums checks the Sigstore signature on a release's SHA256SUMS
+	// (release.VerifySums).
+	verifySums func(sums, bundle []byte, version string) error
+	// checkFolder refuses a folder anyone but root may change.
+	checkFolder func(dir string) error
 }{
 	baseURL: releaseDownloadBase,
 	client:  &http.Client{Timeout: releaseDownloadTimeout},
@@ -83,7 +94,9 @@ var agentUpgradeDeps = struct {
 		return cmd.Run()
 	},
 	reexec:       reexecProgram,
-	underSystemd: func() bool { return os.Getenv("INVOCATION_ID") != "" },
+	underSystemd: func() bool { return os.Getppid() == 1 && os.Getenv("INVOCATION_ID") != "" },
+	verifySums:   release.VerifySums,
+	checkFolder:  rootOnlyFolder,
 }
 
 // upgradeVersionOf is the version an upgrade request asks for.
@@ -122,19 +135,29 @@ func (a *agent) checkUpgrade(req gateway.InstallRequest) string {
 }
 
 // runUpgradeRequest runs a checked upgrade request and returns what it
-// did, in plain words. On success the agent is marked to restart into the
-// new hatchyard once the request is reported.
+// did, in plain words. When it put a new hatchyard in place, the agent is
+// marked to restart into it once the request is reported.
 func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.InstallRequest) (string, error) {
 	v := upgradeVersionOf(req)
 	if _, ok := gateway.ParseReleaseVersion(v); !ok {
 		return "", &requestFailure{msg: "The upgrade request's version is not a Hatchyard release such as v0.3.12, so nothing was changed."}
 	}
-	asset := "hatchyard_" + v + "_linux_" + agentUpgradeDeps.goarch()
-
 	exe, err := agentDeps.executable()
 	if err != nil {
 		return "", &requestFailure{msg: fmt.Sprintf("The installer agent could not find where its own hatchyard program is (%v), so nothing was changed. Upgrade this server by hand: download %s and run sudo hatchyard upgrade.", err, v)}
 	}
+	if v == Version {
+		// The release that runs: nothing to download or replace, and the
+		// program kept from before stays as it is. Its upgrade runs again.
+		fmt.Fprintf(io.Stdout, "This server already runs hatchyard %s; running its hatchyard upgrade again…\n", v)
+		if err := agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(), io.Stdout, io.Stderr); err != nil {
+			return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v). The program was not changed. Fix the cause shown below, then send the upgrade again.", v, err)}
+		}
+		msg := fmt.Sprintf("Hatchyard on this server runs %s; its hatchyard upgrade ran again.", v)
+		fmt.Fprintln(io.Stdout, msg)
+		return msg, nil
+	}
+
 	fi, err := os.Lstat(exe)
 	switch {
 	case err != nil:
@@ -145,7 +168,13 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 		return "", &requestFailure{msg: fmt.Sprintf("The installer agent's program %s is read-only, so it is not replaced and nothing was changed. Upgrade this server by hand.", exe)}
 	}
 	dir := filepath.Dir(exe)
-	backup := exe + ".before-" + v
+	// Only root may change the folder (and the folders above it): nothing
+	// else can swap a file between the checks below and the rename.
+	if err := agentUpgradeDeps.checkFolder(dir); err != nil {
+		return "", &requestFailure{msg: fmt.Sprintf("The folder of the installer agent's program is not safe to replace it in: %s So nothing was changed. Upgrade this server by hand.", sentence(err))}
+	}
+	backup := filepath.Join(dir, previousProgram)
+	asset := "hatchyard_" + v + "_linux_" + agentUpgradeDeps.goarch()
 
 	// The installer lock is held while the program is swapped, and let go
 	// before the new hatchyard's upgrade, which takes it itself.
@@ -166,7 +195,7 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 
 	tmp, err := os.CreateTemp(dir, ".hatchyard-"+v+"-*")
 	if err != nil {
-		return "", &requestFailure{msg: fmt.Sprintf("The installer agent cannot write to %s (%v), so nothing was changed. If the agent was set up by an older hatchyard, its service may only read that folder: run once on the server: sudo hatchyard agent install, then send the upgrade again.", dir, err)}
+		return "", &requestFailure{msg: fmt.Sprintf("The installer agent cannot write to %s (%v), so nothing was changed. On a server set up by an older hatchyard, run once on the server: sudo hatchyard upgrade. It moves hatchyard to %s, where the agent may replace it, and updates the agent's service. Then send the upgrade again.", dir, err, programLayout.dir)}
 	}
 	tmpPath := tmp.Name()
 	placed := false
@@ -182,6 +211,7 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 	if err != nil {
 		return "", &requestFailure{msg: sentence(err) + " Nothing was changed."}
 	}
+	fmt.Fprintln(io.Stdout, "The release's checksums are signed by its release workflow.")
 	got, err := downloadRelease(ctx, v, asset, tmp)
 	if err != nil {
 		return "", &requestFailure{msg: sentence(err) + " Nothing was changed."}
@@ -213,7 +243,7 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 		return "", &requestFailure{msg: fmt.Sprintf("Could not put the new hatchyard in place of %s (%v), so nothing was changed. The current one is also kept as %s.", exe, err, backup)}
 	}
 	placed = true
-	fmt.Fprintf(io.Stdout, "Installed hatchyard %s as %s; the one before is kept as %s.\n", v, exe, backup)
+	fmt.Fprintf(io.Stdout, "Installed hatchyard %s as %s; the one before (%s) is kept as %s.\n", v, exe, Version, backup)
 
 	unlock()
 	locked = false
@@ -221,12 +251,13 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 	err = agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(), io.Stdout, io.Stderr)
 	if err != nil {
 		if rerr := os.Rename(backup, exe); rerr != nil {
-			return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v), and the hatchyard from before could not be put back (%v): %s is still %s, and the one before is in %s. On the server, move it back with: sudo mv %s %s, then run: sudo hatchyard upgrade.", v, err, rerr, exe, v, backup, backup, exe)}
+			return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v), and the hatchyard from before could not be put back (%v): %s is still %s, and the one before is in %s. On the server, move it back with: sudo mv %s %s. Then fix the cause shown below and send the upgrade again.", v, err, rerr, exe, v, backup, backup, exe)}
 		}
-		return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v), so the hatchyard from before was put back in %s. The gateway may have been partly upgraded: run on the server: sudo hatchyard upgrade.", v, err, exe)}
+		return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v), so the hatchyard from before (%s) was put back in %s. The gateway may have been partly upgraded. Fix the cause shown below, then send the upgrade again.", v, err, Version, exe)}
 	}
 	a.restartInto = exe
-	msg := fmt.Sprintf("Hatchyard on this server is now %s. The one before is kept as %s. The installer agent restarts into %s now.", v, backup, v)
+	a.upgradedTo, a.upgradeBackup = v, backup
+	msg := fmt.Sprintf("Hatchyard on this server is now %s. The one before (%s) is kept as %s. The installer agent restarts into %s now.", v, Version, backup, v)
 	fmt.Fprintln(io.Stdout, msg)
 	return msg, nil
 }
@@ -272,21 +303,38 @@ func fetchRelease(ctx context.Context, version, file string) (*http.Response, er
 }
 
 // releaseChecksum reads the sha256 of asset from the release's SHA256SUMS:
-// the line naming exactly that file.
+// the line naming exactly that file, once the list's Sigstore signature
+// shows it was made by this repository's release workflow for version.
 func releaseChecksum(ctx context.Context, version, asset string) (string, error) {
-	resp, err := fetchRelease(ctx, version, releaseSumsFile)
+	sums, err := fetchSmall(ctx, version, release.SumsFile, maxReleaseSums, "a checksum list")
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseSums+1))
+	bundle, err := fetchSmall(ctx, version, release.BundleFile, maxReleaseBundle, "a signature")
 	if err != nil {
-		return "", fmt.Errorf("could not download %s of Hatchyard %s: %v", releaseSumsFile, version, err)
+		return "", err
 	}
-	if len(b) > maxReleaseSums {
-		return "", fmt.Errorf("the %s of Hatchyard %s is bigger than a checksum list can be", releaseSumsFile, version)
+	if err := agentUpgradeDeps.verifySums(sums, bundle, version); err != nil {
+		return "", fmt.Errorf("the signature on the SHA256SUMS of Hatchyard %s does not show that this project's release workflow made it for %s (%v)", version, version, err)
 	}
-	return checksumFor(b, asset, version)
+	return checksumFor(sums, asset, version)
+}
+
+// fetchSmall downloads a small release file, refusing one bigger than max.
+func fetchSmall(ctx context.Context, version, file string, max int64, what string) ([]byte, error) {
+	resp, err := fetchRelease(ctx, version, file)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("could not download %s of Hatchyard %s: %v", file, version, err)
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("the %s of Hatchyard %s is bigger than %s can be", file, version, what)
+	}
+	return b, nil
 }
 
 // checksumFor finds asset's line in a sha256sum list: "<64 hex>  <name>",
@@ -311,6 +359,9 @@ func checksumFor(list []byte, asset, version string) (string, error) {
 			return "", fmt.Errorf("the %s of Hatchyard %s has two different checksums for %s", releaseSumsFile, version, asset)
 		}
 		found = sum
+	}
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("the %s of Hatchyard %s could not be read: %v", releaseSumsFile, version, err)
 	}
 	if found == "" {
 		return "", fmt.Errorf("the %s of Hatchyard %s has no checksum for %s", releaseSumsFile, version, asset)
@@ -342,7 +393,7 @@ func programVersion(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, releaseVersionTimeout)
 	defer cancel()
 	out := &cappedBuffer{max: maxVersionOutput}
-	if err := agentUpgradeDeps.run(ctx, path, []string{"version"}, nil, out, io.Discard); err != nil {
+	if err := agentUpgradeDeps.run(ctx, path, []string{"version"}, childUpgradeEnv(), out, io.Discard); err != nil {
 		return "", err
 	}
 	first, _, _ := strings.Cut(out.buf.String(), "\n")

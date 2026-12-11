@@ -24,12 +24,19 @@ images, and `hatchyard up` cannot pull the gateway.
 ## Cut a release
 
 1. Make sure `main` is what you want to ship and its checks are green.
-2. Make sure the Jenkins image is published and pinned in
+2. Refresh Sigstore's trusted root, which hatchyard uses to check a release's
+   signature when the console upgrades a server: run
+   `go generate ./internal/release` (it fetches the root through Sigstore's
+   TUF repository and writes `internal/release/trusted_root.json`), then
+   commit the file if it changed. An old root still checks releases signed
+   while its keys were current, but not ones signed after Sigstore rotates
+   them.
+3. Make sure the Jenkins image is published and pinned in
    `bundles/jenkins/values.yaml` (see [The Jenkins image](#the-jenkins-image)).
    While the line `# digest: pending` is still in that file, the release
    workflow stops at its first job with "The Jenkins image is not pinned yet",
    and nothing is published.
-3. Tag it with the version, `vX.Y.Z`, and push the tag:
+4. Tag it with the version, `vX.Y.Z`, and push the tag:
 
    ```sh
    git checkout main

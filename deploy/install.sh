@@ -15,7 +15,14 @@
 #   HATCHYARD_DOWNLOAD_URL  take the files from this address instead of GitHub
 #                           (a mirror, or a box with no internet). It must be
 #                           https, except http://127.0.0.1 for testing.
-#   HATCHYARD_BIN_DIR       install here instead of /usr/local/bin
+#   HATCHYARD_BIN_DIR       put the hatchyard command here instead of /usr/local/bin
+#   HATCHYARD_LIB_DIR       keep the program here instead of /usr/local/lib/hatchyard
+#                           (by default: lib/hatchyard next to the bin folder)
+#
+# The program is installed in its own folder, which only root may change
+# (/usr/local/lib/hatchyard/hatchyard), and the command is a link to it
+# (/usr/local/bin/hatchyard). The installer agent may replace the program
+# in that folder when the console upgrades the server, and nothing else.
 #
 # Everything is inside main(), which is called on the last line. If the
 # download is cut short, the shell never reaches that line and runs nothing.
@@ -56,6 +63,16 @@ is_loopback_http() {
   return 0
 }
 
+# can_write: true when the folder, or the nearest one above it that exists,
+# may be written by this user.
+can_write() {
+  d=$1
+  while [ ! -e "$d" ]; do
+    d=$(dirname "$d")
+  done
+  [ -d "$d" ] && [ -w "$d" ]
+}
+
 main() {
   # 1. Can this machine run hatchyard at all?
   [ "$(uname -s)" = "Linux" ] || die "hatchyard runs on Linux only, and this machine is $(uname -s). Nothing was installed."
@@ -68,18 +85,25 @@ main() {
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is needed to check the download and was not found. Install coreutils and run this again."
 
   bindir=${HATCHYARD_BIN_DIR:-/usr/local/bin}
+  libdir=${HATCHYARD_LIB_DIR:-$(dirname "$bindir")/lib/hatchyard}
+  # writable: both folders are ours to write (or, for one not made yet,
+  # the nearest folder above it that is there).
+  writable=no
+  if can_write "$bindir" && can_write "$libdir"; then
+    writable=yes
+  fi
   run_sudo=""
   if [ "$(id -u)" -ne 0 ]; then
     if command -v sudo >/dev/null 2>&1; then
       run_sudo=sudo
-    elif [ $# -gt 0 ] || [ ! -w "$bindir" ]; then
-      die "This needs root to install into $bindir and to run hatchyard up, and sudo was not found. Run it as root, or install sudo."
+    elif [ $# -gt 0 ] || [ "$writable" = no ]; then
+      die "This needs root to install into $libdir and $bindir and to run hatchyard up, and sudo was not found. Run it as root, or install sudo."
     fi
   fi
   # run_sudo is how `hatchyard up` runs: as root, whatever the folder. The
-  # install itself asks for sudo only when the folder is not ours to write.
+  # install itself asks for sudo only when the folders are not ours to write.
   install_sudo=$run_sudo
-  if [ -n "$install_sudo" ] && [ -w "$bindir" ]; then
+  if [ -n "$install_sudo" ] && [ "$writable" = yes ]; then
     install_sudo=""
   fi
 
@@ -177,7 +201,12 @@ main() {
   if [ ! -d "$bindir" ]; then
     $install_sudo install -d -m 0755 "$bindir" || die "Could not create $bindir. Nothing was installed."
   fi
-  $install_sudo install -m 0755 "$tmp/$asset" "$bindir/hatchyard" || die "Could not write $bindir/hatchyard. Nothing was installed."
+  $install_sudo install -d -m 0755 "$libdir" || die "Could not create $libdir. Nothing was installed."
+  # The program goes in under a temporary name, then takes its own in one
+  # step; the command becomes a link to it.
+  $install_sudo install -m 0755 "$tmp/$asset" "$libdir/.hatchyard-new" || die "Could not write $libdir/hatchyard. Nothing was installed."
+  $install_sudo mv -f "$libdir/.hatchyard-new" "$libdir/hatchyard" || die "Could not write $libdir/hatchyard. Nothing was installed."
+  $install_sudo ln -sfn "$libdir/hatchyard" "$bindir/hatchyard" || die "Could not link $bindir/hatchyard to $libdir/hatchyard. The program is in $libdir/hatchyard; run it from there, or link it yourself."
 
   # exec skips the EXIT trap, so clean up first.
   rm -rf "$tmp"

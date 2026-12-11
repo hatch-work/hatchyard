@@ -131,6 +131,18 @@ func TestInstallHappyPath(t *testing.T) {
 	if fi.Mode().Perm() != 0o755 {
 		t.Fatalf("mode = %v, want 0755", fi.Mode().Perm())
 	}
+	// The program is in its own folder next to the bin folder, and the
+	// command links to it.
+	want := filepath.Join(filepath.Dir(bin), "lib", "hatchyard", "hatchyard")
+	if link, err := os.Readlink(filepath.Join(bin, "hatchyard")); err != nil || link != want {
+		t.Fatalf("command links to %q (%v), want %q", link, err, want)
+	}
+	if fi, err := os.Lstat(want); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("program %s: %v %v", want, fi, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(want)); len(ents) != 1 {
+		t.Fatalf("program folder holds %d files", len(ents))
+	}
 	if !strings.Contains(out, "Installed hatchyard v0.1.0") || !strings.Contains(out, "up --domain <your domain>") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}

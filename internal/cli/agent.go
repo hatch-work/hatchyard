@@ -137,6 +137,9 @@ func runAgent(args []string, io IO) int {
 	if len(args) > 0 && args[0] == "install" {
 		return agentInstall(args[1:], io)
 	}
+	if len(args) > 0 && args[0] == "check-upgrade" {
+		return agentCheckUpgrade(args[1:], io)
+	}
 	fs := newFlagSet("agent", io)
 	var f installFlags
 	f.bind(fs)
@@ -171,13 +174,19 @@ func runAgent(args []string, io IO) int {
 }
 
 // restart starts the new hatchyard an upgrade request installed. Under
-// systemd the agent exits with an error and systemd (Restart=always)
-// starts the new program fresh, under the unit the upgrade may have
-// rewritten: a process that replaces itself would keep the old unit's
-// sandbox. An agent run by hand replaces itself with the new program, run
-// with the same arguments; when it cannot, it exits with an error.
+// systemd the agent writes the upgrade marker (agent_rollback.go) and
+// exits with an error; systemd (Restart=always) starts the new program,
+// and the unit's start check puts the one from before back if the new one
+// does not reach the gateway. An agent run by hand replaces itself with
+// the new program, run with the same arguments; when it cannot, it exits
+// with an error.
 func (a *agent) restart(io IO, args []string, stop, shutdown func()) int {
 	if agentUpgradeDeps.underSystemd() {
+		if a.upgradedTo != "" {
+			if err := writeUpgradeMarker(a.dir, upgradeMarker{Version: a.upgradedTo, Backup: a.upgradeBackup}); err != nil {
+				a.logf(context.Background(), slog.LevelWarn, "could not write %s, so the hatchyard from before is not put back if the new one does not start: %s", upgradeMarkerFile, sentence(err))
+			}
+		}
 		a.logf(context.Background(), slog.LevelInfo, "stopping, so systemd starts the new hatchyard at %s", a.restartInto)
 		stop()
 		shutdown()
@@ -225,6 +234,12 @@ type agent struct {
 	// hatchyard program: once the request is reported, the agent stops
 	// taking requests and restarts into it.
 	restartInto string
+	// upgradedTo and upgradeBackup are the release that request put in
+	// place and where the program before it is kept.
+	upgradedTo, upgradeBackup string
+	// reached is set once the agent has reached the gateway: an upgrade
+	// that started it is then confirmed.
+	reached bool
 }
 
 // lockedWriter writes to w holding mu.
@@ -371,6 +386,10 @@ func (a *agent) loop(ctx context.Context) {
 			continue
 		}
 		b.reset()
+		if !a.reached {
+			a.reached = true
+			a.confirmUpgrade(ctx)
+		}
 		if ok {
 			rctx := requestContext(ctx, req)
 			// A panic is logged with its stack and the request reported
@@ -386,6 +405,20 @@ func (a *agent) loop(ctx context.Context) {
 		}
 	}
 	a.logf(ctx, slog.LevelInfo, "stopping")
+}
+
+// confirmUpgrade removes the upgrade marker once the agent reached the
+// gateway: the program it runs works, and is kept.
+func (a *agent) confirmUpgrade(ctx context.Context) {
+	m, _ := loadUpgradeMarker(a.dir)
+	cleared, err := clearUpgradeMarker(a.dir)
+	if err != nil {
+		a.logf(ctx, slog.LevelWarn, "could not remove %s: %s", upgradeMarkerFile, sentence(err))
+		return
+	}
+	if cleared && m != nil {
+		a.logf(ctx, slog.LevelInfo, "hatchyard %s started and reached the gateway: the upgrade to it is kept", m.Version)
+	}
 }
 
 // handle checks, runs and reports one request. ctx carries the request's
@@ -995,11 +1028,16 @@ func writeAgentEnv(path, dsn string) (bool, error) {
 // agentUnit is the systemd unit that runs the agent. Its Sentry address, if
 // any, comes from the env file, so the world-readable unit never holds it.
 func agentUnit(exe, dir string) string {
-	// The folder of the program is writable too: an upgrade request puts
-	// a new hatchyard there.
-	rw := systemdArg(dir)
-	if bin := path.Dir(filepath.ToSlash(exe)); bin != "." && bin != "/" && bin != filepath.ToSlash(dir) {
+	// With the program in its own folder (programLayout.dir), the service
+	// may write that folder, where an upgrade request puts a new hatchyard,
+	// and each start first runs the check that puts the one from before
+	// back when a new one does not start (agent_rollback.go). Its "-" lets
+	// the start go on when there is no program from before. A program
+	// anywhere else, such as /usr/local/bin, stays read-only.
+	rw, pre := systemdArg(dir), ""
+	if bin := path.Dir(filepath.ToSlash(exe)); bin == filepath.ToSlash(programLayout.dir) {
 		rw += " " + systemdArg(bin)
+		pre = "ExecStartPre=-" + systemdArg(bin+"/"+previousProgram) + " agent check-upgrade --config-dir " + systemdArg(dir) + "\n"
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Hatchyard installer agent (runs the installs queued in the console)
@@ -1007,7 +1045,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=%s agent --config-dir %s
+%sExecStart=%s agent --config-dir %s
 Restart=always
 RestartSec=10
 User=root
@@ -1021,7 +1059,7 @@ EnvironmentFile=-%s
 
 [Install]
 WantedBy=multi-user.target
-`, systemdArg(exe), systemdArg(dir), rw, systemdArg(filepath.Join(dir, agentEnvFile)))
+`, pre, systemdArg(exe), systemdArg(dir), rw, systemdArg(filepath.Join(dir, agentEnvFile)))
 }
 
 // systemdArg writes s as one word of a systemd unit line: % and $ doubled

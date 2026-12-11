@@ -464,11 +464,11 @@ func (c *Client) QueueHold(ctx context.Context, reason, requestedBy string) (gat
 
 // QueueUpgrade queues a {kind: upgrade} request: the installer agent
 // downloads the hatchyard release version (such as v0.3.12) from GitHub,
-// checks it against the release's SHA256SUMS and the version it prints,
-// puts it in place of the hatchyard on the box (keeping the old one as
-// hatchyard.before-<version>), runs its hatchyard upgrade and restarts
-// itself into it. When that upgrade fails, the old hatchyard is put back
-// and the request fails with the reason. The gateway refuses a version
+// checks the Sigstore signature on the release's SHA256SUMS, checks the
+// download against it and the version it prints, puts it in place of the
+// hatchyard on the box (keeping the old one as hatchyard-previous), runs
+// its hatchyard upgrade and restarts itself into it. When that upgrade
+// fails, or the new agent does not start, the old hatchyard is put back. The gateway refuses a version
 // lower than the one it runs (Install's Version), any version when it runs
 // a local build (dev), and a second open upgrade request (ErrConflict).
 func (c *Client) QueueUpgrade(ctx context.Context, version, requestedBy string) (gateway.InstallRequest, error) {

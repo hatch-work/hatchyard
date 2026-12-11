@@ -97,13 +97,7 @@ func restartAgentAfterUpgrade(io IO, dir string, log func(string), unitChanged b
 		// An upgrade request: the agent waits for this run, reports it,
 		// then restarts itself. Restarting it from here would stop this
 		// run with it.
-		// When its unit was rewritten, the agent exits instead (under
-		// systemd it always does), so systemd starts it with the new unit.
-		settings := ""
-		if unitChanged {
-			settings = " The new service settings take effect at that restart."
-		}
-		fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.%s\n", Version, settings)
+		fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.\n", Version)
 		return
 	}
 	stale, err := d.service.Stale(st.PID)
@@ -222,4 +216,15 @@ func (systemdAgent) Restart() error {
 		return err
 	}
 	return nil
+}
+
+// upgradeStartedByAgent says the installer agent runs this upgrade: the
+// agent's service runs and its process is this one's parent.
+func upgradeStartedByAgent() bool {
+	d := agentRestartDeps
+	if d.ppid == nil {
+		return false
+	}
+	st, err := d.service.Status()
+	return err == nil && st.Systemd && st.Present && st.Active && st.PID > 0 && st.PID == d.ppid()
 }

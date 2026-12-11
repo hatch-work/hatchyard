@@ -45,6 +45,7 @@ func agentRestartCase(t *testing.T, svc *fakeAgentService, busyTries int) (out, 
 	held := false
 	svc.held = &held
 	agentRestartDeps.service = svc
+	agentRestartDeps.ppid = func() int { return 1 }
 	agentRestartDeps.now = func() time.Time { return now }
 	agentRestartDeps.sleep = func(d time.Duration) { now = now.Add(d) }
 	agentRestartDeps.wait = 10 * time.Minute
@@ -157,6 +158,7 @@ func TestAgentRestartLockError(t *testing.T) {
 	saved := agentRestartDeps
 	t.Cleanup(func() { agentRestartDeps = saved })
 	agentRestartDeps.service = svc
+	agentRestartDeps.ppid = func() int { return 1 }
 	agentRestartDeps.tryLock = func(string) (func(), error) { return nil, errors.New("could not open hatchyard.lock") }
 	var stdout bytes.Buffer
 	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stdout}, t.TempDir(), func(string) {}, false)
@@ -186,6 +188,7 @@ func TestUpgradeGatewayRestartsAgent(t *testing.T) {
 	saved := agentRestartDeps
 	t.Cleanup(func() { agentRestartDeps = saved })
 	agentRestartDeps.service = svc
+	agentRestartDeps.ppid = func() int { return 1 }
 	agentRestartDeps.sleep = func(time.Duration) { t.Fatal("waited for a lock that hatchyard upgrade itself held") }
 	code, out, errOut := run(t, "upgrade", "--gateway-image", "ghcr.io/hatch-work/hatchyard:v9.9.9", "--config-dir", dir)
 	if code != 0 || svc.restarts != 1 || !strings.Contains(out, "Restarted the installer agent so it runs ") {
@@ -206,6 +209,7 @@ func TestAgentRestartWhenOnlyTheUnitChanged(t *testing.T) {
 	saved := agentRestartDeps
 	t.Cleanup(func() { agentRestartDeps = saved })
 	agentRestartDeps.service = svc
+	agentRestartDeps.ppid = func() int { return 1 }
 	agentRestartDeps.tryLock = func(string) (func(), error) { return func() {}, nil }
 	var stdout bytes.Buffer
 	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: &stdout}, t.TempDir(), func(string) {}, true)

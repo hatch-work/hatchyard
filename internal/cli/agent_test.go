@@ -646,7 +646,7 @@ func TestAgentInstallWritesUnitAndEnables(t *testing.T) {
 	for _, want := range []string{
 		"ExecStart=/usr/local/bin/hatchyard agent --config-dir " + systemdArg(dir) + "\n",
 		"Restart=always\n", "User=root\n", "NoNewPrivileges=yes\n", "ProtectSystem=full\n",
-		"ProtectHome=yes\n", "PrivateTmp=yes\n", "ReadWritePaths=" + systemdArg(dir) + " /usr/local/bin\n",
+		"ProtectHome=yes\n", "PrivateTmp=yes\n", "ReadWritePaths=" + systemdArg(dir) + "\n",
 		"WantedBy=multi-user.target\n",
 	} {
 		if !strings.Contains(content, want) {

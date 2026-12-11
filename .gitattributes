@@ -2,3 +2,5 @@
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+# Signed release files kept byte for byte: the signature covers them.
+internal/release/testdata/** -text

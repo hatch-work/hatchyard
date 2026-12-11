@@ -18,6 +18,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/release"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 	testOldProgram = "hatchyard v0.3.10\nthe old program\n"
 	testNewProgram = "hatchyard v0.3.12\nthe new program\n"
 	testAsset      = "hatchyard_v0.3.12_linux_amd64"
+	testBundle     = `{"a":"sigstore bundle"}`
 )
 
 // upgradeRequest is a {kind: upgrade} request as the gateway hands it out.
@@ -38,19 +40,24 @@ func upgradeRequest(id, version string) gateway.InstallRequest {
 // upgradeHarness is the agent harness with a release server on
 // 127.0.0.1, a hatchyard program in a folder of its own, and fake
 // programs: a "binary" is a text file whose first line is what its
-// version prints.
+// version prints. The signature check and the folder check are fakes
+// unless a test says otherwise.
 type upgradeHarness struct {
 	*agentHarness
-	bin, exe string
+	bin, exe, previous string
 	// served is what the release server answers for each file; a missing
 	// one is a 404.
 	served map[string]string
 	// upgradeErr is what the new hatchyard's upgrade returns.
 	upgradeErr error
-	mu         sync.Mutex
-	runs       []string
-	// upgradeEnv is the environment the new hatchyard's upgrade got.
-	upgradeEnv []string
+	// sigErr is what the signature check returns.
+	sigErr error
+	mu     sync.Mutex
+	runs   []string
+	// verified records each signature check: version, sums, bundle.
+	verified [][3]string
+	// upgradeEnv and versionEnv are the environments the programs got.
+	upgradeEnv, versionEnv []string
 	// reexecs records each restart: the program and its arguments, and
 	// the final reports sent before it.
 	reexecs      [][]string
@@ -62,6 +69,7 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 	h := &upgradeHarness{agentHarness: newAgentHarness(t, nil)}
 	h.bin = t.TempDir()
 	h.exe = filepath.Join(h.bin, "hatchyard")
+	h.previous = filepath.Join(h.bin, "hatchyard-previous")
 	if err := os.WriteFile(h.exe, []byte(testOldProgram), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +78,7 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 		testUpgradeTo + "/SHA256SUMS": sha256Hex("arm64 program") + "  hatchyard_v0.3.12_linux_arm64\n" +
 			sha256Hex(testNewProgram) + "  " + testAsset + "\n" +
 			sha256Hex("install.sh") + "  install.sh\n",
+		testUpgradeTo + "/SHA256SUMS.sigstore.json": testBundle,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := h.served[strings.TrimPrefix(r.URL.Path, "/releases/")]
@@ -86,11 +95,19 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 	t.Cleanup(func() { Version = savedVersion })
 	saved := agentUpgradeDeps
 	t.Cleanup(func() { agentUpgradeDeps = saved })
+	t.Setenv("HATCHYARD_SENTRY_DSN", "https://agent@o1.ingest.example.com/7")
 	agentDeps.goos = func() string { return "linux" }
 	agentDeps.executable = func() (string, error) { return h.exe, nil }
 	agentUpgradeDeps.baseURL = srv.URL + "/releases"
 	agentUpgradeDeps.client = srv.Client()
 	agentUpgradeDeps.goarch = func() string { return "amd64" }
+	agentUpgradeDeps.checkFolder = func(string) error { return nil }
+	agentUpgradeDeps.verifySums = func(sums, bundle []byte, version string) error {
+		h.mu.Lock()
+		h.verified = append(h.verified, [3]string{version, string(sums), string(bundle)})
+		h.mu.Unlock()
+		return h.sigErr
+	}
 	agentUpgradeDeps.run = func(ctx context.Context, path string, args, env []string, stdout, stderr io.Writer) error {
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -101,13 +118,11 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 		h.mu.Unlock()
 		switch {
 		case slices.Equal(args, []string{"version"}):
+			h.versionEnv = env
 			first, _, _ := strings.Cut(string(b), "\n")
 			fmt.Fprintln(stdout, first)
 			return nil
 		case len(args) > 0 && args[0] == "upgrade":
-			if path != h.exe || string(b) != testNewProgram {
-				t.Errorf("upgrade ran %s holding %q", path, b)
-			}
 			h.mu.Lock()
 			h.upgradeEnv = env
 			h.mu.Unlock()
@@ -131,9 +146,9 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 	return h
 }
 
-func (h *upgradeHarness) program(t *testing.T) string {
+func readText(t *testing.T, path string) string {
 	t.Helper()
-	b, err := os.ReadFile(h.exe)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +156,7 @@ func (h *upgradeHarness) program(t *testing.T) string {
 }
 
 // binFiles lists the program's folder: no temporary file is left there.
-func (h *upgradeHarness) binFiles(t *testing.T) []string {
+func (h *upgradeHarness) binFiles(t *testing.T) string {
 	t.Helper()
 	ents, err := os.ReadDir(h.bin)
 	if err != nil {
@@ -151,7 +166,7 @@ func (h *upgradeHarness) binFiles(t *testing.T) []string {
 	for _, e := range ents {
 		names = append(names, e.Name())
 	}
-	return names
+	return strings.Join(names, ",")
 }
 
 func (h *upgradeHarness) runOne(t *testing.T, req gateway.InstallRequest) queueUpdate {
@@ -178,18 +193,45 @@ func (h *upgradeHarness) runOne(t *testing.T, req gateway.InstallRequest) queueU
 	return finals[len(finals)-1]
 }
 
-// The release is downloaded, checked, put in place with the old program
-// kept, and its upgrade run with the saved config only; the request is
-// reported done before the agent restarts into the new program, so it is
-// never left running.
+// runToRestart runs one request that ends in a restart: the agent stops
+// by itself, so the queue is not asked to stop it.
+func (h *upgradeHarness) runToRestart(t *testing.T, req gateway.InstallRequest) (int, string, string) {
+	t.Helper()
+	h.q.pending = []gateway.InstallRequest{req}
+	h.q.wantFinals = h.q.finals + 2
+	return h.run(t)
+}
+
+func (h *upgradeHarness) assertNothingChanged(t *testing.T) {
+	t.Helper()
+	if got := readText(t, h.exe); got != testOldProgram {
+		t.Fatalf("program now %q", got)
+	}
+	if names := h.binFiles(t); names != "hatchyard" {
+		t.Fatalf("program folder holds %v", names)
+	}
+	if len(h.reexecs) != 0 {
+		t.Fatalf("restarted %v", h.reexecs)
+	}
+}
+
+func noDSN(t *testing.T, what string, env []string) {
+	t.Helper()
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "HATCHYARD_SENTRY_DSN=") {
+			t.Fatalf("%s got the agent's error reporting address", what)
+		}
+	}
+}
+
+// The release's signed checksums are checked, the download is checked
+// against them and put in place with the old program kept as
+// hatchyard-previous, and its upgrade run with the saved config only; the
+// request is reported done before the agent restarts into the new
+// program, so it is never left running.
 func TestAgentUpgradeSucceeds(t *testing.T) {
 	h := newUpgradeHarness(t)
-	t.Setenv("HATCHYARD_SENTRY_DSN", "https://agent@o1.ingest.example.com/7")
-	h.q.pending = []gateway.InstallRequest{upgradeRequest("u1", testUpgradeTo)}
-	// The queue would stop the agent at the second final report: the
-	// agent stops by itself, to restart.
-	h.q.wantFinals = 2
-	code, out, errOut := h.run(t)
+	code, out, errOut := h.runToRestart(t, upgradeRequest("u1", testUpgradeTo))
 	if code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, errOut)
 	}
@@ -197,35 +239,38 @@ func TestAgentUpgradeSucceeds(t *testing.T) {
 		t.Fatalf("the agent asked for %d requests: it kept taking them after the upgrade instead of restarting", h.q.nextCalls)
 	}
 	finals := h.q.finalUpdates()
-	want := "Hatchyard on this server is now v0.3.12. The one before is kept as " + h.exe + ".before-v0.3.12. The installer agent restarts into v0.3.12 now."
+	want := "Hatchyard on this server is now v0.3.12. The one before (v0.3.10) is kept as " + h.previous + ". The installer agent restarts into v0.3.12 now."
 	if len(finals) != 1 || finals[0].id != "u1" || finals[0].State != "done" || finals[0].Message != want {
 		t.Fatalf("finals %+v", finals)
 	}
-	if got := h.program(t); got != testNewProgram {
+	if got := readText(t, h.exe); got != testNewProgram {
 		t.Fatalf("program now %q", got)
 	}
-	if b, err := os.ReadFile(h.exe + ".before-v0.3.12"); err != nil || string(b) != testOldProgram {
-		t.Fatalf("kept program %q, %v", b, err)
+	if got := readText(t, h.previous); got != testOldProgram {
+		t.Fatalf("kept program %q", got)
 	}
-	if names := h.binFiles(t); strings.Join(names, ",") != "hatchyard,hatchyard.before-v0.3.12" {
+	if names := h.binFiles(t); names != "hatchyard,hatchyard-previous" {
 		t.Fatalf("program folder holds %v", names)
+	}
+	if len(h.verified) != 1 || h.verified[0][0] != testUpgradeTo || h.verified[0][1] != h.served[testUpgradeTo+"/SHA256SUMS"] || h.verified[0][2] != testBundle {
+		t.Fatalf("signature checks %v", h.verified)
 	}
 	if len(h.runs) != 2 || !strings.HasPrefix(h.runs[0], ".hatchyard-v0.3.12-") || !strings.HasSuffix(h.runs[0], " version") ||
 		h.runs[1] != "hatchyard upgrade --config-dir "+h.dir {
 		t.Fatalf("runs %v", h.runs)
 	}
-	for _, kv := range h.upgradeEnv {
-		if strings.HasPrefix(kv, "HATCHYARD_SENTRY_DSN=") {
-			t.Fatal("the upgrade got the agent's error reporting address")
-		}
-	}
+	noDSN(t, "the upgrade", h.upgradeEnv)
+	noDSN(t, "version", h.versionEnv)
 	// Reported done first, then restarted into the new program with the
-	// agent's own arguments.
+	// agent's own arguments. Run by hand, no start check is set up.
 	if len(h.reexecs) != 1 || strings.Join(h.reexecs[0], " ") != h.exe+" "+h.exe+" agent --config-dir "+h.dir {
 		t.Fatalf("restarts %v", h.reexecs)
 	}
 	if len(h.finalsAtExec) != 1 || h.finalsAtExec[0].State != "done" {
 		t.Fatalf("reports before the restart %+v", h.finalsAtExec)
+	}
+	if fileExists(filepath.Join(h.dir, upgradeMarkerFile)) {
+		t.Fatal("an agent run by hand wrote the start check's marker")
 	}
 	if b, _ := os.ReadFile(filepath.Join(h.dir, agentDoneFile)); !strings.Contains(string(b), `"id": "u1"`) || !strings.Contains(string(b), `"state": "done"`) {
 		t.Fatalf("agent-done.json %s", b)
@@ -245,6 +290,87 @@ func TestAgentUpgradeSucceeds(t *testing.T) {
 	}
 }
 
+// A request for the release that runs downloads and replaces nothing: the
+// program kept from the upgrade before stays the real old one, and only
+// the upgrade runs again. The agent does not restart.
+func TestAgentUpgradeSameVersionOnlyRunsTheUpgradeAgain(t *testing.T) {
+	h := newUpgradeHarness(t)
+	Version = testUpgradeTo
+	if err := os.WriteFile(h.exe, []byte(testNewProgram), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.previous, []byte(testOldProgram), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := h.runOne(t, upgradeRequest("u1", testUpgradeTo))
+	if got.State != "done" || got.Message != "Hatchyard on this server runs v0.3.12; its hatchyard upgrade ran again." {
+		t.Fatalf("final %+v", got)
+	}
+	if readText(t, h.exe) != testNewProgram || readText(t, h.previous) != testOldProgram || h.binFiles(t) != "hatchyard,hatchyard-previous" {
+		t.Fatalf("programs changed: %s", h.binFiles(t))
+	}
+	if len(h.runs) != 1 || h.runs[0] != "hatchyard upgrade --config-dir "+h.dir || len(h.verified) != 0 || len(h.reexecs) != 0 {
+		t.Fatalf("runs %v signature checks %d restarts %v", h.runs, len(h.verified), h.reexecs)
+	}
+
+	// When that upgrade fails, the program stays as it is.
+	h.upgradeErr = errors.New("exit status 1")
+	got = h.runOne(t, upgradeRequest("u2", testUpgradeTo))
+	if got.State != "failed" || !strings.HasPrefix(got.Message, "hatchyard upgrade with v0.3.12 failed (exit status 1). The program was not changed. Fix the cause shown below, then send the upgrade again.\n\nThe end of the output:\n") {
+		t.Fatalf("final %+v", got)
+	}
+	if readText(t, h.exe) != testNewProgram || readText(t, h.previous) != testOldProgram {
+		t.Fatal("programs changed")
+	}
+}
+
+// Checksums whose signature does not check, or with no signature, are not
+// used: nothing is downloaded or replaced.
+func TestAgentUpgradeSignatureRefused(t *testing.T) {
+	h := newUpgradeHarness(t)
+	h.sigErr = errors.New("no matching certificate identity")
+	got := h.runOne(t, upgradeRequest("u1", testUpgradeTo))
+	want := "the signature on the SHA256SUMS of Hatchyard v0.3.12 does not show that this project's release workflow made it for v0.3.12 (no matching certificate identity). Nothing was changed."
+	if got.State != "failed" || got.Message != want {
+		t.Fatalf("final %+v", got)
+	}
+	h.sigErr = nil
+	delete(h.served, testUpgradeTo+"/SHA256SUMS.sigstore.json")
+	got = h.runOne(t, upgradeRequest("u2", testUpgradeTo))
+	if got.State != "failed" || got.Message != "Hatchyard v0.3.12 has no SHA256SUMS.sigstore.json to download: check that the release exists. Nothing was changed." {
+		t.Fatalf("final %+v", got)
+	}
+	h.assertNothingChanged(t)
+	if len(h.runs) != 0 {
+		t.Fatalf("ran %v", h.runs)
+	}
+}
+
+// With the real signature check: a real release's SHA256SUMS and bundle
+// (v0.3.13, recorded) pass, and the download is then checked against
+// them; changed checksums do not pass.
+func TestAgentUpgradeRealSignature(t *testing.T) {
+	h := newUpgradeHarness(t)
+	agentUpgradeDeps.verifySums = release.VerifySums
+	sums := readText(t, filepath.Join("..", "release", "testdata", "v0.3.13", "SHA256SUMS"))
+	bundle := readText(t, filepath.Join("..", "release", "testdata", "v0.3.13", "SHA256SUMS.sigstore.json"))
+	h.served = map[string]string{
+		"v0.3.13/SHA256SUMS":                    sums,
+		"v0.3.13/SHA256SUMS.sigstore.json":      bundle,
+		"v0.3.13/hatchyard_v0.3.13_linux_amd64": "hatchyard v0.3.13\nnot the real program\n",
+	}
+	got := h.runOne(t, upgradeRequest("u1", "v0.3.13"))
+	if got.State != "failed" || got.Message != "The downloaded hatchyard_v0.3.13_linux_amd64 does not match its checksum in the release's SHA256SUMS, so nothing was changed. Send the upgrade again; if it keeps failing, report it." {
+		t.Fatalf("real signature, fake program: %+v", got)
+	}
+	h.served["v0.3.13/SHA256SUMS"] = strings.Replace(sums, "e42e8d", "000000", 1)
+	got = h.runOne(t, upgradeRequest("u2", "v0.3.13"))
+	if got.State != "failed" || !strings.HasPrefix(got.Message, "the signature on the SHA256SUMS of Hatchyard v0.3.13 does not show") {
+		t.Fatalf("changed checksums: %+v", got)
+	}
+	h.assertNothingChanged(t)
+}
+
 // A download that does not match its SHA256SUMS line replaces nothing
 // and runs nothing.
 func TestAgentUpgradeChecksumMismatch(t *testing.T) {
@@ -258,19 +384,6 @@ func TestAgentUpgradeChecksumMismatch(t *testing.T) {
 	h.assertNothingChanged(t)
 	if len(h.runs) != 0 {
 		t.Fatalf("ran %v", h.runs)
-	}
-}
-
-func (h *upgradeHarness) assertNothingChanged(t *testing.T) {
-	t.Helper()
-	if got := h.program(t); got != testOldProgram {
-		t.Fatalf("program now %q", got)
-	}
-	if names := h.binFiles(t); strings.Join(names, ",") != "hatchyard" {
-		t.Fatalf("program folder holds %v", names)
-	}
-	if len(h.reexecs) != 0 {
-		t.Fatalf("restarted %v", h.reexecs)
 	}
 }
 
@@ -316,7 +429,7 @@ func TestAgentUpgradeChildFailsRestoresOldProgram(t *testing.T) {
 	h := newUpgradeHarness(t)
 	h.upgradeErr = errors.New("exit status 1")
 	got := h.runOne(t, upgradeRequest("u1", testUpgradeTo))
-	want := "hatchyard upgrade with v0.3.12 failed (exit status 1), so the hatchyard from before was put back in " + h.exe + ". The gateway may have been partly upgraded: run on the server: sudo hatchyard upgrade."
+	want := "hatchyard upgrade with v0.3.12 failed (exit status 1), so the hatchyard from before (v0.3.10) was put back in " + h.exe + ". The gateway may have been partly upgraded. Fix the cause shown below, then send the upgrade again."
 	if got.State != "failed" || !strings.HasPrefix(got.Message, want+"\n\nThe end of the output:\n") ||
 		!strings.Contains(got.Message, "hatchyard: the gateway does not answer at https://yard.example.com") ||
 		strings.Count(got.Message, "failed (exit status 1)") != 1 {
@@ -343,13 +456,11 @@ func TestWithOutputTailKeepsTheMessage(t *testing.T) {
 // Requests the agent must not run are refused and change nothing.
 func TestAgentUpgradeRefusals(t *testing.T) {
 	h := newUpgradeHarness(t)
-	older := upgradeRequest("u1", "v0.3.9")
-	got := h.runOne(t, older)
+	got := h.runOne(t, upgradeRequest("u1", "v0.3.9"))
 	if got.State != "failed" || got.Message != "v0.3.9 is older than v0.3.10, which the installer agent on this server runs. Hatchyard is not moved back to an older release, so nothing was run." {
 		t.Fatalf("older: %+v", got)
 	}
-	bad := upgradeRequest("u2", "v0.3.12; rm -rf /")
-	if got := h.runOne(t, bad); got.State != "failed" || got.Message != "The upgrade request's version is not a Hatchyard release such as v0.3.12, so nothing was run." {
+	if got := h.runOne(t, upgradeRequest("u2", "v0.3.12; rm -rf /")); got.State != "failed" || got.Message != "The upgrade request's version is not a Hatchyard release such as v0.3.12, so nothing was run." {
 		t.Fatalf("bad version: %+v", got)
 	}
 	extra := upgradeRequest("u3", testUpgradeTo)
@@ -377,7 +488,8 @@ func TestAgentUpgradeRefusals(t *testing.T) {
 	}
 }
 
-// A read-only program, or one that is not a plain file, is not replaced.
+// A read-only program, one that is not a plain file, or one in a folder
+// others may change, is not replaced.
 func TestAgentUpgradeRefusesAProgramItCannotReplace(t *testing.T) {
 	h := newUpgradeHarness(t)
 	if err := os.Chmod(h.exe, 0o444); err != nil {
@@ -389,12 +501,26 @@ func TestAgentUpgradeRefusesAProgramItCannotReplace(t *testing.T) {
 		t.Fatalf("read-only: %+v", got)
 	}
 	os.Chmod(h.exe, 0o755)
-	agentDeps.executable = func() (string, error) { return h.bin, nil }
+	agentUpgradeDeps.checkFolder = func(dir string) error {
+		if dir != h.bin {
+			t.Errorf("checked %s", dir)
+		}
+		return errors.New(dir + " may be changed by users other than root (mode 777)")
+	}
 	got = h.runOne(t, upgradeRequest("u2", testUpgradeTo))
+	if got.State != "failed" || got.Message != "The folder of the installer agent's program is not safe to replace it in: "+h.bin+" may be changed by users other than root (mode 777). So nothing was changed. Upgrade this server by hand." {
+		t.Fatalf("folder others may change: %+v", got)
+	}
+	agentUpgradeDeps.checkFolder = func(string) error { return nil }
+	agentDeps.executable = func() (string, error) { return h.bin, nil }
+	got = h.runOne(t, upgradeRequest("u3", testUpgradeTo))
 	if got.State != "failed" || got.Message != "The installer agent's program "+h.bin+" is not a plain file, so it is not replaced and nothing was changed. Upgrade this server by hand." {
 		t.Fatalf("folder: %+v", got)
 	}
 	h.assertNothingChanged(t)
+	if len(h.verified) != 0 {
+		t.Fatal("downloaded for a program it cannot replace")
+	}
 }
 
 // Another hatchyard command holding the installer lock fails the request
@@ -413,19 +539,47 @@ func TestAgentUpgradeLockBusy(t *testing.T) {
 	h.assertNothingChanged(t)
 }
 
-// When the agent cannot restart in place, it exits with an error, so
-// systemd starts the new program.
+// When an agent run by hand cannot restart in place, it exits with an
+// error.
 func TestAgentUpgradeRestartFailureExits(t *testing.T) {
 	h := newUpgradeHarness(t)
 	agentUpgradeDeps.reexec = func(string, []string, []string) error { return errors.New("exec format error") }
-	h.q.pending = []gateway.InstallRequest{upgradeRequest("u1", testUpgradeTo)}
-	h.q.wantFinals = 2
-	code, _, errOut := h.run(t)
+	code, _, errOut := h.runToRestart(t, upgradeRequest("u1", testUpgradeTo))
 	if code != 1 || !strings.Contains(errOut, "could not restart into the new hatchyard at "+h.exe+" (exec format error)") {
 		t.Fatalf("exit %d stderr %q", code, errOut)
 	}
 	if finals := h.q.finalUpdates(); len(finals) != 1 || finals[0].State != "done" {
 		t.Fatalf("finals %+v", finals)
+	}
+}
+
+// Under systemd the agent does not replace itself: once the request is
+// reported done, it writes the start check's marker and exits with an
+// error so systemd starts the new program. The new agent removes the
+// marker once it reached the gateway.
+func TestAgentUpgradeUnderSystemdExitsForAFreshStart(t *testing.T) {
+	h := newUpgradeHarness(t)
+	agentUpgradeDeps.underSystemd = func() bool { return true }
+	code, _, errOut := h.runToRestart(t, upgradeRequest("u1", testUpgradeTo))
+	if code != 1 || !strings.Contains(errOut, "hatchyard agent: stopping, so systemd starts the new hatchyard at "+h.exe+".") {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if len(h.reexecs) != 0 {
+		t.Fatalf("replaced itself under systemd: %v", h.reexecs)
+	}
+	if finals := h.q.finalUpdates(); len(finals) != 1 || finals[0].State != "done" || h.q.nextCalls != 1 {
+		t.Fatalf("finals %+v, next calls %d", finals, h.q.nextCalls)
+	}
+	m, err := loadUpgradeMarker(h.dir)
+	if err != nil || m == nil || *m != (upgradeMarker{Version: testUpgradeTo, Backup: h.previous}) {
+		t.Fatalf("marker %+v, %v", m, err)
+	}
+
+	// The new agent reaches the gateway: the marker goes.
+	Version = testUpgradeTo
+	got := h.runOne(t, upgradeRequest("u2", testUpgradeTo))
+	if got.State != "done" || fileExists(filepath.Join(h.dir, upgradeMarkerFile)) {
+		t.Fatalf("final %+v; marker left: %v", got, fileExists(filepath.Join(h.dir, upgradeMarkerFile)))
 	}
 }
 
@@ -444,6 +598,7 @@ func TestChecksumFor(t *testing.T) {
 		"short":       {list: "abc  a\n", err: "damaged line"},
 		"not hex":     {list: strings.Repeat("z", 64) + "  a\n", err: "damaged line"},
 		"empty":       {list: "", err: "has no checksum"},
+		"long line":   {list: strings.Repeat("x", 70000) + "\n", err: "could not be read"},
 	} {
 		got, err := checksumFor([]byte(c.list), "a", "v1.0.0")
 		if c.err != "" {
@@ -473,50 +628,16 @@ func TestAgentRestartLeftToTheAgentThatAskedForTheUpgrade(t *testing.T) {
 		t.Fatal("the lock was taken")
 		return nil, nil
 	}
+	if !upgradeStartedByAgent() {
+		t.Fatal("not seen as started by the agent")
+	}
 	var stdout bytes.Buffer
 	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {}, false)
 	if svc.restarts != 0 || stdout.String() != "The installer agent started this upgrade; it restarts itself into v0.3.12 once it has reported it.\n" {
 		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
 	}
-}
-
-// Under systemd the agent does not replace itself, which would keep the
-// old unit's sandbox: once the request is reported done, it exits with an
-// error so systemd starts the new program under the unit as it is now.
-func TestAgentUpgradeUnderSystemdExitsForAFreshStart(t *testing.T) {
-	h := newUpgradeHarness(t)
-	agentUpgradeDeps.underSystemd = func() bool { return true }
-	h.q.pending = []gateway.InstallRequest{upgradeRequest("u1", testUpgradeTo)}
-	h.q.wantFinals = 2
-	code, _, errOut := h.run(t)
-	if code != 1 || !strings.Contains(errOut, "hatchyard agent: stopping, so systemd starts the new hatchyard at "+h.exe+".") {
-		t.Fatalf("exit %d stderr %q", code, errOut)
-	}
-	if len(h.reexecs) != 0 {
-		t.Fatalf("replaced itself under systemd: %v", h.reexecs)
-	}
-	if finals := h.q.finalUpdates(); len(finals) != 1 || finals[0].State != "done" || h.q.nextCalls != 1 {
-		t.Fatalf("finals %+v, next calls %d", finals, h.q.nextCalls)
-	}
-	if b, _ := os.ReadFile(filepath.Join(h.dir, agentDoneFile)); !strings.Contains(string(b), `"state": "done"`) {
-		t.Fatalf("agent-done.json %s", b)
-	}
-}
-
-// When the agent started the upgrade and its unit was rewritten, the
-// upgrade says the new settings take effect at the agent's own restart.
-func TestAgentRestartLeftToTheAgentWithNewUnit(t *testing.T) {
-	svc := &fakeAgentService{state: runningAgent(), stale: true}
-	saved := agentRestartDeps
-	t.Cleanup(func() { agentRestartDeps = saved })
-	savedVersion := Version
-	Version = "v0.3.12"
-	t.Cleanup(func() { Version = savedVersion })
-	agentRestartDeps.service = svc
-	agentRestartDeps.ppid = func() int { return 4242 }
-	var stdout bytes.Buffer
-	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {}, true)
-	if svc.restarts != 0 || stdout.String() != "The installer agent started this upgrade; it restarts itself into v0.3.12 once it has reported it. The new service settings take effect at that restart.\n" {
-		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
+	agentRestartDeps.ppid = func() int { return 1 }
+	if upgradeStartedByAgent() {
+		t.Fatal("an upgrade run by hand was seen as started by the agent")
 	}
 }
