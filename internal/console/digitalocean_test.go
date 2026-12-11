@@ -213,3 +213,35 @@ func TestDOClientListsOnlyOrderDropletsAcrossPages(t *testing.T) {
 		t.Fatalf("listing: %+v %v", got, err)
 	}
 }
+
+func TestDOClientListsDropletsByTagInOneRequest(t *testing.T) {
+	d, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v2/droplets" || r.URL.Query().Get("tag_name") != "hatchyard-order-aaaa" || r.URL.Query().Get("page") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Write([]byte(`{"droplets":[{"id":12,"tags":["hatchyard-order-aaaa"]},{"id":13,"tags":["other"]}]}`))
+	})
+	got, err := c.DropletsByTag(context.Background(), "hatchyard-order-aaaa")
+	if err != nil || len(got) != 1 || got[0].ID != 12 {
+		t.Fatalf("by tag: %+v %v", got, err)
+	}
+	if len(d.reqs) != 1 {
+		t.Fatalf("%d requests, want 1", len(d.reqs))
+	}
+	if _, err := c.DropletsByTag(context.Background(), "production"); err == nil || len(d.reqs) != 1 {
+		t.Fatal("a tag that is not an order's was looked up")
+	}
+	// A refused create is told apart from one whose outcome is unknown.
+	_, c2 := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"id":"unprocessable_entity","message":"region unavailable"}`))
+	})
+	if _, err := c2.CreateDroplet(context.Background(), DropletRequest{Name: "x"}); err == nil || !createRefused(err) {
+		t.Fatalf("a 422 create: %v", err)
+	}
+	_, c3 := newDOServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	if _, err := c3.CreateDroplet(context.Background(), DropletRequest{Name: "x"}); err == nil || createRefused(err) {
+		t.Fatalf("a 502 create: %v", err)
+	}
+}

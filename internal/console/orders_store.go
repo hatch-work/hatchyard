@@ -80,7 +80,19 @@ type Order struct {
 	// CreateAttempts is how many tries at creating a paid order's droplet
 	// the console has claimed.
 	CreateAttempts int
+	// LastCreateOutcome is how the last try ended: outcomeUnknown from its
+	// claim on, outcomeRefused when DigitalOcean made nothing.
+	LastCreateOutcome string
+	// TagAbsentChecks counts the sweeps since the last try that found no
+	// droplet with the order's tag.
+	TagAbsentChecks int
 }
+
+// How a paid order's last try at creating its droplet ended.
+const (
+	outcomeUnknown = "unknown"
+	outcomeRefused = "refused"
+)
 
 // waiting reports whether the order still waits for its server to register.
 func (o Order) waiting() bool {
@@ -89,7 +101,7 @@ func (o Order) waiting() bool {
 
 const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
 	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason,
-	COALESCE(paid_ref, ''), create_attempts`
+	COALESCE(paid_ref, ''), create_attempts, last_create_outcome, tag_absent_checks`
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
@@ -97,7 +109,7 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var suspended sql.NullInt64
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
 		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason,
-		&o.PaidRef, &o.CreateAttempts}
+		&o.PaidRef, &o.CreateAttempts, &o.LastCreateOutcome, &o.TagAbsentChecks}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -315,12 +327,31 @@ func (s *Store) InstallOrdered(teamID int64, installRow string) (bool, error) {
 // OrderByTokenHash finds the order a registration token belongs to. It is
 // the one customer-facing order lookup without an account id: the token is
 // the caller's only credential, and every write that follows is scoped by
-// the order's own account id.
+// the order's own account id. A paid order's earlier try's token finds the
+// order too while its own token is not void; the order then comes back with
+// that token's hash and expiry.
 func (s *Store) OrderByTokenHash(hash string) (Order, error) {
 	if hash == "" {
 		return Order{}, ErrNotFound
 	}
-	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE token_hash = ?`, hash))
+	o, err := scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE token_hash = ?`, hash))
+	if !errors.Is(err, ErrNotFound) {
+		return o, err
+	}
+	var expires string
+	if err := s.db.QueryRow(`SELECT t.order_id, t.expires_at FROM order_tokens t JOIN orders o ON o.id = t.order_id
+		WHERE t.token_hash = ? AND o.token_hash IS NOT NULL`, hash).Scan(&o.ID, &expires); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Order{}, ErrNotFound
+		}
+		return Order{}, err
+	}
+	o, err = s.AnyOrder(o.ID)
+	if err != nil {
+		return Order{}, err
+	}
+	o.TokenHash, o.TokenExpiresAt = hash, parseTS(expires)
+	return o, nil
 }
 
 // RecordDroplet stores the droplet id DigitalOcean gave the order, whatever
@@ -362,14 +393,20 @@ func (s *Store) CompleteOrder(accountID int64, id, tokenHash string, in Install,
 		return err
 	}
 	defer tx.Rollback()
+	// The token is the order's own, or a paid order's earlier try's while
+	// the order's own is not void. Every one of them is void after.
 	res, err := tx.Exec(`UPDATE orders SET token_hash = NULL, state = ?, step = '', updated_at = ?
-		WHERE id = ? AND account_id = ? AND token_hash = ? AND state IN (?, ?)`,
-		orderReady, ts(at), id, accountID, tokenHash, orderBooting, orderInstalling)
+		WHERE id = ? AND account_id = ? AND token_hash IS NOT NULL AND state IN (?, ?)
+		  AND (token_hash = ? OR EXISTS (SELECT 1 FROM order_tokens t WHERE t.order_id = orders.id AND t.token_hash = ?))`,
+		orderReady, ts(at), id, accountID, orderBooting, orderInstalling, tokenHash, tokenHash)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrOrderNotWaiting
+	}
+	if _, err := tx.Exec(`DELETE FROM order_tokens WHERE order_id = ?`, id); err != nil {
+		return err
 	}
 	if in.AccountID != accountID {
 		return errors.New("an ordered server's install must belong to the order's account")
@@ -504,18 +541,50 @@ func (s *Store) CreatePaidOrder(o Order) (Order, error) {
 
 // NoteCreateAttempt claims the next try at creating the paid order id's
 // droplet: it counts the try, stores the new registration token's hash and
-// expiry, and returns the new count. Only the caller that read the order
-// with attempts tries can win it, and only while the order is creating with
-// no droplet; every other caller gets ErrNotFound and must not create
-// anything.
+// expiry (kept beside every earlier try's, so whichever try's droplet comes
+// up can register), marks the outcome unknown until the try says otherwise
+// (a crash after the claim stays unknown), and returns the new count. Only
+// the caller that read the order with attempts tries can win it, and only
+// while the order is creating with no droplet; every other caller gets
+// ErrNotFound and must not create anything.
 func (s *Store) NoteCreateAttempt(id string, attempts int, tokenHash string, expires, at time.Time) (int, error) {
-	err := oneRow(s.db.Exec(`UPDATE orders SET create_attempts = create_attempts + 1, token_hash = ?, token_expires_at = ?, updated_at = ?
-		WHERE id = ? AND create_attempts = ? AND droplet_id = 0 AND state = ? AND paid_ref IS NOT NULL`,
-		tokenHash, ts(expires), ts(at), id, attempts, orderCreating))
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
+	defer tx.Rollback()
+	err = oneRow(tx.Exec(`UPDATE orders SET create_attempts = create_attempts + 1, token_hash = ?, token_expires_at = ?, updated_at = ?,
+			last_create_outcome = ?, tag_absent_checks = 0
+		WHERE id = ? AND create_attempts = ? AND droplet_id = 0 AND state = ? AND paid_ref IS NOT NULL`,
+		tokenHash, ts(expires), ts(at), outcomeUnknown, id, attempts, orderCreating))
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT INTO order_tokens (token_hash, order_id, expires_at) VALUES (?, ?, ?)`, tokenHash, id, ts(expires)); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
 	return attempts + 1, nil
+}
+
+// NoteCreateRefused records that the paid order id's last try made nothing
+// (DigitalOcean refused it, or it was never sent).
+func (s *Store) NoteCreateRefused(id string) error {
+	_, err := s.db.Exec(`UPDATE orders SET last_create_outcome = ? WHERE id = ? AND state = ? AND droplet_id = 0`, outcomeRefused, id, orderCreating)
+	return err
+}
+
+// NoteTagAbsent counts a sweep that found no droplet with the paid order
+// id's tag since its last try, and returns the count.
+func (s *Store) NoteTagAbsent(id string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`UPDATE orders SET tag_absent_checks = tag_absent_checks + 1 WHERE id = ? RETURNING tag_absent_checks`, id).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
 }
 
 // PaidOrdersToCreate are the paid orders whose droplet is still to be

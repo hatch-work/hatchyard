@@ -56,6 +56,9 @@ type DOClient interface {
 	// OrderDroplets lists every droplet in the account that carries a tag
 	// starting with hatchyard-order-.
 	OrderDroplets(ctx context.Context) ([]Droplet, error)
+	// DropletsByTag lists the droplets carrying tag, an order's own tag, in
+	// one request with no paging (an order has one droplet, or very few).
+	DropletsByTag(ctx context.Context, tag string) ([]Droplet, error)
 }
 
 // orderTag returns the droplet's order tag, if it has one.
@@ -70,6 +73,21 @@ func (d Droplet) orderTag() (string, bool) {
 
 // errDropletGone is a droplet DigitalOcean no longer has.
 var errDropletGone = errors.New("DigitalOcean has no droplet with that id")
+
+// errNotSent is a DigitalOcean request that failed before it was sent.
+var errNotSent = errors.New("the request was not sent")
+
+// createRefused reports whether a CreateDroplet error means DigitalOcean
+// made nothing: it answered 4xx, or the request was never sent. Every other
+// error (a timeout, a reset connection, a 5xx, an answer that could not be
+// read) leaves it unknown whether a droplet was made.
+func createRefused(err error) bool {
+	if errors.Is(err, errNotSent) {
+		return true
+	}
+	var de *doError
+	return errors.As(err, &de) && de.status >= 400 && de.status < 500
+}
 
 // doTimeout bounds every request to the DigitalOcean API.
 const doTimeout = 30 * time.Second
@@ -141,19 +159,19 @@ func (e *doError) Error() string {
 
 func (c *doAPI) do(ctx context.Context, op, method, path string, body, out any, want ...int) error {
 	if !strings.HasPrefix(c.base, "https://") {
-		return errors.New("the DigitalOcean API address must be https")
+		return fmt.Errorf("%w: the DigitalOcean API address must be https", errNotSent)
 	}
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errNotSent, err)
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
 	if err != nil {
-		return fmt.Errorf("DigitalOcean %s: the request could not be built", op)
+		return fmt.Errorf("%w: DigitalOcean %s: the request could not be built", errNotSent, op)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
@@ -184,7 +202,7 @@ func (c *doAPI) do(ctx context.Context, op, method, path string, body, out any, 
 		json.Unmarshal(raw, &e)
 		de := &doError{op: op, status: resp.StatusCode, id: c.scrub(shortText(e.ID, 64)), msg: c.scrub(shortText(e.Message, 200))}
 		if resp.StatusCode == http.StatusNotFound {
-			return fmt.Errorf("%w: %v", errDropletGone, de)
+			return fmt.Errorf("%w: %w", errDropletGone, de)
 		}
 		return de
 	}
@@ -290,6 +308,26 @@ func (c *doAPI) OrderDroplets(ctx context.Context) ([]Droplet, error) {
 		}
 	}
 	return nil, errors.New("DigitalOcean list droplets: more pages than the console reads")
+}
+
+func (c *doAPI) DropletsByTag(ctx context.Context, tag string) ([]Droplet, error) {
+	if !strings.HasPrefix(tag, orderTagPrefix) {
+		return nil, errors.New("the console only looks droplets up by an order's own tag")
+	}
+	var resp struct {
+		Droplets []doDroplet `json:"droplets"`
+	}
+	path := fmt.Sprintf("/v2/droplets?tag_name=%s&per_page=%d", url.QueryEscape(tag), doPageSize)
+	if err := c.do(ctx, "list droplets by tag", http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	out := make([]Droplet, 0, len(resp.Droplets))
+	for _, d := range resp.Droplets {
+		if dr := toDroplet(d); dr.HasTag(tag) {
+			out = append(out, dr)
+		}
+	}
+	return out, nil
 }
 
 func toDroplet(d doDroplet) Droplet {

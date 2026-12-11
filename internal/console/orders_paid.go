@@ -32,6 +32,12 @@ const (
 	// paidUnplacedAfter is how long a paid checkout may be without an order
 	// before it is reported.
 	paidUnplacedAfter = 15 * time.Minute
+	// paidUnknownWait is the least time after a try whose outcome is unknown
+	// (a lost answer may still have made a droplet) before the next, and
+	// paidAbsentChecks how many sweeps in that time must find no droplet
+	// with the order's tag.
+	paidUnknownWait  = 30 * time.Minute
+	paidAbsentChecks = 2
 )
 
 // paidRetryAfter is how long after its last try a paid order that failed
@@ -137,8 +143,16 @@ func (s *Server) tryCreatePaid(ctx context.Context, o *Order, email string) {
 		return
 	}
 	o.CreateAttempts = n
-	dropletID, why := s.createPaid(ctx, o, email, tok)
+	o.LastCreateOutcome = outcomeUnknown
+	dropletID, why, refused := s.createPaid(ctx, o, email, tok)
 	if why != "" {
+		if refused {
+			if err := s.store.NoteCreateRefused(o.ID); err != nil {
+				s.log.ErrorContext(ctx, "paid order: a refused try could not be recorded; it is waited on as unknown", "order_id", o.ID, "err", err)
+			} else {
+				o.LastCreateOutcome = outcomeRefused
+			}
+		}
 		s.paidTryFailed(ctx, o, why)
 		return
 	}
@@ -146,47 +160,53 @@ func (s *Server) tryCreatePaid(ctx context.Context, o *Order, email string) {
 }
 
 // createPaid asks DigitalOcean for the paid order o's droplet, with the
-// registration token tok. It returns the droplet id, or why nothing was
-// created.
-func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (int64, string) {
+// registration token tok. It returns the droplet id, or why none was
+// returned; refused is true when certainly nothing was made (nothing was
+// sent, or DigitalOcean refused it).
+func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (id int64, why string, refused bool) {
 	domain, err := s.orderingReady()
 	if err != nil {
-		return 0, err.Error()
+		return 0, err.Error(), true
 	}
 	which, err := s.store.LiveOrderRoom(o.AccountID, s.orderLimits(), o.ID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "paid order: the live servers could not be counted", "order_id", o.ID, "err", err)
-		return 0, "the live servers could not be counted"
+		return 0, "the live servers could not be counted", true
 	}
 	if which != "" {
-		return 0, "the limit on " + which + " is reached"
+		return 0, "the limit on " + which + " is reached", true
 	}
 	// The team's plan was set before the order was placed, so the server
 	// keeps the paid plan's days and size from its first boot.
 	plan, err := s.store.TeamPlan(o.TeamID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "paid order: the team's plan could not be read", "order_id", o.ID, "err", err)
-		return 0, "the team's plan could not be read"
+		return 0, "the team's plan could not be read", true
 	}
 	version := pinnedVersion(s.provision.Version)
 	retain, visible := callDaysFor(plan, version)
 	userData, err := renderUserData(userDataInput{OrderID: o.ID, ConsoleURL: s.publicURL, Token: tok, Email: email, Version: version,
 		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan)})
 	if err != nil {
-		return 0, "the server's setup could not be written: " + err.Error()
+		return 0, "the server's setup could not be written: " + err.Error(), true
 	}
 	// The payment is made: a caller that goes away does not cut the call
 	// short.
 	doCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doTimeout)
 	defer cancel()
-	id, err := s.provision.DO.CreateDroplet(doCtx, DropletRequest{
+	id, err = s.provision.DO.CreateDroplet(doCtx, DropletRequest{
 		Name: "hatchyard-" + o.ID[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(o.ID)},
 	})
 	if err != nil {
-		s.log.ErrorContext(ctx, "paid order: DigitalOcean did not create the server", "order_id", o.ID, "attempts", o.CreateAttempts, "err", err)
-		return 0, "DigitalOcean did not create the server"
+		refused = createRefused(err)
+		s.log.ErrorContext(ctx, "paid order: DigitalOcean did not create the server", "order_id", o.ID, "attempts", o.CreateAttempts,
+			"refused", refused, "err", err)
+		if refused {
+			return 0, "DigitalOcean refused to create the server", true
+		}
+		return 0, "DigitalOcean did not answer whether it created the server", false
 	}
-	return id, ""
+	return id, "", false
 }
 
 // adoptDroplet records the droplet dropletID, made for the paid order o, and

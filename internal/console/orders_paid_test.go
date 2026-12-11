@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +11,12 @@ import (
 	"testing"
 	"time"
 )
+
+// refusedByDO is a create DigitalOcean answered with a 4xx: certainly
+// nothing was made.
+func refusedByDO() error {
+	return &doError{op: "create droplet", status: http.StatusUnprocessableEntity, id: "unprocessable_entity", msg: "region unavailable"}
+}
 
 // paidBuyer is an account in its own team, as a team admin who paid.
 func (e *orderEnv) paidBuyer(email string) (acct, team int64) {
@@ -162,7 +169,7 @@ func TestPaidOrderRetriesThenAlerts(t *testing.T) {
 	e.srv.adminEmail = "owner@example.org"
 	acct, team := e.paidBuyer("buyer@example.test")
 	ctx := context.Background()
-	e.do.createErr = errors.New("region unavailable")
+	e.do.createErr = refusedByDO()
 	t0 := e.clock.Now()
 	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_retry"))
 	key := paidOrderKey(o.ID)
@@ -416,7 +423,7 @@ func TestPaidOrderLostAnswerIsAdopted(t *testing.T) {
 func TestPaidOrderParallelSweepsTryOnce(t *testing.T) {
 	e := newOrderEnv(t)
 	acct, team := e.paidBuyer("buyer@example.test")
-	e.do.createErr = errors.New("region unavailable")
+	e.do.createErr = refusedByDO()
 	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_par"))
 	e.do.mu.Lock()
 	e.do.createErr = nil
@@ -540,5 +547,154 @@ func TestSweepOrdersReportsSecondServerForOneOrder(t *testing.T) {
 	e.srv.SweepOrders(ctx)
 	if e.problemOpen(extraServerKey(o.ID)) {
 		t.Fatal("the problem did not clear once the extra server was gone")
+	}
+}
+
+func TestCreateRefusedClassifies(t *testing.T) {
+	for err, want := range map[error]bool{
+		refusedByDO(): true,
+		&doError{op: "create droplet", status: http.StatusTooManyRequests}:                true,
+		fmt.Errorf("%w: %w", errDropletGone, &doError{op: "create droplet", status: 404}): true,
+		fmt.Errorf("%w: the DigitalOcean API address must be https", errNotSent):          true,
+		&doError{op: "create droplet", status: http.StatusInternalServerError}:            false,
+		errors.New("DigitalOcean create droplet: context deadline exceeded"):              false,
+		errors.New("DigitalOcean create droplet: the answer could not be read"):           false,
+		errors.New("DigitalOcean create droplet: read tcp: connection reset by peer"):     false,
+	} {
+		if got := createRefused(err); got != want {
+			t.Errorf("createRefused(%v) = %v, want %v", err, got, want)
+		}
+	}
+}
+
+// sweepEvery5 runs SweepBilling every 5 minutes from t0 up to t0+until, and
+// returns the order after each sweep's time.
+func (e *orderEnv) sweepEvery5(t0 time.Time, until time.Duration, check func(d time.Duration)) {
+	for d := 5 * time.Minute; d <= until; d += 5 * time.Minute {
+		e.clock.Advance(t0.Add(d).Sub(e.clock.Now()))
+		e.srv.SweepBilling(context.Background())
+		check(d)
+	}
+}
+
+// A lost answer whose droplet the tag lookup does not show for two sweeps:
+// nothing is created again before the unknown wait, and the droplet is
+// taken once it shows.
+func TestPaidOrderUnknownOutcomeWaitsForTheTag(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.do.lostAnswer = errors.New("DigitalOcean create droplet: context deadline exceeded")
+	t0 := e.clock.Now()
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_lag"))
+	if got := e.anyOrder(o.ID); got.LastCreateOutcome != outcomeUnknown || got.CreateAttempts != 1 || e.do.createdCount() != 1 {
+		t.Fatalf("after a lost answer: %+v", got)
+	}
+	e.do.mu.Lock()
+	e.do.lostAnswer = nil
+	e.do.hideTagged = 2
+	e.do.mu.Unlock()
+	e.sweepEvery5(t0, 15*time.Minute, func(d time.Duration) {
+		got := e.anyOrder(o.ID)
+		if e.do.createdCount() != 1 {
+			t.Fatalf("+%v: %d droplets created, want 1", d, e.do.createdCount())
+		}
+		if d < 15*time.Minute && (got.State != orderCreating || got.CreateAttempts != 1) {
+			t.Fatalf("+%v: %+v", d, got)
+		}
+	})
+	if got := e.anyOrder(o.ID); got.State != orderBooting || got.DropletID == 0 || got.CreateAttempts != 1 {
+		t.Fatalf("once the tag shows: %+v", got)
+	}
+}
+
+// After an unknown outcome the next try waits paidUnknownWait, and needs
+// two sweeps that found no droplet; after a refused one it waits only
+// paidRetryAfter. A claimed try counts as unknown until it says otherwise.
+func TestPaidOrderNoCreateBeforeUnknownDelay(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.do.createErr = errors.New("DigitalOcean create droplet: read tcp: connection reset by peer")
+	t0 := e.clock.Now()
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_unknown"))
+	e.sweepEvery5(t0, 25*time.Minute, func(d time.Duration) {
+		if got := e.anyOrder(o.ID); got.CreateAttempts != 1 {
+			t.Fatalf("+%v: tried again before the unknown wait: %+v", d, got)
+		}
+	})
+	calls := e.do.byTagCalls
+	e.sweepEvery5(t0, 30*time.Minute, func(time.Duration) {})
+	if got := e.anyOrder(o.ID); got.CreateAttempts != 2 || got.LastCreateOutcome != outcomeUnknown {
+		t.Fatalf("+30m: %+v", got)
+	}
+	if e.do.byTagCalls == calls {
+		t.Fatal("the retry did not look the tag up first")
+	}
+
+	// A refused try: the next comes after paidRetryAfter.
+	e2 := newOrderEnv(t)
+	acct2, team2 := e2.paidBuyer("buyer@example.test")
+	e2.do.createErr = refusedByDO()
+	t1 := e2.clock.Now()
+	o2 := e2.mustPlacePaid(paidReq(acct2, team2, "buyer@example.test", "cs_test_refused"))
+	if got := e2.anyOrder(o2.ID); got.LastCreateOutcome != outcomeRefused {
+		t.Fatalf("after a refused try: %+v", got)
+	}
+	e2.sweepEvery5(t1, 5*time.Minute, func(time.Duration) {})
+	if got := e2.anyOrder(o2.ID); got.CreateAttempts != 2 {
+		t.Fatalf("a refused try was not retried after 5 minutes: %+v", got)
+	}
+
+	// A try claimed and never finished (a crash) is unknown.
+	if _, err := e2.store.NoteCreateAttempt(o2.ID, 2, "crashed-try-hash", t1.Add(paidTokenTTL), e2.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e2.anyOrder(o2.ID); got.LastCreateOutcome != outcomeUnknown || got.CreateAttempts != 3 {
+		t.Fatalf("after a claim with no end: %+v", got)
+	}
+}
+
+// The droplet of an earlier try is taken after a later try claimed: it
+// registers with its own token, and every try's token is void after.
+func TestPaidOrderEarlierTryRegisters(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.do.lostAnswer = errors.New("DigitalOcean create droplet: context deadline exceeded")
+	t0 := e.clock.Now()
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_early"))
+	first := e.do.tokenOf(t, 0)
+	// The listing hides the droplet past the unknown wait, and the second
+	// try is refused.
+	e.do.mu.Lock()
+	e.do.lostAnswer = nil
+	e.do.createErr = refusedByDO()
+	e.do.hideTagged = 100
+	e.do.mu.Unlock()
+	e.sweepEvery5(t0, 30*time.Minute, func(time.Duration) {})
+	second := e.anyOrder(o.ID)
+	if second.CreateAttempts != 2 || second.TokenHash == hashToken(first) {
+		t.Fatalf("the second try did not claim: %+v", second)
+	}
+	e.do.mu.Lock()
+	e.do.hideTagged = 0
+	e.do.mu.Unlock()
+	e.clock.Advance(5 * time.Minute)
+	e.srv.SweepBilling(context.Background())
+	if got := e.anyOrder(o.ID); got.State != orderBooting || got.DropletID == 0 || e.do.createdCount() != 1 {
+		t.Fatalf("the first try's droplet was not taken: %+v", got)
+	}
+	if rec := e.register(first, e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("register with the first try's token: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := e.anyOrder(o.ID); got.State != orderReady || got.InstallRow == "" {
+		t.Fatalf("after registering: %+v", got)
+	}
+	for _, h := range []string{hashToken(first), second.TokenHash} {
+		if _, err := e.store.OrderByTokenHash(h); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("a token still finds the order after registering: %v", err)
+		}
+	}
+	var left int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM order_tokens WHERE order_id = ?`, o.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d try tokens left (%v)", left, err)
 	}
 }

@@ -784,6 +784,20 @@ CREATE TABLE console_problems (key TEXT PRIMARY KEY, kind TEXT NOT NULL,
 -- clear them. NULL means no end.
 UPDATE memberships SET expires_at = NULL WHERE role = 'contributor';
 `,
+	`
+-- Paid orders (orders_paid.go). last_create_outcome is how the last try at
+-- creating the droplet ended: 'unknown' from the moment the try is claimed
+-- (a crash or a lost answer may still have made one), 'refused' when
+-- nothing was made. tag_absent_checks counts the sweeps since the last try
+-- that found no droplet with the order's tag. order_tokens keeps every
+-- try's registration token, so the server of an earlier try can still
+-- register; they are void with the order's own token_hash.
+ALTER TABLE orders ADD COLUMN last_create_outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN tag_absent_checks INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE order_tokens (token_hash TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, expires_at TEXT NOT NULL);
+CREATE INDEX order_tokens_order ON order_tokens(order_id);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

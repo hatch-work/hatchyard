@@ -67,11 +67,13 @@ func (s *Server) placePaidCheckouts(ctx context.Context) {
 }
 
 // retryPaidOrders looks after each paid order whose droplet is still to be
-// made. A droplet that already carries the order's tag is taken, whatever
-// the order's tries: it was made by a try whose answer was lost or not
-// recorded. Otherwise an order due a retry gets one. Without the droplet
-// list, only an order never tried is tried, as any other could make a
-// second droplet.
+// made. Each sweep looks its tag up at DigitalOcean first, right before any
+// try. A droplet that already carries the tag is taken, whatever the
+// order's tries: a try whose answer was lost or not recorded made it.
+// Without that lookup nothing is tried, as a try could make a second
+// droplet. Otherwise an order due a retry gets one: after a refused try, by
+// paidRetryAfter; after a try whose outcome is unknown, only once
+// paidUnknownWait has passed and paidAbsentChecks sweeps found no droplet.
 func (s *Server) retryPaidOrders(ctx context.Context) {
 	orders, err := s.store.PaidOrdersToCreate()
 	if err != nil {
@@ -79,47 +81,52 @@ func (s *Server) retryPaidOrders(ctx context.Context) {
 		return
 	}
 	keep := map[string]bool{}
-	if len(orders) > 0 {
+	for i := range orders {
+		o := &orders[i]
+		keep[paidOrderKey(o.ID)] = true
+		acct, err := s.store.AccountByID(o.AccountID)
+		if err != nil {
+			s.log.ErrorContext(ctx, "billing: a paid order's account could not be read", "order_id", o.ID, "err", err)
+			continue
+		}
 		lctx, cancel := context.WithTimeout(ctx, doTimeout)
-		droplets, listErr := s.provision.DO.OrderDroplets(lctx)
+		ds, err := s.provision.DO.DropletsByTag(lctx, orderTag(o.ID))
 		cancel()
-		if listErr != nil {
-			s.log.ErrorContext(ctx, "billing: the droplets could not be listed, so paid orders already tried wait for the next sweep", "err", listErr)
+		if err != nil {
+			s.log.ErrorContext(ctx, "billing: a paid order's tag could not be looked up, so it waits for the next sweep", "order_id", o.ID, "err", err)
+			continue
 		}
-		for i := range orders {
-			o := &orders[i]
-			keep[paidOrderKey(o.ID)] = true
-			if listErr == nil {
-				if id, ok := taggedDroplet(droplets, orderTag(o.ID)); ok {
-					s.log.InfoContext(ctx, "billing: a paid order's server was found by its tag", "order_id", o.ID, "droplet", id)
-					s.adoptDroplet(ctx, o, id)
-					continue
-				}
-			} else if o.CreateAttempts > 0 {
-				continue
+		if len(ds) > 0 {
+			id := ds[0].ID
+			for _, d := range ds[1:] {
+				id = min(id, d.ID)
 			}
-			if o.CreateAttempts > 0 && s.now().Before(o.UpdatedAt.Add(paidRetryAfter(o.CreateAttempts))) {
-				continue
-			}
-			acct, err := s.store.AccountByID(o.AccountID)
-			if err != nil {
-				s.log.ErrorContext(ctx, "billing: a paid order's account could not be read", "order_id", o.ID, "err", err)
-				continue
-			}
-			s.tryCreatePaid(ctx, o, acct.Email)
+			s.log.InfoContext(ctx, "billing: a paid order's server was found by its tag", "order_id", o.ID, "droplet", id)
+			s.adoptDroplet(ctx, o, id)
+			continue
 		}
+		if o.CreateAttempts > 0 && !s.paidRetryDue(ctx, o) {
+			continue
+		}
+		s.tryCreatePaid(ctx, o, acct.Email)
 	}
 	s.clearProblemsExcept(ctx, problemPaidOrderRetrying, keep)
 }
 
-// taggedDroplet is the id of the first droplet in ds that carries tag.
-func taggedDroplet(ds []Droplet, tag string) (int64, bool) {
-	for _, d := range ds {
-		if d.HasTag(tag) {
-			return d.ID, true
-		}
+// paidRetryDue says whether the paid order o, tried before and with no
+// droplet carrying its tag just now, is due its next try. A try whose
+// outcome is unknown counts this sweep's empty lookup first.
+func (s *Server) paidRetryDue(ctx context.Context, o *Order) bool {
+	since := s.now().Sub(o.UpdatedAt)
+	if o.LastCreateOutcome == outcomeRefused {
+		return since >= paidRetryAfter(o.CreateAttempts)
 	}
-	return 0, false
+	n, err := s.store.NoteTagAbsent(o.ID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "billing: a paid order's empty tag lookup could not be counted", "order_id", o.ID, "err", err)
+		return false
+	}
+	return since >= max(paidRetryAfter(o.CreateAttempts), paidUnknownWait) && n >= paidAbsentChecks
 }
 
 // reportSlowPaidOrders opens problemPaidOrderSlow for each paid order still

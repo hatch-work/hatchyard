@@ -422,7 +422,22 @@ func TestPaidCheckoutsWithoutOrder(t *testing.T) {
 	if got := ids(); len(got) != 1 || got[0] != "chk2" {
 		t.Fatalf("active team with no live server: %v", got)
 	}
-	if _, err := st.UpdateSubscription(testSub(team, "sub_2", "canceled", now, 3), "standard", now); err != nil {
+	// Only an active subscription orders: past due or unpaid, no server.
+	for i, status := range []string{"past_due", "unpaid"} {
+		if _, err := st.UpdateSubscription(testSub(team, "sub_2", status, now, int64(3+i)), "standard", now); err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(); len(got) != 0 {
+			t.Fatalf("a %s team is listed: %v", status, got)
+		}
+	}
+	if _, err := st.UpdateSubscription(testSub(team, "sub_2", "active", now, 5), "standard", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 1 || got[0] != "chk2" {
+		t.Fatalf("active again: %v", got)
+	}
+	if _, err := st.UpdateSubscription(testSub(team, "sub_2", "canceled", now, 6), "standard", now); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids(); len(got) != 0 {

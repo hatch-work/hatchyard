@@ -31,6 +31,10 @@ type fakeDO struct {
 	getErr     error
 	deleteErr  error
 	listErr    error
+	// hideTagged makes this many DropletsByTag calls answer with nothing,
+	// like a listing that lags behind a create; byTagCalls counts them.
+	hideTagged int
+	byTagCalls int
 	// When set, CreateDroplet signals started and waits for release before
 	// it creates anything, like a slow DigitalOcean.
 	started chan struct{}
@@ -97,6 +101,26 @@ func (f *fakeDO) OrderDroplets(context.Context) ([]Droplet, error) {
 	var out []Droplet
 	for _, d := range f.droplets {
 		if _, ok := d.orderTag(); ok {
+			out = append(out, *d)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDO) DropletsByTag(_ context.Context, tag string) ([]Droplet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byTagCalls++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	if f.hideTagged > 0 {
+		f.hideTagged--
+		return nil, nil
+	}
+	var out []Droplet
+	for _, d := range f.droplets {
+		if d.HasTag(tag) {
 			out = append(out, *d)
 		}
 	}

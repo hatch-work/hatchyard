@@ -362,9 +362,9 @@ func (s *Store) ForgetStripeEvent(id string) error {
 // PaidCheckoutsWithoutOrder are paid checkouts that still need a server
 // ordered: no order carries the checkout's session, the team has no live
 // order (R8: a team that pays again keeps its server), the checkout is the
-// team's newest paid one, and the team's subscription is not canceled (an
-// old checkout never orders a server after the data was deleted). Oldest
-// first.
+// team's newest paid one, and the team's subscription is active (an old
+// checkout never orders a server for a team that stopped paying, or after
+// the data was deleted). Oldest first.
 func (s *Store) PaidCheckoutsWithoutOrder() ([]billingCheckout, error) {
 	rows, err := s.db.Query(`SELECT `+checkoutCols+` FROM billing_checkouts c
 		WHERE c.state = ? AND c.stripe_session_id IS NOT NULL
@@ -373,7 +373,7 @@ func (s *Store) PaidCheckoutsWithoutOrder() ([]billingCheckout, error) {
 			AND o.state IN ('creating', 'booting', 'installing', 'ready'))
 		AND NOT EXISTS (SELECT 1 FROM billing_checkouts n WHERE n.team_id = c.team_id AND n.state = ?
 			AND (n.created_at > c.created_at OR (n.created_at = c.created_at AND n.id > c.id)))
-		AND EXISTS (SELECT 1 FROM billing_subscriptions b WHERE b.team_id = c.team_id AND b.status != 'canceled')
+		AND EXISTS (SELECT 1 FROM billing_subscriptions b WHERE b.team_id = c.team_id AND b.status IN ('active', 'trialing'))
 		ORDER BY c.created_at, c.id`, checkoutPaid, checkoutPaid)
 	if err != nil {
 		return nil, err
