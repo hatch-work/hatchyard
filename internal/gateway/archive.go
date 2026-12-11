@@ -119,7 +119,7 @@ func (g *Gateway) keyHash(name string) string {
 func (g *Gateway) archiveRecordOf(c store.ArchiveCall, kinds map[string]string) archiveRecord {
 	kind := "none"
 	if c.KeyName != "" {
-		kind = kinds[c.KeyName]
+		kind = kindOfName(kinds, c.KeyName)
 		if kind == "" {
 			kind = "unknown"
 		}

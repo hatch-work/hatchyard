@@ -55,6 +55,14 @@ type Key struct {
 	Revoked    bool      `json:"revoked"`
 	// ExpiresAt, when set, is when the key stops working.
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	// Member is set only on the principal of a console-issued access
+	// token (gateway/tokens.go): the member's account id, the token's
+	// sub. Such a key has no store row, its Name is "member:<sub>", and
+	// it never carries the operator, observer or agent grant.
+	Member string `json:"member,omitempty"`
+	// ClientID is the token's client_id: the OAuth client it was issued
+	// to. Set with Member only.
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // Status is the outcome of one audited call.
@@ -103,6 +111,11 @@ type Call struct {
 	// from before they were counted.
 	RequestBytes  int64 `json:"request_bytes,omitempty"`
 	ResponseBytes int64 `json:"response_bytes,omitempty"`
+	// Member is the account id (the token's sub) of a call made with a
+	// console-issued access token, and ClientID the OAuth client the
+	// token was issued to; both are empty for a call made with a key.
+	Member   string `json:"member,omitempty"`
+	ClientID string `json:"client_id,omitempty"`
 	// InstallID is the stack the gateway serves. One gateway serves one
 	// stack, so all its rows have the same one; it is filled in when rows
 	// are read through the API, so a row can be understood on its own.
@@ -128,10 +141,13 @@ type CallFilter struct {
 	// them); an empty, non-nil list keeps none. KeyName, when also set,
 	// must match as well.
 	Keys []string
+	// TokenMembers, with Keys set, also keeps the rows of console-issued
+	// access tokens' principals (key names member:<sub>).
+	TokenMembers bool
 	// ExcludeInternal leaves out the calls of internal keys (KeyKindOf):
 	// the operator's, observers', the box's agent and the tool keys made
 	// for installed bundles, and rows with no known key. What is left are
-	// the calls of members' own keys.
+	// the calls of members' own keys and of members' access tokens.
 	ExcludeInternal bool
 	// GroupByKey (CallStats only) adds the numbers per key and per key
 	// and day.
@@ -168,6 +184,9 @@ func (e *UpstreamError) Error() string {
 // IsOperator reports whether the key carries the operator grant, which opens
 // the operator API and gives no tool access.
 func (k Key) IsOperator() bool {
+	if k.Member != "" {
+		return false
+	}
 	for _, g := range k.Grants {
 		if g == "operator" {
 			return true
@@ -179,6 +198,9 @@ func (k Key) IsOperator() bool {
 // IsObserver reports whether the key carries the observer grant, which
 // opens only the read-only part of the operator API.
 func (k Key) IsObserver() bool {
+	if k.Member != "" {
+		return false
+	}
 	for _, g := range k.Grants {
 		if g == "observer" {
 			return true

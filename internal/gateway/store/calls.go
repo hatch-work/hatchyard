@@ -33,8 +33,8 @@ func (s *Store) InsertCallID(c model.Call) (int64, error) {
 	if c.Bundle == "" {
 		c.Bundle = model.BundleOf(c.Tool)
 	}
-	res, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id, request_bytes, response_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		at.UTC().Format(timeLayout), c.KeyName, c.Tool, c.ArgsSummary, string(c.Status), c.Error, c.DurationMS, c.Bundle, c.UpstreamStatus, c.TraceID, c.RequestBytes, c.ResponseBytes)
+	res, err := s.db.Exec(`INSERT INTO calls (at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id, request_bytes, response_bytes, member, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		at.UTC().Format(timeLayout), c.KeyName, c.Tool, c.ArgsSummary, string(c.Status), c.Error, c.DurationMS, c.Bundle, c.UpstreamStatus, c.TraceID, c.RequestBytes, c.ResponseBytes, c.Member, c.ClientID)
 	if err != nil {
 		return 0, err
 	}
@@ -58,10 +58,20 @@ func callWhere(f model.CallFilter, paging bool) (string, []any, error) {
 		args = append(args, f.KeyName)
 	}
 	if f.Keys != nil {
+		// A token principal's name (member:<sub>) has a colon, which no
+		// key name has, so the LIKE matches token calls only.
+		tokens := ""
+		if f.TokenMembers {
+			tokens = ` OR key_name LIKE 'member:%'`
+		}
 		if len(f.Keys) == 0 {
-			q += ` AND 0`
+			if tokens == "" {
+				q += ` AND 0`
+			} else {
+				q += ` AND (0` + tokens + `)`
+			}
 		} else {
-			q += ` AND key_name IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(f.Keys)), ", ") + `)`
+			q += ` AND (key_name IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(f.Keys)), ", ") + `)` + tokens + `)`
 			for _, k := range f.Keys {
 				args = append(args, k)
 			}
@@ -132,7 +142,7 @@ func parseCursor(c string) (string, int64, error) {
 	return at, id, nil
 }
 
-const callColumns = `id, at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id, request_bytes, response_bytes`
+const callColumns = `id, at, key_name, tool, args_summary, status, error, duration_ms, bundle, upstream_status, trace_id, request_bytes, response_bytes, member, client_id`
 
 // ListCalls returns audit rows matching the filter, newest first.
 func (s *Store) ListCalls(f model.CallFilter) ([]model.Call, error) {
@@ -179,7 +189,7 @@ func (s *Store) listCalls(f model.CallFilter) ([]model.Call, []string, error) {
 	for rows.Next() {
 		var c model.Call
 		var at, status string
-		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.ArgsSummary, &status, &c.Error, &c.DurationMS, &c.Bundle, &c.UpstreamStatus, &c.TraceID, &c.RequestBytes, &c.ResponseBytes); err != nil {
+		if err := rows.Scan(&c.ID, &at, &c.KeyName, &c.Tool, &c.ArgsSummary, &status, &c.Error, &c.DurationMS, &c.Bundle, &c.UpstreamStatus, &c.TraceID, &c.RequestBytes, &c.ResponseBytes, &c.Member, &c.ClientID); err != nil {
 			return nil, nil, err
 		}
 		c.At, _ = time.Parse(timeLayout, at)
@@ -414,7 +424,7 @@ func (s *Store) EachCallDay(f model.CallFilter, days []string, fn func(CallDay))
 	if len(days) == 0 {
 		return nil
 	}
-	where, args, err := callWhere(model.CallFilter{KeyName: f.KeyName, Keys: f.Keys, Tool: f.Tool, Bundle: f.Bundle}, false)
+	where, args, err := callWhere(model.CallFilter{KeyName: f.KeyName, Keys: f.Keys, TokenMembers: f.TokenMembers, Tool: f.Tool, Bundle: f.Bundle}, false)
 	if err != nil {
 		return err
 	}

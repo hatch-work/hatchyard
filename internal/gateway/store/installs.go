@@ -265,3 +265,28 @@ func (s *Store) SetHold(hold string) error {
 	}
 	return nil
 }
+
+// TrustedIssuer is the issuer policy for console-issued access tokens, as
+// the JSON the gateway saved, or "" for none. It is "" until InstallID has
+// made the install's row.
+func (s *Store) TrustedIssuer() (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT trusted_issuer FROM install WHERE one = 1`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetTrustedIssuer saves the issuer policy ("" clears it). The install's
+// row must exist (InstallID).
+func (s *Store) SetTrustedIssuer(v string) error {
+	res, err := s.db.Exec(`UPDATE install SET trusted_issuer = ? WHERE one = 1`, v)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("the install has no id yet")
+	}
+	return nil
+}

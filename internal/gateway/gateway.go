@@ -120,6 +120,12 @@ type Gateway struct {
 	installWake chan struct{} // closed and replaced when a request is queued
 	// hold is the workspace hold in force (hold.go): "", unpaid or ended.
 	hold atomic.Pointer[string]
+	// issuer is the trusted issuer of access tokens (tokens.go), nil for
+	// none; jwks caches its signing keys, fetched with tokenHTTP (nil
+	// means newTokenHTTP; tests set their own).
+	issuer    atomic.Pointer[TrustedIssuer]
+	jwks      jwksCache
+	tokenHTTP *http.Client
 
 	// The recipes apps may use (apps.go).
 	recipeFS fs.FS
@@ -198,6 +204,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 		return nil, err
 	}
 	if err := g.initHold(); err != nil {
+		return nil, err
+	}
+	if err := g.initTrustedIssuer(); err != nil {
 		return nil, err
 	}
 	if err := g.initRecipes(); err != nil {

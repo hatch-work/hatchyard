@@ -134,6 +134,7 @@ func (g *Gateway) Record(ctx context.Context, c Call) error {
 	if c.At.IsZero() {
 		c.At = time.Now()
 	}
+	withMember(ctx, &c)
 	if c.TraceID == "" {
 		c.TraceID = obs.TraceID(ctx)
 	}
@@ -159,6 +160,7 @@ func (g *Gateway) begin(ctx context.Context, c Call) (int64, error) {
 	if c.TraceID == "" {
 		c.TraceID = obs.TraceID(ctx)
 	}
+	withMember(ctx, &c)
 	c.Status = StatusStarted
 	if g.auditBroken.Load() {
 		return 0, ErrAuditUnavailable
@@ -292,4 +294,16 @@ func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 		rollErr = fmt.Errorf("the daily call counts could not be updated: %w", rollErr)
 	}
 	return n, errors.Join(err, rollErr)
+}
+
+// withMember fills in the member and OAuth client of a row made for the
+// principal of a console-issued access token (tokens.go): the request's
+// principal, when the row names it.
+func withMember(ctx context.Context, c *Call) {
+	if c.Member != "" {
+		return
+	}
+	if k, ok := keyFrom(ctx); ok && k.Member != "" && k.Name == c.KeyName {
+		c.Member, c.ClientID = k.Member, k.ClientID
+	}
 }

@@ -463,6 +463,32 @@ func (c *Client) QueueHold(ctx context.Context, reason, requestedBy string) (gat
 	})
 }
 
+// SetTrustedIssuer sets the gateway's issuer policy with PUT
+// /api/admin/trusted-issuer (an operator key): from then on the gateway
+// accepts the access tokens that console issues for it (gateway/tokens.go).
+// A policy that does not pass the gateway's checks is refused with 400.
+func (c *Client) SetTrustedIssuer(ctx context.Context, p gateway.TrustedIssuer) error {
+	return c.do(ctx, http.MethodPut, "/api/admin/trusted-issuer", p, nil)
+}
+
+// ClearTrustedIssuer clears the gateway's issuer policy: it accepts no
+// access token after it.
+func (c *Client) ClearTrustedIssuer(ctx context.Context) error {
+	return c.do(ctx, http.MethodDelete, "/api/admin/trusted-issuer", nil, nil)
+}
+
+// TrustedIssuer reads the gateway's issuer policy; nil when none is set.
+func (c *Client) TrustedIssuer(ctx context.Context) (*gateway.TrustedIssuer, error) {
+	var p gateway.TrustedIssuer
+	if err := c.do(ctx, http.MethodGet, "/api/admin/trusted-issuer", nil, &p); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &p, nil
+}
+
 // QueueUpgrade queues a {kind: upgrade} request: the installer agent
 // downloads the hatchyard release version (such as v0.3.12) from GitHub,
 // checks the Sigstore signature on the release's SHA256SUMS, checks the

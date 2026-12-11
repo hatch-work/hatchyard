@@ -338,4 +338,14 @@ ALTER TABLE calls ADD COLUMN response_bytes INTEGER NOT NULL DEFAULT 0;
 -- restarted, installed or deployed while it is on.
 ALTER TABLE install ADD COLUMN hold TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Console-issued access tokens (gateway/tokens.go). trusted_issuer is the
+-- issuer policy the console set, as JSON, or '' for none: no token is
+-- accepted then. A call made with a token records the member (the
+-- token's sub) and the OAuth client it was issued to; '' for calls made
+-- with a key and for rows from before.
+ALTER TABLE install ADD COLUMN trusted_issuer TEXT NOT NULL DEFAULT '';
+ALTER TABLE calls ADD COLUMN member TEXT NOT NULL DEFAULT '';
+ALTER TABLE calls ADD COLUMN client_id TEXT NOT NULL DEFAULT '';
+`,
 }

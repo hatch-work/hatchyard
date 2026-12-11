@@ -132,7 +132,9 @@ func (g *Gateway) CreateKeyExpiring(ctx context.Context, name string, grants []s
 }
 
 // Authenticate resolves a bearer value to its key and records the use. A
-// key past its expiry is refused as revoked.
+// key past its expiry is refused as revoked. A bearer that is no key but a
+// console-issued access token resolves to the token's principal, a key
+// with no store row (tokens.go).
 func (g *Gateway) Authenticate(ctx context.Context, bearer string) (Key, error) {
 	bearer = strings.TrimSpace(bearer)
 	if bearer == "" {
@@ -141,6 +143,10 @@ func (g *Gateway) Authenticate(ctx context.Context, bearer string) (Key, error) 
 	key, err := g.store.KeyByHash(HashKey(bearer))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if looksLikeJWT(bearer) {
+				// A console-issued access token (tokens.go).
+				return g.authenticateToken(ctx, bearer)
+			}
 			return Key{}, ErrUnauthenticated
 		}
 		return Key{}, err

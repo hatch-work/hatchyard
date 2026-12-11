@@ -220,6 +220,17 @@ func (g *Gateway) scopeKeys(ctx context.Context, f *CallFilter) (map[string]stri
 				members = append(members, name)
 			}
 		}
+		// Members' access tokens (tokens.go) have no store row: all of
+		// them, or those asked for by name.
+		if want == nil {
+			f.TokenMembers = true
+		} else {
+			for name := range want {
+				if strings.HasPrefix(name, MemberKeyPrefix) {
+					members = append(members, name)
+				}
+			}
+		}
 		sort.Strings(members)
 		f.Keys = members
 	}
@@ -307,7 +318,7 @@ func (a *statsAgg) stats(kinds map[string]string) CallStats {
 	}
 	out.Keys, out.KeyDays = []KeyCounts{}, []KeyDayCounts{}
 	for key, c := range a.keys {
-		out.Keys = append(out.Keys, KeyCounts{Key: key, Kind: kinds[key], CallCounts: c.counts()})
+		out.Keys = append(out.Keys, KeyCounts{Key: key, Kind: kindOfName(kinds, key), CallCounts: c.counts()})
 	}
 	sort.Slice(out.Keys, func(i, j int) bool { return out.Keys[i].Key < out.Keys[j].Key })
 	for k, c := range a.keyDays {
@@ -527,4 +538,17 @@ func (g *Gateway) apiCallStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+// kindOfName is the kind of the key called name: from kinds, or member for
+// the principal of a member's access token (tokens.go), which has no store
+// row; "" when unknown.
+func kindOfName(kinds map[string]string, name string) string {
+	if k, ok := kinds[name]; ok {
+		return k
+	}
+	if strings.HasPrefix(name, MemberKeyPrefix) {
+		return KeyKindMember
+	}
+	return ""
 }

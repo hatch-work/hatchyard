@@ -66,6 +66,9 @@ var (
 
 // IsAgent reports whether the key carries the agent grant.
 func IsAgent(k Key) bool {
+	if k.Member != "" {
+		return false
+	}
 	for _, g := range k.Grants {
 		if g == AgentGrant {
 			return true
