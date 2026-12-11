@@ -41,13 +41,22 @@ func Path(env, value, def string) (Setting, error) {
 	if def == "" {
 		return s, nil
 	}
-	if _, err := os.Stat(def); errors.Is(err, fs.ErrNotExist) {
+	// One open: the mode is checked on the file that was opened.
+	f, err := os.Open(def)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return s, nil
+	case errors.Is(err, fs.ErrPermission):
+		return s, unreadable(def)
+	case err != nil:
+		return s, fmt.Errorf("%s could not be read: %v", def, err)
 	}
-	if err := CheckMode(def); err != nil {
-		return s, err
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return s, fmt.Errorf("%s could not be read: %v", def, err)
 	}
-	if err := CheckReadable(def); err != nil {
+	if err := checkMode(def, fi); err != nil {
 		return s, err
 	}
 	s.Value = def
@@ -82,15 +91,11 @@ func Value(env, value, def string) (Setting, error) {
 	return s, nil
 }
 
-// CheckMode refuses a file that group or others can read. Windows has no
+// checkMode refuses a file that group or others can read. Windows has no
 // such bits, so it is not checked there.
-func CheckMode(path string) error {
+func checkMode(path string, fi fs.FileInfo) error {
 	if runtime.GOOS == "windows" {
 		return nil
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil // CheckReadable says what is wrong
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("%s must be readable only by its owner: run chmod 600 %s", path, path)

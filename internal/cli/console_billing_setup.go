@@ -165,13 +165,7 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 			return fail(io, fmt.Errorf("Stripe answered that the webhook endpoint %s was made, but it is not in the account. Nothing was written to the webhook secret file. Run billing-setup again.", hookURL))
 		}
 		fmt.Fprintf(io.Stdout, "Webhook endpoint %s: created.\n", hookURL)
-		var writeErr error
-		if inSecretsDir {
-			writeErr = makeSecretsDir(dir, consoleDBPath())
-		}
-		if writeErr == nil {
-			writeErr = writeNewSecretFile(secretFile, ep.SigningSecret(), consoleDBPath())
-		}
+		writeErr := writeNewSecretFile(secretFile, ep.SigningSecret(), consoleDBPath(), inSecretsDir)
 		switch err := writeErr; {
 		case errors.Is(err, os.ErrExist):
 			fmt.Fprintln(io.Stdout, "The webhook secret file already exists; it was kept. Put the new endpoint's secret in it from the Stripe dashboard.")
@@ -282,53 +276,25 @@ func stripePriceWords(pr *stripe.Price) string {
 	return amount + " " + interval
 }
 
-// makeSecretsDir makes the secrets folder, readable by its owner only, when
-// it is missing. Its parent, the database folder, must exist. Run as root,
-// the folder is given to the owner of the database (chownLikeDB), so the
-// console can read it.
-func makeSecretsDir(dir, dbPath string) error {
-	if fi, err := os.Stat(dir); err == nil {
-		if !fi.IsDir() {
-			return fmt.Errorf("%s is not a folder", dir)
-		}
-		return nil
-	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("the console's data folder %s does not exist; start the console once, or set HATCHYARD_CONSOLE_DB", filepath.Dir(dir))
-		}
-		return err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
-	}
-	return chownLikeDB(dir, dbPath)
-}
-
 // writeNewSecretFile writes secret to path, readable by its owner only. It
-// never replaces a file: when path exists it returns an error that is
-// os.ErrExist. Run as root, the file is given to the owner of the database
-// (chownLikeDB), so the console can read it.
-func writeNewSecretFile(path, secret, dbPath string) error {
+// never replaces a file or follows a symbolic link: when path exists it
+// returns an error that is os.ErrExist. With inSecretsDir, path is the
+// default file and its folder is made when missing (createSecretFile). Run
+// as root, the folder it makes and the file are given to the owner of the
+// console database, so the console can read them.
+func writeNewSecretFile(path, secret, dbPath string, inSecretsDir bool) error {
 	if secret == "" {
 		return errors.New("Stripe sent no signing secret")
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.WriteString(secret + "\n"); err != nil {
-		f.Close()
-		os.Remove(path)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(path)
-		return err
-	}
-	if err := chownLikeDB(path, dbPath); err != nil {
-		os.Remove(path)
-		return err
-	}
-	return nil
+	return createSecretFile(path, secret+"\n", dbPath, inSecretsDir)
+}
+
+// noDataFolder says the folder the secrets folder goes in is missing.
+func noDataFolder(dir string) error {
+	return fmt.Errorf("the console's data folder %s does not exist; start the console once, or set HATCHYARD_CONSOLE_DB", filepath.Dir(dir))
+}
+
+// symlinkRefused refuses a symbolic link where billing-setup writes.
+func symlinkRefused(path string) error {
+	return fmt.Errorf("%s is a symbolic link; billing-setup writes secrets only into real files and folders. Remove the link and run billing-setup again", path)
 }
