@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -153,10 +154,14 @@ func TestAppLogsOldGateway(t *testing.T) {
 	f.g.noAppLogs, f.g.noTraffic = true, true
 	f.g.mu.Unlock()
 	body := f.dev.do("GET", crmPath(f.devIn), nil).Body.String()
-	for _, gone := range []string{`id="h-logs"`, `id="h-req"`, "Requests per minute", "Error responses", "Not known right now", "cannot be read", "404"} {
+	for _, gone := range []string{`id="h-logs"`, `id="h-req"`, "Requests per minute", "Error responses", "Not known right now", "cannot be read"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("the page on an older gateway has %q", gone)
 		}
+	}
+	// The status code as a word of its own, not inside a random id.
+	if regexp.MustCompile(`\b404\b`).MatchString(body) {
+		t.Errorf("the page on an older gateway shows the status 404")
 	}
 	if !strings.Contains(body, "MCP tools") {
 		t.Fatal("the page is not drawn")
