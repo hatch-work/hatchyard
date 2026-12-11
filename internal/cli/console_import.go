@@ -32,11 +32,14 @@ hatch_role and delegate are not read. At most 10 MB and 20000 rows.
 Each account the import makes gets an email with a link to set its
 password, which works for 7 days. After that, or with --no-mail, people use
 "Forgot your password?" on the sign-in page, which needs the console's mail
-to be set up.
+to be set up. An email that fails or is never sent is not sent again by a
+later import; the summary counts the failures.
 
   --dry-run   checks everything and shows what would happen, changing
               nothing and sending no email
-  --no-mail   sends no set-your-password emails
+  --no-mail   sends no set-your-password emails. Without it, the console's
+              mail must be set up, even for --dry-run; to preview a file
+              before mail is ready, give both
 
 The answer, as JSON, goes to standard output: each company's team id and
 short name, and each person's sub, the id apps see when they sign in.
@@ -91,9 +94,15 @@ func runConsoleImport(ctx context.Context, args []string, io IO) int {
 		opt.Mail, opt.PublicURL = mailer, publicURL
 	}
 
+	// The file is checked whole before the database is opened, since
+	// opening it brings its tables up to this binary's version.
 	data, err := readImportFile(path)
 	if err != nil {
 		return stop(err)
+	}
+	parsed, err := console.ParseImport(data)
+	if err != nil {
+		return stop(fmt.Errorf("%s: %v.", path, err))
 	}
 	dbPath := envOr("HATCHYARD_CONSOLE_DB", "/var/lib/hatchyard/console.db")
 	if _, err := os.Stat(dbPath); err != nil {
@@ -105,13 +114,10 @@ func runConsoleImport(ctx context.Context, args []string, io IO) int {
 	}
 	defer st.Close()
 
-	rep, err := console.ImportCSV(ctx, st, data, opt)
-	var fileErr *console.ImportFileError
-	if errors.As(err, &fileErr) {
-		return stop(fmt.Errorf("%s: %v.", path, err))
-	}
+	rep, err := console.Import(ctx, st, parsed, opt)
 	if err != nil {
-		return stop(fmt.Errorf("the import could not read the console database: %v.", err))
+		fmt.Fprintln(io.Stderr, "hatchyard: the import could not read the console database: "+err.Error()+". Nothing was imported; run it again.")
+		return 2
 	}
 	out, err := json.MarshalIndent(rep.Answer, "", "  ")
 	if err != nil {

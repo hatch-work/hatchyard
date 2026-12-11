@@ -289,11 +289,11 @@ func TestImportShortNames(t *testing.T) {
 		t.Fatalf("short name %q", tm.ShortName)
 	}
 	want := []string{
-		"line 3: short name owner is already used by another team",
-		"line 4: short name owner is already used by another team",
+		"line 3: short name owner is already used by another team; choose another, or leave short_name empty to have one made",
+		"line 4: short name owner is already used by another team; choose another, or leave short_name empty to have one made",
 		`line 5: short name "Bad_Name" is not allowed: use 3 to 40 lower-case letters, digits and single dashes, with no dash at either end`,
 		`line 6: short name "-x-" is not allowed: use 3 to 40 lower-case letters, digits and single dashes, with no dash at either end`,
-		"line 7: short name kept-1 is also asked for by company c-1",
+		"line 7: short name kept-1 is also asked for by company c-1; give each company its own short name",
 	}
 	if strings.Join(rep.Refused, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("refused:\n%s\nwant\n%s", strings.Join(rep.Refused, "\n"), strings.Join(want, "\n"))
@@ -309,7 +309,7 @@ func TestImportShortNames(t *testing.T) {
 	// The mapped team keeps its short name: another one in the file refuses
 	// the company and changes nothing.
 	rep = e.run(importFile("c-1,Kept Name,other-name,a@example.com,,,,admin"))
-	if strings.Join(rep.Refused, "\n") != "line 2: short name other-name does not match the team's existing short name kept-1" {
+	if strings.Join(rep.Refused, "\n") != "line 2: short name other-name does not match the team's existing short name kept-1; give kept-1 or leave short_name empty" {
 		t.Fatalf("refused %v", rep.Refused)
 	}
 	// Nor is the team renamed.
@@ -380,7 +380,7 @@ func TestImportRefusesAccountInAnotherTeam(t *testing.T) {
 		"c-1,Acme,,boss@example.com,,,,admin",
 		"c-1,Acme,,busy@example.com,,,,developer",
 	))
-	want := "line 3: busy@example.com is already in another team, and an account can be in only one team on this console"
+	want := "line 3: busy@example.com is already in another team; an account can be in only one team on this console, so remove them from that team first or leave this row out"
 	if strings.Join(rep.Refused, "\n") != want {
 		t.Fatalf("refused %v", rep.Refused)
 	}
@@ -403,7 +403,7 @@ func TestImportPersonInTwoCompanies(t *testing.T) {
 		"c-2,Second,,lead2@example.com,,,,admin",
 		"c-1,First,,both@example.com,,,,admin",
 	))
-	want := "line 2: both@example.com is also listed for company c-1 on line 4, and an account can be in only one team on this console"
+	want := "line 2: both@example.com is also listed for company c-1 on line 4; an account can be in only one team on this console, so list them under one company only"
 	if strings.Join(rep.Refused, "\n") != want {
 		t.Fatalf("refused %v", rep.Refused)
 	}
@@ -448,6 +448,8 @@ func TestImportFileErrors(t *testing.T) {
 		"too large":    ImportHeader + "\n" + strings.Repeat("x", MaxImportBytes),
 		"too many":     importFile(many...),
 		"bad quotes":   importFile(`c-1,"Acme,,a@example.com,,,,admin`),
+		"quote in id":  importFile(`c"1,Acme,,a@example.com,,,,admin`),
+		"after quote":  importFile(`"c-1"x,Acme,,a@example.com,,,,admin`),
 		"not utf-8":    importFile("c-1,Acme\xff,,a@example.com,,,,admin"),
 	} {
 		_, err := ImportCSV(context.Background(), e.store, []byte(file), e.options(false, e.sent))
@@ -486,17 +488,17 @@ func TestImportRowChecks(t *testing.T) {
 		"c-1,Acme,,short@example.com,,,admin",
 	))
 	want := []string{
-		`line 3: email "not-an-email" is not a valid email address`,
+		`line 3: email "not-an-email" is not a valid email address; correct it`,
 		`line 4: proposed_role "owner" must be admin, developer or contributor`,
-		"line 5: name is longer than 100 characters or holds a hidden or control character",
-		"line 6: company_name holds a hidden or control character",
-		"line 7: name is longer than 100 characters or holds a hidden or control character",
-		"line 9: company_id is empty",
-		"line 10: ok@example.com is already listed for company c-1 on line 2",
-		"line 11: email is empty",
-		"line 12: proposed_role is empty",
-		"line 13: company_name is empty",
-		"line 14: it has 7 fields, and every row needs 8",
+		"line 5: name is longer than 100 characters or holds a hidden or control character; correct it or leave it empty",
+		"line 6: company_name holds a hidden or control character; remove it",
+		"line 7: name is longer than 100 characters or holds a hidden or control character; correct it or leave it empty",
+		"line 9: company_id is empty; fill it in",
+		"line 10: ok@example.com is already listed for company c-1 on line 2; remove the repeated row",
+		"line 11: email is empty; fill it in",
+		"line 12: proposed_role is empty; give admin, developer or contributor",
+		"line 13: company_name is empty; fill it in",
+		"line 14: it has 7 fields, and every row needs 8; check its commas and quotes",
 	}
 	if strings.Join(rep.Refused, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("refused:\n%s\nwant\n%s", strings.Join(rep.Refused, "\n"), strings.Join(want, "\n"))
@@ -519,7 +521,7 @@ func TestImportCompanyChecks(t *testing.T) {
 	want := []string{
 		"line 2: the rows of company c-1 give different company names or short names; every row of a company must give the same ones",
 		"line 3: the rows of company c-1 give different company names or short names; every row of a company must give the same ones",
-		"line 4: company c-2 has no one with proposed_role admin who can be added, and a new team needs an admin",
+		"line 4: company c-2 has no one with proposed_role admin who can be added; a new team needs an admin, so give at least one of its people proposed_role admin",
 	}
 	if strings.Join(rep.Refused, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("refused:\n%s", strings.Join(rep.Refused, "\n"))
@@ -673,5 +675,44 @@ func TestImportByteOrderMark(t *testing.T) {
 	rep := e.run("\xEF\xBB\xBF" + importFile("c-1,Acme,,a@example.com,,,,admin"))
 	if len(rep.Refused) != 0 || len(rep.Answer.Teams) != 1 {
 		t.Fatalf("report %+v", rep)
+	}
+}
+
+// A console address given with a trailing slash still gives a link with
+// one slash before /password/reset.
+func TestImportLinkWithTrailingSlash(t *testing.T) {
+	e := newImportEnv(t)
+	opt := e.options(false, e.sent)
+	opt.PublicURL = testPublicURL + "/"
+	e.runWith(importFile("c-1,Acme,,a@example.com,,,,admin"), opt)
+	tok := setPasswordToken(t, e.sent.Sent(), "a@example.com")
+	if strings.Contains(e.sent.Sent()[0].Text, "//password") {
+		t.Fatalf("double slash: %q", e.sent.Sent()[0].Text)
+	}
+	b := e.browser("192.0.2.170")
+	if rec := b.setNewPassword(b.openReset(tok), newPassword); rec.Code != http.StatusOK {
+		t.Fatalf("set password: %d", rec.Code)
+	}
+}
+
+// The email's "7 days" is inviteLife's.
+func TestImportMailSaysInviteLife(t *testing.T) {
+	if inviteLife != 7*24*time.Hour || inviteLifeText != "7 days" {
+		t.Fatalf("inviteLife %v, text %q", inviteLife, inviteLifeText)
+	}
+}
+
+// An import file is used once.
+func TestImportFileUsedOnce(t *testing.T) {
+	e := newImportEnv(t)
+	f, err := ParseImport([]byte(importFile("c-1,Acme,,a@example.com,,,,admin")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Import(context.Background(), e.store, f, e.options(true, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Import(context.Background(), e.store, f, e.options(true, nil)); err == nil {
+		t.Fatal("a parsed file was imported twice")
 	}
 }

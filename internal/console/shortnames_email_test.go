@@ -58,9 +58,20 @@ func TestMigrationRederivesEmailShortNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Back to just before migration 34, the one that re-derives them. The
-	// migrations after it run again too, so their tables go first.
-	if _, err := st.db.Exec(`DROP TABLE company_teams; UPDATE schema_version SET version = 33`); err != nil {
+	// Run migration 34's step again, alone, as migrate would: setting the
+	// version back would replay every later migration too.
+	step := migrationSteps[34]
+	if step == nil {
+		t.Fatal("migration 34 has no Go step")
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := step(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()

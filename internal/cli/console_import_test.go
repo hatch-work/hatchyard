@@ -129,7 +129,7 @@ func TestConsoleImportRefusedRow(t *testing.T) {
 	dir := importSetup(t, nil)
 	file := writeFile(t, dir, "people.csv", importCSV+"c-3,Gamma,,not-an-email,,,,admin\n")
 	code, out, stderr := runCLI("console", "import", "--no-mail", file)
-	if code != 1 || !strings.Contains(stderr, `line 5: email "not-an-email" is not a valid email address`) ||
+	if code != 1 || !strings.Contains(stderr, `line 5: email "not-an-email" is not a valid email address; correct it`) ||
 		!strings.Contains(stderr, "1 row refused") {
 		t.Fatalf("exit=%d stderr=%q", code, stderr)
 	}
@@ -142,7 +142,7 @@ func TestConsoleImportRefusedRow(t *testing.T) {
 }
 
 // Brief 8: a bad header, too large a file or too many rows exits 2 and
-// changes nothing.
+// changes nothing: the database is not even opened.
 func TestConsoleImportFileErrors(t *testing.T) {
 	dir := importSetup(t, &mailtest.Recorder{})
 	header := "company_id,company_name,short_name,email,name,hatch_role,delegate,proposed_role\n"
@@ -158,14 +158,24 @@ func TestConsoleImportFileErrors(t *testing.T) {
 		"missing":  {"", "could not be opened"},
 		"invalid":  {header + "c-1,\"Acme,,a@example.com,,,,admin\n", "not valid CSV"},
 		"not utf8": {header + "c-1,Acme\xff,,a@example.com,,,,admin\n", "not UTF-8"},
+		// A quote error in the first field once made Go's csv panic in FieldPos.
+		"quote in first field": {header + "c\"1,Acme,,a@example.com,,,,admin\n", "not valid CSV: line 2"},
 	} {
+		before, err := os.ReadFile(os.Getenv("HATCHYARD_CONSOLE_DB"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		file := filepath.Join(dir, "absent.csv")
 		if name != "missing" {
 			file = writeFile(t, dir, name+".csv", c.body)
 		}
 		code, out, stderr := runCLI("console", "import", file)
-		if code != 2 || !strings.Contains(stderr, c.want) || !strings.Contains(stderr, "Nothing was changed.") || out != "" {
+		if code != 2 || !strings.Contains(stderr, c.want) || !strings.Contains(stderr, "Nothing was changed.") || out != "" ||
+			strings.Contains(stderr, "panic") {
 			t.Errorf("%s: exit=%d stdout=%q stderr=%q", name, code, out, stderr)
+		}
+		if after, err := os.ReadFile(os.Getenv("HATCHYARD_CONSOLE_DB")); err != nil || string(after) != string(before) {
+			t.Errorf("%s: the database file changed (%v)", name, err)
 		}
 	}
 	for _, args := range [][]string{{}, {"a.csv", "b.csv"}, {"--bogus", "a.csv"}} {

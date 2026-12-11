@@ -53,9 +53,12 @@ const ImportHeader = "company_id,company_name,short_name,email,name,hatch_role,d
 // importHeader is ImportHeader's fields.
 var importHeader = strings.Split(ImportHeader, ",")
 
+// inviteLifeText is inviteLife in words, for the set-your-password email.
+var inviteLifeText = strconv.Itoa(int(inviteLife/(24*time.Hour))) + " days"
+
 // setPasswordMailText is the set-your-password email's body.
 func setPasswordMailText(link string) string {
-	return "A Hatchyard account was made for you. Open this link within 7 days to choose your password: " + link +
+	return "A Hatchyard account was made for you. Open this link within " + inviteLifeText + " to choose your password: " + link +
 		". If the link has expired, use \"Forgot your password?\" on the Hatchyard sign-in page to get a new one."
 }
 
@@ -166,6 +169,40 @@ func (c *importCompany) okRows() []*importRow {
 // it and mails the accounts it made. An *ImportFileError means nothing
 // was changed. Refused rows are in the report, not the error.
 func ImportCSV(ctx context.Context, st *Store, data []byte, opt ImportOptions) (*ImportReport, error) {
+	f, err := ParseImport(data)
+	if err != nil {
+		return nil, err
+	}
+	return Import(ctx, st, f, opt)
+}
+
+// ImportFile is an import file that has been read and checked on its own,
+// before any database is opened. It is used once, by Import.
+type ImportFile struct {
+	rows []*importRow
+	used bool
+}
+
+// ParseImport reads and checks data, an import file: its size, encoding,
+// header, row count and each row's fields. A problem with the file as a
+// whole is an *ImportFileError.
+func ParseImport(data []byte) (*ImportFile, error) {
+	rows, err := readImportRows(data)
+	if err != nil {
+		return nil, err
+	}
+	return &ImportFile{rows: rows}, nil
+}
+
+// Import checks f against the database and, unless opt.DryRun, applies it
+// and mails the accounts it made. Refused rows are in the report, not the
+// error.
+func Import(ctx context.Context, st *Store, f *ImportFile, opt ImportOptions) (*ImportReport, error) {
+	if f.used {
+		return nil, errors.New("an import file can be imported only once; parse it again")
+	}
+	f.used = true
+	rows := f.rows
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
@@ -176,10 +213,8 @@ func ImportCSV(ctx context.Context, st *Store, data []byte, opt ImportOptions) (
 		if err := CheckPublicURL(opt.PublicURL); err != nil {
 			return nil, fileErr("the set-your-password emails need the console's address: %v", err)
 		}
-	}
-	rows, err := readImportRows(data)
-	if err != nil {
-		return nil, err
+		// The console stores its address without a trailing slash.
+		opt.PublicURL = strings.TrimRight(opt.PublicURL, "/")
 	}
 	companies := checkImportRows(rows)
 	if err := st.lookupImport(companies, rows); err != nil {
@@ -228,7 +263,7 @@ func readImportRows(data []byte) ([]*importRow, error) {
 	cr.FieldsPerRecord = len(importHeader)
 	head, err := cr.Read()
 	if errors.Is(err, io.EOF) {
-		return nil, fileErr("the file is empty; it must start with the header line %s", ImportHeader)
+		return nil, fileErr("the file is empty; its first line must be the header %s", ImportHeader)
 	}
 	if err != nil || !slices.Equal(head, importHeader) {
 		return nil, fileErr("the file's first line must be exactly %s", ImportHeader)
@@ -239,20 +274,22 @@ func readImportRows(data []byte) ([]*importRow, error) {
 		if errors.Is(err, io.EOF) {
 			break
 		}
-		line, _ := cr.FieldPos(0)
+		// A parse error comes before FieldPos: a row that fails in its
+		// first field has no field positions, and FieldPos would panic.
 		if err != nil && !errors.Is(err, csv.ErrFieldCount) {
 			var pe *csv.ParseError
 			if errors.As(err, &pe) {
-				return nil, fileErr("the file is not valid CSV: line %d: %v", pe.StartLine, pe.Err)
+				return nil, fileErr("the file is not valid CSV: line %d: %v; fix the quotes on that line", pe.StartLine, pe.Err)
 			}
 			return nil, fileErr("the file is not valid CSV: %v", err)
 		}
+		line, _ := cr.FieldPos(0)
 		if len(rows) == MaxImportRows {
 			return nil, fileErr("the file has more than %d rows; split it into smaller files", MaxImportRows)
 		}
 		r := &importRow{line: line}
 		if err != nil {
-			r.refused = fmt.Sprintf("it has %d fields, and every row needs %d", len(rec), len(importHeader))
+			r.refused = fmt.Sprintf("it has %d fields, and every row needs %d; check its commas and quotes", len(rec), len(importHeader))
 		} else {
 			r.companyID = strings.TrimSpace(rec[0])
 			r.companyName = strings.Join(strings.Fields(rec[1]), " ")
@@ -278,27 +315,27 @@ func checkImportRows(rows []*importRow) []*importCompany {
 		name, nameOK := cleanPersonName(r.name)
 		switch {
 		case r.companyID == "":
-			r.refused = "company_id is empty"
+			r.refused = "company_id is empty; fill it in"
 		case utf8.RuneCountInString(r.companyID) > maxCompanyID:
-			r.refused = fmt.Sprintf("company_id is longer than %d characters", maxCompanyID)
+			r.refused = fmt.Sprintf("company_id is longer than %d characters; shorten it", maxCompanyID)
 		case hasHiddenChar(r.companyID):
-			r.refused = "company_id holds a hidden or control character"
+			r.refused = "company_id holds a hidden or control character; remove it"
 		case r.companyName == "":
-			r.refused = "company_name is empty"
+			r.refused = "company_name is empty; fill it in"
 		case teamNameProblem(r.companyName) != "":
 			if utf8.RuneCountInString(r.companyName) > maxTeamName {
-				r.refused = fmt.Sprintf("company_name is longer than %d characters", maxTeamName)
+				r.refused = fmt.Sprintf("company_name is longer than %d characters; shorten it", maxTeamName)
 			} else {
-				r.refused = "company_name holds a hidden or control character"
+				r.refused = "company_name holds a hidden or control character; remove it"
 			}
 		case strings.TrimSpace(r.raw) == "":
-			r.refused = "email is empty"
+			r.refused = "email is empty; fill it in"
 		case !validEmail(r.email):
-			r.refused = fmt.Sprintf("email %q is not a valid email address", r.raw)
+			r.refused = fmt.Sprintf("email %q is not a valid email address; correct it", r.raw)
 		case !nameOK:
-			r.refused = fmt.Sprintf("name is longer than %d characters or holds a hidden or control character", maxName)
+			r.refused = fmt.Sprintf("name is longer than %d characters or holds a hidden or control character; correct it or leave it empty", maxName)
 		case r.role == "":
-			r.refused = "proposed_role is empty"
+			r.refused = "proposed_role is empty; give admin, developer or contributor"
 		case !r.role.Valid():
 			r.refused = fmt.Sprintf("proposed_role %q must be admin, developer or contributor", string(r.role))
 		}
@@ -308,7 +345,7 @@ func checkImportRows(rows []*importRow) []*importCompany {
 		r.name = name
 		key := [2]string{r.companyID, r.email}
 		if first, ok := firstLine[key]; ok {
-			r.refused = fmt.Sprintf("%s is already listed for company %s on line %d", r.email, r.companyID, first)
+			r.refused = fmt.Sprintf("%s is already listed for company %s on line %d; remove the repeated row", r.email, r.companyID, first)
 			continue
 		}
 		firstLine[key] = r.line
@@ -352,7 +389,7 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) erro
 		}
 		if c.teamID != 0 {
 			if c.shortName != "" && c.shortName != c.teamShort {
-				c.refused = fmt.Sprintf("short name %s does not match the team's existing short name %s", c.shortName, c.teamShort)
+				c.refused = shortNameMismatch(c.shortName, c.teamShort)
 			}
 			continue
 		}
@@ -366,14 +403,14 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) erro
 		var taken int
 		err = s.db.QueryRow(`SELECT 1 FROM teams WHERE short_name = ?`, c.shortName).Scan(&taken)
 		if err == nil {
-			c.refused = fmt.Sprintf("short name %s is already used by another team", c.shortName)
+			c.refused = shortNameTaken(c.shortName)
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if other, ok := wanted[c.shortName]; ok {
-			c.refused = fmt.Sprintf("short name %s is also asked for by company %s", c.shortName, other)
+			c.refused = fmt.Sprintf("short name %s is also asked for by company %s; give each company its own short name", c.shortName, other)
 			continue
 		}
 		wanted[c.shortName] = c.id
@@ -426,12 +463,12 @@ func settleImport(companies []*importCompany) {
 				}
 				switch {
 				case r.memberTeam != 0 && (c.teamID == 0 || r.memberTeam != c.teamID):
-					r.personRefused = fmt.Sprintf("%s is already in another team, and an account can be in only one team on this console", r.email)
+					r.personRefused = inAnotherTeam(r.email)
 				case r.memberTeam != 0:
 					// Already a member of this company's team.
 				default:
 					if first, ok := claimed[r.email]; ok {
-						r.personRefused = fmt.Sprintf("%s is also listed for company %s on line %d, and an account can be in only one team on this console",
+						r.personRefused = fmt.Sprintf("%s is also listed for company %s on line %d; an account can be in only one team on this console, so list them under one company only",
 							r.email, first.companyID, first.line)
 						continue
 					}
@@ -449,7 +486,7 @@ func settleImport(companies []*importCompany) {
 				continue
 			}
 			if !slices.ContainsFunc(ok, func(r *importRow) bool { return r.role == RoleAdmin && !r.acctDisabled }) {
-				c.refused = fmt.Sprintf("company %s has no one with proposed_role admin who can be added, and a new team needs an admin", c.id)
+				c.refused = noAdmin(c.id)
 				changed = true
 			}
 		}
@@ -492,6 +529,24 @@ func planImport(companies []*importCompany, rep *ImportReport) {
 func roleKeptWarning(r *importRow, companyID string) string {
 	return fmt.Sprintf("line %d: %s stays %s in company %s's team; the file asks for %s, which the import does not change",
 		r.line, r.email, r.memberRole, companyID, r.role)
+}
+
+// The refusals made in more than one place.
+
+func shortNameMismatch(asked, existing string) string {
+	return fmt.Sprintf("short name %s does not match the team's existing short name %s; give %s or leave short_name empty", asked, existing, existing)
+}
+
+func shortNameTaken(name string) string {
+	return fmt.Sprintf("short name %s is already used by another team; choose another, or leave short_name empty to have one made", name)
+}
+
+func noAdmin(companyID string) string {
+	return fmt.Sprintf("company %s has no one with proposed_role admin who can be added; a new team needs an admin, so give at least one of its people proposed_role admin", companyID)
+}
+
+func inAnotherTeam(email string) string {
+	return fmt.Sprintf("%s is already in another team; an account can be in only one team on this console, so remove them from that team first or leave this row out", email)
 }
 
 // importAnswer is the answer: the teams and accounts of the rows that are
@@ -571,7 +626,7 @@ func (s *Store) applyImport(ctx context.Context, companies []*importCompany, opt
 			}
 			h, err := unusablePassword(ctx, opt.params)
 			if err != nil {
-				c.refused = fmt.Sprintf("company %s could not be saved: %v", c.id, err)
+				c.refused = fmt.Sprintf("company %s could not be saved: %v; run the import again", c.id, err)
 				break
 			}
 			hashes[r.email] = h
@@ -585,7 +640,7 @@ func (s *Store) applyImport(ctx context.Context, companies []*importCompany, opt
 			if errors.As(err, &refusal) {
 				c.refused = refusal.reason
 			} else {
-				c.refused = fmt.Sprintf("company %s could not be saved: %v", c.id, err)
+				c.refused = fmt.Sprintf("company %s could not be saved: %v; run the import again", c.id, err)
 			}
 			continue
 		}
@@ -633,7 +688,7 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 	switch {
 	case err == nil:
 		if c.shortName != "" && c.shortName != short {
-			return res, &companyRefusal{fmt.Sprintf("short name %s does not match the team's existing short name %s", c.shortName, short)}
+			return res, &companyRefusal{shortNameMismatch(c.shortName, short)}
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		teamName = c.name
@@ -648,7 +703,7 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 			var taken int
 			err := tx.QueryRow(`SELECT 1 FROM teams WHERE short_name = ?`, c.shortName).Scan(&taken)
 			if err == nil {
-				return res, &companyRefusal{fmt.Sprintf("short name %s is already used by another team", c.shortName)}
+				return res, &companyRefusal{shortNameTaken(c.shortName)}
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return res, err
@@ -736,7 +791,7 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 			case err != nil:
 				return res, err
 			case o.memberTeam != teamID:
-				o.refused = fmt.Sprintf("%s is already in another team, and an account can be in only one team on this console", r.email)
+				o.refused = inAnotherTeam(r.email)
 			default:
 				o.memberRole = Role(role)
 			}
@@ -747,7 +802,7 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 		if n, err := teamAdmins(tx, teamID); err != nil {
 			return res, err
 		} else if n == 0 {
-			return res, &companyRefusal{fmt.Sprintf("company %s has no one with proposed_role admin who can be added, and a new team needs an admin", c.id)}
+			return res, &companyRefusal{noAdmin(c.id)}
 		}
 	}
 	if err := tx.Commit(); err != nil {
